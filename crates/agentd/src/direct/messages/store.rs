@@ -54,6 +54,18 @@ pub trait MessageStore: Send + Sync {
     /// An interrupt the engine did not acknowledge: the claim is given back, the message goes on as a next-turn message.
     fn release<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>>;
 
+    /// Review of issue 1325: the prompt of a delivered message went out and the engine never reached it (it took the message behind its own
+    /// round and the run ended first). The message stays delivered in its turn and its record is marked with the run's sentence (the
+    /// outcome `not-read`, protocol 1.87.0), which every reader shows as never sent. A store without the call refuses it for good.
+    fn not_read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        let _ = id;
+        Box::pin(async {
+            Err(StoreError::fatal(
+                "this store cannot mark a message not read",
+            ))
+        })
+    }
+
     /// A pending message agentd will not send: the continuation allowance is spent or no time is left.
     fn reject<'a>(
         &'a self,
@@ -106,6 +118,8 @@ pub enum Op {
     Release,
     Reject,
     Seal,
+    /// Review of issue 1325: the mark of a delivered message the engine never reached (`not-read`).
+    NotRead,
     /// The read of the delivered messages. `fail` makes it fail, `delay` makes it wait; nothing of it can be lost, because it
     /// changes nothing.
     History,
@@ -122,6 +136,7 @@ impl Op {
             Self::Release => "release",
             Self::Reject => "reject",
             Self::Seal => "seal",
+            Self::NotRead => "not-read",
         }
     }
 }
@@ -152,6 +167,8 @@ struct Item {
     state: State,
     history: Vec<State>,
     claimed_by: Option<u32>,
+    /// Review of issue 1325: the run marked the delivered message not read (`MessageStore::not_read`).
+    not_read: bool,
 }
 
 impl Item {
@@ -246,6 +263,7 @@ impl MemoryStore {
             state: State::Accepted,
             history: vec![State::Accepted],
             claimed_by: None,
+            not_read: false,
         };
         match current {
             Some(e) if e != item.msg.epoch => item.set(State::Held),
@@ -309,6 +327,7 @@ impl MemoryStore {
             state: State::Accepted,
             history: vec![State::Accepted],
             claimed_by: None,
+            not_read: false,
         };
         item.set(State::Pending);
         s.items.push(item);
@@ -347,6 +366,14 @@ impl MemoryStore {
             .iter()
             .find(|i| i.msg.id == id)
             .map(|i| i.state.clone())
+    }
+
+    /// Review of issue 1325: the run marked the delivered message not read (`MessageStore::not_read`): it stays delivered in its turn.
+    pub fn not_read(&self, id: &str) -> bool {
+        self.lock()
+            .items
+            .iter()
+            .any(|i| i.msg.id == id && i.not_read)
     }
 
     /// Every state the message passed through, in order, the current one last.
@@ -414,8 +441,8 @@ impl MemoryStore {
     }
 
     /// `POST /internal/message-history`: the messages in state `delivered`, in server order, with their texts as accepted, and
-    /// apart from them the ones a worker claimed and never reported (`dispatching`, `delivery-unknown`). It changes nothing and asks
-    /// for no generation and no session.
+    /// apart from them the ones a worker claimed and never reported (`dispatching`, `delivery-unknown`) and, as the ledger lists them
+    /// (issue 1325), the delivered ones the run marked not read. It changes nothing and asks for no generation and no session.
     async fn do_delivered(&self) -> Result<History, HistoryError> {
         if let Some(d) = self.pause(Op::History) {
             tokio::time::sleep(d).await;
@@ -439,7 +466,7 @@ impl MemoryStore {
             messages: s
                 .items
                 .iter()
-                .filter(|i| matches!(i.state, State::Delivered { .. }))
+                .filter(|i| matches!(i.state, State::Delivered { .. }) && !i.not_read)
                 .map(|i| Delivered {
                     id: i.msg.id.clone(),
                     seq: i.msg.seq,
@@ -450,7 +477,10 @@ impl MemoryStore {
             unconfirmed: s
                 .items
                 .iter()
-                .filter(|i| matches!(i.state, State::Dispatching | State::DeliveryUnknown))
+                .filter(|i| {
+                    matches!(i.state, State::Dispatching | State::DeliveryUnknown)
+                        || (matches!(i.state, State::Delivered { .. }) && i.not_read)
+                })
                 .map(|i| Delivered {
                     id: i.msg.id.clone(),
                     seq: i.msg.seq,
@@ -756,6 +786,19 @@ impl MemoryStore {
 
     fn call<'a>(&'a self, caller: Caller, call: Call<'a>) -> BoxFuture<'a, CallResult> {
         Box::pin(async move {
+            // Issue 1325: an outcome call waits as `delay` says before it is applied, as the other calls do: a test can hold an
+            // acknowledgement in flight past a bound of the close.
+            let outcome = match call {
+                Call::Submitted(..) => Some(Op::Submitted),
+                Call::Failed(..) => Some(Op::Failed),
+                Call::Release(_) => Some(Op::Release),
+                Call::Reject(..) => Some(Op::Reject),
+                Call::NotRead(_) => Some(Op::NotRead),
+                Call::Report(..) | Call::Claim(..) | Call::Seal(..) => None,
+            };
+            if let Some(d) = outcome.and_then(|op| self.pause(op)) {
+                tokio::time::sleep(d).await;
+            }
             match call {
                 Call::Report(e, n) => self.do_report(caller, e, n).await.map(CallDone::Unit),
                 Call::Claim(id, e) => self.do_claim(caller, id, e).await.map(CallDone::Claim),
@@ -863,6 +906,25 @@ impl MemoryStore {
                     )
                     .map(CallDone::Unit),
                 Call::Seal(e, mode) => self.do_seal(caller, e, mode).await.map(CallDone::Seal),
+                // Review of issue 1325: only a delivered message can be called not read; it stays delivered in its turn.
+                Call::NotRead(id) => self
+                    .settle(
+                        caller,
+                        Op::NotRead,
+                        format!("not-read {id}"),
+                        id,
+                        |i, _| match i.state {
+                            State::Delivered { .. } => {
+                                i.not_read = true;
+                                Ok(())
+                            }
+                            ref other => Err(StoreError::fatal(format!(
+                                "cannot call a message that is {} not read",
+                                other.name()
+                            ))),
+                        },
+                    )
+                    .map(CallDone::Unit),
             }
         })
     }
@@ -876,6 +938,7 @@ enum Call<'a> {
     Release(&'a str),
     Reject(&'a str, RejectReason),
     Seal(&'a str, SealMode),
+    NotRead(&'a str),
 }
 
 enum CallDone {
@@ -1008,6 +1071,10 @@ impl<T: Resolve> MessageStore for T {
 
     fn release<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async move { unit(self.store().call(self.caller(), Call::Release(id)).await) })
+    }
+
+    fn not_read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move { unit(self.store().call(self.caller(), Call::NotRead(id)).await) })
     }
 
     fn reject<'a>(

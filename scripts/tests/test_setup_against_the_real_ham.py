@@ -10,8 +10,10 @@ scripts/build-macos-driver.sh: the binary and its SHA256SUMS) under a temporary 
   rules       `ham rules init`, run by setup, wrote the default rules of crates/ham-core/assets/default-rules.md, and a second run keeps them;
   models      `ham models` lists the built-in models offline; `ham models --server` refuses with one sentence when no stage is set and names
               the call and the address when the stage URL does not answer (a closed port on 127.0.0.1; no stage exists in the test);
-  writes      the setup run writes nothing outside the temporary HOME and the session TMPDIR: the checkout, the real HOME's settings, client and
-              AWS folders and the top of /tmp are listed before and after the run.
+  writes      the setup run writes nothing outside the temporary HOME and the session TMPDIR: a call of its own process tree that changes a path in
+              the checkout, the real HOME's settings, client and AWS folders or at the top of /tmp fails the case, and another process's writes
+              there do not (issue 1341: a seccomp listener on the setup's tree, scripts/tests/setup_writes.py). Where the host refuses the
+              listener, the case prints `WRITES-CHECK fallback=<reason>` on stderr and lists those places before and after the run instead.
 
 No case reaches AWS. The AWS profile is an IAM Identity Center profile, so setup asks the AWS CLI for its version; the stand-in AWS CLI on the
 PATH answers `--version` and refuses every other call, and each case fails when its log holds another call. The case of a stage that does not
@@ -23,7 +25,6 @@ CARGO_TARGET_DIR (cargo's own `target/` when unset), because a new target folder
 binary is then copied into the temporary folder of each case. HAMH_TEST_HAM_BIN names a built client to use instead. Without cargo and without
 that variable the cases skip with the reason named.
 
-Run on a Linux machine with the tools pinned in `tools.lock`:
   $HAMH_PYTHON -m unittest discover -s scripts/tests -p test_setup_against_the_real_ham.py
 """
 
@@ -38,7 +39,8 @@ import unittest
 from pathlib import Path
 
 from setup_waits import limit
-from test_setup_script import REPO, STUB_AWS, SetupBase, sha256_of, tree_state
+from setup_writes import Places, watched_run
+from test_setup_script import BASH, REPO, RUN_BASE, SCRIPT, STUB_AWS, SetupBase, sha256_of, tree_state
 
 VERSION = (REPO / "VERSION").read_text(encoding="utf-8").strip()
 DEFAULT_RULES = REPO / "crates" / "ham-core" / "assets" / "default-rules.md"
@@ -50,23 +52,8 @@ CHECKOUT_SKIP = {".git", "target", "node_modules", "__pycache__", ".pytest_cache
 REAL_HOME_PLACES = (".config/ham", ".config/cah", ".local/bin", ".aws")  # COMPAT-CAH: the earlier settings folder
 # The limit of the one build of the client, in seconds on a free host: a cold release build took about 5 minutes on 2 CPUs.
 BUILD_LIMIT = 3600.0
-# The system temp folder: the case lists its top entries before and after the setup run, and creates nothing there.
+# The system temp folder: a setup write at its top fails the case (in the fallback the case lists its top entries before and after the run); nothing is created there.
 SYSTEM_TMP = Path("/tmp")  # nosec B108: system temp path as test data that is refused, missing or compared as text, nothing is created there
-
-
-def checkout_state(root: Path) -> dict:
-    """Every file of the checkout outside CHECKOUT_SKIP with its size and modification time (no hash: the checkout holds thousands of files)."""
-    state = {}
-    for top, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in CHECKOUT_SKIP)
-        for name in sorted(files):
-            p = Path(top) / name
-            try:
-                st = p.lstat()
-            except FileNotFoundError:
-                continue
-            state[str(p.relative_to(root))] = (st.st_size, st.st_mtime_ns)
-    return state
 
 
 def closed_port() -> int:
@@ -241,20 +228,18 @@ class ModelsCase(RealHamBase):
 class WritesCase(RealHamBase):
     def test_the_setup_run_writes_nothing_outside_the_temporary_home_and_tmpdir(self) -> None:
         real_home = Path(os.environ.get("HOME") or "/nonexistent")
-        places = {rel: tree_state(real_home / rel) for rel in REAL_HOME_PLACES}
-        checkout = checkout_state(REPO)
-        tmp_top = sorted(os.listdir(SYSTEM_TMP)) if SYSTEM_TMP.is_dir() else []
+        places = Places(real_home, REAL_HOME_PLACES, REPO, frozenset(CHECKOUT_SKIP), SYSTEM_TMP)
         home_before = set(tree_state(self.home))
         tmp_before = set(tree_state(self.tmp))
 
-        self.setup_ok()
+        # issue 1341: only the setup run's own process tree is judged (a seccomp listener); where the host refuses it, the base's comparison
+        # runs after one line `WRITES-CHECK fallback=<reason>` on stderr
+        outcome = watched_run([BASH, str(SCRIPT), "--client-only", "--from", str(self.artifact), "--profile", "sso1", "--region", "us-east-1", "--yes"],
+                              env=self.env(), cwd=str(self.tmp), stdin=subprocess.DEVNULL, timeout=limit(RUN_BASE), places=places, tmpdir=self.tmp)
+        self.assert_only_the_credential_check()
+        self.assertEqual(outcome.proc.returncode, 0, self.out(outcome.proc))
 
-        for rel, state in places.items():
-            self.assertEqual(tree_state(real_home / rel), state, f"setup changed {real_home / rel} of the real HOME")
-        after = checkout_state(REPO)
-        self.assertEqual(sorted(k for k in set(after) | set(checkout) if after.get(k) != checkout.get(k)), [], "setup changed files of the checkout")
-        if SYSTEM_TMP not in self.tmp.parents:
-            self.assertEqual(sorted(os.listdir(SYSTEM_TMP)) if SYSTEM_TMP.is_dir() else [], tmp_top, "setup left a file at the top of /tmp")
+        self.assertEqual(outcome.problems, [], f"setup wrote outside the temporary HOME and TMPDIR ({outcome.mode})")
         new_in_home = sorted(set(tree_state(self.home)) - home_before)
         self.assertIn(".local/bin/ham", new_in_home)
         self.assertIn(".config/ham/config.toml", new_in_home)

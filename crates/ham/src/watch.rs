@@ -122,12 +122,29 @@ pub async fn watch_once<P: ControlPlane, O: Write>(
     let view = state
         .view_at(Some(now_unix()))
         .with_status_reason(detail.summary.status_reason.as_deref());
-    let line = if json {
-        json!({ "run": view_json(&view) }).to_string()
+    // Issue 1325: the state of each message the user sent, from the control plane's own record.
+    let page = crate::message_states::read(api, run_id).await;
+    let engine = ham_core::engines::of_view(&view).id;
+    if json {
+        // Issue 1325: the view with its `messages`, written as every view line is.
+        let view_json = |v: &RunView| {
+            with_messages(
+                view_json(v),
+                page.as_ref()
+                    .and_then(|p| crate::message_states::json(engine, p, Some(v))),
+            )
+        };
+        let line = json!({ "run": view_json(&view) }).to_string();
+        writeln!(out, "{line}").map_err(out_err)?;
     } else {
-        status_line(&view)
-    };
-    writeln!(out, "{line}").map_err(out_err)?;
+        writeln!(out, "{}", status_line(&view)).map_err(out_err)?;
+        for l in page
+            .iter()
+            .flat_map(|p| crate::message_states::lines(engine, p, Some(&view)))
+        {
+            writeln!(out, "{l}").map_err(out_err)?;
+        }
+    }
     Ok(view)
 }
 
@@ -159,6 +176,14 @@ pub fn awaiting_completed(v: &RunView) -> bool {
 /// The process exit code with `v` on screen: the status's own code (`ham_core::exit`).
 pub fn exit_of(v: &RunView) -> i32 {
     exit_code(v.status)
+}
+
+/// Issue 1325: the view as JSON with the member `messages` ([`crate::message_states::json`]) when there is one.
+fn with_messages(mut view: Value, messages: Option<Value>) -> Value {
+    if let (Some(m), Some(o)) = (messages, view.as_object_mut()) {
+        o.insert("messages".into(), m);
+    }
+    view
 }
 
 fn enum_str<T: serde::Serialize>(t: &T) -> Value {
@@ -832,6 +857,7 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
     let mut last: Option<String> = None;
     let mut last_blocked: Option<String> = None;
     let mut memo = LineMemo::new();
+    let mut msgs = crate::message_states::WatchMemo::default();
     let mut aborted_shown = false;
     let mut failures: u32 = 0;
     // Adaptive polling (client polish B2): every shard on the first cycle, then the shards that matter, and a longer wait while
@@ -920,7 +946,17 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
             !settle.saturating_sub(since.elapsed()).is_zero()
         };
         let view = view.with_status_reason(status_reason.as_ref().and_then(|r| r.as_deref()));
+        // Issue 1325: the control plane's record of each message, read at most every few seconds and once more when the run has ended, so
+        // the last state of each message is told before the card.
+        // Once the run is finished the read is held to what is left of the bound of the wait for the end (the whole bound when the wait
+        // starts with this cycle), as every read of the wait is.
+        let left = finished(&view)
+            .then(|| settling.map_or(settle, |since| settle.saturating_sub(since.elapsed())));
+        msgs.refresh(api, run_id, finished(&view), left).await;
+        let engine = ham_core::engines::of_view(&view).id;
         let line = if opts.json {
+            // Issue 1325: the view with its `messages`, written as every view line is.
+            let view_json = |v: &RunView| with_messages(view_json(v), msgs.json(engine, v));
             json!({ "run": view_json(&view) }).to_string()
         } else {
             status_line(&view)
@@ -944,6 +980,10 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
         if !opts.json {
             for l in memo.lines(&view, began.elapsed().as_secs()) {
                 writeln!(out, "{}", l).map_err(out_err)?;
+            }
+            // Issue 1325: each message that is new or whose state changed.
+            for l in msgs.new_lines(engine, &view) {
+                writeln!(out, "{l}").map_err(out_err)?;
             }
         }
         if !opts.json
@@ -1012,6 +1052,10 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
                 o.insert("url".into(), json!(u));
             }
         }
+        // Issue 1325: the last state of each message the user sent, as the lines before it carried it.
+        let view_json = |v: &RunView| {
+            with_messages(view_json(v), msgs.json(ham_core::engines::of_view(v).id, v))
+        };
         let mut last = json!({
             "run": view_json(&view),
             "exitCode": exit_of(&view),

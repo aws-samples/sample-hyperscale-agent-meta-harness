@@ -174,8 +174,8 @@ describe("runtimes stack outputs", () => {
   });
 });
 
-// Issue 1247 part B (design (c), step 3): an update under --allow-active-runs makes the new version with `live` held where it was (the context
-// liveVersions of scripts/lib/deploy.py), writes the new version's protocol and its `v<N>`, then moves `live` in a second pass. The stack outputs the version
+// Issue 1247 part B (design (c), step 3), and since issue 1343 every deploy with an image: pass 1 makes the new version with `live` held where it was (the context
+// liveVersions of scripts/lib/deploy.py), the deploy waits for it READY (and under --allow-active-runs writes its protocol and its `v<N>`), then moves `live` in a second pass. The stack outputs the version
 // it made; without the context `live` serves that version, as before.
 describe("issue 1247: the version the stack makes, and live held on another for one pass", () => {
   const live = (t: Template) => (Object.values(resourcesOf(t, "AWS::BedrockAgentCore::RuntimeEndpoint")).find((e: any) => e.Properties.Name === "live") as any).Properties;
@@ -193,7 +193,13 @@ describe("issue 1247: the version the stack makes, and live held on another for 
     expect(live(held).AgentRuntimeVersion).toBe("7");
     const a = withImage().toJSON();
     const b = held.toJSON();
-    for (const [id, r] of Object.entries(a.Resources)) if (id !== "WorkerPythonLive") expect(b.Resources[id], id).toEqual(r);
+    for (const [id, r] of Object.entries(a.Resources) as [string, any][]) {
+      if (id === "WorkerPythonLive") continue;
+      // Issue 1343 (the review of its first change): the held form orders the MmdsV2 custom resource (its call and its policy) after the held endpoint, and
+      // that DependsOn is the only other difference.
+      const want = id.startsWith("WorkerPythonMmdsV2") ? { ...r, DependsOn: [...[r.DependsOn ?? []].flat(), "WorkerPythonLive"].sort() } : r;
+      expect(b.Resources[id], id).toEqual(want);
+    }
     expect(() => buildApp({ stage: "direct", workerImage: IMAGE, liveVersions: { WorkerPython: "07" } })).toThrow(/runtime version number/);
   });
 });

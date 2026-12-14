@@ -1757,6 +1757,244 @@ pf_retry_hint() {
   esac
 }
 
+# ---- issue 1343: the stage's own runtimes stack in UPDATE_ROLLBACK_FAILED ----------------------------------------------------------------------------------
+# A deploy of an earlier release moved the `live` endpoint to a runtime version that was still UPDATING; AgentCore refused it (409), and CloudFormation could not
+# roll the stack back while that version was UPDATING, so the stack ended in UPDATE_ROLLBACK_FAILED. pf_runtimes_recoverable decides, read-only, whether
+# `./setup.sh --update` may recover it before it updates: only the stack hamh-<stage>-runtimes, only with the stage's project and stage tags, and only while every
+# other stack of the stage is complete. It reads what the recovery needs (RT_*) and leaves STAGE_STATE as the other stacks say it. full_runtimes_recover
+# (full.sh) acts on it after the update's confirmation. Any other stack in a failed state keeps the refusal of a stage that is not healthy.
+#   RT_FAILED_ID/TYPE/WHY  the resources whose rollback failed (logical id, type, reason), from describe-stack-events
+#   RT_NAME/RT_RID         each runtime of the stack (its <Name>RuntimeId outputs); RT_NEWEST/RT_STATUS its newest version and status (GetAgentRuntime without a version)
+#   RT_SERVED              the stack's <Name>Version output: the version the last deploy that finished made, which the stage served before the failed update
+#   RT_SKIP/RT_SKIP_WHY    the logical ids the skip rule allows (pf_rt_skips) and why
+RT_RECOVER=0
+RT_STACK=""
+RT_FAILED_ID=()
+RT_FAILED_TYPE=()
+RT_FAILED_WHY=()
+RT_NAME=()
+RT_RID=()
+RT_NEWEST=()
+RT_STATUS=()
+RT_SERVED=()
+RT_SKIP=()
+RT_SKIP_WHY=()
+pf_runtimes_recoverable() {
+  local line name status other=0 has_control=0 control=hamh-$STAGE-control
+  RT_RECOVER=0
+  RT_STACK=hamh-$STAGE-runtimes
+  [ "${STAGE_BAD:-}" = "$RT_STACK UPDATE_ROLLBACK_FAILED" ] || return 1
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    name=${line%%"$TAB"*}
+    status=${line#*"$TAB"}
+    [ "$name" != "$RT_STACK" ] || continue
+    case $status in
+      CREATE_COMPLETE|UPDATE_COMPLETE|IMPORT_COMPLETE|UPDATE_ROLLBACK_COMPLETE) [ "$name" != "$control" ] || has_control=1 ;;
+      *) other=1 ;;
+    esac
+  done <<EOF
+$STAGE_STACKS
+EOF
+  [ "$other" = 0 ] || return 1
+  pf_rt_tags || return 1
+  pf_rt_failed
+  pf_rt_runtimes
+  pf_rt_skips
+  RT_RECOVER=1
+  STAGE_BAD=""
+  if [ "$has_control" = 1 ] && pf_deploy_record; then STAGE_STATE=complete; else STAGE_STATE=partial; STAGE_UNFINISHED=1; fi
+  return 0
+}
+
+# pf_rt_tags: 0 when the runtimes stack carries the stage's project tag and its stage tag, the tags the CDK app puts on every stack of the stage.
+pf_rt_tags() {
+  local line project="" stage=""
+  aws_run cloudformation describe-stacks --stack-name "$RT_STACK" --query 'Stacks[0].Tags[].[Key,Value]' --output text || return 1
+  while IFS= read -r line; do
+    case ${line%%"$TAB"*} in
+      project) project=${line#*"$TAB"} ;;
+      stage) stage=${line#*"$TAB"} ;;
+    esac
+  done <<EOF
+$AWS_OUT
+EOF
+  [ "$project" = "$SETUP_PROJECT_TAG" ] && [ "$stage" = "$STAGE" ]
+}
+
+# pf_rt_failed: the resources whose rollback failed: the UPDATE_FAILED events of the stack's resources newer than the stack's last UPDATE_ROLLBACK_IN_PROGRESS event
+# (describe-stack-events lists the newest first), each logical id once.
+pf_rt_failed() {
+  local line logical rtype status reason rest i seen
+  RT_FAILED_ID=()
+  RT_FAILED_TYPE=()
+  RT_FAILED_WHY=()
+  aws_run cloudformation describe-stack-events --stack-name "$RT_STACK" \
+      --query 'StackEvents[].[LogicalResourceId,ResourceType,ResourceStatus,ResourceStatusReason]' --output text ||
+    setup_exit 1 "could not read the events of the stack $RT_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStackEvents."
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    logical=${line%%"$TAB"*}
+    rest=${line#*"$TAB"}
+    rtype=${rest%%"$TAB"*}
+    rest=${rest#*"$TAB"}
+    status=${rest%%"$TAB"*}
+    reason=${rest#*"$TAB"}
+    if [ "$logical" = "$RT_STACK" ]; then
+      [ "$status" != UPDATE_ROLLBACK_IN_PROGRESS ] || break
+      continue
+    fi
+    [ "$status" = UPDATE_FAILED ] || continue
+    seen=0
+    i=0
+    while [ "$i" -lt "${#RT_FAILED_ID[@]}" ]; do
+      [ "${RT_FAILED_ID[$i]}" != "$logical" ] || seen=1
+      i=$((i + 1))
+    done
+    [ "$seen" = 0 ] || continue
+    [ "$reason" != None ] || reason="CloudFormation gave no reason"
+    RT_FAILED_ID+=("$logical")
+    RT_FAILED_TYPE+=("$rtype")
+    RT_FAILED_WHY+=("$reason")
+  done <<EOF
+$AWS_OUT
+EOF
+}
+
+# pf_rt_runtimes: the runtimes of the stack (its <Name>RuntimeId outputs), each with its newest version and status and the stack's <Name>Version output.
+pf_rt_runtimes() {
+  local line key outputs i
+  RT_NAME=()
+  RT_RID=()
+  RT_NEWEST=()
+  RT_STATUS=()
+  RT_SERVED=()
+  aws_run cloudformation describe-stacks --stack-name "$RT_STACK" --query 'Stacks[0].Outputs[].[OutputKey,OutputValue]' --output text ||
+    setup_exit 1 "could not read the outputs of the stack $RT_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks."
+  outputs=$AWS_OUT
+  while IFS= read -r line; do
+    key=${line%%"$TAB"*}
+    case $key in
+      *RuntimeId)
+        RT_NAME+=("${key%RuntimeId}")
+        RT_RID+=("${line#*"$TAB"}")
+        RT_NEWEST+=("")
+        RT_STATUS+=("")
+        RT_SERVED+=("") ;;
+    esac
+  done <<EOF
+$outputs
+EOF
+  i=0
+  while [ "$i" -lt "${#RT_NAME[@]}" ]; do
+    while IFS= read -r line; do
+      [ "${line%%"$TAB"*}" != "${RT_NAME[$i]}Version" ] || RT_SERVED[$i]=${line#*"$TAB"}
+    done <<EOF
+$outputs
+EOF
+    pf_rt_look "$i"
+    i=$((i + 1))
+  done
+}
+
+# pf_rt_look <index>: RT_NEWEST and RT_STATUS of that runtime, from GetAgentRuntime without a version (its newest version). A runtime that is not there is `gone`.
+pf_rt_look() {
+  local i=$1
+  if aws_run bedrock-agentcore-control get-agent-runtime --agent-runtime-id "${RT_RID[$i]}" --query '[agentRuntimeVersion,status]' --output text; then
+    RT_NEWEST[$i]=${AWS_OUT%%"$TAB"*}
+    RT_STATUS[$i]=${AWS_OUT#*"$TAB"}
+    return 0
+  fi
+  aws_missing || setup_exit 1 "could not read the runtime ${RT_RID[$i]}: ${AWS_ERR:-no answer}" "Check that your credentials may call bedrock-agentcore:GetAgentRuntime."
+  RT_NEWEST[$i]=""
+  RT_STATUS[$i]=gone
+}
+
+# pf_rt_skips: the skip rule. By default no resource is skipped. A resource whose rollback failed is passed to --resources-to-skip only when the stage's own state
+# shows that its rollback has nothing left to do: it is a `live` endpoint (AWS::BedrockAgentCore::RuntimeEndpoint, logical id <Name>Live of a runtime of the
+# stack) and GetAgentRuntimeEndpoint answers READY on the version the stage served before the failed update (the stack's <Name>Version output). Rolling such an
+# endpoint back would set it to the version it already serves. Every other resource, the custom resource of the platform version included, is rolled back.
+pf_rt_skips() {
+  local i=0 j name served live status
+  RT_SKIP=()
+  RT_SKIP_WHY=()
+  while [ "$i" -lt "${#RT_FAILED_ID[@]}" ]; do
+    if [ "${RT_FAILED_TYPE[$i]}" = AWS::BedrockAgentCore::RuntimeEndpoint ]; then
+      j=0
+      while [ "$j" -lt "${#RT_NAME[@]}" ]; do
+        name=${RT_NAME[$j]}
+        served=${RT_SERVED[$j]}
+        if [ "${RT_FAILED_ID[$i]}" = "${name}Live" ] && [ -n "$served" ] &&
+            aws_run bedrock-agentcore-control get-agent-runtime-endpoint --agent-runtime-id "${RT_RID[$j]}" --endpoint-name live \
+              --query '[liveVersion,status]' --output text; then
+          live=${AWS_OUT%%"$TAB"*}
+          status=${AWS_OUT#*"$TAB"}
+          if [ "$status" = READY ] && [ "$live" = "$served" ]; then
+            RT_SKIP+=("${RT_FAILED_ID[$i]}")
+            RT_SKIP_WHY+=("its endpoint live on ${RT_RID[$j]} reads READY on version $served, the version the stage served before the failed update, so its rollback has nothing left to do")
+          fi
+        fi
+        j=$((j + 1))
+      done
+    fi
+    i=$((i + 1))
+  done
+}
+
+# pf_rt_blocker: the first resource whose rollback failed, as `<logical id> (<type>) failed: <reason>`, for the sentences of the recovery.
+pf_rt_blocker() {
+  if [ "${#RT_FAILED_ID[@]}" -gt 0 ]; then
+    printf '%s (%s) failed: %s' "${RT_FAILED_ID[0]}" "${RT_FAILED_TYPE[0]}" "${RT_FAILED_WHY[0]}"
+  else
+    printf 'a resource failed, and the events of the stack name none'
+  fi
+}
+
+# pf_rt_busy: the index of the first runtime of the stack whose newest version is CREATING, UPDATING or DELETING; 1 when none is.
+pf_rt_busy() {
+  local i=0
+  while [ "$i" -lt "${#RT_NAME[@]}" ]; do
+    case ${RT_STATUS[$i]} in
+      CREATING|UPDATING|DELETING) printf '%s' "$i"; return 0 ;;
+    esac
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# pf_rt_skip_words: the words of the call for the lines: `no resource skipped`, or `skipping <ids>`.
+pf_rt_skip_words() {
+  local i=0 names=""
+  while [ "$i" -lt "${#RT_SKIP[@]}" ]; do names="$names${names:+, }${RT_SKIP[$i]}"; i=$((i + 1)); done
+  if [ -n "$names" ]; then printf 'skipping %s' "$names"; else printf 'no resource skipped'; fi
+}
+
+# pf_rt_record_words (issue 1343): the sentence about the stage's settings record that the failed update left. Its deploy writes the record with
+# status=deploying before its first stack change and status=deployed only at its end, so an update whose runtimes stack failed leaves status=deploying with the settings
+# it was given (for example set.HAMH_RUNTIME_PLATFORM=V2). Setup does not write the record itself: the deploy of this update writes it again (deploy.py
+# write_settings_record), with what this update gives and status=deployed when it ends. Prints nothing when the record is not at status=deploying.
+pf_rt_record_words() {
+  local platform now
+  [ "${REC_HAVE:-0}" = 1 ] || return 0
+  [ "$(pf_rec_get status)" = deploying ] || return 0
+  platform=$(pf_rec_get set.HAMH_RUNTIME_PLATFORM)
+  now=$(printf '%s' "${SETUP_EXPLICIT_LINES:-}" | awk -F= '$1 == "HAMH_RUNTIME_PLATFORM" { print $2; exit }')
+  printf 'The settings record /hamh/%s/settings is status=deploying%s from the update that did not finish; the deploy of this update writes it again, %sand status=deployed when it ends.' \
+    "$STAGE" "${platform:+ with HAMH_RUNTIME_PLATFORM=$platform}" "${now:+with HAMH_RUNTIME_PLATFORM=$now }"
+}
+
+# pf_rt_would: the lines of the recovery for the plan of an update, a dry run and --preflight-only: what the update does first.
+pf_rt_would() {
+  local b wait="" rec
+  if b=$(pf_rt_busy); then
+    wait="wait while version ${RT_NEWEST[$b]} of the runtime ${RT_RID[$b]} is ${RT_STATUS[$b]}, "
+  fi
+  say "The stack $RT_STACK is UPDATE_ROLLBACK_FAILED: the rollback of $(pf_rt_blocker)"
+  say "The update would first recover the stack $RT_STACK from UPDATE_ROLLBACK_FAILED: ${wait}run continue-update-rollback once ($(pf_rt_skip_words)) and wait for UPDATE_ROLLBACK_COMPLETE, then go on with the update."
+  rec=$(pf_rt_record_words)
+  [ -z "$rec" ] || say "$rec"
+}
+
 # pf_deploy_record: 0 when the deploy of the stage wrote its record, the SSM parameter /hamh/<stage>/deployment-digest that scripts/lib/deploy.py writes after its last stack, the checks
 # of the runtimes and their endpoints; 1 when there is none (the deploy stopped before its end). A look that fails for any other reason ends the run.
 pf_deploy_record() {

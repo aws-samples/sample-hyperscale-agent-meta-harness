@@ -134,6 +134,17 @@ class DeployCase(ds.SettingsBase):
         self.assertIn("does not change it", self.platform_line(self.ok()))
         self.assertEqual(self.live_platform(), "V1")
 
+    def test_i1343_a_v1_retry_of_a_failed_v2_update_leaves_the_record_deployed_with_v1(self) -> None:
+        # Issue 1343: a failed V2 update leaves the stage's record at status=deploying with set.HAMH_RUNTIME_PLATFORM=V2. A retry with V1
+        # writes the record again: V1 and status=deployed at its end, never left at deploying.
+        self.ok()
+        failed = self.deploy(**{NAME: "V2"}, FAKE_RUNTIME_PENDING="1", FAKE_RUNTIME_ENDS="UPDATE_FAILED")
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertEqual((self.record()["status"], self.record()[f"set.{NAME}"]), ("deploying", "V2"))
+        retry = self.ok(**{NAME: "V1"})
+        self.assertEqual((self.record()["status"], self.record()[f"set.{NAME}"]), ("deployed", "V1"))
+        self.assertIn("settings record /hamh/direct/settings status=deployed", retry.stdout)
+
     def test_i1317_a_value_outside_v1_or_v2_is_refused_before_any_aws_call(self) -> None:
         for bad in ("V3", "2", "on", "V2,V1"):
             with self.subTest(bad=bad):

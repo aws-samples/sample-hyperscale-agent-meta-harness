@@ -29,6 +29,9 @@ control-api.workspace = true
 message-ledger.workspace = true
 http.workspace = true
 sha2.workspace = true
+# `crates/ham/tests/support/reachable.rs`, which the support module includes (issues 1295 and 1322): a socket bound before it listens. A
+# workspace package, so it adds no package to the lock.
+rustix = { workspace = true, features = ["net"] }
 
 [[test]]
 name = "all"

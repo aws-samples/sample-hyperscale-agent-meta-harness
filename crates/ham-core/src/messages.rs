@@ -216,6 +216,170 @@ pub fn status_line_during_retry_for(
     }
 }
 
+/// Issue 1325: the three words a user sees for a message (`ham watch`, `ham runs --json`): it waits, it reached the engine, or it never went
+/// out. The control plane's own state decides ([`shown_of`]); a message whose delivery is unknown is none of the three and keeps its own
+/// words ("may have reached {engine}").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// `pending`, `held` or `dispatching`: the control plane holds the message and it has not gone out yet.
+    Accepted,
+    /// `delivered`: agentd sent the prompt to the engine (`deliveredTurn` names the turn).
+    Delivered,
+    /// `failed`, `rejected`, `withdrawn` or `superseded`, or a delivered message the run's end named as never reached by the engine.
+    NeverSent,
+    /// `delivery-unknown`: it may have reached the engine; or `delivered` with an end note that says nothing counted whether the engine
+    /// reached it ([`EndNote::read_unknown`]).
+    Unknown,
+}
+
+impl Shown {
+    /// The word of the JSON member `shown`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Shown::Accepted => "accepted",
+            Shown::Delivered => "delivered",
+            Shown::NeverSent => "never-sent",
+            Shown::Unknown => "may-have-reached",
+        }
+    }
+}
+
+/// Issue 1325: what the run said at its end about a message it delivered and the engine may not have reached (the notice
+/// `message-not-read`; the control plane still holds the message delivered): the run's sentence, and whether nothing counted the engine's
+/// runs for it (`read: unknown`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndNote<'a> {
+    pub text: &'a str,
+    /// The run could not count whether the engine reached the message: it may have been read.
+    pub read_unknown: bool,
+}
+
+/// Issue 1325: the word of a message's stored state ([`Shown`]); `not_reached` is the run's end note about it ([`EndNote`]): a delivered
+/// message the run says the engine never reached shows never sent, and one it could not count shows that it may have been read. Review of
+/// issue 1325: the record itself says so too. A delivered message whose record holds a `detail` was marked by the run's end (the outcome
+/// `not-read`, protocol 1.87.0) and shows never sent with that sentence when no end note is at hand ([`record_note`]), so `ham runs --json`,
+/// which reads no events, and `ham watch` agree.
+pub fn shown_of(m: &MessageView, not_reached: Option<EndNote<'_>>) -> Shown {
+    let not_reached = not_reached.or_else(|| record_note(m));
+    match m.state {
+        MessageState::Pending | MessageState::Held | MessageState::Dispatching => Shown::Accepted,
+        MessageState::Delivered if not_reached.is_some_and(|n| n.read_unknown) => Shown::Unknown,
+        MessageState::Delivered if not_reached.is_some() => Shown::NeverSent,
+        MessageState::Delivered => Shown::Delivered,
+        MessageState::Failed
+        | MessageState::Rejected
+        | MessageState::Withdrawn
+        | MessageState::Superseded => Shown::NeverSent,
+        MessageState::DeliveryUnknown => Shown::Unknown,
+    }
+}
+
+/// Review of issue 1325: the end note the record of a delivered message holds: the run's sentence that the engine never reached it, which
+/// agentd's close stored with the outcome `not-read` (`MessageView::detail` of a `delivered` message). `None` for every other message.
+pub fn record_note(m: &MessageView) -> Option<EndNote<'_>> {
+    if m.state != MessageState::Delivered {
+        return None;
+    }
+    m.detail
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+        .map(|text| EndNote {
+            text,
+            read_unknown: false,
+        })
+}
+
+/// Issue 1325: why a message never went out, in the client's words: the run's sentence for a message the engine never reached (or may not
+/// have reached), from the end note or the record ([`record_note`]), else the words of [`status_line_for`] without their leading
+/// `not sent: ` or `could not be sent: `. `None` for a message that is not [`Shown::NeverSent`] and has no end note. Review of issue
+/// 1325: the member `why` therefore also holds the run's note for a message shown `may-have-reached` (delivered, and nothing counted
+/// whether the engine reached it); only `shown` says whether a message went out, and `why` says why it did not, or may not have, reached
+/// the engine.
+pub fn never_sent_why(
+    engine: Option<&str>,
+    m: &MessageView,
+    not_reached: Option<EndNote<'_>>,
+) -> Option<String> {
+    let not_reached = not_reached.or_else(|| record_note(m));
+    if m.state == MessageState::Delivered
+        && let Some(n) = not_reached
+    {
+        // The run's own sentence: why the engine never reached it, or why that is not known.
+        return Some(display_line(n.text));
+    }
+    if shown_of(m, not_reached) != Shown::NeverSent {
+        return None;
+    }
+    let words = status_line_for(engine, m, 0);
+    let why = words
+        .strip_prefix("not sent: ")
+        .or_else(|| words.strip_prefix("could not be sent: "))
+        .unwrap_or(&words);
+    Some(match why {
+        "not sent" | "could not be sent" => "it was not sent".to_string(),
+        w => w.to_string(),
+    })
+}
+
+/// Issue 1325: what `ham watch` and `ham runs --json` say of a message after its id: `accepted: <the words of the wait>`, `delivered in turn
+/// <n>`, `never sent: <why>`, or the words of a delivery that is unknown. `current_epoch_no` is the run's current session
+/// (`MessagesPage::epoch_no`), for the words of a held message.
+pub fn shown_line(
+    engine: Option<&str>,
+    m: &MessageView,
+    current_epoch_no: u32,
+    not_reached: Option<EndNote<'_>>,
+) -> String {
+    match shown_of(m, not_reached) {
+        Shown::Accepted => format!("accepted: {}", status_line_for(engine, m, current_epoch_no)),
+        Shown::NeverSent => format!(
+            "never sent: {}",
+            never_sent_why(engine, m, not_reached).unwrap_or_default()
+        ),
+        Shown::Unknown if m.state == MessageState::Delivered => format!(
+            "{}, and {}",
+            status_line_for(engine, m, current_epoch_no),
+            never_sent_why(engine, m, not_reached).unwrap_or_default()
+        ),
+        Shown::Delivered | Shown::Unknown => status_line_for(engine, m, current_epoch_no),
+    }
+}
+
+/// Issue 1325: one message as `ham watch --json` (`run.messages`) and `ham runs --json` (`runs[].messages`) carry it: the id, the mode, the
+/// control plane's state, the word a user sees (`shown`), the turn of a delivery, the stored reason of a rejection (`reason`), the client's
+/// words of why it never went out (`why`; for a `may-have-reached` message the run's note that it may not have been read,
+/// [`never_sent_why`]) and the whole line ([`shown_line`], `status`). No text of the message: the JSON is read by scripts and logs, and the
+/// text is the user's own.
+pub fn shown_json(
+    engine: Option<&str>,
+    m: &MessageView,
+    current_epoch_no: u32,
+    not_reached: Option<EndNote<'_>>,
+) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "messageId": display_line(&m.message_id),
+        "mode": m.mode.word(),
+        "state": m.state,
+        "shown": shown_of(m, not_reached).word(),
+    });
+    if let Some(o) = v.as_object_mut() {
+        if let Some(t) = m.delivered_turn {
+            o.insert("deliveredTurn".into(), serde_json::json!(t));
+        }
+        if let Some(r) = m.reason {
+            o.insert("reason".into(), serde_json::json!(r));
+        }
+        if let Some(w) = never_sent_why(engine, m, not_reached) {
+            o.insert("why".into(), serde_json::json!(w));
+        }
+        o.insert(
+            "status".into(),
+            serde_json::json!(shown_line(engine, m, current_epoch_no, not_reached)),
+        );
+    }
+    v
+}
+
 /// How the box takes a refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {

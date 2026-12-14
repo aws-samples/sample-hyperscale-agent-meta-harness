@@ -85,7 +85,8 @@ const WIDTH: usize = 78;
 const LABEL_MAX: usize = 34;
 
 /// `text` with the words the client takes from its own tables put in: `{engine}` and `{engine_id}` (the engine this release runs, as
-/// `engines::say` does), `{aliases}` (the short names of the shipped model list) and `{default_model}` (the name of the built-in default).
+/// `engines::say` does), `{aliases}` (the short names of the shipped model list), `{default_model}` (the name of the built-in default) and
+/// `{request_limit}` (the limit of a start request in bytes, issue 1331).
 fn fill(text: &str) -> String {
     if !text.contains('{') {
         return text.to_string();
@@ -106,6 +107,10 @@ fn fill(text: &str) -> String {
         .replace(
             "{default_model}",
             &render::model_name(models::DEFAULT_MODEL_ID),
+        )
+        .replace(
+            "{request_limit}",
+            &crate::tables::group_digits(harness_protocol::direct::MAX_REQUEST_BYTES as u64),
         )
 }
 
@@ -178,8 +183,8 @@ const TARGET_NEW_REPO: &str = "Create the CodeCommit repository <name> first, th
 const TARGET_S3_ONLY: &str = "Receive code only as a zip in your AWS account, without a repository. Fetch it with ham pull <runId> or ham clone <runId>.";
 const OPT_DIRECT: &str =
     "Start the run with the coding agent directly; --direct is required on every start line.";
-const OPT_PROMPT: &str =
-    "Give your prompt here when it starts with a dash or equals a command name.";
+const OPT_PROMPT: &str = "Give your prompt here when it starts with a dash or equals a command name. --prompt - reads the prompt from standard input, to its end.";
+const OPT_PROMPT_FILE: &str = "Read the prompt from this file, for a prompt longer than one command-line argument can be (131,072 bytes on Linux). The limit is the request's: {request_limit} bytes, quotes, backslashes and line breaks counting twice. Not with a prompt word, --prompt or --text.";
 const OPT_BASE: &str = "Start --repo from this repository branch instead of its default branch.";
 const OPT_MODEL: &str = "Choose an id or alias ({aliases}) listed by ham models. The default is default_model when set, then the stage's own default model for a run on the default engine, otherwise {default_model}.";
 const OPT_RULES: &str = "Send a rule folder or one .md file instead of ~/.config/ham/rules/.";
@@ -338,9 +343,10 @@ const TARGETS: [(&str, &str); 3] = [
 ];
 
 /// The options of a run, as option rows. `ham continue` takes them except `--new-repo`, `--base`, `--direct` and `--check`.
-const RUN_OPTIONS: [(&str, &str); 36] = [
+const RUN_OPTIONS: [(&str, &str); 37] = [
     ("--direct", OPT_DIRECT),
     ("--prompt <text>", OPT_PROMPT),
+    ("--prompt-file <path>", OPT_PROMPT_FILE),
     ("--base <ref>", OPT_BASE),
     ("--model <id|alias>", OPT_MODEL),
     ("--rules <path>", OPT_RULES),

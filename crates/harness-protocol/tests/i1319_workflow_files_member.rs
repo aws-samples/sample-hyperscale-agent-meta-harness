@@ -2,7 +2,7 @@
 //! start request gains the optional `deliveryWorkflowFiles`: only `true` is ever sent (the user's `run.delivery_workflow_files`) and
 //! stored (control-api writes the member, else the stage's `HAMH_DELIVERY_WORKFLOW_FILES`). Absent, the default, every request and stored
 //! request is byte for byte the one of the version before. A worker image that predates the member refuses a stored request that holds it,
-//! so the image table's newest row (1.86.0) reads it and the rows before it (1.85.0, which release 5.66 published without it) do not.
+//! so the image table's rows from 1.86.0 on read it (1.87.0, the newest, keeps the request list of 1.86.0) and the rows before it (1.85.0, which release 5.66 published without it) do not.
 
 #![allow(clippy::unwrap_used)]
 
@@ -44,7 +44,7 @@ fn i1319_the_newest_image_row_reads_the_member_and_the_row_of_1_85_0_does_not() 
         "the image of this build reads every member: {:?}",
         unread_request(&stored, this_build())
     );
-    assert_eq!(this_build().protocol, "1.86.0");
+    assert_eq!(this_build().protocol, "1.87.0");
     let older = row_of("1.85.0").unwrap();
     assert!(
         unread_request(&stored, older)

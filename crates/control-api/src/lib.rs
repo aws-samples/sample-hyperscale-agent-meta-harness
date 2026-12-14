@@ -15,6 +15,8 @@
 //! run from the code the stopped run delivered, with the stopped run's request and a continuation paragraph on the prompt.
 //! `admission` is the look at the stage's deploy lock before a run is created: a stage that is being updated answers a start with 409
 //! `stage-updating` and `Retry-After`.
+//! `stage_reads` wraps the execution client of the Lambda (issue 1329): the start's Parameter Store reads (the deployment, the Instances runtime
+//! parameter, the deploy lock) are tried again with jittered backoff inside the request and kept briefly in the container.
 //! `version` is the backend's version (the root `VERSION` file that `build.rs` embeds) with the header that carries it on every answer;
 //! `version_check` is the shape check `build.rs` shares with the library.
 
@@ -44,6 +46,7 @@ pub mod retry;
 pub mod run_index;
 pub mod search;
 pub mod snapshot;
+pub mod stage_reads;
 pub mod tags;
 pub mod transcript;
 pub mod version;

@@ -136,14 +136,11 @@ Owned by `scripts/AGENTS.md`, which documents each wrapper's user-facing contrac
   image protocol is not recorded (the run started before the protocol was recorded), or is older than `OLDEST_PROTOCOL` (the oldest row of `harness_protocol::image_rows`) or newer than the `version` of `crates/harness-protocol/Cargo.toml` of the tree (`reason=guard wait=yes`, `run <id>
   is pinned to v<N>, whose worker the stage can no longer serve; wait until it ends, then deploy again`), and a Run item it cannot read (`reason=pin-unknown wait=no`); the
   `new-runs` refusal of a lock with `starts=yes` comes first and stays until the default flips. Every other run gets its pin line (with `worker protocol <P>` when the item
-  records one). A new worker runtime version is then made in two passes of the runtimes stack: the first with the CDK context `liveVersions` (each runtime's `live` stays on
-  the version it serves), then `write_protocol` writes `PROTOCOL_PARAM` (`/hamh/<stage>/<runtime>-protocol/v<N>`, create-only, tagged; another value already there stops
-  the deploy, step `protocol`) and `v<N>` is made READY, then the second pass moves `live`. Every deploy (the first of a stage and a plain update too) writes the
+  records one). A new worker runtime version is then made in the two passes of `deploy_runtimes` (issue 1343, below): after the READY wait between them
+  `write_protocol` writes `PROTOCOL_PARAM` (`/hamh/<stage>/<runtime>-protocol/v<N>`, create-only, tagged; another value already there stops
+  the deploy, step `protocol`) and `v<N>` is made READY (`make_version_before_live`), then the second pass moves `live`. Every deploy (the first of a stage and a plain update too) writes the
   parameter of the version `live` serves in `version_endpoints` when no deploy wrote it (create-only), so every worker runtime version it makes has its record. The guard
   judges a pinned image on the runtime the run uses (`run_runtime`: the Agent item's `compute`, `instances` or else the microVM runtime). A plain deploy keeps its refusal, its lines and its reads.
-  `--check-guard --allow-active-runs` answers `DEPLOY-GUARD PASS stage=<s> running=<n>` or `DEPLOY-FAIL guard <the refusal>`. Tests: the `test_i1247_` cases of
-  `scripts/tests/test_deploy.py` (the fake AgentCore models runtime versions with `versions.json`, `live` held by the context, and images the repository expired with
-  `images-gone.json`).
 - `runtime_pins.py` (issue 1247): the words of the deploy guard's report, what a new worker runtime version does to a running run's pin (`pin_line`: a `v<N>` pin stays on version N
   and the deploy keeps it, `live` and `DEFAULT` take the new version at the run's next session, no pin means no session yet, any other name is an endpoint the deploy does not keep;
   `unread_line`: pin unknown with a short reason that carries no `DEPLOY-` marker word; `more_line`; `pin_of` reads the two members of a `get-item` answer). It reads `v<N>` by the rule

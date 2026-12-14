@@ -26,7 +26,7 @@ const REMOVED: [&str; 3] = [
 ];
 
 /// The kill switches of Codex as lines of the written file (`<leaf key> = <value>`, under its table) and the dotted key the refusal names.
-const SWITCH_LINES: [(&str, &str); 15] = [
+const SWITCH_LINES: [(&str, &str); 16] = [
     ("model_provider", "model_provider = \"amazon-bedrock\""),
     ("approval_policy", "approval_policy = \"never\""),
     ("sandbox_mode", "sandbox_mode = \"danger-full-access\""),
@@ -47,6 +47,7 @@ const SWITCH_LINES: [(&str, &str); 15] = [
         "features.skill_mcp_dependency_install",
         "skill_mcp_dependency_install = false",
     ),
+    ("features.plugins", "plugins = false"),
     ("skills.bundled.enabled", "enabled = false"),
 ];
 

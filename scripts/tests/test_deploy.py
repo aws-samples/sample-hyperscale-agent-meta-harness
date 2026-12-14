@@ -566,10 +566,26 @@ if args[:2] == ["cdk", "deploy"]:
                     return e.get("runtimePlatform") or "V1"
                 except (OSError, KeyError, StopIteration, ValueError):
                     return "V1"
-            state = {"image": image, "environmentVariables": env, "platformVersion": entry_platform()}
-            if os.environ.get("FAKE_RUNTIME_PENDING"):
+            state = {"image": image, "environmentVariables": env, "platformVersion": entry_platform(), "revision": rev}
+            # Issue 1343: with versions.json a pass that makes no new version leaves the runtime as it was (no operation, so no UPDATING reads); the
+            # pending reads and the end status apply to the pass that makes a version. Without versions.json, the pass after one that held a new runtime
+            # without `live` (liveVersions `none`) with the same configuration is the deploy's second pass, which changes only the endpoint: the runtime keeps
+            # the status the first pass gave it.
+            vp = os.path.join(st, "versions.json")
+            unchanged = os.path.exists(vp) and json.load(open(vp)).get(rid, {}).get("key") == json.dumps([image, rev, env], sort_keys=True)
+            ctx = [a.split("=", 1)[1] for i, a in enumerate(args) if i and args[i - 1] == "-c" and a.startswith("liveVersions=")]
+            held_now = json.loads(ctx[0]).get("WorkerPython") if ctx else None
+            rp = os.path.join(st, "runtime-" + rid)
+            prior = json.load(open(rp)) if os.path.exists(rp) else {}
+            second = (prior.get("heldWithoutLive") and held_now not in (None, "none")
+                      and all(prior.get(k) == state[k] for k in ("image", "environmentVariables", "platformVersion", "revision")))
+            if second:
+                state = {k: v for k, v in prior.items() if k != "heldWithoutLive"}
+            if held_now == "none":
+                state["heldWithoutLive"] = True
+            if os.environ.get("FAKE_RUNTIME_PENDING") and not unchanged and not second:
                 state["pending"] = int(os.environ["FAKE_RUNTIME_PENDING"])
-            if os.environ.get("FAKE_RUNTIME_ENDS"):
+            if os.environ.get("FAKE_RUNTIME_ENDS") and not unchanged and not second:
                 state["ends"] = os.environ["FAKE_RUNTIME_ENDS"]
             json.dump(state, open(os.path.join(st, "runtime-" + rid), "w"))
             # Issue 774 review: FAKE_STACK_MOVES_LIVE=1: the stack's own `live` endpoint (CfnRuntimeEndpoint) is updated in this stack and ends READY, as it
@@ -583,7 +599,6 @@ if args[:2] == ["cdk", "deploy"]:
                     json.dump(leps, open(lp, "w"))
             # Issue 1247: with versions.json (a test creates it) a runtime configuration that differs from the last one is a new version; `live` serves it
             # unless the deploy holds `live` at a version (the context liveVersions), and the stack outputs the version it made (WorkerPythonVersion).
-            vp = os.path.join(st, "versions.json")
             if os.path.exists(vp):
                 vs = json.load(open(vp))
                 r = vs.setdefault(rid, {"n": 0, "images": {}, "key": None})
@@ -599,10 +614,12 @@ if args[:2] == ["cdk", "deploy"]:
                 held = json.loads(ctx[0]).get("WorkerPython") if ctx else None
                 ep = os.path.join(st, "endpoints-" + rid + ".json")
                 eps = json.load(open(ep)) if os.path.exists(ep) else {}
-                eps["live"] = {"liveVersion": held or made, "status": "READY"}
                 eps["DEFAULT"] = {"liveVersion": made, "status": "READY"}
+                # Issue 1343: `none` holds a runtime without `live` without one (the template leaves the endpoint out), so no live is written.
+                if held != "none":
+                    eps["live"] = {"liveVersion": held or made, "status": "READY"}
+                    open(os.path.join(st, "order.log"), "a").write(json.dumps({"n": time.time_ns(), "what": "live " + (held or made)}) + "\n")
                 json.dump(eps, open(ep, "w"))
-                open(os.path.join(st, "order.log"), "a").write(json.dumps({"n": time.time_ns(), "what": "live " + (held or made)}) + "\n")
     if name == f"{p}-runtimes" and os.environ.get("HAMH_COMPUTE_INSTANCES") == "on":
         # The capacity provider exists in both phases; the second runtime only with the image, on the provider, with no network configuration.
         provider = f"arn:aws:bedrock-agentcore:us-west-2:__ZERO_ACCOUNT__:capacity-provider/{provider_name}-cp1abcdefg"
@@ -897,7 +914,11 @@ class DeployCase(unittest.TestCase):
         self.assertRegex(self.last(proc), rf"^DEPLOY-PASS stage=direct digest=[0-9a-f]{{12}} sourceTree={st[:12]}$")
         calls = self.deploys()
         names = [c["args"][2] for c in calls]
-        self.assertEqual(names, [f"hamh-direct-{n}" for n in STACKS] * 2)
+        # Issue 1343: the image pass deploys the runtimes stack twice: pass 1 makes the runtime without `live`, the deploy waits for its version READY, and
+        # pass 2 makes `live` on it.
+        image_pass = [f"hamh-direct-{n}" for n in STACKS]
+        image_pass.insert(image_pass.index("hamh-direct-runtimes"), "hamh-direct-runtimes")
+        self.assertEqual(names, [f"hamh-direct-{n}" for n in STACKS] + image_pass)
         for c in calls:
             self.assertIn("--exclusively", c["args"])
             self.assertIn("--require-approval", c["args"])

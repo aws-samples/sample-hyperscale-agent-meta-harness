@@ -22,7 +22,7 @@ use crate::handler::{
 use crate::input;
 use ham_core::run_index::{
     BACKFILL_MAX_PAGES, BACKFILL_MAX_WRITES, BackfillReport, FILTER_FILL, FILTER_MAX_PAGES,
-    RunFilter, RunIndexItem, RunRow, RunRowsPage,
+    MESSAGES_QUERY, RowMessages, RunFilter, RunIndexItem, RunRow, RunRowsPage,
 };
 use harness_protocol::common::parse_utc_unix;
 use harness_protocol::direct::DIRECT_AGENT_ID;
@@ -264,6 +264,51 @@ async fn enrich_active<S: Store>(
     }
 }
 
+/// Issue 1325: the messages of each non-probe row (one Query of the run's message items and its control item, as `GET
+/// /v1/runs/{runId}/messages` reads them), [`TAIL_WIDTH`] runs at a time, until `deadline`. Each message is cut down to its state
+/// ([`RowMessages`]: no text and no history), so the rows of a page stay within one Lambda answer however long the messages are. A row whose
+/// run has no message, whose read failed or that the deadline left unread has no `messages` member; a failure and the deadline add a
+/// diagnostic.
+async fn attach_messages<S: Store>(
+    store: &S,
+    rows: &mut [RunRow],
+    logs: &mut Vec<String>,
+    deadline: Instant,
+) {
+    let wanted: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.summary.is_probe())
+        .map(|(i, _)| i)
+        .collect();
+    for chunk in wanted.chunks(TAIL_WIDTH) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let ids: Vec<String> = chunk
+            .iter()
+            .map(|i| rows[*i].summary.run_id.clone())
+            .collect();
+        let reads = ids.iter().map(|id| store.message_list(id)).collect();
+        let results = if left.is_zero() {
+            None
+        } else {
+            tokio::time::timeout(left, join_bounded(reads, TAIL_WIDTH))
+                .await
+                .ok()
+        };
+        let Some(results) = results else {
+            logs.push("messages of the remaining runs skipped: time budget reached".into());
+            return;
+        };
+        for (i, page) in chunk.iter().copied().zip(results) {
+            match page {
+                Ok(p) if !p.messages.is_empty() => rows[i].messages = Some(RowMessages::of(&p)),
+                Ok(_) => {}
+                Err(e) => logs.push(format!("messages of run {}: {e}", rows[i].summary.run_id)),
+            }
+        }
+    }
+}
+
 fn unindexed(rows: &[RunRow]) -> u32 {
     u32::try_from(
         rows.iter()
@@ -350,6 +395,10 @@ pub async fn list_rows<S: Store, B: Blobs, E: Execution>(
         }
     }
     enrich_active(store, &mut rows, &mut logs, started + budgets.total).await;
+    // Issue 1325: each row's messages as the ledger holds them, only for a list asked with `messages=1` (`ham runs --json`).
+    if req.query.get(MESSAGES_QUERY).is_some_and(|v| v == "1") {
+        attach_messages(store, &mut rows, &mut logs, started + budgets.total).await;
+    }
     let unindexed = if index_ok { unindexed_rows } else { 0 };
     let (resp, _) = json(
         200,

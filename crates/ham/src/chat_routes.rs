@@ -121,6 +121,9 @@ impl<P: ControlPlane> Api<P> {
         for part in [
             Some(filter.to_query()).filter(|q| !q.is_empty()),
             token.map(|t| format!("nextToken={}", percent_encode(t))),
+            // Issue 1325: each run's messages, for `ham runs --json`.
+            self.rows_with_messages
+                .then(|| format!("{}=1", ham_core::run_index::MESSAGES_QUERY)),
         ]
         .into_iter()
         .flatten()

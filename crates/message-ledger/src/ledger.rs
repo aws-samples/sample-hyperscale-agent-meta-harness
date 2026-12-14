@@ -555,11 +555,12 @@ impl<T: Table, C: Clock> Ledger<T, C> {
     /// text is the one that was stored when the user sent the message; the order is the order the messages were admitted in; the answer
     /// stays within [`MAX_HISTORY_TEXT_BYTES`] ([`bound_history_with`]: whole messages, the oldest cut first and counted).
     ///
-    /// Only the state `delivered` counts as delivered. A message that was handed to a worker and has no report of its delivery
-    /// (`dispatching`, or `delivery-unknown` once the session after it has reported itself or the run closed) may have reached an
-    /// engine: the answer names it apart, as unconfirmed, with its stored text. A message that is pending or held is still to be
-    /// delivered or confirmed, and one that was withdrawn, rejected, superseded or failed reached no engine: these are in neither
-    /// part.
+    /// Only the state `delivered` counts as delivered, and only when the run did not mark the message not read. A delivered message
+    /// the run marked not read (`MessageOutcome::NotRead`, its `detail`; issue 1325), and a message that was handed to a worker and
+    /// has no report of its delivery (`dispatching`, or `delivery-unknown` once the session after it has reported itself or the run
+    /// closed), may have reached an engine unread: the answer names it apart, as unconfirmed, with its stored text, and leaves it out
+    /// of `messages`. A message that is pending or held is still to be delivered or confirmed, and one that was withdrawn, rejected,
+    /// superseded or failed reached no engine: these are in neither part.
     ///
     /// One query of the run's message items. It writes nothing and takes no generation and no session, so it moves no message, makes no
     /// control item and replaces no incarnation of agentd.
@@ -575,6 +576,15 @@ impl<T: Table, C: Clock> Ledger<T, C> {
         let mut unconfirmed = Vec::new();
         for m in messages {
             match m.state {
+                // Issue 1325: a delivered message the run named not read (`MessageOutcome::NotRead`, its `detail`) is told to a later
+                // session as one whose delivery is not confirmed, so the user's words stay and are not taken for read.
+                MessageState::Delivered if m.detail.is_some() => {
+                    unconfirmed.push(UnconfirmedMessage {
+                        message_id: m.message_id,
+                        seq: m.seq,
+                        text: m.text,
+                    });
+                }
                 MessageState::Delivered => delivered.push(DeliveredMessage {
                     message_id: m.message_id,
                     seq: m.seq,
@@ -1323,6 +1333,15 @@ impl<T: Table, C: Clock> Ledger<T, C> {
         outcome: &MessageOutcome,
     ) -> Result<OutcomeResponse, LedgerError> {
         check_ids(generation, epoch)?;
+        // Issue 1325: the run's sentence is the mark of a message not read; a blank one would mark the record with nothing to show.
+        if let MessageOutcome::NotRead { detail } = outcome
+            && detail.trim().is_empty()
+        {
+            return Err(Refusal::BadInput(
+                "detail of not-read is the run's sentence and must not be blank".into(),
+            )
+            .into());
+        }
         if let MessageOutcome::Rejected { reason } = outcome
             && !reason.agent_may_set()
         {
@@ -1405,6 +1424,25 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                         return Ok(answered(&old));
                     }
                     _ => return Err(bad("reported as failed").into()),
+                },
+                MessageOutcome::NotRead { detail } => match old.state {
+                    // Issue 1325: the prompt went out and the engine never reached the message. It stays delivered in its turn; the run's
+                    // sentence is its mark (`detail`). Asking again is answered without a write.
+                    MessageState::Delivered if own_claim && old.detail.is_some() => {
+                        if !current {
+                            return Err(Refusal::StaleAttempt.into());
+                        }
+                        return Ok(answered(&old));
+                    }
+                    MessageState::Delivered if own_claim => {
+                        if !current {
+                            return Err(Refusal::StaleAttempt.into());
+                        }
+                        new.detail = Some(detail.chars().take(MAX_DETAIL_CHARS).collect());
+                        new.updated_at = now.rfc3339.clone();
+                    }
+                    MessageState::Delivered => return Err(Refusal::StaleAttempt.into()),
+                    _ => return Err(bad("reported as not read").into()),
                 },
                 MessageOutcome::Released => match old.state {
                     MessageState::Dispatching if own_claim => {

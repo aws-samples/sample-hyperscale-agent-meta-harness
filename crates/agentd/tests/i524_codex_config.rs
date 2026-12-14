@@ -39,7 +39,7 @@ fn expected(c: &EmitContext) -> Value {
         "analytics": { "enabled": false },
         "feedback": { "enabled": false },
         "otel": { "exporter": "none", "metrics_exporter": "none", "trace_exporter": "none", "log_user_prompt": false },
-        "features": { "remote_plugin": false, "apps": false, "skill_mcp_dependency_install": false },
+        "features": { "remote_plugin": false, "apps": false, "skill_mcp_dependency_install": false, "plugins": false },
         "skills": { "bundled": { "enabled": false } },
         "projects": projects,
     })

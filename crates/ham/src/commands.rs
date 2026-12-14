@@ -1084,6 +1084,10 @@ pub async fn cmd_message_status<P: ControlPlane>(
     for m in &page.messages {
         let words = if held {
             ham_core::messages::held_status_line(Some(engine), m, page.epoch_no)
+        } else if ham_core::messages::record_note(m).is_some() {
+            // Issue 1325: a delivered message the run's end marked not read (the outcome `not-read`) says never sent with the run's
+            // sentence, as `ham watch` and `ham runs --json` say it.
+            ham_core::messages::shown_line(Some(engine), m, page.epoch_no, None)
         } else {
             ham_core::messages::status_line_for(Some(engine), m, page.epoch_no)
         };

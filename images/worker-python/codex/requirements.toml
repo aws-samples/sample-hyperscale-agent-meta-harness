@@ -8,6 +8,9 @@ check_for_update_on_startup = false
 # An empty list allows only the web search mode "disabled": no search request leaves the session.
 allowed_web_search_modes = []
 
+# The app-server's remote-control loop, a login check with the vendor's backend every second (issue 1337); false also refuses a request to turn it on.
+allow_remote_control = false
+
 [feedback]
 # The /feedback command, which uploads a session report.
 enabled = false

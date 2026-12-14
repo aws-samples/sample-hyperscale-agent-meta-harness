@@ -346,6 +346,21 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
   rollback and the like: exit 7, look in the console or `--teardown`). A lease that records a running or a finished build of the same inputs (`attach` or `finish`) is attached to or read first,
   whatever the stacks say; only without one does the state refuse a run. `--preflight-only` on a deployed stage prints what it found and exits 0 before anything is installed or configured. A
   retry says the command that retries (`./setup.sh --full` or `--update`).
+- The one `broken` state an update recovers (issue 1343; `pf_runtimes_recoverable` and its `pf_rt_*` readers in `preflight.sh`, `full_runtimes_recover` in `full.sh`): the stage's
+  own runtimes stack `hamh-<stage>-runtimes` in `UPDATE_ROLLBACK_FAILED`, with the stage's `project` and `stage` tags, while every other stack of the stage is complete. Only
+  `--update` reads it, right after `pf_stage`, read-only: the failed resources (`describe-stack-events`, the `UPDATE_FAILED` events since the stack's last
+  `UPDATE_ROLLBACK_IN_PROGRESS`), the runtimes (`<Name>RuntimeId` outputs, `get-agent-runtime` without a version) and the skip rule (`pf_rt_skips`); the stage then reads as
+  its other stacks say. The plan, `--dry-run` and `--preflight-only` print `The update would first recover the stack ...` (`pf_rt_would`, the last lines of `full_plan`, so a dry run still ends right after the plan and before the question) and change nothing. After the
+  update's yes and `full_state_begin`, before the lock and the runner: a wait while a runtime's newest version is CREATING, UPDATING or DELETING (`HAMH_SETUP_STACK_LOOKS`
+  looks, a pause apart; still busy after the last: exit 7, nothing changed), one `cloudformation continue-update-rollback`, a wait while the stack is `*_IN_PROGRESS` (the
+  same looks, then exit 6), `UPDATE_ROLLBACK_COMPLETE` goes on with `pf_stage` again, `UPDATE_ROLLBACK_FAILED` again is exit 5. Each end is one sentence with the stack, its
+  status, the blocking resource (logical id, type, reason) and the next step. The skip rule: by default nothing; only a `live` endpoint resource
+  (`AWS::BedrockAgentCore::RuntimeEndpoint`, logical id `<Name>Live`) that `get-agent-runtime-endpoint` answers READY on the stack's `<Name>Version` output, the
+  version the stage served before the failed update, is passed to `--resources-to-skip`, and each one is named with that reason. Every other stack of the stage in a
+  failed state, or a runtimes stack without the stage's tags, keeps the refusal above. A settings record at `status=deploying` (the failed update's) is named in one sentence
+  (`pf_rt_record_words`, in the plan and after the recovery) and left to the deploy, which writes it again with this update's settings and `status=deployed` at its end;
+  so the retry the failed update names (`You run ./setup.sh --update to retry`) works on the stage it left. The recovery runs with the caller's credentials in setup's own process, so the
+  runner's table (`infra/setup-runner-policy.json`) does not change. Tests: `scripts/tests/test_setup_i1343_runtimes_recovery.py`.
 - A stack of the stage in `REVIEW_IN_PROGRESS` is not being changed: a change set made it and was never executed (a deploy that ended between its two steps can leave
   it so), and the tool that deploys the stage reads such a stack as one that does not exist yet and makes it with its next deploy. `pf_stage` reads each such stack
   once (`pf_stage_review`, with `rn_stack_in_review <stack> read`, and only a name with the stage's own prefix). One that holds no resource is not made yet: its row
@@ -664,6 +679,11 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
   alone. The local route (`--build-on local`) compiles both in one cargo run (`BUILD_ADMIN=1`, set by `full_local_flow`; `--build` of the client-only setup builds the client alone). `--status` prints
   `operator tool:` with its path or that it is missing; `--doctor` prints `PASS operator-tool` when `--version` of the file under the client's folder runs, `FAIL operator-tool` when it does not, and
   `WARN operator-tool` (not a failure) when there is none.
+- The client `--doctor` checks and `--status` names (issue 1328; `stage_pick_client`, which both call before `status_client`, and `doctor_client_line` of `status.sh`; tests `scripts/tests/test_setup_i1328_doctor_client.py`): `--prefix`, else the folder the receipt
+  records (`bindir`) when it holds this system's client, else the client the PATH finds first, else `PREFIX/bin`. It sets `DEST`, so the endpoint check, the operator tool (`status_admin`, beside
+  the client) and the client's own doctor speak about that client, and `run_doctor` prints `Client checked: <path> (<first line of its --version>)` before the client's doctor lines. It reads the receipt and writes nothing.
+  `stage_client_warnings` adds a warning, which changes no exit code, when the receipt's `bindir` holds no client of this system (`the receipt of this stage names <folder> as the folder of the client, and it holds no ham of this system: the client checked is <path>`)
+  and when `command -v ham` is another program than the client checked (`another ham, <path>, starts first on your PATH, and the client checked is <path>. Run <path>, or put <folder> before <folder> on your PATH.`, the words of `full.sh`); `--doctor` prints each as `WARN client <words>`, `--status` as `  warning:  <words>` after its `client:` line.
 - `client_check.py <macho-arm64|elf-x86_64|elf-aarch64> <file>` prints `OK <kind> <facts>` (exit 0) or `FAIL <code>: <reason>` (exit 1). For `macho-arm64` it requires a thin arm64 executable
   with an `LC_CODE_SIGNATURE` whose SHA-256 page hashes match the file (Apple Silicon kills an unsigned or altered arm64 binary at launch; the zig linker signs ad hoc). For the ELF kinds it
   requires a 64-bit little-endian executable of the right machine with no program interpreter, so the musl builds start on any Linux. Standard library, Python 3.7 or later.

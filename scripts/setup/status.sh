@@ -46,6 +46,54 @@ status_client() {
   fi
 }
 
+# stage_pick_client (issue 1328): the client `--status` names and `--doctor` checks (both call it before status_client), so a machine with two installs is
+# never judged by the wrong one and the two commands name the same client. In this order: the folder of
+# --prefix (as before); else the folder the receipt of this stage records (`bindir`, written by the full setup) when it holds this system's client; else the
+# client the PATH finds first; else the default prefix. It sets DEST, so ham_now gives that client to status_client: the endpoint check, the operator tool
+# (status_admin looks beside it) and the client's own doctor all speak about that one client. It reads the receipt and writes nothing. A receipt folder it
+# passes over because it holds no client of this system is kept in STAGE_PICK_SKIPPED for stage_client_warnings.
+STAGE_PICK_SKIPPED=""
+stage_pick_client() {
+  local rp found
+  STAGE_PICK_SKIPPED=""
+  [ -z "${PREFIX_OPT:-}" ] || return 0
+  st_init "$ACCOUNT" "$REGION" "$STAGE"
+  st_load
+  rp=$(st_get bindir)
+  found=$(client_on_path)
+  if [ -n "$rp" ] && [ -x "$rp/$HAMH_CLIENT_BIN" ] && is_current_client "$rp/$HAMH_CLIENT_BIN"; then
+    DEST=$rp/$HAMH_CLIENT_BIN
+  else
+    STAGE_PICK_SKIPPED=$rp
+    [ -z "$found" ] || DEST=$found
+  fi
+}
+
+# stage_client_warnings (issue 1328): after status_client, one line per fact about the pick that a person should see, as the words of a warning (no exit
+# code changes): the receipt names a folder that holds no client of this system (stage_pick_client fell back), and another program of the client's name
+# starts first on the PATH than the client checked (the words of the warning full.sh prints when it installs). `--doctor` prints each as `WARN client`,
+# `--status` as `  warning:  `.
+stage_client_warnings() {
+  local first checked=${STATUS_CLIENT_BIN:-}
+  if [ -n "$STAGE_PICK_SKIPPED" ]; then
+    printf '%s\n' "the receipt of this stage names $STAGE_PICK_SKIPPED as the folder of the client, and it holds no $HAMH_CLIENT_BIN of this system: the client checked is ${checked:-none, no client was found}"
+  fi
+  [ -n "$checked" ] || return 0
+  first=$(command -v "$HAMH_CLIENT_BIN" 2>/dev/null || true)
+  if [ -n "$first" ] && [ "$first" != "$checked" ]; then
+    printf '%s\n' "another $HAMH_CLIENT_BIN, $first, starts first on your PATH, and the client checked is $checked. Run $checked, or put $(dirname "$checked") before $(dirname "$first") on your PATH."
+  fi
+  return 0
+}
+
+# doctor_client_line <client>: the line `Client checked: <path> (<the first line its --version prints>)` that comes before the client's own doctor lines.
+doctor_client_line() {
+  local ver
+  ver=$("$1" --version 2>/dev/null | head -1)
+  [ -n "$ver" ] || ver="it printed no version"
+  say "Client checked: $1 ($ver)"
+}
+
 # status_admin: where the operator tool is: the file beside the installed client. Sets STATUS_ADMIN_BIN to its path, or to nothing when there is none.
 STATUS_ADMIN_BIN=""
 status_admin() {
@@ -172,7 +220,7 @@ status_research() {
 }
 
 run_status() {
-  local state code=0 lease build_id build_status phase retained failed_phase failed_detail last unfinished running
+  local state code=0 lease build_id build_status phase retained failed_phase failed_detail last unfinished running line
   pf_region
   pf_profile
   pf_aws_cli
@@ -243,6 +291,7 @@ run_status() {
   else
     say "  runner:   not installed"
   fi
+  stage_pick_client
   status_client
   case $STATUS_CLIENT_STATE in
     missing) say "  client:   not installed on this machine" ;;
@@ -250,6 +299,11 @@ run_status() {
     matches) say "  client:   installed at $STATUS_CLIENT_BIN; its endpoint matches $STATUS_COMPARE_LABEL" ;;
     differs) say "  client:   installed at $STATUS_CLIENT_BIN; its endpoint points to another stage (${STATUS_CLIENT_ENDPOINT})" ;;
   esac
+  while IFS= read -r line; do
+    [ -z "$line" ] || say "  warning:  $line"
+  done <<EOF
+$(stage_client_warnings)
+EOF
   status_admin
   if [ -n "$STATUS_ADMIN_BIN" ]; then
     say "  operator tool: installed at $STATUS_ADMIN_BIN"
@@ -322,6 +376,7 @@ run_doctor() {
   fi
   status_research
   [ -z "$STATUS_RESEARCH_WORDS" ] || say "$STATUS_RESEARCH_LEVEL research $STATUS_RESEARCH_WORDS"
+  stage_pick_client
   status_client
   case $STATUS_CLIENT_STATE in
     missing) say "FAIL client is not installed on this machine"; bad=1 ;;
@@ -335,6 +390,11 @@ run_doctor() {
       fi
       bad=1 ;;
   esac
+  while IFS= read -r line; do
+    [ -z "$line" ] || say "WARN client $line"
+  done <<EOF
+$(stage_client_warnings)
+EOF
   status_admin
   if [ -n "$STATUS_ADMIN_BIN" ]; then
     if "$STATUS_ADMIN_BIN" --version >/dev/null 2>&1; then
@@ -353,6 +413,7 @@ run_doctor() {
   status_unkept "WARN setting " ": the stage runs it and does not keep it; the next ./setup.sh --update without it takes it off"
   bin=$STATUS_CLIENT_BIN
   if [ -n "$bin" ]; then
+    doctor_client_line "$bin"
     out=$("$bin" doctor 2>&1)
     rc=$?
     while IFS= read -r line; do

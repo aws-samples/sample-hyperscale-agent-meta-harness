@@ -52,6 +52,9 @@ pub const FILTER_MAX_PAGES: usize = 10;
 pub const BACKFILL_MAX_WRITES: usize = 40;
 /// One backfill call reads at most this many pages of 100 runs.
 pub const BACKFILL_MAX_PAGES: usize = 5;
+/// Issue 1325: the query word of `GET /v1/runs` that asks for each run's messages (`messages=1`, [`RunRow::messages`]). A stage that predates
+/// it ignores the word, as it ignores every query word it does not know, and sends rows without the member.
+pub const MESSAGES_QUERY: &str = "messages";
 /// The sort-key prefix of the search items.
 pub const SEARCH_PREFIX: &str = "SRCH#";
 /// The `nameSource` of a name the utility model wrote and the judge accepted (stored by `name-run`).
@@ -414,6 +417,16 @@ pub struct RunRow {
     /// value of another form, and from a backend that predates the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_sha: Option<String>,
+    /// Issue 1325: the run's messages as the control plane holds them, only when the list was asked with [`MESSAGES_QUERY`] and the run has
+    /// a message; absent otherwise, when the read failed or did not fit the list's time, and from a backend that predates the member. Each
+    /// message is cut down to its state ([`RowMessages`]: no text, no history), so a page of rows stays within one Lambda answer. Read
+    /// with `lenient`, so a value of another form is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub messages: Option<RowMessages>,
     /// The prompt head the server matched `q` against. Never sent.
     #[serde(skip)]
     search_text: String,
@@ -435,6 +448,7 @@ impl PartialEq for RunRow {
             && self.tags == other.tags
             && self.tags_from_parent == other.tags_from_parent
             && self.base_sha == other.base_sha
+            && self.messages == other.messages
     }
 }
 
@@ -501,6 +515,7 @@ impl RunRow {
             tags: None,
             tags_from_parent: None,
             base_sha: None,
+            messages: None,
             search_text: String::new(),
         };
         if let Some(i) = item {
@@ -579,6 +594,93 @@ fn is_false(b: &bool) -> bool {
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+/// Review of issue 1325: one message of a run as a row of the run list carries it ([`RowMessages`]): what the client's words of its state
+/// read and nothing of the user's text. `MessageView` holds the text (up to 256 KiB a message) and the history, and a run can hold 4 MiB
+/// of messages, so the list carries this view instead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowMessage {
+    pub message_id: String,
+    pub seq: u32,
+    pub mode: harness_protocol::messages::MessageMode,
+    pub state: harness_protocol::messages::MessageState,
+    /// The number of the session it was written to.
+    pub epoch_no: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<harness_protocol::messages::RejectReason>,
+    /// Why it failed (at most `MAX_DETAIL_CHARS` characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_turn: Option<u32>,
+}
+
+/// Review of issue 1325: the messages of a run as a row of `GET /v1/runs?messages=1` carries them: each cut down to [`RowMessage`], and the
+/// number of the run's current session (`MessagesPage::epoch_no`), which the words of a held message read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowMessages {
+    pub messages: Vec<RowMessage>,
+    pub epoch_no: u32,
+}
+
+impl RowMessages {
+    /// The cut-down view of a page the ledger listed.
+    pub fn of(page: &harness_protocol::messages::MessagesPage) -> Self {
+        Self {
+            messages: page
+                .messages
+                .iter()
+                .map(|m| RowMessage {
+                    message_id: m.message_id.clone(),
+                    seq: m.seq,
+                    mode: m.mode,
+                    state: m.state,
+                    epoch_no: m.epoch_no,
+                    reason: m.reason,
+                    detail: m.detail.clone(),
+                    delivered_turn: m.delivered_turn,
+                })
+                .collect(),
+            epoch_no: page.epoch_no,
+        }
+    }
+
+    /// A page of `run_id` with these messages, for the client's words of each state (`messages::shown_json`): no text, no history and
+    /// no times, which those words never read.
+    pub fn page(&self, run_id: &str) -> harness_protocol::messages::MessagesPage {
+        use harness_protocol::messages::{Admission, MessageView, MessagesPage};
+        MessagesPage {
+            run_id: run_id.to_string(),
+            messages: self
+                .messages
+                .iter()
+                .map(|m| MessageView {
+                    message_id: m.message_id.clone(),
+                    seq: m.seq,
+                    mode: m.mode,
+                    state: m.state,
+                    text: String::new(),
+                    epoch: None,
+                    epoch_no: m.epoch_no,
+                    reason: m.reason,
+                    detail: m.detail.clone(),
+                    delivered_turn: m.delivered_turn,
+                    confirms: None,
+                    superseded_by: None,
+                    accepted_at: String::new(),
+                    updated_at: String::new(),
+                    history: Vec::new(),
+                })
+                .collect(),
+            admission: Admission::Open,
+            epoch: None,
+            epoch_no: self.epoch_no,
+            watermark: u32::try_from(self.messages.len()).unwrap_or(u32::MAX),
+        }
+    }
 }
 
 /// `GET /v1/runs` answer: rows, the token of the next page, and whether the scan stopped for time.

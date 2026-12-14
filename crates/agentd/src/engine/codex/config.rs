@@ -11,9 +11,15 @@
 //!   because the session's machine and agentd's sandbox are the boundary (the vendor's advice for a container that is the boundary).
 //! - `web_search = "disabled"`: the session has no general web egress; research goes through `ham-research`, as for every engine.
 //! - `check_for_update_on_startup = false`, `analytics.enabled` and `feedback.enabled` false, the three `otel` exporters `"none"`,
-//!   `otel.log_user_prompt = false`, the features `remote_plugin`, `apps` and `skill_mcp_dependency_install` false: no update check, no usage
-//!   reporting, no feedback upload, no telemetry export (the default metrics endpoint is a host of OpenAI), no remote plugin or app, no
-//!   dependency installs for a skill (root invariant 3). `features.statsig_gates` is no key of 0.172.0 and is not written.
+//!   `otel.log_user_prompt = false`, the features `remote_plugin`, `apps`, `skill_mcp_dependency_install` and `plugins` false: no update check,
+//!   no usage reporting, no feedback upload, no telemetry export (the default metrics endpoint is a host of OpenAI), no remote plugin or app,
+//!   no dependency installs for a skill, and no curated plugin sync (issue 1337: without `plugins = false` every app-server fetches the
+//!   vendor's plugin repository with git, then over GitHub's HTTP API, then as an archive of the vendor's backend; no launch flag or variable
+//!   stops it) (root invariant 3). `features.statsig_gates` is no key of 0.172.0 and is not written.
+//! - The variable [`REMOTE_CONTROL_OFF`], `CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED=1`, in the launch environment [`emit`] returns
+//!   (issue 1337): every app-server of 0.172.0 otherwise starts a remote-control loop that checks a login with the vendor's backend every
+//!   second; only the value `1` turns it off, and `features.remote_control` is a removed key that does nothing. The adapter starts its
+//!   app-server with its own environment, so the variable reaches every app-server, restarts included.
 //! - `[skills.bundled] enabled = false`: Codex otherwise writes its bundled skills into `$CODEX_HOME/skills/.system`, which is the run's
 //!   placed skills folder (`super::launch`), and offers them beside the run's.
 //! - `[projects."<work tree>"] trust_level = "untrusted"`: an untrusted project skips the repository's `.codex/config.toml` and its `AGENTS.md`
@@ -49,7 +55,7 @@ pub const PROFILE: &str = "agent";
 /// The kill switches of Codex: keys of the written file with the TOML value each must have. A launch whose file lacks one, or holds another
 /// value, is refused with the key's name ([`check`], through `super::super::layout::check_kill_switches`). The work tree's project entry is
 /// checked beside them.
-pub const SWITCHES: [(&str, &str); 16] = [
+pub const SWITCHES: [(&str, &str); 17] = [
     ("model_provider", "\"amazon-bedrock\""),
     ("model_providers.amazon-bedrock.aws.profile", "\"agent\""),
     ("approval_policy", "\"never\""),
@@ -65,12 +71,19 @@ pub const SWITCHES: [(&str, &str); 16] = [
     ("features.remote_plugin", "false"),
     ("features.apps", "false"),
     ("features.skill_mcp_dependency_install", "false"),
+    ("features.plugins", "false"),
     ("skills.bundled.enabled", "false"),
 ];
 
 /// The variable of codex-acp 2.13.0 that turns off its suggestions of a next prompt, a model call of the adapter's own, with its value (read in
 /// the pinned bundle: only `false` turns them off). The kill-switch table requires it in the launch.
 pub const PROMPT_SUGGESTIONS: (&str, &str) = ("CODEX_ACP_PROMPT_SUGGESTIONS", "false");
+
+/// The variable of Codex 0.172.0 that turns off the app-server's remote-control loop (a login check with the vendor's backend every second),
+/// with the one value that does (issue 1337; upstream calls it an internal marker). The kill-switch table requires it in the launch; the
+/// image's requirements file adds the lock `allow_remote_control = false` beside it.
+pub const REMOTE_CONTROL_OFF: (&str, &str) =
+    ("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1");
 
 /// The trust of the work tree's project entry, as the file holds it.
 const UNTRUSTED: &str = "\"untrusted\"";
@@ -194,6 +207,7 @@ pub fn document(ctx: &EmitContext, worktree: &Path) -> io::Result<String> {
                 ("remote_plugin", no()),
                 ("apps", no()),
                 ("skill_mcp_dependency_install", no()),
+                ("plugins", no()),
             ],
         ),
         (vec!["skills", "bundled"], vec![("enabled", no())]),
@@ -265,13 +279,17 @@ pub fn emit(ctx: &EmitContext) -> io::Result<Emitted> {
     std::fs::create_dir_all(&root)?;
     let kept = kept_path(&root);
     replace_file(&kept, &text)?;
-    // The adapter's switch of its prompt suggestions (a model call of its own), as Cline's emitter names `CLINE_NO_AUTO_UPDATE`: every launch
-    // carries it before the kill switches are checked (`super::super::layout`).
+    // The adapter's switch of its prompt suggestions (a model call of its own) and Codex's switch of the app-server's remote-control loop, as
+    // Cline's emitter names `CLINE_NO_AUTO_UPDATE`: every launch carries them before the kill switches are checked (`super::super::layout`).
     let env = BTreeMap::from([
         ("CODEX_HOME".to_string(), home.display().to_string()),
         (
             PROMPT_SUGGESTIONS.0.to_string(),
             PROMPT_SUGGESTIONS.1.to_string(),
+        ),
+        (
+            REMOTE_CONTROL_OFF.0.to_string(),
+            REMOTE_CONTROL_OFF.1.to_string(),
         ),
     ]);
     Ok(Emitted {

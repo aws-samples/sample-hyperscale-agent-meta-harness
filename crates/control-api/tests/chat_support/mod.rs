@@ -287,6 +287,9 @@ pub struct World {
     pub usage_sleep: Mutex<Duration>,
     /// Review of issue 21: the usage read of this one run sleeps 40 s; every other run answers at once.
     pub usage_slow_for: Mutex<Option<String>>,
+    /// Review of issue 1325: the messages of a run as the ledger lists them (`message_list`), by run id. A run not named here has no
+    /// ledger, as before.
+    pub message_pages: Mutex<BTreeMap<String, harness_protocol::messages::MessagesPage>>,
 }
 
 impl World {
@@ -521,6 +524,17 @@ impl Store for &World {
             return Err(unavailable("decisions read"));
         }
         Ok(self.decisions.lock().unwrap().get(run_id).cloned())
+    }
+    async fn message_list(
+        &self,
+        run_id: &str,
+    ) -> Result<harness_protocol::messages::MessagesPage, message_ledger::LedgerError> {
+        match self.message_pages.lock().unwrap().get(run_id) {
+            Some(p) => Ok(p.clone()),
+            None => Err(message_ledger::LedgerError::Unavailable(
+                "this store keeps no messages".into(),
+            )),
+        }
     }
     async fn list_runs(
         &self,

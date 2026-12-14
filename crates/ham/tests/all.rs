@@ -233,6 +233,10 @@ mod d1315hfix_run_on_no_backend;
 
 mod d1315hfix_tag_unknown_run;
 
+mod d1325bfix_not_read_record;
+
+mod d1331fix_composer_prompt_sources;
+
 mod d21fix_costs_cli;
 
 mod d21fixfix_cost_json;
@@ -414,6 +418,16 @@ mod i1315_tag_cli;
 mod i1316_scoped_runway;
 
 mod i1319_workflow_files_start;
+
+mod i1322_support_binds;
+
+mod i1325_say_status_not_read;
+
+mod i1325b_message_states;
+
+mod i1331_composer_dash_prompt;
+
+mod i1331_prompt_file_start;
 
 mod i135_models_routes;
 

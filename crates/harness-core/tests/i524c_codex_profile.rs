@@ -238,6 +238,7 @@ fn i524c_the_codex_profile_launches_the_bridge_over_acp_with_the_keys_removed() 
         ("CODEX_HOME", "{dataDir}/codex"),
         ("NO_BROWSER", "1"),
         ("INITIAL_AGENT_MODE", "agent-full-access"),
+        ("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1"),
     ] {
         assert_eq!(p.env.get(k).map(String::as_str), Some(v), "{k}");
     }

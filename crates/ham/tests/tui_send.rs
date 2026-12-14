@@ -556,6 +556,30 @@ fn every_state_the_server_reports_has_words_on_the_pending_row() {
     }
 }
 
+/// Review of issue 1325: a delivered message the run's end marked not read (the outcome `not-read`: it stays delivered in its turn and its
+/// `detail` holds the run's sentence) shows that sentence on the pending row, as `ham watch` and `ham runs --json` do, and not "delivered".
+#[test]
+fn d1325bfix_a_delivered_message_the_run_marked_not_read_shows_the_runs_sentence_on_its_row() {
+    const NOT_READ: &str = "not read; the run ended before this message was reached";
+    let mut app = working();
+    app.update(messages_done(
+        vec![view(
+            1,
+            "delivered",
+            "next",
+            "marked message",
+            json!({"deliveredTurn": 4, "detail": NOT_READ}),
+        )],
+        3,
+        "s-3",
+    ));
+    let text = screen(&app, 160, 40);
+    let row = pending_row(&text, "marked message");
+    assert!(row.contains("not delivered"), "{row}");
+    assert!(row.contains(NOT_READ), "{row}");
+    assert!(!row.contains("delivered in turn 4"), "{row}");
+}
+
 // ---- withdraw and confirm ---------------------------------------------------------------------------------------------------------
 
 #[test]

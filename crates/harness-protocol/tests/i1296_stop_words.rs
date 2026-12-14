@@ -493,3 +493,89 @@ fn i1296_the_finished_list_says_and_more_only_when_finished_commands_were_cut() 
         "TRIGGER: the finished list is whole and ends without and more: {sentence}"
     );
 }
+
+// When the run's deadline stopped a command, that command is the last one that ran, and the details had room up to its line: every finished
+// command stands before it and is kept, so the list of the finished commands is whole and does not end with "and more" (the cut fell among
+// the commands the deadline kept from starting, none of whose lines is kept).
+#[test]
+fn i1296_the_finished_list_is_whole_when_the_stopped_line_is_kept() {
+    let cut = "are not listed here; evidence/test-report.json";
+    let mut steps: Vec<TestStep> = (1..=14)
+        .map(|n| finished(&format!("make t{n}"), 0, (n, 0)))
+        .collect();
+    steps.push(stopped("make slow", 300));
+    steps.extend((1..=5).map(|n| not_started(&format!("make late{n}"), NOT_STARTED_DEADLINE)));
+    let s = report(DEADLINE, steps).summary();
+    assert!(s.details.iter().any(|l| l.contains(cut)), "{:?}", s.details);
+    assert!(
+        s.details.iter().any(|l| l.starts_with("`make slow`: ")),
+        "the line of the stopped command is kept: {:?}",
+        s.details
+    );
+    assert!(
+        !s.details.iter().any(|l| l.starts_with("`make late")),
+        "no line of a command kept from starting is kept: {:?}",
+        s.details
+    );
+    for n in 1..=14 {
+        assert!(
+            s.details
+                .iter()
+                .any(|l| l.starts_with(&format!("`make t{n}`: exit 0"))),
+            "make t{n} is in the details: {:?}",
+            s.details
+        );
+    }
+    let sentence = s.sentence();
+    assert!(
+        sentence.contains("`make t3` ended with exit 0 and 3 of 3 passed; 11 more finished."),
+        "the finished list is whole and ends without and more: {sentence}"
+    );
+    assert_eq!(banned_claim_word(&sentence), None, "{sentence}");
+}
+
+// The same stop with a command too long for its line: the line keeps the command's start and the cut mark (issue 1085), and it still shows that
+// the cut fell behind every finished command, so the finished list does not end with "and more".
+#[test]
+fn i1296_a_kept_stopped_line_whose_command_was_cut_still_ends_the_finished_list() {
+    let slow = format!("make slow {}", "x".repeat(400));
+    let mut steps: Vec<TestStep> = (1..=14)
+        .map(|n| finished(&format!("make t{n}"), 0, (n, 0)))
+        .collect();
+    steps.push(stopped(&slow, 300));
+    steps.extend((1..=5).map(|n| not_started(&format!("make late{n}"), NOT_STARTED_DEADLINE)));
+    let s = report(DEADLINE, steps).summary();
+    assert!(
+        s.details
+            .iter()
+            .any(|l| l.starts_with("`make slow x") && l.contains("...`: timed out after ")),
+        "the stopped command's line is kept with its command cut: {:?}",
+        s.details
+    );
+    let sentence = s.sentence();
+    assert!(
+        sentence.contains("; 11 more finished."),
+        "the finished list is whole and ends without and more: {sentence}"
+    );
+}
+
+// A command stopped at its own limit leaves the next commands to run, so its kept line says nothing about where the cut fell: twenty finished
+// commands after it are cut, and the finished list ends with "and more".
+#[test]
+fn i1296_a_kept_line_of_a_command_stopped_at_its_own_limit_does_not_end_the_finished_list() {
+    let mut steps = vec![finished("make t0", 0, (1, 0)), stopped("make slow", 300)];
+    steps.extend((1..=20).map(|n| finished(&format!("make t{n}"), 0, (n, 0))));
+    let s = report(OWN, steps).summary();
+    assert!(
+        s.details
+            .iter()
+            .any(|l| l.starts_with("`make slow`: timed out after ")),
+        "{:?}",
+        s.details
+    );
+    let sentence = s.sentence();
+    assert!(
+        sentence.ends_with("more finished and more; see evidence/test-report.json."),
+        "finished commands were cut: {sentence}"
+    );
+}

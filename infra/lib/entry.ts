@@ -26,7 +26,7 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
     throw new Error(`${workerRevision.name} must be a non-negative integer, got "${revision}"`);
   }
   const context = JSON.parse(env.CDK_CONTEXT_JSON ?? "{}") as { stage?: string; liveVersions?: string };
-  // Issue 1247 part B: `cdk -c liveVersions=<json>` (scripts/lib/deploy.py `make_version_before_live`): the version each runtime's `live` stays on for one pass.
+  // Issue 1247 part B and issue 1343: `cdk -c liveVersions=<json>` (scripts/lib/deploy.py `deploy_runtimes`): the version each runtime's `live` stays on for one pass, or `none`.
   const liveVersions = context.liveVersions === undefined ? undefined : JSON.parse(String(context.liveVersions)) as Record<string, string>;
   // Issue 1168: the stage name, `HAMH_STAGE_NAME` or the context `stage` (`cdk -c stage=<name>`, which scripts/deploy.sh and scripts/teardown.sh pass); unset is direct.
   // cdk.json gives every call the context `stage: direct`, the default, so that word in the context gives way to the variable. Another name in the context and a

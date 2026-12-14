@@ -45,6 +45,7 @@ pub mod older_worker;
 pub mod pack;
 pub mod paste;
 pub mod poll;
+pub mod prompt_source;
 pub mod prompthelp;
 pub mod push;
 pub mod redact;

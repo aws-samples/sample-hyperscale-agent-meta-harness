@@ -19,14 +19,17 @@ sha256 = "a1c465ed2667750c1edf30dd459889bb975f7e011a48ea5f64463687ffe4a23b"
 # CODEX_PATH is the pinned Codex binary (engine/lock.toml [codex].binarySha256), so the adapter never resolves a bundled @openai/codex. Codex keeps its
 # config and state under CODEX_HOME, a per-session directory. NO_BROWSER hides the ChatGPT login. The run starts in full access, because the microVM is
 # the boundary. CODEX_ACP_PROMPT_SUGGESTIONS = "false" turns off the adapter's suggestions of a next prompt, a model call of its own (read in the
-# pinned bundle); agentd's kill-switch table requires it in every launch. Codex's own telemetry and update switches are keys of the config.toml agentd
-# writes (crates/agentd/src/engine/codex/config.rs) and of the image's requirements file; K0-X and K10-X judge them by effect.
+# pinned bundle); agentd's kill-switch table requires it in every launch. CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED = "1" turns off the
+# remote-control loop every Codex app-server starts, a login check with the vendor's backend every second (issue 1337; only "1" turns it off); the
+# kill-switch table requires it too, and K0-X looks the name up in the pinned binary. Codex's own telemetry, update and plugin switches are keys of
+# the config.toml agentd writes (crates/agentd/src/engine/codex/config.rs) and of the image's requirements file; K0-X and K10-X judge them by effect.
 [env]
 CODEX_PATH = "/opt/harness/bin/codex"
 CODEX_HOME = "{dataDir}/codex"
 NO_BROWSER = "1"
 INITIAL_AGENT_MODE = "agent-full-access"
 CODEX_ACP_PROMPT_SUGGESTIONS = "false"
+CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED = "1"
 
 # The harness tool server (code_search and the others): agentd renders this template once the server answers and keeps the file as the record of what was
 # registered; the template is a Codex mcp_servers entry, for the later agentd part that hands it to the engine. 16000 characters is the most a table may name.

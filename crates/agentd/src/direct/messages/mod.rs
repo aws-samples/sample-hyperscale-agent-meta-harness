@@ -44,6 +44,9 @@
 //!   message (the observer's log of the engine's runs counts them). When no module says the engine works any more and no run began
 //!   since, the round the message arrived in was the engine's last and the engine cannot have read the message: it goes out once
 //!   more, as an ordinary prompt to the idle engine, and is the same delivery for the control plane and for the record of the run.
+//!   The engine's runs are counted when such a message's prompt goes out (issue 1325), so a run the engine began for it before it
+//!   answered counts as the message's own. When the run ends with such a message still remembered (another module's stop, such as the
+//!   goal loop's brake, can end it before a turn end or the seal sends the message again), the close names each to the user, once.
 //! - Continuation: after the first done-looking stop 300 s of the run's time must remain for another message turn; a message that finds
 //!   less ends rejected (`run-sealed`) and the run is sealed. No count of turns and no limit on extra work apply by default. A stage may
 //!   still set `AGENTD_MESSAGES_MAX_TURNS` and `AGENTD_MESSAGES_MAX_EXEC_S`: a message beyond them ends rejected (`continuation-limit`) and the
@@ -283,6 +286,9 @@ struct Sent {
     /// The vote was made while another module said the engine works by itself: the engine takes the
     /// prompt behind the round it is working on and answers the request at once.
     working: bool,
+    /// Issue 1325: how many runs the engine had begun when the prompt of such a vote went out ([`Inner::runs_begun`]). An engine that
+    /// ran the prompt at once answers after that run began, so a count taken at the answer would hold the message's own run.
+    runs: Option<u64>,
 }
 
 /// How many pieces of the observer's log one count of the engine's runs reads ([`Inner::runs_begun`]): 8 pieces of 256 KiB.
@@ -298,6 +304,10 @@ struct Behind {
     runs: Option<u64>,
     /// The message was voted again and its prompt has not been seen yet.
     again: bool,
+    /// Review of issue 1325: a count of the engine's runs showed that the engine had not reached the message ([`Inner::unread`] found it
+    /// unread, as the front voted again or as one behind it). The close names such a message "not read" although `runs` and `again`
+    /// no longer give a count.
+    known_unread: bool,
 }
 
 /// An outcome the control plane has not been told yet. It stays owned by the module until a call succeeds or the server refuses it for
@@ -308,6 +318,40 @@ enum Owed {
     Failed(String, FailReason),
     Release(String),
     Reject(String, RejectReason),
+    /// Review of issue 1325: the mark of a delivered message the engine never reached (`MessageStore::not_read`).
+    NotRead(String),
+}
+
+/// Issue 1325: the owed outcomes with each not-read moved after the last owed acknowledgement (`Submitted`) of the same message, the rest
+/// in the order they arose.
+fn not_read_after_submitted(owed: Vec<Owed>) -> Vec<Owed> {
+    let mut out: Vec<Owed> = Vec::with_capacity(owed.len());
+    let mut moved: Vec<Owed> = Vec::new();
+    for (at, o) in owed.iter().enumerate() {
+        let later_ack = matches!(o, Owed::NotRead(id)
+            if owed[at + 1..].iter().any(|l| matches!(l, Owed::Submitted(s, _) if s == id)));
+        if later_ack {
+            moved.push(o.clone());
+            continue;
+        }
+        out.push(o.clone());
+        if let Owed::Submitted(id, _) = o
+            && !owed[at + 1..]
+                .iter()
+                .any(|l| matches!(l, Owed::Submitted(s, _) if s == id))
+        {
+            moved.retain(|m| {
+                if m.id() == id {
+                    out.push(m.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+    out.extend(moved);
+    out
 }
 
 impl Owed {
@@ -316,7 +360,8 @@ impl Owed {
             Self::Submitted(id, _)
             | Self::Failed(id, _)
             | Self::Release(id)
-            | Self::Reject(id, _) => id,
+            | Self::Reject(id, _)
+            | Self::NotRead(id) => id,
         }
     }
 }
@@ -352,6 +397,9 @@ struct Run {
     /// The close has started: no interrupt starts, and a claim that comes back is left for the close to settle.
     closing: bool,
     owed: Vec<Owed>,
+    /// Issue 1325: the messages whose acknowledgement (`Job::Submitted`) is queued or in flight. A not-read of such a message waits for
+    /// it: the control plane takes `not-read` only for a delivered message.
+    acking: HashSet<String>,
     /// A claim call ended without an answer: the control plane may hold a message this module does not know. The seal and the close ask
     /// what the module holds (a claim without an id) before they go on.
     claim_unsure: bool,
@@ -515,6 +563,7 @@ impl MessagesHook {
                     user_cancel: false,
                     closing: false,
                     owed: Vec::new(),
+                    acking: HashSet::new(),
                     claim_unsure: false,
                     handled: HashSet::new(),
                     switching: HashSet::new(),
@@ -870,16 +919,25 @@ impl Inner {
     }
 
     /// Tries every outcome still owed, in the order they arose. An outcome that fails again stays owed, and so does every later one
-    /// about the same message (a rejection waits for the release before it). A refusal for good drops the outcome.
+    /// about the same message (a rejection waits for the release before it). A refusal for good drops the outcome. Issue 1325: a
+    /// not-read goes after the acknowledgement of the same message, also one that became owed after it, and stays owed while that
+    /// acknowledgement is still in flight: the control plane refuses `not-read` for good while the message is not delivered.
     async fn settle_owed(&self, quick: bool) {
-        let owed: Vec<Owed> = std::mem::take(&mut self.lock().owed);
+        let (owed, acking): (Vec<Owed>, HashSet<String>) = {
+            let mut st = self.lock();
+            (
+                not_read_after_submitted(std::mem::take(&mut st.owed)),
+                st.acking.clone(),
+            )
+        };
         if owed.is_empty() {
             return;
         }
         let mut keep: Vec<Owed> = Vec::new();
         let mut blocked: HashSet<String> = HashSet::new();
         for o in owed {
-            if blocked.contains(o.id()) {
+            if blocked.contains(o.id()) || matches!(&o, Owed::NotRead(id) if acking.contains(id)) {
+                blocked.insert(o.id().to_string());
                 keep.push(o);
                 continue;
             }
@@ -900,6 +958,10 @@ impl Inner {
                     self.attempt(quick, "reject", || self.store.reject(id, *why))
                         .await
                 }
+                Owed::NotRead(id) => {
+                    self.attempt(quick, "not-read", || self.store.not_read(id))
+                        .await
+                }
             };
             match r {
                 Ok(()) => {
@@ -908,7 +970,7 @@ impl Inner {
                         Owed::Submitted(..) => st.stats.delivered += 1,
                         Owed::Release(_) => st.stats.released += 1,
                         Owed::Reject(..) => st.stats.rejected += 1,
-                        Owed::Failed(..) => {}
+                        Owed::Failed(..) | Owed::NotRead(_) => {}
                     }
                 }
                 Err(e) if e.retryable && !self.store.unavailable() => {
@@ -928,6 +990,24 @@ impl Inner {
                     st.owed.push(o);
                 }
             }
+        }
+    }
+
+    /// Issue 1325: waits up to `bound` for the acknowledgements in flight of the messages a not-read is owed for, so that the mark can
+    /// follow them; returns at once when no such not-read is owed.
+    async fn acks_of_not_read_for(&self, bound: Duration) {
+        let end = Instant::now() + bound;
+        loop {
+            let waiting = {
+                let st = self.lock();
+                st.owed
+                    .iter()
+                    .any(|o| matches!(o, Owed::NotRead(id) if st.acking.contains(id)))
+            };
+            if !waiting || Instant::now() >= end {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -1443,6 +1523,8 @@ impl Inner {
         let mut settled: Vec<String> = Vec::new();
         let mut dropped: Vec<String> = Vec::new();
         let mut vote: Option<(String, String)> = None;
+        // The first message left behind was shown unread by a count (or was before).
+        let mut known = false;
         {
             let mut st = self.lock();
             let epoch = st.epoch.clone();
@@ -1461,12 +1543,20 @@ impl Inner {
                     _ => false,
                 };
                 if !read {
+                    // Review of issue 1325: a count shows the engine has not reached this message (it began no run for it since it took
+                    // it), as opposed to nothing counting the runs; the messages behind it wait behind it in the engine's queue.
+                    known = b.known_unread || (now.is_some() && b.runs.is_some() && !b.again);
                     break;
                 }
                 settled.extend(st.behind.pop_front().map(|b| b.id));
             }
             if !st.behind.is_empty() {
                 let left = until.saturating_duration_since(Instant::now());
+                if known {
+                    for b in st.behind.iter_mut() {
+                        b.known_unread = true;
+                    }
+                }
                 if st.budget.verdict(left) == Verdict::Allowed {
                     // What waits behind it was not read either, and the run of this send is not a run of theirs.
                     for b in st.behind.iter_mut().skip(1) {
@@ -1488,6 +1578,8 @@ impl Inner {
         }
         for id in dropped {
             self.notice_unread(&id);
+            // Review of issue 1325: the record says so too (the outcome `not-read`), posted with what the module still owes.
+            self.owe_not_read(&id);
         }
         let (id, text) = vote?;
         self.log(&format!(
@@ -1501,10 +1593,101 @@ impl Inner {
         Some(TurnVote::Prompt(text))
     }
 
+    /// Issue 1325: the run ends. A message the engine took behind a round and did not reach by then (no run began for it) can no longer go
+    /// out; the turn end and the seal that would send it again are not asked when another module's stop ends the run (the goal loop's
+    /// brake). Each such message is named to the user once, oldest first, and the list is emptied. The runs are counted as in
+    /// [`Inner::unread`]; a message nothing counts runs for is named too, because nothing shows that the engine reached it. A message a count
+    /// showed unread (`Behind::known_unread`, or a count now) is named "not read" and its record is taken to never sent (the outcome
+    /// `not-read`, owed and posted by the close after the acknowledgements in flight); one nothing counted "may not have been read", and
+    /// its record stays delivered.
+    fn name_unread_at_end(&self) {
+        if self.lock().behind.is_empty() {
+            return;
+        }
+        let now = self.runs_begun();
+        let (settled, unread): (Vec<String>, Vec<(String, bool)>) = {
+            let mut st = self.lock();
+            let epoch = st.epoch.clone();
+            let mut need = 0u64;
+            let mut settled = Vec::new();
+            let mut unread = Vec::new();
+            let mut reached = true;
+            for b in st.behind.drain(..) {
+                if epoch.as_deref() != Some(b.session.as_str()) {
+                    continue;
+                }
+                // Issue 1325: a message that has no count of the engine's runs (no log, a damaged one, one too long to read) cannot be judged: it
+                // may have been read. Review of issue 1325: a message an earlier count showed unread (the front voted again, or one that
+                // waited behind it) keeps that count.
+                let counted = b.known_unread || (now.is_some() && b.runs.is_some() && !b.again);
+                reached = reached
+                    && match (now, b.runs) {
+                        (Some(now), Some(then)) if !b.again => {
+                            need = then.max(need).saturating_add(1);
+                            now >= need
+                        }
+                        _ => false,
+                    };
+                if reached {
+                    settled.push(b.id);
+                } else {
+                    unread.push((b.id, counted));
+                }
+            }
+            (settled, unread)
+        };
+        for id in settled {
+            self.log(&format!(
+                "message {id}: the engine began a run after it took the message; nothing is sent again"
+            ));
+        }
+        for (id, counted) in unread {
+            if counted {
+                self.notice_unread(&id);
+                self.owe_not_read(&id);
+            } else {
+                self.notice_unread_unknown(&id);
+            }
+        }
+    }
+
+    /// Review of issue 1325: the record of a message the run names not read is marked so (`MessageStore::not_read`, the outcome
+    /// `not-read`): it stays delivered in its turn and every reader shows it never sent. It is owed, so it goes out after the
+    /// acknowledgement of the message's prompt (a job that may still be in flight) with the outcomes the seal and the close settle; a store
+    /// that refuses it for good (a worker-api older than protocol 1.87.0) leaves the record as it was, and the notice still says not read.
+    fn owe_not_read(&self, id: &str) {
+        let o = Owed::NotRead(id.to_string());
+        let mut st = self.lock();
+        if !st.owed.contains(&o) {
+            st.owed.push(o);
+        }
+    }
+
+    /// Issue 1325: [`Inner::notice_unread`] for a message nothing counts the engine's runs for: the user is told it may not have been read, with
+    /// the mark `read: unknown`, because no count shows whether the engine reached it. The words name no engine (the module serves every
+    /// engine).
+    fn notice_unread_unknown(&self, message_id: &str) {
+        let detail = "may not have been read; the run ended and nothing counted whether this message was reached";
+        self.log(&format!("message {message_id}: {detail}"));
+        if let Some(rec) = self.wiring.get().and_then(|w| w.events.as_ref()) {
+            rec.record(
+                EventType::TurnProgress,
+                serde_json::json!({
+                    "turn": DIRECT_TURN,
+                    "kind": "notify",
+                    "reason": "message-not-read",
+                    "detail": detail,
+                    "messageId": message_id,
+                    "read": "unknown",
+                }),
+            );
+        }
+    }
+
     /// One line the user sees for a message the engine took behind its round and did not read, when the message cannot go out
     /// again (`turn.progress`, kind `notify`): the control plane shows it delivered, and the user must not take that for read.
     fn notice_unread(&self, message_id: &str) {
-        let detail = "not read; the run ended before this message was reached";
+        let detail = http::NOT_READ_DETAIL;
         self.log(&format!("message {message_id}: {detail}"));
         if let Some(rec) = self.wiring.get().and_then(|w| w.events.as_ref()) {
             rec.record(
@@ -1588,12 +1771,16 @@ impl Inner {
         self.note_unavailable();
         // Nothing the engine started may outlive it: the end commit and the bundle come next.
         let _ = self.reap(false, Duration::from_secs(2)).await;
+        self.name_unread_at_end();
         if !self.usable() {
             // Nothing to tell a store that cannot serve this run.
             return;
         }
         self.settle_claims_for(Duration::from_secs(3)).await;
         self.flush_for(Duration::from_secs(2)).await;
+        // Issue 1325: an acknowledgement still in flight past the flush keeps the not-read of its message waiting; it is given a little
+        // longer, so the mark follows it.
+        self.acks_of_not_read_for(Duration::from_secs(2)).await;
         // A claim the module never saw is found now, so that it ends failed (not sent), not delivery-unknown.
         self.reconcile(true).await;
         let unsent: Vec<Message> = {
@@ -1719,17 +1906,21 @@ async fn worker(inner: Arc<Inner>, mut rx: mpsc::UnboundedReceiver<Job>) {
                     Err(e) => inner.failed("reporting the session", &e),
                 }
             }
-            Job::Submitted(id, turn) => match inner
-                .call("submitted", || inner.store.submitted(&id, turn))
-                .await
-            {
-                Ok(()) => inner.lock().stats.delivered += 1,
-                Err(e) => inner.owe_or_log(
-                    Owed::Submitted(id.clone(), turn),
-                    &format!("acknowledging message {id}"),
-                    &e,
-                ),
-            },
+            Job::Submitted(id, turn) => {
+                match inner
+                    .call("submitted", || inner.store.submitted(&id, turn))
+                    .await
+                {
+                    Ok(()) => inner.lock().stats.delivered += 1,
+                    Err(e) => inner.owe_or_log(
+                        Owed::Submitted(id.clone(), turn),
+                        &format!("acknowledging message {id}"),
+                        &e,
+                    ),
+                }
+                // Issue 1325: the acknowledgement is no longer in flight; an owed one is in `owed` before this.
+                inner.lock().acking.remove(&id);
+            }
             Job::Release(id) => match inner.call("release", || inner.store.release(&id)).await {
                 Ok(()) => inner.lock().stats.released += 1,
                 Err(e) => inner.owe_or_log(Owed::Release(id.clone()), "giving a claim back", &e),
@@ -1936,10 +2127,20 @@ impl DirectHook for MessagesHook {
                         session: p.session_id.to_string(),
                         at: now,
                         working: st.voted_working,
+                        runs: None,
                     });
                     st.budget.turn_started();
                     let session = st.epoch_no;
+                    let working = st.voted_working;
                     drop(st);
+                    // Issue 1325: the runs the engine has begun are counted as the prompt goes out, before the engine can begin the
+                    // prompt's own run: a run it begins from here on is one it began with the message in its queue.
+                    if working {
+                        let runs = i.runs_begun();
+                        if let Some(s) = i.lock().sent.as_mut().filter(|s| s.id == m.id) {
+                            s.runs = runs;
+                        }
+                    }
                     // The delivered message is kept for the sessions that follow: a session that starts without this
                     // conversation is told what the user said. It is written here, in the event of the send (a lock and one small
                     // file; the bucket follows from a task of its own), because the engine can be replaced a moment later and the
@@ -1952,6 +2153,7 @@ impl DirectHook for MessagesHook {
                     if let Some(feed) = i.heard.get() {
                         feed.delivered(&m.text);
                     }
+                    i.lock().acking.insert(m.id.clone());
                     i.job(Job::Submitted(m.id, p.no));
                 } else if st
                     .behind
@@ -1968,6 +2170,7 @@ impl DirectHook for MessagesHook {
                         session: p.session_id.to_string(),
                         at: now,
                         working: false,
+                        runs: None,
                     });
                     st.budget.turn_started();
                 } else if st
@@ -2034,15 +2237,17 @@ impl DirectHook for MessagesHook {
                         "message {} went out while the engine worked by itself; the engine took it behind its round and is kept",
                         s.id
                     ));
-                    // The runs the engine has begun so far are counted now, after its answer: a run it begins from here on is one it
-                    // began with the message in its queue. Until one is seen the message is not known to be read ([`Inner::unread`]).
-                    let runs = i.runs_begun();
+                    // The runs the engine had begun when the prompt went out (issue 1325), or, when nothing counted them then, the runs
+                    // it has begun so far: a run it begins from there on is one it began with the message in its queue. Until one is
+                    // seen the message is not known to be read ([`Inner::unread`]).
+                    let runs = s.runs.or_else(|| i.runs_begun());
                     i.lock().behind.push_back(Behind {
                         id: s.id,
                         text: s.text,
                         session: s.session,
                         runs,
                         again: false,
+                        known_unread: false,
                     });
                 }
             }

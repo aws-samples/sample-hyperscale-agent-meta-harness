@@ -1400,6 +1400,7 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 text: n.text.clone(),
                 state: crate::notice::plain_word_of(e, "state"),
                 message_reason: crate::notice::plain_word_of(e, "messageReason"),
+                read_unknown: crate::notice::plain_word_of(e, "read").as_deref() == Some("unknown"),
             });
         }
         if crate::notice::is_copy_notice(e) {

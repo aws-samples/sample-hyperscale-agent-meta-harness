@@ -65,7 +65,16 @@
       "cacheWrite": 2.75,
       "cacheRead": 0.11,
       "output": 11.00,
-      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html, section Pricing, table Standard - Commercial Regions, short context (272K input tokens or fewer), row Geo CRIS (bedrock-runtime, the us. profile), Standard tier; cacheWrite is the card's 30-minute cache write and cacheRead its cache read; the AWS Price List (AmazonBedrockFoundationModels, us-west-2, USW2-MP:USW2_*_tokens_standard-Units, cache write 30m) agrees; read on 9 December 2026"
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html, section Pricing, table Standard - Commercial Regions, short context (272K input tokens or fewer), row Geo CRIS (bedrock-runtime, the us. profile), Standard tier; cacheWrite is the card's 30-minute cache write and cacheRead its cache read; the AWS Price List (AmazonBedrockFoundationModels, us-west-2, USW2-MP:USW2_*_tokens_standard-Units, cache write 30m) agrees; read on 9 December 2026",
+      "tier": {
+        "kind": "long-context",
+        "aboveInputTokens": 272000,
+        "input": 4.40,
+        "cacheWrite": 5.50,
+        "cacheRead": 0.22,
+        "output": 16.50,
+        "source": "AWS Price List (pricing GetProducts, AmazonBedrockFoundationModels, us-east-1, model OpenAI GPT-6.2 Sol, OnDemand), usage types input_tokens_long_ctx_standard, cache_write_tokens_30m_long_ctx_standard, cache_read_tokens_long_ctx_standard and output_tokens_long_ctx_standard, the regional rows (the global ones have no row here); long context (more than 272K input tokens), the request billed whole at these rates when its input exceeds 272,000 tokens, the threshold of the short context (272K input tokens or fewer) table of https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html; read on 12 December 2026"
+      }
     },
     {
       "modelId": "us.openai.gpt-6.2-astra",
@@ -73,7 +82,16 @@
       "cacheWrite": 11.00,
       "cacheRead": 0.44,
       "output": 44.00,
-      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html, section Pricing, table Standard - Commercial Regions, short context (272K input tokens or fewer), row Geo CRIS (bedrock-runtime, the us. profile), Standard tier, not Ultrafast; cacheWrite is the card's 30-minute cache write and cacheRead its cache read; the AWS Price List (AmazonBedrockFoundationModels, us-west-2, USW2-MP:USW2_*_tokens_standard-Units, cache write 30m) agrees; read on 9 December 2026"
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html, section Pricing, table Standard - Commercial Regions, short context (272K input tokens or fewer), row Geo CRIS (bedrock-runtime, the us. profile), Standard tier, not Ultrafast; cacheWrite is the card's 30-minute cache write and cacheRead its cache read; the AWS Price List (AmazonBedrockFoundationModels, us-west-2, USW2-MP:USW2_*_tokens_standard-Units, cache write 30m) agrees; read on 9 December 2026",
+      "tier": {
+        "kind": "long-context",
+        "aboveInputTokens": 272000,
+        "input": 17.60,
+        "cacheWrite": 22.00,
+        "cacheRead": 0.88,
+        "output": 66.00,
+        "source": "AWS Price List (pricing GetProducts, AmazonBedrockFoundationModels, us-east-1, model OpenAI GPT-6.2 Astra, OnDemand), usage types input_tokens_long_ctx_standard, cache_write_tokens_30m_long_ctx_standard, cache_read_tokens_long_ctx_standard and output_tokens_long_ctx_standard, the regional Standard rows, not Ultrafast (the global ones have no row here); long context (more than 272K input tokens), the request billed whole at these rates when its input exceeds 272,000 tokens, the threshold of the short context (272K input tokens or fewer) table of https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html; read on 12 December 2026"
+      }
     },
     {
       "modelId": "us.zai.glm-5.3",

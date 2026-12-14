@@ -1542,7 +1542,7 @@ expression: value
             ]
           },
           "detail": {
-            "description": "Why a message failed.",
+            "description": "Why a message failed. On a `delivered` message (protocol 1.87.0, issue 1325, [`MessageOutcome::NotRead`]) the run's sentence that\nthe engine never reached it: it was never read.",
             "type": [
               "string",
               "null"
@@ -3780,7 +3780,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.86.0"
+    "version": "1.87.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

@@ -707,6 +707,9 @@ pub struct Api<P> {
     /// A start asks the stage to queue it while the stage is being updated (the query word `duringUpdate=wait`); the user's
     /// `run.wait_for_stage_update`, on by default.
     pub(crate) wait_during_update: bool,
+    /// Issue 1325: a read of the run list asks for each run's messages (`messages=1`, `ham_core::run_index::MESSAGES_QUERY`): `ham runs
+    /// --json` alone.
+    pub(crate) rows_with_messages: bool,
 }
 
 /// The lock of [`Api::seen`]; a poisoned lock still holds rows that are fine to read.
@@ -725,6 +728,7 @@ impl<P> Clone for Api<P> {
             list_deadlines: self.list_deadlines,
             seen: Arc::clone(&self.seen),
             wait_during_update: self.wait_during_update,
+            rows_with_messages: self.rows_with_messages,
         }
     }
 }
@@ -760,7 +764,15 @@ impl<P: ControlPlane> Api<P> {
             ),
             seen: Arc::default(),
             wait_during_update: true,
+            rows_with_messages: false,
         }
+    }
+
+    /// Issue 1325: whether a read of the run list asks the stage for each run's messages (`ham runs --json`).
+    #[must_use]
+    pub fn with_list_messages(mut self, on: bool) -> Self {
+        self.rows_with_messages = on;
+        self
     }
 
     /// Whether a start asks the stage to queue it while the stage is being updated (`run.wait_for_stage_update`).

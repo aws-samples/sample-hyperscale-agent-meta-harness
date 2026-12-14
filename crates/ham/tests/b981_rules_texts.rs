@@ -135,6 +135,7 @@ fn b981_a_start_refuses_a_rules_file_named_agents_md_in_the_words_of_the_engine_
         // The arguments as `resolve_run_settings` leaves them: they name the engine of the run when it is not the default engine.
         let args = ham_core::command::DirectArgs {
             prompt: "say hello".into(),
+            prompt_from: None,
             target: ham_core::command::TargetArg::S3Only,
             base: None,
             model: None,

@@ -216,6 +216,9 @@ fn fail_detail(r: FailReason) -> String {
     }
 }
 
+/// Issue 1325: the run's sentence for a message the engine never reached: the `detail` of the outcome `not-read` and of the user notice.
+pub const NOT_READ_DETAIL: &str = "not read; the run ended before this message was reached";
+
 /// The gateway's answer to a call for a resource it does not have: a JSON body whose `message` is exactly its one sentence. A body
 /// that only holds those words among others is something else.
 fn gateway_unknown_resource(body: &[u8]) -> bool {
@@ -501,6 +504,19 @@ impl MessageStore for HttpMessageStore {
 
     fn release<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async move { self.outcome(id, wire::MessageOutcome::Released).await })
+    }
+
+    /// Review of issue 1325: the outcome `not-read` (protocol 1.87.0) with the run's sentence, for the claim's session and attempt.
+    fn not_read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.outcome(
+                id,
+                wire::MessageOutcome::NotRead {
+                    detail: NOT_READ_DETAIL.to_string(),
+                },
+            )
+            .await
+        })
     }
 
     fn reject<'a>(

@@ -1,0 +1,12 @@
+{
+    "agentRuntimeId": "{id}",
+    "agentRuntimeArn": "{arn}",
+    "agentRuntimeName": "{name}",
+    "agentRuntimeVersion": "{version}",
+    "status": "{status}",
+    "lastUpdatedAt": "2026-12-12T18:02:00+00:00",
+    "platformVersion": "V2",
+    "metadataConfiguration": {
+        "requireMMDSV2": true
+    }
+}

@@ -83,6 +83,8 @@ mod d757fix_follow_up_ticket;
 
 mod d21fix_costs_range;
 
+mod d1325bfix_run_list_messages;
+
 mod direct;
 
 mod direct_compute;
@@ -156,6 +158,10 @@ mod i1262_decisions_route;
 mod i1283_aws_limits;
 
 mod i1283_limits_route;
+
+mod i1290_gpt62_tiers;
+
+mod i1329_stage_reads;
 
 mod i1281_model_choice;
 

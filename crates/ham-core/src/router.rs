@@ -286,6 +286,11 @@ pub fn route_with(table: &[Entry], text: &str, ctx: &RouteContext) -> RouteOutco
 /// `ham "<prompt>" ... --direct` as the shell parses it; only a new run opens the form.
 fn start_form(words: &[String]) -> RouteOutcome {
     match parse(words) {
+        // Issue 1331: a prompt from a file or standard input is a shell's; the box has neither to read.
+        Ok(Invocation {
+            command: Command::StartDirect(args) | Command::CheckStart(args),
+            ..
+        }) if args.prompt_from.is_some() => refuse(crate::command::PROMPT_SOURCE_IN_A_SHELL),
         // Issue 567: the form has no place for tags, and opening it would drop them without a word.
         Ok(Invocation {
             command: Command::StartDirect(args),
@@ -342,7 +347,7 @@ fn one_line(rest: &str) -> Result<&str, &'static str> {
 }
 
 /// The shell options that take a value; their value is not a positional word.
-const VALUED_OPTIONS: [&str; 17] = [
+const VALUED_OPTIONS: [&str; 18] = [
     "--artifact",
     "--read-back",
     "--before-refusal",
@@ -350,6 +355,7 @@ const VALUED_OPTIONS: [&str; 17] = [
     "--request",
     "--text",
     "--prompt",
+    "--prompt-file",
     "--repo",
     "--new-repo",
     "--base",
@@ -685,6 +691,11 @@ fn command_outcome(entry: &Entry, argv: Vec<String>, may_ask: bool, tainted: boo
     }
     match parse(&argv) {
         Err(e) => refuse(e.to_string()),
+        // Issue 1331: a follow-up whose prompt comes from a file or standard input is a shell's, as a start of one is.
+        Ok(Invocation {
+            command: Command::Continue(d, _),
+            ..
+        }) if d.prompt_from.is_some() => refuse(crate::command::PROMPT_SOURCE_IN_A_SHELL),
         Ok(invocation) => {
             // The run id is the word the shell would send to the service: a plain id, never a stray character from the line.
             if let Some(id) = run_id_of(&invocation.command).filter(|id| !plain_id(id)) {

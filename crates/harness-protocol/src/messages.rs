@@ -317,7 +317,8 @@ pub struct MessageView {
     pub epoch_no: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<RejectReason>,
-    /// Why a message failed.
+    /// Why a message failed. On a `delivered` message (protocol 1.87.0, issue 1325, [`MessageOutcome::NotRead`]) the run's sentence that
+    /// the engine never reached it: it was never read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// The turn that carried it, once delivered.
@@ -553,6 +554,14 @@ pub enum MessageOutcome {
     /// agentd will not take it: `pending` or `dispatching` becomes `rejected`. Only the reasons [`RejectReason::agent_may_set`] names.
     #[serde(rename_all = "camelCase")]
     Rejected { reason: RejectReason },
+    /// Protocol 1.87.0 (issue 1325): the prompt went out, and the engine never reached the message: it took the message behind its own
+    /// round and the run ended before a count of the engine's runs showed it read. The message stays `delivered` in its turn (the prompt
+    /// did go out) and `detail` (cut to [`MAX_DETAIL_CHARS`]) holds the run's sentence, the mark a reader shows as never sent. Only the
+    /// incarnation that holds the claim, with the claim's attempt. A later session is told the message as one whose delivery is not
+    /// confirmed. A worker-api built before 1.87.0 refuses the word (400) and the record stays as it was; a blank `detail` (empty or
+    /// only white space) is refused with `bad-input` (400).
+    #[serde(rename_all = "camelCase")]
+    NotRead { detail: String },
 }
 
 /// `POST /internal/message-outcome`.
@@ -608,10 +617,11 @@ pub struct DeliveredMessage {
     pub text: String,
 }
 
-/// A message of the user that the ledger holds as handed to an earlier session of the run with no report of its delivery: a worker
-/// claimed it and no outcome arrived (`dispatching`), or the session after it has reported itself since (`delivery-unknown`). The
-/// engine of that session may have received it. The text is the one control-api stored when the user sent the message. A reader
-/// ignores members it does not know.
+/// A message of the user that the ledger holds as one whose delivery is not confirmed: it was handed to an earlier session of the run
+/// with no report of its delivery, because a worker claimed it and no outcome arrived (`dispatching`) or the session after it has
+/// reported itself since (`delivery-unknown`); or (protocol 1.87.0, issue 1325) it is `delivered` and the run marked it not read
+/// ([`MessageOutcome::NotRead`]). The engine of that session may have received it. The text is the one control-api stored when the user
+/// sent the message. A reader ignores members it does not know.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UnconfirmedMessage {
@@ -621,10 +631,12 @@ pub struct UnconfirmedMessage {
     pub text: String,
 }
 
-/// The answer of `POST /internal/message-history`: the messages of the run in state `delivered` (`messages`) and the ones that were
-/// handed to an earlier session with no report of their delivery (`unconfirmed`), each in the order they were admitted, together
-/// within [`MAX_HISTORY_TEXT_BYTES`]. A message that is pending or held, or that ended any other way, is in neither: a pending one is
-/// still to be delivered, and the worker sends it as a prompt of its own. A reader ignores members it does not know.
+/// The answer of `POST /internal/message-history`: the messages of the run in state `delivered` that the run did not mark not read
+/// (`messages`), and the ones whose delivery is not confirmed (`unconfirmed`): those handed to an earlier session with no report of
+/// their delivery and (protocol 1.87.0, issue 1325) the `delivered` ones the run marked not read ([`MessageOutcome::NotRead`]); each
+/// part in the order the messages were admitted, both together within [`MAX_HISTORY_TEXT_BYTES`]. A message that is pending or held,
+/// or that ended any other way, is in neither: a pending one is still to be delivered, and the worker sends it as a prompt of its own.
+/// A reader ignores members it does not know.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryResponse {
@@ -632,8 +644,9 @@ pub struct HistoryResponse {
     /// Older messages of either kind that are not in the answer: cut to keep it within its bound, the oldest first.
     #[serde(default)]
     pub cut: u32,
-    /// The messages of the run in state `dispatching` or `delivery-unknown`. The member is left out when there is none, and a reader
-    /// that does not know it reads the answer it always read.
+    /// The messages of the run in state `dispatching` or `delivery-unknown`, and (protocol 1.87.0, issue 1325) the `delivered` ones the
+    /// run marked not read ([`MessageOutcome::NotRead`]). The member is left out when there is none, and a reader that does not know it
+    /// reads the answer it always read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unconfirmed: Vec<UnconfirmedMessage>,
 }

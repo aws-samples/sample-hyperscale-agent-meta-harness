@@ -6,6 +6,8 @@
 //! ranged GETs like S3. Tests play the harness by appending events, artifacts and objects.
 #![allow(dead_code, clippy::unwrap_used)]
 
+pub mod reachable;
+
 use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{SignableBody, SignableRequest, SigningSettings, sign};
 use aws_sigv4::sign::v4;
@@ -1745,6 +1747,8 @@ pub struct Faults {
     pub run_get_pass: AtomicU32,
     /// Events reads: wait this many milliseconds before the answer (0 = answer at once).
     pub events_delay_ms: AtomicU64,
+    /// Issue 1325: reads of a run's messages (`GET /v1/runs/{id}/messages`): wait this many milliseconds before the answer (0 = at once).
+    pub messages_delay_ms: AtomicU64,
     /// The list of runs (`GET /v1/runs`, every page): wait this many milliseconds before the answer (0 = answer at once). A slow list
     /// is how a loaded host looks to the Runs screen, which draws its frame before the first list arrives.
     pub runs_delay_ms: AtomicU64,
@@ -1799,7 +1803,8 @@ impl Fake {
     }
 
     pub async fn start_with(autopilot: bool) -> Arc<Fake> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Issues 1295 and 1322: a port this process may connect to, never a bare bind to port 0 (`reachable`).
+        let listener = reachable::reachable_tokio_listener();
         let addr = listener.local_addr().unwrap();
         let mem = Mem::default();
         mem.inner.lock().unwrap().autopilot = autopilot;
@@ -2064,6 +2069,15 @@ impl Fake {
         }
         if method == Method::GET && v1_path.ends_with("/transcript") {
             let delay = self.faults.transcript_delay_ms.load(Ordering::SeqCst);
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+        }
+        if method == Method::GET
+            && v1_path.starts_with("/v1/runs/")
+            && v1_path.ends_with("/messages")
+        {
+            let delay = self.faults.messages_delay_ms.load(Ordering::SeqCst);
             if delay > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             }

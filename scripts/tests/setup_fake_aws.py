@@ -1538,12 +1538,13 @@ class Cli:
              "--log-group-name-prefix", "--path", "--key-id", "--secret-id", "--export-name", "--subnet-id", "--group-id", "--vpc-id", "--network-interface-id",
              "--max-keys", "--page-size", "--starting-token", "--prefix", "--resource-arn", "--association-id", "--function-name", "--recovery-window-in-days",
              "--capacity-provider-id", "--session-id", "--event-bus-name", "--route-table-id", "--internet-gateway-id", "--function-version", "--role-arn",
-             "--logging-config", "--value", "--type", "--resource-type", "--resource-id", "--payload", "--cli-binary-format"}
+             "--logging-config", "--value", "--type", "--resource-type", "--resource-id", "--payload", "--cli-binary-format", "--agent-runtime-version"}
     FLAGS = {"--no-fail-on-empty-changeset", "--no-cli-pager", "--start-from-head", "--no-paginate", "--no-sign-request", "--recursive", "--quiet", "--only-show-errors",
              "--with-decryption", "--no-verify-ssl", "--debug", "--no-start-from-head", "--bypass-governance-retention", "--include-planned-deletion", "--generate-cli-skeleton", "--force-delete-without-recovery",
              "--include-managed-resources", "--no-include-managed-resources", "--overwrite", "--no-overwrite"}
     MULTI = {"--capabilities", "--tags", "--environment-variables-override", "--retain-resources", "--stack-status-filter", "--filters", "--parameter-overrides", "--ids",
-             "--image-ids", "--names", "--tag-filters", "--parameter-filters", "--vpc-ids", "--vpc-endpoint-ids", "--route-table-ids"}
+             "--image-ids", "--names", "--tag-filters", "--parameter-filters", "--vpc-ids", "--vpc-endpoint-ids", "--route-table-ids",
+             "--resources-to-skip"}
 
     def parse(self) -> None:
         a = self.argv
@@ -1951,13 +1952,25 @@ class Cli:
                    "StagesAvailable": ["Original", "Processed"]})
 
     def cloudformation__describe_stack_events(self) -> None:
-        """The events of a stack, newest first: what a DELETE_FAILED stack failed to delete and why (the reason CloudFormation gives)."""
+        """The events of a stack, newest first: what a DELETE_FAILED stack failed to delete and why (the reason CloudFormation gives). Issue 1343: a stack seeded with
+        `rollback` ({"failed": [[logical id, type, reason], ...]}) lists the UPDATE_FAILED events of the rollback that failed, newest first, after the stack's own event."""
         name = self.opts.get("--stack-name")
         st = self.stack(name)
         if st.get("events"):
             self.emit({"StackEvents": [dict(e, EventId=f"e{i}", Timestamp="2026-10-30T18:00:00+00:00") for i, e in enumerate(st["events"])]})
             return
         sid = self.world.stack_id(name, st.get("uuid") or STACK_UUID)
+        if st.get("rollback"):
+            events = [{"StackId": sid, "EventId": "r0", "StackName": name, "LogicalResourceId": name, "PhysicalResourceId": sid, "ResourceType": "AWS::CloudFormation::Stack",
+                       "Timestamp": "2026-12-12T18:05:00+00:00", "ResourceStatus": st["status"], "ResourceStatusReason": "The following resource(s) failed to update: ["
+                       + ", ".join(r[0] for r in st["rollback"]["failed"]) + "]. "}]
+            events += [{"StackId": sid, "EventId": f"r{i + 1}", "StackName": name, "LogicalResourceId": logical, "PhysicalResourceId": f"physical-{logical}",
+                        "ResourceType": rtype, "Timestamp": "2026-12-12T18:04:00+00:00", "ResourceStatus": "UPDATE_FAILED", "ResourceStatusReason": reason}
+                       for i, (logical, rtype, reason) in enumerate(st["rollback"]["failed"])]
+            events.append({"StackId": sid, "EventId": "r9", "StackName": name, "LogicalResourceId": name, "PhysicalResourceId": sid, "ResourceType": "AWS::CloudFormation::Stack",
+                           "Timestamp": "2026-12-12T18:02:00+00:00", "ResourceStatus": "UPDATE_ROLLBACK_IN_PROGRESS", "ResourceStatusReason": "The following resource(s) failed to update."})
+            self.emit({"StackEvents": events})
+            return
         events = []
         failed = st.get("failed", [])
         if failed:
@@ -2004,6 +2017,28 @@ class Cli:
         else:
             raise Refuse(f"deploy of stack {name}")
         print(f"Successfully created/updated stack - {name}")
+
+    def cloudformation__continue_update_rollback(self) -> None:
+        """Issue 1343: ContinueUpdateRollback of a stack in UPDATE_ROLLBACK_FAILED. CloudFormation refuses it in any other state, and a name in --resources-to-skip
+        that is not a resource whose rollback failed. The stack's seeded `rollback` says what the retry does: `complete` (UPDATE_ROLLBACK_COMPLETE, settled after
+        `looks` describe-stacks reads of UPDATE_ROLLBACK_IN_PROGRESS) or `fail` (UPDATE_ROLLBACK_FAILED again)."""
+        name = self.opts.get("--stack-name")
+        st = self.stack(name)
+        if st["status"] != "UPDATE_ROLLBACK_FAILED":
+            raise AwsError("An error occurred (ValidationError) when calling the ContinueUpdateRollback operation: Stack "
+                           f"{self.world.stack_id(name)} is in {st['status']} state and can not continue rollback", 254)
+        rb = st.get("rollback") or {}
+        failed = {r[0] for r in rb.get("failed", [])}
+        skip = self.opts.get("--resources-to-skip") or []
+        if any(s not in failed for s in skip):
+            raise AwsError("An error occurred (ValidationError) when calling the ContinueUpdateRollback operation: Resources to skip must be in UPDATE_FAILED state "
+                           "because of a failed rollback", 254)
+        st.setdefault("continue_calls", []).append(list(skip))
+        then = "UPDATE_ROLLBACK_FAILED" if rb.get("retry") == "fail" else "UPDATE_ROLLBACK_COMPLETE"
+        st.update(status="UPDATE_ROLLBACK_IN_PROGRESS", polls_left=int(rb.get("looks", 1)), then=then)
+        if then == "UPDATE_ROLLBACK_COMPLETE":
+            st.pop("rollback", None)
+        self.emit({})
 
     def cloudformation__delete_stack(self) -> None:
         name = self.opts.get("--stack-name")
@@ -2394,6 +2429,36 @@ class Cli:
         rts = self.world.w.get("runtimes", {})
         self.emit({"agentRuntimes": [{"agentRuntimeId": rid, "agentRuntimeArn": r.get("arn", f"arn:aws:bedrock-agentcore:{self.world.region()}:{self.world.account()}:runtime/{rid}"),
                                       "agentRuntimeName": r["name"], "status": "READY"} for rid, r in sorted(rts.items())]})
+
+    def bedrock_agentcore_control__get_agent_runtime(self) -> None:
+        """Issue 1343: GetAgentRuntime of a runtime of the world, of a version (`--agent-runtime-version`) or, without it, of the newest one (`latest`, else 1).
+        A runtime seeded with `version_status` ({version: {"status": "UPDATING", "looks": n, "then": "READY"}}) answers that status for n reads, then `then`;
+        canned body fixtures/setup/aws/bedrock-agentcore-control-get-agent-runtime.json."""
+        rid = self.opts.get("--agent-runtime-id")
+        rt = self.world.w.get("runtimes", {}).get(rid)
+        if rt is None:
+            raise AwsError("An error occurred (ResourceNotFoundException) when calling the GetAgentRuntime operation: runtime not found", 254)
+        version = self.opts.get("--agent-runtime-version") or rt.get("latest") or "1"
+        status = "READY"
+        vs = (rt.get("version_status") or {}).get(version)
+        if vs is not None:
+            if vs.get("looks", 0) > 0:
+                vs["looks"] -= 1
+                status = vs["status"]
+            else:
+                status = vs.get("then", "READY")
+        self.emit(fx("bedrock-agentcore-control-get-agent-runtime.json", id=rid, arn=rt.get("arn", ""), name=rt["name"], version=version, status=status))
+
+    def bedrock_agentcore_control__get_agent_runtime_endpoint(self) -> None:
+        """Issue 1343: GetAgentRuntimeEndpoint of a runtime of the world: `live` answers the runtime's seeded `live` ({liveVersion, status}); an endpoint the
+        runtime lists answers READY on version 1; any other name is not found."""
+        rid, name = self.opts.get("--agent-runtime-id"), self.opts.get("--endpoint-name")
+        rt = self.world.w.get("runtimes", {}).get(rid)
+        if rt is None or name not in rt.get("endpoints", []):
+            raise AwsError("An error occurred (ResourceNotFoundException) when calling the GetAgentRuntimeEndpoint operation: endpoint not found", 254)
+        ep = (rt.get("live") if name == "live" else None) or {"liveVersion": "1", "status": "READY"}
+        self.emit({"name": name, "liveVersion": ep["liveVersion"], "targetVersion": ep.get("targetVersion", ep["liveVersion"]), "status": ep["status"],
+                   "agentRuntimeEndpointArn": f"{rt.get('arn', '')}/runtime-endpoint/{name}"})
 
     def bedrock_agentcore_control__list_tags_for_resource(self) -> None:
         arn = self.opts.get("--resource-arn", "")

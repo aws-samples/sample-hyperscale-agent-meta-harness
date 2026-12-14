@@ -491,6 +491,9 @@ pub const ROWS: &[Row] = &[
     // 1.86.0 (issue 1281): the start member `allowedModels`; the message's `model` and the control `switchModel` are no member of the three
     // strict types, so the invocation and the slice are those of 1.85.0.
     row_with("1.86.0", INVOCATION_1_85, SLICE_1_81, REQUEST_1_86),
+    // 1.87.0 (issue 1325): the outcome `not-read` of `MessageOutcome` and the description of `MessageView.detail` are no member of the three
+    // strict types, so the invocation, the slice and the request list are those of 1.86.0.
+    row_with("1.87.0", INVOCATION_1_85, SLICE_1_81, REQUEST_1_86),
 ];
 
 /// The row of `protocol`; `None` for a version the table does not hold (older than [`OLDEST`], or newer than this build).

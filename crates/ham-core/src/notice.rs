@@ -225,6 +225,9 @@ pub struct MessageNotice {
     /// `messageReason` of the event), each a plain word; `None` for the other notices and when the event names none.
     pub state: Option<String>,
     pub message_reason: Option<String>,
+    /// Issue 1325: a [`MESSAGE_NOT_READ`] notice whose event says `read: unknown`: nothing counted whether the engine reached the message,
+    /// so it may have been read.
+    pub read_unknown: bool,
 }
 
 /// Issue 1233: a plain word of an event (a message state or a reason: lower-case letters and `-`, at most 32 characters).

@@ -60,7 +60,9 @@ validates profiles.
   the adapter starts, `/opt/harness/bin/codex`, whose hash is pinned in `engine/lock.toml` `[codex]`, `engine/sources/codex.toml` and the image's
   `sha256sum -c` line, not in the profile. `crates/harness-core/tests/i524c_codex_profile.rs` holds the profile to all of them and fails when one
   moves alone. `[env]` also sets `CODEX_HOME = {dataDir}/codex`, `NO_BROWSER = 1`, `INITIAL_AGENT_MODE = agent-full-access` and
-  `CODEX_ACP_PROMPT_SUGGESTIONS = false` (the adapter's suggestions of a next prompt, a model call of its own, off) and no credential;
+  `CODEX_ACP_PROMPT_SUGGESTIONS = false` (the adapter's suggestions of a next prompt, a model call of its own, off),
+  `CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED = 1` (issue 1337: the remote-control loop of every Codex app-server off; K0-X looks the name up
+  in the pinned binary, so a release that renames it fails K0-X) and no credential;
   `envRemove` removes `AWS_BEARER_TOKEN_BEDROCK`, `OPENAI_API_KEY` and `CODEX_API_KEY`. Its `hiddenPaths` is `.codex/**`, the folder of a
   project's Codex layers; it joins the union, so it is hidden from the runs of every engine. Its `[mcp]` table names
   `{dataDir}/settings/codex-tools.json`, `templates/mcp-codex.json` (a Codex `mcp_servers` entry: `url`, `enabled`, `tool_timeout_sec = 120`)
@@ -68,7 +70,8 @@ validates profiles.
   local and `K16-X` live (issue 1310). The file makes `codex` a known engine name in every build, but Codex is not selectable until `engine/catalog/models.json`
   has Codex rows with passing smoke records (control-api `supported_engines`), and the client lists it as not available
   (`crates/ham-core/src/engines.rs`). agentd's Codex arm (`crates/agentd/src/engine/codex/`) writes the session's `config.toml` and its
-  kill-switch table requires its keys and `CODEX_ACP_PROMPT_SUGGESTIONS=false` in every Codex launch.
+  kill-switch table requires its keys (among them `features.plugins = false`), `CODEX_ACP_PROMPT_SUGGESTIONS=false` and
+  `CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED=1` in every Codex launch.
 - Neutrality: a profile and its template are where an engine word lives. No tool name, description or input type names an engine
   (`crates/harness-protocol/src/tools.rs`), and no agentd source outside `crates/agentd/src/engine/` does
   (`crates/agentd/tests/engine_neutral.rs`). A second engine gets a table and a template here with no change to the tool table.

@@ -764,8 +764,9 @@ pub trait Execution: Send + Sync {
         name: &str,
         input: &Value,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
-    /// The deployment new runs execute on, read fresh for each run (a deploy that changes only
-    /// another stack leaves this Lambda's containers running). Defaults to none recorded.
+    /// The deployment new runs execute on (a deploy that changes only another stack leaves this Lambda's containers running). The SSM
+    /// adapter reads it on every call; the Lambda's `crate::stage_reads::StageReads` keeps it for `DEPLOYMENT_KEEP` and drops it when a look
+    /// at the deploy lock finds one (issue 1329). Defaults to none recorded.
     fn deployment(&self) -> impl Future<Output = Result<DeployedAs, StoreError>> + Send {
         async { Ok(DeployedAs::default()) }
     }

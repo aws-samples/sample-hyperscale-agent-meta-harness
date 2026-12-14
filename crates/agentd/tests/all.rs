@@ -344,6 +344,10 @@ mod binary;
 
 mod creds;
 
+mod d1325bfix_not_read_at_end;
+
+mod d1325bfix_not_read_wire;
+
 mod d308fix_seed_step;
 
 mod d524efix_codex_run;
@@ -769,6 +773,8 @@ mod i461_goal_question;
 
 mod i274_pending_call_runs;
 
+mod i1337_codex_switches;
+
 mod i524_codex_config;
 
 mod i524_codex_launch;
@@ -885,3 +891,10 @@ mod i1323_sandbox_closed_ports;
 mod i1324_unfinished_round_error;
 
 mod i1319_held_back_words;
+
+#[cfg(target_os = "linux")]
+mod i1325_next_messages_in_rounds;
+
+mod i1325b_unread_at_end;
+
+mod i1325_not_read_after_the_ack;

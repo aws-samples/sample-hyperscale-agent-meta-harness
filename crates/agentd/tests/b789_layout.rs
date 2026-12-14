@@ -250,13 +250,17 @@ fn i524_the_codex_kill_switch_table_requires_the_locked_config() {
             k.config
         );
     }
-    // A launch whose CODEX_HOME holds no config is refused by name, as one with no table is (its variable set, so the file decides).
+    // A launch whose CODEX_HOME holds no config is refused by name, as one with no table is (its variables set, so the file decides).
     let home = common::scratch("i524-kill-none");
     let env = BTreeMap::from([
         ("CODEX_HOME".to_string(), home.display().to_string()),
         (
             "CODEX_ACP_PROMPT_SUGGESTIONS".to_string(),
             "false".to_string(),
+        ),
+        (
+            "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED".to_string(),
+            "1".to_string(),
         ),
     ]);
     let err = check_kill_switches("codex", &env, None).unwrap_err();
@@ -270,6 +274,13 @@ fn i524_codex_launches_carry_the_adapters_prompt_suggestions_switch_off() {
     let k = kill_switches("codex").unwrap();
     assert!(
         k.env.contains(&("CODEX_ACP_PROMPT_SUGGESTIONS", "false")),
+        "{:?}",
+        k.env
+    );
+    // Issue 1337: the app-server's remote-control loop is off by a variable of Codex beside it.
+    assert!(
+        k.env
+            .contains(&("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1")),
         "{:?}",
         k.env
     );

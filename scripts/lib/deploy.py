@@ -89,7 +89,15 @@ Flow (every step prints `deploy: ...`; failures end with `DEPLOY-FAIL <step> <de
    requireMMDSV2 true and run the deployed image. Before the runtimes stack the deploy waits while an operation on each runtime or its `live` endpoint is in
    progress (a FAILED status does not stop it: a stack update that changes the runtime's configuration repairs or rolls back), and after it for each to be READY
    (a V2 create or update takes minutes: RUNTIME_READY_TIMEOUT_S, `DEPLOY-FAIL runtime-ready`), and a ConflictException of its own AgentCore writes waits for
-   READY and is retried (CONFLICT_RETRIES, `DEPLOY-FAIL runtime-conflict`). Next, before anything records the deployment, the
+   READY and is retried (CONFLICT_RETRIES, `DEPLOY-FAIL runtime-conflict`). Issue 1343: AgentCore refuses to move an endpoint to a version that is not READY
+   (409), so the runtimes stack with a worker image runs in two passes (`deploy_runtimes`). Pass 1 holds each runtime's `live` where it is (the CDK context
+   liveVersions: the version it serves, or `none` for a runtime without `live`, which leaves the endpoint out). Each runtime whose made version (its
+   `<Name>Version` output, else DEFAULT) differs from the held one is read with GetAgentRuntime of that version until READY (`wait_version_ready`, the
+   bounds above, a progress line); FAILED or the bound prints one sentence (runtime, version, status, the version `live` still serves, the next step) and
+   ends with `DEPLOY-FAIL runtime-ready`, before any pass moves `live`. Under --allow-active-runs the protocol parameter and `v<N>` come next
+   (`make_version_before_live`). Pass 2, only when a runtime has a new version, pins `live` to it. The hold is on every such deploy, not only on a change the
+   deploy detects: the change flags read the image, the platform, the revision, the tools mode and the words of the environment, not every property of the
+   custom resource's call, and a fresh stage has no live runtime to compare with; the version CloudFormation made decides instead. Next, before anything records the deployment, the
    control stack's `V1ApiUrl` output must be the stage's execute-api URL in its Region, ending in `/<stage>` (`/direct`; `endpoint_ready`;
    30 s a lookup, three lookups when the stack gives no answer; `DEPLOY-FAIL endpoint missing|invalid|unavailable`; the URL is never printed).
 6a. Version endpoints. AgentCore's qualifier is an endpoint name,
@@ -507,9 +515,12 @@ ENDPOINT_LOOKUP_ATTEMPTS = 3
 ENDPOINT_LOOKUP_WAIT_S = 5
 # Issue 774: AgentCore Runtime V2 prepares and snapshots the environment on every create and update, so a runtime stays CREATING or UPDATING for minutes; the
 # AgentCore developer guide (runtime-how-it-works, "Platform versions": "allow several minutes for a V2 runtime to reach READY") gives no number, so the deploy
-# allows 15 minutes and reads the status every 10 s (`wait_runtime_ready`; DEPLOY_RUNTIME_TIMEOUT_S and DEPLOY_RUNTIME_POLL_S shorten them in tests).
+# allows 15 minutes and reads the status every 10 s (`wait_runtime_ready`; DEPLOY_RUNTIME_TIMEOUT_S and DEPLOY_RUNTIME_POLL_S shorten them in tests). Issue 1343:
+# version 149 (V2) of a live stage read READY 9 min 8 s after it was made, so the bound keeps at least 10 minutes; a wait prints a line every
+# RUNTIME_PROGRESS_READS reads (a minute at the 10 s poll) while it lasts.
 RUNTIME_READY_TIMEOUT_S = 900
 RUNTIME_READY_POLL_S = 10
+RUNTIME_PROGRESS_READS = 6
 # Issue 774 review: the statuses of a runtime or endpoint while an operation on it is in progress. The wait before the runtimes stack waits only while one of
 # these holds (`wait_runtimes_settled`); READY and a status ending in FAILED end it, so a stack update that changes the runtime's configuration can repair or roll back a failed runtime.
 RUNTIME_IN_PROGRESS = ("CREATING", "UPDATING", "DELETING")
@@ -1480,19 +1491,20 @@ class Deployer:
                 d.discard(ready[0])
         return order
 
-    def deploy_stack(self, name: str, image: str | None) -> None:
+    def deploy_stack(self, name: str, image: str | None, *, ready: bool = True) -> None:
         self.begin_changes()
         delivery = f" delivery={self.delivery_image.rsplit(':', 1)[-1][:12]}" if self.delivery_image else ""
         say(f"stack {name}{' image=' + image.rsplit(':', 1)[-1][:12] if image else ' (no worker image)'}{delivery}")
         # Issue 774: the runtimes stack's custom resource updates the runtime, which a V2 runtime answers with ConflictException while an earlier operation is
         # unfinished, and a V2 update keeps it UPDATING for minutes. Before the stack the deploy waits only while an operation is in progress (a runtime whose
         # last update FAILED is what this stack repairs or rolls back when it changes the runtime's configuration); after it, it waits for READY and a FAILED status fails the deploy.
+        # Issue 1343: pass 1 of `deploy_runtimes` (`ready=False`) does its own wait after the stack, on the version the stack made.
         runtimes = name == f"{self.prefix}-runtimes"
         if runtimes:
             self.wait_runtimes_settled()
         if self.cdk("deploy", name, "--exclusively", "--require-approval", "never", "--progress", "events", image=image) != 0:
             raise Fail("stack", name)
-        if runtimes:
+        if runtimes and ready:
             self.wait_runtimes_ready()
 
     def collect_assets(self) -> None:
@@ -2068,6 +2080,11 @@ class Deployer:
             if not said:
                 say(f"{what} is {status}; waiting for READY (up to {limit:g} s)")
                 said = True
+                start, reads = time.monotonic(), 0
+            reads += 1
+            if reads % RUNTIME_PROGRESS_READS == 0:
+                # issue 1343: a V2 version took 9 min 8 s to READY on a live stage; a line a minute (at the 10 s poll) says the wait goes on
+                say(f"{what} is still {status} after {time.monotonic() - start:.0f} s (read {reads}; up to {limit:g} s)")
             time.sleep(poll)  # nosemgrep: arbitrary-sleep -- bounded poll of an AgentCore status until READY, a failed status or the deadline
 
     def runtime_ids(self) -> list[str]:
@@ -2189,25 +2206,15 @@ class Deployer:
         self.tag_param(name)
         say(f"worker protocol {protocol} recorded for version {version} ({name})")
 
-    def make_version_before_live(self, stack: str, image: str | None) -> None:
-        """Issue 1247 part B (design (c), step 3): the runtimes stack makes the new version while each runtime's `live` stays on the version it serves
-        (the context liveVersions); the deploy writes the version's protocol parameter and makes `v<N>` READY on it; a second pass moves `live`."""
-        before = {v["name"]: v["endpoint"]["liveVersion"] for v in self.live_versions() if v.get("endpoint")}
-        self.hold_live = before
-        try:
-            self.deploy_stack(stack, image)
-        finally:
-            self.hold_live = {}
+    def make_version_before_live(self, moved: dict[str, tuple[str, str]]) -> None:
+        """Issue 1247 part B (design (c), step 3), between the two passes of `deploy_runtimes` under `--allow-active-runs`: for each runtime whose new version
+        `moved` names (output name -> (runtime id, version)), already READY, the deploy writes the version's protocol parameter and makes `v<N>` READY on it,
+        so every first session pins a `v<N>` whose protocol is recorded; pass 2 then moves `live`."""
         protocol = self.tree_protocol()
-        outputs = self.outputs(stack)
-        for name, rid in sorted(outputs.items()):
-            m = re.fullmatch(r"(\w+)RuntimeId", name)
-            if not m or m.group(1) not in RUNTIME_SLUGS:
+        for name, (rid, made) in sorted(moved.items()):
+            if name not in RUNTIME_SLUGS:
                 continue
-            made = outputs.get(f"{m.group(1)}Version") or (self.endpoint_state(rid, "DEFAULT") or {}).get("liveVersion")
-            if not made or made == before.get(m.group(1)):
-                continue
-            self.write_protocol(RUNTIME_SLUGS[m.group(1)], made, protocol)
+            self.write_protocol(RUNTIME_SLUGS[name], made, protocol)
             vname = f"v{made}"
             if self.endpoint_state(rid, vname) is None:
                 self.agentcore_write("bedrock-agentcore-control", "create-agent-runtime-endpoint", "--agent-runtime-id", rid, "--name", vname,
@@ -2216,7 +2223,68 @@ class Deployer:
                                      json.dumps(project_tags(self.owner, self.stage)))
             self.wait_endpoint(rid, vname, made)
             say(f"endpoint {vname} on {rid} serves version {made} before live moves to it")
-        self.deploy_stack(stack, image)
+
+    def wait_version_ready(self, rid: str, version: str, was: str) -> dict:
+        """Issue 1343: until version `version` of runtime `rid` reads READY (GetAgentRuntime of that version), with the bounds of `wait_runtime_ready`. A status
+        that ends in FAILED, or the time running out, prints one sentence (the runtime, the version, its status, the version `live` still serves, the next
+        step) and fails the deploy (`runtime-ready`). `was` is the version `live` serves, `none` for a runtime without `live`."""
+        read = lambda: self.aws("bedrock-agentcore-control", "get-agent-runtime", "--agent-runtime-id", rid, "--agent-runtime-version", version) or {}  # noqa: E731
+        try:
+            return self.poll_status(read, f"runtime {rid}", rid, failed_ends_the_deploy=True)
+        except Fail as e:
+            if e.step != "runtime-ready":
+                raise
+            status = e.detail[len(rid):].strip()
+            serves = "the runtime does not have yet" if was == "none" else f"still serves version {was}"
+            runs = "no run starts on this runtime until it has live" if was == "none" else f"runs keep starting on version {was}"
+            if status.endswith("FAILED"):
+                say(f"runtime {rid} version {version} is {status}, so this deploy did not move live, which {serves}. Read why with aws bedrock-agentcore-control "
+                    f"get-agent-runtime --agent-runtime-id {rid} --agent-runtime-version {version}, fix the cause and deploy again, or deploy with "
+                    f"--bump-worker-version (scripts/deploy.sh) to retry with nothing changed; {runs}.")
+            else:
+                say(f"runtime {rid} version {version} is still {status}, so this deploy did not move live, which {serves}. "
+                    f"Deploy again once it reads READY; {runs}.")
+            raise
+
+    def deploy_runtimes(self, stack: str, image: str, versioning: bool) -> None:
+        """Issue 1343: the runtimes stack with a worker image, in two passes, so `live` never moves to a version that is not READY (AgentCore refuses that with
+        a 409, and CloudFormation cannot roll the stack back while the version is UPDATING). Pass 1 holds each runtime's `live` where it is (the context
+        liveVersions: the version it serves, `none` for a runtime without `live`, which leaves the endpoint out). Each runtime whose version the stack made
+        differs from the held one is waited for READY on that version (`wait_version_ready`); under `--allow-active-runs` its protocol parameter and `v<N>`
+        follow (`make_version_before_live`). Pass 2, only when a runtime has a new version, pins `live` to it. A deploy that makes no new version runs once."""
+        before = {v["name"]: v["endpoint"]["liveVersion"] for v in self.live_versions() if v.get("endpoint")}
+        held = {name: before.get(name, "none") for name in sorted({*self.expected_images(image), *before})}
+        self.hold_live = held
+        try:
+            self.deploy_stack(stack, image, ready=False)
+        finally:
+            self.hold_live = {}
+        outputs = self.outputs(stack)
+        moved: dict[str, tuple[str, str]] = {}
+        for key, rid in sorted(outputs.items()):
+            m = re.fullmatch(r"(\w+)RuntimeId", key)
+            if not m:
+                continue
+            name = m.group(1)
+            was = held.get(name, "none")
+            made = outputs.get(f"{name}Version") or (self.endpoint_state(rid, "DEFAULT") or {}).get("liveVersion")
+            if made and made != was:
+                self.wait_version_ready(rid, made, was)
+                say(f"runtime {rid} version {made} READY; " + ("live is made on it (the runtime had no live endpoint)" if was == "none"
+                                                                 else f"live moves to it from version {was}"))
+                moved[name] = (rid, made)
+            else:
+                self.wait_runtime_ready(rid)
+            self.wait_ready(self.endpoint_reader(rid, "live"), f"endpoint live on {rid}", f"{rid} live")
+        if not moved:
+            return
+        if versioning:
+            self.make_version_before_live(moved)
+        self.hold_live = {**held, **{name: made for name, (_, made) in moved.items()}}
+        try:
+            self.deploy_stack(stack, image)
+        finally:
+            self.hold_live = {}
 
     def template_hashes(self) -> dict[str, str | None]:
         out = {}
@@ -3562,13 +3630,14 @@ class Deployer:
                 say(f"image {tag[:15]} missing: building")
                 image = self.build_image(sha, tag)
             self.delivery_image = self.resolve_delivery_image(sha, delivery_tag, order, image)
-            # Issue 1247 part B (design (c)): a new worker runtime version under --allow-active-runs. The runtimes stack makes the version with `live` held
-            # where it is, the deploy writes the version's protocol parameter and makes `v<N>` READY on it, and only then does `live` move: every first session
-            # pins a `v<N>` whose protocol is recorded. Control and delivery come before it, orchestration after it, as `DEPLOY_PRIORITY` orders them.
+            # Issue 1247 part B (design (c)): a new worker runtime version under --allow-active-runs gets its protocol parameter and `v<N>` before `live`
+            # moves to it: every first session pins a `v<N>` whose protocol is recorded. Control and delivery come before it, orchestration after it, as
+            # `DEPLOY_PRIORITY` orders them. Issue 1343: every deploy of the runtimes stack with an image runs `deploy_runtimes`, which holds `live`, waits for
+            # the new version READY and only then moves `live`.
             versioning = guarded and self.allow_active and bool(self.current_runtimes)
             for name in order:
-                if versioning and name == f"{self.prefix}-runtimes":
-                    self.make_version_before_live(name, image)
+                if image and name == f"{self.prefix}-runtimes":
+                    self.deploy_runtimes(name, image, versioning)
                 else:
                     self.deploy_stack(name, image)
             checks = self.check_runtimes(self.expected_images(image))

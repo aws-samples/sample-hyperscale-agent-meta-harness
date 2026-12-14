@@ -1083,6 +1083,16 @@ impl App {
                     (MessageState::Dispatching, _) => {
                         PendingStatus::Words(self.engine_say("sending: {engine} is taking it now"))
                     }
+                    // Review of issue 1325: a delivered message the run's end marked not read (the outcome `not-read`) shows the run's
+                    // sentence, as `ham watch` does.
+                    (MessageState::Delivered, _)
+                        if ham_core::messages::record_note(m).is_some() =>
+                    {
+                        PendingStatus::Failed(
+                            ham_core::messages::never_sent_why(Some(self.run_engine().id), m, None)
+                                .unwrap_or_default(),
+                        )
+                    }
                     (MessageState::Delivered, _) => match m.delivered_turn {
                         Some(turn) => PendingStatus::Delivered { turn },
                         None => PendingStatus::Words("delivered".into()),

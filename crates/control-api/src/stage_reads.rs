@@ -1,0 +1,339 @@
+//! The stage's Parameter Store reads of a run start, tried again and kept (issue 1329).
+//!
+//! A start reads up to three SSM parameters through [`Execution`]: the deployment ([`Execution::deployment`]: digest, source tree and release
+//! label in one GetParameters), the Instances runtime parameter ([`Execution::instances_available`], only for `compute: instances`) and the
+//! deploy lock ([`Execution::deploy_lock`]). Parameter Store's read throughput is shared by the account and Region, so a burst of a few hundred
+//! starts in the same seconds is throttled, and before this module every start whose read was throttled answered 503 `unavailable`.
+//! [`StageReads`] wraps the real adapter, passes every other call through unchanged, and changes only these three reads:
+//!
+//! - A read that may pass on a retry (`StoreError::Unavailable`: a throttle, a fault of SSM, no answer, a credential or clock failure of the
+//!   moment) is tried again inside the request, at most [`Tries::tries`] times in all, with full jitter: before try `n + 1` a random pause from
+//!   zero to `first_pause * 2^(n-1)`, at most `max_pause`. No try starts when its pause would end [`Tries::bound`] or later after the first try
+//!   started. After the last try the read answers its last error, so the start answers the 503 `unavailable` it answered before. Any other
+//!   error (a refusal of the stage's own setup) is answered at once. A read tried more than once writes one JSON line with `ssmRead`,
+//!   `ssmReadTries` and `ssmReadOutcome` (`answered`, `unavailable` or `refused`), never the text SSM sent.
+//! - The deployment is kept in the container for [`DEPLOYMENT_KEEP`] and the Instances answer for [`INSTANCES_KEEP`] (a stage without the
+//!   runtime: [`INSTANCES_ABSENT_KEEP`]). They change only when a deploy writes them, and a deploy writes them while it holds the deploy lock:
+//!   once a look at the lock finds one, both kept values are dropped and nothing is kept until a look finds none.
+//! - The deploy lock is kept for [`LOCK_KEEP`] at most, so a start sees a lock at most that long after it was taken.
+//!
+//! A read that failed is never kept. The clock is given to [`StageReads::with`], so the tests move it by hand.
+
+use crate::handler::{DeployLock, DeployedAs, Execution, StoreError};
+use harness_protocol::api::v1::PromptHelpResponse;
+use serde_json::Value;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// How long the deployment read (digest, source tree, release label) is kept: as long as the header's release label is kept
+/// (`crate::version::LABEL_TTL`). The two are kept apart, so the label a new run records may differ from the header's for up to that long.
+pub const DEPLOYMENT_KEEP: Duration = crate::version::LABEL_TTL;
+/// How long an Instances answer that names a runtime is kept. A deploy never removes the Instances part of a stage.
+pub const INSTANCES_KEEP: Duration = crate::version::LABEL_TTL;
+/// How long the answer of a stage without the Instances runtime is kept: the short interval of the release label
+/// (`crate::version::FALLBACK_TTL`), because the deploy that adds the runtime may write it at any moment.
+pub const INSTANCES_ABSENT_KEEP: Duration = crate::version::FALLBACK_TTL;
+/// How long a look at the deploy lock is kept. A start then admits a run at most this long plus the function's own limit (28 s) after a
+/// deploy created the lock, inside the pause that setup makes after it takes the lock and before it looks for active runs (45 s).
+pub const LOCK_KEEP: Duration = Duration::from_secs(2);
+
+/// The SSM client of the start's reads: `config` with one attempt per call, so [`StageReads`] alone decides the tries and they never
+/// multiply with the SDK's own (the shared configuration of the Lambda has the SDK's standard retries).
+pub fn ssm_client(config: &aws_config::SdkConfig) -> aws_sdk_ssm::Client {
+    aws_sdk_ssm::Client::from_conf(
+        aws_sdk_ssm::config::Builder::from(config)
+            .retry_config(aws_sdk_ssm::config::retry::RetryConfig::disabled())
+            .build(),
+    )
+}
+
+/// How a read that may pass on a retry is tried again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tries {
+    /// Tries in all, the first included.
+    pub tries: u32,
+    /// The ceiling of the pause before the second try; it doubles for each later try.
+    pub first_pause: Duration,
+    /// The highest ceiling of a pause.
+    pub max_pause: Duration,
+    /// No pause ends this long or later after the first try started.
+    pub bound: Duration,
+}
+
+impl Tries {
+    /// The tries of the Lambda: 6 tries, pauses of up to 100 ms doubling to up to 1.6 s (3.1 s at most in all), within 5 s of the first
+    /// try. The three reads of a start then end well inside the function's limit of 28 s. Each try is one call: the Lambda's SSM client
+    /// makes no retries of its own ([`ssm_client`]), so the tries do not multiply with the SDK's.
+    pub const STANDARD: Tries = Tries {
+        tries: 6,
+        first_pause: Duration::from_millis(100),
+        max_pause: Duration::from_millis(1_600),
+        bound: Duration::from_secs(5),
+    };
+
+    /// The ceiling of the pause after `failed` failed tries (1 or more).
+    fn ceiling(&self, failed: u32) -> Duration {
+        self.first_pause
+            .saturating_mul(1u32 << failed.saturating_sub(1).min(16))
+            .min(self.max_pause)
+    }
+}
+
+/// A full-jitter pause under `ceiling`: a random length from zero to the ceiling. Without randomness of the system the pause is the ceiling.
+fn jittered(ceiling: Duration) -> Duration {
+    let nanos = u64::try_from(ceiling.as_nanos()).unwrap_or(u64::MAX);
+    match getrandom::u64() {
+        Ok(r) if nanos < u64::MAX => Duration::from_nanos(r % (nanos + 1)),
+        _ => ceiling,
+    }
+}
+
+#[derive(Default)]
+struct Kept {
+    deployment: Option<(Instant, DeployedAs)>,
+    /// When it was read, how long it is kept, and the answer.
+    instances: Option<(Instant, Duration, bool)>,
+    lock: Option<(Instant, Option<DeployLock>)>,
+    /// The last look at the lock found one: nothing else is kept until a look finds none.
+    locked: bool,
+}
+
+type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
+type Log = Box<dyn Fn(&str) + Send + Sync>;
+
+/// The execution client of the Lambda: `inner` with the start's Parameter Store reads tried again and kept (see the module).
+pub struct StageReads<E> {
+    inner: E,
+    tries: Tries,
+    clock: Clock,
+    log: Log,
+    kept: Mutex<Kept>,
+}
+
+impl<E> std::fmt::Debug for StageReads<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StageReads")
+            .field("tries", &self.tries)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<E: Execution> StageReads<E> {
+    /// The reads of the Lambda: [`Tries::STANDARD`], the system clock, the lines on standard output.
+    pub fn new(inner: E) -> Self {
+        Self::with(inner, Tries::STANDARD, Instant::now, |line: &str| {
+            println!("{line}");
+        })
+    }
+
+    /// The reads with the tries, the clock and the writer of the log lines the caller gives.
+    pub fn with(
+        inner: E,
+        tries: Tries,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+        log: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            inner,
+            tries,
+            clock: Box::new(clock),
+            log: Box::new(log),
+            kept: Mutex::new(Kept::default()),
+        }
+    }
+
+    /// The execution client this wraps.
+    pub fn inner(&self) -> &E {
+        &self.inner
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        // A panic while the lock was held leaves values that were whole when they were stored.
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `call` tried by [`Tries`]: again after an `Unavailable`, answered at once for anything else.
+    async fn tried<T, F, Fut>(&self, read: &str, mut call: F) -> Result<T, StoreError>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, StoreError>>,
+    {
+        let first = (self.clock)();
+        let mut tries = 0u32;
+        loop {
+            tries += 1;
+            let res = call().await;
+            let pause = match &res {
+                Err(StoreError::Unavailable(_)) if tries < self.tries.tries => {
+                    let pause = jittered(self.tries.ceiling(tries));
+                    let since = (self.clock)().saturating_duration_since(first);
+                    (since + pause < self.tries.bound).then_some(pause)
+                }
+                _ => None,
+            };
+            let Some(pause) = pause else {
+                if tries > 1 {
+                    self.said(read, tries, &res);
+                }
+                return res;
+            };
+            tokio::time::sleep(pause).await;
+        }
+    }
+
+    fn said<T>(&self, read: &str, tries: u32, res: &Result<T, StoreError>) {
+        let outcome = match res {
+            Ok(_) => "answered",
+            Err(StoreError::Unavailable(_)) => "unavailable",
+            Err(_) => "refused",
+        };
+        let line = serde_json::json!({
+            "diagnostic": format!("the Parameter Store read {read} of a run start was tried {tries} times: {outcome}"),
+            "ssmRead": read,
+            "ssmReadTries": tries,
+            "ssmReadOutcome": outcome,
+        });
+        (self.log)(&line.to_string());
+    }
+}
+
+impl<E: Execution> Execution for StageReads<E> {
+    async fn start(&self, name: &str, input: &Value) -> Result<(), StoreError> {
+        self.inner.start(name, input).await
+    }
+
+    async fn deployment(&self) -> Result<DeployedAs, StoreError> {
+        let now = (self.clock)();
+        {
+            let kept = self.kept();
+            if let Some((at, d)) = &kept.deployment
+                && !kept.locked
+                && now.saturating_duration_since(*at) < DEPLOYMENT_KEEP
+            {
+                return Ok(d.clone());
+            }
+        }
+        let d = self.tried("deployment", || self.inner.deployment()).await?;
+        let mut kept = self.kept();
+        if !kept.locked {
+            kept.deployment = Some((now, d.clone()));
+        }
+        Ok(d)
+    }
+
+    async fn instances_available(&self) -> Result<bool, StoreError> {
+        let now = (self.clock)();
+        {
+            let kept = self.kept();
+            if let Some((at, keep, available)) = kept.instances
+                && !kept.locked
+                && now.saturating_duration_since(at) < keep
+            {
+                return Ok(available);
+            }
+        }
+        let available = self
+            .tried("instances-runtime", || self.inner.instances_available())
+            .await?;
+        let keep = if available {
+            INSTANCES_KEEP
+        } else {
+            INSTANCES_ABSENT_KEEP
+        };
+        let mut kept = self.kept();
+        if !kept.locked {
+            kept.instances = Some((now, keep, available));
+        }
+        Ok(available)
+    }
+
+    async fn deploy_lock(&self) -> Result<Option<DeployLock>, StoreError> {
+        let now = (self.clock)();
+        if let Some((at, lock)) = &self.kept().lock
+            && now.saturating_duration_since(*at) < LOCK_KEEP
+        {
+            return Ok(lock.clone());
+        }
+        let lock = self
+            .tried("deploy-lock", || self.inner.deploy_lock())
+            .await?;
+        let mut kept = self.kept();
+        kept.locked = lock.is_some();
+        if kept.locked {
+            // A deploy holds the stage and may write the values kept so far: they are read again.
+            kept.deployment = None;
+            kept.instances = None;
+        }
+        kept.lock = Some((now, lock.clone()));
+        Ok(lock)
+    }
+
+    async fn tpm_quota(&self, region: &str, code: &str) -> crate::quota::QuotaRead {
+        self.inner.tpm_quota(region, code).await
+    }
+
+    async fn tpm_use(&self, region: &str, model: &str, window_min: u32) -> crate::quota::QuotaRead {
+        self.inner.tpm_use(region, model, window_min).await
+    }
+
+    async fn account_quota(&self, service: &str, code: &str) -> crate::quota::QuotaRead {
+        self.inner.account_quota(service, code).await
+    }
+
+    async fn account_quota_of(&self, service: &str, code: &str) -> crate::quota::AccountQuota {
+        self.inner.account_quota_of(service, code).await
+    }
+
+    async fn sessions_in_use(&self, window_min: u32) -> crate::quota::QuotaRead {
+        self.inner.sessions_in_use(window_min).await
+    }
+
+    fn region(&self) -> Option<String> {
+        self.inner.region()
+    }
+
+    async fn help_prompt(&self, prompt: &str) -> Result<PromptHelpResponse, StoreError> {
+        self.inner.help_prompt(prompt).await
+    }
+
+    async fn start_hold(&self, name: &str, input: &Value) -> Result<(), StoreError> {
+        self.inner.start_hold(name, input).await
+    }
+
+    async fn stop_hold(&self, name: &str, cause: &str) -> Result<(), StoreError> {
+        self.inner.stop_hold(name, cause).await
+    }
+
+    async fn stop(&self, name: &str, cause: &str) -> Result<(), StoreError> {
+        self.inner.stop(name, cause).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn i1329_the_ceiling_doubles_up_to_its_highest_and_a_pause_stays_under_it() {
+        let t = Tries::STANDARD;
+        let ceilings: Vec<u128> = (1..t.tries).map(|n| t.ceiling(n).as_millis()).collect();
+        assert_eq!(ceilings, [100, 200, 400, 800, 1_600]);
+        assert!(ceilings.iter().sum::<u128>() < t.bound.as_millis());
+        assert_eq!(t.ceiling(40), t.max_pause);
+        for _ in 0..200 {
+            assert!(jittered(Duration::from_millis(400)) <= Duration::from_millis(400));
+        }
+        assert_eq!(jittered(Duration::ZERO), Duration::ZERO);
+    }
+
+    #[test]
+    fn i1329_a_ceiling_too_long_to_draw_a_pause_from_is_the_pause_itself() {
+        // A ceiling of u64::MAX nanoseconds or more (about 584 years) leaves no range to draw from: the pause is the ceiling.
+        assert_eq!(jittered(Duration::MAX), Duration::MAX);
+        let at_the_edge = Duration::from_nanos(u64::MAX);
+        assert_eq!(jittered(at_the_edge), at_the_edge);
+        // One nanosecond under it is still drawn from.
+        let under = Duration::from_nanos(u64::MAX - 1);
+        assert!(jittered(under) <= under);
+    }
+}

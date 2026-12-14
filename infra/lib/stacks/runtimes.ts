@@ -48,10 +48,11 @@ export interface RuntimesStackProps extends StackProps {
    */
   testStorageRefusal?: boolean;
   /**
-   * Issue 1247 part B (design (c), step 3): the version each runtime's `live` endpoint stays on while this stack makes a new version, by the runtime's construct
-   * id (`WorkerPython`, `WorkerPythonInstances`). scripts/lib/deploy.py passes the context `liveVersions` for the first of two passes of an update under
-   * `--allow-active-runs`, writes the new version's protocol parameter and makes its `v<N>` READY, then deploys again without it so `live` moves. Absent:
-   * `live` serves the version this stack makes, as before.
+   * Issue 1247 part B (design (c), step 3) and issue 1343: the version each runtime's `live` endpoint stays on while this stack makes a new version, by the
+   * runtime's construct id (`WorkerPython`, `WorkerPythonInstances`): a version number, or `none` for a runtime that has no `live` yet, which leaves the endpoint
+   * out. scripts/lib/deploy.py passes the context `liveVersions` for pass 1 of every deploy of this stack with a worker image, waits for the new version READY
+   * (and under `--allow-active-runs` writes its protocol parameter and makes its `v<N>`), then deploys pass 2 with `live` pinned to the new version. Absent:
+   * `live` serves the version this stack makes.
    */
   liveVersions?: Record<string, string>;
 }
@@ -257,6 +258,7 @@ export class RuntimesStack extends Stack {
     });
 
     let liveVersion: string = runtime.attrAgentRuntimeVersion;
+    let mmds: cr.AwsCustomResource | undefined;
     if (micro) {
       // UpdateAgentRuntime replaces the whole configuration, so send all of it with the flag.
       const update = {
@@ -274,8 +276,8 @@ export class RuntimesStack extends Stack {
           environmentVariables: s.environmentVariables,
           metadataConfiguration: { requireMMDSV2: true },
           // Issue 774: the stage's platform version (lib/config.ts RUNTIME_PLATFORM): the setting, else the entry, else V1. A V2 runtime starts each session from a
-          // snapshot taken after the first healthy /ping; scripts/lib/deploy.py waits for READY before and after the runtimes stack (not between
-          // this call and the `live` endpoint below) and checks the version on the live runtime.
+          // snapshot taken after the first healthy /ping. Issue 1343: the version this call makes is UPDATING for minutes, so `live` does not follow it in
+          // the same pass: scripts/lib/deploy.py holds `live` (liveVersions), waits for this version READY, then moves `live` in a second pass.
           platformVersion: RUNTIME_PLATFORM,
         },
         // The endpoint below pins the version this call creates; nothing else is read back.
@@ -284,7 +286,7 @@ export class RuntimesStack extends Stack {
         physicalResourceId: cr.PhysicalResourceId.of(
           `${p}-${s.slug}-mmdsv2-${createHash("sha256").update(s.image).digest("hex").slice(0, 16)}`),
       };
-      const mmds = new cr.AwsCustomResource(this, `${s.id}MmdsV2`, {
+      mmds = new cr.AwsCustomResource(this, `${s.id}MmdsV2`, {
         onCreate: update,
         onUpdate: update,
         // The Lambda-bundled SDK may predate metadataConfiguration and platformVersion, which
@@ -305,14 +307,26 @@ export class RuntimesStack extends Stack {
     // version; deploy.sh checks it and hashes its image into the deployment digest. An Instances runtime serves its own.
     // Issue 1247 part B: the version this stack makes, for the deploy to record its protocol and make its `v<N>` before `live` moves to it.
     new CfnOutput(this, `${s.id}Version`, { value: liveVersion, description: "the runtime version this deploy made" });
+    // Issue 1343: AgentCore refuses to move an endpoint to a version that is not READY (409), and the version this stack makes is UPDATING for minutes on V2.
+    // scripts/lib/deploy.py therefore deploys this stack in two passes: pass 1 holds `live` (liveVersions: the version it serves, or `none` for a runtime
+    // without `live`, which leaves the endpoint out; a held number makes the custom resource wait for the endpoint, below), the deploy waits for the new
+    // version READY, and pass 2 pins `live` to that version, a literal.
     const held = props.liveVersions?.[s.id];
-    if (held !== undefined && !/^[1-9][0-9]*$/.test(held)) throw new Error(`liveVersions.${s.id} must be a runtime version number, got "${held}"`);
-    new agentcore.CfnRuntimeEndpoint(this, `${s.id}Live`, {
+    if (held !== undefined && held !== "none" && !/^[1-9][0-9]*$/.test(held)) {
+      throw new Error(`liveVersions.${s.id} must be a runtime version number or none, got "${held}"`);
+    }
+    if (held === "none") return runtime;
+    const live = new agentcore.CfnRuntimeEndpoint(this, `${s.id}Live`, {
       agentRuntimeId: runtime.attrAgentRuntimeId,
       name: "live",
       agentRuntimeVersion: held ?? liveVersion,
       description: s.endpointDescription,
     });
+    // A held number no longer reads the custom resource's answer, so nothing else orders the two: CloudFormation would update them at once, and pass 1's
+    // update of `live` (a literal where the template had the answer) could meet the runtime UPDATING after UpdateAgentRuntime. The custom resource waits
+    // for the held endpoint, so that update ends before the call starts. The runtime resource itself, changed by a new image, still comes before `live`
+    // (its id); whether CloudFormation waits there for READY is not known. Unheld, the endpoint already follows the custom resource.
+    if (held !== undefined && mmds) mmds.node.addDependency(live);
     return runtime;
   }
 }

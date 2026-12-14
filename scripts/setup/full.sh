@@ -656,6 +656,9 @@ full_plan() {
       say "                 The build also refuses worker runtime changes while runs are active."
     fi
   fi
+  # issue 1343: the recovery of the runtimes stack is the last part of the plan, so a dry run ends right after the plan and before the question,
+  # as ham update reads it (its update: and guard: lines above are unchanged)
+  [ "${RT_RECOVER:-0}" != 1 ] || pf_rt_would
 }
 
 # full_attached_new_runs: the plan line `new runs:` of a run that attaches to a build another setup started. The lock of that build says what the stage does with
@@ -1638,6 +1641,9 @@ full_run() {
   fi
   pf_zones "$ACCT_PROFILE_FILE"
   pf_stage
+  # issue 1343: an update of a stage whose own runtimes stack is UPDATE_ROLLBACK_FAILED (and every other stack complete) recovers that stack after its
+  # confirmation (full_runtimes_recover); here it is only read, and the stage reads as its other stacks say
+  [ "$action" != update ] || pf_runtimes_recoverable || :
   # a stage deployed under the previous names is neither updated nor replaced: the run ends here, before the runner is installed or anything is created (LEGACY-TOMBSTONE)
   pf_legacy_refuse
   full_client_dest
@@ -1733,6 +1739,7 @@ full_run() {
   fi
   if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then
     step "Preflight finished"
+    [ "${RT_RECOVER:-0}" != 1 ] || pf_rt_would
     say "Everything above was read; nothing was created. Run again without --preflight-only to go ahead."
     exit 0
   fi
@@ -1750,12 +1757,85 @@ full_run() {
   fi
   YES=1
   full_state_begin
+  # issue 1343: the recovery of the stage's runtimes stack comes after the update's yes and before anything else changes the account
+  [ "${RT_RECOVER:-0}" != 1 ] || full_runtimes_recover
   if [ "${BUILD_ON:-runner}" = local ]; then
     full_local_flow
   else
     full_runner_flow
   fi
   FULL_RAN=1
+}
+
+# full_runtimes_recover (issue 1343): after the update's yes, the stage's runtimes stack in UPDATE_ROLLBACK_FAILED (pf_runtimes_recoverable) is recovered with your
+# credentials, in this process: (1) the resources whose rollback failed and the runtimes were read by the preflight; (2) while a runtime's newest version is
+# CREATING, UPDATING or DELETING the run waits (HAMH_SETUP_STACK_LOOKS looks, 120 by default, a pause apart; one line, then a line when it settles), and a version
+# still busy after the last look ends the run with exit 7 and nothing changed; (3) one `cloudformation continue-update-rollback`, with --resources-to-skip only
+# for the resources of the skip rule (pf_rt_skips), each named; (4) the stack is waited for while it is UPDATE_ROLLBACK_IN_PROGRESS (the same looks): UPDATE_ROLLBACK_COMPLETE
+# goes on, UPDATE_ROLLBACK_FAILED again ends the run with exit 5; (5) the stage is read again (pf_stage) and the update goes on. Each end names the stack, its
+# status, the resource that blocks it (logical id, type, reason) and the next step in one sentence.
+full_runtimes_recover() {
+  local looks=0 limit=${HAMH_SETUP_STACK_LOOKS:-120} b said=0 i=0 status skip=()
+  step "Recovering the stack $RT_STACK"
+  say_log "The stack $RT_STACK is UPDATE_ROLLBACK_FAILED: the rollback of $(pf_rt_blocker)"
+  while b=$(pf_rt_busy); do
+    looks=$((looks + 1))
+    if [ "$looks" -gt "$limit" ]; then
+      setup_exit 7 "the stack $RT_STACK is UPDATE_ROLLBACK_FAILED and its rollback cannot go on yet: version ${RT_NEWEST[$b]} of the runtime ${RT_RID[$b]} is still ${RT_STATUS[$b]} after $limit looks, and the rollback of $(pf_rt_blocker). Wait until that version leaves ${RT_STATUS[$b]}, then run $(rn_retry_command) again." \
+        "Nothing was changed."
+    fi
+    if [ "$said" = 0 ]; then
+      say_log "Waiting for version ${RT_NEWEST[$b]} of the runtime ${RT_RID[$b]} to leave ${RT_STATUS[$b]} before the rollback goes on (up to $limit looks) ..."
+      said=1
+    fi
+    setup_sleep
+    pf_rt_look "$b"
+    case ${RT_STATUS[$b]} in
+      CREATING|UPDATING|DELETING) ;;
+      *) ok "version ${RT_NEWEST[$b]} of the runtime ${RT_RID[$b]} is ${RT_STATUS[$b]}"; said=0 ;;
+    esac
+  done
+  while [ "$i" -lt "${#RT_SKIP[@]}" ]; do
+    say_log "Skipping ${RT_SKIP[$i]}: ${RT_SKIP_WHY[$i]}"
+    skip+=("${RT_SKIP[$i]}")
+    i=$((i + 1))
+  done
+  say_log "Continuing the rollback of $RT_STACK (continue-update-rollback, $(pf_rt_skip_words)) ..."
+  if [ "${#skip[@]}" -gt 0 ]; then
+    aws_run cloudformation continue-update-rollback --stack-name "$RT_STACK" --resources-to-skip "${skip[@]}"
+  else
+    aws_run cloudformation continue-update-rollback --stack-name "$RT_STACK"
+  fi || setup_exit 5 "the stack $RT_STACK is UPDATE_ROLLBACK_FAILED and CloudFormation refused continue-update-rollback: ${AWS_ERR:-no answer}. The rollback of $(pf_rt_blocker). Look at that resource in the CloudFormation console, then run $(rn_retry_command) again." \
+    "Check that your credentials may call cloudformation:ContinueUpdateRollback."
+  looks=0
+  while :; do
+    rn_stack_status "$RT_STACK" || setup_exit 1 "could not look at the stack $RT_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks."
+    status=$RN_STATUS
+    case $status in
+      UPDATE_ROLLBACK_COMPLETE) break ;;
+      UPDATE_ROLLBACK_FAILED)
+        pf_rt_failed
+        setup_exit 5 "the stack $RT_STACK is UPDATE_ROLLBACK_FAILED again after continue-update-rollback: the rollback of $(pf_rt_blocker). Look at ${RT_FAILED_ID[0]:-the failed resource} in the CloudFormation console (account $ACCOUNT, Region $REGION) and fix what its reason names, then run $(rn_retry_command) again." ;;
+      *_IN_PROGRESS)
+        looks=$((looks + 1))
+        [ "$looks" -le "$limit" ] || setup_exit 6 "the stack $RT_STACK is still $status after continue-update-rollback" \
+          "CloudFormation is still rolling it back. Run $(rn_retry_command) again when it reads UPDATE_ROLLBACK_COMPLETE; ./setup.sh --status shows the state."
+        [ "$looks" != 1 ] || say_log "The stack $RT_STACK is $status; waiting for UPDATE_ROLLBACK_COMPLETE ..."
+        setup_sleep ;;
+      *)
+        setup_exit 5 "the stack $RT_STACK is $status after continue-update-rollback, not UPDATE_ROLLBACK_COMPLETE: the rollback of $(pf_rt_blocker). Look at the stack in the CloudFormation console, then run $(rn_retry_command) again." ;;
+    esac
+  done
+  ok "the stack $RT_STACK is UPDATE_ROLLBACK_COMPLETE: it holds the stage as it was before the failed update"
+  log_line "the stack $RT_STACK recovered: UPDATE_ROLLBACK_COMPLETE"
+  b=$(pf_rt_record_words)
+  [ -z "$b" ] || say_log "$b"
+  RT_RECOVER=0
+  pf_stage
+  case $STAGE_STATE in
+    complete|partial) ;;
+    *) setup_exit 7 "the stage $STAGE is ${STAGE_STATE} after the recovery of $RT_STACK: ${STAGE_BAD:-no stack named}" "Run ./setup.sh --status to look, then run $(rn_retry_command) again." ;;
+  esac
 }
 
 # full_repo_names_env: HAMH_REPO_NAMES is the same setting as --repo-name (the CDK app reads it before the account file), so it becomes the rule of the plan and of the account file

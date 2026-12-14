@@ -415,6 +415,7 @@ async fn start_follow_up<P: ControlPlane>(
     let (cfg, _) = crate::config_cmd::load(env)?;
     let args = DirectArgs {
         prompt: text.to_string(),
+        prompt_from: None,
         target,
         base: None,
         model: None,

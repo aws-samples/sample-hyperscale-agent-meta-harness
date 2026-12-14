@@ -1,4 +1,4 @@
 # Worker image key pin. The image-key check compares it with the key
 # computed from the committed tree. A commit that changes the key on purpose also runs
 # `scripts/image-key-guard.sh --update`. Never edit by hand.
-9fb5df365540dcb408aa44982f2b02085e854d01a61c25dd7a1de685db7386e2
+5a4b48eb5b4dff35cca768c6837c55330c9eb318e7cb8b8b3e9e376d5bc5ffec

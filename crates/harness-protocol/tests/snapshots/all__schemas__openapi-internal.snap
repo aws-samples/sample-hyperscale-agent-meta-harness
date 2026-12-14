@@ -749,7 +749,7 @@ expression: value
         "type": "object"
       },
       "HistoryResponse": {
-        "description": "The answer of `POST /internal/message-history`: the messages of the run in state `delivered` (`messages`) and the ones that were\nhanded to an earlier session with no report of their delivery (`unconfirmed`), each in the order they were admitted, together\nwithin [`MAX_HISTORY_TEXT_BYTES`]. A message that is pending or held, or that ended any other way, is in neither: a pending one is\nstill to be delivered, and the worker sends it as a prompt of its own. A reader ignores members it does not know.",
+        "description": "The answer of `POST /internal/message-history`: the messages of the run in state `delivered` that the run did not mark not read\n(`messages`), and the ones whose delivery is not confirmed (`unconfirmed`): those handed to an earlier session with no report of\ntheir delivery and (protocol 1.87.0, issue 1325) the `delivered` ones the run marked not read ([`MessageOutcome::NotRead`]); each\npart in the order the messages were admitted, both together within [`MAX_HISTORY_TEXT_BYTES`]. A message that is pending or held,\nor that ended any other way, is in neither: a pending one is still to be delivered, and the worker sends it as a prompt of its own.\nA reader ignores members it does not know.",
         "properties": {
           "cut": {
             "default": 0,
@@ -765,7 +765,7 @@ expression: value
             "type": "array"
           },
           "unconfirmed": {
-            "description": "The messages of the run in state `dispatching` or `delivery-unknown`. The member is left out when there is none, and a reader\nthat does not know it reads the answer it always read.",
+            "description": "The messages of the run in state `dispatching` or `delivery-unknown`, and (protocol 1.87.0, issue 1325) the `delivered` ones the\nrun marked not read ([`MessageOutcome::NotRead`]). The member is left out when there is none, and a reader that does not know it\nreads the answer it always read.",
             "items": {
               "$ref": "#/components/schemas/UnconfirmedMessage"
             },
@@ -1120,6 +1120,23 @@ expression: value
             "required": [
               "kind",
               "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Protocol 1.87.0 (issue 1325): the prompt went out, and the engine never reached the message: it took the message behind its own\nround and the run ended before a count of the engine's runs showed it read. The message stays `delivered` in its turn (the prompt\ndid go out) and `detail` (cut to [`MAX_DETAIL_CHARS`]) holds the run's sentence, the mark a reader shows as never sent. Only the\nincarnation that holds the claim, with the claim's attempt. A later session is told the message as one whose delivery is not\nconfirmed. A worker-api built before 1.87.0 refuses the word (400) and the record stays as it was; a blank `detail` (empty or\nonly white space) is refused with `bad-input` (400).",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "not-read",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "detail"
             ],
             "type": "object"
           }
@@ -2457,7 +2474,7 @@ expression: value
         "type": "string"
       },
       "UnconfirmedMessage": {
-        "description": "A message of the user that the ledger holds as handed to an earlier session of the run with no report of its delivery: a worker\nclaimed it and no outcome arrived (`dispatching`), or the session after it has reported itself since (`delivery-unknown`). The\nengine of that session may have received it. The text is the one control-api stored when the user sent the message. A reader\nignores members it does not know.",
+        "description": "A message of the user that the ledger holds as one whose delivery is not confirmed: it was handed to an earlier session of the run\nwith no report of its delivery, because a worker claimed it and no outcome arrived (`dispatching`) or the session after it has\nreported itself since (`delivery-unknown`); or (protocol 1.87.0, issue 1325) it is `delivered` and the run marked it not read\n([`MessageOutcome::NotRead`]). The engine of that session may have received it. The text is the one control-api stored when the user\nsent the message. A reader ignores members it does not know.",
         "properties": {
           "messageId": {
             "type": "string"
@@ -2524,7 +2541,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness internal API",
-    "version": "1.86.0"
+    "version": "1.87.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

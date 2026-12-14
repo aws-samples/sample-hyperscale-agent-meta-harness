@@ -189,6 +189,14 @@
   - A changed session since the claim instead sends it to held.
   - A run closed meanwhile instead sends it to `rejected`.
   - That rejection uses `run-cancelled`.
+  - `not-read` (review of issue 1325) marks a `delivered` message the engine never reached.
+  - The message stays `delivered` in its turn, because its prompt went out.
+  - `detail` takes the run's sentence, cut to `MAX_DETAIL_CHARS`; a blank one (empty or only white space) is refused with `bad-input` (400) before any read (tests `tests/i1325_blank_not_read.rs`).
+  - Only the claim's holder may post it, with the claim's attempt; another incarnation gets `stale-attempt`.
+  - A message in any other state gets `bad-transition`.
+  - A delivered message that holds a `detail` answers it again without a write.
+  - `delivered` lists such a message as unconfirmed, so a later session keeps the user's words.
+  - Tests: `tests/d1325bfix_not_read.rs`.
 
 - Seal:
   - `normal` and `limit-reached` wait for agentd's dispatching messages.

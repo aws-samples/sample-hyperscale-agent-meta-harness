@@ -250,6 +250,8 @@ mod d1302fix_review_pure;
 
 mod d1304fix_review;
 
+mod d1331fix_lone_dash_prompt;
+
 mod d135fix_region_notice;
 
 mod d21fix_costs_render;
@@ -431,6 +433,14 @@ mod i1315_tag_parse;
 mod i1319_delivery_workflow_files_key;
 
 mod i1324_unfinished_claim_card;
+
+mod i1331_prompt_reader;
+
+mod i1331_prompt_source_box_help;
+
+mod i1331_prompt_source_conflicts;
+
+mod i1331_prompt_source_parse;
 
 mod i135_route_list;
 

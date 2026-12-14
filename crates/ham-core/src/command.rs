@@ -6,7 +6,8 @@
 //!
 //! Where the documents leave a spelling open, this parser fixes it:
 //! - `--prompt <text>` is an alternative to the positional prompt, for prompts that start with
-//!   `-` or equal a subcommand name.
+//!   `-` or equal a subcommand name. Issue 1331: `--prompt-file <path>` and `--prompt -` (standard input) name where the client reads a
+//!   prompt longer than one argument can be; the parser reads nothing and records the source in [`DirectArgs::prompt_from`].
 //! - `clone <runId> [dir]` downloads the run's zip like `pull` and turns its `repo.bundle` into a local
 //!   git repository in `dir` (default `./<repo name>`); the work is `ham::clone`.
 //! - `push <runId> <git-url> [--branch <name>]` builds that repository in a temporary directory and pushes the run's
@@ -254,10 +255,98 @@ pub enum TargetArg {
     S3Only,
 }
 
+/// Issue 1331: where the client reads the prompt of a start that is longer than one argument may be (131,072 bytes on Linux).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptFrom {
+    /// `--prompt-file <path>`: the text of this file.
+    File(String),
+    /// `--prompt -`: standard input, to its end.
+    Stdin,
+}
+
+impl PromptFrom {
+    /// The source in the words of a refusal: `--prompt-file <path>` or `standard input (--prompt -)`.
+    pub fn words(&self) -> String {
+        match self {
+            PromptFrom::File(path) => format!("--prompt-file {path}"),
+            PromptFrom::Stdin => "standard input (--prompt -)".to_string(),
+        }
+    }
+}
+
+/// Issue 1331: what the message box answers a start, a check or a follow-up with when its line reads the prompt from a file or from standard
+/// input: the box has no standard input and its New run form has no place for a file.
+pub const PROMPT_SOURCE_IN_A_SHELL: &str = "--prompt-file and --prompt - run from a shell: the message box has no standard input and opens no form for a file; start the run from a shell with ham --prompt-file <path> <target> --direct, or cat <path> | ham --prompt - <target> --direct";
+
+/// Issue 1331 review: the refusal of a new run's or a `--check` start's prompt given as the text `-`. `--prompt -` reads standard input, so no
+/// argv would give that text back (`to_argv` is canonical); the prompt word, the New run form and the message box refuse it with this sentence.
+/// A follow-up keeps its text `-` (`--text -`).
+pub const LONE_DASH_PROMPT: &str = "a prompt of a lone - is not sent as text: --prompt - reads the prompt from standard input and --prompt-file <path> reads it from a file";
+
+/// Issue 1331: how a start line gave its prompt, for the refusal of a line that gives it twice.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Given {
+    Word,
+    Text,
+    FollowUpText,
+    File,
+    Stdin,
+}
+
+impl Given {
+    fn words(self) -> &'static str {
+        match self {
+            Given::Word => "a prompt as a word",
+            Given::Text => "--prompt <text>",
+            Given::FollowUpText => "--text",
+            Given::File => "--prompt-file",
+            Given::Stdin => "--prompt -",
+        }
+    }
+
+    fn reads(self) -> bool {
+        matches!(self, Given::File | Given::Stdin)
+    }
+}
+
+/// Records that the line gives its prompt the way `new`, or refuses a line that gave it already. Two ways of giving it as text keep the
+/// refusals they had before issue 1331; a file or standard input beside any other way names both.
+fn give_prompt(slot: &mut Option<Given>, new: Given, mode: StartMode) -> Result<(), ParseError> {
+    let Some(old) = slot.replace(new) else {
+        return Ok(());
+    };
+    if !old.reads() && !new.reads() {
+        return err(match (new, mode) {
+            (Given::Word, StartMode::Continue) => {
+                "ham continue takes one text for the coding agent; quote it"
+            }
+            (Given::Word, StartMode::New) => "a new run takes one prompt; quote it",
+            _ => "the prompt is given twice",
+        });
+    }
+    if old == new {
+        return err(format!(
+            "the prompt is given twice: {} twice; give it once",
+            new.words()
+        ));
+    }
+    err(format!(
+        "the prompt is given twice: {} and {}; give it one way: the text itself, a file with --prompt-file <path>, or standard input with --prompt -",
+        old.words(),
+        new.words()
+    ))
+}
+
 /// Options of a direct run. A path option holds a path; the caller reads the files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectArgs {
+    /// The prompt as text: the positional word, `--prompt <text>` or `--text` of a follow-up. Empty while [`DirectArgs::prompt_from`] names
+    /// where the client reads it (issue 1331), and for a follow-up that opens the editor.
     pub prompt: String,
+    /// Issue 1331: `--prompt-file <path>` or `--prompt -` (standard input). The parser reads nothing; `crate::prompt_source::fill_invocation`
+    /// reads the text into [`DirectArgs::prompt`] and clears this before the configuration, a credential or the network is read. `None` for a
+    /// prompt given as text.
+    pub prompt_from: Option<PromptFrom>,
     pub target: TargetArg,
     pub base: Option<String>,
     /// `--model <id|alias>` as typed; `None` means the user's default (`HAMH_MODEL`, then `config.toml`'s `default_model`, then
@@ -918,6 +1007,8 @@ fn parse_start_mode(
     let mut ticket = ticket_first;
     let mut ref_url: Option<String> = None;
     let mut prompt: Option<String> = None;
+    let mut prompt_from: Option<PromptFrom> = None;
+    let mut given: Option<Given> = None;
     let mut targets: Vec<TargetArg> = Vec::new();
     let mut direct = mode == StartMode::Continue;
     let mut base: Option<String> = None;
@@ -968,15 +1059,30 @@ fn parse_start_mode(
         }
         match tok.as_str() {
             "--prompt" => {
-                if prompt.replace(a.value("--prompt")?).is_some() {
-                    return err("the prompt is given twice");
+                // Issue 1331: a lone dash reads the prompt from standard input; the client reads it, the parser records the source.
+                let value = a.value("--prompt")?;
+                if value == "-" {
+                    give_prompt(&mut given, Given::Stdin, mode)?;
+                    prompt_from = Some(PromptFrom::Stdin);
+                } else {
+                    give_prompt(&mut given, Given::Text, mode)?;
+                    prompt = Some(value);
                 }
+            }
+            // Issue 1331: the prompt is the text of a file, which the client reads; a prompt longer than one argument can be comes this way.
+            "--prompt-file" => {
+                let path = a.value("--prompt-file")?;
+                if path.is_empty() {
+                    return err("--prompt-file needs the path of a file");
+                }
+                give_prompt(&mut given, Given::File, mode)?;
+                prompt_from = Some(PromptFrom::File(path));
             }
             // The chat box writes a payload that starts with a dash as `--text` (as for `say`); only a follow-up reads it.
             "--text" if mode == StartMode::Continue => {
-                if prompt.replace(a.value("--text")?).is_some() {
-                    return err("the prompt is given twice");
-                }
+                let value = a.value("--text")?;
+                give_prompt(&mut given, Given::FollowUpText, mode)?;
+                prompt = Some(value);
             }
             "--repo" => targets.push(TargetArg::Repo(parse_target(
                 "--repo",
@@ -1154,20 +1260,19 @@ fn parse_start_mode(
                     return err("--until is given twice");
                 }
             }
+            // Issue 1331 review: a lone dash is no prompt word of a new run; `--prompt -` is standard input.
+            t if t == "-" && mode == StartMode::New => return err(LONE_DASH_PROMPT),
             t if t.starts_with('-') => return err(format!("unknown option {t:?} for a new run")),
             _ => {
-                if prompt.replace(tok).is_some() {
-                    return err(if mode == StartMode::Continue {
-                        "ham continue takes one text for the coding agent; quote it"
-                    } else {
-                        "a new run takes one prompt; quote it"
-                    });
-                }
+                give_prompt(&mut given, Given::Word, mode)?;
+                prompt = Some(tok);
             }
         }
     }
     let prompt = match (mode, prompt) {
         (_, Some(p)) if !p.is_empty() => p,
+        // Issue 1331: the client reads the prompt from the file or standard input before anything else.
+        _ if prompt_from.is_some() => String::new(),
         (StartMode::Continue, _) => String::new(),
         _ => return err("a prompt is required: ham \"<prompt>\" --repo cc:<name> --direct"),
     };
@@ -1292,6 +1397,7 @@ fn parse_start_mode(
     .map_err(|e| ParseError(e.to_string()))?;
     let args = DirectArgs {
         prompt,
+        prompt_from,
         target,
         base,
         model,
@@ -2319,8 +2425,9 @@ fn update_command(s: &Sub) -> Result<Command, ParseError> {
     })
 }
 
-/// Options of a new run that take a value (the target flags and `--prompt` are told apart in [`mistyped_command`]).
-const START_VALUE_OPTIONS: [&str; 22] = [
+/// Options of a new run that take a value (the target flags, `--prompt` and `--prompt-file` are told apart in [`mistyped_command`]).
+const START_VALUE_OPTIONS: [&str; 23] = [
+    "--prompt-file",
     "--read",
     "--tag",
     "--fetch-branch",
@@ -2367,7 +2474,7 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
     let mut tokens = rest.iter().map(String::as_str);
     while let Some(t) = tokens.next() {
         match t {
-            "--repo" | "--new-repo" | "--s3-only" | "--prompt" => return None,
+            "--repo" | "--new-repo" | "--s3-only" | "--prompt" | "--prompt-file" => return None,
             _ if START_VALUE_OPTIONS.contains(&t) => {
                 tokens.next();
             }
@@ -2437,12 +2544,13 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 30] = [
+pub const VALUE_OPTIONS: [&str; 31] = [
     "--read",
     "--tag",
     "--fetch-branch",
     "--test-command",
     "--prompt",
+    "--prompt-file",
     "--repo",
     "--new-repo",
     "--base",
@@ -2527,6 +2635,21 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Invocation, ParseError> {
         );
     }
     Ok(Invocation { json, command })
+}
+
+/// The prompt of a start or a follow-up as the line gave it: the source the client reads (issue 1331), else the text. A follow-up's text of a
+/// lone `-` goes as `--text -`, the one form that reads it as text; a follow-up without a text writes nothing (the editor opens).
+fn push_prompt(push: &mut impl FnMut(&[&str]), d: &DirectArgs, follow_up: bool) {
+    match &d.prompt_from {
+        Some(PromptFrom::File(path)) => push(&["--prompt-file", path]),
+        Some(PromptFrom::Stdin) => push(&["--prompt", "-"]),
+        None if follow_up && d.prompt.is_empty() => {}
+        None if follow_up && d.prompt == "-" => push(&["--text", "-"]),
+        // Issue 1331 review: a new run has no text form of a lone dash; the word `-` parses to the refusal `LONE_DASH_PROMPT`, never to a read of
+        // standard input.
+        None if d.prompt == "-" => push(&["-"]),
+        None => push(&["--prompt", &d.prompt]),
+    }
 }
 
 /// The text of an answer: positional, or `--text` when it starts with `-` (the lone `-` stays positional and means standard input).
@@ -2643,13 +2766,14 @@ impl Command {
 }
 
 impl Invocation {
-    /// The canonical argv; `parse(&inv.to_argv()) == Ok(inv)`.
+    /// The canonical argv; `parse(&inv.to_argv()) == Ok(inv)` for every invocation the parser and the New run form make. A start that holds
+    /// the prompt text `-`, which neither makes, gives the word `-`, which parses to the refusal [`LONE_DASH_PROMPT`] (issue 1331 review).
     pub fn to_argv(&self) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
         let mut push = |xs: &[&str]| v.extend(xs.iter().map(|x| (*x).to_string()));
         match &self.command {
             Command::StartDirect(d) | Command::CheckStart(d) => {
-                push(&["--prompt", &d.prompt]);
+                push_prompt(&mut push, d, false);
                 match &d.target {
                     TargetArg::Repo(t) => push(&["--repo", &t.to_string()]),
                     TargetArg::NewRepo(t) => push(&["--new-repo", &t.to_string()]),
@@ -2703,9 +2827,7 @@ impl Invocation {
                 if d.review {
                     push(&["--review"]);
                 }
-                if !d.prompt.is_empty() {
-                    push(&["--prompt", &d.prompt]);
-                }
+                push_prompt(&mut push, d, true);
                 if let Some(m) = &d.model {
                     push(&["--model", m]);
                 }

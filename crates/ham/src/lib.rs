@@ -31,6 +31,7 @@ pub mod https;
 pub mod lifecycle_cmd;
 pub mod link;
 pub mod message_routes;
+pub mod message_states;
 pub mod open;
 pub mod output;
 pub mod pull;

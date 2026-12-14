@@ -3084,10 +3084,29 @@ impl TestReportSummary {
             format!("; {more} more finished")
         };
         // Issue 1296: the list is cut only when finished commands were among the lines the details had no room for. The commands the time
-        // kept from starting come last, so a kept line of one of them shows the cut fell behind every finished command.
+        // kept from starting come last, so a kept line of one of them shows the cut fell behind every finished command. A command the
+        // report's time stopped (the run's deadline or the stage's overall time) is the last one that ran, and the details hold the steps
+        // in the order they ran, so a kept line of it shows the same.
+        let stopped_by_the_time = self.stopped_at_deadline() || self.stopped_at_rest_of_time();
+        let stopped_line = |l: &str| {
+            let Some(t) = self.timed_out.as_ref() else {
+                return false;
+            };
+            let command = quoted(&t.command);
+            let Some((shown, result)) = l.strip_prefix('`').and_then(|r| r.split_once("`: "))
+            else {
+                return false;
+            };
+            let same = shown == command
+                || shown
+                    .strip_suffix(CUT_MARK)
+                    .is_some_and(|start| command.starts_with(start));
+            same && (result.starts_with("timed out after ") || result.starts_with("stopped after "))
+        };
         let after_the_finished = self.details.iter().any(|l| {
             not_started_line_command(l, DEADLINE_NOT_STARTED).is_some()
                 || not_started_line_command(l, STAGE_TIME_NOT_STARTED).is_some()
+                || (stopped_by_the_time && stopped_line(l))
         });
         let cut = if details_cut(&self.details) && !after_the_finished {
             CUT_LIST_TAIL

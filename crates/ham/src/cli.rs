@@ -225,6 +225,18 @@ pub async fn main_with(args: &[String]) -> i32 {
             return USAGE;
         }
     };
+    // Issue 1331: a prompt from `--prompt-file <path>` or `--prompt -` is read now, before any configuration, credential or network, so a source
+    // that gives no prompt, or one that no request can carry, is a usage error with nothing sent.
+    let mut inv = inv;
+    if let Err(e) = ham_core::prompt_source::fill_invocation(
+        &mut inv,
+        &mut ham_core::prompt_source::open_file,
+        &mut || Box::new(std::io::stdin()),
+    ) {
+        eprintln!("usage: {e}");
+        return USAGE;
+    }
+    let inv = inv;
     // The rules commands, `ham config` and `ham models` read and write local files and the compiled-in model list only: no config
     // file, network or credentials. The one exception is the stage's default engine for the texts that name the next run's engine,
     // read only where such a text is printed (issue 1161).
@@ -990,10 +1002,23 @@ pub async fn dispatch(
         return cmd_update(api, cfg, dir, *check, *yes, json, *no_wait, *wait_minutes).await;
     }
     match &inv.command {
-        Command::StartDirect(args) => cmd_start_direct(api, args, json, dir, cfg, None, None).await,
-        Command::CheckStart(args) => cmd_check_start(api, args, json, cfg).await,
+        // The three starts are large futures: each is boxed so the dispatch's own future does not carry them (a test that polls the dispatch
+        // on a thread of 2 MiB overflowed its stack once issue 1331's check of the request grew a start).
+        Command::StartDirect(args) => {
+            Box::pin(cmd_start_direct(api, args, json, dir, cfg, None, None)).await
+        }
+        Command::CheckStart(args) => Box::pin(cmd_check_start(api, args, json, cfg)).await,
         Command::Continue(args, explicit) => {
-            cmd_continue(api, args, explicit.as_ref(), json, dir, cfg, listed).await
+            Box::pin(cmd_continue(
+                api,
+                args,
+                explicit.as_ref(),
+                json,
+                dir,
+                cfg,
+                listed,
+            ))
+            .await
         }
         Command::Watch {
             run_id,
@@ -1112,6 +1137,10 @@ async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Conf
             Ok(placed) => placed,
             Err(e) => return fail(e),
         };
+    // Issue 1331: a request the check cannot carry is refused here, before it is sent, as a start is.
+    if let Err(code) = request_fits(&request) {
+        return code;
+    }
     let answer = match api.check_direct_run(&request).await {
         Ok(a) => a,
         Err(e) if crate::api::check_route_missing(&e) => {
@@ -1145,6 +1174,15 @@ async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Conf
         holder_hints(api, &args.target, follows_a_run(&request)).await;
     }
     code
+}
+
+/// Issue 1331: the check of a start request before it is sent. A request over `harness_protocol::direct::MAX_REQUEST_BYTES`, as the request
+/// counts it, is a usage error (exit 2) in the words of `RequestTooLarge`: its size, the limit and the part that weighs most.
+fn request_fits(request: &harness_protocol::api::v1::StartDirectRunRequest) -> Result<(), i32> {
+    harness_protocol::direct::check_request(request).map_err(|e| {
+        eprintln!("usage: {e}");
+        USAGE
+    })
 }
 
 /// Issue 1268: whether a start follows a run (it continues one or waits for one); such a start goes where that run is.
@@ -1386,6 +1424,11 @@ async fn cmd_start_direct(
             Ok(placed) => placed,
             Err(e) => return fail(e),
         };
+    // Issue 1331: the request a new run or a follow-up built (the prompt beside the rules, the skills and the continue file, whatever the
+    // prompt's source) is refused here when no request can carry it, with its size and the limit; the files of --attach were placed first.
+    if let Err(code) = request_fits(&request) {
+        return code;
+    }
     let mut request = request;
     if let Some((runs, name)) = &earlier {
         request.attachments.push(runs.file(name));
@@ -2630,6 +2673,8 @@ async fn cmd_runs<P: ControlPlane>(
     json: bool,
     out: &Output,
 ) -> i32 {
+    // Issue 1325: `--json` asks the stage for each run's messages beside its row; the lines read none.
+    let api = &api.clone().with_list_messages(json);
     let (mut rows, unread) = match api.every_backend_rows().await {
         Ok(r) => r,
         Err(e) => return fail_out(out, e),
@@ -2654,9 +2699,27 @@ async fn cmd_runs<P: ControlPlane>(
     // one backend prints what it always printed. Issue 1302: a run of one stage reached under several aliases names them all.
     let multi = api.plane().backend_view().is_some();
     if json {
+        // Issue 1325: the state of each message the user sent, from the control plane's own record that the list carried
+        // (`messages=1`, asked only by `ham runs --json`).
         let runs: Vec<serde_json::Value> = rows
             .iter()
-            .map(|r| run_json_with_backend(api, r, multi, &stages))
+            .map(|r| {
+                let mut v = run_json_with_backend(api, r, multi, &stages);
+                let engine = r
+                    .summary
+                    .engine
+                    .as_ref()
+                    .map_or(ham_core::engines::default_engine().id, |e| e.as_str());
+                if let (Some(m), Some(o)) = (
+                    r.messages.as_ref().and_then(|p| {
+                        crate::message_states::json(engine, &p.page(&r.summary.run_id), None)
+                    }),
+                    v.as_object_mut(),
+                ) {
+                    o.insert("messages".into(), m);
+                }
+                v
+            })
             .collect();
         let mut body = json!({ "runs": runs });
         match (runways.as_deref(), body.as_object_mut()) {

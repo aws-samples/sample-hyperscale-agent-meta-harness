@@ -2043,6 +2043,7 @@ dependencies = [
  "proptest",
  "ratatui",
  "ratatui-textarea",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
@@ -2066,6 +2067,7 @@ dependencies = [
  "harness-protocol",
  "http 1.5.0",
  "message-ledger",
+ "rustix",
  "serde_json",
  "sha2 0.11.0",
  "tokio",
@@ -2112,7 +2114,7 @@ dependencies = [
 
 [[package]]
 name = "harness-protocol"
-version = "1.86.0"
+version = "1.87.0"
 dependencies = [
  "base64 0.23.1",
  "insta",

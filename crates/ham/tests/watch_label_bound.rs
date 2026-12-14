@@ -122,6 +122,15 @@ fn events_reads(fake: &Fake, run: &str) -> usize {
         .count()
 }
 
+/// Issue 1325: how many reads of the run's messages the stage has seen so far.
+fn message_reads(fake: &Fake, run: &str) -> usize {
+    fake.mem
+        .seen()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path == format!("/v1/runs/{run}/messages"))
+        .count()
+}
+
 /// The longest a test lets a watch run. The watch of these tests ends at its bound of 0.6 s; a watch that does not end is a failure, not a
 /// stuck run.
 const WATCH_LIMIT: Duration = Duration::from_secs(30);
@@ -382,5 +391,40 @@ async fn a_read_that_hangs_during_the_wait_is_cut_at_the_bound() {
     assert!(
         (1..=usize::from(harness_protocol::store::EVENT_SHARDS)).contains(&after),
         "{after} reads of the events began after the slow answers were installed; one cycle's reads were expected"
+    );
+}
+
+/// Issue 1325: the reads of the run's messages are held to the bound too. While the watch waits for the label, every read of the messages
+/// hangs for 5 s: the watch still ends at its bound, not when the read comes back. The run is finished at the first read, so the read of the
+/// messages that the end asks for is held to the bound of the wait.
+#[tokio::test]
+async fn i1325b_a_read_of_the_messages_that_hangs_during_the_wait_is_cut_at_the_bound() {
+    let fake = Fake::start().await;
+    let run = new_run(&fake, "bound messages hang").await;
+    deliver_without_label(&fake, &run);
+    // Every read of the messages hangs from the start; the reads of the events do not.
+    fake.faults.messages_delay_ms.store(5_000, Ordering::SeqCst);
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let began = Instant::now();
+    let done = tokio::time::timeout(
+        WATCH_LIMIT,
+        watch_settled(&api(&fake), &run, &opts(false), BOUND, &mut out, &mut err),
+    )
+    .await
+    .expect("the watch ended")
+    .unwrap();
+    let took = began.elapsed();
+    fake.faults.messages_delay_ms.store(0, Ordering::SeqCst);
+    // TRIGGER PRESENT: the watch read the messages while their answers hung.
+    assert!(
+        message_reads(&fake, &run) >= 1,
+        "the watch never read the messages"
+    );
+    assert!(!done.view.completed);
+    assert!(
+        took < Duration::from_secs(3),
+        "a hanging read of the messages held the watch for {took:?}"
     );
 }

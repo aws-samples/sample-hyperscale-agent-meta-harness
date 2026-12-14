@@ -69,7 +69,8 @@ does not start. The conformance test refuses a profile that keeps the Bedrock be
 - Cline: `CLINE_NO_AUTO_UPDATE` and the locked `telemetryOptOut` and `autoUpdateEnabled`.
 - OpenCode: the `OPENCODE_DISABLE_*` variables of the profile.
 - Codex: keys of the session's `config.toml` (`crates/agentd/src/engine/codex/config.rs`), the image's requirements file
-  `images/worker-python/codex/requirements.toml`, and `CODEX_ACP_PROMPT_SUGGESTIONS = false` for the adapter.
+  `images/worker-python/codex/requirements.toml` (among them `features.plugins = false` and `allow_remote_control = false`),
+  `CODEX_ACP_PROMPT_SUGGESTIONS = false` for the adapter, and `CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED = 1` for Codex's remote-control loop.
 
 ## 6. Rows
 

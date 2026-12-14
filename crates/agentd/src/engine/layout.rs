@@ -173,10 +173,15 @@ const FAKE_SWITCHES: KillSwitches = KillSwitches {
 };
 
 /// Codex's switches are keys of the `config.toml` agentd writes into its home: no variable of 0.172.0 turns its telemetry or
-/// its update check off. One variable is the adapter's: codex-acp 2.13.0 makes a model call of its own to suggest a next prompt unless
-/// `CODEX_ACP_PROMPT_SUGGESTIONS` is `false` (read in the pinned bundle; the emitter and the profile's `[env]` set it).
+/// its update check off. Two variables are switches too. One is the adapter's: codex-acp 2.13.0 makes a model call of its own to suggest a
+/// next prompt unless `CODEX_ACP_PROMPT_SUGGESTIONS` is `false` (read in the pinned bundle). One is Codex's: every app-server starts a
+/// remote-control loop to the vendor's backend unless `CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED` is `1` (issue 1337). The emitter
+/// and the profile's `[env]` set both.
 const CODEX_SWITCHES: KillSwitches = KillSwitches {
-    env: &[super::codex::config::PROMPT_SUGGESTIONS],
+    env: &[
+        super::codex::config::PROMPT_SUGGESTIONS,
+        super::codex::config::REMOTE_CONTROL_OFF,
+    ],
     locked: &[],
     config: &super::codex::config::SWITCHES,
 };

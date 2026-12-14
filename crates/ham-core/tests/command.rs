@@ -386,6 +386,7 @@ fn every_command_variant_round_trips_through_to_argv() {
         },
         Command::StartDirect(DirectArgs {
             prompt: "p".into(),
+            prompt_from: None,
             target: TargetArg::S3Only,
             base: Some("main".into()),
             model: Some("sonnet".into()),
@@ -506,6 +507,7 @@ fn direct_args() -> impl Strategy<Value = DirectArgs> {
         .prop_map(
             |(prompt, target, base, model, rules, continue_file, input_wait)| DirectArgs {
                 prompt,
+                prompt_from: None,
                 target,
                 base,
                 model,
@@ -567,11 +569,21 @@ fn command() -> impl Strategy<Value = Command> {
     ]
 }
 
+/// The refusal of a start's prompt text `-` (issue 1331 review), word for word, so the test reads the sentence and not the constant.
+const LONE_DASH_PROMPT: &str = "a prompt of a lone - is not sent as text: --prompt - reads the prompt from standard input and --prompt-file <path> reads it from a file";
+
 proptest! {
     #[test]
     fn argv_round_trips(command in command(), json in any::<bool>()) {
         let inv = Invocation { json, command };
         let argv = inv.to_argv();
+        // Issue 1331 review: `--prompt -` reads standard input, so a start's prompt text `-` (which the parser never makes) has no argv; its
+        // canonical argv is refused with the one sentence, never read as standard input.
+        if matches!(&inv.command, Command::StartDirect(d) if d.prompt == "-") {
+            let refused = parse(&argv).err().map(|e| e.to_string());
+            prop_assert_eq!(refused, Some(format!("usage: {LONE_DASH_PROMPT}")));
+            return Ok(());
+        }
         let back = parse(&argv).map_err(|e| TestCaseError::fail(format!("{argv:?}: {e}")))?;
         prop_assert_eq!(back, inv);
     }

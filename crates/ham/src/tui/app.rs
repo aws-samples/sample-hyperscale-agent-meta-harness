@@ -5329,6 +5329,11 @@ impl App {
     /// The argv the composer stands for, parsed by `ham_core::command::parse`. The Options box adds the words of the options it takes.
     fn argv(&self) -> Result<Vec<String>, String> {
         let c = &self.composer;
+        // Issue 1331 review: `--prompt -` reads standard input, which the form has none of; a typed prompt of a lone dash is refused as on the
+        // command line.
+        if c.prompt.text() == "-" {
+            return Err(ham_core::command::LONE_DASH_PROMPT.to_string());
+        }
         let mut v = vec!["--prompt".to_string(), c.prompt.text()];
         let (repo, base) = (c.repo.text(), c.base.text());
         match c.kind {
@@ -7027,7 +7032,7 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
     }
     let takes = |why: &str| format!("Options takes only {OPTIONS_TAKE}: {why}");
     let mut wants_value: Option<&str> = None;
-    for w in &words {
+    for (i, w) in words.iter().enumerate() {
         if let Some(flag) = wants_value.take() {
             if w.starts_with("--") {
                 return Err(format!("{flag} needs a value: {}", value_hint(flag)));
@@ -7035,6 +7040,11 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
             continue;
         }
         match w.as_str() {
+            // Issue 1331 review: the form reads no file and no standard input, so it answers both sources as the message box does.
+            "--prompt-file" => return Err(ham_core::command::PROMPT_SOURCE_IN_A_SHELL.to_string()),
+            "--prompt" if words.get(i + 1).is_some_and(|v| v == "-") => {
+                return Err(ham_core::command::PROMPT_SOURCE_IN_A_SHELL.to_string());
+            }
             "--no-rules"
             | "--no-skills"
             | "--research"
