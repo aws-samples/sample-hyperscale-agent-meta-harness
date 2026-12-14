@@ -17,9 +17,10 @@
 //! that says it was not started and why; the steps keep their results.
 
 use crate::direct::report::plan::PlannedStep;
+use crate::direct::report::room::DISK_PREFIX;
 use crate::direct::report::run::{
-    RUNTIME_PREFIX, RunEnv, block_that_fits, capture, mark_not_run, run_step_scanned,
-    runtime_block_span,
+    RUNTIME_PREFIX, RunEnv, block_that_fits, capture, keeping_disk_line, mark_not_run,
+    run_step_scanned, runtime_block_span,
 };
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
@@ -327,6 +328,13 @@ pub fn no_stand_in_lines(services: &[NoStandIn]) -> Vec<String> {
 /// there is none to write, so only agentd's lines are read there. The output gives way from its front, so the whole stays within `cap`
 /// bytes. A step with no such line and none to write is left as it is, byte for byte.
 pub fn set_no_stand_in_lines(step: &mut TestStep, lines: &[String], cap: usize) {
+    keeping_disk_line(step, cap, |step, cap| {
+        no_stand_in_lines_into(step, lines, cap)
+    });
+}
+
+/// The work of [`set_no_stand_in_lines`] on a step whose `DISK:` line, if any, is out.
+fn no_stand_in_lines_into(step: &mut TestStep, lines: &[String], cap: usize) {
     let tail = std::mem::take(&mut step.output_tail);
     let mut all: Vec<&str> = tail.lines().collect();
     let mut at = usize::from(
@@ -549,6 +557,17 @@ pub fn stand_in_sentence(d: &Declared, started: bool, why: Option<&str>) -> Stri
 /// run for want of a runtime stays whole and goes behind the head lines, because the readers of the head lines look right after the
 /// reason. A line that starts with `prefix` and sits there already (a command printed it) is removed first, so only agentd's line is ever read.
 pub fn put_head_line(step: &mut TestStep, prefix: &str, line: &str, cap: usize) {
+    if prefix == DISK_PREFIX {
+        head_line_into(step, prefix, line, cap);
+    } else {
+        keeping_disk_line(step, cap, |step, cap| {
+            head_line_into(step, prefix, line, cap)
+        });
+    }
+}
+
+/// The work of [`put_head_line`] on a step whose `DISK:` line, if any, is out.
+fn head_line_into(step: &mut TestStep, prefix: &str, line: &str, cap: usize) {
     let (skip, block_lines) = runtime_block_span(step);
     let tail = std::mem::take(&mut step.output_tail);
     let mut lines: Vec<&str> = tail.lines().collect();

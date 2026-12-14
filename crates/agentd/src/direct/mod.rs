@@ -43,6 +43,7 @@ pub mod local_fault;
 pub mod loopback;
 pub mod marker;
 pub mod memory_guard;
+pub mod memory_mounts;
 pub mod memory_procs;
 pub mod memory_words;
 pub mod messages;
@@ -1342,6 +1343,12 @@ async fn start_and_prompt(
     let build = start.build.unwrap_or_default();
     workspace::exclude_generated_with(&wt, build.exclude_target_dir())
         .map_err(|e| format!("worktree: {e}"))?;
+    // Issue 1345: install and build output (`node_modules/`, and the root `build/` when the head tracks nothing under it) is listed as well,
+    // whatever `excludeTargetDir` says, so neither the end commit nor a copy of the work takes it in. The log says what was listed.
+    let listed = workspace::exclude_install_output(&wt)
+        .await
+        .map_err(|e| format!("worktree: {e}"))?;
+    app.log.line(&listed.log_line());
     // A slice after the first starts on the work an earlier slice left and measures everything (the changed files, the no-changes label,
     // the review round, the summary) against the run's original base, or against the DOX starter commit made on it; the first slice's
     // base is the head it restored, or the DOX starter commit made on it.
@@ -2235,11 +2242,13 @@ async fn start_and_prompt(
         // machine's memory and stops with the stage loop, below. On the nobody route the process started above is the identity
         // helper, which stays as the engine's parent: the guard is told so and takes the helper's one child as the engine. An engine
         // that runs its session in a server it starts as its one child is told to the guard too, which never ends that server.
-        let memory_guard = memory_words::start_launch(
+        let memory_guard = memory_words::start_outside(
             memory_guard_cfg,
             app.memory_parts.get(),
             hook_env.ctl.engine_pid_cell(),
             memory_words::launch_of(&host.spec, &req.engine),
+            // Issue 1356: the reap's marks with the runtime protected, and the folders it names when shared memory holds the most.
+            memory_words::outside_of(&host.spec, &req.engine, &runtime_pids),
             memory_words::RunSay {
                 rec: rec.clone(),
                 log: app.log.clone(),
@@ -4284,6 +4293,14 @@ impl Copies {
         if let Some(why) = snapshotter.take_whole_note() {
             self.log.line(&format!(
                 "direct turn copy of the whole tree: {}",
+                scrub_detail(&why)
+            ));
+        }
+        // Issue 1345: the step that puts in what the engine's index tracks under a listed folder failed; the copy was made without those
+        // files, and the next look and the copy of the end try the step again. Said once for each streak of failures.
+        if let Some(why) = snapshotter.take_listed_note() {
+            self.log.line(&format!(
+                "direct turn copy of the tracked files under a listed folder failed, tried again at the next copy: {}",
                 scrub_detail(&why)
             ));
         }

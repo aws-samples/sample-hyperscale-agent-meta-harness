@@ -7,60 +7,11 @@
 use crate::support;
 
 use harness_protocol::direct::{DEFAULT_MAX_RUN_S, DirectOutcome, SLICE_RESERVE_S};
-use harness_protocol::store::TurnItem;
 use run_session::ops::{Op, handle};
-use run_session::slices::{LoopState, read_plan};
-use serde_json::{Value, json};
+use run_session::slices::read_plan;
+use serde_json::json;
 use support::fakes::*;
-
-fn sha(c: char) -> String {
-    c.to_string().repeat(40)
-}
-
-/// A validator's answer that refused `head` for one secret finding alone.
-fn refused(head: &str) -> Value {
-    json!({"pass": false, "runId": RUN, "baseSha": BASE, "headSha": head, "changedFiles": 1,
-        "violations": [{"rule": "secret", "path": "docs/f1.md", "detail": "x"}],
-        "secretFindings": [{"ruleId": "generic-api-key", "path": "docs/f1.md", "line": 1, "commit": head}]})
-}
-
-/// A run whose first session started `age_s` seconds before now and ended on `head` with its final bundle.
-fn aged(head: &str, age_s: u64) -> Mem {
-    let mem = Mem::default();
-    mem.set_now_ms(T0);
-    mem.seed(repo_target(), "Add percent_change(a, b) with tests", MODEL);
-    let turn: TurnItem = serde_json::from_value(json!({"runId": RUN, "agentId": "direct", "n": 1,
-        "taskTokenCiphertext": "Y3Q=", "startedAt": "2026-10-13T18:00:00Z", "rulesDigest": "", "version": 1,
-        "startedAtMs": T0 - age_s * 1000}))
-    .unwrap();
-    mem.0
-        .turns
-        .lock()
-        .unwrap()
-        .insert(("direct".to_string(), 1), turn);
-    mem.put_bundle_t(1);
-    let mut s =
-        serde_json::to_value(summary(DirectOutcome::ReportedDone, Some("Done."), true)).unwrap();
-    s["turn"] = json!(1);
-    s["git"]["headSha"] = json!(head);
-    mem.put_summary_t(1, &serde_json::from_value(s).unwrap());
-    mem
-}
-
-fn plan_repair(head: &str) -> Op {
-    Op::PlanRepair {
-        run_id: RUN.to_string(),
-        staged: staged(),
-        validated: refused(head),
-        loop_state: LoopState {
-            slice: 1,
-            lost: 0,
-            empty: 0,
-            cont: false,
-            end_reason: None,
-        },
-    }
-}
+use support::repair::{aged, plan_repair, refused, sha};
 
 /// Finding 8: a run with 2,000 seconds left under its total gets a repair session of the time left less the reserve every session keeps
 /// for its end.

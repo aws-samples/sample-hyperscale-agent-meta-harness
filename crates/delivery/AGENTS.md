@@ -149,8 +149,9 @@ builds the payloads of all three.
   `evaluate_in`): `executable-only` protects only the `hooks`, `plugins` and `agents` directories of `.cline`, the `hooks` directory of `.clinerules`,
   `opencode.json`, `opencode.jsonc` and the `.opencode` directory, so Cline's own `.clinerules/*.md` notes do not discard a finished direct run; workflow files and
   `buildspec.yml` stay protected in both modes. Globs: last match decides, `!` negates, none allows nothing. Default limits: 2 GB per
-  file, 2 GiB per bundle. gitleaks runs with `--redact --ignore-gitleaks-allow` in an empty
-  directory and environment; findings never carry the secret; a scanner failure is an error. Issue 470: an empty or unreadable report is an error too, never a
+  file, 2 GiB per bundle. gitleaks runs with `--redact --ignore-gitleaks-allow` and `--config` of the harness's rules file in an empty
+  directory and environment (issue 1342: `harness_protocol::secret_scan::RULES_TOML`, written into that directory as `RULES_FILE_NAME` by `Gitleaks::report_spans` through `write_rules_file`, whose error is `Unavailable`, never a scan without the file; the default rules plus
+  allowlists for API operation names under a key name with no credential word and pagination cursors of test files, for `generic-api-key` alone; tests `tests/i1342_fake_service_text.rs`, the coverage test `validator::tests`); findings never carry the secret; a scanner failure is an error. Issue 470: an empty or unreadable report is an error too, never a
   clean scan, and each finding comes back typed in `ValidateOutput.secretFindings` (`validator::Finding`: `ruleId`, `path`, `line`, the full `commit`). Tests
   `tests/b458_secret_gate.rs`.
 - The flattened export: with `ValidateRequest.flatten` the validator builds one
@@ -161,6 +162,7 @@ builds the payloads of all three.
   write that fails is an error. A violation of the bundle's own checks (bundle, branch, history, bundle size) refuses before any export. The export commit's message ends with the
   trailer `Harness-Export-Of: <source head>` (`export::EXPORT_TRAILER`); `push-pr` and the packager read only the verified bundle (their roles
   grant no other key) and, with `export::delivered_head`, deliver its harness branch tip when that commit's trailer names the plan's head.
+  Issue 1347 (tests `tests/i1347_flat_follow_up.rs`): for a follow-up every check that compares the earlier run's commit with this run's head (`old_pull_request` on a first attempt and on a retry, a retry's `tip_on_this_head`) and the follow-up record read that delivered head, so a flattened follow-up pushes `harness/<run>` at the export commit and opens its pull request; an export whose history lacks the earlier commit is `Invalid` ("followUp.headSha ... is not in the history of the head ... being delivered", naming the export commit) and nothing is pushed.
   Issue 1223 (tests `tests/i1223_flat_export.rs`): a flattened validation runs no rule over the original range (no `judge` of `base..head`, so its scan
   neither costs time nor fails the export); `judge_scan`'s `name_as` names an export finding by the run's head; `judgedBaseSha` is the request's `baseSha` (a
   zip too); `merges` counts the merge commits of the judged range `base..head` (`Git::merge_count`; for a follow-up judged from an earlier run's base it includes that run's merges, and the words say so) and the message ends with `export::merge_sentence`, which run-session's

@@ -91,7 +91,7 @@ impl Refusal {
                 Some(RejectReason::ContinuationLimit) => {
                     "the run reached its limit of turns after done; start a follow-up run".to_string()
                 }
-                _ => "the run is ending and takes no more messages; the work is delivered, start a follow-up run".to_string(),
+                _ => "the run is ending and takes no more messages; its work is delivered when the run ends, and a follow-up run can start from that result then".to_string(),
             },
             Refusal::TooManyPending => format!(
                 "{} messages are waiting for {engine} already; wait for one to be delivered or withdraw one",

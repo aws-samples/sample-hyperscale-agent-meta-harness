@@ -61,6 +61,38 @@ pub const GENERATED: &[&str] = &["__pycache__/", "*.py[cod]"];
 /// It is listed beside [`GENERATED`] unless the user turned the default off.
 pub const BUILD_OUTPUT: &str = "target/";
 
+/// Issue 1345: the folder an install step writes its packages to, at any depth. A test command that runs `npm ci` in a repository with no
+/// .gitignore otherwise gave the end commit and every copy of the work thousands of package files.
+pub const INSTALL_OUTPUT: &str = "node_modules/";
+
+/// Issue 1345: the build folder at the root of the checkout (a coverage report, a Gradle build). Listed only when the commit the session
+/// starts on tracks no file under `build/` ([`exclude_install_output`], which each session's set-up runs): a project that commits files
+/// there keeps its folder as it is.
+pub const ROOT_BUILD: &str = "/build/";
+
+/// What [`exclude_install_output`] listed in `.git/info/exclude`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstallOutput {
+    /// [`ROOT_BUILD`] is listed: the head tracks no file under `build/`.
+    pub root_build: bool,
+}
+
+impl InstallOutput {
+    /// The line of the worker's log that says what set-up listed.
+    pub fn log_line(self) -> String {
+        if self.root_build {
+            format!(
+                "direct worktree: listed {INSTALL_OUTPUT} and {ROOT_BUILD} in .git/info/exclude"
+            )
+        } else {
+            format!(
+                "direct worktree: listed {INSTALL_OUTPUT} in .git/info/exclude; {ROOT_BUILD} is not listed because the head tracks \
+                 files under build/"
+            )
+        }
+    }
+}
+
 /// The bytes of `.git/info/exclude` with each of `entries` that no line equals yet added at its end, one line each, or `None` when every
 /// entry is listed already. A last line without its line end gets one first. The file's own bytes are kept as they are, also when they
 /// are not UTF-8 text.
@@ -135,6 +167,52 @@ pub fn exclude_generated_with_calls(
         Some(bytes) => put_file(calls, &path, "info/exclude", &bytes),
         None => Ok(()),
     }
+}
+
+/// Issue 1345: lists [`INSTALL_OUTPUT`], and [`ROOT_BUILD`] when the head tracks no file under `build/`, in the worktree's
+/// `.git/info/exclude`, so that neither the end commit (`git add -A`) nor a copy of the work (`direct::snapshot` copies the file before
+/// each of its own `add -A`) takes in untracked install or build output. Run setup calls it right after [`exclude_generated_with`]; the
+/// entries are independent of `run.exclude_target_dir`. A project keeps a folder with a `.gitignore` line `!node_modules/` or
+/// `!/build/`: git reads a `.gitignore` before this file. A file a commit tracks stays tracked.
+pub async fn exclude_install_output(wt: &Worktree) -> Result<InstallOutput, WsError> {
+    exclude_install_output_with_calls(wt, &Host).await
+}
+
+/// [`exclude_install_output`] with the file calls of its write given. One `git ls-tree` of the head reads whether it tracks anything under
+/// `build/`; a head that names no commit yet tracks nothing. The entries that are missing are written in one checked write of their own
+/// (issue 1025), so a refusal of the session's storage leaves the file as [`exclude_generated_with`] left it and is
+/// [`WsError::StorageRefused`] for `.git/info/exclude`.
+pub async fn exclude_install_output_with_calls(
+    wt: &Worktree,
+    calls: &dyn FileCalls,
+) -> Result<InstallOutput, WsError> {
+    check_git_dir(&wt.repo)?;
+    // One read of the head: a head that names no commit yet (`ls-tree` fails) tracks nothing.
+    let head_tracks_build = git(
+        &wt.repo,
+        &["ls-tree", "--name-only", "HEAD", "--", "build/"],
+    )
+    .await
+    .is_ok_and(|out| !out.is_empty());
+    let listed = InstallOutput {
+        root_build: !head_tracks_build,
+    };
+    let mut entries = vec![INSTALL_OUTPUT];
+    if listed.root_build {
+        entries.push(ROOT_BUILD);
+    }
+    std::fs::create_dir_all(wt.repo.join(".git/info")).map_err(io)?;
+    let path = wt.repo.join(".git/info/exclude");
+    let current = match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_file() => read_opt(&path)?.unwrap_or_default(),
+        Ok(_) => Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(io(e)),
+    };
+    if let Some(bytes) = with_entries(&current, &entries) {
+        put_file(calls, &path, "info/exclude", &bytes)?;
+    }
+    Ok(listed)
 }
 
 fn layout(workspace_root: &Path, run: &str, agent: &str) -> Worktree {

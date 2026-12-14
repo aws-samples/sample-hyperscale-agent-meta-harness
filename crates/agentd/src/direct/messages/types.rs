@@ -239,8 +239,9 @@ pub struct History {
     pub messages: Vec<Delivered>,
     /// Older messages the control plane left out to stay within its bound.
     pub cut: u32,
-    /// The messages the control plane holds as handed to an earlier session with no report of their delivery, oldest first: the
-    /// engine of that session may or may not have received them. The texts are the control plane's own.
+    /// The messages whose delivery the control plane does not hold as confirmed, oldest first: those handed to an earlier session with
+    /// no report of their delivery (the engine of that session may or may not have received them) and, since protocol 1.87.0 (issue
+    /// 1325), the delivered ones the run marked not read. The texts are the control plane's own.
     pub unconfirmed: Vec<Delivered>,
 }
 

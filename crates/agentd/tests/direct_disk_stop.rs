@@ -1295,6 +1295,184 @@ fn one_word_names_the_reason_in_the_event_the_record_and_the_log() {
     assert_eq!(reason_word(R::CapHit, None), "cap_hit");
 }
 
+// ---- a disk-full stop with no room on the root volume ends the run (issue 1375) --------------------------------------------
+//
+// The engine keeps its conversation and the prompt it is given on the root volume. In a live run the root volume had 0 MiB free, the
+// question offered a message with `ham say`, and no session could take it: the run waited for an answer until its window ended. Such a
+// stop ends the run at once with what exists; a stop that a message can still help keeps its question.
+
+/// The disk of issue 1375: the engine's text says read-only, the workspace holds 245 MiB against its 960 MiB mark, the root volume has
+/// 0 MiB free.
+fn i1375_root_full() -> Reading {
+    Reading {
+        root_free_mb: Some(0),
+        workspace_used_mb: Some(245),
+        workspace_partial: false,
+        writable: None,
+    }
+}
+
+/// A test write was refused and the root volume has 300 MiB free, below its 512 MiB low mark.
+fn i1375_refused_and_root_low() -> Reading {
+    Reading {
+        root_free_mb: Some(300),
+        workspace_used_mb: Some(59),
+        workspace_partial: false,
+        writable: Some(false),
+    }
+}
+
+fn i1375_assess(cause: DiskFull) -> Assessment {
+    let classified = with_disk(
+        Classified {
+            outcome: DirectOutcome::StoppedProviderError,
+            turn_outcome: TurnOutcome::Failed,
+            detail: Some("engine error -32603: Internal error".into()),
+            fault_hint: None,
+        },
+        Some(&cause),
+    );
+    let facts = AssessFacts {
+        disk_full: Some(cause),
+        ..facts_with_disk()
+    };
+    assess(
+        &classified,
+        &facts,
+        &agentd::direct::input::RunInputState::default(),
+        &InputPolicy::new(secs(1800)),
+        secs(27_000),
+    )
+}
+
+#[test]
+fn i1375_a_disk_stop_with_no_room_on_the_root_volume_ends_the_run_and_asks_nothing() {
+    let cause = Limits::default()
+        .full_with(&i1375_root_full(), Some(Signal::ReadOnly))
+        .expect("the text names the disk");
+    assert_eq!(
+        cause.line(),
+        "the session disk is read-only or full, workspace 245 MiB against a stop mark of 960 MiB, root 0 MiB free"
+    );
+    // The engine is alive and answered its prompt: today this is the case that offered `continue_with_prompt`.
+    assert_eq!(i1375_assess(cause), Assessment::Finish);
+}
+
+#[test]
+fn i1375_a_refused_test_write_with_the_root_volume_below_its_low_mark_ends_the_run() {
+    let cause = Limits::default()
+        .full(&i1375_refused_and_root_low())
+        .expect("a refused test write names the disk");
+    assert!(cause.unwritable && cause.root_short, "{cause:?}");
+    assert_eq!(i1375_assess(cause), Assessment::Finish);
+}
+
+/// The bounds of the rule: a root volume below its low mark that still takes writes, a refused test write with room on the root
+/// volume, and, with the low mark switched off, the engine's failure alone and a refusal with room at 0 MiB free are no stop that
+/// takes no prompt, so each keeps the question with a message (issue 1375).
+#[test]
+fn i1375_only_a_root_volume_with_no_room_ends_the_run_and_the_other_stops_keep_their_question() {
+    let short_but_writable = Limits::default()
+        .full(&Reading {
+            root_free_mb: Some(300),
+            workspace_used_mb: Some(975),
+            workspace_partial: false,
+            writable: Some(true),
+        })
+        .expect("both disks are short");
+    assert!(
+        short_but_writable.root_short && !short_but_writable.unwritable,
+        "{short_but_writable:?}"
+    );
+    let refused_with_root_room = Limits::default()
+        .full(&refuses_writes())
+        .expect("a refused test write names the disk");
+    let low_off = Limits {
+        root_low_mb: 0,
+        ..Limits::default()
+    };
+    let zero = Reading {
+        root_free_mb: Some(0),
+        workspace_used_mb: Some(40),
+        workspace_partial: false,
+        writable: Some(true),
+    };
+    let engine_only = low_off.engine_fault(&zero);
+    let with_room = low_off
+        .full_with(&zero, Some(Signal::NoSpace))
+        .expect("the text names the disk");
+    assert!(with_room.no_space_with_room(), "{with_room:?}");
+    for cause in [
+        short_but_writable,
+        refused_with_root_room,
+        engine_only,
+        with_room,
+    ] {
+        let a = i1375_assess(cause.clone());
+        assert!(
+            matches!(&a, Assessment::Ask(ask) if ask.options.contains(&InstructAction::ContinueWithPrompt)),
+            "{cause:?}: {a:?}"
+        );
+    }
+}
+
+/// A run with an answer window whose engine answers -32603 "Read-only file system" while the root volume has 0 MiB free.
+async fn i1375_root_full_run() -> (DriverEnd, Vec<Value>, Received) {
+    let disk = Scripted::new(vec![ample(), i1375_root_full()]);
+    let mut s = Setup::new(
+        vec![
+            vec![Step::ErrorWith(
+                -32603,
+                "Internal error: Read-only file system (os error 30)",
+                Value::Null,
+            )],
+            end_turn("never"),
+        ],
+        RetryPolicy::new(3, Duration::from_secs(1)).with_disk(check(&disk)),
+    );
+    s.failover = Some(three_routes());
+    s.policy = policy(1800);
+    start(s).finish().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1375_a_driven_run_with_no_root_room_ends_at_once_without_a_question() {
+    let (end, events, received) = i1375_root_full_run().await;
+    assert!(
+        !kinds(&events).iter().any(|k| k == "needs-input"),
+        "no session can take an answer, so the run asks nothing: {events:?}"
+    );
+    assert_eq!(count(&received, "session/prompt"), 1);
+    assert_eq!(count(&received, "session/set_config_option"), 0);
+    let cause = end.disk_full.as_ref().expect("the stop names the disk");
+    assert_eq!(cause.root_free_mb, Some(0));
+    assert!(end.interventions.is_empty(), "{:?}", end.interventions);
+    let named = with_disk(classify(&end.raw), end.disk_full.as_ref());
+    assert_eq!(
+        DirectOutcome::StoppedOther.label_for(named.detail.as_deref()),
+        "Cline stopped: the harness ended the run (the session disk is read-only or full, workspace 245 MiB against a stop mark of 960 MiB, root 0 MiB free)"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1375_the_notice_of_a_stop_with_no_root_room_names_ham_continue_and_not_ham_say() {
+    let (_, events, _) = i1375_root_full_run().await;
+    let notes = notices(&events, "disk_full");
+    assert_eq!(notes.len(), 1, "{events:?}");
+    let detail = notes[0]["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("The session disk is read-only or full"),
+        "{detail}"
+    );
+    assert!(detail.contains("`ham continue`"), "{detail}");
+    assert!(!detail.contains("ham say"), "{detail}");
+    assert!(!detail.contains("ham finish"), "{detail}");
+    assert!(
+        detail.contains("Cline"),
+        "the words name the engine: {detail}"
+    );
+}
+
 // ---- the engine's own error text names the disk -----------------------------------------------
 //
 // The managed session storage turns read-only once it is full: the engine's -32603 answers on every route carried "Read-only file system

@@ -66,6 +66,11 @@ impl RunEnv {
         self.tmp.clone().unwrap_or_else(|| self.work.join("tmp"))
     }
 
+    /// The commands' own npm cache (issue 1346): `npm-cache` in the work folder, made with the steps' `HOME` and emptied after every command.
+    pub fn npm_cache(&self) -> PathBuf {
+        self.work.join(crate::direct::report::room::NPM_CACHE_DIR)
+    }
+
     /// The session started a container runtime: the engine's environment names its endpoint.
     pub fn has_container_runtime(&self) -> bool {
         self.engine_env.contains_key("DOCKER_HOST")
@@ -268,6 +273,12 @@ fn step_env(env: &RunEnv, home: &Path, tmp: &Path) -> BTreeMap<String, String> {
             out.insert(k.clone(), v.clone());
         }
     }
+    // npm (issue 1346): the commands' own cache in the report's work folder, set after the engine's variables so that it wins over a cache the
+    // engine's session named; it is emptied after every command ([`empty_npm_cache`]).
+    out.insert(
+        "npm_config_cache".to_string(),
+        env.npm_cache().display().to_string(),
+    );
     // In a sandbox the step runs as agentd's own user: its home and temp folder are named for the JVM and for Gradle (see `sandbox::tool_env`).
     if env.sandbox.is_some() {
         let names = crate::sandbox::tool_env(&out, home, tmp);
@@ -368,6 +379,95 @@ fn disk_full_here(
         .then_some(line)
 }
 
+/// The room of the report's volume when a command may have run out of disk (issue 1346): `statvfs` of the work folder and a bounded walk of each
+/// folder of the run on that volume, read on a blocking thread before the commands' npm cache is emptied. The engine's temp folder is the one
+/// the driver makes beside its home ([`crate::direct::report::room::engine_tmp_of`]).
+async fn measure_room(env: &RunEnv, cwd: &Path) -> crate::direct::report::room::Room {
+    use crate::direct::report::room::{ROOM_WALK, engine_tmp_of, measure};
+    let mut folders: Vec<(&'static str, PathBuf)> = vec![
+        ("the checkout", cwd.to_path_buf()),
+        ("the commands' home", env.work.join("home")),
+        ("the commands' npm cache", env.npm_cache()),
+        ("the commands' temp folder", env.step_tmp()),
+    ];
+    if let Some(home) = &env.engine_home {
+        folders.push(("the engine's home", home.clone()));
+        if let Some(tmp) = engine_tmp_of(home) {
+            folders.push(("the engine's temp folder", tmp));
+        }
+    }
+    let work = env.work.clone();
+    let unread = crate::direct::report::room::Room {
+        volume: None,
+        folders: Vec::new(),
+    };
+    tokio::task::spawn_blocking(move || measure(&work, &folders, ROOM_WALK))
+        .await
+        .unwrap_or(unread)
+}
+
+/// Puts the line of [`crate::direct::report::room::disk_line`] after the `NOT RUN:` line of a step that ran out of disk (issue 1346); the output
+/// gives way from the front within `cap` bytes, and a line of that form the command printed at that place is removed. The head lines agentd
+/// writes later on the same step keep it ([`keeping_disk_line`]).
+fn set_disk_line(step: &mut TestStep, line: &str, cap: usize) {
+    crate::direct::report::services::put_head_line(
+        step,
+        crate::direct::report::room::DISK_PREFIX,
+        line,
+        cap,
+    );
+}
+
+/// Runs `write`, a writer of agentd's head lines, on `step` so that the `DISK:` line of a step that ran out of disk ([`set_disk_line`]) stays
+/// whole (issue 1346; tests `crates/agentd/tests/d1346fix_disk_line.rs`). Each writer keeps its own head lines and lets the output give way
+/// from the front, so without this the `DISK:` line, which none of them knows, was the first line cut from a full tail. The writer is given
+/// only agentd's head: the `NOT RUN:` line and the head lines in front of the `DISK:` line. What it makes of them goes first, then the
+/// `DISK:` line, then the command's output, which gives way from its front so the whole stays within `cap` bytes; a step within `cap` that
+/// the writer leaves as it is stays byte for byte. The command's output stays behind the `DISK:` line, where no reader of agentd's head
+/// lines looks, so a line of their form that a command printed is never moved in front of it. Any other step, and a line of that form the
+/// command printed, is left to `write`.
+pub fn keeping_disk_line(
+    step: &mut TestStep,
+    cap: usize,
+    write: impl FnOnce(&mut TestStep, usize),
+) {
+    let Some(at) = disk_line_index(step) else {
+        write(step, cap);
+        return;
+    };
+    let original = std::mem::take(&mut step.output_tail);
+    let parts: Vec<&str> = original.split('\n').collect();
+    let head = format!("{}\n", parts[..at].join("\n"));
+    let line = parts[at];
+    let rest = parts[at + 1..].join("\n");
+    step.output_tail = head;
+    write(step, cap.saturating_sub(line.len() + 1));
+    let written = std::mem::take(&mut step.output_tail);
+    let written = written.strip_suffix('\n').unwrap_or(&written);
+    // A `DISK:` line that ends the output has no newline behind it; it gets none.
+    if parts.len() == at + 1 {
+        step.output_tail = format!("{written}\n{line}");
+        return;
+    }
+    let used = written.len() + 1 + line.len() + 1;
+    let (kept, cut) = last_bytes(&rest, cap.saturating_sub(used));
+    step.output_tail = format!("{written}\n{line}\n{kept}");
+    step.output_truncated |= cut;
+}
+
+/// Where agentd's `DISK:` line is among the lines of the output of `step` (split at each newline): behind the `NOT RUN:` line and agentd's
+/// other head lines of a step that ran out of disk. `None` for any other step and for a step with no such line there.
+fn disk_line_index(step: &TestStep) -> Option<usize> {
+    if !ran_out_of_disk(step) {
+        return None;
+    }
+    let mut lines = step.output_tail.split('\n').enumerate().skip(1);
+    lines
+        .find(|(_, l)| !(is_head_line(l) || l.starts_with(RAN_IN_PREFIX)))
+        .filter(|(_, l)| l.starts_with(crate::direct::report::room::DISK_PREFIX))
+        .map(|(i, _)| i)
+}
+
 /// Whether `step` is the one that ran out of disk ([`OUT_OF_DISK`]): the later steps are skipped.
 pub fn ran_out_of_disk(step: &TestStep) -> bool {
     step.is_not_run()
@@ -382,6 +482,11 @@ pub fn ran_out_of_disk(step: &TestStep) -> bool {
 /// goes behind the note, because the note is read from the line after the reason. A line that starts like the note and was printed by the
 /// repository at that place is removed either way, so only agentd's line is ever read. Any other step is left as it is.
 pub fn set_plan_note(step: &mut TestStep, members: Option<u32>, cap: usize) {
+    keeping_disk_line(step, cap, |step, cap| plan_note_into(step, members, cap));
+}
+
+/// The work of [`set_plan_note`] on a step whose `DISK:` line, if any, is out.
+fn plan_note_into(step: &mut TestStep, members: Option<u32>, cap: usize) {
     if step.role != TestStepRole::Test
         || step.source != TestCommandSource::Detected
         || step.command != PLAN_NOTE_COMMAND
@@ -488,6 +593,11 @@ fn is_plan_line(line: &str) -> bool {
 /// one of these forms that the cut brings to the head of what is left goes too, because it would stand right behind agentd's lines. A step with
 /// no such line and none to write is left as it is, byte for byte.
 pub fn set_plan_lines(step: &mut TestStep, lines: &[String], cap: usize) {
+    keeping_disk_line(step, cap, |step, cap| plan_lines_into(step, lines, cap));
+}
+
+/// The work of [`set_plan_lines`] on a step whose `DISK:` line, if any, is out.
+fn plan_lines_into(step: &mut TestStep, lines: &[String], cap: usize) {
     let mut at = 0;
     if step.is_not_run() && step.output_tail.starts_with(NOT_RUN_PREFIX) {
         at += 1;
@@ -554,6 +664,11 @@ fn is_head_line(line: &str) -> bool {
 /// the output of a command cannot say where the report ran; the output gives way from its front when the whole would pass `cap`. A step with no such
 /// line and none to write is left as it is.
 pub fn set_ran_in_line(step: &mut TestStep, line: Option<&str>, cap: usize) {
+    keeping_disk_line(step, cap, |step, cap| ran_in_line_into(step, line, cap));
+}
+
+/// The work of [`set_ran_in_line`] on a step whose `DISK:` line, if any, is out.
+fn ran_in_line_into(step: &mut TestStep, line: Option<&str>, cap: usize) {
     let tail = std::mem::take(&mut step.output_tail);
     let parts: Vec<&str> = tail.split_inclusive('\n').collect();
     let mut at = usize::from(
@@ -763,6 +878,8 @@ async fn prepare_dirs(calls: &dyn FileCalls, env: &RunEnv, home: &Path, tmp: &Pa
     }
     let _ = std::fs::create_dir_all(home);
     let _ = std::fs::create_dir_all(tmp);
+    let npm_cache = env.npm_cache();
+    let _ = std::fs::create_dir_all(&npm_cache);
     // git: the identity the engine's home has ([`crate::workspace::write_global_identity`]), so a test that makes a repository and
     // commits in it commits as the agent here as in the engine's session. The text is the harness's: the engine's `.gitconfig` is never
     // read, since a file the engine wrote could name hooks or an include. A repository's own identity outranks it, a command that names
@@ -778,8 +895,16 @@ async fn prepare_dirs(calls: &dyn FileCalls, env: &RunEnv, home: &Path, tmp: &Pa
         }
     }
     if let Some(owner) = env.run_as {
-        crate::engine::chown_tree(&[home, tmp], owner).await;
+        crate::engine::chown_tree(&[home, tmp, &npm_cache], owner).await;
     }
+}
+
+/// Empties the commands' npm cache after a command, whatever its exit (issue 1346): the report keeps only what an install put in the checkout,
+/// and a later command that needs a package downloads it again from the registry it is given (the package proxy when the run has one). The
+/// folder stays; nothing in it is followed.
+async fn empty_npm_cache(env: &RunEnv) {
+    let dir = env.npm_cache();
+    let _ = tokio::task::spawn_blocking(move || crate::direct::prune::empty_folder(&dir)).await;
 }
 
 /// What a step starts once its command is read: the program with its words, and the variables its `NAME=value` prefixes add.
@@ -991,10 +1116,9 @@ pub async fn capture(env: &RunEnv, command: &str, cwd: &Path, limit: Duration) -
         .kill_on_drop(true)
         .spawn()
         .ok()?;
-    let out = tokio::time::timeout(limit, child.wait_with_output())
-        .await
-        .ok()?
-        .ok()?;
+    let out = tokio::time::timeout(limit, child.wait_with_output()).await;
+    empty_npm_cache(env).await;
+    let out = out.ok()?.ok()?;
     out.status.success().then(|| {
         String::from_utf8_lossy(&out.stdout)
             .chars()
@@ -1215,6 +1339,13 @@ async fn run_step_files(
     }
     let only_building = scan.only_building();
     let scanned = scan.finish(&step.command);
+    // Issue 1346: a command that may have run out of disk has the room measured before its npm cache is emptied, so the line names what filled it.
+    let room = if scanned.out_of_disk.is_some() {
+        Some(measure_room(env, cwd).await)
+    } else {
+        None
+    };
+    empty_npm_cache(env).await;
     let missing_runtime = scanned.container_runtime_missing;
     let missing_program = scanned.missing_program.clone();
     let out_of_disk = scanned.out_of_disk.clone();
@@ -1266,6 +1397,14 @@ async fn run_step_files(
             &format!("{OUT_OF_DISK}: {}", redact(line)),
             tail_bytes,
         );
+        // The room of the volume and the folders of the run that hold it, after the reason; the head lines written later keep it (issue 1346).
+        if let Some(room) = &room {
+            set_disk_line(
+                &mut result,
+                &crate::direct::report::room::disk_line(room),
+                tail_bytes,
+            );
+        }
     } else if let Some(word) = not_as_written_here(
         &step.command,
         cwd,

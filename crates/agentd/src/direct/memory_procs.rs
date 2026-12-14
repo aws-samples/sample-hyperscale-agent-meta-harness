@@ -23,8 +23,8 @@
 //! - **Never a candidate**: process 1; the worker; the engine's main process and server; the helper above it; any process the worker
 //!   started that is not the engine (its chain reaches the worker without passing the engine); a process whose real or effective
 //!   user is not the engine's; a
-//!   kernel thread; a process that is no descendant of the engine at this look (one left to process 1, or one below the session's
-//!   container runtime). A process that ends or changes while it is read (no `stat`, no `status`, no `VmRSS`, a zombie) is left
+//!   kernel thread; a process that is no descendant of the engine at this look (one left to process 1, which only the rule of
+//!   [`orphans`] may end, or one below the session's container runtime). A process that ends or changes while it is read (no `stat`, no `status`, no `VmRSS`, a zombie) is left
 //!   out: nothing about it is guessed.
 //! - **A direct child of the engine that has started no program of its own yet** heads no group at that look. Between its fork
 //!   and its exec a process still runs the engine's image: what it reads as its memory is the engine's (a copy of it after a
@@ -36,6 +36,13 @@
 //!   the engine's user. A process runs the worker's own program when the kernel's link to its program (`/proc/<pid>/exe`) leads
 //!   to the same file as the worker's own link, by device and inode ([`Scanner::own_program`]). No name is compared. A process
 //!   whose link cannot be read is judged as any other process below the engine.
+//! - **What earlier commands left to process 1** (issue 1356): a command that forks and exits leaves its children to process 1,
+//!   outside the engine's tree, and the commands above never see them. Under the floor the look also groups the live processes of
+//!   the engine's user whose chain of parent links reaches process 1 without passing the worker, the engine or what stands above
+//!   the engine: one group is one direct child of process 1 with everything below it ([`orphans`]). A group whose head runs the
+//!   worker's own program is left out whole, and so is every process that runs it. The guard ends such a group only by the rule of
+//!   [`crate::direct::memory_guard`]: it is the largest holder of the look and every member carries the marks of the reap
+//!   ([`crate::direct::memory_guard::Marks`], `crate::direct::messages::reap::Reaper`).
 //! - **The end** is one `SIGKILL` for each process of the group by itself, never a signal to a process group. The kernel's handle
 //!   of a process (a pidfd) names one process for good, so the start time read after the handle was opened says whether it is
 //!   still the process of the look. Where the kernel gives no handle the start time is read again right before the signal.
@@ -155,6 +162,110 @@ fn never_below(table: &Table, engine: u32, worker: u32) -> BTreeSet<u32> {
         cur = p.ppid;
     }
     out
+}
+
+/// Issue 1356: the direct child of process 1 on the chain of parent links from `pid` up to process 1; `None` when the chain passes a
+/// process of `never` other than process 1 itself (the worker, the engine and what stands above it) or does not reach process 1.
+fn head_left(table: &Table, pid: u32, never: &BTreeSet<u32>) -> Option<u32> {
+    let mut cur = pid;
+    for _ in 0..MAX_CHAIN {
+        if never.contains(&cur) {
+            return None;
+        }
+        let p = table.get(&cur)?;
+        if p.ppid == 1 {
+            return Some(cur);
+        }
+        if p.ppid == 0 || p.ppid == cur {
+            return None;
+        }
+        cur = p.ppid;
+    }
+    None
+}
+
+/// Issue 1356: what earlier commands left to process 1 at one look ([`orphans`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Orphans {
+    /// The sum of the resident memory of every process of the groups, in kB.
+    pub total_kb: u64,
+    /// Every group, the largest first (of two equal sums the lower pid first). A group is one direct child of process 1 with
+    /// everything below it, its members in the order they are signalled: the head first, then the largest holder first.
+    pub groups: Vec<Group>,
+}
+
+impl Orphans {
+    /// The largest group, when there is one.
+    pub fn largest(&self) -> Option<&Group> {
+        self.groups.first()
+    }
+}
+
+/// Issue 1356: the processes of the engine's user that earlier commands left to process 1 (the module's head states the rule).
+/// `engine` is the engine's main process of the look ([`Look::engine`]); its users name whose processes count. `None` when there
+/// is no engine, or its users cannot be read: whose processes they are is never guessed. Process 1, the worker, the engine and
+/// what stands above it, kernel threads, zombies, processes of another user and processes whose memory was not read are never
+/// members; a process that runs the worker's own program (`own_program`) is no member, and a group whose head runs it is left
+/// out whole.
+pub fn orphans(
+    table: &Table,
+    engine: u32,
+    worker: u32,
+    own_program: &dyn Fn(u32) -> Option<bool>,
+) -> Option<Orphans> {
+    // A worker that is process 1 has its own children where the left processes stand: nothing tells them apart.
+    if engine <= 1 || engine == worker || worker <= 1 {
+        return None;
+    }
+    let users = table
+        .get(&engine)
+        .filter(|p| p.alive() && !p.kernel)?
+        .users?;
+    let never = never_below(table, engine, worker);
+    let mut asked: BTreeMap<u32, bool> = BTreeMap::new();
+    let mut runs_own = |pid: u32| {
+        *asked
+            .entry(pid)
+            .or_insert_with(|| own_program(pid) == Some(true))
+    };
+    let mut groups: BTreeMap<u32, Group> = BTreeMap::new();
+    for p in table.values() {
+        if never.contains(&p.pid) || p.kernel || !p.alive() || p.users != Some(users) {
+            continue;
+        }
+        let Some(rss_kb) = p.rss_kb else { continue };
+        let Some(head) = head_left(table, p.pid, &never) else {
+            continue;
+        };
+        if runs_own(head) || runs_own(p.pid) {
+            continue;
+        }
+        let group = groups.entry(head).or_insert_with(|| Group {
+            head,
+            members: Vec::new(),
+            rss_kb: 0,
+        });
+        group.rss_kb = group.rss_kb.saturating_add(rss_kb);
+        group.members.push(Member {
+            pid: p.pid,
+            start: p.start,
+            rss_kb,
+        });
+    }
+    let mut groups: Vec<Group> = groups
+        .into_values()
+        .map(|mut g| {
+            let head = g.head;
+            g.members
+                .sort_by_key(|m| (m.pid != head, std::cmp::Reverse(m.rss_kb), m.pid));
+            g
+        })
+        .collect();
+    groups.sort_by(|a, b| b.rss_kb.cmp(&a.rss_kb).then(a.head.cmp(&b.head)));
+    let total_kb = groups
+        .iter()
+        .fold(0u64, |sum, g| sum.saturating_add(g.rss_kb));
+    Some(Orphans { total_kb, groups })
 }
 
 /// What the worker started for the engine, as the worker itself knows it from the launch (`crate::engine::starts_behind_helper`).
@@ -425,6 +536,11 @@ pub trait Scanner: Send {
     fn unstarted(&self, _pid: u32) -> bool {
         false
     }
+    /// Issue 1356: the resident memory (`VmRSS`) of `pid` in kB, read now; the guard asks it of the worker itself. `None` when it
+    /// cannot be read. A scanner that does not know says `None`.
+    fn rss_kb(&self, _pid: u32) -> Option<u64> {
+        None
+    }
 }
 
 /// The process table of the machine (`/proc`, or another folder of the same shape for a test).
@@ -436,6 +552,8 @@ pub struct ProcFs {
     own: Option<(u64, u64)>,
     /// The processes whose flags said at the last look that they were forked and have not executed a program since.
     unstarted: Arc<Mutex<BTreeSet<u32>>>,
+    /// The pid of the worker ([`ProcFs::with_worker`]): 0 when it is not known. Nothing below it is read as left to process 1.
+    worker: u32,
 }
 
 impl Default for ProcFs {
@@ -459,7 +577,16 @@ impl ProcFs {
             root,
             own,
             unstarted: Arc::default(),
+            worker: 0,
         }
+    }
+
+    /// Says which process is the worker: a look then never reads what stands below it as left to process 1. The worker stands
+    /// above the engine, so a look that names the engine knows it anyway; this holds where the engine has ended.
+    #[must_use]
+    pub fn with_worker(mut self, worker: u32) -> Self {
+        self.worker = worker;
+        self
     }
 
     fn stat(&self, pid: u32) -> Option<(char, u32, u64, u64)> {
@@ -505,11 +632,16 @@ impl Scanner for ProcFs {
             // No engine: nothing is below it, and no `status` is read.
             return Some(table);
         }
-        let never = never_below(&table, engine, 0);
+        let never = never_below(&table, engine, self.worker);
+        // Issue 1356: what earlier commands left to process 1 is read too, for the total the guard reports and the rule of [`orphans`].
         let wanted: Vec<u32> = table
             .keys()
             .copied()
-            .filter(|pid| *pid == engine || head_below(&table, engine, *pid, &never).is_some())
+            .filter(|pid| {
+                *pid == engine
+                    || head_below(&table, engine, *pid, &never).is_some()
+                    || head_left(&table, *pid, &never).is_some()
+            })
             .collect();
         for pid in wanted {
             let Ok(status) = std::fs::read(self.root.join(pid.to_string()).join("status")) else {
@@ -553,6 +685,10 @@ impl Scanner for ProcFs {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains(&pid)
+    }
+
+    fn rss_kb(&self, pid: u32) -> Option<u64> {
+        parse_status(&std::fs::read(self.root.join(pid.to_string()).join("status")).ok()?).1
     }
 }
 

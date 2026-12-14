@@ -393,20 +393,28 @@ async fn read(
         })?;
     let made = snapshotter
         .read_back(&req.start_head, req.session, give_up)
-        .await
-        .map_err(|e| {
-            // Every call of the copy ends when the copy's give-up comes, and that is the end of the read's time. A copy that fails from
-            // then on failed because the time ended: the answer is the one the limit of the whole read gives, whichever of the two
-            // was noticed first. The log says the same first, and then the step that the ended call names and whether its git was
-            // left behind (`copy_out_of_time`).
-            if give_up.has_come() {
-                log("the copy", &copy_out_of_time(&e));
-                REASON_BUDGET
-            } else {
-                log("the copy", &e);
-                REASON_TREE_UNREADABLE
-            }
-        })?;
+        .await;
+    // Issue 1345: the step that puts in what the engine's index tracks under a listed folder failed; the copy was made without those
+    // files. Said here, as every look and copy of the end say it.
+    if let Some(why) = snapshotter.take_listed_note() {
+        log(
+            "the tracked files under a listed folder were not put in the copy",
+            &why,
+        );
+    }
+    let made = made.map_err(|e| {
+        // Every call of the copy ends when the copy's give-up comes, and that is the end of the read's time. A copy that fails from
+        // then on failed because the time ended: the answer is the one the limit of the whole read gives, whichever of the two
+        // was noticed first. The log says the same first, and then the step that the ended call names and whether its git was
+        // left behind (`copy_out_of_time`).
+        if give_up.has_come() {
+            log("the copy", &copy_out_of_time(&e));
+            REASON_BUDGET
+        } else {
+            log("the copy", &e);
+            REASON_TREE_UNREADABLE
+        }
+    })?;
     let (files, bytes) = snapshotter.totals(&made.tree).await.unwrap_or_else(|e| {
         log("the size of the tree", &e);
         (0, 0)

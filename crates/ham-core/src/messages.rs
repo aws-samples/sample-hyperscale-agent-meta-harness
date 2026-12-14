@@ -430,7 +430,7 @@ pub fn explain_refusal_for(
             "the run is finished; Enter prepares a follow-up run from its delivered result",
         ),
         "run-sealed" => definitive(
-            "the run is ending and takes no more messages; its work is delivered, start a follow-up run",
+            "the run is ending and takes no more messages; its work is delivered when the run ends, and a follow-up run can start from that result then",
         ),
         "too-many-pending" => definitive(&format!(
             "{} {}",

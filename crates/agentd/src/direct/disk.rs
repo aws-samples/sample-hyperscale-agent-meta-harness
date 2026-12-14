@@ -277,6 +277,17 @@ impl DiskFull {
             && (self.signal == Some(Signal::NoSpace) || self.storage_refused)
     }
 
+    /// Issue 1375: the stop takes no prompt, because the root volume has no room: it has 0 MiB free, or a test write failed while it is
+    /// below its low mark. The engine keeps its conversation and the prompt it is given on the root volume (the home folder, `/tmp`,
+    /// `/var/lib/agentd`), so with no room there a message can neither reach the engine nor make it free space on the checkout; a
+    /// question would hold the run until its window ends. A refusal with room ([`Self::no_space_with_room`], which can end by itself)
+    /// and the engine's failure alone are never such a stop, and neither is a read-only text or a refused write with root room.
+    pub fn takes_no_prompt(&self) -> bool {
+        !self.no_space_with_room()
+            && !self.only_engine()
+            && (self.root_free_mb == Some(0) || (self.unwritable && self.root_short))
+    }
+
     /// The engine's own text says no space left (the first of the two cases of a stop with room).
     fn engine_said_no_space(&self) -> bool {
         self.signal == Some(Signal::NoSpace)
@@ -490,9 +501,12 @@ impl DiskFull {
         )
     }
 
-    /// What the user can do, for the question of the card and the end of the notice.
+    /// What the user can do, for the question of the card and the end of the notice. A stop that takes no prompt
+    /// ([`Self::takes_no_prompt`]) asks nothing: its words say that the run ends with what exists and that `ham continue` goes on.
     pub fn question(&self) -> String {
-        if self.no_space_with_room() {
+        if self.takes_no_prompt() {
+            crate::engine::direct_words::disk_full_no_room(&self.engine)
+        } else if self.no_space_with_room() {
             crate::engine::direct_words::storage_refused_question(&self.engine)
         } else if self.only_engine() {
             crate::engine::direct_words::engine_fault_question(&self.engine)
@@ -1314,8 +1328,9 @@ pub fn free_mb(path: &Path) -> Option<u64> {
 
 /// The space `dir` holds: the allocated blocks of everything in it, each hard link once, no symlink followed, nothing on another
 /// filesystem. The second member is false when the budget ended the walk, and the number is then a lower bound. `None` when `dir` is not a
-/// readable directory.
-fn used_bytes(dir: &Path, budget: WalkBudget) -> Option<(u64, bool)> {
+/// readable directory. The clean-checkout report measures the folders of the run with it when a command runs out of disk (issue 1346,
+/// `crate::direct::report::room`).
+pub fn used_bytes(dir: &Path, budget: WalkBudget) -> Option<(u64, bool)> {
     let top = std::fs::metadata(dir)
         .ok()
         .filter(std::fs::Metadata::is_dir)?;

@@ -22,6 +22,8 @@ fn facts<'a>(message: Option<&'a str>, wall_s: Option<u64>) -> PrFacts<'a> {
         outcome: DirectOutcome::ReportedDone,
         model_id: MODEL,
         wall_s,
+        sessions: None,
+        last_session_s: None,
         message,
         message_before_review: None,
         detail: None,

@@ -805,6 +805,7 @@ where
                 let (voted, idle_dropped) = consult(
                     &hooks,
                     false,
+                    false,
                     &raw,
                     &classified,
                     files,
@@ -1008,12 +1009,31 @@ where
             continue;
         }
         // Everything else says the run is over: the one atomic last question of the modules, before the run is sealed. After a failed review round
-        // nothing is sent into the session: a late message stays undelivered, as it does when any turn fails.
+        // nothing is sent into the session: a late message stays undelivered, as it does when any turn fails. Issue 1360: when the review round
+        // follows this question (the round's own rule, with no module stop yet), the modules are asked it as the question before the round, and
+        // the messages module leaves admission open for the round; the question after the round seals.
         if !hooks.is_empty() && !round_failed {
+            let round_next = matches!(&raw.watched, Watched::Done(Ok(_)))
+                && review.as_ref().is_some_and(|rp| {
+                    machine.is_some()
+                        && !round_ran
+                        && skip_reason(&Gate {
+                            mode: rp.mode,
+                            hook_stop: hook_stop.is_some(),
+                            cancelled: plan.cancel.as_ref().is_some_and(|c| *c.borrow()),
+                            stop_message: hooks.answered_stop(),
+                            raw: &raw,
+                            files,
+                            left: deadline.saturating_duration_since(Instant::now()),
+                            guard: rp.guard,
+                        })
+                        .is_none()
+                });
             let classified = classify_stage(&raw, files, collector, &inner.failover.stage);
             match consult(
                 &hooks,
                 true,
+                round_next,
                 &raw,
                 &classified,
                 files,
@@ -1460,11 +1480,13 @@ where
 /// with a module's prompt). At the first stop of a run, and of a fresh session, the driver has looked at no time yet:
 /// with the user's cancel up and no vote back, the caller asks the modules whether a round of the engine's own is open now
 /// and hands them the count of prompts it has begun in the engine process that runs now; no
-/// vote is asked for once the cancel is up.
+/// vote is asked for once the cancel is up. `before_round` (issue 1360, with `seal` only): the review round follows this seal unless a module
+/// ends the run here, so the modules are asked [`crate::direct::hooks::DirectHook::on_seal_before_round`].
 #[allow(clippy::too_many_arguments)]
 async fn consult(
     hooks: &Hooks,
     seal: bool,
+    before_round: bool,
     raw: &RawEnd,
     classified: &Classified,
     files: Option<u32>,
@@ -1496,7 +1518,9 @@ async fn consult(
         time_left: left,
         tool_calls: collector.tool_calls(),
     };
-    let (vote, working) = if seal {
+    let (vote, working) = if seal && before_round {
+        (hooks.seal_before_round(&end).await, false)
+    } else if seal {
         (hooks.seal(&end).await, false)
     } else {
         hooks.turn_end_heard(&end).await

@@ -1,6 +1,7 @@
 {
   "agentd_log": [
     "direct turn started: run=01M4XTESTRUNDIRECT00000001 agent=direct engine=cline model=us.anthropic.claude-opus-5-5",
+    "direct worktree: listed node_modules/ and /build/ in .git/info/exclude",
     "direct turn quarantined: .cline/hooks",
     "direct turn package proxy not started: no token or no index",
     "direct turn containers not started: no engine user",

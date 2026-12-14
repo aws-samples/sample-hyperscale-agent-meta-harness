@@ -3067,6 +3067,20 @@ const PRELUDES: &str = concat!(
     // WRAP_BUILD_OUTPUTS: build outputs that are never the engine's work.
     "if [ -n \"$WRAP_BUILD_OUTPUTS\" ]; then mkdir -p src/__pycache__; echo x > src/__pycache__/calc.cpython-312.pyc; \
      echo x > src/stray.pyc; echo placed > \"$HOME/build-outputs-seen\"; fi\n",
+    // WRAP_INSTALL_OUTPUT (issue 1345): what an install step and a coverage run leave in a repository with no ignore rule for them:
+    // `node_modules/` at the root and in a folder below it, a coverage report under the root `build/`, and a `build/` folder below the
+    // root that is the project's own.
+    "if [ -n \"$WRAP_INSTALL_OUTPUT\" ]; then mkdir -p node_modules/left-pad web/node_modules/tiny build/coverage docs/build; \
+     echo 'module.exports = 1;' > node_modules/left-pad/index.js; echo 'module.exports = 2;' > web/node_modules/tiny/index.js; \
+     echo '<html></html>' > build/coverage/index.html; echo notes > docs/build/notes.md; \
+     echo placed > \"$HOME/install-output-seen\"; fi\n",
+    // WRAP_LISTED_STEP_FAILS (issue 1345): the engine commits a file under `node_modules/`, a folder set-up lists in `.git/info/exclude`,
+    // with `git add -f`, and then puts a folder where that file was. The copies' step that puts in what the head tracks under a listed
+    // folder then fails at every try: git refuses to put in a path that is a folder.
+    "if [ -n \"$WRAP_LISTED_STEP_FAILS\" ]; then mkdir -p node_modules/vendored; echo 'module.exports = 3;' > node_modules/vendored/lib.js; \
+     git add -f node_modules/vendored/lib.js; git -c user.name=t -c user.email=t@example.com commit -q -m 'Vendor a package'; \
+     rm node_modules/vendored/lib.js; mkdir node_modules/vendored/lib.js; echo x > node_modules/vendored/lib.js/index.js; \
+     echo placed > \"$HOME/listed-step-fails-seen\"; fi\n",
     // WRAP_RECORD_NOFILE: the soft and the hard open-files limit the engine's process starts with, one per line, as the shell reports
     // them.
     "if [ -n \"$WRAP_RECORD_NOFILE\" ]; then { ulimit -S -n; ulimit -H -n; } > \"$HOME/nofile-seen\"; fi\n",

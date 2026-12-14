@@ -192,6 +192,10 @@ pub struct Activity {
     /// The ends of the memory guard since the last prompt the harness wrote into the session
     /// ([`Activity::note_memory_end`]). It stands beside the state and takes no lock: the guard's thread writes it.
     memory_ends: AtomicU32,
+    /// Issue 1356: the sentences for the next prompt about processes left to process 1 that the memory guard ended since the last
+    /// prompt ([`Activity::note_left_end`]), one for each process (its key: program and pid), in the order of their first ends.
+    /// Its own lock, held only to push or to take: the guard's thread never waits on the state.
+    left_ends: Mutex<Vec<(String, String)>>,
 }
 
 #[derive(Debug)]
@@ -319,6 +323,7 @@ impl Activity {
                 pending_runs: false,
             }),
             memory_ends: AtomicU32::new(0),
+            left_ends: Mutex::new(Vec::new()),
         })
     }
 
@@ -331,6 +336,33 @@ impl Activity {
     /// The ends of the memory guard since this was last asked; asking clears the count.
     pub fn take_memory_ends(&self) -> u32 {
         self.memory_ends.swap(0, Ordering::SeqCst)
+    }
+
+    /// Issue 1356: the memory guard ended a process that an earlier command left to process 1; `sentence` names it for the next
+    /// prompt ([`Activity::take_left_ends`]). `key` names the process (its program and pid): a later end of the same process
+    /// replaces its sentence in place, so the next prompt names each process once, with its newest end.
+    pub fn note_left_end(&self, key: String, sentence: String) {
+        let mut ends = self
+            .left_ends
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match ends.iter_mut().find(|(k, _)| *k == key) {
+            Some(end) => end.1 = sentence,
+            None => ends.push((key, sentence)),
+        }
+    }
+
+    /// Issue 1356: the sentences of [`Activity::note_left_end`] since this was last asked; asking clears them.
+    pub fn take_left_ends(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .left_ends
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_iter()
+        .map(|(_, sentence)| sentence)
+        .collect()
     }
 
     fn lock(&self) -> MutexGuard<'_, ActivityState> {

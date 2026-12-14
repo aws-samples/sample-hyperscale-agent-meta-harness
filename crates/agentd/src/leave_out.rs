@@ -10,10 +10,12 @@
 //! The scan reads what `add -A` staged, never the tree a second time: the staged entries of those paths go into a candidate commit on top of
 //! HEAD in a bare repository of agentd's own under its data directory, with the engine's objects as an alternate. That repository has no work
 //! tree, so no attribute, filter, hook or setting of the engine's repository reaches the git that the scanner starts. The scanner runs as the
-//! delivery runs it: `gitleaks git` over `HEAD..candidate`, the default rules, `--ignore-gitleaks-allow`, `--redact`, an empty working
+//! delivery runs it: `gitleaks git` over `HEAD..candidate`, the harness's rules file (`harness_protocol::secret_scan`, written into the
+//! scanner's working directory and passed with `--config`; issue 1342), `--ignore-gitleaks-allow`, `--redact`, an empty working
 //! directory and an environment of `PATH`, `HOME` and the settings that switch off the system and global git configuration.
 
 use crate::workspace::{WsError, git_plumbing, git_plumbing_fed, output_in_own_group};
+use harness_protocol::secret_scan::{RULES_FILE_NAME, RULES_TOML};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -268,6 +270,10 @@ async fn scan_in(
         "commit-tree",
     )?;
     std::fs::create_dir_all(cwd).map_err(|e| format!("the scanner's directory: {e}"))?;
+    // Issue 1342: the delivery's rules file, written into the scanner's own empty directory.
+    let rules = cwd.join(RULES_FILE_NAME);
+    std::fs::write(&rules, RULES_TOML).map_err(|e| format!("the scanner's rules file: {e}"))?;
+    let config = format!("--config={}", rules.display());
     let log_opts = match head {
         Some(h) => format!("--log-opts={h}..{candidate}"),
         None => format!("--log-opts={candidate}"),
@@ -290,6 +296,7 @@ async fn scan_in(
             "--exit-code=0",
             "--report-format=json",
             "--report-path=-",
+            &config,
             &log_opts,
         ])
         .arg(bare);

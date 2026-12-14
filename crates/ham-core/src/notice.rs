@@ -386,16 +386,59 @@ pub const MEMORY_GUARD: &str = "memory_guard";
 /// What a [`MEMORY_GUARD`] notice reads when the event carries no sentence.
 pub const MEMORY_GUARD_FALLBACK: &str =
     "The run said that its session machine was running out of memory.";
-/// The most notices about the session machine's memory the run view keeps ([`is_memory_notice`]): the newest ones.
+/// The most entries of notices about the session machine's memory the run view keeps ([`is_memory_notice`]): the newest ones; the view
+/// counts what it drops (`RunView::memory_notices_dropped`, issue 1369).
 pub const MAX_MEMORY_NOTICES: usize = 32;
 
-/// One notice of the memory guard as the run view keeps it: the worker's sentences, each a line of its own.
+/// One notice of the memory guard as the run view keeps it: the worker's sentences, each a line of its own. Issue 1369: a
+/// notice at which nothing was ended folds into the one before it when that one has the same fold key ([`memory_fold_key`]: the
+/// holder and the conclusion of the look, or the words of an older worker): memory that hovers just under the floor gives one entry with a count, its first and last time
+/// and the lowest MiB left, never one entry per crossing. An end is never folded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryNotice {
+    /// The event of the first notice of the entry.
     pub event_id: String,
+    /// The time of the first notice of the entry.
     pub ts: String,
-    /// The sentences of the notice in the worker's order, each terminal safe and at most [`NOTICE_MAX_CHARS`] characters.
+    /// The sentences of the first notice in the worker's order, each terminal safe and at most [`NOTICE_MAX_CHARS`] characters.
     pub lines: Vec<String>,
+    /// How many notices the entry stands for: 1, or more for notices folded into it.
+    pub count: u32,
+    /// The time of the newest notice of the entry (its first one's when it stands for one).
+    pub last_ts: String,
+    /// The lowest `memoryGuard.leftMib` of the notices of the entry; `None` when none carried it.
+    pub lowest_mib: Option<u64>,
+    /// What folds a later notice into this entry ([`memory_fold_key`]); `None` for an entry that folds nothing (an end, a guard that is
+    /// off, a notice of an older worker).
+    pub fold_key: Option<String>,
+}
+
+/// Issue 1369: the `memoryGuard.leftMib` of a memory-guard payload.
+pub fn memory_left_mib(e: &Envelope) -> Option<u64> {
+    let Payload::Inline { value } = &e.payload else {
+        return None;
+    };
+    value.get("memoryGuard")?.get("leftMib")?.as_u64()
+}
+
+/// Issue 1369: what makes two notices of the memory guard one entry of the run view: a notice at which nothing was ended
+/// (`memoryGuard.what` is `not_ended`). A worker that names the holder of the look (`memoryGuard.holder`, issue 1356) writes the
+/// figures of the machine, the engine and the worker into the sentences between the first and the conclusion, and they change at
+/// every read: its notices fold by the holder and the conclusion (the sentence before the last, which holds no figure). An older
+/// worker's notice folds by its sentences after the first, which alone carries the MiB left. `None` for any other notice: an end and
+/// a guard that is off are never folded. Reads only members the worker already sends; no wire type changes.
+pub fn memory_fold_key(e: &Envelope, lines: &[String]) -> Option<String> {
+    let Payload::Inline { value } = &e.payload else {
+        return None;
+    };
+    let member = value.get("memoryGuard")?;
+    if member.get("what")?.as_str()? != "not_ended" || lines.len() < 2 {
+        return None;
+    }
+    match member.get("holder").and_then(Value::as_str) {
+        Some(holder) if lines.len() >= 3 => Some(format!("{holder}\n{}", lines[lines.len() - 2])),
+        _ => Some(lines[1..].join("\n")),
+    }
 }
 
 /// The sentences of a memory-guard payload one by one (its `memoryGuard.lines`), each cleaned and cut like every notice line.

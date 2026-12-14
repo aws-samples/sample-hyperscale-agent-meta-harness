@@ -6,6 +6,28 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.70] - 2026-12-14
+
+### Changed
+
+- Below the memory floor, the memory guard can now end the largest process group that an earlier command left behind for the engine's user, if it holds the most memory and every process carries the run's marks. The notice gives the program, PID and MiB, and the next prompt tells the engine once. When `Shmem` leads, only a command using more memory than the engine qualifies, and its notice names the memory-backed folders with their MiB. Crossing notices also give the memory of the machine, the engine, its largest command, the worker and the left-behind processes, plus `Shmem` and `AnonPages`.
+- Memory notices that end nothing fold into one entry per holder and conclusion. The entry tracks `count`, `lastAt` and `lowestMib`, which line mode gives in one sentence. The run view keeps the newest 32 entries. `memoryNoticesDropped` counts older entries dropped, and line mode reports that count once.
+- Besides `target/`, the local exclude list now holds `node_modules/` at any depth and the top-level `build` folder if the start commit has no files there, regardless of `run.exclude_target_dir`. End commits and saved copies leave the untracked files of these folders out and keep tracked files. Use `!node_modules/` or `!/build/` in `.gitignore` to keep a folder. Reinstall packages after `ham pull <runId> --snapshot`.
+- Lifecycle pack 1.29.0 gives seven rules for proving work across its three texts. Tests a run adds must pass without `.ham` records or Git history and keep golden values in committed files. The base-commit worktree serves only the run's own claim. `ham rules init` replaces an unedited copy of the earlier texts and keeps an edited one.
+
+### Removed
+
+- Each `memoryNotices` entry in `ham watch --json` drops `text`. It keeps `at` and carries the notice sentences once in `lines`.
+
+### Fixed
+
+- A follow-up (`ham continue`) of a run that was delivered as one flattened commit now pushes its own `harness/<run>` branch and opens a pull request. Before, the delivery answered unavailable and pushed no branch.
+- When the session's root volume has no room, the run asks nothing and ends at once with the work so far. The notice names the engine and points to `ham continue <runId>` to go on in a new session on a fresh disk. Before, the run asked a question that no session could take and waited until it expired.
+- The clean-checkout test report leaves more disk room for a JavaScript package. Before its first command it removes the npm cache left in the engine's home, and its commands use a separate npm cache that is emptied after each command. A command that runs out of disk gets a `DISK:` line after `NOT RUN` with free space and the run's folder sizes.
+- For runs with multiple sessions, the pull request's run line and `EVIDENCE.md` show the time from the first session's start to delivery planning as `Wall time <h m s> over <n> sessions (last session <h m s>).` Both previously showed only the last session's time.
+- `ham say` previously refused messages during the review round. `--next` now becomes Cline's next prompt after the round's turn, and `--now` waits until the round finishes. If the round fails, a notice names the undelivered message. The final refusal now reads "the run is ending and takes no more messages; its work is delivered when the run ends, and a follow-up run can start from that result then".
+- When the backend's overall report time stops a command, the suggested `run.report_command_minutes` now uses that overall time. Following the advice extends the budget on backends with a step limit above the default. The old calculation used the 300-second default step and left the budget unchanged when the backend's step limit exceeded 600 seconds.
+
 ## [5.69] - 2026-12-14
 
 ### Added

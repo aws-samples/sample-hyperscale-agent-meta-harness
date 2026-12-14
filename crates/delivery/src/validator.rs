@@ -17,7 +17,8 @@
 //!    A workflow file and the root build specification are protected for a repository; with the request's `target` set to `zip`
 //!    such a change is held to the globs like any other path and, when the head holds the file, reported under `findings`.
 //! 4. `bundle-size`, `file-size`: the bundle and each added or modified blob within the limits.
-//! 5. `secret`: gitleaks over the commits of `base..head` with the default rules, `gitleaks:allow`
+//! 5. `secret`: gitleaks over the commits of `base..head` with the harness's rules file (`harness_protocol::secret_scan`: the default
+//!    rules plus allowlists for API operation names and pagination cursors, for the generic rule only; issue 1342), `gitleaks:allow`
 //!    comments ignored, and no repository-supplied config; findings carry rule, file, line and
 //!    commit, never the secret.
 //! 6. `third-party-copy`: a file the run delivers, or a blob anywhere in the history `base..head`, that
@@ -49,6 +50,7 @@ use crate::ports::{Blobs, PutMeta};
 use crate::third_party;
 use harness_protocol::common::is_ulid;
 use harness_protocol::direct::REPOSITORY_REFUSES;
+use harness_protocol::secret_scan::{RULES_FILE_NAME, RULES_TOML};
 use harness_protocol::store::s3::{repo_bundle_key, verified_bundle_key};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -520,7 +522,7 @@ impl SecretScanner for Gitleaks {
 }
 
 impl Gitleaks {
-    /// Runs the pinned binary with the flags of every scan (`--redact`, `--ignore-gitleaks-allow`, the default rules) as `mode`
+    /// Runs the pinned binary with the flags of every scan (`--redact`, `--ignore-gitleaks-allow`, the harness's rules file) as `mode`
     /// (`git` or `dir`) over `target`, in an empty scratch directory with an empty environment, and reads its JSON report. An empty or
     /// unreadable report says the scan did not finish, which is an error and never a clean scan.
     pub(crate) async fn report(
@@ -546,6 +548,9 @@ impl Gitleaks {
         target: &Path,
     ) -> Result<Vec<(Finding, u64)>, DeliveryError> {
         let cwd = scratch(&self.home, "gitleaks-")?;
+        // Issue 1342: the harness's rules file, written into the scan's own empty directory; the scanned source cannot change it.
+        let rules = write_rules_file(cwd.path())?;
+        let config = format!("--config={}", rules.display());
         let out = tokio::process::Command::new(&self.bin)
             .current_dir(cwd.path())
             .env_clear()
@@ -564,6 +569,7 @@ impl Gitleaks {
                 "--report-format=json",
                 "--report-path=-",
             ])
+            .arg(&config)
             .args(extra)
             .arg(target)
             .stdin(Stdio::null())
@@ -610,6 +616,16 @@ impl Gitleaks {
             })
             .collect())
     }
+}
+
+/// Writes the harness's rules file into the scan's own empty working directory `dir` and returns its path (issue 1342). A file that cannot
+/// be written is an error that says so, and no scan runs: the scan never falls back to gitleaks' default rules alone.
+fn write_rules_file(dir: &Path) -> Result<PathBuf, DeliveryError> {
+    let rules = dir.join(RULES_FILE_NAME);
+    std::fs::write(&rules, RULES_TOML).map_err(|e| {
+        DeliveryError::unavailable(format!("the rules file of the secret scan: {e}"))
+    })?;
+    Ok(rules)
 }
 
 #[derive(Debug)]
@@ -1097,5 +1113,32 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
                 r.run_id
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rules file of the secret scan, written in process: its bytes in the directory, and a directory it cannot be written into (one
+    /// that does not exist) is the error that names the rules file, never a scan without it (issue 1342, the coverage of its error).
+    #[test]
+    fn d1342fix_cov_the_rules_file_is_written_or_the_scan_is_unavailable() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("scratch: {e}"));
+        let written = write_rules_file(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(written, dir.path().join(RULES_FILE_NAME));
+        assert_eq!(
+            std::fs::read_to_string(&written).unwrap_or_default(),
+            RULES_TOML
+        );
+        let missing = dir.path().join("no-such-folder");
+        match write_rules_file(&missing) {
+            Err(DeliveryError::Unavailable(msg)) => assert!(
+                msg.starts_with("the rules file of the secret scan: "),
+                "{msg}"
+            ),
+            other => panic!("a rules file that cannot be written is unavailable: {other:?}"),
+        }
+        assert!(!missing.exists());
     }
 }

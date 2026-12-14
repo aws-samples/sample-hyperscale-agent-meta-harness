@@ -28,6 +28,8 @@ fn facts(engine: Engine, message: Option<&str>) -> PrFacts<'_> {
         outcome: DirectOutcome::ReportedDone,
         model_id: MODEL,
         wall_s: Some(3_731),
+        sessions: None,
+        last_session_s: None,
         message,
         message_before_review: None,
         detail: None,

@@ -137,7 +137,7 @@ fn i683b_a_timed_out_command_and_a_guess_with_the_same_limit_get_the_same_number
     }
 }
 
-/// The lead's ruling on finding 1 of the second review, option (a): a guessed `cargo test` cut by a stage's overall time
+/// The maintainers' ruling on finding 1 of the second review, option (a): a guessed `cargo test` cut by a stage's overall time
 /// (`AGENTD_REPORT_BUDGET_S`) while still building keeps the advice of a longer limit for one command, since that lengthens the stage's
 /// overall time too (`Settings::with_step_s` in agentd). The `Tests` line fills in the number, names the setting once and never
 /// names the run's longest time.
@@ -178,4 +178,41 @@ fn i683b_a_guess_at_the_largest_limit_gets_no_number() {
         !ham::report::tests_text(&timed_out(MAX_REPORT_STEP_S)).contains("ham config set"),
         "a timed-out command at the largest limit gets none either"
     );
+}
+
+/// Issue 683, the maintainers' pick: a command stopped when a stage's overall time ran out had only what was left of that time, so a
+/// number based on that rest, or on the default step of 300 s, can leave the time unchanged: with a stage step of 1,200 s and an overall
+/// time of 1,500 s, a stop 100 s in read 10 minutes, and `Settings::with_step_s` keeps a budget of 1,500 s for any step up to 1,200 s.
+/// The advice is based on the report's own overall time (its duration), which is at least that budget and at least the stage's step: a
+/// step above it lengthens the budget whatever the stage's step is.
+#[test]
+fn i683b_a_stop_at_the_stages_overall_time_advises_a_number_that_lengthens_it() {
+    let s = TestStep {
+        source: TestCommandSource::TestCommandFile,
+        command: "cargo test --workspace".into(),
+        timed_out: true,
+        counts_from: None,
+        output_tail: "running 3 tests\n".into(),
+        duration_ms: 100_000,
+        ..step(100)
+    };
+    let mut r = report(
+        vec![s],
+        TestReportStatus::TimedOut,
+        Some(harness_protocol::direct::REST_OF_TIME_REASON),
+    );
+    r.duration_ms = 1_500_000;
+    let summary = r.summary();
+    assert!(summary.stopped_at_rest_of_time(), "{summary:?}");
+    let text = ham::report::tests_text(&summary);
+    let minutes = advised(&text).unwrap_or_else(|| panic!("no number: {text}"));
+    assert!(
+        minutes * 60 > 1_500,
+        "TRIGGER PRESENT: the advice of {minutes} minutes leaves the stage's overall time of 1,500 s unchanged: {text}"
+    );
+    assert_eq!(
+        minutes, 50,
+        "twice the report's overall time, in whole minutes: {text}"
+    );
+    assert_eq!(text.matches("ham config set").count(), 1, "{text}");
 }

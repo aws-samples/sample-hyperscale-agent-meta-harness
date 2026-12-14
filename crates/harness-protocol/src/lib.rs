@@ -51,6 +51,8 @@ pub mod research;
 /// The exact-copy rule for stored third-party files.
 pub mod research_copy;
 pub mod runtime;
+/// The rules of every secret scan of the harness (issue 1342): gitleaks' defaults plus allowlists for the generic rule only.
+pub mod secret_scan;
 pub mod session_watch;
 pub mod store;
 pub mod target;

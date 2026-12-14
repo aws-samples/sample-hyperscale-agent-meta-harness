@@ -57,7 +57,9 @@ pub const RUN_TIME_KEY: &str = harness_protocol::direct::RUN_TIME_SETTING;
 
 /// The words after the label: the sentence of the summary, and for a command that was stopped at its time limit the setting that raises it,
 /// with the minutes of [`suggested_report_minutes`]: twice the larger of the limit the command had and the stage's own limit
-/// ([`harness_protocol::direct::DEFAULT_REPORT_STEP_S`]), in whole minutes, at most the largest the setting takes. A command is given the
+/// ([`harness_protocol::direct::DEFAULT_REPORT_STEP_S`]), in whole minutes, at most the largest the setting takes. For a command stopped
+/// when a stage's overall time ran out the basis is the report's own overall time (its duration, at least that time), so the advice
+/// lengthens that time on a stage whose own step is longer than the default. A command is given the
 /// step limit or what is left of the report's budget, whichever is less, so one stopped when the budget ran out records only that rest (6 s,
 /// 65 s and 143 s were seen); a number based on it would lower the step limit and the same stop would come again. A limit already at the
 /// largest gets no advice. A sentence that names the setting with `<minutes>` (a command stopped while still building) gets that number in
@@ -77,7 +79,16 @@ pub fn tests_text(summary: &TestReportSummary) -> String {
             "{sentence} Lengthen the run with `ham config set {RUN_TIME_KEY} <hours>`."
         );
     }
-    let Some(suggested) = suggested_report_minutes(t.after_s) else {
+    // Issue 683: a command stopped when a stage's overall time ran out had only the rest of that time, and the stage's own step may be above
+    // the default one, so neither gives a number that moves the stop. The report's overall time (its duration, at least the stage's budget
+    // and its step) does: a step above it lengthens the budget whatever the stage's step is (`Settings::with_step_s` in agentd).
+    let basis = if summary.stopped_at_rest_of_time() {
+        let overall_s = u32::try_from(summary.duration_ms.div_ceil(1000)).unwrap_or(u32::MAX);
+        t.after_s.max(overall_s)
+    } else {
+        t.after_s
+    };
+    let Some(suggested) = suggested_report_minutes(basis) else {
         return sentence;
     };
     // A sentence that already names the setting gets the number in its place, so the

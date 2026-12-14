@@ -1,7 +1,7 @@
 //! In `ham watch`: line mode prints what a run says about the memory of its session machine (a command of the engine that
 //! the memory guard ended, a crossing at which it ended nothing, a guard that is off), once for each notice, in the worker's own
 //! sentences and each sentence on a line of its own, so that no sentence and no command is cut. The JSON view carries the same
-//! notices as `memoryNotices`.
+//! notices as `memoryNotices`, each with its sentences once (`lines`, issue 1369).
 #![allow(clippy::unwrap_used)]
 
 use ham::watch::{LineMemo, view_json};
@@ -13,7 +13,7 @@ use serde_json::json;
 const RUN: &str = "01M4ZHFBV5SDX7J92E6YRH4QTW";
 const ENDED: [&str; 4] = [
     "The harness ended a command of Cline because the session machine was running out of memory, with 812 MiB left.",
-    "The command starts with `bash -c cargo test --workspace`, held 3120 MiB and is end number 1 of this kind in this session.",
+    "The command starts with `bash -c cargo test --workspace`, held 3120 MiB and is end number 1 in this session.",
     "The guard changed no file of the work and the copies of the work go on.",
     "`ham pull 01M4ZHFBV5SDX7J92E6YRH4QTW --snapshot` downloads the latest copy.",
 ];
@@ -115,8 +115,9 @@ fn b1034_the_json_view_carries_the_notices_of_the_guard_and_only_a_view_that_has
     assert_eq!(
         with["memoryNotices"],
         json!([
-            {"at": "2026-11-21T08:00:04Z", "text": ENDED.join(" "), "lines": ENDED},
-            {"at": "2026-11-21T08:00:05Z", "text": HELD.join(" "), "lines": HELD},
+            // Issue 1369: each entry carries its sentences once, as `lines`.
+            {"at": "2026-11-21T08:00:04Z", "lines": ENDED},
+            {"at": "2026-11-21T08:00:05Z", "lines": HELD},
         ])
     );
     assert!(

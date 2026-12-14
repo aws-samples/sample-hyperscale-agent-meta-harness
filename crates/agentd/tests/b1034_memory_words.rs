@@ -5,13 +5,16 @@
 
 use agentd::acp::Activity;
 use agentd::direct::memory_guard::{
-    Config, EndFacts, Guard, HeldFacts, MemSource, Parts, PartsMaker, Say, Tick, Unreadable,
+    Config, EndFacts, Figures, Guard, HeldFacts, Holder, MemSource, OrphanSeen, Parts, PartsMaker,
+    Say, Seen, Tick, Unreadable,
 };
 use agentd::direct::memory_procs::{Ended, Proc, Scanner, Signals, Table};
 use agentd::direct::memory_words::{
-    COMMAND_CHARS, ENGINE_NOTE, LINE_CHARS, OFF_NO_THREAD_WHY, OFF_UNREAD, OFF_UNREAD_WHY, REASON,
-    RunSay, SESSION_GOES_ON, ended_line, ended_lines, ended_sentence, not_ended_line,
-    not_ended_lines, not_ended_sentence, off_line, shown_command, start, start_line, with_note,
+    COMMAND_CHARS, ENGINE_NOTE, LINE_CHARS, OFF_NO_THREAD_WHY, OFF_UNREAD, OFF_UNREAD_WHY,
+    PROGRAM_CHARS, REASON, RunSay, SESSION_GOES_ON, ended_left_lines, ended_line, ended_lines,
+    ended_sentence, left_note, not_ended_line, not_ended_lines, not_ended_seen_line,
+    not_ended_seen_lines, not_ended_sentence, off_line, shown_command, shown_program, start,
+    start_line, with_note,
 };
 use agentd::events::EventRecorder;
 use agentd::logging::MemoryLog;
@@ -96,7 +99,7 @@ fn b1034_the_sentence_of_an_end_states_each_fact() {
     assert_eq!(
         s,
         format!(
-            "The harness ended a command of Cline because the session machine was running out of memory, with 812 MiB left. The command starts with `bash -c cargo test`, held 3120 MiB and is end number 2 of this kind in this session. The guard changed no file of the work and the copies of the work go on. `ham pull {RUN} --snapshot` downloads the latest copy."
+            "The harness ended a command of Cline because the session machine was running out of memory, with 812 MiB left. The command starts with `bash -c cargo test`, held 3120 MiB and is end number 2 in this session. The guard changed no file of the work and the copies of the work go on. `ham pull {RUN} --snapshot` downloads the latest copy."
         )
     );
     // A command line that could not be read is not made up.
@@ -105,7 +108,12 @@ fn b1034_the_sentence_of_an_end_states_each_fact() {
         unread.starts_with("The harness ended a command of OpenCode because"),
         "{unread}"
     );
-    assert!(unread.contains("with 70 MiB left. The command held 5000 MiB and is end number 1 of this kind in this session."), "{unread}");
+    assert!(
+        unread.contains(
+            "with 70 MiB left. The command held 5000 MiB and is end number 1 in this session."
+        ),
+        "{unread}"
+    );
     assert!(!unread.contains("starts with"), "{unread}");
     for s in [&s, &unread] {
         assert!(s.contains("changed no file of the work"), "{s}");
@@ -163,6 +171,57 @@ fn b1034_every_sentence_of_a_notice_fits_one_notice_line_of_the_client() {
     let mut lines = ended_lines("OpenCode", RUN, 99_999, Some(&command), 999_999, 9_999);
     lines.extend(ended_lines("OpenCode", RUN, 99_999, None, 999_999, 9_999));
     lines.extend(not_ended_lines("OpenCode", RUN, 99_999));
+    // Issue 1356: an end under shared memory, with a folder of the most characters shown.
+    let folder = std::path::PathBuf::from(format!("/{}", "f".repeat(200)));
+    lines.extend(agentd::direct::memory_words::ended_shmem_lines(
+        "OpenCode",
+        RUN,
+        99_999,
+        Some(&command),
+        999_999,
+        9_999,
+        &[(folder, Some(999_999 * 1024))],
+    ));
+    // Issue 1356: the end of a group left to process 1 with the largest numbers and a program as long as a notice shows one: the
+    // program of a command line passes the redaction first and is then cut ([`shown_program`]).
+    let secrets = SecretSet::new(vec![SECRET.to_string()]);
+    let program = shown_program(&format!("/opt/{}{SECRET} serve", "p".repeat(60)), &secrets)
+        .expect("a program");
+    assert_eq!(program.chars().count(), PROGRAM_CHARS, "{program}");
+    let left = ended_left_lines(
+        "OpenCode",
+        RUN,
+        99_999,
+        Some(&program),
+        u32::MAX,
+        999_999,
+        9_999,
+    );
+    lines.extend(left.iter().cloned());
+    lines.extend(ended_left_lines(
+        "OpenCode",
+        RUN,
+        99_999,
+        None,
+        u32::MAX,
+        999_999,
+        9_999,
+    ));
+    // The sentence of the next prompt is no notice line: it stays one sentence and names the program as the notice shows it.
+    for note in [
+        left_note(Some(&program), u32::MAX, 999_999),
+        left_note(None, u32::MAX, 999_999),
+    ] {
+        assert_eq!(note.matches(". ").count(), 0, "one sentence: {note}");
+        assert!(note.ends_with('.') && !note.contains('\n'), "{note}");
+    }
+    assert!(
+        left_note(Some(&program), u32::MAX, 999_999)
+            .contains(&format!("`{program}` (pid 4294967295, 999999 MiB)"))
+    );
+    // A program that holds a run's value after its first characters: the value is redacted before the cut, so no part shows.
+    let at_the_cut = shown_program(&format!("{}{SECRET}", "q".repeat(20)), &secrets).unwrap();
+    assert!(!at_the_cut.contains("canary"), "{at_the_cut}");
     lines.extend([OFF_UNREAD_WHY, OFF_NO_THREAD_WHY, SESSION_GOES_ON].map(str::to_string));
     for line in &lines {
         let n = line.chars().count();
@@ -322,21 +381,56 @@ fn b1034_a_crossing_without_an_end_and_an_unreadable_figure_are_each_one_event_a
         engine_mib: Some(5_200),
         largest: Some((211, 300)),
     };
-    r.say.not_ended(&held);
+    // The product says a crossing through `not_ended_seen` (`Guard::tick`); what the look saw outside the engine's tree is the
+    // member's new keys (issue 1356).
+    let seen = Seen {
+        figures: Figures {
+            total_kb: Some(8_000 * 1024),
+            shmem_kb: Some(100 * 1024),
+            anon_kb: Some(6_000 * 1024),
+        },
+        worker_kb: Some(40 * 1024),
+        orphans: Some(OrphanSeen {
+            total_kb: 0,
+            largest: None,
+        }),
+        holder: Holder::Engine,
+        folders: Vec::new(),
+    };
+    r.say.not_ended_seen(&held, &seen);
     let events = notices(&r.rec);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["detail"], not_ended_sentence("Cline", RUN, 640));
+    let lines = not_ended_seen_lines("Cline", RUN, &held, &seen);
+    assert_eq!(events[0]["detail"], lines.join(" "));
     assert_eq!(
         events[0]["memoryGuard"],
         serde_json::json!({"what": "not_ended", "leftMib": 640, "floorMib": 1024,
-            "lines": not_ended_lines("Cline", RUN, 640)})
+            "enginePid": 45, "engineMib": 5200, "largestPid": 211, "largestMib": 300,
+            "totalMib": 8000, "shmemMib": 100, "anonMib": 6000, "workerMib": 40,
+            "orphanTotalMib": 0, "orphanPid": null, "orphanProgram": null, "orphanMib": null,
+            "holder": "engine", "folders": [],
+            "lines": lines})
     );
-    assert_eq!(r.log.lines(), vec![not_ended_line(&held)]);
+    // The first and the last of its sentences are those of a crossing without what the look saw.
+    let old = not_ended_lines("Cline", RUN, 640);
+    assert_eq!(lines.first(), old.first());
+    assert_eq!(lines.last(), old.last());
+    assert_eq!(r.log.lines(), vec![not_ended_seen_line(&held, &seen)]);
+    assert!(r.log.lines()[0].starts_with("direct turn memory guard ended nothing left_mib=640 floor_mib=1024 engine_pid=45 engine_mib=5200 "));
     assert_eq!(
         r.activity.take_memory_ends(),
         0,
         "nothing was ended: the engine is told nothing"
     );
+    // `not_ended`, which the guard no longer calls, says the same through `not_ended_seen` with nothing read outside the tree.
+    let mut r = rig();
+    r.say.not_ended(&held);
+    let unread = Seen::unread();
+    assert_eq!(
+        notices(&r.rec)[0]["memoryGuard"]["lines"],
+        serde_json::json!(not_ended_seen_lines("Cline", RUN, &held, &unread))
+    );
+    assert_eq!(r.log.lines(), vec![not_ended_seen_line(&held, &unread)]);
 
     let mut r = rig();
     r.say

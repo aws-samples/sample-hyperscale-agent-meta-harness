@@ -245,7 +245,7 @@ fn b1034_the_origin_of_each_key_is_the_file_when_the_file_sets_it() {
 const RUN: &str = "01M4ZHFBV5SDX7J92E6YRH4QTW";
 const ENDED: [&str; 4] = [
     "The harness ended a command of Cline because the session machine was running out of memory, with 812 MiB left.",
-    "The command starts with `bash -c cargo test --workspace`, held 3120 MiB and is end number 1 of this kind in this session.",
+    "The command starts with `bash -c cargo test --workspace`, held 3120 MiB and is end number 1 in this session.",
     "The guard changed no file of the work and the copies of the work go on.",
     "`ham pull 01M4ZHFBV5SDX7J92E6YRH4QTW --snapshot` downloads the latest copy.",
 ];

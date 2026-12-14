@@ -366,6 +366,8 @@ pub struct RunView {
     /// `notice::MAX_MEMORY_NOTICES`. They are in `notices` too. The run screen shows them in the conversation; `ham watch` prints
     /// these, each once by its event, and its JSON view carries them as `memoryNotices`.
     pub memory_notices: Vec<crate::notice::MemoryNotice>,
+    /// Issue 1369: how many entries of `memory_notices` the view dropped to keep the newest `notice::MAX_MEMORY_NOTICES`.
+    pub memory_notices_dropped: u32,
     /// Issue 885: what the run said about a message of the user, in event order and in the worker's own sentences: a `/now` message
     /// that could not interrupt and goes out after the turn, and a message the engine took and did not read. The newest
     /// `notice::MAX_MESSAGE_NOTICES`. They are in `notices` too. The run screen shows them in the conversation; `ham watch` prints
@@ -1129,6 +1131,7 @@ impl RunState {
             disk_notices: Vec::new(),
             engine_stops: Vec::new(),
             memory_notices: Vec::new(),
+            memory_notices_dropped: 0,
             message_notices: Vec::new(),
             route: RouteStatus::default(),
             goal_brake: None,
@@ -1378,14 +1381,35 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
         }
         // What the run said about the memory of its session machine is kept apart as well, for `ham watch`.
         if crate::notice::is_memory_notice(e) {
-            if v.memory_notices.len() >= crate::notice::MAX_MEMORY_NOTICES {
-                v.memory_notices.remove(0);
+            let lines = crate::notice::memory_lines(e).unwrap_or_else(|| vec![n.text.clone()]);
+            let fold_key = crate::notice::memory_fold_key(e, &lines);
+            let left = crate::notice::memory_left_mib(e);
+            // Issue 1369: a notice at which nothing was ended, with the words of the entry before it, folds into that entry.
+            match v.memory_notices.last_mut() {
+                Some(last) if fold_key.is_some() && last.fold_key == fold_key => {
+                    last.count = last.count.saturating_add(1);
+                    last.last_ts = n.ts.clone();
+                    last.lowest_mib = match (last.lowest_mib, left) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                }
+                _ => {
+                    if v.memory_notices.len() >= crate::notice::MAX_MEMORY_NOTICES {
+                        v.memory_notices.remove(0);
+                        v.memory_notices_dropped = v.memory_notices_dropped.saturating_add(1);
+                    }
+                    v.memory_notices.push(crate::notice::MemoryNotice {
+                        event_id: n.event_id.clone(),
+                        ts: n.ts.clone(),
+                        lines,
+                        count: 1,
+                        last_ts: n.ts.clone(),
+                        lowest_mib: left,
+                        fold_key,
+                    });
+                }
             }
-            v.memory_notices.push(crate::notice::MemoryNotice {
-                event_id: n.event_id.clone(),
-                ts: n.ts.clone(),
-                lines: crate::notice::memory_lines(e).unwrap_or_else(|| vec![n.text.clone()]),
-            });
         }
         // Issue 885: what the run said about a message of the user is kept apart as well, for `ham watch`.
         if let Some(reason) = crate::notice::message_reason(e) {

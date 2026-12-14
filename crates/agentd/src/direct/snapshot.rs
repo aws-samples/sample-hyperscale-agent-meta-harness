@@ -788,6 +788,271 @@ pub fn read_regular_nofollow(path: &Path) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Issue 1345: a folder the worker lists in the repository's `.git/info/exclude` at set-up (`workspace::BUILD_OUTPUT`,
+/// `workspace::INSTALL_OUTPUT`, `workspace::ROOT_BUILD`), whose files a commit of the engine can track all the same.
+#[derive(Debug)]
+struct ListedFolder {
+    /// The line of the exclude file.
+    entry: &'static str,
+    /// The pathspec of the files under the folder, for `git diff-index`.
+    pathspec: &'static str,
+    /// The folder's name as the index stores it in a path (`<name>/`).
+    name: &'static [u8],
+}
+
+/// Issue 1345: the folders of [`ListedFolder`], in the order of set-up.
+const LISTED_FOLDERS: [ListedFolder; 3] = [
+    ListedFolder {
+        entry: crate::workspace::BUILD_OUTPUT,
+        pathspec: ":(glob)**/target/**",
+        name: b"target/",
+    },
+    ListedFolder {
+        entry: crate::workspace::INSTALL_OUTPUT,
+        pathspec: ":(glob)**/node_modules/**",
+        name: b"node_modules/",
+    },
+    ListedFolder {
+        entry: crate::workspace::ROOT_BUILD,
+        pathspec: ":(glob)build/**",
+        name: b"build/",
+    },
+];
+
+/// Issue 1345: the file of the private repository that `git diff-index` writes the paths to and `git update-index` reads them from.
+const LISTED_PATHS: &str = "listed-tracked.paths";
+
+/// The most bytes of the engine's index that [`read_engine_index`] reads: an index above it is taken as one that may name every
+/// folder, so the git calls ask.
+const MAX_ENGINE_INDEX: u64 = 256 << 20;
+
+/// Whether the exclude file `exclude` has a line that is `entry` (a Windows line end is read as a line end).
+fn lists(exclude: &[u8], entry: &str) -> bool {
+    exclude
+        .split(|b| *b == b'\n')
+        .any(|l| l.strip_suffix(b"\r").unwrap_or(l) == entry.as_bytes())
+}
+
+/// The bytes of the engine's index at `path`, read as a regular file without following a link and without blocking; `None` when it is
+/// missing, is no regular file, cannot be read or is larger than [`MAX_ENGINE_INDEX`].
+fn read_engine_index(path: &Path) -> Option<Vec<u8>> {
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let st = fstat(&fd).ok()?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile
+        || u64::try_from(st.st_size).ok()? > MAX_ENGINE_INDEX
+    {
+        return None;
+    }
+    let mut out = Vec::new();
+    std::fs::File::from(fd)
+        .take(MAX_ENGINE_INDEX)
+        .read_to_end(&mut out)
+        .ok()?;
+    Some(out)
+}
+
+/// Issue 1345: whether the engine's index `index` can name a path under a folder called `name` (`node_modules/`). An index of version 2
+/// or 3 stores each path whole, so a path under such a folder holds the bytes of `name` and an index without them names none. An index
+/// of version 4 stores a path as the part that differs from the path before it, so a name can be split: it is answered `true`, as is an
+/// index that could not be read (`None`). So is a split index (`core.splitIndex`, `git update-index --split-index`): `.git/index` then
+/// holds only the entries changed since the shared index was written, and the rest are in `.git/sharedindex.<hash>`; such an index has
+/// the `link` extension, and `shared_beside` says that a `sharedindex.` file sits beside it. A `false` answer is certain for an index of
+/// version 2 or 3 that is no split index; a `true` answer only says that the git call must ask.
+fn index_may_name(index: Option<&[u8]>, name: &[u8], shared_beside: bool) -> bool {
+    let Some(index) = index else {
+        return true;
+    };
+    let version_4 = index.len() >= 8 && index[..4] == *b"DIRC" && index[4..8] == 4u32.to_be_bytes();
+    version_4 || shared_beside || split_index(index) || index.windows(name.len()).any(|w| w == name)
+}
+
+/// Issue 1345: whether the index `index` has the `link` extension of a split index. The entries of an index of version 2 or 3 are
+/// walked to the extensions after them (each entry is 62 bytes, 64 with the extended flags of version 3, then its NUL-ended path,
+/// padded to a multiple of 8), and each extension's signature is read. An index of another version or one that ends in the middle is
+/// answered `true`, which only makes the copy ask git.
+fn split_index(index: &[u8]) -> bool {
+    has_link(index).unwrap_or(true)
+}
+
+/// [`split_index`]: `None` when the bytes are no index of version 2 or 3 that can be walked.
+fn has_link(index: &[u8]) -> Option<bool> {
+    let be32 = |at: usize| -> Option<usize> {
+        let b: [u8; 4] = index.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        usize::try_from(u32::from_be_bytes(b)).ok()
+    };
+    if index.get(..4)? != b"DIRC" {
+        return None;
+    }
+    let version = be32(4)?;
+    if version != 2 && version != 3 {
+        return None;
+    }
+    // The checksum of the file is its last 20 bytes.
+    let end = index.len().checked_sub(20)?;
+    let mut at = 12usize;
+    for _ in 0..be32(8)? {
+        let flags = index.get(at.checked_add(60)?..at.checked_add(62)?)?;
+        let extended = version == 3 && flags.first()? & 0x40 != 0;
+        let path_at = if extended { 62 + 2 } else { 62 };
+        let path = index.get(at.checked_add(path_at)?..end)?;
+        let len = path.iter().position(|b| *b == 0)?;
+        at = at.checked_add((path_at + len + 8) & !7)?;
+    }
+    while at.checked_add(8)? <= end {
+        if index.get(at..at + 4)? == b"link" {
+            return Some(true);
+        }
+        at = at.checked_add(8)?.checked_add(be32(at + 4)?)?;
+    }
+    // A walk that does not end at the checksum read no index of this form (a repository of SHA-256 objects has longer entries).
+    (at == end).then_some(false)
+}
+
+/// Issue 1345, tests: [`index_may_name`] and [`split_index`] for the bytes of an index, with no shared index beside it: whether a
+/// look on that index would ask git for the folder `name`, and whether it reads as a split index.
+pub fn index_may_name_for_tests(index: &[u8], name: &[u8]) -> (bool, bool) {
+    (index_may_name(Some(index), name, false), split_index(index))
+}
+
+/// Issue 1345: whether the folder `git_dir` (the engine's `.git`) holds a file whose name starts with `sharedindex.`, the shared part of
+/// a split index. A folder that cannot be read is answered `true`.
+fn shared_index_beside(git_dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    match std::fs::read_dir(git_dir) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().as_bytes().starts_with(b"sharedindex.")),
+        Err(_) => true,
+    }
+}
+
+/// Issue 1345: the engine's `.git/index` as one stat saw it, before it was read: a write of the index renames a new file into place, so
+/// another file has another stamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IndexStamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+/// Issue 1345: what [`ScratchRepo::keep_listed_tracked`] asks the engine's index for: the pathspecs of the listed folders it may name,
+/// and the stamp of the index file they were read from.
+#[derive(Clone, Debug, Default)]
+struct ListedAsk {
+    specs: Vec<&'static str>,
+    stamp: Option<IndexStamp>,
+}
+
+/// Issue 1345: what the engine's index can name under the listed folders, kept while its file stays the same, so a look whose index
+/// did not change reads no byte of it again. Only the repository of the copies has one.
+#[derive(Debug, Default)]
+struct ListedGate {
+    /// The stamp of the index file and, for each folder of [`LISTED_FOLDERS`], whether that index may name it ([`index_may_name`]).
+    read: Option<(IndexStamp, [bool; 3])>,
+    /// The last step whose `diff-index` listed nothing: the stamp of the index, the tree it was compared with and the pathspecs. The
+    /// same three ask git nothing again, because `diff-index --cached` reads only the index and the tree. A step that listed paths is
+    /// never kept here, also when its `update-index` left the tree as it was: that answer read the work tree, where a listed path that
+    /// was gone can come back without a git call (an install that puts back a file the head tracks under `node_modules/`), so the next
+    /// look asks again. A step that failed leaves nothing here either.
+    clean: Option<(IndexStamp, String, Vec<&'static str>)>,
+}
+
+impl ListedGate {
+    /// The pathspecs to ask for, given the repository's exclude file `exclude` and the engine's git directory `engine_git`. Nothing is
+    /// asked while the exclude file lists no folder of [`LISTED_FOLDERS`], while `.git` is no folder of its own, or while the index is no
+    /// regular file (a link is not followed; a repository without an index tracks nothing). The index is read only when its stamp is
+    /// another than the one its answers were kept for, and one that could not be read asks for every listed folder.
+    fn ask(&mut self, engine_git: &Path, exclude: &[u8]) -> ListedAsk {
+        use std::os::unix::fs::MetadataExt;
+        let listed: Vec<usize> = (0..LISTED_FOLDERS.len())
+            .filter(|&i| lists(exclude, LISTED_FOLDERS[i].entry))
+            .collect();
+        if listed.is_empty()
+            || !std::fs::symlink_metadata(engine_git).is_ok_and(|m| m.file_type().is_dir())
+        {
+            return ListedAsk::default();
+        }
+        let index_path = engine_git.join("index");
+        let stamp = match std::fs::symlink_metadata(&index_path) {
+            Ok(m) if m.file_type().is_file() => IndexStamp {
+                dev: m.dev(),
+                ino: m.ino(),
+                size: m.size(),
+                mtime: (m.mtime(), m.mtime_nsec()),
+                ctime: (m.ctime(), m.ctime_nsec()),
+            },
+            _ => return ListedAsk::default(),
+        };
+        let may = match self.read {
+            Some((seen, may)) if seen == stamp => may,
+            _ => {
+                let index = read_engine_index(&index_path);
+                let shared = shared_index_beside(engine_git);
+                let may = LISTED_FOLDERS
+                    .each_ref()
+                    .map(|f| index_may_name(index.as_deref(), f.name, shared));
+                self.read = index.is_some().then_some((stamp, may));
+                may
+            }
+        };
+        ListedAsk {
+            specs: listed
+                .into_iter()
+                .filter(|&i| may[i])
+                .map(|i| LISTED_FOLDERS[i].pathspec)
+                .collect(),
+            stamp: Some(stamp),
+        }
+    }
+}
+
+/// Issue 1345: the NUL-separated paths `paths` of a `diff-index -z` that `update-index` refused as a whole, split into one input for each
+/// listed folder of `specs` (a path joins the first folder whose pathspec takes it; [`ListedFolder::pathspec`]), each input
+/// NUL-separated, an empty folder left out. A path no pathspec takes forms one input of its own.
+fn listed_groups(paths: &[u8], specs: &[&'static str]) -> Vec<Vec<u8>> {
+    let takes = |spec: &str, path: &[u8]| -> bool {
+        let Some(folder) = LISTED_FOLDERS.iter().find(|f| f.pathspec == spec) else {
+            return false;
+        };
+        if spec.starts_with(":(glob)**/") {
+            let mut parts: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
+            parts.pop();
+            parts.contains(&folder.name.strip_suffix(b"/").unwrap_or(folder.name))
+        } else {
+            path.starts_with(folder.name)
+        }
+    };
+    let mut groups: Vec<Vec<u8>> = vec![Vec::new(); specs.len() + 1];
+    for path in paths.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let at = specs
+            .iter()
+            .position(|s| takes(s, path))
+            .unwrap_or(specs.len());
+        groups[at].extend_from_slice(path);
+        groups[at].push(0);
+    }
+    groups.retain(|g| !g.is_empty());
+    groups
+}
+
+/// Issue 1345: a git call of [`ScratchRepo::keep_listed_tracked`] that did not end with 0, as the error of the look.
+fn listed_step(ended: Result<GitEnd, WsError>, what: &str) -> Result<(), String> {
+    match ended.map_err(ws)? {
+        GitEnd::Done(_) => Ok(()),
+        GitEnd::Refused(text) => Err(format!("snapshot: git {what}: {text}")),
+        GitEnd::GivenUp { .. } => Err(format!(
+            "snapshot: git {what}: given up before it had ended"
+        )),
+    }
+}
+
 /// The most bytes of `git log` lines a stop's facts carry.
 pub const MAX_LOG_BYTES: usize = 64 * 1024;
 /// The most bytes of `git diff --stat` a stop's facts carry.
@@ -991,6 +1256,11 @@ pub struct ScratchRepo {
     /// Answers whether `.git` of the engine's repository is the repository's own directory: [`git_dir_is_own`], or what a
     /// test set ([`Snapshotter::set_git_dir_reader`]).
     git_dir_reader: GitDirQuestion,
+    /// Issue 1345: what the engine's index can name under the listed folders ([`ListedGate`]); `None` for every repository but those of
+    /// the copies ([`Snapshotter`]), which then never ask.
+    listed_gate: Option<Arc<std::sync::Mutex<ListedGate>>>,
+    /// Issue 1345: what the last copy of the ignore rules ([`Self::copy_exclude`]) said [`Self::keep_listed_tracked`] must ask for.
+    listed_ask: std::sync::Mutex<ListedAsk>,
 }
 
 impl ScratchRepo {
@@ -1089,7 +1359,17 @@ impl ScratchRepo {
             },
             packs_busy: Arc::new(AtomicBool::new(false)),
             git_dir_reader: GitDirQuestion(Arc::new(git_dir_is_own)),
+            listed_gate: None,
+            listed_ask: std::sync::Mutex::new(ListedAsk::default()),
         })
+    }
+
+    /// Issue 1345: this repository makes copies of the work, so its staging asks what the engine's index tracks under the listed folders
+    /// ([`Self::keep_listed_tracked`]).
+    #[must_use]
+    fn with_listed_gate(mut self) -> Self {
+        self.listed_gate = Some(Arc::new(std::sync::Mutex::new(ListedGate::default())));
+        self
     }
 
     /// [`Self::tidy`] for the repositories whose readings must never fail for a clean-up (`goal.git`, `probe.git`,
@@ -1509,16 +1789,145 @@ impl ScratchRepo {
     }
 
     /// The repository's ignore rules, as they are now, read as a regular file or not at all, as this repository's own. The file is on the
-    /// work tree's file system: it is read off the runtime's threads ([`Self::on_tree`]).
+    /// work tree's file system: it is read off the runtime's threads ([`Self::on_tree`]). Issue 1345: the same call says which listed
+    /// folders the engine's index may name, for [`Self::keep_listed_tracked`] (a repository without a [`ListedGate`] asks nothing).
     async fn copy_exclude(&self) -> Result<(), String> {
         std::fs::create_dir_all(self.git_dir.join("info")).map_err(io)?;
         let path = self.repo.join(".git/info/exclude");
-        let exclude = self
+        let engine_git = self.repo.join(".git");
+        let gate = self.listed_gate.clone();
+        let (exclude, ask) = self
             .on_tree("its ignore rules", move || {
-                read_regular_nofollow(&path).unwrap_or_default()
+                let exclude = read_regular_nofollow(&path).unwrap_or_default();
+                let ask = gate
+                    .map(|gate| {
+                        gate.lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .ask(&engine_git, &exclude)
+                    })
+                    .unwrap_or_default();
+                (exclude, ask)
             })
             .await?;
+        *self.listed_ask.lock().unwrap_or_else(|p| p.into_inner()) = ask;
         std::fs::write(self.git_dir.join("info/exclude"), exclude).map_err(io)
+    }
+
+    /// Issue 1345: puts into the index this repository keeps the files that the engine's own index tracks under a folder the worker lists
+    /// in the repository's `.git/info/exclude` ([`LISTED_FOLDERS`]) and that `tree` (the tree of that index as the caller just wrote it)
+    /// lacks, with their content in the work tree now. `add -A` leaves an ignored path out unless the index tracks it, and the index was
+    /// seeded with the run's base: without this, a file the engine committed under `node_modules/`, `target/` or the root `build/` after
+    /// the base (`git add -f`), and a file it staged there with `git add -f` and did not commit yet, were missing from the copies, while
+    /// the end commit takes them in because the engine's index tracks them. `true` when entries were put in, so the caller writes the tree
+    /// of the index again.
+    ///
+    /// No git is started unless one can be needed: the file call that copies the ignore rules before each staging ([`Self::copy_exclude`])
+    /// also says which listed folders the engine's own index may name ([`ListedGate`], [`index_may_name`]), and a folder that the exclude
+    /// file does not list, or that the index cannot name, is not asked for. Otherwise one git call: `diff-index --cached` with the
+    /// engine's index (read in place and never written: a split index finds its shared part beside it) lists the paths of that index
+    /// under those folders that `tree` lacks, into a file of this repository; only when it lists any, `update-index --add --remove` reads
+    /// that file and puts each path in as the work tree has it (a path the work tree no longer has stays out). Both end when the look in
+    /// progress is given up.
+    ///
+    /// `update-index` is all or nothing: one path it refuses (a folder where the engine's index tracks a file) would keep every other
+    /// listed path out. When it fails, it is called again once for each listed folder with that folder's paths, so the paths of the other
+    /// folders reach the copy ([`listed_groups`]); the answer is then whether any group put entries in and the error of the first group
+    /// that failed, which the caller notes for the worker's log.
+    async fn keep_listed_tracked(&self, tree: &str) -> Result<(bool, Option<String>), String> {
+        object_id(tree)?;
+        let ListedAsk { specs, stamp } = self
+            .listed_ask
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let (Some(gate), Some(stamp)) = (&self.listed_gate, stamp) else {
+            return Ok((false, None));
+        };
+        if specs.is_empty() {
+            return Ok((false, None));
+        }
+        let asked = (stamp, tree.to_string(), specs.clone());
+        if gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clean
+            .as_ref()
+            == Some(&asked)
+        {
+            return Ok((false, None));
+        }
+        let listed = self.git_dir.join(LISTED_PATHS);
+        match std::fs::remove_file(&listed) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(e)),
+        }
+        let engine_index = self.repo.join(".git/index");
+        let give_up = self.give_up.clone().unwrap_or_else(|| GiveUp::at(None));
+        let output = format!("--output={}", listed.display());
+        let mut args = vec![
+            "diff-index",
+            "--cached",
+            "--no-renames",
+            "--diff-filter=A",
+            "--name-only",
+            "-z",
+            &output,
+            tree,
+            "--",
+        ];
+        args.extend(specs.iter().copied());
+        let ended = git_fed_until(
+            &self.repo,
+            &args,
+            &self.envs(&engine_index),
+            GitInput::None,
+            &give_up,
+        )
+        .await;
+        listed_step(ended, "diff-index")?;
+        let file = std::fs::File::open(&listed).map_err(io)?;
+        if file.metadata().map_err(io)?.len() == 0 {
+            gate.lock().unwrap_or_else(|p| p.into_inner()).clean = Some(asked);
+            return Ok((false, None));
+        }
+        let index = self.git_dir.join("index");
+        const UPDATE: [&str; 5] = ["update-index", "--add", "--remove", "-z", "--stdin"];
+        let ended = git_fed_until(
+            &self.repo,
+            &UPDATE,
+            &self.envs(&index),
+            GitInput::File(file),
+            &give_up,
+        )
+        .await;
+        let whole = listed_step(ended, "update-index");
+        let Err(first) = whole else {
+            let _ = std::fs::remove_file(&listed);
+            return Ok((true, None));
+        };
+        let paths = std::fs::read(&listed);
+        let _ = std::fs::remove_file(&listed);
+        let paths = paths.map_err(io)?;
+        let mut put_in = false;
+        let mut failed = None;
+        for group in listed_groups(&paths, &specs) {
+            let ended = git_fed_until(
+                &self.repo,
+                &UPDATE,
+                &self.envs(&index),
+                GitInput::Bytes(&group),
+                &give_up,
+            )
+            .await;
+            match listed_step(ended, "update-index") {
+                Ok(()) => put_in = true,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        Ok((put_in, Some(failed.unwrap_or(first))))
     }
 
     /// Whether this repository can read the commit `commit`, and so its history: from its own objects or from the engine's store
@@ -1630,6 +2039,11 @@ pub struct Snapshotter {
     keep: KeepState,
     /// How long the steps of the look in progress took, for the worker's log line of the look ([`Self::take_look_steps`]).
     steps: LookSteps,
+    /// Issue 1345: why the step that puts in what the engine's index tracks under a listed folder failed, once for each streak of
+    /// failures, for the caller's log ([`Self::take_listed_note`]).
+    listed_note: std::sync::Mutex<Option<String>>,
+    /// Issue 1345: the last such step failed and that was noted; it is noted again only after one that went through.
+    listed_failing: AtomicBool,
 }
 
 /// The lock files a git that was killed in the middle can leave in the private repository: the index's, the ref's, the bundle's
@@ -1703,7 +2117,8 @@ impl Snapshotter {
         let scratch = ScratchRepo::open(git_dir.clone(), repo)
             .await?
             .tuned()
-            .await;
+            .await
+            .with_listed_gate();
         // No reflog keeps the commit of an earlier copy, and so its files, from `git prune` ([`ScratchRepo::tidy`]); a
         // repository an earlier session made keeps none either.
         let gd: &Path = &git_dir;
@@ -1764,6 +2179,8 @@ impl Snapshotter {
             floors: Vec::new(),
             keep: KeepState::default(),
             steps: LookSteps::default(),
+            listed_note: std::sync::Mutex::new(None),
+            listed_failing: AtomicBool::new(false),
         };
         made.keep.kept = kept;
         made.keep.free = free.into_iter().collect();
@@ -1966,6 +2383,40 @@ impl Snapshotter {
                 Err(e)
             }
         }
+    }
+
+    /// Issue 1345: [`Self::current_tree`], with what the engine's index tracks under a folder the worker lists put in first
+    /// ([`ScratchRepo::keep_listed_tracked`]); when entries were put in, the tree is read once more. The step helps the copy and never
+    /// fails it (root invariant 9): an error leaves the index as it was, the copy holds what it held before this step, the error is
+    /// noted once for the worker's log ([`Self::take_listed_note`]) until a step goes through again, and nothing marks the step as
+    /// done, so the next look and the copy of the end try it again.
+    async fn tree_with_listed(&self) -> Result<String, String> {
+        let tree = self.current_tree().await?;
+        let (put_in, failed) = match self.scratch.keep_listed_tracked(&tree).await {
+            Ok(answer) => answer,
+            Err(e) => (false, Some(e)),
+        };
+        match failed {
+            None => self.listed_failing.store(false, Ordering::SeqCst),
+            Some(e) => {
+                if !self.listed_failing.swap(true, Ordering::SeqCst) {
+                    *self.listed_note.lock().unwrap_or_else(|p| p.into_inner()) = Some(e);
+                }
+            }
+        }
+        if put_in {
+            return self.current_tree().await;
+        }
+        Ok(tree)
+    }
+
+    /// Issue 1345: why the step that puts in what the engine's index tracks under a listed folder failed, once for each streak of
+    /// failures ([`Self::tree_with_listed`]). The copy was made all the same, without the files of that step.
+    pub fn take_listed_note(&mut self) -> Option<String> {
+        self.listed_note
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
     }
 
     /// The engine's `HEAD`, while `.git` is the repository's own directory ([`git_dir_problem`]) and this repository can read that commit.
@@ -2188,7 +2639,9 @@ impl Snapshotter {
     /// was stopped, and the tree is still the work. Nothing is run in the engine's repository here and nothing is written to it, ever.
     pub async fn for_read_back(dir: &Path, repo: &Path, base: &str) -> Result<Self, String> {
         let git_dir = dir.join("snapshot.git");
-        let scratch = ScratchRepo::open(git_dir.clone(), repo).await?;
+        let scratch = ScratchRepo::open(git_dir.clone(), repo)
+            .await?
+            .with_listed_gate();
         Ok(Self {
             scratch,
             git_dir,
@@ -2208,6 +2661,8 @@ impl Snapshotter {
             floors: Vec::new(),
             keep: KeepState::default(),
             steps: LookSteps::default(),
+            listed_note: std::sync::Mutex::new(None),
+            listed_failing: AtomicBool::new(false),
         })
     }
 
@@ -2247,7 +2702,8 @@ impl Snapshotter {
                 .git(cwd, &["read-tree", &base], &self.scratch.envs(&index))
                 .await;
         }
-        let first = self.current_tree().await?;
+        // Issue 1345: and so does what the engine's index tracks under a folder the worker lists ([`Self::tree_with_listed`]).
+        let first = self.tree_with_listed().await?;
         let second = self.current_tree().await?;
         let (seen, mut stable) = if first == second {
             (second, true)
@@ -2513,9 +2969,11 @@ impl Snapshotter {
         let n = self.count + 1;
         let read_unix = now_unix();
         let at = Instant::now();
+        // Issue 1345: a copy of the tree holds every file the engine's index tracks under a folder the worker lists
+        // ([`Self::tree_with_listed`]).
         let tree = match head {
             Some(head) if !whole => self.scratch.tree_of(head).await?,
-            _ => self.current_tree().await?,
+            _ => self.tree_with_listed().await?,
         };
         self.steps.tree = at.elapsed();
         let at = Instant::now();
@@ -2617,7 +3075,10 @@ impl Snapshotter {
         self.keep.rest_head = None;
         self.keep.due_at_once = false;
         let at = Instant::now();
-        let tree = self.current_tree().await?;
+        // Issue 1345: with what the engine's index tracks under a folder the worker lists in `.git/info/exclude` that the index this
+        // repository keeps lacks (the engine committed or staged them with `git add -f`), so the copy holds every file the end commit
+        // would take in from there; a file only staged there changes no file of the tree that `add -A` reads.
+        let tree = self.tree_with_listed().await?;
         self.steps.tree = at.elapsed();
         // A commit that changes no file is work of the run, and the engine's `.git` is no part of the tree. So the engine's
         // head is read before the trees are compared, with the one git call a copy makes for it anyway, and a look whose tree is

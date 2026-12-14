@@ -196,6 +196,61 @@ fn remove_at(parent: &impl AsFd, name: &OsStr, dev: u64, depth: u32) -> (u64, bo
     }
 }
 
+// ---- the folders the clean-checkout report frees (issue 1346) ----------------------------------------------------------------
+
+/// Removes the entry `rel` below the folder `root`, with everything in it, and returns the estimated bytes freed and whether the entry is gone
+/// (issue 1346: the npm cache the engine's session left in its home). `rel` is made of plain names only (no `.`, `..` or root); each folder on
+/// the way is opened without following a link, relative to the one above it, so a link in place of one of them ends the removal there, and the
+/// last entry goes through [`remove_at`]: a link is removed as a link, its target stays, and nothing on another filesystem than `root` goes.
+/// Nothing is removed when `root` cannot be opened as a folder or `rel` names nothing.
+pub fn remove_below(root: &Path, rel: &Path) -> (u64, bool) {
+    use std::path::Component;
+    let mut names: Vec<&OsStr> = Vec::new();
+    for part in rel.components() {
+        match part {
+            Component::Normal(name) => names.push(name),
+            _ => return (0, false),
+        }
+    }
+    let Some((last, folders)) = names.split_last() else {
+        return (0, false);
+    };
+    let Ok(top) = openat(CWD, root, dir_flags(), Mode::empty()) else {
+        return (0, false);
+    };
+    let Ok(st) = fstat(&top) else {
+        return (0, false);
+    };
+    let dev = n64(st.st_dev);
+    let mut parent = top;
+    for name in folders {
+        let Some(next) = open_dir(&parent, name) else {
+            return (0, false);
+        };
+        if fstat(&next).map_or(true, |s| n64(s.st_dev) != dev) {
+            return (0, false);
+        }
+        parent = next;
+    }
+    remove_at(&parent, last, dev, 0)
+}
+
+/// Removes everything in the folder `dir` and keeps the folder (issue 1346: the npm cache of the report's commands after each command), and
+/// returns the estimated bytes freed. `dir` is opened without following a link; each entry goes through [`remove_at`].
+pub fn empty_folder(dir: &Path) -> u64 {
+    let Ok(fd) = openat(CWD, dir, dir_flags(), Mode::empty()) else {
+        return 0;
+    };
+    let Ok(st) = fstat(&fd) else {
+        return 0;
+    };
+    let dev = n64(st.st_dev);
+    list(&fd)
+        .into_iter()
+        .map(|(child, _)| remove_at(&fd, &child, dev, 1).0)
+        .fold(0u64, u64::saturating_add)
+}
+
 // ---- units -------------------------------------------------------------------------------------------------------------------
 
 /// `<name>-<16 lower-case hexadecimal digits>`: the name of a fingerprint folder and of a `build/` folder. Returns the name and the hash.

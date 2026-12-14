@@ -130,18 +130,18 @@ const OLD_CHECK_SKILL_1_23_0: &str =
 const PINS: [(LifecycleFlow, usize, &str); 3] = [
     (
         LifecycleFlow::Full,
-        10277,
-        "a8cbd6c26fc11f7e6b742d792aaed8eab1fdfacac807e588a28d10649b73724f",
+        10527,
+        "c85b0b90f6c137bcc1cb0e64c4119b03a2053eba96571b4d9a904437d45c8387",
     ),
     (
         LifecycleFlow::Quick,
-        7088,
-        "c3b8dcee152d667f9688a852f0742e0d8c5c8709e041e39dfca978c72d07ea93",
+        7338,
+        "bf763459a46daf0b309f6be5e4122b91916f3d309eb8611993a9c741f9f4fb83",
     ),
     (
         LifecycleFlow::Auto,
-        12933,
-        "fe82dc88c08a7b22b26e2255668f72370edbb42d19fd8ebadd4fc7e18df5fd99",
+        13183,
+        "22a004977623fff0a4643d04724484195e222817760b83cf0eddb5922af3566b",
     ),
 ];
 
@@ -389,9 +389,10 @@ fn the_texts_differ_and_stay_inside_their_caps() {
         pack::contract_text(LifecycleFlow::Quick),
     );
     assert!(auto != full && auto != quick && full != quick);
-    assert!(full.len() <= 10300, "{}", full.len());
-    assert!(quick.len() <= 7100, "{}", quick.len());
-    assert!(auto.len() <= 13000, "{}", auto.len());
+    // Pack 1.29.0 (issue 1348) raised each cap for the rule that a test a run adds passes without the .ham records and the git history.
+    assert!(full.len() <= 10600, "{}", full.len());
+    assert!(quick.len() <= 7400, "{}", quick.len());
+    assert!(auto.len() <= 13200, "{}", auto.len());
     // Rendering is a pure function of the setting: the same word, the same bytes.
     for flow in LifecycleFlow::ALL {
         assert_eq!(pack::contract_text(flow), pack::contract_text(flow));
@@ -596,8 +597,8 @@ fn the_history_names_the_1_2_0_contract_and_an_install_of_any_flow_replaces_it()
 fn the_pack_is_version_1_27_0_and_its_contract_is_the_auto_text() {
     // Pack 1.27.0 adds the skill lifecycle-adr, the skip-marker rule of the scorer and LC-4 from the base level with the
     // guarded NOT RUN call (issue 1288); the contract texts are those of 1.26.0. Pack 1.28.0 (issue 1301) sends a lost item of the request to
-    // the file the harness keeps it in.
-    assert_eq!(pack::version(), "1.28.0");
+    // the file the harness keeps it in. Pack 1.29.0 (issue 1348): a test a run adds passes without the .ham records and the git history.
+    assert_eq!(pack::version(), "1.29.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),
@@ -1389,8 +1390,8 @@ const OLD_DELIVERY_SKILL_1_25_0: &str =
 #[test]
 fn i1262_rules_init_replaces_an_unedited_1_25_0_copy_and_keeps_an_edited_one() {
     // Pack 1.27.0 changes no contract text and no delivery skill of 1.26.0, so the 1.25.0 texts are still the earlier
-    // texts this case reads; pack 1.28.0 (issue 1301) adds the 1.27.0 texts and keeps them.
-    assert_eq!(pack::version(), "1.28.0");
+    // texts this case reads; pack 1.28.0 (issue 1301) adds the 1.27.0 texts and keeps them, and 1.29.0 (issue 1348) the 1.28.0 texts.
+    assert_eq!(pack::version(), "1.29.0");
     for (label, old) in [("auto", OLD_AUTO_1_25_0), ("full", OLD_FULL_1_25_0)] {
         assert_eq!(
             History::pack().earlier_version("AGENTS.md", old.as_bytes()),
@@ -1466,8 +1467,8 @@ const OLD_QUICK_1_27_0: &str =
 
 #[test]
 fn d1301fix_rules_init_replaces_an_unedited_1_27_0_copy_and_keeps_an_edited_one() {
-    // Issue 1301: the 1.27.0 texts joined the history by hash only, and this case feeds them through it.
-    assert_eq!(pack::version(), "1.28.0");
+    // Issue 1301: the 1.27.0 texts joined the history by hash only, and this case feeds them through it (pack 1.29.0, issue 1348, keeps them).
+    assert_eq!(pack::version(), "1.29.0");
     for (label, old, digest) in [
         (
             "auto",
@@ -1564,6 +1565,86 @@ fn i700_the_history_names_the_1_23_0_check_skill_and_an_install_replaces_it() {
     std::fs::write(&file, format!("{old}\n# my own line\n")).unwrap();
     assert_eq!(
         pack::install_skill_file(&skills, "lifecycle-check", "SKILL.md", current.content).unwrap(),
+        Installed::KeptEdited
+    );
+}
+
+// The three texts of pack 1.28.0 and its test-first skill, before a test a run adds had to pass without the `.ham` records and the git history
+// (issue 1348, pack 1.29.0): the pack lists `auto` and the skill, and `lock.py --earlier` lists `full` and `quick`. Taken with `git show` at the
+// base of issue 1348; each fixture's SHA-256 is the 1.28.0 pin of its text in `PINS` before that change.
+const OLD_AUTO_1_28_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.28.0-AGENTS.md.txt");
+const OLD_FULL_1_28_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.28.0-AGENTS-full.md.txt");
+const OLD_QUICK_1_28_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.28.0-AGENTS-quick.md.txt");
+const OLD_TDD_SKILL_1_28_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.28.0-lifecycle-tdd-SKILL.md.txt");
+
+#[test]
+fn i1348_rules_init_replaces_an_unedited_1_28_0_copy_and_keeps_an_edited_one() {
+    assert_eq!(pack::version(), "1.29.0");
+    for (label, old) in [
+        ("auto", OLD_AUTO_1_28_0),
+        ("full", OLD_FULL_1_28_0),
+        ("quick", OLD_QUICK_1_28_0),
+    ] {
+        assert_eq!(
+            History::pack().earlier_version("AGENTS.md", old.as_bytes()),
+            Some("1.28.0"),
+            "{label}"
+        );
+        assert!(!old.contains("no git history"), "{label}");
+        for flow in LifecycleFlow::ALL {
+            let rule = scratch(&format!("rule-1-28-0-{label}-{}", flow.word()));
+            std::fs::write(rule.join(pack::CONTRACT_RULE), old).unwrap();
+            assert_eq!(
+                pack::install_rule(&rule, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::Updated {
+                    was: "1.28.0".to_string()
+                },
+                "{label} to {}",
+                flow.word()
+            );
+            let now = std::fs::read_to_string(rule.join(pack::CONTRACT_RULE)).unwrap();
+            assert_eq!(now, pack::contract_text(flow));
+            assert!(
+                now.contains("no .ham records and no git history"),
+                "{label} to {}",
+                flow.word()
+            );
+            let edited = format!("{old}\n- my own line\n");
+            std::fs::write(rule.join(pack::CONTRACT_RULE), &edited).unwrap();
+            assert_eq!(
+                pack::install_rule(&rule, pack::CONTRACT_RULE, pack::contract_text(flow)).unwrap(),
+                Installed::KeptEdited,
+                "{label} to {}",
+                flow.word()
+            );
+        }
+    }
+    let path = ".agents/skills/lifecycle-tdd/SKILL.md";
+    let old = OLD_TDD_SKILL_1_28_0;
+    assert_eq!(
+        History::pack().earlier_version(path, old.as_bytes()),
+        Some("1.28.0")
+    );
+    let current = pack::files().iter().find(|f| f.path == path).unwrap();
+    assert!(current.content.contains("never a test"));
+    assert!(!old.contains("never a test"));
+    let skills = scratch("i1348-tdd-skill");
+    let file = skills.join("lifecycle-tdd").join("SKILL.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, old).unwrap();
+    assert_eq!(
+        pack::install_skill_file(&skills, "lifecycle-tdd", "SKILL.md", current.content).unwrap(),
+        Installed::Updated {
+            was: "1.28.0".to_string()
+        }
+    );
+    std::fs::write(&file, format!("{old}\n# my own line\n")).unwrap();
+    assert_eq!(
+        pack::install_skill_file(&skills, "lifecycle-tdd", "SKILL.md", current.content).unwrap(),
         Installed::KeptEdited
     );
 }

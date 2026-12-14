@@ -28,6 +28,7 @@ pub mod command;
 pub mod parse;
 pub mod plan;
 pub mod progress;
+pub mod room;
 pub mod run;
 pub mod services;
 
@@ -555,6 +556,13 @@ async fn make_report(
             return r;
         }
     };
+    // Issue 1346: the npm cache the engine's session left in its home goes before the first command, so the report's own installs have its room
+    // on the root volume. The engine has ended and its work is committed, bundled, uploaded and copied; nothing after the report reads it.
+    room::free_engine_cache(
+        &kept.engine_home,
+        kept.engine_env.get("npm_config_cache").map(String::as_str),
+    )
+    .await;
     // Issue 1294: the commands get a short temp folder of their own, so a socket a test makes in `TMPDIR` fits `sun_path`.
     let scratch = make_scratch(
         &[data_root, Path::new(crate::sandbox::SHARED_TMP[0])],

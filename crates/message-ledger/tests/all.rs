@@ -23,6 +23,8 @@ mod edges;
 
 mod i1325_blank_not_read;
 
+mod i1360_sealed_words;
+
 mod lifecycle;
 
 mod model;

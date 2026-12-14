@@ -10,7 +10,9 @@ The record paths below (.ham/lifecycle, .ham/research, .ham/context) follow `.ha
    expects, and two other explanations. Fix the cause, not the symptom.
 2. Write one failing test for one behavior. Use real inputs: real config files, captured output of the other program, and
    doubles that reject what the real service rejects (formats, enums, required fields). A test helper or fixture file counts
-   as part of the test.
+   as part of the test. It must pass in a copy of the tree with no .ham records and no git history: it reads no record,
+   checks out or names no other commit of this repository, and keeps golden values in committed files (capture them once
+   from the base).
 3. Run it now, before any other edit, with the repository's own test command (for example pytest). This is the red run. It
    must fail for the stated reason: an assertion, or a missing name the code under test will provide. A compile error
    elsewhere, a missing credential or a broken runner is not a red run. A run made after you changed code for this
@@ -33,4 +35,5 @@ The record paths below (.ham/lifecycle, .ham/research, .ham/context) follow `.ha
    code: add a clean worktree of the base commit outside the repository (git worktree add --detach "$(mktemp -d)/base" <base>; in a session git can refuse one under /tmp or beside the repository),
    copy only the test files into it, run the test there and save that run. Then commit just the test files and the record in
    your own tree, before the code. If you cannot, write no red record. Never write a red record for a run you did not make.
+   This worktree serves your red run only, never a test.
 10. When the whole suite is green, go to lifecycle-build-test.

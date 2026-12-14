@@ -9,7 +9,8 @@
 //! checked (EINTR after a sync that worked is no failure), and only then is it renamed over the target. A refused write leaves the target as it stood. The git settings the end of a
 //! session puts back (`crate::workspace::GitState`) and the marker of the copies (`crate::direct::marker`) are written with it, and so
 //! are the writes of set-up before the first prompt (issue 1025): the checkout's `.git/info/exclude`
-//! (`crate::workspace::exclude_generated_with_calls`), and the DOX starter files, their undo and the put-back of an earlier request's
+//! (`crate::workspace::exclude_generated_with_calls`, and the entries of install and build output, issue 1345:
+//! `crate::workspace::exclude_install_output_with_calls`), and the DOX starter files, their undo and the put-back of an earlier request's
 //! records (`crate::direct::dox::checked_put`).
 //!
 //! [`FileCalls`] is the file calls of that write: the five above, the hard link and the no-replace rename that put a new file at

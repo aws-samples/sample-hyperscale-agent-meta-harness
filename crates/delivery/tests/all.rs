@@ -105,6 +105,10 @@ mod i1296_evidence_stop;
 
 mod i1319_held_back_delivery;
 
+mod i1342_fake_service_text;
+
+mod i1347_flat_follow_up;
+
 mod i158_manifest_links;
 
 mod i683_build_stop_evidence;

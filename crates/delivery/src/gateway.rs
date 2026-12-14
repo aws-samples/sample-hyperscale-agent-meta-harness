@@ -1382,6 +1382,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         let remote = self.remotes.remote(&name).await?;
         // A follow-up run decides where its pull request points before anything is pushed; a conflict leaves the repository untouched.
         // Issue 455: the first attempt writes its decision before the push, and a retry reads it instead of deciding again.
+        // Issue 1347: every follow-up check reads `r.head_sha`, the head pushed below (for a flattened run the export commit).
         let aim = match &follow {
             Some(f) => Some(
                 self.aim_follow_up_once(f, &r.run_id, &r.head_sha, &name, &remote, &loaded.repo)
@@ -1767,7 +1768,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         let stored = match self.allowlist.follow_up_intent(run_id).await? {
             Some(stored) => stored,
             None => {
-                let aimed = self.aim_follow_up(f, name, remote, repo).await?;
+                let aimed = self.aim_follow_up(f, head_sha, name, remote, repo).await?;
                 own.destination_ref = aimed.destination_ref.clone();
                 own.aim = aimed.aim;
                 own.pr_merged = aimed.landed.pr_merged;
@@ -1809,7 +1810,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             )));
         };
         // A pull request stacked on the earlier run's branch lists its changes from the recorded commit, so the branch must still hold it:
-        // a push between the attempts is the moved-branch conflict of a first attempt (review of run D457). A pull request the first attempt
+        // a push between the attempts is the moved-branch conflict of a first attempt. A pull request the first attempt
         // may already have opened stays open, and the words say so. Issue 457: a moved tip that lies between the recorded commit and this
         // run's head (the recorded commit is in its history, and it is in the history of this run's head: a fast-forward merge of the first
         // attempt's pull request, or a push of part of this run) holds nothing but the recorded commit and this run's work, so the retry goes
@@ -1833,7 +1834,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 &tip,
             )));
         }
-        let old_pr = self.old_pull_request(f, name, repo).await?;
+        let old_pr = self.old_pull_request(f, head_sha, name, repo).await?;
         Ok(Aimed {
             destination_ref: stored.destination_ref.clone(),
             aim: stored.aim,
@@ -1862,29 +1863,27 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             && self.git.is_ancestor(repo, tip, head_sha).await?)
     }
 
-    /// The checks of a follow-up's earlier run that every attempt makes: the recorded commit is in the history of the head being delivered,
-    /// and the earlier pull request, when there is one, is that run's in this repository (read with `GetPullRequest`).
+    /// The checks of a follow-up's earlier run that every attempt makes: the recorded commit is in the history of `head_sha`, the head being
+    /// delivered (issue 1347: for a flattened run the export commit `push_pr` pushes, never the request's own head, which the verified
+    /// bundle does not hold), and the earlier pull request, when there is one, is that run's in this repository (read with `GetPullRequest`).
     async fn old_pull_request(
         &self,
         f: &CheckedFollowUp<'_>,
+        head_sha: &str,
         name: &str,
         repo: &Path,
     ) -> Result<Option<PullRequestInfo>, DeliveryError> {
         // The changes of the new pull request are listed since the recorded commit, so that commit must be in the history of the head being delivered.
         let recorded = self.git.rev_parse(repo, &f.f.head_sha).await?;
         let descends = match recorded {
-            Some(_) => {
-                self.git
-                    .is_ancestor(repo, &f.f.head_sha, &f.head_sha)
-                    .await?
-            }
+            Some(_) => self.git.is_ancestor(repo, &f.f.head_sha, head_sha).await?,
             None => false,
         };
         if !descends {
             return Err(DeliveryError::invalid(format!(
                 "followUp.headSha {} is not in the history of the head {} being delivered",
                 short_sha(&f.f.head_sha),
-                short_sha(&f.head_sha)
+                short_sha(head_sha)
             )));
         }
         match &f.old_pr_id {
@@ -1908,11 +1907,12 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
     async fn aim_follow_up(
         &self,
         f: &CheckedFollowUp<'_>,
+        head_sha: &str,
         name: &str,
         remote: &Remote,
         repo: &Path,
     ) -> Result<Aimed, DeliveryError> {
-        let old_pr = self.old_pull_request(f, name, repo).await?;
+        let old_pr = self.old_pull_request(f, head_sha, name, repo).await?;
         let destination_ref = match &old_pr {
             Some(p) => {
                 // A destination read back from AWS is a branch of this repository before it is used as a ref.
@@ -2066,12 +2066,11 @@ fn short_sha(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
 }
 
-/// A follow-up member whose own fields are right, before anything is read.
+/// A follow-up member whose own fields are right, before anything is read. It holds no head of this run: the checks that compare the
+/// earlier commit with this run's head take the head `push_pr` delivers, which for a flattened run is the export commit (issue 1347).
 struct CheckedFollowUp<'a> {
     f: &'a FollowUp,
     run_id: String,
-    /// The head this run delivers.
-    head_sha: String,
     old_ref: HarnessRef,
     old_pr_id: Option<String>,
 }
@@ -2099,7 +2098,6 @@ impl<'a> CheckedFollowUp<'a> {
         Ok(Self {
             f,
             run_id: f.run_id.clone(),
-            head_sha: r.head_sha.clone(),
             old_ref,
             old_pr_id,
         })

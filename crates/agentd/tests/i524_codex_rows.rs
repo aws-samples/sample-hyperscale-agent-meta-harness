@@ -414,6 +414,7 @@ fn i524_a_codex_stop_and_its_words_name_codex_never_cline() {
         words::new_session_opening(ENGINE),
         words::last_message_title(ENGINE),
         words::disk_full_question(ENGINE),
+        words::disk_full_no_room(ENGINE),
         words::engine_fault_question(ENGINE),
     ] {
         assert!(!text.contains("Cline"), "{text}");

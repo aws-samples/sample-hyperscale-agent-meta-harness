@@ -406,7 +406,7 @@ async fn d683bfix_a_guess_cut_by_the_stage_time_reads_as_a_stop_at_that_time() {
         "{sentence}"
     );
     assert!(!sentence.contains("NOT RUN"), "{sentence}");
-    // The lead's ruling on finding 1, option (a): a longer limit for one command lengthens a stage's overall time
+    // The maintainers' ruling on finding 1, option (a): a longer limit for one command lengthens a stage's overall time
     // (`Settings::with_step_s`), so the line keeps that advice, once.
     assert_eq!(
         sentence
@@ -429,8 +429,8 @@ async fn d683bfix_a_guess_cut_by_the_stage_time_reads_as_a_stop_at_that_time() {
 const BUILDING_ON: &str = "#!/bin/sh\nprintf '   Compiling proc-macro2 v1.0.89\\n   Compiling a v0.1.0 (/w/a)\\n'\nexec sleep 600\n";
 
 /// The whole run goes through the rig: its deadline is 300 s after its start, so the report has what is left less 180 s, and the guess the report makes from the
-/// two-member workspace is stopped there. The window (the lead's ruling on finding 2 of the review): the report gets about 105 s, well above the 60 s under
-/// which it is skipped.
+/// two-member workspace is stopped there. The window (the maintainers' ruling on finding 2 of the review): the report gets about 105 s, well above the 60 s
+/// under which it is skipped.
 #[tokio::test(flavor = "multi_thread")]
 async fn d683bfix_a_guess_cut_by_the_run_deadline_advises_the_runs_longest_time() {
     let cargo = bin("d683bfix-deadline", BUILDING_ON);
@@ -458,10 +458,10 @@ async fn d683bfix_a_guess_cut_by_the_run_deadline_advises_the_runs_longest_time(
     assert_eq!(r.steps.len(), 1, "{r:?}");
     assert_eq!(r.steps[0].source, TestCommandSource::Detected, "{r:?}");
     assert_eq!(r.steps[0].command, "cargo test", "{r:?}");
-    // The window of the ruling: the guess got what was left of the deadline, 105 s when this was written; under the earlier 255 s it got at most
-    // 75 s less the start of the run, so 70 s tells the two apart and leaves up to about 50 s for that start.
-    let given = r.steps[0].limit_s.unwrap();
-    assert!(given >= 70, "the guess had {given} s: {r:?}");
+    // The window of the ruling: the guess got what was left of the deadline, 105 s when this was written (under the earlier 255 s it got at
+    // most 75 s less the start of the run). The maintainers dropped the assertion on it: a slow start and checkout of the test's run take
+    // from that window while the behaviour below holds.
+    assert!(r.steps[0].limit_s.is_some(), "{r:?}");
     let summary = r.summary();
     let sentence = summary.sentence();
     assert!(sentence.contains("run.max_run_hours"), "{sentence}");

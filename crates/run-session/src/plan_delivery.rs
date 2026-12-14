@@ -783,6 +783,25 @@ where
         .map(|started| now_ms.saturating_sub(started) / 1000))
 }
 
+/// Issue 1359: the whole run's wall time, in seconds from the start of session 1 (its Turn item's `startedAtMs`, else its `startedAt`) to
+/// `planned_at_ms`, the time of the plan's decision, which a retry reads back. `None` when session 1 has no Turn item or no start time.
+pub(crate) async fn whole_wall_s<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    planned_at_ms: u64,
+) -> Res<Option<u64>>
+where
+    S: Store,
+{
+    let turn = deps.store.get_turn(run_id, DIRECT_AGENT_ID, 1).await?;
+    Ok(turn
+        .and_then(|t| {
+            t.started_at_ms
+                .or_else(|| crate::run_ended::parse_rfc3339_ms(&t.started_at))
+        })
+        .map(|started| planned_at_ms.saturating_sub(started) / 1000))
+}
+
 fn rule_refs(request: &StartDirectRunRequest) -> Vec<DirectRuleRef> {
     request
         .rules
@@ -1382,6 +1401,17 @@ where
         ev.detail = detail.clone();
     }
     ev.backend_version = started_on.clone();
+    // Issue 1359: a run of more than one session shows the whole run's time (EVIDENCE.md's Wall time row reads `wallS`); the last
+    // session's own time stays beside it in the pull request, labelled as such. A run of one session keeps the session's time.
+    let last_session_s = ev.wall_s;
+    let whole_s = if sessions > 1 {
+        whole_wall_s(deps, run_id, planned_at_ms).await?
+    } else {
+        None
+    };
+    if whole_s.is_some() {
+        ev.wall_s = whole_s;
+    }
     // The message sits in the state twice (the turn result and the evidence the packager gets), so the package carries a preview inside the state
     // budget. The whole message is in `evidence/direct.json`, which the zip holds.
     // A run whose summary kept the message before the review round (protocol 1.69.0) carries two messages: they share the budget of one, so
@@ -1508,6 +1538,8 @@ where
                     outcome,
                     model_id: &request.model,
                     wall_s: ev.wall_s,
+                    sessions: whole_s.map(|_| sessions),
+                    last_session_s: whole_s.and(last_session_s),
                     message,
                     message_before_review: ev.message_before_review.as_deref(),
                     detail: detail.as_deref(),

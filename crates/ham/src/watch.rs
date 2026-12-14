@@ -311,17 +311,37 @@ pub fn view_json(v: &RunView) -> Value {
             .collect();
         o.insert("engineStops".into(), Value::Array(stops));
     }
-    // Only a view that holds what the run said about the memory of its session machine carries it: each notice with its time,
-    // the worker's sentences as one text and one by one (`lines`). Line mode prints these sentences, each on a line of its own.
+    // Only a view that holds what the run said about the memory of its session machine carries it: each entry with its time and
+    // the worker's sentences one by one (`lines`, once: issue 1369). A folded entry (issue 1369) adds its `count`, the time of its newest
+    // notice (`lastAt`) and the lowest MiB left (`lowestMib`). Line mode prints these sentences, each on a line of its own.
     if let (false, Some(o)) = (v.memory_notices.is_empty(), out.as_object_mut()) {
         let notices: Vec<Value> = v
             .memory_notices
             .iter()
             .map(|n| {
-                json!({"at": ham_core::sanitize::sanitize_line(&n.ts), "text": n.lines.join(" "), "lines": n.lines})
+                let mut j =
+                    json!({"at": ham_core::sanitize::sanitize_line(&n.ts), "lines": n.lines});
+                if n.count > 1
+                    && let Some(m) = j.as_object_mut()
+                {
+                    m.insert(
+                        "lastAt".into(),
+                        json!(ham_core::sanitize::sanitize_line(&n.last_ts)),
+                    );
+                    m.insert("count".into(), json!(n.count));
+                    m.insert("lowestMib".into(), json!(n.lowest_mib));
+                }
+                j
             })
             .collect();
         o.insert("memoryNotices".into(), Value::Array(notices));
+    }
+    // Issue 1369: how many entries of `memoryNotices` the view dropped, only when it dropped any.
+    if let (true, Some(o)) = (v.memory_notices_dropped > 0, out.as_object_mut()) {
+        o.insert(
+            "memoryNoticesDropped".into(),
+            json!(v.memory_notices_dropped),
+        );
     }
     // Issue 885: only a view that holds what the run said about a message of the user carries it: each notice with its time, its
     // reason (`message-not-interrupted`, `message-not-read`), the message's id and the worker's sentence. Line mode prints these
@@ -673,9 +693,25 @@ impl InputMemo {
         // What the run said about the memory of its session machine (a command the memory guard ended, a crossing at which
         // it ended nothing, a guard that is off) is told once for each notice, in event order and in the worker's own sentences, each
         // on a line of its own, so that no sentence and no command is cut.
+        // Issue 1369: the notices the view dropped are said once, before the ones it keeps; a folded entry adds one line with its count,
+        // its last time and the lowest MiB left when it grew after it was printed.
+        if v.memory_notices_dropped > 0
+            && self
+                .shown
+                .insert(format!("memory-dropped:{}", v.memory_notices_dropped))
+        {
+            out.push(memory_dropped_line(v.memory_notices_dropped));
+        }
         for n in &v.memory_notices {
             if self.shown.insert(format!("memory:{}", n.event_id)) {
                 out.extend(n.lines.iter().cloned());
+            }
+            if n.count > 1
+                && self
+                    .shown
+                    .insert(format!("memory:{}:{}", n.event_id, n.count))
+            {
+                out.push(memory_fold_line(n));
             }
         }
         // Issue 885: what the run said about a message of the user (a `/now` message that could not interrupt, a message that was not
@@ -1078,4 +1114,25 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
         detail,
         pulled,
     })
+}
+
+/// Issue 1369: the sentence of line mode for memory notices the run view dropped.
+pub fn memory_dropped_line(dropped: u32) -> String {
+    if dropped == 1 {
+        "1 older memory notice of this run is not shown.".to_string()
+    } else {
+        format!("{dropped} older memory notices of this run are not shown.")
+    }
+}
+
+/// Issue 1369: the sentence of line mode for a folded entry of memory notices: how many, until when, and the lowest MiB left.
+pub fn memory_fold_line(n: &ham_core::notice::MemoryNotice) -> String {
+    let lowest = n
+        .lowest_mib
+        .map_or_else(String::new, |m| format!(", at least {m} MiB left"));
+    format!(
+        "The same notice came {} times until {}{lowest}.",
+        n.count,
+        ham_core::sanitize::sanitize_line(&n.last_ts)
+    )
 }

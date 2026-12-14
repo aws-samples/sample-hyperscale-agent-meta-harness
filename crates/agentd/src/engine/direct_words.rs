@@ -42,6 +42,16 @@ pub fn disk_full_question(engine: &str) -> String {
     )
 }
 
+/// The end of the notice of a disk stop whose root volume has no room (issue 1375; `DiskFull::takes_no_prompt`): no message can reach
+/// the engine there, so the run ends with what exists and asks nothing. It names the engine that ran like [`disk_full_question`], and
+/// names neither `ham say` nor `ham finish`, which no session could take.
+pub fn disk_full_no_room(engine: &str) -> String {
+    format!(
+        "No message can reach {} while the root volume has no room, so the run ends with what exists; `ham continue` goes on from it in a new session on a fresh disk.",
+        named(engine)
+    )
+}
+
 /// What the person can do when the engine failed on every route while every route answered a test request, as the question of
 /// the card and the end of the notice. It names the engine that ran,
 /// so it lives here. The engine may not be able to answer while the machine is in that state.

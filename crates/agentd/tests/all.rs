@@ -348,6 +348,8 @@ mod d1325bfix_not_read_at_end;
 
 mod d1325bfix_not_read_wire;
 
+mod d1346fix_disk_line;
+
 mod d277rfix_load_fallback;
 
 mod d277rfix_transcript_load_cleared;
@@ -682,6 +684,8 @@ mod i1322_as_process_port;
 
 mod i1322_no_bare_binds;
 
+mod i1342_fake_service_text;
+
 mod i602_code_search_shapes;
 
 mod i1289_compaction_reader;
@@ -786,6 +790,12 @@ mod i461_goal_question;
 mod i274_pending_call_runs;
 
 mod i1337_codex_switches;
+
+mod i1356_memory_backed;
+
+mod i1356_memory_left_end;
+
+mod i1356_memory_reads;
 
 mod i524_codex_config;
 
@@ -911,4 +921,13 @@ mod i1325b_unread_at_end;
 
 mod i1325_not_read_after_the_ack;
 
+mod i1345_install_output;
+
+mod i1346_report_disk_room;
+
 mod i1355_run_silence_launch;
+
+#[cfg(target_os = "linux")]
+mod i1360_review_round_messages;
+
+mod i1360_seal_before_round_hook;

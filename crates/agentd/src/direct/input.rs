@@ -280,7 +280,8 @@ fn reason_allows_continue(reason: NeedsInputReason) -> bool {
 
 /// What to do about the stop `c` this stage ended with. `left` is the time left to the run's deadline.
 ///
-/// 1. No reason: [`Assessment::Finish`].
+/// 1. No reason: [`Assessment::Finish`]. A disk stop whose root volume has no room (`DiskFull::takes_no_prompt`, issue 1375) is
+///    [`Assessment::Finish`] too: no message could reach a session, and a question would only hold the run until its window ends.
 /// 2. `replay_rejected`, `context_full` and `engine_died` with an automatic session left: [`Assessment::Auto`]. Never for `engine_stop`:
 ///    a fresh session would dodge the engine's own guard.
 /// 3. Otherwise [`Assessment::Ask`], unless the policy waits zero, the questions are used up or `left - margin` is shorter than the
@@ -299,6 +300,14 @@ pub fn assess(
     let Some(reason) = reason_of(c, f) else {
         return Assessment::Finish;
     };
+    // Issue 1375: a disk stop whose root volume has no room takes no prompt, so no answer could reach a session: the run ends with
+    // what exists at once, and the disk's notice says that `ham continue` goes on from it.
+    if f.disk_full
+        .as_ref()
+        .is_some_and(crate::direct::disk::DiskFull::takes_no_prompt)
+    {
+        return Assessment::Finish;
+    }
     if matches!(reason, R::ReplayRejected | R::ContextFull | R::EngineDied)
         && st.auto_sessions < p.max_auto_sessions
     {

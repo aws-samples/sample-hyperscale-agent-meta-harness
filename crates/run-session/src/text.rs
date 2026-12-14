@@ -190,6 +190,11 @@ pub struct PrFacts<'a> {
     pub outcome: DirectOutcome,
     pub model_id: &'a str,
     pub wall_s: Option<u64>,
+    /// Issue 1359: `wall_s` is the whole run's time, from the start of its first session to the plan of its delivery, over this many
+    /// sessions (more than one): the run line says so. `None` when `wall_s` is the time of the run's one session.
+    pub sessions: Option<u32>,
+    /// Issue 1359: the last session's own time (the summary's `timing.wallS`), shown beside the whole time as the last session's.
+    pub last_session_s: Option<u64>,
     pub message: Option<&'a str>,
     /// The engine's last message of the turn before the review round (protocol 1.69.0), when the summary kept one: the description quotes it
     /// first, under its own heading, and `message` after it.
@@ -521,7 +526,17 @@ fn description_parts(f: &PrFacts<'_>, with_report: bool, switch_room: usize) -> 
         None => out.push_str(&format!("Run {}. Model {}.", f.run_id, f.model_id)),
     }
     if let Some(w) = f.wall_s {
-        out.push_str(&format!(" Wall time {}.", wall_time(w)));
+        match f.sessions.filter(|n| *n > 1) {
+            // Issue 1359: the whole run's time, with the last session's own time labelled as such.
+            Some(n) => {
+                out.push_str(&format!(" Wall time {} over {n} sessions", wall_time(w)));
+                if let Some(l) = f.last_session_s {
+                    out.push_str(&format!(" (last session {})", wall_time(l)));
+                }
+                out.push('.');
+            }
+            None => out.push_str(&format!(" Wall time {}.", wall_time(w))),
+        }
     }
     out.push_str("\n\n");
     if f.outcome == DirectOutcome::StoppedProviderError {

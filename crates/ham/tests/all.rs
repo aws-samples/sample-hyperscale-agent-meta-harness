@@ -437,6 +437,12 @@ mod i1355_silence_start;
 
 mod i135_models_routes;
 
+mod i1360_closed_admission_words;
+
+mod i1360_say_after_seal;
+
+mod i1369_memory_watch;
+
 mod i21_costs_cli;
 
 mod i277v_other_vendor_start;

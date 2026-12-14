@@ -9,7 +9,8 @@
 //!   writes no event and no log line, and allocates nothing.
 //! - **Under the floor** it looks once at the processes ([`crate::direct::memory_procs`]) and ends the command of the engine that
 //!   holds the most resident memory, only when that command holds more than the engine itself. It never ends the engine, the
-//!   worker, process 1 or anything that is not below the engine. When no command qualifies it ends nothing and says so once for
+//!   worker or process 1, and of what is not below the engine only a group that earlier commands left to process 1 (issue 1356,
+//!   below). When no command qualifies it ends nothing and says so once for
 //!   that crossing. Where the launch put the identity helper in front of the engine, the worker tells the guard so
 //!   ([`Guard::behind_helper`]): the engine is then the helper's one child, and a read at which the helper has no child or more
 //!   than one ends nothing. Where the engine runs its session in a server it starts as its one child
@@ -22,6 +23,12 @@
 //! - **After an end** it ends nothing more while a process it signalled is still there. When they are gone, a read at or above the
 //!   floor closes the crossing; a read still under the floor lets the look of that read decide again. Every end is said with the
 //!   count of the ends of this session. No count ends a run.
+//! - **Outside the engine's tree** (issue 1356): under the floor the same look also takes `MemTotal`, `Shmem` and `AnonPages`
+//!   from the bytes of the same read ([`MemSource::figures`]), the worker's own resident memory and the groups of the engine's
+//!   user that earlier commands left to process 1 ([`crate::direct::memory_procs::orphans`]), and names the largest holder
+//!   ([`holder_of`]). The largest such group is ended only when it is the holder and the marks of the run's reap own every
+//!   member ([`Marks`]); when shared memory is the holder the memory-backed folders the engine writes are named ([`Folders`]),
+//!   and only a command below the engine that holds more than the engine is ended: that frees its own memory.
 //! - **What it says** ([`crate::direct::memory_words`]): one event and one log line for each end, one of each when it ends nothing,
 //!   one of each when the figure cannot be read (the guard is then off for the session and the session goes on).
 //!
@@ -37,7 +44,9 @@
 //! no run measured), a stop of the run after a count of ends (no measurement supports a count), a restart of the engine (the engine
 //! sees its command end and goes on) and a lock of the guard's own memory (the limit of a session's machine is 8 MiB).
 
-use crate::direct::memory_procs::{Choice, Ended, Group, Look, Scanner, Signals, Started, look};
+use crate::direct::memory_procs::{
+    Choice, Ended, Group, Look, Scanner, Signals, Started, Table, look, orphans,
+};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -76,14 +85,19 @@ impl std::fmt::Display for Unreadable {
 /// number, then `kB` or nothing before the end of the line. `None` for a file without the line, for a number that does not parse,
 /// for another unit and for a line that the read cut (no line end, when `whole` says that the file went on).
 pub fn parse_available_kb(bytes: &[u8], whole: bool) -> Option<u64> {
-    const NAME: &[u8] = b"MemAvailable:";
+    parse_kb(bytes, whole, b"MemAvailable:")
+}
+
+/// The figure of the line of `/proc/meminfo` that starts with `name` (the name with its colon), read by the rule of
+/// [`parse_available_kb`].
+fn parse_kb(bytes: &[u8], whole: bool, name: &[u8]) -> Option<u64> {
     let mut rest = bytes;
     loop {
         let (line, ended, next) = match rest.iter().position(|b| *b == b'\n') {
             Some(i) => (&rest[..i], true, &rest[i + 1..]),
             None => (rest, false, &rest[rest.len()..]),
         };
-        if let Some(value) = line.strip_prefix(NAME) {
+        if let Some(value) = line.strip_prefix(name) {
             if !ended && !whole {
                 return None;
             }
@@ -102,10 +116,36 @@ pub fn parse_available_kb(bytes: &[u8], whole: bool) -> Option<u64> {
     }
 }
 
+/// Issue 1356: the figures of `/proc/meminfo` beside `MemAvailable` that say where the memory is, in kB. Each is `None` when its
+/// line is missing or cannot be read by the rule of [`parse_available_kb`]: nothing is guessed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Figures {
+    /// `MemTotal`: the memory of the machine.
+    pub total_kb: Option<u64>,
+    /// `Shmem`: shared memory, which holds the files of memory-backed folders (tmpfs) and POSIX shared memory.
+    pub shmem_kb: Option<u64>,
+    /// `AnonPages`: the memory of processes that no file backs.
+    pub anon_kb: Option<u64>,
+}
+
+/// [`Figures`] from the bytes of `/proc/meminfo` (`whole` as for [`parse_available_kb`]).
+pub fn parse_figures(bytes: &[u8], whole: bool) -> Figures {
+    Figures {
+        total_kb: parse_kb(bytes, whole, b"MemTotal:"),
+        shmem_kb: parse_kb(bytes, whole, b"Shmem:"),
+        anon_kb: parse_kb(bytes, whole, b"AnonPages:"),
+    }
+}
+
 /// Where the guard reads the available memory. The product's is [`Meminfo`]; a test gives scripted figures and counts the reads.
 pub trait MemSource: Send {
     /// The available memory of the machine in kB.
     fn available_kb(&mut self) -> Result<u64, Unreadable>;
+    /// Issue 1356: the other figures of the bytes the last [`MemSource::available_kb`] read, with no read of their own. The guard
+    /// asks for them only under the floor. A source that does not know says that nothing was read.
+    fn figures(&mut self) -> Figures {
+        Figures::default()
+    }
 }
 
 /// `/proc/meminfo`, opened once and read from its start each time into a buffer of its own.
@@ -113,6 +153,8 @@ pub trait MemSource: Send {
 pub struct Meminfo {
     file: std::fs::File,
     buf: [u8; MEMINFO_BYTES],
+    /// The bytes the last read gave (0 before the first).
+    len: usize,
 }
 
 impl Meminfo {
@@ -121,6 +163,7 @@ impl Meminfo {
         Ok(Self {
             file,
             buf: [0; MEMINFO_BYTES],
+            len: 0,
         })
     }
 }
@@ -131,7 +174,13 @@ impl MemSource for Meminfo {
             .file
             .read_at(&mut self.buf, 0)
             .map_err(|e| Unreadable::File(e.kind().to_string()))?;
+        self.len = n;
         parse_available_kb(&self.buf[..n], n < MEMINFO_BYTES).ok_or(Unreadable::NoFigure)
+    }
+
+    fn figures(&mut self) -> Figures {
+        let n = self.len;
+        parse_figures(&self.buf[..n], n < MEMINFO_BYTES)
     }
 }
 
@@ -183,11 +232,189 @@ pub struct HeldFacts {
     pub largest: Option<(u32, u64)>,
 }
 
+/// Issue 1356: what holds the most memory at a look under the floor ([`holder_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    /// The engine itself: its main process, with its server where it runs one.
+    Engine,
+    /// The largest command below the engine.
+    Command,
+    /// The largest group of the engine user's processes that earlier commands left to process 1.
+    Left,
+    /// Shared memory (`Shmem`): memory-backed files and POSIX shared memory. Ending a process frees none of it.
+    Shmem,
+    /// The worker itself, which the guard never ends.
+    Worker,
+    /// None of the figures could be read.
+    Unread,
+}
+
+impl Holder {
+    /// The word of the log line and of the member `holder`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Holder::Engine => "engine",
+            Holder::Command => "command",
+            Holder::Left => "left",
+            Holder::Shmem => "shmem",
+            Holder::Worker => "worker",
+            Holder::Unread => "unread",
+        }
+    }
+}
+
+/// Issue 1356: the holder of a look, from the figures in kB that could be read: the largest, and of two equal figures the one
+/// named first (the engine, its largest command, the largest group left to process 1, shared memory, the worker), so that a tie
+/// never ends what the order before it keeps. [`Holder::Unread`] when no figure could be read. A group left to process 1 is the
+/// holder only at a look that read the engine's figure: a look that names no engine or no server, or cannot read its memory, ends
+/// nothing (`src/direct/AGENTS.md`), so its left group is not weighed.
+pub fn holder_of(
+    engine_kb: Option<u64>,
+    command_kb: Option<u64>,
+    left_kb: Option<u64>,
+    shmem_kb: Option<u64>,
+    worker_kb: Option<u64>,
+) -> Holder {
+    let left_kb = left_kb.filter(|_| engine_kb.is_some());
+    let mut best: Option<(Holder, u64)> = None;
+    for (who, kb) in [
+        (Holder::Engine, engine_kb),
+        (Holder::Command, command_kb),
+        (Holder::Left, left_kb),
+        (Holder::Shmem, shmem_kb),
+        (Holder::Worker, worker_kb),
+    ] {
+        if let Some(kb) = kb
+            && best.is_none_or(|(_, top)| kb > top)
+        {
+            best = Some((who, kb));
+        }
+    }
+    best.map_or(Holder::Unread, |(who, _)| who)
+}
+
+/// Issue 1356: what earlier commands left to process 1, as a look under the floor read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrphanSeen {
+    /// The resident memory of every such process of the engine's user, in kB.
+    pub total_kb: u64,
+    /// The largest group: the pid of its head, its program (the first word of its command line, without its folder, redacted with
+    /// the run's secrets and cut to `memory_words::PROGRAM_CHARS` by [`Say::shown_program`]; `None` when it could not be read) and
+    /// its resident memory in kB.
+    pub largest: Option<(u32, Option<String>, u64)>,
+}
+
+/// Issue 1356: what a look under the floor saw outside the engine's tree, beside [`HeldFacts`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    /// `MemTotal`, `Shmem` and `AnonPages` of the same read as the available memory.
+    pub figures: Figures,
+    /// The worker's own resident memory in kB.
+    pub worker_kb: Option<u64>,
+    /// What earlier commands left to process 1; `None` when it could not be read (no engine at this look).
+    pub orphans: Option<OrphanSeen>,
+    pub holder: Holder,
+    /// Where shared memory holds the most: every memory-backed folder that holds the engine's TMPDIR, the work tree or a shared
+    /// scratch folder, or stands below one of them, with its used kB (`None` when it could not be read). Empty otherwise.
+    pub folders: Vec<(std::path::PathBuf, Option<u64>)>,
+}
+
+impl Seen {
+    /// A look that read nothing outside the engine's tree.
+    pub fn unread() -> Self {
+        Self {
+            figures: Figures::default(),
+            worker_kb: None,
+            orphans: None,
+            holder: Holder::Unread,
+            folders: Vec::new(),
+        }
+    }
+}
+
+/// Issue 1356: the facts of an end of a group that earlier commands left to process 1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftFacts {
+    pub left_mib: u64,
+    pub floor_mib: u32,
+    /// The pid of the group's head, the direct child of process 1.
+    pub pid: u32,
+    /// The program of the head (the first word of its command line without its folder, redacted: [`Say::shown_program`]); `None`
+    /// when unread.
+    pub program: Option<String>,
+    /// The resident memory of the ended group, in MiB.
+    pub held_mib: u64,
+    pub engine_pid: u32,
+    pub engine_mib: Option<u64>,
+    /// Every process of the group, in the order of the signals, with what came of each.
+    pub processes: Vec<(u32, Ended)>,
+    /// The count of ends of this session, this one included.
+    pub count: u32,
+    /// What the look saw, read before the signals.
+    pub seen: Seen,
+}
+
 /// Where the guard says what it did. The product's is [`crate::direct::memory_words::RunSay`].
 pub trait Say: Send {
     fn ended(&mut self, facts: &EndFacts);
     fn not_ended(&mut self, facts: &HeldFacts);
     fn off(&mut self, why: &Unreadable);
+    /// Issue 1356: a crossing at which nothing was ended, with what the look saw outside the engine's tree. A sayer that does not
+    /// know it says [`Say::not_ended`].
+    fn not_ended_seen(&mut self, facts: &HeldFacts, _seen: &Seen) {
+        self.not_ended(facts);
+    }
+    /// Issue 1356: the guard ended a group that earlier commands left to process 1. A sayer that does not know it says nothing.
+    fn ended_left(&mut self, _facts: &LeftFacts) {}
+    /// Issue 1356: an end of a command at a look whose holder is shared memory (`Shmem`): ending the command frees its own memory,
+    /// and `folders` are the memory-backed folders of the look ([`Seen::folders`]). A sayer that does not know it says
+    /// [`Say::ended`].
+    fn ended_shmem(&mut self, facts: &EndFacts, _folders: &[(std::path::PathBuf, Option<u64>)]) {
+        self.ended(facts);
+    }
+    /// Issue 1356: the program of the command line `command` as every sentence, member and log field shows it, redacted with what
+    /// the sayer knows of the run's secrets. The look calls it once, where the program enters [`Seen`]. A sayer that knows no
+    /// secret says [`crate::direct::memory_words::program_of`].
+    fn shown_program(&self, command: &str) -> Option<String> {
+        crate::direct::memory_words::program_of(command)
+    }
+}
+
+/// Issue 1356: whether the processes of a group left to process 1 are this run's engine's, by the marks of the reap
+/// (`crate::direct::messages::reap::Reaper`: the run's tag, the engine's own user, the sandbox's filter mark; never a process the
+/// reap protects). The product's is the run's reaper ([`crate::direct::memory_words::outside_of`]); a test gives its own.
+pub trait Marks: Send {
+    /// `true` only when every one of `members` is, at this call, the process of the look (pid and start time) and the engine's.
+    fn owns_all(&self, members: &[crate::direct::memory_procs::Member]) -> bool;
+}
+
+/// Issue 1356: where the guard finds the memory-backed folders ([`crate::direct::memory_mounts`]).
+pub trait Folders: Send {
+    /// Every memory-backed mount that holds one of `watched` or stands below one of them, once, with its used kB.
+    fn memory_backed(
+        &self,
+        watched: &[std::path::PathBuf],
+    ) -> Vec<(std::path::PathBuf, Option<u64>)>;
+}
+
+/// Issue 1356: what the guard is given of the run to judge what lies outside the engine's tree. With no marks the guard ends
+/// nothing outside it; with no folders it names none.
+#[derive(Default)]
+pub struct Outside {
+    pub marks: Option<Box<dyn Marks>>,
+    pub folders: Option<Box<dyn Folders>>,
+    /// The folders whose memory-backed mounts the guard names: the engine's TMPDIR, the work tree and the shared scratch folders.
+    pub watched: Vec<std::path::PathBuf>,
+}
+
+impl std::fmt::Debug for Outside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Outside")
+            .field("marks", &self.marks.is_some())
+            .field("folders", &self.folders.is_some())
+            .field("watched", &self.watched)
+            .finish()
+    }
 }
 
 /// What one read led to.
@@ -223,7 +450,9 @@ impl Parts {
     pub fn of_machine() -> Result<Self, Unreadable> {
         Ok(Self {
             mem: Box::new(Meminfo::open(Path::new("/proc/meminfo"))?),
-            procs: Box::new(crate::direct::memory_procs::ProcFs::default()),
+            procs: Box::new(
+                crate::direct::memory_procs::ProcFs::default().with_worker(std::process::id()),
+            ),
             signals: Box::new(crate::direct::memory_procs::KernelSignals::default()),
         })
     }
@@ -251,6 +480,8 @@ pub struct Guard {
     /// This crossing was already told that nothing was ended.
     told: bool,
     ends: u32,
+    /// Issue 1356: what the guard is given to judge what lies outside the engine's tree ([`Guard::outside`]).
+    outside: Outside,
 }
 
 impl std::fmt::Debug for Guard {
@@ -282,7 +513,16 @@ impl Guard {
             pending: Vec::new(),
             told: false,
             ends: 0,
+            outside: Outside::default(),
         }
+    }
+
+    /// Issue 1356: gives the guard the marks of the run's reap and the mount table, and the folders whose memory-backed mounts it
+    /// names. A guard without marks ends nothing outside the engine's tree; one without a mount table names no folder.
+    #[must_use]
+    pub fn outside(mut self, outside: Outside) -> Self {
+        self.outside = outside;
+        self
     }
 
     /// Says whether the launch put the identity helper in front of the engine (`crate::engine::starts_behind_helper`). The pid
@@ -341,14 +581,15 @@ impl Guard {
             behind_helper: self.behind_helper,
             server_child: self.server_child,
         };
+        let table = self.parts.procs.scan(started.pid);
         let Look {
             engine: engine_pid,
             choice,
-        } = match self.parts.procs.scan(started.pid) {
+        } = match &table {
             Some(table) => {
                 let procs = &self.parts.procs;
                 look(
-                    &table,
+                    table,
                     started,
                     self.worker,
                     &|pid| procs.own_program(pid),
@@ -358,28 +599,146 @@ impl Guard {
             // The table could not be listed: nothing about it is guessed.
             None => Look::unread(started),
         };
-        match choice {
-            Choice::End { group, engine_kb } => self.end(left_mib, engine_pid, &group, engine_kb),
+        // Issue 1356: what lies outside the engine's tree, read under the floor only and from the bytes of the same read.
+        let (engine_kb, command_kb) = match &choice {
+            Choice::End { group, engine_kb } => (Some(*engine_kb), Some(group.rss_kb)),
             Choice::Nothing { engine_kb, largest } => {
-                let said = !self.told;
-                if said {
-                    self.told = true;
-                    self.say.not_ended(&HeldFacts {
-                        left_mib,
-                        floor_mib: self.cfg.floor_mib,
-                        engine_pid,
-                        engine_mib: engine_kb.map(|kb| kb / 1024),
-                        largest: largest.map(|g| (g.head, g.rss_kb / 1024)),
-                    });
-                }
-                Tick::NotEnded { said }
+                (*engine_kb, largest.as_ref().map(|g| g.rss_kb))
             }
+        };
+        let (mut seen, left) = self.see(table.as_ref(), engine_pid, engine_kb, command_kb);
+        if seen.holder == Holder::Left
+            && let Some(group) = left
+            && self
+                .outside
+                .marks
+                .as_ref()
+                .is_some_and(|m| m.owns_all(&group.members))
+        {
+            return self.end_left(left_mib, engine_pid, engine_kb, &group, seen);
         }
+        let shmem = seen.holder == Holder::Shmem;
+        if shmem && let Some(folders) = &self.outside.folders {
+            // Ending a process frees no shared memory: the folders that hold it are named.
+            seen.folders = folders.memory_backed(&self.outside.watched);
+        }
+        if let Choice::End { group, engine_kb } = choice {
+            // A command that holds more than the engine is ended under shared memory too: that frees its own memory (issue 1356),
+            // and its notice names the folders.
+            let folders = shmem.then(|| std::mem::take(&mut seen.folders));
+            return self.end(left_mib, engine_pid, &group, engine_kb, folders);
+        }
+        let said = !self.told;
+        if said {
+            self.told = true;
+            let largest = match choice {
+                Choice::End { group, .. } => Some(group),
+                Choice::Nothing { largest, .. } => largest,
+            };
+            self.say.not_ended_seen(
+                &HeldFacts {
+                    left_mib,
+                    floor_mib: self.cfg.floor_mib,
+                    engine_pid,
+                    engine_mib: engine_kb.map(|kb| kb / 1024),
+                    largest: largest.map(|g| (g.head, g.rss_kb / 1024)),
+                },
+                &seen,
+            );
+        }
+        Tick::NotEnded { said }
     }
 
-    fn end(&mut self, left_mib: u64, engine_pid: u32, group: &Group, engine_kb: u64) -> Tick {
-        // Read before the signals: afterwards the command line is gone.
-        let command = self.parts.procs.command(group.head);
+    /// Issue 1356: the figures of the same read, the worker's own memory, what earlier commands left to process 1 and the holder of
+    /// the look, with the largest group left to process 1.
+    fn see(
+        &mut self,
+        table: Option<&Table>,
+        engine_pid: u32,
+        engine_kb: Option<u64>,
+        command_kb: Option<u64>,
+    ) -> (Seen, Option<Group>) {
+        let figures = self.parts.mem.figures();
+        let worker_kb = self.parts.procs.rss_kb(self.worker);
+        let procs = &self.parts.procs;
+        let say = &self.say;
+        let found =
+            table.and_then(|t| orphans(t, engine_pid, self.worker, &|pid| procs.own_program(pid)));
+        let left = found.as_ref().and_then(|o| o.largest().cloned());
+        // The program is redacted once, here, where it enters what the look saw: no sentence, member or log field shows it raw.
+        let orphans = found.map(|o| OrphanSeen {
+            total_kb: o.total_kb,
+            largest: o.largest().map(|g| {
+                (
+                    g.head,
+                    procs
+                        .command(g.head)
+                        .as_deref()
+                        .and_then(|c| say.shown_program(c)),
+                    g.rss_kb,
+                )
+            }),
+        });
+        let holder = holder_of(
+            engine_kb,
+            command_kb,
+            left.as_ref().map(|g| g.rss_kb),
+            figures.shmem_kb,
+            worker_kb,
+        );
+        (
+            Seen {
+                figures,
+                worker_kb,
+                orphans,
+                holder,
+                folders: Vec::new(),
+            },
+            left,
+        )
+    }
+
+    /// Issue 1356: ends the group that earlier commands left to process 1 the way an end of a command does: one signal to each
+    /// member, each checked against its start time.
+    fn end_left(
+        &mut self,
+        left_mib: u64,
+        engine_pid: u32,
+        engine_kb: Option<u64>,
+        group: &Group,
+        seen: Seen,
+    ) -> Tick {
+        let Some(Signalled {
+            processes,
+            signalled,
+        }) = self.signal(group)
+        else {
+            return Tick::NotEnded { said: false };
+        };
+        self.pending = signalled;
+        self.ends = self.ends.saturating_add(1);
+        let program = seen
+            .orphans
+            .as_ref()
+            .and_then(|o| o.largest.as_ref())
+            .and_then(|(_, program, _)| program.clone());
+        self.say.ended_left(&LeftFacts {
+            left_mib,
+            floor_mib: self.cfg.floor_mib,
+            pid: group.head,
+            program,
+            held_mib: group.rss_kb / 1024,
+            engine_pid,
+            engine_mib: engine_kb.map(|kb| kb / 1024),
+            processes,
+            count: self.ends,
+            seen,
+        });
+        Tick::Ended
+    }
+
+    /// One signal to each member of `group`: what came of each, and the processes that were signalled. `None` when none was.
+    fn signal(&mut self, group: &Group) -> Option<Signalled> {
         let mut processes = Vec::with_capacity(group.members.len());
         let mut signalled = Vec::new();
         for m in &group.members {
@@ -393,13 +752,35 @@ impl Guard {
             }
             processes.push((m.pid, came));
         }
-        if signalled.is_empty() {
+        (!signalled.is_empty()).then_some(Signalled {
+            processes,
+            signalled,
+        })
+    }
+
+    /// Ends the command `group`. `shmem_folders` is `Some` when shared memory is the holder of the look, with its memory-backed
+    /// folders ([`Say::ended_shmem`]).
+    fn end(
+        &mut self,
+        left_mib: u64,
+        engine_pid: u32,
+        group: &Group,
+        engine_kb: u64,
+        shmem_folders: Option<Vec<(std::path::PathBuf, Option<u64>)>>,
+    ) -> Tick {
+        // Read before the signals: afterwards the command line is gone.
+        let command = self.parts.procs.command(group.head);
+        let Some(Signalled {
+            processes,
+            signalled,
+        }) = self.signal(group)
+        else {
             // Every process of the group left or changed before its signal: nothing was ended, and the next read looks again.
             return Tick::NotEnded { said: false };
-        }
+        };
         self.pending = signalled;
         self.ends = self.ends.saturating_add(1);
-        self.say.ended(&EndFacts {
+        let facts = EndFacts {
             left_mib,
             floor_mib: self.cfg.floor_mib,
             command,
@@ -408,9 +789,19 @@ impl Guard {
             engine_pid,
             processes,
             count: self.ends,
-        });
+        };
+        match shmem_folders {
+            Some(folders) => self.say.ended_shmem(&facts, &folders),
+            None => self.say.ended(&facts),
+        }
         Tick::Ended
     }
+}
+
+/// What the signals of one group came to: every member with what came of it, and the members signalled, `(pid, start time)`.
+struct Signalled {
+    processes: Vec<(u32, Ended)>,
+    signalled: Vec<(u32, u64)>,
 }
 
 /// A running guard. [`Running::stop`] ends its thread and waits for it; dropping it ends the thread at its next wake.

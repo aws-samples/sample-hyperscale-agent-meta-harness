@@ -396,6 +396,15 @@ struct Run {
     user_cancel: bool,
     /// The close has started: no interrupt starts, and a claim that comes back is left for the close to settle.
     closing: bool,
+    /// Issue 1360: the next seal is the one the review round follows ([`DirectHook::on_seal_before_round`]); the seal reads it once.
+    before_round: bool,
+    /// Issue 1360: the seal before the review round left admission open and the round is due: the next prompt is the round's when it
+    /// is one of the harness's own (`PromptSent::origin` is `None`), and no round when a module voted it (a goal continue). Cleared
+    /// at the next prompt and at the next turn end, so a round that does not follow (a cancel, the time guard) leaves nothing set.
+    round_due: bool,
+    /// Issue 1360: the review round's prompt is open, until the next turn end. A `now` message does not cut the round: it waits for
+    /// that turn end and goes out after it.
+    in_round: bool,
     owed: Vec<Owed>,
     /// Issue 1325: the messages whose acknowledgement (`Job::Submitted`) is queued or in flight. A not-read of such a message waits for
     /// it: the control plane takes `not-read` only for a delivered message.
@@ -562,6 +571,9 @@ impl MessagesHook {
                     terminal: false,
                     user_cancel: false,
                     closing: false,
+                    before_round: false,
+                    round_due: false,
+                    in_round: false,
                     owed: Vec::new(),
                     acking: HashSet::new(),
                     claim_unsure: false,
@@ -763,10 +775,13 @@ impl Inner {
             if st.sealed || st.terminal || st.user_cancel || st.closing {
                 return Offered::default();
             }
-            // Only a `now` message that is new to the queue, and only while a prompt is open, starts an interrupt.
+            // Only a `now` message that is new to the queue, and only while a prompt is open, starts an interrupt (issue 1360: never the
+            // review round's prompt).
             let flows: Vec<String> = notices
                 .iter()
-                .filter(|n| n.mode == Mode::Now && !st.queue.knows(&n.id))
+                .filter(|n| {
+                    n.mode == Mode::Now && !st.queue.knows(&n.id) && !st.in_round && !st.round_due
+                })
                 .map(|n| n.id.clone())
                 .collect();
             let r = st.queue.offer(notices);
@@ -2107,6 +2122,11 @@ impl DirectHook for MessagesHook {
                 let mut st = i.lock();
                 st.prompt_at = Some(now);
                 st.prompt_no = p.no;
+                // Issue 1360: the prompt after the seal before the round is the round's only when it is one of the harness's own; a
+                // module's prompt (a goal continue) is no round, and a `now` message may interrupt it.
+                if std::mem::take(&mut st.round_due) {
+                    st.in_round = p.origin.is_none();
+                }
                 // The claimed message is delivered by a prompt with its text in the session it was claimed in (issue 1233: or by the
                 // resume of the retry ladder that carries it, `voted_prompt`).
                 let wanted = st
@@ -2294,6 +2314,12 @@ impl DirectHook for MessagesHook {
     fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
         Box::pin(async move {
             let i = &self.inner;
+            // Issue 1360: the turn of the review round (if one ran) has ended; a `now` message may interrupt again.
+            {
+                let mut st = i.lock();
+                st.in_round = false;
+                st.round_due = false;
+            }
             if !i.usable() || i.cancelled() {
                 return TurnVote::Done;
             }
@@ -2338,6 +2364,8 @@ impl DirectHook for MessagesHook {
     }
 
     fn on_seal<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        // Issue 1360: whether the review round follows this seal, read once.
+        let before_round = std::mem::take(&mut self.inner.lock().before_round);
         Box::pin(async move {
             let i = &self.inner;
             if !i.usable() || i.cancelled() {
@@ -2381,6 +2409,17 @@ impl DirectHook for MessagesHook {
                     // sealed, instead of the seal being asked until it gives up.
                     mode = SealMode::Terminal;
                 }
+                // Issue 1360: the review round follows this seal. A message the module knows goes out first, as at any seal; with none,
+                // admission stays open for the round (no seal is asked of the store), so a message sent while the round works is taken at
+                // the round's turn end, or by the seal after the round, which closes admission. A spent allowance or too little time seals now.
+                if before_round && mode == SealMode::Normal {
+                    if let Some(v) = i.next_message(until, false).await {
+                        return v;
+                    }
+                    i.lock().round_due = true;
+                    i.log("nothing is pending before the review round; admission stays open until the seal after it");
+                    return TurnVote::Done;
+                }
                 // Issue 1233: a seal that closes admission rejects what waits unclaimed; it is named as the close names it.
                 let waiting = i.waiting_unclaimed();
                 match i.call("seal", || i.store.seal_counted(&epoch, mode)).await {
@@ -2418,6 +2457,13 @@ impl DirectHook for MessagesHook {
             }
             TurnVote::Done
         })
+    }
+
+    /// Issue 1360: the seal the review round follows: [`DirectHook::on_seal`], except that with nothing to send admission stays open for the
+    /// round, and the seal after the round closes it.
+    fn on_seal_before_round<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        self.inner.lock().before_round = true;
+        self.on_seal(end)
     }
 
     fn on_shutdown<'a>(&'a self, _end: &'a Shutdown<'a>) -> BoxFuture<'a, ()> {

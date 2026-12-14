@@ -18,6 +18,7 @@
 //! | [`DirectHook::carried_message`] | before each prompt the driver sends (issue 1281) | nothing; names the message the prompt carries, the only one whose requested model the driver applies |
 //! | [`DirectHook::on_turn_end`] | a prompt (with its retries) ended: is the run done? (also after a module's [`DriverCtl::interrupt`]) | the next prompt, the end of the run, or a hold ([`TurnVote::Wait`], [`TurnVote::WaitIdle`]) |
 //! | [`DirectHook::on_seal`] | everything else says the run is over: the one atomic last question | the next prompt |
+//! | [`DirectHook::on_seal_before_round`] | the same question when the review round follows it unless a module ends the run there (issue 1360); the default is `on_seal` | the next prompt |
 //! | [`DirectHook::on_resume`] | the retry ladder is about to send its resume sentence, the next prompt of a retry chain (issue 1233) | words sent after the sentence in the same prompt |
 //! | [`DirectHook::on_first_prompt`] | the run's first prompt is about to go out, in turn 1 only (issue 1257) | words sent after the prompt in the same prompt |
 //! | [`DirectHook::round_open`] | the user's cancel is up and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard), at the first stop of a run or of a fresh session or, at a later stop, beside a hold that was not the engine at work, about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun in the engine process that runs now, started from the highest run of [`DirectHook::highest_run`] when a fresh session kept the process (issue 1035) | nothing; a `true` makes the stop the user's |
@@ -953,6 +954,13 @@ pub trait DirectHook: Send + Sync {
         ready(TurnVote::Done)
     }
 
+    /// Issue 1360: [`Self::on_seal`] when the driver's review round follows it if no module ends the run there: the round's prompt goes out
+    /// next and the seal is asked again after it. The default is `on_seal`. A module that keeps something open for the user (the messages
+    /// module's admission) may leave it open here and close it at the seal after the round.
+    fn on_seal_before_round<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        self.on_seal(end)
+    }
+
     /// Issue 1233: the retry ladder is about to send its resume sentence: words to send after it in the same prompt ([`resume_with`]), or
     /// `None`. Only the first module that answers is heard; past [`Limits::decision`] the module is switched off and counts as `None`.
     fn on_resume<'a>(&'a self, _ask: &'a ResumeAsk<'a>) -> BoxFuture<'a, Option<String>> {
@@ -1529,23 +1537,28 @@ impl Hooks {
     }
 
     pub async fn turn_end(&self, end: &TurnEnd<'_>) -> TurnVote {
-        self.vote(false, end).await.0
+        self.vote(false, false, end).await.0
     }
 
     /// [`Hooks::turn_end`] with what the poll heard about the engine: true when a module voted in this poll that the engine
     /// still works by itself (a [`TurnVote::Wait`]), also when the prompt of another module replaced that wait in the vote. A
     /// [`TurnVote::WaitIdle`] is not such a vote.
     pub async fn turn_end_heard(&self, end: &TurnEnd<'_>) -> (TurnVote, bool) {
-        self.vote(false, end).await
+        self.vote(false, false, end).await
     }
 
     /// The vote of the seal ([`DirectHook::on_seal`]).
     pub async fn seal(&self, end: &TurnEnd<'_>) -> TurnVote {
-        self.vote(true, end).await.0
+        self.vote(true, false, end).await.0
+    }
+
+    /// Issue 1360: the vote of the seal that the review round follows ([`DirectHook::on_seal_before_round`]); the same rules as [`Hooks::seal`].
+    pub async fn seal_before_round(&self, end: &TurnEnd<'_>) -> TurnVote {
+        self.vote(true, true, end).await.0
     }
 
     /// The vote of a poll, and whether a module voted in it that the engine still works by itself.
-    async fn vote(&self, seal: bool, end: &TurnEnd<'_>) -> (TurnVote, bool) {
+    async fn vote(&self, seal: bool, before_round: bool, end: &TurnEnd<'_>) -> (TurnVote, bool) {
         let i = &self.inner;
         let what = if seal { "on_seal" } else { "on_turn_end" };
         let mut best = TurnVote::Done;
@@ -1561,7 +1574,9 @@ impl Hooks {
             };
             let asked = i
                 .call(what, i.limits.decision, || {
-                    if seal {
+                    if before_round {
+                        slot.hook.on_seal_before_round(&told)
+                    } else if seal {
                         slot.hook.on_seal(&told)
                     } else {
                         slot.hook.on_turn_end(&told)

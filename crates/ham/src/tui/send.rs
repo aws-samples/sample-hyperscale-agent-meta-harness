@@ -295,7 +295,7 @@ impl App {
             .is_some_and(|p| p.admission == harness_protocol::messages::Admission::Closed)
         {
             return Plan::Unavailable(
-                "the run is ending and takes no more messages; its work is delivered, start a follow-up run".into(),
+                "the run is ending and takes no more messages; its work is delivered when the run ends, and a follow-up run can start from that result then".into(),
             );
         }
         Plan::Next

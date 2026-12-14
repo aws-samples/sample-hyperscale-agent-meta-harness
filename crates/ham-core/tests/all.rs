@@ -450,6 +450,10 @@ mod i1355_silence_key;
 
 mod i135_route_list;
 
+mod i1360_sealed_words;
+
+mod i1369_memory_notices;
+
 mod i21_costs_render;
 
 mod i277r_session_loaded_notice;
