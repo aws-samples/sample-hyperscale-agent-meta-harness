@@ -748,6 +748,20 @@ where
     write_once(&deps.blobs, &s3::slice_record_key(run_id, 1), plan).await
 }
 
+/// Issue 1378: the message a slice's summary leaves as the next slice's brief: the last message, but the work turn's message
+/// (`messageBeforeReview`) when the slice ended in a review round that failed. After such a round the last message is the round's partial
+/// text or nothing, while the work turn's report says what the slice did.
+pub fn brief_message(s: &harness_protocol::direct::DirectSummary) -> Option<&str> {
+    let failed_round = s
+        .review
+        .as_ref()
+        .is_some_and(|r| r.result.as_deref() == Some(harness_protocol::direct::REVIEW_FAILED));
+    match (failed_round, s.message_before_review.as_deref()) {
+        (true, Some(before)) if !before.trim().is_empty() => Some(before),
+        _ => s.cline_message.as_deref(),
+    }
+}
+
 /// The brief a slice hands the next: the tail of Cline's last message that fits [`MAX_SLICE_BRIEF_BYTES`], cut at a character; `None` for a blank message.
 pub fn brief_of(message: &str) -> Option<String> {
     let text = message.trim();
@@ -1287,10 +1301,7 @@ where
                     recovery: next_recovery,
                     base_sha,
                     sessions_before: n,
-                    brief: summary
-                        .as_ref()
-                        .and_then(|s| s.cline_message.as_deref())
-                        .and_then(brief_of),
+                    brief: summary.as_ref().and_then(brief_message).and_then(brief_of),
                     secret_findings,
                     secret_findings_left_out,
                     planned_at_ms: now,

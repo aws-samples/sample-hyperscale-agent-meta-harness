@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 1,
+  "runId": "01M4X3Q7R9S0V1W2X3Y4Z5A6B7",
+  "outcome": "reported_done",
+  "label": "Cline reported done",
+  "detail": null,
+  "headSource": "final",
+  "headSha": "1111111111111111111111111111111111111111",
+  "baseSha": "2222222222222222222222222222222222222222",
+  "plannedAt": "2026-09-21T14:13:20Z",
+  "plannedAtMs": 1790000000000,
+  "failure": null,
+  "summary": {
+    "schemaVersion": 1,
+    "runId": "01M4X3Q7R9S0V1W2X3Y4Z5A6B7",
+    "agentId": "direct",
+    "turn": 1,
+    "outcome": "reported_done",
+    "label": "Cline reported done",
+    "detail": null,
+    "stopReason": "end_turn",
+    "turnOutcome": "completed",
+    "clineMessage": "Check 4: Done. The finding table in my previous message has one row per finding ID.",
+    "error": null,
+    "model": {
+      "id": "us.anthropic.claude-opus-5-5",
+      "region": "us-east-1",
+      "pinned": "us.anthropic.claude-opus-5-5"
+    },
+    "engine": {
+      "name": "cline",
+      "version": "3.0.71",
+      "binarySha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "rules": [
+      {
+        "name": "00-my-rules.md",
+        "sha256": "1992241e1e7086648352a7c734cc204df6a94d845599ad770d245c214a95d3f6",
+        "bytes": 22
+      }
+    ],
+    "rulesPreflight": {
+      "ran": true,
+      "ms": 812
+    },
+    "request": {
+      "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "promptBytes": 123
+    },
+    "nudge": {
+      "requested": false,
+      "honored": false
+    },
+    "usage": {
+      "inputTokens": 10,
+      "outputTokens": 20,
+      "cacheReadInputTokens": 0,
+      "cacheWriteInputTokens": 0
+    },
+    "toolCalls": 41,
+    "timing": {
+      "startedAt": "2026-10-13T18:00:00Z",
+      "endedAt": "2026-10-13T19:02:11Z",
+      "wallS": 3731,
+      "promptS": 3690,
+      "maxSilentGapS": 84
+    },
+    "git": {
+      "baseSha": "2222222222222222222222222222222222222222",
+      "headSha": "1111111111111111111111111111111111111111",
+      "committedByHarness": true,
+      "filesChanged": 3,
+      "bundleUri": "s3://<bucket>/runs/01M4X3Q7R9S0V1W2X3Y4Z5A6B7/agents/direct/turns/1/bundle",
+      "bundleBytes": 1234
+    },
+    "snapshots": {
+      "count": 5,
+      "lastAt": "2026-10-13T18:50:00Z"
+    },
+    "packages": {
+      "enabled": true,
+      "requests": 57,
+      "bytes": 123456789,
+      "byPrefix": {
+        "pypi": 40
+      },
+      "statuses": {
+        "200": 55
+      }
+    },
+    "faultHint": null,
+    "versions": {
+      "agentd": "0.1.0",
+      "protocol": "1.30.0"
+    }
+  },
+  "slice": 1,
+  "objective": "Fix the findings of the review.",
+  "objectiveChars": 31
+}

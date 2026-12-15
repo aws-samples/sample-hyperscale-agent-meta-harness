@@ -931,3 +931,7 @@ mod i1355_run_silence_launch;
 mod i1360_review_round_messages;
 
 mod i1360_seal_before_round_hook;
+
+mod i1338_goal_decision;
+
+mod i1338_options_rule;

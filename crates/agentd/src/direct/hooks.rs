@@ -22,6 +22,7 @@
 //! | [`DirectHook::on_resume`] | the retry ladder is about to send its resume sentence, the next prompt of a retry chain (issue 1233) | words sent after the sentence in the same prompt |
 //! | [`DirectHook::on_first_prompt`] | the run's first prompt is about to go out, in turn 1 only (issue 1257) | words sent after the prompt in the same prompt |
 //! | [`DirectHook::round_open`] | the user's cancel is up and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard), at the first stop of a run or of a fresh session or, at a later stop, beside a hold that was not the engine at work, about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun in the engine process that runs now, started from the highest run of [`DirectHook::highest_run`] when a fresh session kept the process (issue 1035) | nothing; a `true` makes the stop the user's |
+//! | [`DirectHook::before_decision_question`] | the driver is about to record a question with the reason word `decision` (issue 1338) | nothing; a module posts its events now |
 //! | [`DirectHook::highest_run`] | a fresh session keeps the engine process (issue 1035): the highest run number of the engine's runs the module sees, which starts the count the question about an open round is put with | nothing |
 //! | [`DirectHook::usage_outside_prompts`] | the engine is reaped, before the run's usage is set | adds to the run's usage |
 //! | [`DirectHook::on_shutdown`] | the engine is gone, before the tree is committed and uploaded | nothing |
@@ -759,7 +760,8 @@ pub enum TurnVote {
     /// Issue 461: a [`TurnVote::Stop`] that the driver's own question rule goes before. At a turn end the driver honours it as a `Stop`
     /// when the run has no answer window (the request's or the stage's wait is 0), so such a run ends as it did, and when the stage does
     /// not classify as `stopped_no_changes` (a changed file, or a last answered prompt that ended `max_tokens`, `refusal`,
-    /// `max_turn_requests` or another stop, asks nothing); otherwise the driver judges the stop as it judges any (`input::assess`): it asks
+    /// `max_turn_requests` or another stop, asks nothing), unless the stage classifies as `reported_done` and a module answers
+    /// [`DirectHook::asks_to_choose`] (issue 1338); otherwise the driver judges the stop as it judges any (`input::assess`): it asks
     /// the person when questions and time are left, and otherwise the run is about to end. At the seal it is a `Stop` with these words, and the
     /// lead sentence of the question's end (the person's finish, a window nobody answered) is left out, so the detail is the module's alone.
     /// A poll ends at it as at a `Stop`.
@@ -994,6 +996,20 @@ pub trait DirectHook: Send + Sync {
     fn answered_stop(&self) -> bool {
         false
     }
+
+    /// Issue 1338: whether the stop this module handed to the question rule ([`TurnVote::StopUnlessAsked`]) asks the person to choose:
+    /// the engine's line names options. The driver then asks also after a stage that changed files, with the reason word `decision`. Read
+    /// at a turn end and when the stage is judged. Read-only and synchronous: no vote is cast and nothing changes. A module that cannot
+    /// tell says `false`; a panic switches the module off and counts as `false`.
+    fn asks_to_choose(&self) -> bool {
+        false
+    }
+
+    /// Issue 1338: the driver is about to open a question that asks the person to choose ([`Self::asks_to_choose`], the reason word
+    /// `decision`), right before its event is recorded. A module that posts what the person needs to choose (the `decisions` module and
+    /// its `decision.records` event) posts it now, so its event comes before the question whatever turn ends the modules were asked at.
+    /// Synchronous; no vote is cast. A panic switches the module off.
+    fn before_decision_question(&self) {}
 
     /// Issue 1035: the highest run number this module sees in the log of the engine process that runs now, read when a fresh
     /// session keeps that process. Read-only and synchronous, like [`Self::round_open`]: nothing is claimed and nothing of
@@ -1371,6 +1387,23 @@ impl Hooks {
             }
         });
         stop.get()
+    }
+
+    /// Whether a module says the stop it handed to the question rule asks the person to choose ([`DirectHook::asks_to_choose`], issue 1338).
+    pub fn asks_to_choose(&self) -> bool {
+        let choose = std::cell::Cell::new(false);
+        self.inner.each("asks_to_choose", |h| {
+            if h.asks_to_choose() {
+                choose.set(true);
+            }
+        });
+        choose.get()
+    }
+
+    /// Every module's [`DirectHook::before_decision_question`] (issue 1338), in the order of the set.
+    pub fn before_decision_question(&self) {
+        self.inner
+            .each("before_decision_question", |h| h.before_decision_question());
     }
 
     /// The highest run number a module sees in the log of the engine process that runs now ([`DirectHook::highest_run`],

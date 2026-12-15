@@ -225,6 +225,9 @@ export class ControlStack extends Stack {
             // PutItem covers the idempotency claim and each item of the run-start transaction.
             { Sid: "HarnessTable", Effect: "Allow", Action: ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:Query"], Resource: table },
             { Sid: "RunsByOwner", Effect: "Allow", Action: ["dynamodb:Query"], Resource: `${table}/index/GSI1` },
+            // Issue 1361: `GET /v1/admin/runs` (ham-admin runs list, operator principals only) reads the runs of every owner with one Scan of
+            // GSI1. The index holds only Run items, which the role already reads one by one with GetItem: no new data. No Scan of the table.
+            { Sid: "OperatorRunList", Effect: "Allow", Action: ["dynamodb:Scan"], Resource: `${table}/index/GSI1` },
             // ham-admin repos allow|deny and ham doctor: the entries and their listing.
             { Sid: "RepositoryAllowlist", Effect: "Allow", Action: ["dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:BatchGetItem"],
               Resource: table, Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["REPOALLOW#*"] } } },

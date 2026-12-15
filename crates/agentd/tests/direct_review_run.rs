@@ -13,7 +13,8 @@ use crate::direct_support;
 use agentd::config::Config;
 use direct_support::{CfgEdit, Direct, Opts, PROMPT};
 use harness_protocol::direct::{
-    DirectOutcome, REVIEW_COMPLETED, REVIEW_RAN, REVIEW_SKIP_OFF, REVIEW_SKIPPED, ReviewOptions,
+    DirectOutcome, REVIEW_COMPLETED, REVIEW_FAILED, REVIEW_RAN, REVIEW_SKIP_OFF, REVIEW_SKIPPED,
+    ReviewOptions,
 };
 use harness_protocol::envelope::EventType;
 use serde_json::json;
@@ -495,6 +496,110 @@ async fn i1321_no_delivered_event_at_a_count_of_zero_or_without_changes() {
             .collect();
         assert_eq!(phases, ["start", "end"], "{scenario}");
     }
+}
+
+/// The text of `path` at the head of the run's one branch in its uploaded bundle; `None` when the bundle or the file is not there.
+fn delivered_file(d: &Direct, path: &str) -> Option<String> {
+    let bundle = d.bundle_file()?;
+    let look = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(look.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(git(&["init", "-q", "--bare"]).status.success());
+    let fetched = git(&[
+        "fetch",
+        "-q",
+        "--no-tags",
+        bundle.to_str().unwrap(),
+        "+refs/heads/*:refs/heads/*",
+    ]);
+    assert!(fetched.status.success(), "{fetched:?}");
+    let shown = git(&[
+        "show",
+        &format!("refs/heads/harness/{}/direct:{path}", direct_support::RUN),
+    ]);
+    shown
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&shown.stdout).into_owned())
+}
+
+// Issue 1378: a review round that changed files and ended without a message.
+/// `review_round_edits_no_message`: the work turn of `review_round_edits` (two edits left uncommitted, "I made a start."), and a review answer
+/// that writes `docs/review.md` and ends `end_turn` with no message text. The run ends with the round's own end, `stopped_no_message`, never
+/// "reported done"; the work turn's report is kept as the message before the round, the last message is blank, and the round's record says
+/// failed with changed files, in a sentence that names the round's own end.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1378_a_review_round_that_edits_and_ends_with_no_message_ends_stopped_no_message() {
+    let d = Direct::start(Opts {
+        scenario: "review_round_edits_no_message",
+        ..opts()
+    })
+    .await;
+    d.invoke().await;
+    let sent = d.prompts_received();
+    assert_eq!(sent.len(), 2, "the round ran once: {sent:?}");
+    let s = d.summary();
+    s.validate().unwrap();
+    assert_eq!(s.outcome, DirectOutcome::StoppedNoMessage, "{:?}", s.review);
+    assert_eq!(
+        s.label,
+        "Cline stopped: it ended its turn without a message"
+    );
+    let v = serde_json::to_value(&s).unwrap();
+    assert_eq!(v["messageBeforeReview"], "I made a start.", "{v}");
+    assert!(
+        v.get("clineMessage")
+            .is_none_or(|m| m.is_null() || m.as_str().is_some_and(|m| m.trim().is_empty())),
+        "{v}"
+    );
+    let r = s.review.expect("the summary records the round");
+    assert_eq!(r.status, REVIEW_RAN);
+    assert_eq!(r.result.as_deref(), Some(REVIEW_FAILED), "{r:?}");
+    assert_eq!(r.changed_files, Some(true), "{r:?}");
+    // Root invariant 9: the file the round wrote reaches the delivered head and is counted there, as for `review_round_edits`.
+    assert_eq!(r.delivered_changed_path_count, Some(3), "{r:?}");
+    assert_eq!(
+        r.delivered_changed_paths.as_deref(),
+        Some(
+            &[
+                "docs/review.md".to_string(),
+                "src/calc.py".to_string(),
+                "tests/test_calc.py".to_string()
+            ][..]
+        ),
+        "{r:?}"
+    );
+    assert_eq!(
+        delivered_file(&d, "docs/review.md").as_deref(),
+        Some("# Review\n\npercent_change refuses a base of 0.\n"),
+        "the round's file is in the delivered head"
+    );
+    let sentence = r.sentence();
+    assert!(
+        sentence.contains("so the outcome of the run is the round's own end"),
+        "{sentence}"
+    );
+    assert!(
+        !sentence.contains("the one the turn before it had"),
+        "{sentence}"
+    );
+    let end = review_round_events(&d)
+        .into_iter()
+        .find(|v| v["phase"] == "end")
+        .expect("the round's end event");
+    assert_eq!(end["result"], REVIEW_FAILED);
+    assert!(
+        end["text"]
+            .as_str()
+            .unwrap()
+            .contains("so the outcome of the run is the round's own end"),
+        "{end}"
+    );
 }
 
 /// Issue 1321: the delivered-phase event is recorded only once the bundle of the delivered head is stored. A run whose bundle never

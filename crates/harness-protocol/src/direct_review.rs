@@ -523,13 +523,18 @@ impl DirectReview {
             s.push_str(&g);
         }
         match self.result.as_deref() {
+            Some(REVIEW_FAILED) if self.changed_files == Some(true) => {
+                // Issue 1378: a failed round that changed files keeps its own end, so the label is the round's, and the engine's message
+                // before the round predates the tree the run delivers. The sentence before this one says that the round changed files; a
+                // round can end after partial text, so it says that the round did not end with a final message.
+                s.push_str(&format!(
+                    " The round did not end with a final message from {name}, so the outcome of the run is the round's own end. {name}'s message before the round does not describe the delivered head."
+                ));
+            }
             Some(REVIEW_FAILED) => {
                 s.push_str(&format!(
                     " The round ended without a message from {name}, so the outcome of the run is the one the turn before it had."
                 ));
-                if self.changed_files == Some(true) {
-                    s.push_str(" The last message of the run is from before the round, and the round had changed files.");
-                }
             }
             Some(REVIEW_CANCELLED) => s.push_str(" You cancelled the run during the round."),
             _ => {}

@@ -3,7 +3,7 @@
 //! least one changed file, the driver sends ONE more prompt in the same session (the review prompt, with `{{base}}` and `{{facts}}` filled in),
 //! accepts the turn that follows under the rules of any turn, and records the round. These tests run the real driver over in-memory streams with a
 //! scripted engine and a paused clock. They pin: the one extra prompt and its substitutions; each case in which the round is skipped, with its
-//! reason; the label, which does not change; a round whose turn fails (the outcome of the turn before it stands); a cancel during the round; the
+//! reason; the label, which does not change; a round whose turn fails (the outcome of the turn before it stands on a tree the round did not change, and the round's own end on one it changed, issue 1378); a cancel during the round; the
 //! evidence fields; and the pure rules (the gate, the facts, the template).
 #![allow(clippy::unwrap_used)]
 
@@ -871,11 +871,19 @@ async fn a_guard_of_the_request_replaces_the_stage_guard() {
 
 // ---- a round that fails -------------------------------------------------------------------------------------------------------
 
+/// The work-tree fingerprints of a round that changed no file (issue 1378): the head moved, the tree did not, so a failed round puts the turn
+/// before it back.
+const UNCHANGED: [&str; 2] = ["a\nt1", "b\nt1"];
+
 async fn failed_round(second: Vec<Step>) -> Ran {
-    let r = run(Setup::new(vec![end_turn("Added percent_change."), second])).await;
+    let mut s = Setup::new(vec![end_turn("Added percent_change."), second]);
+    // Issue 1378: on a tree the round did not change; a failed round that changed files ends as itself (the `i1378_` tests below).
+    s.fingerprints = UNCHANGED.to_vec();
+    let r = run(s).await;
     let rec = r.end.review.as_ref().expect("a record");
     assert_eq!(rec.status, REVIEW_RAN);
     assert_eq!(rec.result.as_deref(), Some(REVIEW_FAILED), "{rec:?}");
+    assert_eq!(rec.changed_files, Some(false), "{rec:?}");
     // The outcome is the one the turn before the round had: reported done, with that turn's message.
     assert_eq!(label(&r.end, 3), DirectOutcome::ReportedDone);
     assert_eq!(r.end.raw.message, "Added percent_change.");
@@ -917,11 +925,201 @@ async fn a_round_that_runs_into_the_deadline_leaves_the_outcome_it_would_have_ha
     // 40 minutes of budget and a 20-minute guard: the round starts, and the deadline (not the silence limit) ends it.
     s.timeout_s = 40 * 60;
     s.silence_s = 100_000;
+    // Issue 1378: on a tree the round did not change.
+    s.fingerprints = UNCHANGED.to_vec();
     let r = run(s).await;
     let rec = r.end.review.as_ref().unwrap();
     assert_eq!(rec.result.as_deref(), Some(REVIEW_FAILED));
     assert_eq!(label(&r.end, 3), DirectOutcome::ReportedDone);
     assert_eq!(r.end.raw.message, "Added percent_change.");
+}
+
+// ---- a failed round that changed files (issue 1378) ------------------------------------------------------------------------------
+
+/// The work turn reports done and the round's turn is `second`, on the default setup, whose fingerprints say the round changed a file.
+fn i1378_setup(second: Vec<Step>) -> Setup {
+    Setup::new(vec![end_turn("Added percent_change."), second])
+}
+
+/// A failed round that changed files ends with its own outcome, and the work turn's message is kept as the message before the round.
+async fn i1378_changed_round_ends_as(s: Setup, outcome: DirectOutcome) -> Ran {
+    let r = run(s).await;
+    let rec = r.end.review.as_ref().expect("a record");
+    assert_eq!(rec.status, REVIEW_RAN);
+    assert_eq!(rec.result.as_deref(), Some(REVIEW_FAILED), "{rec:?}");
+    assert_eq!(rec.changed_files, Some(true), "{rec:?}");
+    assert_eq!(
+        label(&r.end, 3),
+        outcome,
+        "the round's own end: {:?} {:?}",
+        r.end.raw.watched,
+        r.end.raw.message
+    );
+    assert_eq!(
+        r.end.message_before_review.as_deref(),
+        Some("Added percent_change."),
+        "the work turn's report is kept beside the round's end"
+    );
+    // The card's end-of-round event says the outcome is the round's own end, not the turn before it.
+    let ev = review_events(&r.events);
+    let end = ev
+        .iter()
+        .find(|e| e["phase"] == "end")
+        .expect("the round's end event");
+    let text = end["text"].as_str().unwrap();
+    assert!(
+        text.contains("the outcome of the run is the round's own end"),
+        "{text}"
+    );
+    assert!(!text.contains("the one the turn before it had"), "{text}");
+    r
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1378_a_round_that_changed_files_and_ended_with_no_message_ends_stopped_no_message() {
+    let r = i1378_changed_round_ends_as(
+        i1378_setup(vec![Step::Finish("end_turn", None)]),
+        DirectOutcome::StoppedNoMessage,
+    )
+    .await;
+    assert!(
+        r.end.raw.message.trim().is_empty(),
+        "{:?}",
+        r.end.raw.message
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1378_a_round_that_changed_files_and_the_provider_failed_ends_as_the_provider_error() {
+    let r = i1378_changed_round_ends_as(
+        i1378_setup(vec![Step::ErrorWith(-32603, "Internal error")]),
+        DirectOutcome::StoppedProviderError,
+    )
+    .await;
+    assert_eq!(
+        prompts_sent(&r.received).len(),
+        2,
+        "the round never repeats"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1378_a_round_that_changed_files_and_the_engine_died_in_ends_as_the_engine_death() {
+    i1378_changed_round_ends_as(
+        i1378_setup(vec![chunk("Let me look"), Step::Die]),
+        DirectOutcome::StoppedEngineDied,
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1378_a_round_that_changed_files_and_stalled_ends_as_the_silence() {
+    i1378_changed_round_ends_as(
+        i1378_setup(vec![chunk("Let me look"), Step::Silent]),
+        DirectOutcome::StoppedSilence,
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1378_a_round_that_changed_files_and_ran_into_the_deadline_ends_as_the_timeout() {
+    let mut s = i1378_setup(vec![chunk("hmm"), Step::Silent]);
+    // 40 minutes of budget and a 20-minute guard: the round starts, and the deadline (not the silence limit) ends it.
+    s.timeout_s = 40 * 60;
+    s.silence_s = 100_000;
+    i1378_changed_round_ends_as(s, DirectOutcome::StoppedTimeout).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1378_a_round_that_changed_files_and_stopped_for_length_or_refusal_ends_as_that_stop() {
+    i1378_changed_round_ends_as(
+        i1378_setup(vec![chunk("cut"), Step::Finish("max_tokens", None)]),
+        DirectOutcome::StoppedMaxTokens,
+    )
+    .await;
+    i1378_changed_round_ends_as(
+        i1378_setup(vec![chunk("no"), Step::Finish("refusal", None)]),
+        DirectOutcome::StoppedRefusal,
+    )
+    .await;
+}
+
+/// A named way for the round's turn to fail: the steps the scripted engine plays for it.
+type Failure = (&'static str, fn() -> Vec<Step>);
+
+/// The same failures on a tree the round did not change, and on a tree the harness could not read (error fingerprints, no fingerprint): the
+/// turn before the round is put back, the run reads reported done with the work turn's message, and no second copy is kept.
+#[tokio::test(start_paused = true)]
+async fn i1378_a_failed_round_that_changed_no_file_or_an_unknown_change_keeps_reported_done() {
+    let kinds: [Failure; 4] = [
+        ("no message", || vec![Step::Finish("end_turn", None)]),
+        ("provider error", || {
+            vec![Step::ErrorWith(-32603, "Internal error")]
+        }),
+        ("engine died", || vec![chunk("Let me look"), Step::Die]),
+        ("silence", || vec![chunk("Let me look"), Step::Silent]),
+    ];
+    let trees: [(&[&'static str], Option<bool>); 3] = [
+        (&UNCHANGED, Some(false)),
+        (&["error-0", "error-1"], None),
+        (&[], None),
+    ];
+    for (kind, second) in kinds {
+        for (fingerprints, changed) in trees {
+            let mut s = i1378_setup(second());
+            s.fingerprints = fingerprints.to_vec();
+            let r = run(s).await;
+            let rec = r.end.review.as_ref().expect("a record");
+            let at = format!("{kind} on {fingerprints:?}");
+            assert_eq!(rec.result.as_deref(), Some(REVIEW_FAILED), "{at}: {rec:?}");
+            assert_eq!(rec.changed_files, changed, "{at}: {rec:?}");
+            assert_eq!(label(&r.end, 3), DirectOutcome::ReportedDone, "{at}");
+            assert_eq!(r.end.raw.message, "Added percent_change.", "{at}");
+            assert_eq!(r.end.message_before_review, None, "{at}");
+            let ev = review_events(&r.events);
+            let text = ev
+                .iter()
+                .find(|e| e["phase"] == "end")
+                .and_then(|e| e["text"].as_str())
+                .unwrap_or_default();
+            assert!(
+                text.contains("the one the turn before it had"),
+                "{at}: {text}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn i1378_after_a_failed_round_that_changed_files_no_module_is_asked() {
+    let late = LateMessage::new();
+    let mut s = i1378_setup(vec![chunk("Let me look"), Step::Die]);
+    s.hooks = vec![late.clone()];
+    let r = i1378_changed_round_ends_as(s, DirectOutcome::StoppedEngineDied).await;
+    assert_eq!(
+        prompts_sent(&r.received).len(),
+        2,
+        "no late message after a dead session"
+    );
+    assert_eq!(late.turn_ends.load(Ordering::SeqCst), 1);
+    assert_eq!(late.seals.load(Ordering::SeqCst), 1);
+}
+
+/// The put-back rule itself (`review::puts_back_turn_before`), over the three results and the three values of `changed_files`: only a failed
+/// round whose tree the harness did not see change puts the turn before back.
+#[test]
+fn i1378_the_put_back_rule_over_every_result_and_change() {
+    use agentd::direct::review::puts_back_turn_before;
+    for result in [REVIEW_COMPLETED, REVIEW_CANCELLED, REVIEW_FAILED] {
+        for changed in [Some(true), Some(false), None] {
+            let want = result == REVIEW_FAILED && changed != Some(true);
+            assert_eq!(
+                puts_back_turn_before(result, changed),
+                want,
+                "{result} {changed:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -975,6 +1173,8 @@ async fn after_a_failed_round_no_module_is_asked_and_nothing_is_sent_into_the_se
         vec![chunk("Let me look"), Step::Die],
     ]);
     s.hooks = vec![late.clone()];
+    // Issue 1378: on a tree the round did not change (`i1378_after_a_failed_round_that_changed_files_no_module_is_asked` is its twin).
+    s.fingerprints = UNCHANGED.to_vec();
     let r = run(s).await;
     assert_eq!(
         prompts_sent(&r.received).len(),

@@ -3,7 +3,8 @@
 //! merge it. This file holds everything about the round that is not the stage loop: the plan the run was given ([`ReviewPlan`]), the rule that
 //! decides whether the round runs ([`skip_reason`], pure), the facts the harness computes for the prompt ([`facts_text`], pure; [`ReviewRepo`]
 //! reads them from git) and the prompt itself ([`render`], pure). The stage loop (`driver.rs`) sends the prompt, accepts the turn that follows under
-//! the rules of any turn, puts the outcome of the turn before the round back when the round failed, and records the round in the summary.
+//! the rules of any turn, puts the outcome of the turn before the round back when the round failed without changing the work tree
+//! ([`puts_back_turn_before`], issue 1378), and records the round in the summary.
 //!
 //! The harness decides nothing about the work here: the round is a prompt, the engine's reply is its own words, and the label of the run does not
 //! change because of it (root invariant 1).
@@ -12,8 +13,8 @@ use crate::BoxFuture;
 use crate::direct::classify::{RawEnd, classify};
 use crate::workspace::git_with_env;
 use harness_protocol::direct::{
-    DEFAULT_REVIEW_PROMPT, DirectOutcome, DirectReview, REVIEW_DELIVERED_PATHS, REVIEW_PATH_CHARS,
-    REVIEW_RAN, REVIEW_RECORDS_DIR, REVIEW_SKIP_BLOCKED, REVIEW_SKIP_CANCELLED,
+    DEFAULT_REVIEW_PROMPT, DirectOutcome, DirectReview, REVIEW_DELIVERED_PATHS, REVIEW_FAILED,
+    REVIEW_PATH_CHARS, REVIEW_RAN, REVIEW_RECORDS_DIR, REVIEW_SKIP_BLOCKED, REVIEW_SKIP_CANCELLED,
     REVIEW_SKIP_FILES_UNKNOWN, REVIEW_SKIP_FORCED_STOP, REVIEW_SKIP_NO_CHANGED_FILE,
     REVIEW_SKIP_NO_TIME, REVIEW_SKIP_NOT_DONE, REVIEW_SKIP_OFF, REVIEW_SKIP_QUESTION,
     REVIEW_SKIP_STOP_MESSAGE, REVIEW_TOKEN_BASE, REVIEW_TOKEN_FACTS, ReviewMode, ReviewOptions,
@@ -157,6 +158,16 @@ pub async fn record_delivered(
     {
         rv.set_delivered(set);
     }
+}
+
+/// Issue 1378: whether a review round that ended as `result` puts the turn before it back, so that the run ends with the outcome it would
+/// have had without the round. Only a failed round does, and only when the harness did not see it change the work tree: `changed_files` is
+/// `Some(false)` (it changed no file) or `None` (the harness could not tell, and a tree it could not count keeps the label, root invariant 1).
+/// A failed round that changed files keeps its own end, so the run's outcome is the round's (no message, a provider error, a dead or silent
+/// engine, the deadline, length, refusal), and the work turn's report stays beside it as the message before the round. A completed round is
+/// the run's last turn and a cancelled one the user's stop: neither puts anything back. Pure.
+pub fn puts_back_turn_before(result: &str, changed_files: Option<bool>) -> bool {
+    result == REVIEW_FAILED && changed_files != Some(true)
 }
 
 /// Issue 1321: the payload of the round's third `review-round` progress event, phase `delivered`, which the end sequence records after

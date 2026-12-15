@@ -176,6 +176,8 @@ pub struct Brake {
     pub rule: Rule,
     /// One line that begins "The harness ended the run:" and names the rule; a quoted line of the engine stays in quotes.
     pub detail: String,
+    /// Issue 1338: the engine's own line the detail quotes, whole (the `BLOCKED:` line of `blocked-twice`); `None` for a rule that quotes none.
+    pub line: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -390,7 +392,11 @@ impl Machine {
                 detail.push('"');
             }
         }
-        let b = Brake { rule, detail };
+        let b = Brake {
+            rule,
+            detail,
+            line: quote.map(str::to_string),
+        };
         self.brake = Some(b.clone());
         Decision::Brake(b)
     }

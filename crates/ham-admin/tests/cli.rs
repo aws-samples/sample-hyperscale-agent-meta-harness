@@ -185,6 +185,9 @@ async fn version_and_help_answer_without_configuration_or_an_api_call() {
     let bare = support::scratch("admin-version-bare");
     let version = format!("ham-admin {}", env!("CARGO_PKG_VERSION"));
     let usage = "usage: ham-admin repos allow <target> | deny <target> | list";
+    // Issue 1361: the help names the run commands too, as a usage error does.
+    let runs_usage = "usage: ham-admin runs list [--tag <tag>] [--json] | runs show <runId>";
+    let help = format!("{usage}\n{runs_usage}");
     for root in [&configured, &bare] {
         for flag in ["--version", "-V"] {
             let o = admin(root, &[flag]).await;
@@ -195,7 +198,7 @@ async fn version_and_help_answer_without_configuration_or_an_api_call() {
         for flag in ["--help", "-h"] {
             let o = admin(root, &[flag]).await;
             assert_eq!(o.status.code(), Some(0), "{flag}: {}", text(&o.stderr));
-            assert_eq!(text(&o.stdout).trim_end(), usage, "{flag}");
+            assert_eq!(text(&o.stdout).trim_end(), help, "{flag}");
             assert_eq!(text(&o.stderr), "", "{flag}");
         }
     }

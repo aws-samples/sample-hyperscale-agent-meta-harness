@@ -5,7 +5,7 @@ It reads the records this repository holds (the goal card, research notes, the c
 AGENTS.md and README) and the git history, and prints one line per check:
 
   LC-1 research    .ham/research/*.md: Question, Sources, Findings with labels, Decision
-  LC-2 context     .ham/context/INDEX.md: origin, date, sha256, licence per row; hashes recompute; size caps
+  LC-2 context     .ham/context/INDEX.md: origin, date, sha256, licence per row the run added or changed; hashes recompute; size caps
   LC-3 red-first   .ham/lifecycle/red/*.txt: a failing run kept for each behavior; a test-only commit before the first code commit
   LC-4 tests-kept  no test file deleted, no skip added (a guarded NOT RUN: skip call is named), no assertions lost: with a base, none below its level
                    and none but the run's own; with none, none below the peak ("test-fix:" commits are exempt)
@@ -371,16 +371,18 @@ def check_research(root: Path, commits: list, start: int = 0) -> tuple:
 
 def table_rows(text: str) -> tuple:
     header, rows = None, []
-    for line in text.split("\n"):
+    for n, line in enumerate(text.split("\n")):
         if not line.strip().startswith("|"):
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if all(re.fullmatch(r":?-{3,}:?", c) for c in cells if c) and any(cells):
+            if rows and rows[-1][0] == n:  # a header: the line above a rule line
+                rows[-1][2] = True
             continue
         if header is None:
             header = [c.lower() for c in cells]
-        else:
-            rows.append(cells)
+        elif [c.lower() for c in cells] != header:
+            rows.append([n + 1, cells, False, line.strip()])
     return header, rows
 
 
@@ -407,32 +409,54 @@ def check_context(root: Path, commits: list, start: int = 0) -> tuple:
     absent = [k for k, i in cols.items() if i < 0]
     if absent:
         return "FAIL", "the table has no column for %s" % ", ".join(absent)
-    problems, total = [], 0
-    for cells in rows:
+    own = None
+    if start and git(root, "ls-files", index)[1]:  # with a base, a row the run did not add is a note
+        own, sha, run = set(), "-", {c.sha for c in commits} | {"-"}
+        for args in (("log", "-p", "--format=@@@%H"), ("diff", "HEAD")):
+            proc = subprocess.Popen(["git", "-C", str(root), *args, "-U0", "--no-color", "--no-ext-diff", "--", index], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)  # nosec B603: argument list, no shell; B607: git on PATH
+            for t in (raw.decode("utf-8", "replace") for raw in proc.stdout):
+                sha = t[3:].strip() if t[:3] == "@@@" else sha
+                if t[:1] == "+" and t[:3] != "+++" and sha in run:
+                    own.add(t[1:].strip())
+            proc.wait()
+            sha = "-"
+    problems, notes, bad = [], [], 0
+    for number, cells, head, line in rows:
+        found = []
         cells = cells + [""] * (len(header) - len(cells))
         origin = cells[cols["origin"]].strip("` ")
         label = origin or "(empty origin)"
         if not origin:
-            problems.append("a row has no origin")
+            found.append("a row has no origin")
         if not DATE.search(cells[cols["date"]]):
-            problems.append("%s: no date (YYYY-MM-DD)" % label)
+            found.append("%s: no date (YYYY-MM-DD)" % label)
         if not cells[cols["licence"]].strip():
-            problems.append("%s: no licence" % label)
+            found.append("%s: no licence" % label)
         digest = cells[cols["sha"]].strip("` ").lower()
         if digest != "unsaved" and not re.fullmatch(r"[0-9a-f]{64}", digest):
-            problems.append("%s: sha256 is neither 64 hex characters nor `unsaved`" % label)
+            found.append("%s: sha256 is neither 64 hex characters nor `unsaved`" % label)
         local = root / origin if origin and "://" not in origin and not origin.startswith("/") and ".." not in origin else None
         if local is not None and local.is_file():
             data = local.read_bytes()
-            total += len(data)
             if len(data) > ITEM_MAX:
-                problems.append("%s: %d bytes, over the %d-byte item cap" % (label, len(data), ITEM_MAX))
+                found.append("%s: %d bytes, over the %d-byte item cap" % (label, len(data), ITEM_MAX))
             if re.fullmatch(r"[0-9a-f]{64}", digest) and hashlib.sha256(data).hexdigest() != digest:
-                problems.append("%s: sha256 does not match the file" % label)
+                found.append("%s: sha256 does not match the file" % label)
+        if head:
+            found = ["line %d: a table header that differs from the first header" % number]
+        if own is None or line in own:
+            problems += found
+        elif found:
+            bad += 1
+            notes += found if head else ["line %d: %s" % (number, f) for f in found]
     folder = sum(p.stat().st_size for p in (root / LAYOUT.context_dir).rglob("*") if p.is_file())
     if folder > FOLDER_MAX:
         problems.append("%s holds %d bytes, over the %d-byte folder cap" % (LAYOUT.context_dir, folder, FOLDER_MAX))
-    return verdict(problems, "%d item(s), each with origin, date, sha256 and licence; hashes recompute" % len(rows))
+    ok = "%d item(s), each with origin, date, sha256 and licence; hashes recompute" % sum(not r[2] for r in rows)
+    if notes:
+        note = "note: %d inherited row(s) left as they are: %s" % (bad, "; ".join(notes))
+        ok, problems = short(ok + "; " + note), problems + [note] * bool(problems)
+    return verdict(problems, ok)
 
 
 def red_record(path: Path) -> list:

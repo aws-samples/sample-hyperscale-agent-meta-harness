@@ -1,0 +1,19 @@
+{
+  "transcripts": "writes_files",
+  "gap_ms": 300,
+  "rounds": [
+    {
+      "text": "Looked at the shared gate test.\nBLOCKED: check 4 needs your pick in .ham/decisions/unit3-pending-file.md: either allow the two-line change to the shared test/standards/gate.test.js here, or have a shared-layer run make it; then test/standards/pending/unit-3.json can be deleted.",
+      "iterations": 1
+    },
+    {
+      "text": "Wrote the decision record.\nBLOCKED: check 4 needs your pick in .ham/decisions/unit3-pending-file.md: either allow the two-line change to the shared test/standards/gate.test.js here, or have a shared-layer run make it; then test/standards/pending/unit-3.json can be deleted.",
+      "edit": {
+        "path": ".ham/decisions/unit3-pending-file.md",
+        "text": "Question: May this unit change the shared test/standards/gate.test.js?\nOptions:\n- allow: the two-line change is made here\n- shared: a shared-layer run makes it\nPick: shared\nNeeded by: 2026-12-15T09:00Z\nWithout an answer: the run leaves gate.test.js as it is\n"
+      },
+      "edit_first": false,
+      "iterations": 1
+    }
+  ]
+}

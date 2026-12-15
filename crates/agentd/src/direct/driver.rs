@@ -24,8 +24,8 @@ use crate::direct::hooks::{
 };
 use crate::direct::input::{
     Ask, AssessFacts, Assessment, DigestSource, DigestSources, InputPolicy, RunInputState,
-    ShapeCounters, StopWhy, TreeSource, Window, assess, digest, digest_for,
-    needs_input_payload_for, new_session_prompt_for, reason_word,
+    ShapeCounters, StopWhy, TreeSource, Window, assess, digest, digest_for, is_decision,
+    needs_input_payload_of, new_session_prompt_for, reason_word_of,
 };
 use crate::direct::recorder::StopContext;
 use crate::direct::retry::{
@@ -767,7 +767,8 @@ where
         last_files = files;
         // The stage that just ended was the review round's: it is judged here, once. The answer window is not asked about it (a failed round
         // must not turn into a question for the user), the modules are asked about a round that ended with a message as about any turn, and about
-        // a failed one not at all: its session may be dead or still working, and the turn before the round stands. The round never repeats.
+        // a failed one not at all: its session may be dead or still working, and the turn before the round stands unless the round changed
+        // files (issue 1378, `end_round`). The round never repeats.
         let (round_ended, round_failed) = match (round.take(), review.as_ref()) {
             (Some(r), Some(rp)) => {
                 let rec = machine.as_ref().map(|m| m.w.rec.clone());
@@ -968,11 +969,19 @@ where
                 // Issue 461: the stop a module hands to the question rule. A run that cannot ask (no answer window) ends here as for a
                 // `Stop`, and so does a stage that does not classify as `stopped_no_changes`.
                 // A run that can ask goes on to `after_stage`, which asks when its rule asks, and the seal ends the run otherwise.
+                // Issue 1338: a stop on a choice (the module's line names options, `Hooks::asks_to_choose`) asks also after a stage that
+                // changed a file and ended with a message (`reported_done`).
                 Some(TurnVote::StopUnlessAsked { detail })
                     if machine.as_ref().is_none_or(|m| m.w.policy.wait.is_zero())
-                        || classify_stage(&raw, files, collector, &inner.failover.stage)
-                            .outcome
-                            != DirectOutcome::StoppedNoChanges =>
+                        || !matches!(
+                            (
+                                classify_stage(&raw, files, collector, &inner.failover.stage)
+                                    .outcome,
+                                hooks.asks_to_choose(),
+                            ),
+                            (DirectOutcome::StoppedNoChanges, _)
+                                | (DirectOutcome::ReportedDone, true)
+                        ) =>
                 {
                     hook_stop = Some(detail);
                     break raw;
@@ -1917,9 +1926,11 @@ fn tree_part(f: &str) -> &str {
 
 /// The round's turn ended. A turn that ended with a message is the run's last turn, and its message is the run's last message. Any other end
 /// of it (the provider failed, the engine died or stalled, the deadline came, the turn had no message or ended for length) puts back the turn
-/// before the round, so the run ends with the outcome it would have had without the round. The user's cancel is the one exception: the user
-/// stopped the run, and it ends as that. When the turn before is not put back, its message (the work turn's report) is returned beside the
-/// record, so that the summary keeps it.
+/// before the round when the harness did not see the round change the work tree, so the run ends with the outcome it would have had without
+/// the round; a failed round that changed files keeps its own end, because the delivered tree is then not the one the work turn reported on
+/// (issue 1378, [`crate::direct::review::puts_back_turn_before`]). The user's cancel is the one exception: the user stopped the run, and it
+/// ends as that. When the turn before is not put back, its message (the work turn's report) is returned beside the record, so that the
+/// summary keeps it.
 async fn end_round(
     r: Round,
     rp: &ReviewPlan,
@@ -1940,9 +1951,14 @@ async fn end_round(
     } else {
         REVIEW_FAILED
     };
-    // The turn before the round: put back when the round failed; else its message is kept beside the round's end, because the run's last
-    // message is now a later turn's (protocol 1.69.0). That turn was reported done, so its message is not blank (`classify`).
-    let before = if result == REVIEW_FAILED {
+    let fp_after = tree.fingerprint().await;
+    // Whether the round changed the work tree, known before the turn before is put back: the put-back depends on it (issue 1378).
+    let changed_files = (fingerprint_known(&r.fp_before) && fingerprint_known(&fp_after))
+        .then(|| tree_part(&r.fp_before) != tree_part(&fp_after));
+    // The turn before the round: put back when the round failed and the harness did not see it change a file; else its message is kept beside
+    // the round's end, because the run's last message is now a later turn's (protocol 1.69.0), or none. That turn was reported done, so its
+    // message is not blank (`classify`).
+    let before = if crate::direct::review::puts_back_turn_before(result, changed_files) {
         *raw = RawEnd {
             watched: Watched::Done(Ok(r.done)),
             cancel_sent: false,
@@ -1953,7 +1969,6 @@ async fn end_round(
     } else {
         Some(r.message)
     };
-    let fp_after = tree.fingerprint().await;
     let after = inner.usage.total();
     // Tokens only when the engine reported something for the round; a total that did not move says nothing, it is not zero.
     // The cache reads and writes are taken the same way as the input and the output (issue 1094).
@@ -1981,8 +1996,7 @@ async fn end_round(
         reason: None,
         commit_before: r.head_before,
         commit_after: rp.repo.head().await,
-        changed_files: (fingerprint_known(&r.fp_before) && fingerprint_known(&fp_after))
-            .then(|| tree_part(&r.fp_before) != tree_part(&fp_after)),
+        changed_files,
         seconds: Some(r.started.elapsed().as_secs()),
         input_tokens,
         output_tokens,
@@ -2150,6 +2164,7 @@ impl Machine {
                 .collect(),
             run_s: self.started.elapsed().as_secs(),
             disk_full: inner.failover.stage.disk_full.clone(),
+            decision: collector.hooks().asks_to_choose(),
         }
     }
 
@@ -2365,7 +2380,8 @@ impl Machine {
             Some(classified.outcome.as_str()),
             d.files(),
             engine,
-        );
+        )
+        .for_decision(is_decision(reason, facts), engine);
         let prompt = new_session_prompt_for(
             &self.w.task,
             &why,
@@ -2423,22 +2439,18 @@ impl Machine {
             now_unix() + i64::try_from(ask.window.as_secs()).unwrap_or(i64::MAX / 4),
         );
         let evidence = self.evidence(facts, classified, inner);
+        // Issue 1338: a question on a choice comes after what the person chooses from: the modules post it now (the `decisions` module's
+        // `decision.records`), whatever turn ends they were asked at.
+        if is_decision(ask.reason, facts) {
+            collector.hooks().before_decision_question();
+        }
         // The question's event id IS the request id; it is made at the append so that no event of the run sorts between the two.
         let request_id = collector.record_needs_input_minted(|id| {
-            needs_input_payload_for(
-                id,
-                n,
-                &ask,
-                &d,
-                &evidence,
-                &expires,
-                facts.disk_full.as_ref(),
-                &plan.engine,
-            )
+            needs_input_payload_of(id, n, &ask, &d, &evidence, &expires, facts, &plan.engine)
         });
         self.log(&format!(
             "direct turn needs input: request {request_id} n={n} reason={} window={} s",
-            reason_word(ask.reason, facts.disk_full.as_ref()),
+            reason_word_of(ask.reason, facts),
             ask.window.as_secs()
         ));
         // A person is deciding: the engine's silence is not the provider's.
@@ -2471,7 +2483,7 @@ impl Machine {
         let mut record = DirectIntervention {
             n,
             request_id: request_id.clone(),
-            reason: reason_word(ask.reason, facts.disk_full.as_ref()).to_string(),
+            reason: reason_word_of(ask.reason, facts).to_string(),
             opened_at,
             closed_at: format_rfc3339(now_unix()),
             waited_s,

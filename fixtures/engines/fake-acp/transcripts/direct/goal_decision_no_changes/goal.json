@@ -1,0 +1,14 @@
+{
+  "transcripts": "gave_up_no_change",
+  "gap_ms": 300,
+  "rounds": [
+    {
+      "text": "Check 4 and S3/T1 cannot both hold.\nBLOCKED: goal check 4 (no change under dante/) contradicts S3/T1 (@metrics.initialize must be on the handlers in dante/*/main.py); the owner must choose option A (revert the two handler commits) or option B (keep them and drop check 4), see .ham/decisions/dante-handler-edits.md",
+      "iterations": 1
+    },
+    {
+      "text": "BLOCKED: goal check 4 (no change under dante/) contradicts S3/T1 (@metrics.initialize must be on the handlers in dante/*/main.py); the owner must choose option A (revert the two handler commits) or option B (keep them and drop check 4), see .ham/decisions/dante-handler-edits.md",
+      "iterations": 1
+    }
+  ]
+}

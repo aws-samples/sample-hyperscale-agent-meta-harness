@@ -229,7 +229,7 @@ const OPT_WATCH_NO_DOWNLOAD: &str = "Follow the run in lines until it ends and d
 const OPT_WATCH_ONCE: &str = "Read the run once, print the line a follow prints first and return with the exit code of the run's state; nothing is downloaded. With --json the line is the run's state as JSON, with the time and number of its newest saved copy and the turns of each agent.";
 const OPT_STALL_WINDOW: &str = "Set the minutes with no changed file in the checkout after which the stall rule ends this run, from 1 to 240; the default is run.stall_window_minutes, then the stage's own value (20 minutes unless an operator changed it). Needs the goal loop.";
 const OPT_COMMAND_GRACE: &str = "Set the minutes a running command may hold this run with no changed file in the checkout, from 0 to 1440, counted from the later of the last changed file and the start of the newest command; twice this from the last changed file ends the run whatever runs, and 0 looks for no running command. The default is run.command_grace_minutes, then the stage's own value (120 minutes unless an operator changed it). The stall window stays as it is. Needs the goal loop.";
-const OPT_SILENCE: &str = "Set the minutes the engine may go without any output in this run before the harness cancels the prompt, from 1 to 60; the engine's own limit on one silent model request is this less 120 seconds. The default is run.silence_minutes, then the stage's own value (15 minutes unless an operator changed it). A stage that predates it refuses the start.";
+const OPT_SILENCE: &str = "Set the minutes the engine may go without any output in this run before the harness cancels the prompt, from 1 to 60; the engine's own limit on one silent model request is this less 120 seconds, never below 60 seconds. The default is run.silence_minutes, then the stage's own value (15 minutes unless an operator changed it). A stage that predates it refuses the start.";
 const OPT_JSON: &str =
     "Print one JSON object per line instead of text; accepted with every command.";
 const SETTINGS: &str = "List settings and values with ham config, and trace their sources with ham config show. Change one with ham config set <key> <value>, or open ~/.config/ham/config.toml with ham config edit. Read the reference with ham config docs, and view the settings of a coding engine with ham engine <name> show.";
@@ -336,6 +336,8 @@ const OPT_UPDATE_WAIT: &str = "Before an update that deploys, wait at most this 
 const ABOUT_LIFECYCLE: &str = "Use ham lifecycle init <dir> to write AGENTS.md and .agents/skills/ into <dir>. Use ham lifecycle story <file> to see which parts of a story for a run are missing: goal, acceptance criteria, test criteria, edge cases and what must not change. The check is advice: it exits 0 whatever the story lacks, sends nothing and never blocks a start.";
 const OPT_LIFECYCLE_KIRO: &str = "Also link .kiro/skills to .agents/skills.";
 
+const ENV_NONCE: &str = "A value of your own, 1 to 64 visible ASCII characters, in place of the random one of each start, so the same start gets the same Idempotency-Key. A new start takes a new value: only a resend of the same start uses the same one.";
+
 /// The targets of a start line, as option rows.
 const TARGETS: [(&str, &str); 3] = [
     ("--repo cc:<name>", TARGET_REPO),
@@ -406,6 +408,18 @@ fn exit_rows() -> Vec<(String, &'static str)> {
     ]
 }
 
+/// The variables of the environment the top help lists (issue 1370): the nonce of a start, with the sentence of a safe resend.
+fn environment_rows() -> Vec<(String, String)> {
+    vec![(
+        "HAMH_IDEMPOTENCY_NONCE".to_string(),
+        format!(
+            "{ENV_NONCE} {} {}",
+            crate::request::resend_safe_sentence(),
+            crate::request::RESEND_LIMIT
+        ),
+    )]
+}
+
 /// The usage screen of `ham --help`.
 pub fn top_text() -> String {
     let mut o = String::from("Usage:\n");
@@ -439,6 +453,10 @@ pub fn top_text() -> String {
     }
     o.push_str("\nSettings:\n");
     paragraph(&mut o, 2, SETTINGS);
+    o.push_str("\nEnvironment:\n");
+    let env = environment_rows();
+    let env: Vec<(String, &str)> = env.iter().map(|(l, t)| (l.clone(), t.as_str())).collect();
+    rows(&mut o, 2, &env);
     o.push_str("\nExit codes:\n");
     rows(&mut o, 2, &exit_rows());
     paragraph(&mut o, 2, EXIT_NOTE);

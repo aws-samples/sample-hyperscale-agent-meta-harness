@@ -1,0 +1,36 @@
+# EVIDENCE: calc run 01K5ZQ4T8M3N6P7R9S0V1W2X3Y
+
+| Field | Value |
+| --- | --- |
+| Run | `01K5ZQ4T8M3N6P7R9S0V1W2X3Y` |
+| Repository | `calc` |
+| Base | `3d46de4705080fc2f4d8c14e1671d3371cf8d62b` |
+| Head | `02df2a42ae81cae4685e68ee622c69cb893c8275` |
+| Pull request | none |
+| Outcome | Cline reported done |
+| Cline stop reason | `end_turn` |
+| Model | us.anthropic.claude-opus-5-5 |
+| Rules | none |
+| Wall time | 1m 1s |
+| Delivered from | final bundle |
+
+## Objective
+
+> Fix the findings of the review.
+
+## Cline's last message
+
+> Check 4: Done. See the finding table in my previous message.
+
+## What the harness did
+
+The harness hosted the session, scanned the commits for secrets and packaged this zip. It ran no test and made no judgment on the work.
+
+## Contents
+
+- `src/`: `git archive` of `02df2a42ae81cae4685e68ee622c69cb893c8275`, verbatim (in-tree export attributes are ignored)
+- `repo.bundle`: full history of `refs/heads/harness/01K5ZQ4T8M3N6P7R9S0V1W2X3Y`
+- `evidence/`: the run's evidence objects
+- `RISK.md`: the advisory risk report of this change: the eight dimensions and the hard stops, by the policy of the base commit
+- `evidence/risk.json`: the same report as data, with the signals behind each floor
+- `MANIFEST.sha256`: SHA-256 of every other file, `sha256sum -c` format

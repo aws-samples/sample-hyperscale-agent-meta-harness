@@ -336,7 +336,7 @@ pub fn view_json(v: &RunView) -> Value {
             .collect();
         o.insert("memoryNotices".into(), Value::Array(notices));
     }
-    // Issue 1369: how many entries of `memoryNotices` the view dropped, only when it dropped any.
+    // Issue 1369: how many memory notices the view dropped (the notices its dropped entries stood for), only when it dropped any.
     if let (true, Some(o)) = (v.memory_notices_dropped > 0, out.as_object_mut()) {
         o.insert(
             "memoryNoticesDropped".into(),
@@ -693,14 +693,10 @@ impl InputMemo {
         // What the run said about the memory of its session machine (a command the memory guard ended, a crossing at which
         // it ended nothing, a guard that is off) is told once for each notice, in event order and in the worker's own sentences, each
         // on a line of its own, so that no sentence and no command is cut.
-        // Issue 1369: the notices the view dropped are said once, before the ones it keeps; a folded entry adds one line with its count,
-        // its last time and the lowest MiB left when it grew after it was printed.
-        if v.memory_notices_dropped > 0
-            && self
-                .shown
-                .insert(format!("memory-dropped:{}", v.memory_notices_dropped))
-        {
-            out.push(memory_dropped_line(v.memory_notices_dropped));
+        // Issue 1369: that the view keeps only the newest notices is said once per watch, when it first drops one, before the ones it
+        // keeps; a folded entry adds one line with its count, its last time and the lowest MiB left when it grew after it was printed.
+        if v.memory_notices_dropped > 0 && self.shown.insert("memory-dropped".to_string()) {
+            out.push(MEMORY_DROPPED_LINE.to_string());
         }
         for n in &v.memory_notices {
             if self.shown.insert(format!("memory:{}", n.event_id)) {
@@ -1116,14 +1112,10 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
     })
 }
 
-/// Issue 1369: the sentence of line mode for memory notices the run view dropped.
-pub fn memory_dropped_line(dropped: u32) -> String {
-    if dropped == 1 {
-        "1 older memory notice of this run is not shown.".to_string()
-    } else {
-        format!("{dropped} older memory notices of this run are not shown.")
-    }
-}
+/// Issue 1369: the sentence of line mode, printed once per watch, when the run view has dropped memory notices: it says what the view
+/// keeps, since a live watch may already have printed the notices that were dropped. The JSON view's `memoryNoticesDropped` carries the
+/// count.
+pub const MEMORY_DROPPED_LINE: &str = "The run view keeps only the newest memory notices of this run; older ones are no longer in it.";
 
 /// Issue 1369: the sentence of line mode for a folded entry of memory notices: how many, until when, and the lowest MiB left.
 pub fn memory_fold_line(n: &ham_core::notice::MemoryNotice) -> String {

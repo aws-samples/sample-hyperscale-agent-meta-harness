@@ -334,7 +334,7 @@ pub async fn main_with(args: &[String]) -> i32 {
     };
     // Issue 1269: a `--repo cc:<name>` start or check that names no backend and follows no run goes to the backend whose allowlist holds it. Such a
     // start is not aimed by `aim`: the allowlists are read first, so neither `default_backend` nor its customer-content declaration is asked for
-    // until no backend holds the repository (review of run D1268). Every other command is aimed by `aim` as before.
+    // until no backend holds the repository (issue 1269). Every other command is aimed by `aim` as before.
     let placed = placed_repo(&inv.command, &api, flags.backend.is_some(), kind).cloned();
     let aimed = match &placed {
         Some(repo) => placed_by_repo(&api, repo, flags.customer_content).await,
@@ -409,7 +409,7 @@ async fn placed_by_repo(
     })
 }
 
-/// Review of run D1268 (issue 1269): whether a refused check names a reason the start answers with 422 `repo-not-allowed` (the stage's
+/// Issue 1269: whether a refused check names a reason the start answers with 422 `repo-not-allowed` (the stage's
 /// allowlist, `allowlist` and `allowlist-target`, or its rule of repository names, `repo-names`): the refusals after which the start names the
 /// other backends whose allowlist holds the repository, so the check names them too (issue 1268).
 fn refused_for_repo(answer: &harness_protocol::api::v1::StartCheckResponse) -> bool {
@@ -1502,6 +1502,19 @@ async fn cmd_start_direct(
         }
         Err(e) => {
             let code = fail(format!("POST /v1/direct/runs: {e}"));
+            // Issue 1370: the client's own tries all ended in an answer it retries, so the stage may have made the run; the value this start
+            // used makes a resend from another `ham` process send the same key.
+            if e.is_retryable() {
+                let line = match ham_core::request::unrepeatable_flag(&resolved.args) {
+                    Some(flag) => ham_core::request::uncertain_unrepeatable_line(flag),
+                    // A model or engine that the line and config.toml did not choose is named, so another `ham` sends the same request.
+                    None => ham_core::request::uncertain_start_line_pinned(
+                        &nonce,
+                        resolved.resend_pins().as_deref(),
+                    ),
+                };
+                eprintln!("{line}");
+            }
             // A stage whose model list lacks a model this client lists is named, with its version, under the service's message.
             if let Some(line) = crate::api::older_backend_note(&e, &request) {
                 eprintln!("ham: {line}");

@@ -1,5 +1,6 @@
 //! `/v1` handler behind the public API Gateway: the caller is the IAM
-//! principal from the request context, and every run route checks it against the run's owner.
+//! principal from the request context, and every run route under `/v1/runs/` checks it against the run's owner (the operator's read
+//! of every run, `GET /v1/admin/runs` and `GET /v1/admin/runs/{runId}`, checks the operator principals instead; issue 1361).
 //! `direct` and `direct_models` are the direct run's `POST /v1/direct/runs` and its static model list
 //! (`engine/catalog/models.json`); `controls` holds the cancel of a run and the answer to a stuck run's question (`input` holds the pieces of that answer that need no store); `cost` prices a run's token usage (W10) for
 //! `GET /v1/runs/{runId}`, and `costs` sums it over the caller's runs by run, model and day for `GET /v1/costs` (issue 21). `chat_events` reads a run's events forward or from the end (`tail`, `before`) with the user's answers;

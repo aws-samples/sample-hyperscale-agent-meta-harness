@@ -50,6 +50,16 @@ pub const AKID: &str = "AKIDTESTONLY";
 pub const SECRET: &str = "test-secret-not-a-key";
 pub const TOKEN: &str = "test-session-token-value";
 pub const ME: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
+/// Issue 1361: a second test-only identity, a caller outside the stage's operator pattern (a coordinator that starts runs from a verifier
+/// machine under a role of its own). Not an AWS key.
+pub const AKID_VERIFIER: &str = "AKIDTESTVERIFIER";
+/// The verifier's role session: [`ME`]'s account, another role.
+pub fn verifier() -> String {
+    let (account, _) = ME
+        .split_once(":assumed-role/")
+        .expect("ME is a role session");
+    format!("{account}:assumed-role/verifier/coordinator")
+}
 /// The model of a direct run that sets none: Claude Sonnet 5.5, the default of `engine/catalog/models.json`.
 pub const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 
@@ -450,6 +460,36 @@ impl Store for Mem {
             return Ok((rows, more.then(|| (start + page).to_string())));
         }
         Ok((out, None))
+    }
+    /// Issue 1361: the operator's Scan of GSI1: the Run items of every owner in the index's own order (by owner, then id; not by time),
+    /// in pages of [`Mem::runs_page`] (every run in one page when it is 0), with a cursor `<caller>|<offset>` that names the caller it was
+    /// issued to; a cursor of another caller is refused, as the real store refuses one.
+    async fn scan_runs(
+        &self,
+        caller: &str,
+        next: Option<&str>,
+    ) -> Result<(Vec<RunItem>, Option<String>), StoreError> {
+        let mut all: Vec<RunItem> = self.inner.lock().unwrap().runs.values().cloned().collect();
+        all.sort_by(|a, b| {
+            (&a.owner_principal_arn, &a.run_id).cmp(&(&b.owner_principal_arn, &b.run_id))
+        });
+        let start = match next {
+            None => 0,
+            Some(t) => {
+                let (who, at) = t.rsplit_once('|').ok_or(StoreError::BadCursor)?;
+                if who != caller {
+                    return Err(StoreError::BadCursor);
+                }
+                at.parse::<usize>().map_err(|_| StoreError::BadCursor)?
+            }
+        };
+        let page = match self.runs_page.load(Ordering::SeqCst) {
+            0 => all.len(),
+            n => n,
+        };
+        let rows: Vec<RunItem> = all.iter().skip(start).take(page).cloned().collect();
+        let end = start + rows.len();
+        Ok((rows, (end < all.len()).then(|| format!("{caller}|{end}"))))
     }
     async fn events(
         &self,
@@ -1639,6 +1679,27 @@ impl Mem {
     pub fn run_ids(&self) -> Vec<String> {
         self.inner.lock().unwrap().runs.keys().cloned().collect()
     }
+
+    /// Issue 1361: a finished run of `owner`, created at `created_at` with the start tags `tags` and the prompt `prompt`, as the start of
+    /// another caller would have left its Run item and root Goal. Returns the run id.
+    pub fn plant_run(&self, owner: &str, created_at: &str, tags: &[&str], prompt: &str) -> String {
+        let id = self.ulid();
+        let run: RunItem = serde_json::from_value(json!({
+            "runId": id, "ownerPrincipalArn": owner, "promptSha256": sha256_hex(prompt.as_bytes()),
+            "target": {"mode": "s3-only"}, "status": "complete", "phase": "green",
+            "enginePolicyVersion": 1, "createdAt": created_at, "version": 3, "startTags": tags
+        }))
+        .unwrap();
+        let goal: GoalItem = serde_json::from_value(json!({
+            "runId": id, "objective": prompt, "requirements": [], "specSha256": "", "acceptanceSha256": "",
+            "status": "complete", "phase": "green", "version": 1
+        }))
+        .unwrap();
+        let mut g = self.inner.lock().unwrap();
+        g.runs.insert(id.clone(), run);
+        g.goals.insert(id.clone(), goal);
+        id
+    }
 }
 
 fn unix_now() -> u64 {
@@ -1894,6 +1955,7 @@ impl Fake {
         let signature = verify(method.as_str(), &uri, &lower, &body);
         let caller = match &signature {
             Ok(akid) if akid == AKID => Some(ME.to_string()),
+            Ok(akid) if akid == AKID_VERIFIER => Some(verifier()),
             _ => None,
         };
         let v1_path = path
@@ -2355,7 +2417,7 @@ pub fn verify(
         return Err("request time is more than 5 minutes off".into());
     }
     let secret = match *akid {
-        AKID => SECRET,
+        AKID | AKID_VERIFIER => SECRET,
         other => return Err(format!("unknown access key {other}")),
     };
     let token = h.get("x-amz-security-token").cloned();

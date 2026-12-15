@@ -119,6 +119,8 @@ fn a_round_that_was_skipped_or_failed_says_so_in_one_sentence() {
     );
     let mut failed = ran();
     failed.result = Some(REVIEW_FAILED.into());
+    // Issue 1378: a failed round on a tree it did not change puts the turn before back (`i1378_` below has the changed tree).
+    failed.changed_files = Some(false);
     let text = md(Some(failed));
     assert!(
         text.contains("the outcome of the run is the one the turn before it had"),
@@ -178,6 +180,51 @@ fn i1083_the_message_before_the_round_has_its_own_section_before_the_last_messag
         find("## Review round"),
     );
     assert!(a < a2 && a2 < b && b < c, "{text}");
+}
+
+// ---- a failed round that changed files (issue 1378) ------------------------------------------------------------------------------
+
+/// The summary of a run whose review round changed files and ended without a message: the outcome is the round's own end, the work turn's
+/// report is the message before the round, and there is no last message. EVIDENCE.md shows the label, both message sections and the round's
+/// sentence, which says the outcome is the round's own end and that the message before the round does not describe the delivered head.
+#[test]
+fn i1378_evidence_of_a_failed_round_that_changed_files_shows_its_own_end_and_the_older_report() {
+    let mut failed = ran();
+    failed.result = Some(REVIEW_FAILED.into());
+    let mut direct = evidence(Some(failed.clone()));
+    direct.outcome = DirectOutcome::StoppedNoMessage;
+    direct.label = DirectOutcome::StoppedNoMessage.label().into();
+    direct.cline_message = None;
+    direct.message_before_review = Some("Yes, the goal is complete.".into());
+    let text = render_evidence(&PackageRequest {
+        run_id: RUN.into(),
+        repo: "hamh-e2e-python-calc-20260925".into(),
+        base_sha: None,
+        judged_base_sha: None,
+        head_sha: HEAD.into(),
+        objective: "Add percent_change(a, b)".into(),
+        target: Default::default(),
+        workflow_files: false,
+        pr_url: None,
+        direct,
+    });
+    let find = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s:?} in {text}"));
+    find("| Outcome | Cline stopped: it ended its turn without a message |");
+    let (a, b, c, d) = (
+        find("## Cline's message before the review round\n\n> Yes, the goal is complete.\n"),
+        find("## Cline's last message\n\nCline left no final message.\n"),
+        find("## Review round"),
+        find(
+            "The round did not end with a final message from Cline, so the outcome of the run is the round's own end. Cline's message before the round does not describe the delivered head.",
+        ),
+    );
+    assert!(a < b && b < c && c < d, "{text}");
+    assert!(text.contains(&failed.sentence()), "{text}");
+    assert!(!text.contains("the one the turn before it had"), "{text}");
+    assert!(
+        !text.contains("| Outcome | Cline reported done |"),
+        "{text}"
+    );
 }
 
 #[test]

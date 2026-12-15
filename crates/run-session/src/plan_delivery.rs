@@ -188,6 +188,10 @@ pub struct EvidenceFile {
     /// [`text::OBJECTIVE_MAX_CHARS`]; the packager reads this to mark a quote that holds fewer. Absent in a record written before the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objective_chars: Option<u64>,
+    /// Issue 1344: the engine's earlier messages, read from the run's stored conversation ([`crate::earlier`]). Absent for a run with no
+    /// stored conversation and in a record written before the member; never in the plan's answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_messages: Option<crate::earlier::EarlierMessages>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1240,6 +1244,12 @@ where
                 objective_chars: Some(
                     u64::try_from(request.prompt.chars().count()).unwrap_or(u64::MAX),
                 ),
+                earlier_messages: crate::earlier::best_effort(
+                    deps,
+                    run_id,
+                    &crate::earlier::quoted(summary.as_ref(), turn.as_ref()),
+                )
+                .await,
             };
             let body = serde_json::to_vec_pretty(&file)
                 .map_err(|e| RunSessionError::Invalid(format!("evidence/direct.json: {e}")))?;

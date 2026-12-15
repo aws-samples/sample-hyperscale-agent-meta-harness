@@ -369,12 +369,19 @@ fn encode_token(owner: &str, lek: &Item) -> Result<String, StoreError> {
 }
 
 fn decode_token(owner: &str, token: &str) -> Result<Item, StoreError> {
+    decode_page_token(owner, token, true)
+}
+
+/// The `LastEvaluatedKey` of a token issued to `caller`. `key_is_callers`: the key must name the caller as its owner too, as every key of
+/// the caller's own list does; a key of the operator's scan of every owner (issue 1361) names the owner of the page's last row instead, so
+/// only the caller it was issued to is checked there.
+fn decode_page_token(caller: &str, token: &str, key_is_callers: bool) -> Result<Item, StoreError> {
     let bytes = URL_SAFE_NO_PAD
         .decode(token)
         .map_err(|_| StoreError::BadCursor)?;
     let t: PageToken = serde_json::from_slice(&bytes).map_err(|_| StoreError::BadCursor)?;
     let key_owner = t.k.get("ownerPrincipalArn").map(String::as_str);
-    if t.o != owner || key_owner != Some(owner) {
+    if t.o != caller || key_owner.is_none() || (key_is_callers && key_owner != Some(caller)) {
         return Err(StoreError::BadCursor);
     }
     for required in ["PK", "SK", "createdAt"] {
@@ -789,6 +796,40 @@ impl Store for DynamoStore {
             .collect();
         let next = match out.last_evaluated_key {
             Some(lek) if !lek.is_empty() => Some(encode_token(owner, &lek)?),
+            _ => None,
+        };
+        Ok((runs, next))
+    }
+
+    /// Issue 1361: one Scan of index GSI1, at most [`RUNS_PAGE`] items. GSI1 is sparse on `ownerPrincipalArn`, which only Run items carry,
+    /// so the page holds Run items of every owner and nothing else; the role may Scan that index and not the table.
+    async fn scan_runs(
+        &self,
+        caller: &str,
+        next: Option<&str>,
+    ) -> Result<(Vec<RunItem>, Option<String>), StoreError> {
+        let start = next
+            .map(|t| decode_page_token(caller, t, false))
+            .transpose()?;
+        let out = self
+            .client
+            .scan()
+            .table_name(&self.table)
+            .index_name("GSI1")
+            .limit(RUNS_PAGE)
+            .set_exclusive_start_key(start)
+            .send()
+            .await
+            .map_err(unavailable)?;
+        // As in the owner's list: a Run item that does not parse (an older shape) is skipped so it cannot hide the rest.
+        let runs = out
+            .items
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|item| serde_dynamo::from_item::<_, RunItem>(item).ok())
+            .collect();
+        let next = match out.last_evaluated_key {
+            Some(lek) if !lek.is_empty() => Some(encode_token(caller, &lek)?),
             _ => None,
         };
         Ok((runs, next))

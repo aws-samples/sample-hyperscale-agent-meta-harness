@@ -443,6 +443,8 @@ mod i1360_say_after_seal;
 
 mod i1369_memory_watch;
 
+mod i1370_uncertain_start;
+
 mod i21_costs_cli;
 
 mod i277v_other_vendor_start;

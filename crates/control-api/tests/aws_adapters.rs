@@ -2162,3 +2162,90 @@ async fn dnew_r45bfixfixfix_a_take_back_the_table_does_not_answer_is_unavailable
         .unwrap_err();
     assert!(matches!(e, StoreError::Unavailable(_)), "{e:?}");
 }
+
+/// Issue 1361: the operator's list is one Scan of index GSI1 (only Run items carry its key), at most 100 items a page, never a Scan of the
+/// table; its `nextToken` round-trips the `LastEvaluatedKey`, whose owner is the last row's, and is bound to the caller it was issued to.
+#[tokio::test]
+async fn i1361_scan_runs_scans_gsi1_a_page_at_a_time_and_binds_the_token_to_the_caller() {
+    let other = "arn:aws:sts::111122223333:assumed-role/verifier/coordinator";
+    let page1 = format!(
+        r#"{{"Items": [{{"PK": {{"S": "RUN#{RUN}"}}, "SK": {{"S": "META"}}, "runId": {{"S": "{RUN}"}},
+        "ownerPrincipalArn": {{"S": "{other}"}}, "promptSha256": {{"S": "x"}}, "target": {{"M": {{"mode": {{"S": "s3-only"}}}}}},
+        "status": {{"S": "active"}}, "phase": {{"S": "planning"}}, "enginePolicyVersion": {{"N": "1"}},
+        "createdAt": {{"S": "2026-09-25T20:00:00Z"}}, "version": {{"N": "1"}}}}, {{"PK": {{"S": "RUN#x"}}}}],
+        "LastEvaluatedKey": {{"PK": {{"S": "RUN#{RUN}"}}, "SK": {{"S": "META"}}, "ownerPrincipalArn": {{"S": "{other}"}},
+        "createdAt": {{"S": "2026-09-25T20:00:00Z"}}}}}}"#
+    );
+    let r = replay(vec![(200, &page1), (200, r#"{"Items": []}"#)]);
+    let s = ddb(&r);
+    let (runs, next) = s.scan_runs(OWNER, None).await.unwrap();
+    assert_eq!(runs.len(), 1, "a Run item that does not parse is skipped");
+    assert_eq!(runs[0].owner_principal_arn, other);
+    let token = next.unwrap();
+    assert!(!token.contains('"'), "opaque token: {token}");
+    let (runs, next) = s.scan_runs(OWNER, Some(&token)).await.unwrap();
+    assert!(runs.is_empty());
+    assert_eq!(next, None);
+    let b = bodies(&r);
+    assert_eq!(b[0]["TableName"], "hamh-live-harness");
+    assert_eq!(b[0]["IndexName"], "GSI1");
+    assert_eq!(b[0]["Limit"], 100);
+    for no in [
+        "ExclusiveStartKey",
+        "FilterExpression",
+        "KeyConditionExpression",
+        "Segment",
+    ] {
+        assert!(b[0].get(no).is_none(), "{no}: {}", b[0]);
+    }
+    assert_eq!(
+        b[1]["ExclusiveStartKey"],
+        json!({"PK": {"S": format!("RUN#{RUN}")}, "SK": {"S": "META"}, "ownerPrincipalArn": {"S": other},
+               "createdAt": {"S": "2026-09-25T20:00:00Z"}})
+    );
+    let targets: Vec<String> = r
+        .actual_requests()
+        .map(|q| {
+            q.headers()
+                .get("x-amz-target")
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        ["DynamoDB_20120810.Scan", "DynamoDB_20120810.Scan"]
+    );
+
+    // A token made up, a token of another caller and a token of the maintainers' own list are refused before any call.
+    let (_, Some(owners)) = ddb(&replay(vec![(200, &page1.replace(other, OWNER))]))
+        .list_runs(OWNER, None)
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let r = replay(vec![]);
+    for (caller, bad) in [
+        (OWNER, "not base64 !!".to_string()),
+        (OWNER, "e30".to_string()),
+        (
+            "arn:aws:sts::111122223333:assumed-role/Admin/someone",
+            token.clone(),
+        ),
+    ] {
+        assert_eq!(
+            ddb(&r).scan_runs(caller, Some(&bad)).await.unwrap_err(),
+            StoreError::BadCursor,
+            "{caller} {bad}"
+        );
+    }
+    // The maintainers' own list token names the same caller and a whole key: the scan takes it as a start, which reads no other caller's page.
+    assert!(
+        ddb(&replay(vec![(200, r#"{"Items": []}"#)]))
+            .scan_runs(OWNER, Some(&owners))
+            .await
+            .is_ok()
+    );
+    assert_eq!(r.actual_requests().count(), 0);
+}

@@ -366,7 +366,8 @@ pub struct RunView {
     /// `notice::MAX_MEMORY_NOTICES`. They are in `notices` too. The run screen shows them in the conversation; `ham watch` prints
     /// these, each once by its event, and its JSON view carries them as `memoryNotices`.
     pub memory_notices: Vec<crate::notice::MemoryNotice>,
-    /// Issue 1369: how many entries of `memory_notices` the view dropped to keep the newest `notice::MAX_MEMORY_NOTICES`.
+    /// Issue 1369: how many memory notices the view dropped to keep the newest `notice::MAX_MEMORY_NOTICES` entries: the notices each
+    /// dropped entry stood for (its `count`), not the entries.
     pub memory_notices_dropped: u32,
     /// Issue 885: what the run said about a message of the user, in event order and in the worker's own sentences: a `/now` message
     /// that could not interrupt and goes out after the turn, and a message the engine took and did not read. The newest
@@ -1396,8 +1397,9 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 }
                 _ => {
                     if v.memory_notices.len() >= crate::notice::MAX_MEMORY_NOTICES {
-                        v.memory_notices.remove(0);
-                        v.memory_notices_dropped = v.memory_notices_dropped.saturating_add(1);
+                        let gone = v.memory_notices.remove(0);
+                        v.memory_notices_dropped =
+                            v.memory_notices_dropped.saturating_add(gone.count);
                     }
                     v.memory_notices.push(crate::notice::MemoryNotice {
                         event_id: n.event_id.clone(),

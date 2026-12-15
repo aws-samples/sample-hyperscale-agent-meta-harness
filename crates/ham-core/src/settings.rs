@@ -2089,7 +2089,7 @@ pub static ROWS: [Row; 72] = [
                 unit: "minutes",
             },
             "Silence limit",
-            "Minutes the engine may go without any output before the harness cancels the prompt and tries again; a model that thinks for a long time needs more. The engine's own limit on one silent model request is this value less 120 seconds: 60 minutes give 3,480 seconds. Unset, a run gets the stage's value, 15 minutes unless the person who runs the stage changed it. --silence-minutes sets it for one run. A stage that predates the key refuses a start with it set, and ham names the key. A run that ham resume or /retry starts keeps the limit of the run it comes from.",
+            "Minutes the engine may go without any output before the harness cancels the prompt and tries again; a model that thinks for a long time needs more. The engine's own limit on one silent model request is this value less 120 seconds, never below 60 seconds: 60 minutes give 3,480 seconds, and 1 or 2 minutes give 60 seconds. Unset, a run gets the stage's value, 15 minutes unless the person who runs the stage changed it. --silence-minutes sets it for one run. A stage that predates the key refuses a start with it set, and ham names the key. A run that ham resume or /retry starts keeps the limit of the run it comes from.",
         )
     },
 ];

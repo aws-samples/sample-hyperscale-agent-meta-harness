@@ -21,7 +21,7 @@ use crate::ops::Deps;
 use crate::ports::{Blobs, Res, SearchWrite, Store};
 use ham_core::runsearch::{BodyBuilder, Coverage, chat_sk, owner_pk, pieces_of_chunk};
 use ham_core::transcript::{
-    Edge, FIRST_SEQ, MAX_CHUNK_OBJECT_BYTES, MAX_PREFIX_KEYS, boundary_hole, chunk_edge,
+    Chunk, Edge, FIRST_SEQ, MAX_CHUNK_OBJECT_BYTES, MAX_PREFIX_KEYS, boundary_hole, chunk_edge,
     decode_chunk, record_hole_before, seq_of_key, transcript_prefix,
 };
 use harness_core::refusal::redact;
@@ -96,39 +96,8 @@ where
         builder.add_answer(&redact(&answer));
     }
 
-    // The chunk keys, in order, with the sizes the listing shows.
-    let prefix = transcript_prefix(run_id);
-    let mut chunks: Vec<(u64, String, u64)> = Vec::new();
-    let mut after: Option<String> = None;
-    let mut examined = 0usize;
-    let mut all_read = true;
-    loop {
-        let room = limits.max_keys.saturating_sub(examined).min(1000);
-        if room == 0 {
-            all_read = false;
-            break;
-        }
-        let page = deps.blobs.list(&prefix, after.as_deref(), room).await?;
-        for obj in &page.objects {
-            examined += 1;
-            after = Some(obj.key.clone());
-            if let Some(seq) = seq_of_key(run_id, &obj.key) {
-                chunks.push((seq, obj.key.clone(), obj.size));
-            }
-        }
-        if !page.truncated || page.objects.is_empty() {
-            break;
-        }
-    }
-
-    // The chunk numbers run from the first chunk without a hole; a run that does not has lost chunks the index cannot see.
-    let mut next_seq = FIRST_SEQ;
-    for (seq, _, _) in &chunks {
-        if *seq != next_seq {
-            all_read = false;
-        }
-        next_seq = seq.saturating_add(1);
-    }
+    // The chunk keys, in order, with the sizes the listing shows; `all_read` is false when the listing did not see them all.
+    let (chunks, mut all_read) = list_chunks(deps, run_id, limits).await?;
 
     // The newest chunks fill the tail of the body, then the oldest fill the head; the middle is left out when both are full.
     let started = Instant::now();
@@ -223,6 +192,73 @@ where
     })
 }
 
+/// The chunk keys of the run's transcript, in key order, as `(number, key, listed size)`, and whether the listing saw them all: false
+/// when the key cap ended the listing or a chunk number is missing (a hole, or a first chunk above zero), which are chunks no reader can
+/// see. Keys under the prefix that are not chunk keys are left out. Issue 1344: `crate::earlier` lists the same way.
+pub(crate) async fn list_chunks<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    limits: &IndexLimits,
+) -> Res<(Vec<(u64, String, u64)>, bool)>
+where
+    B: Blobs,
+{
+    let prefix = transcript_prefix(run_id);
+    let mut chunks: Vec<(u64, String, u64)> = Vec::new();
+    let mut after: Option<String> = None;
+    let mut examined = 0usize;
+    let mut all_read = true;
+    loop {
+        let room = limits.max_keys.saturating_sub(examined).min(1000);
+        if room == 0 {
+            all_read = false;
+            break;
+        }
+        let page = deps.blobs.list(&prefix, after.as_deref(), room).await?;
+        for obj in &page.objects {
+            examined += 1;
+            after = Some(obj.key.clone());
+            if let Some(seq) = seq_of_key(run_id, &obj.key) {
+                chunks.push((seq, obj.key.clone(), obj.size));
+            }
+        }
+        if !page.truncated || page.objects.is_empty() {
+            break;
+        }
+    }
+    // The chunk numbers run from the first chunk without a hole; a run that does not has lost chunks the reader cannot see.
+    let mut next_seq = FIRST_SEQ;
+    for (seq, _, _) in &chunks {
+        if *seq != next_seq {
+            all_read = false;
+        }
+        next_seq = seq.saturating_add(1);
+    }
+    Ok((chunks, all_read))
+}
+
+/// One chunk, decoded with the whole-chunk checks of the read route; `None` when it could not be read (listed or found over
+/// [`MAX_CHUNK_OBJECT_BYTES`], gone, a failed read, not a valid chunk). Issue 1344: `crate::earlier` reads with it too.
+pub(crate) async fn read_chunk<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    seq: u64,
+    key: &str,
+    size: u64,
+) -> Option<Chunk>
+where
+    B: Blobs,
+{
+    if size > MAX_CHUNK_OBJECT_BYTES as u64 {
+        return None;
+    }
+    let bytes = deps
+        .blobs
+        .get_bounded(key, MAX_CHUNK_OBJECT_BYTES)
+        .await
+        .ok()??;
+    decode_chunk(&bytes, seq).ok()
+}
+
 /// What one chunk gives the index.
 struct ChunkRead {
     /// The searchable pieces, not yet redacted: the body redacts the joined text.
@@ -242,15 +278,7 @@ async fn read_pieces<S, T, M, R, B, P>(
 where
     B: Blobs,
 {
-    if size > MAX_CHUNK_OBJECT_BYTES as u64 {
-        return None;
-    }
-    let bytes = deps
-        .blobs
-        .get_bounded(key, MAX_CHUNK_OBJECT_BYTES)
-        .await
-        .ok()??;
-    let chunk = decode_chunk(&bytes, seq).ok()?;
+    let chunk = read_chunk(deps, seq, key, size).await?;
     Some(ChunkRead {
         whole: record_hole_before(&chunk, None).is_none(),
         edge: chunk_edge(&chunk),

@@ -6,6 +6,30 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.71] - 2026-12-14
+
+### Added
+
+- The Environment section of `ham --help` lists `HAMH_IDEMPOTENCY_NONCE`, which you can set to a value of 1 to 64 visible ASCII characters. If every try of a start ends with HTTP 429 or 5xx, a dropped connection or a timeout, `ham` prints the value the start used after the failure line and tells you to resend the same start with it set. If the model and engine came from `HAMH_MODEL`, the stage's list or a default rather than the start command or `config.toml`, the printed line also gives `--model <id> --engine <name>` to add so another `ham` uses the same model and engine. Resending with that value returns the run if the stage made one and starts no second one. A start with `--every` without `--start-at` or with `--ref` is a new request each time, so `ham` points to `ham runs` instead of printing a value. Standard output and the exit code are unchanged.
+
+- In the zip, `EVIDENCE.md` quotes the engine's earlier messages after its last message, oldest first, so references to them can be checked in the zip. The messages come from the run's stored conversation when delivery is planned, and `evidence/direct.json` keeps them as `earlierMessages`. The section leaves out the last message and the message before the review round, and keeps the newest messages that fit in 200,000 characters total. If older messages do not fit or part of the conversation cannot be read, one line says so and points to the whole conversation in `ham watch <runId>`. With no stored conversation, the record and `EVIDENCE.md` are unchanged.
+
+### Changed
+
+- A goal-loop run with `--input-wait` above 0 asks you to choose when Cline ends two rounds in a row with the same `BLOCKED:` line naming options, even after file changes. The line can name a decision record for the run, two labels such as `option A` and `option B`, or a choice with `either` and `or`. The question says `decision`, its card is titled "Cline asks you to choose", and `ham decisions` lists the record while the run waits; its reason code stays `no_changes`. An answer sent with `ham say` reaches Cline in the same session and the loop goes on. The run ends as before when a `BLOCKED:` line has no options, there is no answer window, you finish the run or nobody answers in time.
+
+- In `ham watch --json`, `memoryNoticesDropped` counts the notices represented by dropped run-view entries instead of counting the entries themselves. Each folded entry adds its own notice count. In line mode, `ham watch` prints once per watch: "The run view keeps only the newest memory notices of this run; older ones are no longer in it."
+
+- When the memory guard cannot read the engine's memory, it uses every reading it has to name the holder using the most memory and ends nothing. If that holder is a group of processes that earlier commands left to process 1, the notice says: "Processes that earlier commands left to process 1 hold the most, but the memory of Cline could not be read at this look, so the harness ended nothing." The guard ends such a group only at a check that reads the engine's memory.
+
+### Fixed
+
+- Memory notices that report nothing was ended now fold into one run-view entry when their holder and conclusion sentence match. This applies to every holder, including shared memory (`Shmem`). Previously, changing MiB figures for memory-backed folders kept shared memory notices in separate entries.
+
+- When the review round fails after changing files, the run ends with the round's own outcome, such as "Cline stopped: it ended its turn without a message", not "Cline reported done". `EVIDENCE.md` says Cline's last report predates the round and does not describe the delivered head, and the pull request description quotes it under "Cline's message before the review round". Before, the failed round put the work turn back, so the run read "Cline reported done" for a tree no report described. If the failed round changed no files or the harness could not tell whether it did, the run still keeps the previous turn's outcome.
+
+- Lifecycle pack 1.30.0 limits the self-check's `LC-2` to the context-index rows the run added or changed. Problems in rows from earlier runs go into one note that never fails the check. A header line that matches the first header is skipped wherever it appears, and a different header is a problem of its own. Before, a run that built on earlier records could fail `LC-2` on an inherited row until someone edited it. `ham rules init` replaces an unedited copy of the earlier check texts and keeps an edited one.
+
 ## [5.70] - 2026-12-14
 
 ### Changed

@@ -183,6 +183,8 @@ mod i1355_run_silence;
 
 mod i1359_whole_wall_time;
 
+mod i1344_earlier_messages;
+
 mod i277v_chain;
 
 mod i524g_codex_words;

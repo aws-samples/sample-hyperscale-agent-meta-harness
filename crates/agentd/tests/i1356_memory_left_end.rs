@@ -539,9 +539,54 @@ fn i1356_a_left_chain_is_never_ended_at_a_look_that_could_not_read_the_engine() 
     let m = &notices(&r.rec)[0]["memoryGuard"];
     assert_eq!(m["what"], "not_ended");
     assert!(m["engineMib"].is_null(), "{m}");
-    assert_ne!(m["holder"], "left", "{m}");
+    // Issue 1356: the holder is the one the look's own figures give; only the end of the left chain waits for the engine's figure.
+    assert_eq!(m["holder"], "left", "{m}");
     assert_eq!(r.activity.take_left_ends(), Vec::<String>::new());
 }
+
+/// Issue 1356: at a look that could not read the engine's memory, a left chain that holds the most is named as the holder, nothing is
+/// ended, and the card says why in a conclusion of its own: the engine's memory could not be read, so the harness ended nothing.
+#[test]
+fn i1356_an_unread_engine_names_the_left_holder_ends_nothing_and_says_why() {
+    let root = machine(901, true, 61_000);
+    std::fs::write(
+        root.join(ENGINE.to_string()).join("status"),
+        "Name:\tmade up\nUid:\t901\t901\t901\t901\n",
+    )
+    .unwrap();
+    let (mut g, r) = guard(&root, Some(reaper(&root)));
+    assert_eq!(g.tick(), Tick::NotEnded { said: true });
+    assert!(r.signals.lock().unwrap().is_empty());
+    let n = &notices(&r.rec)[0];
+    let m = &n["memoryGuard"];
+    assert_eq!(
+        m["holder"], "left",
+        "TRIGGER PRESENT: the look's figures name the left chain, the holder names another: {m}"
+    );
+    let lines: Vec<&str> = m["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "The session machine is running out of memory and has 700 MiB left.",
+            "Of 64000 MiB, Cline holds an unread amount, its commands nothing and the worker 40 MiB.",
+            "Processes that earlier commands left to process 1 hold 61003 MiB; the largest is `bash` (pid 500) with 61003 MiB.",
+            "Shared memory (Shmem) holds 100 MiB and process memory (AnonPages) 62000 MiB.",
+            MEMORY_UNREAD_LEFT_HELD,
+            &format!("`ham pull {RUN} --snapshot` downloads the latest copy."),
+        ],
+        "{m}"
+    );
+    for line in &lines {
+        assert!(line.chars().count() <= LINE_CHARS, "{line}");
+    }
+}
+
+const MEMORY_UNREAD_LEFT_HELD: &str = "Processes that earlier commands left to process 1 hold the most, but the memory of Cline could not be read at this look, so the harness ended nothing.";
 
 #[test]
 fn i1356_the_program_of_a_left_chain_is_redacted_in_every_sentence_member_and_log_field() {

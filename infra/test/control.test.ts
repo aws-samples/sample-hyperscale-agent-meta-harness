@@ -645,7 +645,7 @@ describe("control stack", () => {
       .find((r) => r.RoleName === "hamh-direct-control-api");
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     expect(stmts.map((x: any) => x.Sid).sort()).toEqual([
-      "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OwnLogs",
+      "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OperatorRunList", "OwnLogs",
       "PresignArtifacts", "ReadModelQuotas", "ReadQuotaUse", "ReadRunRequests", "ReadSessionQuotas", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
       "RunsByOwner", "SnapshotDownload", "StartRun", "TagRunUploads", "Tracing", "UpdateQueue", "UploadRunFiles", "VerifyRouteLadder",
     ]);

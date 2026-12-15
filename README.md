@@ -773,7 +773,7 @@ It wins over `download_dir`, followed by the current directory.
 | `run.watch_session` | `ham config set run.watch_session <name>`; `--session <name>` on one start wins | Not set | The watch session every run you start joins when the stage accepts it (a start, `ham continue` and a follow-up of the terminal app), so `ham watch --session <name>` reports the run even when it ended before the watch started. 1 to 64 lower-case letters, digits, `.`, `_` and `-`, the first a letter or a digit. Unset, a run joins a session only with `--session`. |
 | `run.allowed_models` | `ham config set run.allowed_models opus,sonnet` | none | The models your runs may use (ids or aliases separated by commas, stored as full ids). A start on a model off the list is refused, a run never moves to a model off the list when one fails, and `ham say --model` refuses a model off the list, each in one sentence that names the model and the list. Nothing set allows every model. |
 | `run.delivery_workflow_files` | `ham config set run.delivery_workflow_files true` (or `false`) | Off | On, the pull request of your next runs takes files under `.github/workflows/`, and its description and `EVIDENCE.md` name each one; off, such a change ends the run blocked. A root `buildspec.yml` stays refused either way. The stage setting `HAMH_DELIVERY_WORKFLOW_FILES=on` turns the same thing on for every run of a backend. A run that `ham resume` or `/retry` starts keeps the setting of the run it comes from. |
-| `run.silence_minutes` | `ham config set run.silence_minutes 60`; `--silence-minutes <minutes>` for one run | The stage's value (900 seconds unless the stage sets `HAMH_PROVIDER_SILENCE_S`) | Minutes the engine may go without any output before the harness cancels the prompt; the engine's own limit on one silent model request is this less 120 seconds. 1 to 60. Unset, the run keeps the stage's value. A stage that predates the key refuses a start with it set, and ham names the key. The change applies from the next run. |
+| `run.silence_minutes` | `ham config set run.silence_minutes 60`; `--silence-minutes <minutes>` for one run | The stage's value (900 seconds unless the stage sets `HAMH_PROVIDER_SILENCE_S`) | Minutes the engine may go without any output before the harness cancels the prompt; the engine's own limit on one silent model request is this less 120 seconds, never below 60 seconds. 1 to 60. Unset, the run keeps the stage's value. A stage that predates the key refuses a start with it set, and ham names the key. The change applies from the next run. |
 | `HAMH_NOTIFY` | Environment variable | Off | Set to `1`, `true` or `on` for a terminal notification when a run waits for you and the window is not in front. When it is set it wins over the config key `ui.notify`; when it is unset, `ui.notify` decides. |
 | `HAMH_NO_DEPRECATION_NOTICES` | Environment variable | Notices on | You set `HAMH_NO_DEPRECATION_NOTICES=1` to silence every compatibility notice. The variable wins over the file. The change applies at the next start of `ham`. |
 | `HAMH_OPEN_COMMAND` | Environment variable | `open` on macOS, `xdg-open` on Linux | The program the `o` key runs to open a link. It gets the link as its one argument. No shell reads it. |
@@ -917,6 +917,9 @@ Another identity receives HTTP 403 `not-an-operator`.
 You use `ham-admin repos allow cc:<name>` to add an entry.
 You use `ham-admin repos deny cc:<name>` to remove an entry.
 You use `ham-admin repos list` to print the entries.
+You use `ham-admin runs list` to print every run of the stage, of every owner, newest first: one line per run with its id, status, creation time, owner and start tags. `--tag <tag>` keeps the runs whose start tags hold the tag exactly, and `--json` prints `{"runs": [...]}`. The filter reads the tags a run was started with; a tag added later with a tag edit is not read.
+You use `ham-admin runs show <runId>` to print one run's detail as JSON, whoever owns the run.
+These two are reads. Cancel, resume and every other change of a run stay with the identity that started it, also for the operator.
 The command `ham-admin --version` prints `ham-admin <version>`.
 
 The command `ham-admin` reads the same `config.toml` as `ham` for the stage endpoint `apiEndpoint`, Region and AWS profile.
@@ -942,6 +945,7 @@ When you give `--profile` to `./setup.sh`, setup stores that profile for you.
 ```bash
 ham-admin repos allow cc:hamh-e2e-demo
 ham-admin repos list
+ham-admin runs list --tag project:demo
 ```
 
 #### Close the laptop, then collect the result

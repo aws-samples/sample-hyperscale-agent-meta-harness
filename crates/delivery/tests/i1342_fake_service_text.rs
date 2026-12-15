@@ -900,3 +900,28 @@ async fn d1342fixfix_a_type_after_the_name_is_no_finding_of_the_defaults_either(
         );
     }
 }
+
+/// Issue 1342, what keeping `refresh` out costs: the name class bans `r` before `e` anywhere in the name, so a service name such as
+/// `REDSHIFT_API` (also `REKOGNITION_API`, `RESOURCE_API`, `REQUEST_API`) is not allowed and an API operation name under it is judged by
+/// the generic rule: a finding, as the rules file's comment and the user guide say. A guard of that limit; the name is built from parts.
+#[tokio::test]
+async fn i1342_an_api_operation_name_under_a_name_with_r_before_e_is_still_a_finding() {
+    let name = format!("{}{}_{}", "RED", "SHIFT", "API");
+    // The API operation value of issue 1342's tests, which the default rules flag and the allowlist lets through under `EC2_API`.
+    let op = api_name();
+    let w = world();
+    let path = API_TEST;
+    let line = format!("{name} = \"{op}\"\n");
+    let text = flagged_by_the_defaults(&w.root, path, &["generic-api-key"], || line.clone());
+    println!("TRIGGER PRESENT: the default rules flag the API operation name under {name}");
+    assert_eq!(
+        w.commit_scan(&[(path, &text)]).await,
+        vec![("generic-api-key".to_string(), path.to_string())],
+        "an API operation name under {name} is a finding of the commit scan"
+    );
+    assert_eq!(
+        w.outgoing_scan(&text).await,
+        vec!["generic-api-key".to_string()],
+        "an API operation name under {name} is a finding of the outgoing scan"
+    );
+}

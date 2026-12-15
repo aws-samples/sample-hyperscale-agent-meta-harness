@@ -43,6 +43,9 @@ fn sha(c: char) -> String {
 enum Ends {
     /// The slice's deadline with time left: committed, bundled, uploaded; turn-complete says `handoff`. `head` is the commit it ends on.
     Handoff(String),
+    /// Issue 1378: a handoff whose slice ended in a review round that changed files and failed at the deadline: the summary's last message
+    /// is the round's partial text, and the work turn's message is `messageBeforeReview`.
+    HandoffAfterFailedRound(String),
     /// Reported done.
     Done(String),
     /// The last slice's deadline: the same end as a handoff, without the flag.
@@ -209,7 +212,7 @@ impl Lambdas for SliceWorld {
             .pop_front()
             .expect("the script has an end for every slice");
         let end_kind = match &end {
-            Ends::Handoff(_) => EndKind::Handoff,
+            Ends::Handoff(_) | Ends::HandoffAfterFailedRound(_) => EndKind::Handoff,
             _ => EndKind::Other,
         };
         let now = self.mem.now_ms();
@@ -228,6 +231,20 @@ impl Lambdas for SliceWorld {
                 self.mem
                     .put_summary_t(n, &summary_n(n, DirectOutcome::StoppedTimeout, &head));
                 Wait::Success(turn_complete(n, "stopped_timeout", &head, more_time))
+            }
+            Ends::HandoffAfterFailedRound(head) => {
+                assert_eq!(body["slice"]["last"], json!(false), "slice {n} hands over");
+                self.mem.set_now_ms(now + (engine_s + END_S) * 1000);
+                self.mem.put_bundle_t(n);
+                let mut v =
+                    serde_json::to_value(summary_n(n, DirectOutcome::StoppedTimeout, &head))
+                        .unwrap();
+                v["clineMessage"] = json!("Let me look at the");
+                v["messageBeforeReview"] = json!("Worked on pct(a, b).");
+                v["review"] = json!({"status": "ran", "result": "failed", "changedFiles": true});
+                self.mem
+                    .put_summary_t(n, &serde_json::from_value(v).unwrap());
+                Wait::Success(turn_complete(n, "stopped_timeout", &head, true))
             }
             Ends::Done(head) => {
                 self.mem.set_now_ms(now + 300_000);
@@ -1476,4 +1493,28 @@ async fn b842_b841_the_session_that_starts_for_a_lost_one_keeps_the_copy_interva
         "one event says that session 1 was lost: {lost:?}"
     );
     assert_eq!(mem.run().status, GoalStatus::Complete);
+}
+
+/// Issue 1378: a slice whose review round changed files and failed at its deadline hands the run over (it has time left), and the next slice's
+/// brief is the work turn's message (`messageBeforeReview`), not the round's partial text.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1378_after_a_failed_review_round_the_next_slice_is_briefed_with_the_work_turns_message() {
+    let (a, b) = (sha('a'), sha('b'));
+    let mem = seeded(4_500);
+    let mut w = SliceWorld::new(
+        &mem,
+        vec![
+            Ends::HandoffAfterFailedRound(a.clone()),
+            Ends::Done(b.clone()),
+        ],
+    );
+    let out = walk(&direct_definition(), input(), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert_eq!(count(&out.trace, "StartSession"), 2, "{:?}", out.trace);
+    let bodies = mem.invocations();
+    assert_eq!(
+        bodies[1]["slice"]["brief"],
+        json!("Worked on pct(a, b)."),
+        "TRIGGER PRESENT: the brief is the failed round's partial text"
+    );
 }

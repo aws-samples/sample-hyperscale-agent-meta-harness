@@ -339,3 +339,42 @@ async fn i1167_the_first_prompt_of_a_second_slice_hides_the_base64_form_of_the_s
     );
     assert!(p.contains("The login used <redacted>."), "{p}");
 }
+
+/// Issue 1378: a review round that changed files and ran into the deadline of a slice that is not the last ends `stopped_timeout`, so the
+/// slice hands the run over: the run has time left. The work turn of `review_round_edits_no_message` ends with "I made a start." and the
+/// round writes `docs/review.md`; the engine is stepped (`FAKE_ACP_STEP_FILE`) so that the round's answer never comes and the deadline ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1378_a_slice_whose_review_round_changed_files_and_failed_at_its_deadline_hands_over() {
+    let steps = common::scratch("i1378-round-deadline").join("engine-steps");
+    // The work turn's six messages and the round's tool call and edit; the round's answer (message 9) waits for the test.
+    std::fs::write(&steps, "8\n").unwrap();
+    let mut d = Direct::start(Opts {
+        scenario: "review_round_edits_no_message",
+        engine_env: vec![("FAKE_ACP_STEP_FILE", steps.display().to_string())],
+        edit_cfg: Some(Box::new(|cfg: &mut agentd::config::Config| {
+            cfg.direct.review_round = true;
+            cfg.direct.review_guard = std::time::Duration::from_secs(60);
+        })),
+        timeout_s: 90,
+        ..Opts::default()
+    })
+    .await;
+    d.req.slice = slice(false);
+    let (_, resp) = d.invoke().await;
+    assert_eq!(resp.outcome, TurnOutcome::TimedOut, "{resp:?}");
+    let s = d.summary();
+    let r = s.review.clone().expect("the summary records the round");
+    assert_eq!(r.result.as_deref(), Some("failed"), "{r:?}");
+    assert_eq!(r.changed_files, Some(true), "{r:?}");
+    assert_eq!(s.outcome, DirectOutcome::StoppedTimeout, "{:?}", s.review);
+    assert_eq!(
+        s.message_before_review.as_deref(),
+        Some("I made a start."),
+        "the work turn's message is kept"
+    );
+    assert_eq!(
+        d.aws.complete()[0].handoff,
+        Some(true),
+        "the service is told to start the next slice"
+    );
+}

@@ -1656,7 +1656,7 @@ fn route_arms(source: &str) -> Vec<String> {
 }
 
 /// Routes that name no run and read nothing of anyone's: they have no ownership to walk.
-const NOT_RUN_SCOPED: [(&str, &str); 7] = [
+const NOT_RUN_SCOPED: [(&str, &str); 9] = [
     (
         "GET /v1/direct/models",
         "the model list is the same for every caller",
@@ -1672,6 +1672,14 @@ const NOT_RUN_SCOPED: [(&str, &str); 7] = [
     (
         "POST /v1/admin/repos",
         "an operator edits the allowlist; tests/handler.rs holds the operator tests",
+    ),
+    (
+        "GET /v1/admin/runs",
+        "an operator lists every owner's runs, read-only; tests/i1361_admin_runs.rs holds the i1361_ operator tests",
+    ),
+    (
+        "GET /v1/admin/runs/{id}",
+        "an operator reads any owner's run, read-only; tests/i1361_admin_runs.rs holds the i1361_ operator tests",
     ),
     (
         "GET /v1/whoami",

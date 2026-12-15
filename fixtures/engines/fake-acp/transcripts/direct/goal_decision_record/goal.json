@@ -1,0 +1,39 @@
+{
+  "transcripts": "writes_files",
+  "gap_ms": 300,
+  "rounds": [
+    {
+      "text": "Wrote the decision record.\nBLOCKED: check 4 needs your pick in .ham/decisions/unit3-pending-file.md: either allow the two-line change to the shared test/standards/gate.test.js here, or have a shared-layer run make it; then test/standards/pending/unit-3.json can be deleted.",
+      "edit": {
+        "path": ".ham/decisions/unit3-pending-file.md",
+        "text": "Question: May this unit change the shared test/standards/gate.test.js?\nOptions:\n- allow: the two-line change is made here\n- shared: a shared-layer run makes it\nPick: shared\nNeeded by: 2026-12-15T09:00Z\nWithout an answer: the run leaves gate.test.js as it is\n"
+      },
+      "edit_first": true,
+      "iterations": 2
+    },
+    {
+      "text": "BLOCKED: check 4 needs your pick in .ham/decisions/unit3-pending-file.md: either allow the two-line change to the shared test/standards/gate.test.js here, or have a shared-layer run make it; then test/standards/pending/unit-3.json can be deleted.",
+      "iterations": 1
+    },
+    {
+      "text": "Made the two-line change, as you allowed.",
+      "tools": [
+        {
+          "title": "run_commands: npm test",
+          "kind": "execute"
+        }
+      ],
+      "edit": {
+        "path": "test/standards/gate.test.js",
+        "text": "// The shared gate test, with the two-line change the owner allowed.\nmodule.exports = { pending: [] };\n"
+      },
+      "edit_first": true,
+      "iterations": 3
+    },
+    {
+      "text": "Goal marked complete.",
+      "complete": "the gate test change is made",
+      "iterations": 2
+    }
+  ]
+}

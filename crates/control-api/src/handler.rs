@@ -19,9 +19,9 @@ pub use ham_core::run_index::RunIndexItem;
 pub use ham_core::runtag::dynamo::{Av, UpdateSpec};
 use harness_protocol::api::ApiError;
 use harness_protocol::api::v1::{
-    ArtifactView, DownloadUrlResponse, ListArtifactsResponse, ListReposResponse, RepoAdminAction,
-    RepoAdminRequest, RepoAdminResponse, RepoAllowView, RunDetail, RunLinks, RunSummary,
-    WhoAmIResponse,
+    ArtifactView, DownloadUrlResponse, ListArtifactsResponse, ListReposResponse, ListRunsResponse,
+    RepoAdminAction, RepoAdminRequest, RepoAdminResponse, RepoAllowView, RunDetail, RunLinks,
+    RunSummary, WhoAmIResponse,
 };
 use harness_protocol::common::is_ulid;
 use harness_protocol::envelope::Envelope;
@@ -171,6 +171,21 @@ pub trait Store: Send + Sync {
         owner: &str,
         next: Option<&str>,
     ) -> impl Future<Output = Result<(Vec<RunItem>, Option<String>), StoreError>> + Send;
+    /// Issue 1361: one page of the runs of every owner (`GET /v1/admin/runs`, operator principals only), in the order the store hands them
+    /// out: one Scan of index GSI1, which holds only Run items. The page token is bound to `caller` as [`Store::list_runs`] binds its own;
+    /// a token of another caller is [`StoreError::BadCursor`]. Defaults to `NotSetUp`: a store without the scan lists no stage runs.
+    fn scan_runs(
+        &self,
+        caller: &str,
+        next: Option<&str>,
+    ) -> impl Future<Output = Result<(Vec<RunItem>, Option<String>), StoreError>> + Send {
+        let _ = (caller, next);
+        async {
+            Err(StoreError::NotSetUp(
+                "this store cannot list the runs of every owner".into(),
+            ))
+        }
+    }
     /// One shard's events after the cursor, in `eventId` order.
     fn events(
         &self,
@@ -1148,6 +1163,9 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         (["v1", "models"], "GET") => models(),
         (["v1", "repos"], "GET") => list_repos(deps).await,
         (["v1", "admin", "repos"], "POST") => admin_repos(&req, &caller, deps).await,
+        // Issue 1361: the operator's read-only view of every run of the stage; every other route keeps per-caller isolation.
+        (["v1", "admin", "runs"], "GET") => admin_list_runs(&req, &caller, deps).await,
+        (["v1", "admin", "runs", id], "GET") => admin_get_run(id, &caller, deps).await,
         (["v1", "whoami"], "GET") => json(
             200,
             &WhoAmIResponse {
@@ -1179,7 +1197,9 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             ]
             | ["v1", "tags", "edit"]
             | ["v1", "prompt-help"]
-            | ["v1", "admin", "repos"],
+            | ["v1", "admin", "repos"]
+            | ["v1", "admin", "runs"]
+            | ["v1", "admin", "runs", _],
             _,
         ) => not_allowed(method),
         _ => not_found("no such route"),
@@ -1253,21 +1273,75 @@ fn allow_refusal(r: &RepoAdminRequest, names: &RepoNames) -> Option<String> {
     }
 }
 
+/// The 403 `not-an-operator` for a caller that no `OPERATOR_PRINCIPALS` pattern covers, or `None` for an operator. `command` names the
+/// `ham-admin` command in the refusal. Every `/v1/admin/` route asks it before it reads or writes anything.
+fn operator_refusal<S, B, E>(command: &str, caller: &str, deps: &Deps<S, B, E>) -> Option<Reply> {
+    if deps.operators.iter().any(|p| principal_matches(p, caller)) {
+        return None;
+    }
+    Some(error(
+        403,
+        "not-an-operator",
+        &format!(
+            "ham-admin {command} needs an operator principal ({}); the caller is {caller}",
+            deps.operators.join(", ")
+        ),
+    ))
+}
+
+/// `GET /v1/admin/runs` (`ham-admin runs list`, issue 1361): one page of the runs of every owner of the stage, each row with its owner, for
+/// operator principals only. Read-only. The page comes from one Scan of index GSI1 in the store's own order, not by time: the client
+/// follows every page and sorts. `nextToken` is bound to the caller, as on `GET /v1/runs`.
+async fn admin_list_runs<S: Store, B: Blobs, E: Execution>(
+    req: &V1Request,
+    caller: &str,
+    deps: &Deps<S, B, E>,
+) -> Reply {
+    if let Some(refused) = operator_refusal("runs", caller, deps) {
+        return refused;
+    }
+    let token = req.query.get("nextToken").map(String::as_str);
+    match deps.store.scan_runs(caller, token).await {
+        Ok((runs, next_token)) => json(
+            200,
+            &ListRunsResponse {
+                runs: runs.into_iter().map(run_summary).collect(),
+                next_token,
+            },
+        ),
+        Err(StoreError::BadCursor) => error(400, "bad-request", "nextToken is not valid"),
+        Err(e) => unavailable(&e, "retry"),
+    }
+}
+
+/// `GET /v1/admin/runs/{runId}` (`ham-admin runs show`, issue 1361): the `RunDetail` that `GET /v1/runs/{runId}` gives the run's owner, for
+/// operator principals only, whoever owns the run. Read-only: the run's writes stay with its owner. A malformed or unknown id is 404.
+async fn admin_get_run<S: Store, B: Blobs, E: Execution>(
+    run_id: &str,
+    caller: &str,
+    deps: &Deps<S, B, E>,
+) -> Reply {
+    if let Some(refused) = operator_refusal("runs", caller, deps) {
+        return refused;
+    }
+    if !is_ulid(run_id) {
+        return not_found(&format!("no run {run_id}"));
+    }
+    match deps.store.get_run(run_id).await {
+        Ok(Some(run)) => run_detail(run_id, run, deps).await,
+        Ok(None) => not_found(&format!("no run {run_id}")),
+        Err(e) => unavailable(&e, "retry"),
+    }
+}
+
 /// `POST /v1/admin/repos` (`ham-admin repos allow|deny`): operator principals only.
 async fn admin_repos<S: Store, B: Blobs, E: Execution>(
     req: &V1Request,
     caller: &str,
     deps: &Deps<S, B, E>,
 ) -> Reply {
-    if !deps.operators.iter().any(|p| principal_matches(p, caller)) {
-        return error(
-            403,
-            "not-an-operator",
-            &format!(
-                "ham-admin repos needs an operator principal ({}); the caller is {caller}",
-                deps.operators.join(", ")
-            ),
-        );
+    if let Some(refused) = operator_refusal("repos", caller, deps) {
+        return refused;
     }
     let r: RepoAdminRequest = match parse_body("RepoAdminRequest", &req.body) {
         Ok(r) => r,
@@ -1396,6 +1470,16 @@ async fn get_run<S: Store, B: Blobs, E: Execution>(
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, "retry"),
     };
+    run_detail(run_id, run, deps).await
+}
+
+/// The `RunDetail` of a run already read: what `GET /v1/runs/{runId}` answers its owner and `GET /v1/admin/runs/{runId}` an operator
+/// (issue 1361), from one place so the two bodies cannot drift.
+async fn run_detail<S: Store, B: Blobs, E: Execution>(
+    run_id: &str,
+    run: RunItem,
+    deps: &Deps<S, B, E>,
+) -> Reply {
     let goal = match deps.store.get_root_goal(run_id).await {
         Ok(g) => g,
         Err(e) => return unavailable(&e, "retry"),

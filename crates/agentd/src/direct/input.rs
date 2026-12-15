@@ -162,6 +162,9 @@ pub struct AssessFacts {
     /// The stage ended on error -32603 while the session disk was short: the cause with its numbers
     /// (`StageFacts::disk_full`). The question that follows offers a message and the end, and no fresh session or other model.
     pub disk_full: Option<crate::direct::disk::DiskFull>,
+    /// Issue 1338: a module's stop asks the person to choose (`Hooks::asks_to_choose`: the goal loop's `BLOCKED:` line names options). The
+    /// stop is then judged as a stop that changed no file (`no_changes`, the same actions), and the question says `decision`.
+    pub decision: bool,
 }
 
 /// What to do about a stop.
@@ -247,6 +250,11 @@ pub fn reason_of(c: &Classified, f: &AssessFacts) -> Option<NeedsInputReason> {
     use NeedsInputReason as R;
     let detail = c.detail.as_deref().unwrap_or("");
     match c.outcome {
+        // Issue 1338: a module's stop on a choice the engine named, after a turn that ended with a message (a changed file or none). There
+        // is no event reason for it: the question names it itself ([`reason_word_of`], [`needs_input_payload_of`]). The stop that changed
+        // no file is the nearest of the existing reasons (a message that waits for the person, answered in the same session), and its
+        // actions are the ones offered.
+        O::ReportedDone | O::StoppedNoChanges if f.decision => Some(R::NoChanges),
         O::ReportedDone
         | O::StoppedByUser
         | O::StoppedSetupFailed
@@ -1236,6 +1244,73 @@ pub fn reason_word(
         || reason_code(reason),
         crate::direct::disk::DiskFull::reason_word,
     )
+}
+
+/// Issue 1338: the reason word of a question on a choice the engine named ([`AssessFacts::decision`]). It rides on
+/// [`NeedsInputReason::NoChanges`], as `disk_full` rides on the provider error: a reader that does not know it shows the event's title and
+/// question.
+pub const DECISION_REASON: &str = "decision";
+
+/// Whether a question of `reason` on the facts `f` is the question on a choice (issue 1338).
+pub fn is_decision(reason: NeedsInputReason, f: &AssessFacts) -> bool {
+    f.decision && reason == NeedsInputReason::NoChanges
+}
+
+/// The reason word of a question on the facts `f`: [`DECISION_REASON`] for a stop on a choice (issue 1338), else [`reason_word`].
+pub fn reason_word_of(reason: NeedsInputReason, f: &AssessFacts) -> &'static str {
+    if is_decision(reason, f) {
+        DECISION_REASON
+    } else {
+        reason_word(reason, f.disk_full.as_ref())
+    }
+}
+
+/// [`needs_input_payload_for`] on the facts `f`. For a stop on a choice (issue 1338) the body says `decision` as its reason, titles itself
+/// with the engine's name (`direct_words::decision_title`) and carries what the person can do as its `question`; every other member is the
+/// ask's, so its actions, evidence, last message and changed files are those of the `no_changes` question. Every other stop gets the body
+/// [`needs_input_payload_for`] makes.
+#[allow(clippy::too_many_arguments)]
+pub fn needs_input_payload_of(
+    req_id: &str,
+    n: u32,
+    ask: &Ask,
+    d: &Digest,
+    e: &NeedsInputEvidence,
+    expires: &str,
+    f: &AssessFacts,
+    engine: &str,
+) -> serde_json::Value {
+    let value =
+        needs_input_payload_for(req_id, n, ask, d, e, expires, f.disk_full.as_ref(), engine);
+    if !is_decision(ask.reason, f) {
+        return value;
+    }
+    let Ok(mut payload) = serde_json::from_value::<NeedsInputPayload>(value.clone()) else {
+        return value;
+    };
+    let title = crate::engine::direct_words::decision_title(engine);
+    let commands = command_words(ask.reason, &ask.options);
+    payload.text = if commands.is_empty() {
+        format!("Needs your input: {title}")
+    } else {
+        format!("Needs your input: {title} ({commands})")
+    };
+    payload.reason = DECISION_REASON.to_string();
+    payload.title = title;
+    payload.question = Some(crate::engine::direct_words::decision_question(engine));
+    payload.bounded(NEEDS_INPUT_PAYLOAD_BUDGET).to_value()
+}
+
+impl StopWhy {
+    /// Issue 1338: the words of a fresh session after a stop on a choice (`decision`): the earlier session stopped on a choice, not without
+    /// a change. Any other stop keeps its words.
+    pub fn for_decision(mut self, decision: bool, engine: &str) -> Self {
+        if decision {
+            self.title = crate::engine::direct_words::decision_title(engine);
+            self.explain = crate::engine::direct_words::decision_question(engine);
+        }
+        self
+    }
 }
 
 // The plain title and explanation of each reason name the engine, so they live in `engine::direct_words`.

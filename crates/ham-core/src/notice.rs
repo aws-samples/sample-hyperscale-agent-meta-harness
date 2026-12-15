@@ -387,7 +387,7 @@ pub const MEMORY_GUARD: &str = "memory_guard";
 pub const MEMORY_GUARD_FALLBACK: &str =
     "The run said that its session machine was running out of memory.";
 /// The most entries of notices about the session machine's memory the run view keeps ([`is_memory_notice`]): the newest ones; the view
-/// counts what it drops (`RunView::memory_notices_dropped`, issue 1369).
+/// counts the notices the dropped entries stood for (`RunView::memory_notices_dropped`, issue 1369).
 pub const MAX_MEMORY_NOTICES: usize = 32;
 
 /// One notice of the memory guard as the run view keeps it: the worker's sentences, each a line of its own. Issue 1369: a
@@ -423,10 +423,13 @@ pub fn memory_left_mib(e: &Envelope) -> Option<u64> {
 
 /// Issue 1369: what makes two notices of the memory guard one entry of the run view: a notice at which nothing was ended
 /// (`memoryGuard.what` is `not_ended`). A worker that names the holder of the look (`memoryGuard.holder`, issue 1356) writes the
-/// figures of the machine, the engine and the worker into the sentences between the first and the conclusion, and they change at
-/// every read: its notices fold by the holder and the conclusion (the sentence before the last, which holds no figure). An older
-/// worker's notice folds by its sentences after the first, which alone carries the MiB left. `None` for any other notice: an end and
-/// a guard that is off are never folded. Reads only members the worker already sends; no wire type changes.
+/// figures of the machine, the engine and the worker into the three sentences after the first, and they change at every read; the
+/// conclusion follows them, and for a holder of shared memory the sentences of the memory-backed folders, with their MiB, come
+/// between the conclusion and the last (`agentd::direct::memory_words::not_ended_seen_lines`). So its notices fold by the holder and
+/// the conclusion by its position, the fifth sentence ([`MEMORY_CONCLUSION_AT`]), the same for every holder and holding no figure; a
+/// notice of that worker with fewer sentences than the conclusion and the last need folds by the sentence before the last. An older
+/// worker's notice (no holder) folds by its sentences after the first, which alone carries the MiB left. `None` for any other notice:
+/// an end and a guard that is off are never folded. Reads only members the worker already sends; no wire type changes.
 pub fn memory_fold_key(e: &Envelope, lines: &[String]) -> Option<String> {
     let Payload::Inline { value } = &e.payload else {
         return None;
@@ -436,10 +439,17 @@ pub fn memory_fold_key(e: &Envelope, lines: &[String]) -> Option<String> {
         return None;
     }
     match member.get("holder").and_then(Value::as_str) {
+        Some(holder) if lines.len() > MEMORY_CONCLUSION_AT + 1 => {
+            Some(format!("{holder}\n{}", lines[MEMORY_CONCLUSION_AT]))
+        }
         Some(holder) if lines.len() >= 3 => Some(format!("{holder}\n{}", lines[lines.len() - 2])),
         _ => Some(lines[1..].join("\n")),
     }
 }
+
+/// Issue 1369: where the conclusion of a not-ended notice that names its holder stands among its sentences (0-based): after the first
+/// sentence and the three sentences of figures, before the folder sentences of a shared-memory holder and the pull line.
+pub const MEMORY_CONCLUSION_AT: usize = 4;
 
 /// The sentences of a memory-guard payload one by one (its `memoryGuard.lines`), each cleaned and cut like every notice line.
 /// Empty when the payload carries none.

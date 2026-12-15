@@ -205,6 +205,8 @@ pub struct PlanFacts {
     pub objective: Option<String>,
     /// Issue 1086: the length of the run's whole prompt in characters (`objectiveChars`).
     pub objective_chars: Option<u64>,
+    /// Issue 1344: the engine's earlier messages (`earlierMessages`), quoted after its last message.
+    pub earlier: Option<crate::earlier::EarlierMessages>,
 }
 
 /// A commit id: 40 or 64 lowercase hexadecimal characters.
@@ -235,6 +237,7 @@ impl PlanFacts {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string),
             objective_chars: v.get("objectiveChars").and_then(serde_json::Value::as_u64),
+            earlier: crate::earlier::EarlierMessages::of_record(&v),
         }
     }
 }
@@ -582,6 +585,14 @@ pub fn render_evidence_held(
         None => line(format!("{name} left no final message.")),
     }
     line(String::new());
+    // Issue 1344: the engine's earlier messages from the run's stored conversation, which a last message can point back to.
+    for l in plan
+        .earlier
+        .iter()
+        .flat_map(|e| e.lines(&name, &r.run_id, quote))
+    {
+        line(l);
+    }
     // Issue 1319: what the run kept under `.ham/held-back/`, the changes it held back from a delivery to a repository.
     if let Some(h) = held_back {
         line(crate::held_back::HEADING.into());

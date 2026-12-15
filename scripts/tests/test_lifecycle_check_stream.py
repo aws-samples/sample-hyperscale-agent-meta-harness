@@ -98,6 +98,16 @@ LC4_CHANGED = {
     "guarded NOT RUN skipTest call in a base test",
 }
 
+# Pack 1.30.0 changed LC-2 on purpose (issue 1372: a header equal to the first is skipped, a header unlike it is named by its line, and with a named base a
+# problem of an inherited row is a note). On these variants the two scripts differ in the LC-2 line, and in the summary line and exit code when the verdict
+# moved, and agree on every other line.
+LC2_CHANGED = {
+    "context index with a second table that repeats the header",
+    "with a named base the context index inherits a repeated header and a row without a date",
+    "with a named base the context index inherits a header unlike the first",
+    "context table with a second header unlike the first",
+}
+
 # Pack 1.21.0 also names the run that LC-5's PASS line reports: "last test run green" where pack 1.19.0 printed "last run green". The
 # earlier output is read with that one change of the LC-5 line; every other byte must be the same.
 OLD_PASS, NEW_PASS = "; last run green and logged after the last code commit;", "; last test run green and logged after the last code commit;"
@@ -377,6 +387,9 @@ class SameVerdictsCase(unittest.TestCase):
             if name in LC4_CHANGED:
                 self.differs_in_check_4_alone(name, repo)
                 continue
+            if name in LC2_CHANGED:
+                self.differs_in_check_2_alone(name, repo)
+                continue
             out = self.same(name, repo)
             self.assertIn("LC-4 tests-kept ", out, name)
             if name == "golden":
@@ -415,6 +428,23 @@ class SameVerdictsCase(unittest.TestCase):
         self.assertTrue(LC4_CHANGED <= set(cases), sorted(LC4_CHANGED - set(cases)))
         for name in sorted(LC4_CHANGED):
             self.differs_in_check_4_alone(name, build(self.fresh(), cases[name]))
+
+    def differs_in_check_2_alone(self, name: str, repo: Path) -> None:
+        old = run(EARLIER, repo)
+        new = run(SCRIPT, repo)
+        def lc2(out: str) -> list:
+            return [line for line in out.split("\n") if line.startswith("LC-2 ")]
+        self.assertNotEqual(lc2(new[1]), lc2(old[1]), name)
+        def others(out: str) -> list:
+            return [line for line in renamed_pass(out).split("\n") if not line.startswith(("LC-2 ", "LIFECYCLE-CHECK "))]
+        self.assertEqual(others(new[1]), others(old[1]), name)
+        self.assertEqual(new[2], old[2], name)
+
+    def test_i1372_the_variants_of_lc_2_differ_from_pack_1_19_0_in_check_2_alone(self) -> None:
+        cases = dict([(name, mutation) for name, (mutation, _check) in BROKEN.items()] + list(HARMLESS.items()))
+        self.assertTrue(LC2_CHANGED <= set(cases), sorted(LC2_CHANGED - set(cases)))
+        for name in sorted(LC2_CHANGED):
+            self.differs_in_check_2_alone(name, build(self.fresh(), cases[name]))
 
     def test_i1133_unusual_histories_give_the_output_of_pack_1_19_0(self) -> None:
         for name, hook in unusual_histories().items():

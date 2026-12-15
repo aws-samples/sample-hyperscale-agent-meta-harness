@@ -17,7 +17,7 @@ description: Check your own lifecycle records with the bundled script before you
    Without the file it reads the hidden default folders and prints no LAYOUT line. When only the folder of earlier runs (the one the first line of your prompt names) holds
    records it reads that folder and starts with LAYOUT records in <dir>; when both hold records it prints an ERROR line and exits 2. The paths below are the default ones:
    LC-1 research: .ham/research notes have question, sources, labelled findings and a decision
-   LC-2 context: .ham/context/INDEX.md rows have origin, date, sha256 and licence; hashes of files in the repository recompute
+   LC-2 context: .ham/context/INDEX.md rows the run added or changed have origin, date, sha256 and licence; hashes of files in the repository recompute
    LC-3 red-first: red records exist, and a commit with tests only comes before the first code commit
    LC-4 tests-kept: no test deleted, no skip added, the number of assertions not lower; on the quick path the run's commits only (--base, else the reflog; NA with none).
      With a base the count may fall from your own peak when you remove assertions you added, never below the level at the base; the line names both.

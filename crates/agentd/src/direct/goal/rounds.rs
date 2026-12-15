@@ -516,6 +516,81 @@ pub fn blocked_line(text: &str) -> Option<BlockedLine> {
     })
 }
 
+/// Issue 1338: whether a `BLOCKED:` line names options the person can choose between. True when the line
+/// 1. names the path of a regular file that is in the run's decisions folder now (`<records>/decisions/<name>`, `records` the run's records
+///    folder, `.ham` by default; `None` when the records are off, and then no path counts). A word counts once backticks, quotes and brackets
+///    around it and the punctuation after it are taken away; a link is not followed and a name with a `/` past the folder does not count;
+/// 2. names at least two different option labels, `option A` and `option B` or `option 1` and `option 2` (any case, a label is one letter
+///    or one to three digits); or
+/// 3. holds the word `either` with ` or ` after it.
+///
+/// Pure but for the look at the folder (no file is read).
+pub fn names_options(line: &str, repo: &std::path::Path, records: Option<&str>) -> bool {
+    names_a_record(line, repo, records) || two_option_labels(line) || either_or(line)
+}
+
+fn names_a_record(line: &str, repo: &std::path::Path, records: Option<&str>) -> bool {
+    let Some(base) = records else {
+        return false;
+    };
+    let folder = format!("{}/decisions/", base.trim_end_matches('/'));
+    line.split_whitespace().any(|word| {
+        let word = word
+            .trim_start_matches(['`', '"', '\'', '(', '[', '<'])
+            .trim_end_matches(['`', '"', '\'', ')', ']', '>', '.', ',', ';', ':', '!', '?']);
+        let Some(name) = word.strip_prefix(&folder) else {
+            return false;
+        };
+        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+            return false;
+        }
+        std::fs::symlink_metadata(repo.join(&folder).join(name))
+            .is_ok_and(|m| m.file_type().is_file())
+    })
+}
+
+fn two_option_labels(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut labels: Vec<&str> = words
+        .windows(2)
+        .filter(|w| w[0] == "option")
+        .map(|w| w[1])
+        .filter(|l| {
+            (l.len() == 1 && l.chars().all(|c| c.is_ascii_alphabetic()))
+                || (l.len() <= 3 && l.chars().all(|c| c.is_ascii_digit()))
+        })
+        .collect();
+    labels.sort_unstable();
+    labels.dedup();
+    labels.len() >= 2
+}
+
+fn either_or(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("either") {
+        let at = from + i;
+        let end = at + "either".len();
+        let starts_word = lower[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let ends_word = lower[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if starts_word && ends_word && lower[end..].contains(" or ") {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
 /// The last millisecond the four-digit year of RFC 3339 can write (9999-12-31T23:59:59.999Z).
 const LAST_RFC3339_MS: u64 = 253_402_300_799_999;
 

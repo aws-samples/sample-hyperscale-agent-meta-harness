@@ -109,6 +109,8 @@ mod i1342_fake_service_text;
 
 mod i1347_flat_follow_up;
 
+mod i1344_earlier_messages;
+
 mod i158_manifest_links;
 
 mod i683_build_stop_evidence;

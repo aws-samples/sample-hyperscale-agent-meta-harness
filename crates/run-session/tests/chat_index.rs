@@ -134,7 +134,12 @@ async fn a_finished_run_leaves_one_search_item_with_its_objective_answers_and_co
         .lock()
         .unwrap()
         .push("use pytest, not unittest".into());
-    let done = finalize(&mem, &plan(&mem).await).await.unwrap();
+    // Issue 1344: plan-delivery reads the stored conversation too (its own bounds are held by `i1344_earlier_messages`); the counts below
+    // are those of the index alone.
+    let p = plan(&mem).await;
+    mem.0.lists.lock().unwrap().clear();
+    mem.0.bounded_gets.lock().unwrap().clear();
+    let done = finalize(&mem, &p).await.unwrap();
     assert_eq!(done["status"], "complete");
     assert_eq!(mem.run().status, GoalStatus::Complete);
     let w = writes(&mem);
@@ -267,24 +272,28 @@ async fn a_run_whose_image_writes_no_transcript_is_left_to_the_run_index_and_cos
 
 #[tokio::test]
 async fn no_failure_of_the_index_changes_how_a_run_ends() {
+    // Issue 1344: plan-delivery reads the stored conversation too, so each failure is set after the plan, for the index's own call (a
+    // failure of the plan's read is held by `i1344_earlier_messages`).
     for call_name in ["transcript_supported", "list", "put_search_body"] {
         let mem = with_transcript("good").await;
+        let p = plan(&mem).await;
         mem.fail(
             call_name,
             RunSessionError::Unavailable(format!("SECRET-DETAIL {call_name}")),
         );
-        let done = finalize(&mem, &plan(&mem).await).await.unwrap();
+        let done = finalize(&mem, &p).await.unwrap();
         assert_eq!(done["status"], "complete", "{call_name}");
         assert_eq!(mem.run().status, GoalStatus::Complete);
         assert_eq!(writes(&mem).len(), 0, "{call_name}");
     }
     // The answers are a convenience, and a bucket that refuses every read still leaves the objective searchable, partly.
     let mem = with_transcript("good").await;
+    let p = plan(&mem).await;
     mem.fail("user_answers", RunSessionError::Unavailable("x".into()));
     for _ in 0..3 {
         mem.fail("get_bounded", RunSessionError::Unavailable("y".into()));
     }
-    finalize(&mem, &plan(&mem).await).await.unwrap();
+    finalize(&mem, &p).await.unwrap();
     let w = writes(&mem);
     assert_eq!(w.len(), 1);
     assert_eq!(w[0].body.body, format!("{PROMPT}\n"));

@@ -9,3 +9,5 @@ mod support;
 // Test files: one module each.
 
 mod cli;
+
+mod i1361_runs;

@@ -303,17 +303,24 @@ fn the_sentence_says_what_happened_and_claims_nothing_about_the_work() {
 
     let mut failed = ran();
     failed.result = Some(REVIEW_FAILED.into());
+    // Issue 1378: a failed round that had changed files ends as itself, and the message before the round does not describe the delivered head.
     assert!(
         failed
             .sentence()
-            .contains("the outcome of the run is the one the turn before it had")
+            .contains("so the outcome of the run is the round's own end")
     );
-    // A failed round that had changed files says that the last message is older than the tree.
-    assert!(failed.sentence().contains(
-        "The last message of the run is from before the round, and the round had changed files."
-    ));
+    assert!(
+        failed
+            .sentence()
+            .contains("Cline's message before the round does not describe the delivered head.")
+    );
     let mut quiet = failed.clone();
     quiet.changed_files = Some(false);
+    assert!(
+        quiet
+            .sentence()
+            .contains("the outcome of the run is the one the turn before it had")
+    );
     assert!(!quiet.sentence().contains("from before the round"));
     let mut cancelled = ran();
     cancelled.result = Some(REVIEW_CANCELLED.into());
@@ -341,6 +348,72 @@ fn the_sentence_says_what_happened_and_claims_nothing_about_the_work() {
     };
     assert!(bare.sentence().starts_with("The harness asked Cline once"));
     assert_eq!(REVIEW_SKIPPED, "skipped");
+}
+
+// ---- a failed round that changed files (issue 1378) ------------------------------------------------------------------------------
+
+/// A failed round on a tree it changed: the run ends with the round's own end, so the sentence says so (the round did not end with a final
+/// message, which also holds for a round that ended after partial text), and that the engine's message before the round does not describe
+/// the delivered head; it never says that the outcome is the turn before the round's. In the engine's own name.
+#[test]
+fn i1378_a_failed_round_that_changed_files_names_its_own_end_and_the_older_report() {
+    let mut failed = ran();
+    failed.result = Some(REVIEW_FAILED.into());
+    for name in ["Cline", "OpenCode"] {
+        let s = failed.sentence_for(name);
+        assert!(
+            s.contains(&format!(
+                " The round did not end with a final message from {name}, so the outcome of the run is the round's own end. {name}'s message before the round does not describe the delivered head."
+            )),
+            "{name}: {s}"
+        );
+        assert!(!s.contains("the one the turn before it had"), "{name}: {s}");
+        // The sentence before it says the round changed files; the failed round's sentences do not say it again, and claim nothing.
+        let tail = &s[s.find(" The round did not end").unwrap_or(0)..];
+        assert!(!tail.contains("changed files and"), "{name}: {tail}");
+        for word in ["verified", "tested", "gated", "evaluated"] {
+            assert!(
+                !tail.to_lowercase().contains(word),
+                "{name}: {word}: {tail}"
+            );
+        }
+        assert!(
+            !s.contains("The last message of the run is from before the round"),
+            "{name}: {s}"
+        );
+        assert_eq!(banned_claim_word(&s), None, "{name}: {s}");
+        assert!(!s.contains('\n'), "{name}: {s}");
+        assert!(
+            s.ends_with("The harness made no judgment of the result."),
+            "{s}"
+        );
+        if name == "OpenCode" {
+            assert!(!s.contains("Cline"), "{s}");
+        }
+    }
+    assert_eq!(failed.sentence(), failed.sentence_for("Cline"));
+}
+
+/// A failed round on a tree it did not change, or whose change the harness could not tell, keeps today's text byte for byte.
+#[test]
+fn i1378_a_failed_round_that_changed_no_file_or_an_unknown_change_keeps_its_text() {
+    let mut failed = ran();
+    failed.result = Some(REVIEW_FAILED.into());
+    for changed in [Some(false), None] {
+        let mut r = failed.clone();
+        r.changed_files = changed;
+        let middle = match changed {
+            Some(false) => " The round changed no file.",
+            _ => "",
+        };
+        assert_eq!(
+            r.sentence_for("OpenCode"),
+            format!(
+                "The harness asked OpenCode once to review its own delivery as the maintainer who must merge it. It took 312 s, it used 4321 input (not cached) and 876 output tokens.{middle} The head commit went from aaaaaaaaaaaa to bbbbbbbbbbbb. The round ended without a message from OpenCode, so the outcome of the run is the one the turn before it had. The harness made no judgment of the result."
+            ),
+            "{changed:?}"
+        );
+    }
 }
 
 #[test]

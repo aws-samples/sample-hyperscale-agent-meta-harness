@@ -1050,7 +1050,7 @@ const FROZEN: &[(&str, &str)] = &[
         "1.87.0",
         "476a0642c60b1b5c7f5292e4c16e4b75da984d3866a0325fdbf899ad69bf938e",
     ),
-    // 1.88.0 (issue 1355), after 1.87.0, which no release has published yet. `StartDirectRunRequest` gains `providerSilenceS`
+    // 1.88.0 (issue 1355), after release 5.68 published 1.87.0. `StartDirectRunRequest` gains `providerSilenceS`
     // (openapi-v1.json), a run's own silence limit in seconds, 60 to 3,600, from the user's `run.silence_minutes` or `--silence-minutes`:
     // control-api stores it, and run-session writes it into the invocation's existing member of the same name in every session of the run,
     // over the stage's value. It is left out when absent, so a request without it is byte for byte one of 1.87.0. No invocation or slice
@@ -2674,8 +2674,8 @@ fn i1325_frozen_1_87_0_is_a_new_line_and_the_1_86_0_line_did_not_move() {
     assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.88.0");
 }
 
-/// 1.88.0 (issue 1355: the start member `providerSilenceS`, a run's own silence limit) follows the 1.87.0 line, which no release has
-/// published yet and which keeps its hash, and is the newest.
+/// 1.88.0 (issue 1355: the start member `providerSilenceS`, a run's own silence limit) follows the 1.87.0 line, which release 5.68
+/// published and which keeps its hash, and is the newest; release 5.69 published 1.88.0.
 #[test]
 fn i1355_frozen_1_88_0_is_a_new_line_and_the_1_87_0_line_did_not_move() {
     let v187: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.87.0").collect();

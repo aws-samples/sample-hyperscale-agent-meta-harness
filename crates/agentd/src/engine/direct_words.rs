@@ -52,6 +52,25 @@ pub fn disk_full_no_room(engine: &str) -> String {
     )
 }
 
+/// What the person can do when the engine stopped on a choice (issue 1338), as the question of the card and the end of the notice. It names the
+/// engine that ran (its display name; "the engine" when the caller has none), so it lives here. It says
+/// where the options are: the engine's last line names them or a decision record of the run.
+pub fn decision_question(engine: &str) -> String {
+    let name = named(engine);
+    format!(
+        "{name} stopped twice on the same BLOCKED line, and the line names options or a decision record. Send your choice with `ham say` and the run goes on, or end the run with `ham finish` and keep what exists."
+    )
+}
+
+/// The title of the question of a stop on a choice (issue 1338), for the engine that ran; "The engine asks you to choose" when the caller has
+/// none.
+pub fn decision_title(engine: &str) -> String {
+    if engine.trim().is_empty() {
+        return "The engine asks you to choose".to_string();
+    }
+    format!("{} asks you to choose", display(engine))
+}
+
 /// What the person can do when the engine failed on every route while every route answered a test request, as the question of
 /// the card and the end of the notice. It names the engine that ran,
 /// so it lives here. The engine may not be able to answer while the machine is in that state.

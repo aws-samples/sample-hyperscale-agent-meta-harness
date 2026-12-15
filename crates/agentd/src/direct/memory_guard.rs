@@ -265,9 +265,11 @@ impl Holder {
 
 /// Issue 1356: the holder of a look, from the figures in kB that could be read: the largest, and of two equal figures the one
 /// named first (the engine, its largest command, the largest group left to process 1, shared memory, the worker), so that a tie
-/// never ends what the order before it keeps. [`Holder::Unread`] when no figure could be read. A group left to process 1 is the
-/// holder only at a look that read the engine's figure: a look that names no engine or no server, or cannot read its memory, ends
-/// nothing (`src/direct/AGENTS.md`), so its left group is not weighed.
+/// never ends what the order before it keeps. [`Holder::Unread`] when no figure could be read. Every figure that was read is
+/// weighed, the group left to process 1 too when the engine's figure is unread, so the holder is the one the look's own figures
+/// show; what the guard may end at such a look is decided where it ends (a left group is ended only at a look that read the
+/// engine's figure, `Guard::tick`), and the card names the unread engine in a conclusion of its own
+/// (`memory_words::not_ended_seen_lines`).
 pub fn holder_of(
     engine_kb: Option<u64>,
     command_kb: Option<u64>,
@@ -275,7 +277,6 @@ pub fn holder_of(
     shmem_kb: Option<u64>,
     worker_kb: Option<u64>,
 ) -> Holder {
-    let left_kb = left_kb.filter(|_| engine_kb.is_some());
     let mut best: Option<(Holder, u64)> = None;
     for (who, kb) in [
         (Holder::Engine, engine_kb),
@@ -607,7 +608,10 @@ impl Guard {
             }
         };
         let (mut seen, left) = self.see(table.as_ref(), engine_pid, engine_kb, command_kb);
+        // A look that names no engine or server, or cannot read its memory, ends nothing (`src/direct/AGENTS.md`): a left group that
+        // holds the most is named as the holder, and only a look that read the engine's figure ends it.
         if seen.holder == Holder::Left
+            && engine_kb.is_some()
             && let Some(group) = left
             && self
                 .outside

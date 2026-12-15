@@ -18,6 +18,7 @@ pub mod changes;
 pub mod checks;
 pub mod copy_differs;
 pub mod credential;
+pub mod earlier;
 pub mod end_commit;
 pub mod error;
 pub mod export;

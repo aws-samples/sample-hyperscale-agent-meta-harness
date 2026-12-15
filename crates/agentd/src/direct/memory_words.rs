@@ -285,6 +285,10 @@ pub fn not_ended_seen_lines(engine: &str, run: &str, held: &HeldFacts, seen: &Se
             lines.push("Shared memory holds the most and ending a process frees none of it, so the harness ended nothing.".to_string());
             lines.extend(folder_lines(engine, &seen.folders));
         }
+        // Issue 1356: the left group holds the most at a look that could not read the engine's memory; such a look ends nothing.
+        Holder::Left if held.engine_mib.is_none() => lines.push(format!(
+            "Processes that earlier commands left to process 1 hold the most, but the memory of {engine} could not be read at this look, so the harness ended nothing."
+        )),
         Holder::Left => lines.push(
             "That left process holds the most but carries no mark of this run, so the harness ended nothing.".to_string(),
         ),

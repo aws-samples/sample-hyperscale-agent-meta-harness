@@ -1,0 +1,19 @@
+{
+  "transcripts": "writes_files",
+  "gap_ms": 300,
+  "rounds": [
+    {
+      "text": "Tried three fixes.\nBLOCKED: need the API key",
+      "edit": {
+        "path": ".ham/decisions/api-access.md",
+        "text": "Question: Which account do the tests call?\nOptions:\n- stage: the stage account\n- none: the tests stay offline\nPick: none\nNeeded by: 2026-12-15T09:00Z\nWithout an answer: the tests stay offline\n"
+      },
+      "edit_first": true,
+      "iterations": 2
+    },
+    {
+      "text": "BLOCKED: need the API key",
+      "iterations": 1
+    }
+  ]
+}

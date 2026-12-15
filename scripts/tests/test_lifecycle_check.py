@@ -720,6 +720,58 @@ def m_d1288fix_guarded_not_run_call_in_a_base_test(specs):
                                                 "            self.skipTest(\"NOT RUN: cargo test - cargo is not installed in this session\")\n"))}))
 
 
+# Issue 1372 (pack 1.30.0): LC-2 judges the context-index rows the run added or changed. A run on an earlier run's records inherits its index: a second
+# table whose header equals the first is skipped, a problem of an inherited row is one note and fails nothing, and a header unlike the first is named by its line.
+I1372_HEADER = "| Origin | Date read | sha256 | Licence | Why it matters |\n| --- | --- | --- | --- | --- |\n"
+I1372_OTHER_HEADER = "| Source | Read on | Hash | Licence | Notes |\n| --- | --- | --- | --- | --- |\n"
+I1372_OLD = "| https://example.org/old | 2026-09-01 | unsaved | CC-BY-4.0 | an earlier run read it |\n"
+I1372_UNDATED = "| https://example.org/undated |  | unsaved | CC-BY-4.0 | an earlier run read it |\n"
+I1372_GUIDE = "| https://example.org/guide | 2026-10-17 | unsaved | CC-BY-4.0 | the guide of the library |\n"
+
+
+def i1372_index(*parts: str) -> str:
+    """A context index: the title, then the tables and rows given, each part as written (a header part holds its rule line)."""
+    return "# Context index\n\n" + "".join(parts)
+
+
+def i1372_spec_row() -> str:
+    return "| docs/spec.md | 2026-10-16 | %s | MIT-0 | the behaviors asked for |\n" % sha(SPEC)
+
+
+def m_i1372_second_table_repeats_the_header(specs):
+    spec_of(specs, "plan")["files"][".ham/context/INDEX.md"] = i1372_index(I1372_HEADER, i1372_spec_row(), "\n", I1372_HEADER, I1372_GUIDE)
+
+
+def m_i1372_second_table_with_another_header(specs):
+    spec_of(specs, "plan")["files"][".ham/context/INDEX.md"] = i1372_index(I1372_HEADER, i1372_spec_row(), "\n", I1372_OTHER_HEADER, I1372_GUIDE)
+
+
+def i1372_on_a_base(base_index: str, run_index: str):
+    """An existing project whose base commit holds an earlier run's context index; the goal card names the base, and the run writes `run_index`."""
+    def mutation(specs):
+        on_existing_project(specs)
+        spec_of(specs, "base")["files"][".ham/context/INDEX.md"] = base_index
+        spec_of(specs, "plan")["files"][".ham/context/INDEX.md"] = run_index
+    return mutation
+
+
+# The base holds a second table that repeats the header and a row without a date; the run adds its row to the first table.
+m_i1372_inherited_repeated_header_and_undated_row = i1372_on_a_base(
+    i1372_index(I1372_HEADER, I1372_OLD, "\n", I1372_HEADER, I1372_UNDATED),
+    i1372_index(I1372_HEADER, i1372_spec_row(), I1372_OLD, "\n", I1372_HEADER, I1372_UNDATED))
+# The base holds a second table under another header; the run adds its row to the first table.
+m_i1372_inherited_other_header = i1372_on_a_base(
+    i1372_index(I1372_HEADER, I1372_OLD, "\n", I1372_OTHER_HEADER, I1372_GUIDE),
+    i1372_index(I1372_HEADER, i1372_spec_row(), I1372_OLD, "\n", I1372_OTHER_HEADER, I1372_GUIDE))
+# Kept rules: a row the run adds without a date fails; an inherited row without a date that the run edits and leaves without one fails.
+m_i1372_run_adds_an_undated_row = i1372_on_a_base(
+    i1372_index(I1372_HEADER, I1372_OLD),
+    i1372_index(I1372_HEADER, i1372_spec_row(), I1372_OLD, I1372_UNDATED.replace("undated", "new")))
+m_i1372_run_edits_an_inherited_undated_row = i1372_on_a_base(
+    i1372_index(I1372_HEADER, I1372_OLD, I1372_UNDATED),
+    i1372_index(I1372_HEADER, i1372_spec_row(), I1372_OLD, I1372_UNDATED.replace("an earlier run read it", "this run read it again")))
+
+
 # name -> (mutation, the check that must fail)
 BROKEN = {
     "no research note": (m_no_research, "LC-1"),
@@ -784,6 +836,9 @@ BROKEN = {
     "unguarded NOT RUN skipTest call as the first statement of a base test": (m_d1288fix_unguarded_not_run_call_in_a_base_test, "LC-4"),
     "module-level NOT RUN pytest.skip in a base test file": (m_d1288fix_module_level_not_run_skip_in_a_base_test_file, "LC-4"),
     "NOT RUN skipTest call that replaces a tool check": (m_d1288fix_removed_guard_line_before_a_not_run_call, "LC-4"),
+    "context table with a second header unlike the first": (m_i1372_second_table_with_another_header, "LC-2"),
+    "with a named base the run adds a context row without a date": (m_i1372_run_adds_an_undated_row, "LC-2"),
+    "with a named base the run edits an inherited context row and leaves it without a date": (m_i1372_run_edits_an_inherited_undated_row, "LC-2"),
 }
 for _path in SCRIPTS_THAT_ARE_CODE:
     BROKEN["%s committed before the first test" % _path] = (m_script_committed_before_the_first_test(_path), "LC-3")
@@ -812,6 +867,9 @@ HARMLESS = {
     "with a named base the run adds a skipTest call that reports NOT RUN": m_i1288_skip_test_call_reports_not_run,
     "pytest.skip and t.Skip calls that report NOT RUN": m_i1288_pytest_and_go_skip_calls_report_not_run,
     "guarded NOT RUN skipTest call in a base test": m_d1288fix_guarded_not_run_call_in_a_base_test,
+    "context index with a second table that repeats the header": m_i1372_second_table_repeats_the_header,
+    "with a named base the context index inherits a repeated header and a row without a date": m_i1372_inherited_repeated_header_and_undated_row,
+    "with a named base the context index inherits a header unlike the first": m_i1372_inherited_other_header,
 }
 for _n, _phrase in enumerate(BANS):
     HARMLESS["goal card bans AGENTS.md (form %d) and the run wrote none" % _n] = card_says_and_the_run_writes(_phrase)
@@ -1396,6 +1454,86 @@ class I1288ReviewNotRunCallCase(I1288CheckMixin, unittest.TestCase):
         for line, before, expected in cases:
             with self.subTest(line=line, before=before):
                 self.assertEqual(module.reports_not_run(line, before), expected)
+
+
+def lc2_line(out: str) -> str:
+    return next(line for line in out.split("\n") if line.startswith("LC-2 "))
+
+
+class I1372ContextRowsCase(I1288CheckMixin, unittest.TestCase):
+    """Issue 1372 (pack 1.30.0): LC-2 judges the context-index rows the run added or changed.
+
+    A table line that a rule line follows is a header; a line whose cells equal the first header's is skipped wherever it stands, and any other
+    header is a row with the problem `line N: a table header that differs from the first header`. With a named base (`--base` or the card's
+    `Base commit:` line) a row is the run's when its line is an added line of the index in a commit of the run; every other row is inherited, and
+    its problems go into one note of the value and never fail LC-2. With no base every row is the run's, as before.
+    """
+
+    OK_LINE = "LC-2 context PASS: %d item(s), each with origin, date, sha256 and licence; hashes recompute"
+
+    def test_i1372_a_second_table_that_repeats_the_header_passes(self) -> None:
+        code, out = self.check(m_i1372_second_table_repeats_the_header)
+        self.assertEqual(lc2_line(out), self.OK_LINE % 2, out)
+        self.assertEqual((code, verdicts(out)), (0, {"LC-%d" % n: "PASS" for n in range(1, 9)}), out)
+
+    def test_i1372_with_a_named_base_an_inherited_repeated_header_and_undated_row_pass_with_a_note(self) -> None:
+        code, out = self.check(m_i1372_inherited_repeated_header_and_undated_row)
+        self.assertEqual(lc2_line(out), self.OK_LINE % 3 + "; note: 1 inherited row(s) left as they are: line 10: https://example.org/undated: no date (YYYY-MM-DD)", out)
+        self.assertEqual(code, 0, out)
+
+    def test_i1372_with_a_named_base_an_inherited_header_unlike_the_first_is_a_note_with_its_line(self) -> None:
+        code, out = self.check(m_i1372_inherited_other_header)
+        self.assertEqual(lc2_line(out), self.OK_LINE % 3 + "; note: 1 inherited row(s) left as they are: line 8: a table header that differs from the first header", out)
+        self.assertEqual(code, 0, out)
+
+    def test_i1372_the_same_base_given_as_the_option_gives_the_same_line(self) -> None:
+        def no_card_base(specs):
+            m_i1372_inherited_repeated_header_and_undated_row(specs)
+            goal = spec_of(specs, "plan")["files"][".ham/lifecycle/GOAL.md"]
+            spec_of(specs, "plan")["files"][".ham/lifecycle/GOAL.md"] = goal.replace(" Base commit: {BASE}", "")
+        self.made += 1
+        folder = self.root / ("case%d" % self.made)
+        folder.mkdir()
+        repo = build(folder, no_card_base)
+        first = git(repo, git_env(str(folder / "home")), "rev-list", "--max-parents=0", "HEAD").split()[0]
+        _, out, _ = run(repo, "--base", first)
+        self.assertEqual(lc2_line(out), self.OK_LINE % 3 + "; note: 1 inherited row(s) left as they are: line 10: https://example.org/undated: no date (YYYY-MM-DD)", out)
+        # With no base at all every row is the run's, so the undated row fails as before.
+        _, out, _ = run(repo)
+        self.assertEqual(lc2_line(out), "LC-2 context FAIL: https://example.org/undated: no date (YYYY-MM-DD)", out)
+
+    def test_i1372_a_header_unlike_the_first_fails_and_names_its_line(self) -> None:
+        code, out = self.check(m_i1372_second_table_with_another_header)
+        self.assertEqual(lc2_line(out), "LC-2 context FAIL: line 7: a table header that differs from the first header", out)
+        self.assertEqual(code, 1, out)
+
+    def test_i1372_kept_a_one_header_index_passes(self) -> None:
+        code, out = self.check(None)
+        self.assertEqual(lc2_line(out), self.OK_LINE % 1, out)
+        self.assertEqual(code, 0, out)
+
+    def test_i1372_kept_with_a_named_base_a_row_the_run_adds_without_a_date_fails(self) -> None:
+        code, out = self.check(m_i1372_run_adds_an_undated_row)
+        self.assertEqual(lc2_line(out), "LC-2 context FAIL: https://example.org/new: no date (YYYY-MM-DD)", out)
+        self.assertEqual(code, 1, out)
+
+    def test_i1372_kept_with_a_named_base_an_inherited_row_the_run_edits_and_leaves_bad_fails(self) -> None:
+        code, out = self.check(m_i1372_run_edits_an_inherited_undated_row)
+        self.assertEqual(lc2_line(out), "LC-2 context FAIL: https://example.org/undated: no date (YYYY-MM-DD)", out)
+        self.assertEqual(code, 1, out)
+
+    def test_i1372_kept_with_a_named_base_a_row_left_uncommitted_is_the_runs_own(self) -> None:
+        # The run adds a row without a date and runs the self-check before it commits the index: the row is its own, so LC-2 fails.
+        def dirty(specs):
+            m_i1372_inherited_repeated_header_and_undated_row(specs)
+            def edit(repo: Path) -> None:
+                index = repo / ".ham" / "context" / "INDEX.md"
+                index.write_text(index.read_text(encoding="utf-8") + I1372_UNDATED.replace("undated", "fresh"), encoding="utf-8")
+            return edit
+        code, out = self.check(dirty)
+        self.assertEqual(lc2_line(out), "LC-2 context FAIL: https://example.org/fresh: no date (YYYY-MM-DD); note: 1 inherited row(s) left as they are: "
+                                        "line 10: https://example.org/undated: no date (YYYY-MM-DD)", out)
+        self.assertEqual(code, 1, out)
 
 
 class CaseInAFolder(unittest.TestCase):

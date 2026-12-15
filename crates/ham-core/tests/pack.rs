@@ -264,10 +264,12 @@ fn the_skills_member_stays_inside_the_requests_limits() {
     // about 135,500 bytes), 141 KiB since the self-check judges the last test run of the log and the scanner kit counts only findings on changed lines (pack 1.21.0, about
     // 143,300 bytes), 142 KiB since the delivery skill holds the lines of a decision record and names decisions in its description (pack 1.26.0,
     // issue 1262, 145,185 bytes), 149 KiB since pack 1.27.0 holds the on-call skill lifecycle-adr, the self-check's skip-marker rule of
-    // the scorer, LC-4 from the base level and the guarded NOT RUN call (issue 1288, its message also as `reason=` or `msg=`), 152,222 bytes. The skills have no size of their
+    // the scorer, LC-4 from the base level and the guarded NOT RUN call (issue 1288, its message also as `reason=` or `msg=`), 152,222 bytes, 151 KiB since
+    // LC-2 of the self-check judges only the context-index rows the run added or changed and names a second header by its line (pack 1.30.0, issue 1372,
+    // on the test-first skill of pack 1.29.0, issue 1348: 154,068 bytes). The skills have no size of their
     // own in the protocol; the pack stays small so that it leaves the request room for the user's own files.
     assert!(
-        total < 149 * 1024,
+        total < 151 * 1024,
         "the pack is small enough to travel in every start request: {total} bytes"
     );
 }

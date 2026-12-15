@@ -411,6 +411,20 @@ impl ResolvedRun {
             .find(|key| self.origin(*key) == Some(Origin::File))
     }
 
+    /// Issue 1370: the flags that pin this start's model and engine for a resend from another `ham` (`--model <id> --engine <id>`), when the
+    /// start's line and `config.toml` did not both choose them: a model of `HAMH_MODEL`, the stage's list or the built-in default, or an engine
+    /// of the stage or the default, can resolve otherwise in another process and make another request. `None` when the line or the file chose
+    /// both.
+    pub fn resend_pins(&self) -> Option<String> {
+        let model_set = matches!(self.model.source, ModelSource::Flag | ModelSource::Config);
+        let engine_set = matches!(
+            self.origin(Key::DefaultEngine),
+            Some(Origin::Flag | Origin::File)
+        );
+        (!(model_set && engine_set))
+            .then(|| format!("--model {} --engine {}", self.model.id, self.engine.id))
+    }
+
     /// The id the request's `engine` member carries: `None` for the default engine, so a run on it sends the bytes an older client sends (and a
     /// stage that predates the member keeps taking it), and the id of any other engine.
     pub fn engine_member(&self) -> Option<&'static str> {
@@ -1354,6 +1368,60 @@ pub fn with_memory_guard_settings(
     let mut request = request;
     request.memory_guard = (!memory_guard.is_empty()).then_some(*memory_guard);
     request
+}
+
+/// What a resend of a start with the same `HAMH_IDEMPOTENCY_NONCE` does (issue 1370): the stage answers the same key with the run it made.
+const RESEND_RETURNS: &str =
+    "if the stage made the run, it returns that run and starts no second one";
+
+/// The sentence of `ham --help` (the row of `HAMH_IDEMPOTENCY_NONCE`) and of the user guide that a resend is safe (issue 1370).
+pub fn resend_safe_sentence() -> String {
+    format!(
+        "Resending a start that got no clear answer with the same value is safe: {RESEND_RETURNS}."
+    )
+}
+
+/// The limit of [`resend_safe_sentence`] (issue 1370): the starts of [`unrepeatable_flag`], which get another key with the same value.
+pub const RESEND_LIMIT: &str = "A start with --every without --start-at, or with --ref, is another request each time it is sent, and ham cannot tell an --every start's first time apart, so for any start with --every or --ref look for the run with ham runs instead.";
+
+/// The line on standard error after a start whose every try ended in an answer the client retries (HTTP 429 or 5xx, a dropped
+/// connection, a timeout), so the stage may have made the run (issue 1370): `nonce` is the value this start used, set or random. It
+/// carries neither the prompt nor a credential.
+pub fn uncertain_start_line(nonce: &str) -> String {
+    uncertain_start_line_pinned(nonce, None)
+}
+
+/// [`uncertain_start_line`] that also names `pins` ([`ResolvedRun::resend_pins`]), the flags that make another `ham` resolve the same
+/// model and engine, so the resend sends the same request.
+pub fn uncertain_start_line_pinned(nonce: &str, pins: Option<&str>) -> String {
+    let with = match pins {
+        Some(p) => format!(" and `{p}` on its line"),
+        None => String::new(),
+    };
+    format!(
+        "ham: the stage may have made this run; resend the same start with HAMH_IDEMPOTENCY_NONCE={nonce} set{with}: {RESEND_RETURNS}. ham runs lists your runs."
+    )
+}
+
+/// The flag of a start that builds another request each time it is sent, so the same `HAMH_IDEMPOTENCY_NONCE` gives another key (issue
+/// 1370): `--every` (its first time comes from the clock when no `--start-at` names it, and the parse keeps no trace of which) and `--ref`
+/// (the earlier runs of the ticket ride in the request, and the run list then holds the run the first start made). `None` for any other
+/// start.
+pub fn unrepeatable_flag(args: &crate::command::DirectArgs) -> Option<&'static str> {
+    if args.schedule.is_some() {
+        Some("--every")
+    } else if args.ticket.is_some() {
+        Some("--ref")
+    } else {
+        None
+    }
+}
+
+/// [`uncertain_start_line`] for a start of [`unrepeatable_flag`]: no value is offered, because the resend would be another request.
+pub fn uncertain_unrepeatable_line(flag: &str) -> String {
+    format!(
+        "ham: the stage may have made this run; a start with {flag} is another request each time it is sent, so look for the run with ham runs before you start it again."
+    )
 }
 
 /// SHA-256 hex over the request JSON and a per-launch nonce: a retry of one launch reuses it, a new launch or an edited rule does

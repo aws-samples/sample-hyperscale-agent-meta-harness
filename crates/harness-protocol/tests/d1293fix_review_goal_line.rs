@@ -79,7 +79,8 @@ fn d1293fix_a_failed_or_cancelled_round_ends_the_goal_line_after_the_count() {
     for (result, next) in [
         (
             "failed",
-            " The round ended without a message from Cline, so the outcome of the run is the one the turn before it had.",
+            // Issue 1378: this record changed files, so the failed round's outcome is its own end.
+            " The round did not end with a final message from Cline, so the outcome of the run is the round's own end.",
         ),
         ("cancelled", " You cancelled the run during the round."),
     ] {

@@ -26,6 +26,7 @@
 
 pub mod aws;
 pub mod compute;
+pub mod earlier;
 pub mod error;
 pub mod events;
 pub mod finalize;

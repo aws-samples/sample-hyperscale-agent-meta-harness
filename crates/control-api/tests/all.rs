@@ -165,6 +165,8 @@ mod i1329_stage_reads;
 
 mod i1332_codex_prices;
 
+mod i1361_admin_runs;
+
 mod i1281_model_choice;
 
 mod i1319_workflow_files_setting;

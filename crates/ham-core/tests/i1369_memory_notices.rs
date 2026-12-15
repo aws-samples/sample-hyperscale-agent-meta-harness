@@ -154,3 +154,65 @@ fn i1369_notices_whose_figures_change_at_every_read_still_fold_by_their_holder()
     ]);
     assert_eq!(v.memory_notices.len(), 2, "{:?}", v.memory_notices);
 }
+
+/// The sentences a worker of issue 1356 sends for a crossing whose holder is shared memory (`not_ended_seen_lines` with `Holder::Shmem`): the
+/// conclusion, then one sentence for each memory-backed folder with its MiB, then the pull line. The folder's MiB changes at every read.
+fn shmem_held(left_mib: u64, folder_mib: u64, conclusion: &str) -> Vec<String> {
+    let mut lines = seen_held(left_mib, 300, 6000);
+    lines[4] = conclusion.to_string();
+    lines.insert(
+        5,
+        format!("The memory-backed folder `/dev/shm` holds {folder_mib} MiB."),
+    );
+    lines
+}
+
+const SHMEM_HELD: &str = "Shared memory holds the most and ending a process frees none of it, so the harness ended nothing.";
+
+#[test]
+fn i1369_shared_memory_notices_whose_folder_mib_changes_fold_by_their_conclusion() {
+    let v = view_of(&[
+        seen_event(1, "shmem", 900, &shmem_held(900, 2100, SHMEM_HELD)),
+        seen_event(2, "shmem", 880, &shmem_held(880, 2140, SHMEM_HELD)),
+    ]);
+    assert_eq!(
+        v.memory_notices.len(),
+        1,
+        "TRIGGER PRESENT: the folder sentence's MiB keeps the crossings of a shared-memory holder apart: {:?}",
+        v.memory_notices
+    );
+    assert_eq!(v.memory_notices[0].count, 2);
+    assert_eq!(v.memory_notices[0].lowest_mib, Some(880));
+    // Another conclusion is another judgement: it does not fold into the entry, even with the same holder and folder sentence.
+    let v = view_of(&[
+        seen_event(1, "shmem", 900, &shmem_held(900, 2100, SHMEM_HELD)),
+        seen_event(
+            2,
+            "shmem",
+            880,
+            &shmem_held(
+                880,
+                2100,
+                "Another conclusion of the look, so the harness ended nothing.",
+            ),
+        ),
+    ]);
+    assert_eq!(v.memory_notices.len(), 2, "{:?}", v.memory_notices);
+}
+
+#[test]
+fn i1369_the_dropped_count_counts_the_notices_a_dropped_entry_stood_for() {
+    // Three crossings fold into the oldest entry; 32 ends after it push that entry out of the view.
+    let mut events = vec![
+        event(1, "not_ended", 900, &held(900)),
+        event(2, "not_ended", 800, &held(800)),
+        event(3, "not_ended", 850, &held(850)),
+    ];
+    events.extend((4..=35).map(|i| event(i, "ended", 700, &ended(i))));
+    let v = view_of(&events);
+    assert_eq!(v.memory_notices.len(), MAX_MEMORY_NOTICES);
+    assert_eq!(
+        v.memory_notices_dropped, 3,
+        "TRIGGER PRESENT: the count is of entries, and the dropped entry stood for 3 notices"
+    );
+}

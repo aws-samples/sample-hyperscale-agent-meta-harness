@@ -132,6 +132,12 @@ impl DirectHook for DecisionsHook {
         self.post_if_changed();
         Box::pin(std::future::ready(()))
     }
+
+    /// Issue 1338: the records reach the stage before the question that asks the person to choose, also when no turn end asked this
+    /// module after the record was written (a module before it stopped the poll).
+    fn before_decision_question(&self) {
+        self.post_if_changed();
+    }
 }
 
 /// The module, always registered: it acts only when the run writes a record. `Hooks::standard` calls it once per run.

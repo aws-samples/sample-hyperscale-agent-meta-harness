@@ -2375,6 +2375,30 @@ impl<P: ControlPlane> Api<P> {
         )
         .await
     }
+
+    /// Issue 1361: one page of `GET /v1/admin/runs` (`ham-admin runs list`, operator principals only): the runs of every owner of the
+    /// stage, each with its owner, in the store's order; the first page when `next` is `None`. A read, retried like [`Api::list_repos`].
+    pub async fn admin_runs_page(&self, next: Option<&str>) -> Result<ListRunsResponse, ApiError> {
+        let path = match next {
+            Some(t) => format!("/v1/admin/runs?nextToken={}", percent_encode(t)),
+            None => "/v1/admin/runs".to_string(),
+        };
+        self.retried("ListRunsResponse", "GET", &path, &[], &[])
+            .await
+    }
+
+    /// Issue 1361: `GET /v1/admin/runs/{runId}` (`ham-admin runs show`, operator principals only): the detail the run's owner reads, whoever
+    /// owns the run. A read, retried like [`Api::list_repos`].
+    pub async fn admin_run(&self, run_id: &str) -> Result<RunDetail, ApiError> {
+        self.retried(
+            "RunDetail",
+            "GET",
+            &format!("/v1/admin/runs/{}", percent_encode(run_id)),
+            &[],
+            &[],
+        )
+        .await
+    }
 }
 
 /// The API's error body; API Gateway's own `{"message": ...}` answers (an IAM refusal, a throttle)

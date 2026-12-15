@@ -19,7 +19,7 @@
 //!   never overlaps a user's message) and the run ends when continues change nothing;
 //! - ends a run by clearing the state file, letting the round in flight finish for a bounded time and voting [`TurnVote::Stop`]; for the
 //!   brakes of [`asks_first`] the vote is [`TurnVote::StopUnlessAsked`], so a run with an answer window whose stage changed
-//!   no file asks its question first, and the goal is set again after the person's answer (the pinned plugin's `beforeRun` claims the
+//!   no file asks its question first (issue 1338: and a `blocked-twice` line that names options asks also after changed files), and the goal is set again after the person's answer (the pinned plugin's `beforeRun` claims the
 //!   goal written again at the next run of the session). `session/cancel` is not used for this: the plugin's follow-up rounds ignore it.
 //!
 //! - watches the engine's tool calls and the tree for the brake inside a round ([`watch`]), also when it is told that a command of the
@@ -367,6 +367,10 @@ fn next_step_words(run_id: &str) -> String {
 struct Paths {
     /// The plugin's state file; `None` in a loop the harness drives (no plugin, no file).
     state: Option<PathBuf>,
+    /// Issue 1338: the repository of the run, where a `BLOCKED:` line's decision record is looked for.
+    repo: PathBuf,
+    /// Issue 1338: the folder the run chose for `.ham` when it started (`records::choose`); `None` when the repository holds both folders.
+    records: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -460,6 +464,9 @@ struct Core {
     /// Issue 461: the brake whose stop this module handed to the driver's question rule ([`TurnVote::StopUnlessAsked`]), until the run ends
     /// (the seal votes the stop with its words) or a prompt after the question sets the goal again.
     asked_stop: Option<Brake>,
+    /// Issue 1338: the brake of [`Self::asked_stop`] asks the person to choose: its `BLOCKED:` line names options
+    /// ([`rounds::names_options`]), judged once when the stop was handed on.
+    asks_to_choose: bool,
 }
 
 #[derive(Debug, Default)]
@@ -1045,6 +1052,7 @@ impl GoalHook {
                 prompt_no: 0,
                 stopped_by_message: false,
                 asked_stop: None,
+                asks_to_choose: false,
             }),
             wire: Mutex::new(WireState::default()),
             reader: Mutex::new(None),
@@ -1236,6 +1244,8 @@ impl GoalHook {
         }
         c.paths = Some(Paths {
             state: plugin.then_some(state),
+            repo: ctx.repo.to_path_buf(),
+            records: crate::direct::records::choose(ctx.repo).ok(),
         });
         c.owner = ctx.engine_uid;
         c.armed_at = Some(now());
@@ -1378,6 +1388,7 @@ impl GoalHook {
             let mut c = lock(&self.core);
             // Issue 461: a run whose brake was handed to the question rule is set again after the person's answer.
             let asked = c.asked_stop.take().is_some();
+            c.asks_to_choose = false;
             if asked {
                 // The claim wait starts again for the goal written now, and the brake is no longer the run's end.
                 c.unclaimed_since = None;
@@ -1473,11 +1484,20 @@ impl GoalHook {
 
     /// Issue 461: the vote that hands the brake's stop to the driver's question rule. The run with no answer window ends with it as with
     /// [`Self::stop_for`], and so does a stage that does not classify as `stopped_no_changes`; with a window the driver asks the person when
-    /// its rule asks for the stop (a turn that ended with a message and changed no file), and the seal votes the plain stop with the same words when the run is about to end ([`DirectHook::on_seal`]).
+    /// its rule asks for the stop (a turn that ended with a message and changed no file, or, issue 1338, a `blocked-twice` line that names
+    /// options after any turn that ended with a message), and the seal votes the plain stop with the same words when the run is about to end ([`DirectHook::on_seal`]).
     fn stop_unless_asked(&self, brake: Brake) -> TurnVote {
         *lock(&self.stopped_by) = Some(brake.rule);
         let detail = scrub_detail(&brake.detail);
-        lock(&self.core).asked_stop = Some(brake);
+        let mut c = lock(&self.core);
+        // Issue 1338: judged now, at the stop, against the decisions folder as the run left it.
+        c.asks_to_choose = brake.rule == Rule::Blocked
+            && brake.line.as_deref().is_some_and(|line| {
+                c.paths.as_ref().is_some_and(|p| {
+                    rounds::names_options(line, &p.repo, records_base(p).as_deref())
+                })
+            });
+        c.asked_stop = Some(brake);
         TurnVote::StopUnlessAsked { detail }
     }
 
@@ -2158,12 +2178,22 @@ impl GoalHook {
 
 /// Issue 461: the brakes of rounds that ended with a message, whose stop the driver's question rule goes before when the run has an answer
 /// window: the same `BLOCKED:` line twice, text-only rounds, rounds with no change and a loop that stopped. A stop that changed no file
-/// (the stage classifies as `stopped_no_changes`; any other stage is a plain stop) is then a question, as a run without the loop asks it. The brake inside a round keeps its last turn, and the brakes of a claim keep their stop.
+/// (the stage classifies as `stopped_no_changes`; any other stage is a plain stop, but for a `blocked-twice` line that names options, issue
+/// 1338) is then a question, as a run without the loop asks it. The brake inside a round keeps its last turn, and the brakes of a claim keep their stop.
 pub fn asks_first(rule: Rule) -> bool {
     matches!(
         rule,
         Rule::Blocked | Rule::TextOnly | Rule::NoProgress | Rule::DeadLoop
     )
+}
+
+/// Issue 1338: the records folder of the run as it is now, read as the `decisions` module reads it: the folder chosen at the start, or the
+/// folder its `records` file names; `None` when that file says `off` or the repository holds both folders.
+fn records_base(p: &Paths) -> Option<String> {
+    let folder = p.records?;
+    crate::direct::records::Records::read_in(&p.repo, folder)
+        .base()
+        .map(str::to_string)
 }
 
 /// The paths the engine's profile says agentd moves aside at launch (`dir/**` and plain relative paths).
@@ -2369,6 +2399,12 @@ impl DirectHook for GoalHook {
     fn on_shutdown<'a>(&'a self, _end: &'a Shutdown<'a>) -> BoxFuture<'a, ()> {
         self.watch_done();
         Box::pin(std::future::ready(()))
+    }
+
+    fn asks_to_choose(&self) -> bool {
+        // Issue 1338: the brake that was handed to the question rule names options, until the answer sets the goal again.
+        let c = lock(&self.core);
+        c.asked_stop.is_some() && c.asks_to_choose
     }
 
     fn answered_stop(&self) -> bool {

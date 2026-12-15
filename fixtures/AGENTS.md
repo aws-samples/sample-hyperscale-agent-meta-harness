@@ -41,6 +41,8 @@ Owned by the root contract. `engines/<name>/` is owned with the matching `engine
     is reached as the first prompt of a process).
   - `engines/fake-acp/transcripts/direct/review_round_edits/`: the first turn of `nudge_done` (two edits the engine leaves uncommitted) and a review answer that writes
     a new page under `docs/` and a note under `.ham/` and ends with a message. The whole-run test of the delivered paths in `crates/agentd/tests/direct_review_run.rs` reads it.
+  - `engines/fake-acp/transcripts/direct/review_round_edits_no_message/` (issue 1378): the work turn of `review_round_edits` (two edits left uncommitted, a message) and a review answer that writes
+    a new page under `docs/` and ends `end_turn` with no message text, so the round fails after it changed files. `i1378_a_review_round_that_edits_and_ends_with_no_message_ends_stopped_no_message` in `crates/agentd/tests/direct_review_run.rs` reads it.
   - `engines/fake-acp/transcripts/direct/review_round_records_only/` (issue 1293): a work turn that writes only a note under `.ham/` (its work notes) and ends with a message, and a review answer that writes only another note under `.ham/` (its review notes) and ends with a message, so no path outside `.ham/` differs from the head the round began at. `i1293_a_review_change_inside_ham_only_puts_no_goal_line_in_the_summary` and the `i1321_` test of the delivered-phase event in `crates/agentd/tests/direct_review_run.rs` read it.
   - `engines/fake-acp/transcripts/direct/review_round_records_after_work/` (issues 1293 and 1321): the first turn of `nudge_done` (it edits the calculator and its test, both outside `.ham/`, and leaves them uncommitted), and a review answer that writes only a note under `.ham/` (its review notes) and ends with a message, so two paths outside `.ham/` differ from the head the round began at and both are the work turn's own. `d1293fix_a_review_that_writes_only_ham_after_uncommitted_work_claims_no_goal_checks` in `crates/agentd/tests/direct_review_run.rs` reads it.
   - `engines/fake-acp/transcripts/direct/four_edits/`: `writes_files` with two more edits, each a new file under `docs/`, so four tool calls end one after the other. The whole-turn test
@@ -56,6 +58,14 @@ Owned by the root contract. `engines/<name>/` is owned with the matching `engine
     no edit, answered `max_tokens`), `goal_question_restored` (a round writes the calculator file, the next puts it back as it was, then the two `BLOCKED:` rounds),
     `goal_question_changed_in_round` (a round writes the calculator file, then the two `BLOCKED:` rounds) and `goal_question_no_message` (the first prompt served by
     `end_turn_empty`, a turn that ends `end_turn` with no final message, then rounds that read the calculator file and say nothing until the `no-progress` brake).
+  - `engines/fake-acp/transcripts/direct/goal_decision_*/` (issue 1338; `crates/agentd/tests/i1338_goal_decision.rs`): goal-loop scenarios whose first prompt is served by
+    `writes_files` (a turn that changes the calculator file and ends with a message), so a brake of the loop is a stop after a changed file: `goal_decision_record` (a round
+    that writes a decision record into the records folder of the test repository, then two rounds that end with the same `BLOCKED:` line naming that record and `either ... or`, then
+    after the person's message a round that edits the shared gate test of the scenario and one that calls the completion tool), `goal_decision_labels` (two rounds with the same line
+    naming `option A` and `option B`), `goal_decision_no_options` (a round that writes a decision record, then two rounds with the line `BLOCKED: need the API key`, which
+    names no options) `goal_decision_no_changes` (the two rounds of `goal_decision_labels` after the first prompt of
+    `gave_up_no_change`, which changes no file) and `goal_decision_late_record` (two rounds with the line of `goal_decision_record`; the second writes the record after its text, so the record is
+    written in the last round; run with `AGENTD_GOAL_SETTLE_MS=0`).
   - `engines/fake-acp/transcripts/direct/oc_goal_*/`: the scenarios of the goal loop the harness drives. Each is a handshake and one `turn-N.jsonl` per prompt, in the shape
     OpenCode v2.2.6 puts on the wire (tool calls with `name`, shell calls titled by their command, the helper tool `subagent`); the claim lines carry the nonce `TESTNONCE0000000` that the test gives the module.
     `oc_goal_hand_over_2` is the scenario of the restarted process (session `fake-session-0002`).

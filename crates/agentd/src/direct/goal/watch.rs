@@ -745,6 +745,7 @@ impl Watch {
         Brake {
             rule: Rule::RoundNoProgress,
             detail,
+            line: None,
         }
     }
 
