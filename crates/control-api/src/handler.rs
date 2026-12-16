@@ -790,7 +790,8 @@ pub trait Execution: Send + Sync {
     /// adapter reads it on every call; the Lambda's `crate::stage_reads::StageReads` keeps it for `DEPLOYMENT_KEEP` and drops it when a look
     /// at the deploy lock finds the lock of a deploy at work (`crate::admission::a_deploy_is_at_work`, issue 1329). `Err(Unavailable)` is a
     /// read that may pass on a retry (a throttle, a service fault, no answer); `Err(NotSetUp)` is a read the stage's own setup refuses (a missing
-    /// grant), which the start answers with the same 503. Defaults to none recorded.
+    /// grant), which the start answers with the same 503. Issue 1329, part c: in the Lambda `crate::stage_values::StageValues` answers it from the
+    /// function's variable `HAMH_STAGE_DEPLOYED` with no call while the deploy wrote it. Defaults to none recorded.
     fn deployment(&self) -> impl Future<Output = Result<DeployedAs, StoreError>> + Send {
         async { Ok(DeployedAs::default()) }
     }
@@ -798,14 +799,31 @@ pub trait Execution: Send + Sync {
     /// `<deployment prefix>/worker-python-instances-runtime-arn`. Asked only for a request that names `instances`, so a stage whose role cannot
     /// read the parameter yet still starts every other run. Defaults to no. `Ok(false)` is a stage without the parameter; `Err(Unavailable)` is a read
     /// that may pass on a retry (a throttle, a service fault, no answer); `Err(NotSetUp)` is a read the stage's own setup refuses (a missing grant).
+    /// Issue 1329, part c: in the Lambda the `instances` member of `HAMH_STAGE_DEPLOYED` answers it with no call while the deploy wrote it.
     fn instances_available(&self) -> impl Future<Output = Result<bool, StoreError>> + Send {
         async { Ok(false) }
     }
     /// The stage's deploy lock: the SSM parameter `<deployment prefix>/deploy-lock` that setup and deploy create before they change the stage,
     /// write again while they work and delete at the end. `Ok(None)` is a stage without the parameter, the normal case; `Err(Unavailable)` is a read
     /// that may pass on a retry (a throttle, a service fault, no answer); `Err(NotSetUp)` is a read the stage's own setup refuses (a role without the
-    /// grant). Asked only by a request that would launch a run, right before the write that creates it (`crate::admission`). Defaults to no lock.
+    /// grant). Asked only by a request that would launch a run, right before the write that creates it (`crate::admission`). Issue 1329, part c:
+    /// while the function's variable `HAMH_STAGE_DEPLOYED` is there, the Lambda reads the harness table item `STAGE#deploy-lock` instead
+    /// (`crate::stage_values::DynamoLockItem`, one consistent GetItem): no item is no lock, a table that does not exist is `Err(NotSetUp)`, and
+    /// every other failure is `Err(Unavailable)`. Defaults to no lock.
     fn deploy_lock(&self) -> impl Future<Output = Result<Option<DeployLock>, StoreError>> + Send {
+        async { Ok(None) }
+    }
+    /// Issue 1391: the protocol the deploy recorded for the image of worker runtime version `version`, the SSM parameter
+    /// `<deployment prefix>/<runtime>-protocol/v<version>` (`crate::pinned_protocol::parameter_name`; `instances` picks the Instances runtime).
+    /// Asked only by a message that names a model, for a run pinned to `v<N>` whose Run item records no `imageProtocol`. `Ok(None)` is a
+    /// parameter that is not there or holds no protocol version; `Err(Unavailable)` is a read that may pass on a retry; `Err(NotSetUp)` is a
+    /// read the stage's own setup refuses (a role without the grant). Defaults to none recorded.
+    fn version_image_protocol(
+        &self,
+        instances: bool,
+        version: &str,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send {
+        let _ = (instances, version);
         async { Ok(None) }
     }
     /// Issue 1212: the Service Quotas quota `code` of service `bedrock` in `region`, in the stage's own account (`crate::quota`). Asked by a start that would
@@ -923,13 +941,14 @@ pub struct DeployedAs {
     pub label: Option<String>,
 }
 
-/// The stage's deploy lock as SSM holds it.
+/// The stage's deploy lock as SSM holds it, or as the harness table item copies it (issue 1329, part c: `crate::stage_values`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeployLock {
     /// The parameter's text: `key=value` lines (token, holder, identity, route, started, commit, inputs, build and, for a hold that deploys
     /// nothing, `deploys=no`).
     pub value: String,
-    /// When SSM wrote the parameter last (`LastModifiedDate`), in Unix seconds; `None` when the answer named no time.
+    /// When SSM wrote the parameter last (`LastModifiedDate`), in Unix seconds; `None` when the answer named no time. The item's
+    /// `writtenEpochS` is that same time, read back from SSM by the writer of the copy.
     pub written_epoch_s: Option<i64>,
 }
 
@@ -1433,6 +1452,8 @@ pub fn run_summary(run: RunItem) -> RunSummary {
             .filter(|e| *e != harness_protocol::common::Engine::DEFAULT),
         // Issue 1114: the branch the run started from, as its request named it.
         base_ref: run.base_ref,
+        // Issue 1365: the commit the run's request required the branch tip to be.
+        required_base_sha: run.required_base_sha,
         // Issue 1245: the watch session the run joined and what its readers acknowledged; both left out for a run without a session.
         watch_session: run.watch_session,
         watch_acks: run.watch_acks,

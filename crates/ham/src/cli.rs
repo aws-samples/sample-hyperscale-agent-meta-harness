@@ -17,6 +17,7 @@ use crate::commands::{self, AnswerOptions};
 use crate::config_cmd;
 use crate::http::{ControlPlane, redact_url};
 use crate::https::HttpsPlane;
+use crate::json_error::JsonError;
 use crate::output::{Output, Stream};
 use crate::pull::{card, pull_with, range_bytes, select};
 use crate::push::{PushError, PushRequest, push_run};
@@ -24,7 +25,9 @@ use crate::sigv4::Signer;
 use crate::start::{launch_nonce, start_direct_with_files};
 use crate::tui::{App, DirectSettings};
 use crate::watch::{WatchOptions, exit_of, pulled_json, watch_with_links};
-use ham_core::command::{Command, DirectArgs, Invocation, PullArtifact, TargetArg, parse};
+use ham_core::command::{
+    Command, DirectArgs, Invocation, PullArtifact, TargetArg, parse_with_preview,
+};
 use ham_core::config::{Config, download_dir};
 use ham_core::exit::{ERROR, USAGE, exit_code};
 use ham_core::render::{FinalCard, final_card};
@@ -46,20 +49,60 @@ pub const FOCUSED_POLL: Duration = Duration::from_secs(1);
 
 type CliApi = Api<crate::backends::Backends<HttpsPlane>>;
 
+/// An error: `ham: <msg>` on standard error and exit 1; under `--json` also the object of [`crate::json_error`] with the code `error`
+/// (issue 1367).
 fn fail(msg: impl std::fmt::Display) -> i32 {
+    fail_with(JsonError::error(&msg), msg)
+}
+
+/// [`fail`] whose object under `--json` is `json`.
+fn fail_with(json: JsonError, msg: impl std::fmt::Display) -> i32 {
     eprintln!("ham: {msg}");
+    crate::json_error::shell(&json);
     ERROR
+}
+
+/// [`fail`] of a call that failed with `e`: under `--json` the object carries the stage's code and status when the stage answered.
+fn fail_call(e: &ApiError, msg: impl std::fmt::Display) -> i32 {
+    fail_with(JsonError::refused(e, &msg), msg)
+}
+
+/// A usage error of the shell: `usage: <msg>` on standard error and exit 2; under `--json` also the object with the code `usage`.
+fn usage(msg: impl std::fmt::Display) -> i32 {
+    eprintln!("usage: {msg}");
+    crate::json_error::shell(&JsonError::usage(&msg));
+    USAGE
+}
+
+/// A file the user has to correct before a run can start: `ham: <msg>` on standard error and exit 2, the object with the code `usage`.
+fn usage_ham(msg: impl std::fmt::Display) -> i32 {
+    eprintln!("ham: {msg}");
+    crate::json_error::shell(&JsonError::usage(&msg));
+    USAGE
 }
 
 /// [`fail`] onto an [`Output`].
 fn fail_out(out: &Output, msg: impl std::fmt::Display) -> i32 {
+    fail_out_with(out, JsonError::error(&msg), msg)
+}
+
+/// [`fail_out`] whose object under `--json` is `json`, written through `out` so a captured output holds the line the shell prints.
+fn fail_out_with(out: &Output, json: JsonError, msg: impl std::fmt::Display) -> i32 {
     out.err_line(format!("ham: {msg}"));
+    crate::json_error::write(out, &json);
     ERROR
 }
 
-/// A command that cannot run in this place: the usage exit code and the reason on standard error.
+/// [`fail_out`] of a call that failed with `e` (see [`fail_call`]).
+fn fail_out_call(out: &Output, e: &ApiError, msg: impl std::fmt::Display) -> i32 {
+    fail_out_with(out, JsonError::refused(e, &msg), msg)
+}
+
+/// A command that cannot run in this place: the usage exit code and the reason on standard error; under `--json` also the object with
+/// the code `usage`.
 fn not_here(out: &Output, msg: &str) -> i32 {
     out.err_line(format!("usage: {msg}"));
+    crate::json_error::write(out, &JsonError::usage(msg));
     USAGE
 }
 
@@ -193,6 +236,9 @@ pub fn announce_earlier_names(started_under_earlier_name: bool, args: &[String])
 
 /// Runs `ham` with `args` (without the program name) and returns the exit code.
 pub async fn main_with(args: &[String]) -> i32 {
+    // Issue 1367: an error under `--json` is also one JSON object on standard output; until the line is parsed, `--json` is a word that is
+    // not the value of the option before it, by the rule of the parser.
+    crate::json_error::set_shell_json(crate::json_error::json_flag(args));
     // `ham --version` and `ham -V`, by themselves: the client's own version, answered before any configuration, credential or network is read
     // (the notices of the window of the earlier names come first and read one key of the config file, only when there is a notice to print).
     if let [flag] = args
@@ -204,27 +250,35 @@ pub async fn main_with(args: &[String]) -> i32 {
     // `ham --help`, `ham -h`, `ham help [<command>]` and `ham <command> --help`: the usage, answered before any configuration, credential or
     // network is read, like the version.
     if let Some(help) = ham_core::help::request(args) {
-        return answer_help(&help, &Output::live());
+        let out = Output::live();
+        out.set_json_errors(crate::json_error::json_flag(args));
+        return answer_help(&help, &out);
     }
     // `--backend <alias>` and `--customer-content` stand outside the command grammar and are taken out first.
     let (flags, stripped) = match ham_core::backends::take_flags(args) {
         Ok(taken) => taken,
-        Err(e) => {
-            eprintln!("usage: {e}");
-            return USAGE;
-        }
+        Err(e) => return usage(e),
     };
     let args = stripped.as_slice();
     if args.is_empty() && interactive() {
         return tui_session(flags.backend).await;
     }
-    let inv = match parse(args) {
+    // Issue 524: `engine.preview` of the config file lets `--engine` name an engine on its way; a file that cannot be read turns none on.
+    let preview = config_cmd::load(&env)
+        .map(|(cfg, _)| ham_core::config::preview_engines(&cfg))
+        .unwrap_or_default();
+    let inv = match parse_with_preview(args, &preview) {
         Ok(inv) => inv,
         Err(e) => {
-            eprintln!("{e}");
+            // The parser's words start with `usage: ` already; the object holds them without it.
+            let words = e.to_string();
+            eprintln!("{words}");
+            let message = words.strip_prefix("usage: ").unwrap_or(&words);
+            crate::json_error::shell(&JsonError::usage(message));
             return USAGE;
         }
     };
+    crate::json_error::set_shell_json(inv.json);
     // Issue 1331: a prompt from `--prompt-file <path>` or `--prompt -` is read now, before any configuration, credential or network, so a source
     // that gives no prompt, or one that no request can carry, is a usage error with nothing sent.
     let mut inv = inv;
@@ -233,8 +287,7 @@ pub async fn main_with(args: &[String]) -> i32 {
         &mut ham_core::prompt_source::open_file,
         &mut || Box::new(std::io::stdin()),
     ) {
-        eprintln!("usage: {e}");
-        return USAGE;
+        return usage(e);
     }
     let inv = inv;
     // The rules commands, `ham config` and `ham models` read and write local files and the compiled-in model list only: no config
@@ -266,18 +319,12 @@ pub async fn main_with(args: &[String]) -> i32 {
                 return crate::update::exit::OFF;
             }
             Ok(_) => {}
-            Err(e) => {
-                eprintln!("usage: {e}");
-                return USAGE;
-            }
+            Err(e) => return usage(e),
         }
     }
     let chunk = match range_bytes(env("HAMH_RANGE_BYTES").as_deref()) {
         Ok(c) => c,
-        Err(e) => {
-            eprintln!("usage: {e}");
-            return USAGE;
-        }
+        Err(e) => return usage(e),
     };
     let api = match connect(&cfg, &shown).await {
         Ok(a) => a,
@@ -305,10 +352,7 @@ pub async fn main_with(args: &[String]) -> i32 {
                     ..named
                 });
             }
-            Ok(Err(why)) => {
-                eprintln!("usage: {why}");
-                return USAGE;
-            }
+            Ok(Err(why)) => return usage(why),
             Err(e) => return fail(e),
         }
     }
@@ -412,14 +456,23 @@ async fn placed_by_repo(
 /// Issue 1269: whether a refused check names a reason the start answers with 422 `repo-not-allowed` (the stage's
 /// allowlist, `allowlist` and `allowlist-target`, or its rule of repository names, `repo-names`): the refusals after which the start names the
 /// other backends whose allowlist holds the repository, so the check names them too (issue 1268).
+///
+/// Issue 1357: a reason of a `--read` repository (its message starts `refused for --read: `) does not count: the hints name the holders of the
+/// run's own target, which need not hold the read repository.
 fn refused_for_repo(answer: &harness_protocol::api::v1::StartCheckResponse) -> bool {
     use harness_protocol::api::v1::StartCheckRule;
     answer.reasons.iter().any(|r| {
         matches!(
             r.rule,
             StartCheckRule::Allowlist | StartCheckRule::AllowlistTarget | StartCheckRule::RepoNames
-        )
+        ) && !refused_only_for_reads(&r.message)
     })
+}
+
+/// Issue 1357: whether a refusal names only `--read` repositories: control-api puts the target's own sentence first, so a reason that starts
+/// with `refused for --read: ` refused no target.
+fn refused_only_for_reads(reason: &str) -> bool {
+    reason.starts_with("refused for --read: ")
 }
 
 /// Issue 1269: after a stage refused `repo` for a start or a check that follows no run, one line on standard error for each other backend whose
@@ -456,10 +509,7 @@ fn answer_help(help: &ham_core::help::HelpRequest, out: &Output) -> i32 {
         HelpRequest::Command(name) => {
             out.out_line(command_text(name).unwrap_or_default().trim_end())
         }
-        HelpRequest::Unknown(word) => {
-            out.err_line(format!("usage: {}", unknown_text(word)));
-            return USAGE;
-        }
+        HelpRequest::Unknown(word) => return not_here(out, &unknown_text(word)),
     }
     0
 }
@@ -531,6 +581,8 @@ fn execute_local(
         && let Some(text) = ham_core::config_dir::write_refusal(env)
     {
         out.err_line(format!("ham: {text}"));
+        out.set_json_errors(inv.json);
+        crate::json_error::write(out, &JsonError::usage(&text));
         return Some(USAGE);
     }
     let json = inv.json;
@@ -628,6 +680,8 @@ pub async fn execute<P: ControlPlane>(
     ctx: &ExecContext<'_, P>,
     out: &Output,
 ) -> i32 {
+    // Issue 1367: an error of a command that asked for `--json` is also one JSON object on `out`'s standard output.
+    out.set_json_errors(inv.json);
     // The texts that name the next run's engine read the stage's default engine through the box's own connection, only where one is
     // printed (issue 1161) and only while the config the command reads leaves the engine to the stage.
     let stage_engine = || {
@@ -657,6 +711,11 @@ pub async fn execute<P: ControlPlane>(
         | Command::Watch { once: true, .. } => not_here(
             out,
             "--no-download and --once are options of ham watch in a shell; here, watch <runId> opens the run",
+        ),
+        // Issue 1364: the read of a run's events so far is a script's; the run screen shows the conversation.
+        Command::WatchEvents { .. } => not_here(
+            out,
+            "--events is an option of ham watch in a shell; here, watch <runId> opens the run and its conversation",
         ),
         Command::Watch { .. } => not_here(
             out,
@@ -1025,25 +1084,25 @@ pub async fn dispatch(
             no_download,
             once,
         } => {
-            let run_id = match run_id {
-                Some(r) => r.clone(),
-                // The newest of the user's runs: a probe run is not one. The read stops at the first page that holds such a
-                // run. With several backends and none named (issue 1271) it is the newest of every backend's merged list, and
-                // standard error names its backend and each backend that did not answer.
-                None => match api.newest_run(|r| !r.is_probe()).await {
-                    Ok(Some(r)) => {
-                        crate::session_watch::say_newest(api, &r.run_id);
-                        r.run_id
-                    }
-                    Ok(None) => {
-                        crate::session_watch::say_newest(api, "");
-                        return fail("no runs to watch");
-                    }
-                    Err(e) => return fail(e),
-                },
+            let run_id = match run_id_or_newest(api, run_id.as_deref()).await {
+                Ok(r) => r,
+                Err(code) => return code,
             };
             let follow = crate::watch::follow_of_watch(*no_download, *once, json, interactive());
             follow_run(api, &run_id, follow, json, dir, cfg).await
+        }
+        // Issue 1364: the run's events so far, then the `--once` line; nothing is followed or downloaded.
+        Command::WatchEvents { run_id, tail } => {
+            let run_id = match run_id_or_newest(api, run_id.as_deref()).await {
+                Ok(r) => r,
+                Err(code) => return code,
+            };
+            let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+            match crate::watch::watch_events(api, &run_id, json, *tail, &mut out, &mut err).await {
+                Ok(view) => once_end(api, &run_id, &view).await,
+                // Issue 1367: under --json the error of the read is one object, as the --once arm gives it.
+                Err(e) => fail_with(JsonError::of_watch(&e), e),
+            }
         }
         // Issue 1245: every run of a watch session; with several backends and none named, one watch over every backend (issue 1271).
         Command::WatchSession(w) => {
@@ -1085,7 +1144,8 @@ const CHECK_REFUSED: i32 = 1;
 /// Issue 1201: `ham "<prompt>" <target> --direct --check`. The request is built as [`cmd_start_direct`] builds it (the settings, the stage's model list
 /// when nothing chooses the model, the rules, the skills and the files), and one `POST /v1/direct/runs/check` asks the stage what a start of it would be
 /// told about its repository. Nothing is started or uploaded, and provider data sharing is not switched. The exit code is 0 when the start would be
-/// admitted and 1 when it would be refused; an error before an answer is 1 with the words on standard error and nothing on standard output.
+/// admitted and 1 when it would be refused; an error before an answer is 1 with the words on standard error (and, under `--json`, the error
+/// object of `crate::json_error` on standard output).
 /// The sentence of a check that a stage of a release before the check answered (issue 1201). With several backends (issue 1270) it names the
 /// backend the check asked and the version that backend reported, and says that `ham update` updates every backend; with one it is the
 /// sentence it always was.
@@ -1121,10 +1181,7 @@ async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Conf
         };
     let inputs = match crate::rules_cmd::direct_inputs_for(&env, &resolved.args) {
         Ok(i) => i,
-        Err(e @ crate::rules_cmd::InputsError::EngineFile(_)) => {
-            eprintln!("ham: {e}");
-            return USAGE;
-        }
+        Err(e @ crate::rules_cmd::InputsError::EngineFile(_)) => return usage_ham(e),
         Err(e) => return fail(e),
     };
     let files = inputs.uploads.clone();
@@ -1141,19 +1198,26 @@ async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Conf
     if let Err(code) = request_fits(&request) {
         return code;
     }
+    // Issue 524: a default model the preview engine does not list gave way to its default row; the check says so as the start does.
+    if let Some(note) = &resolved.model_note {
+        eprintln!("ham: {note}");
+    }
     let answer = match api.check_direct_run(&request).await {
         Ok(a) => a,
         Err(e) if crate::api::check_route_missing(&e) => {
-            return fail(older_stage_of_check(api));
+            let words = older_stage_of_check(api);
+            return fail_with(JsonError::predates_route(&e, &words), words);
         }
-        Err(e) if crate::api::stage_updating(&e) => return fail(crate::api::start_failure(&e)),
+        Err(e) if crate::api::stage_updating(&e) => {
+            return fail_call(&e, crate::api::start_failure(&e));
+        }
         // Issue 1276: the check of a start on a model whose quota is 0 there names the other backends that can take it, as the start does.
         Err(e) if crate::api::model_quota_zero(&e) => {
-            let code = fail(format!("POST /v1/direct/runs/check: {e}"));
+            let code = fail_call(&e, format!("POST /v1/direct/runs/check: {e}"));
             quota_hints(api, &request).await;
             return code;
         }
-        Err(e) => return fail(format!("POST /v1/direct/runs/check: {e}")),
+        Err(e) => return fail_call(&e, format!("POST /v1/direct/runs/check: {e}")),
     };
     let code = if answer.admissible { 0 } else { CHECK_REFUSED };
     if json {
@@ -1179,10 +1243,7 @@ async fn cmd_check_start(api: &CliApi, args: &DirectArgs, json: bool, cfg: &Conf
 /// Issue 1331: the check of a start request before it is sent. A request over `harness_protocol::direct::MAX_REQUEST_BYTES`, as the request
 /// counts it, is a usage error (exit 2) in the words of `RequestTooLarge`: its size, the limit and the part that weighs most.
 fn request_fits(request: &harness_protocol::api::v1::StartDirectRunRequest) -> Result<(), i32> {
-    harness_protocol::direct::check_request(request).map_err(|e| {
-        eprintln!("usage: {e}");
-        USAGE
-    })
+    harness_protocol::direct::check_request(request).map_err(usage)
 }
 
 /// Issue 1268: whether a start follows a run (it continues one or waits for one); such a start goes where that run is.
@@ -1360,10 +1421,7 @@ async fn cmd_start_direct(
     let inputs = match crate::rules_cmd::direct_inputs_for(&env, &resolved.args) {
         Ok(i) => i,
         // A file the user has to correct before a run can start: the usage exit code, and nothing was sent.
-        Err(e @ crate::rules_cmd::InputsError::EngineFile(_)) => {
-            eprintln!("ham: {e}");
-            return USAGE;
-        }
+        Err(e @ crate::rules_cmd::InputsError::EngineFile(_)) => return usage_ham(e),
         Err(e) => return fail(e),
     };
     // Issue 757: a start that names a ticket reads the caller's runs of it once (`ham continue --ref` read them already and passes them on):
@@ -1380,10 +1438,7 @@ async fn cmd_start_direct(
         )
         .await
         {
-            Ok(crate::ticket_cmd::Before::Refuse(why)) => {
-                eprintln!("usage: {why}");
-                return USAGE;
-            }
+            Ok(crate::ticket_cmd::Before::Refuse(why)) => return usage(why),
             // A backend did not answer the list: the check cannot be made, as for a list that could not be read at all.
             Ok(crate::ticket_cmd::Before::Unread(why)) => return fail(why),
             Ok(crate::ticket_cmd::Before::Start {
@@ -1469,6 +1524,14 @@ async fn cmd_start_direct(
             f.item.size
         );
     }
+    // Issue 524: a start on an engine that `engine.preview` turned on says so, once, before the request is sent.
+    if ham_core::engines::is_preview(resolved.engine.id, &ham_core::config::preview_engines(cfg)) {
+        eprintln!("{}", resolved.engine.say(ham_core::engines::PREVIEW_LINE));
+    }
+    // A model of `default_model` or `HAMH_MODEL` that the preview engine does not list gave way to its default row: said once.
+    if let Some(note) = &resolved.model_note {
+        eprintln!("ham: {note}");
+    }
     // The start is told which key of the file set the copy interval: a stage that predates it is answered with that key's name.
     let started = match start_direct_with_files(
         &cleared.api,
@@ -1481,7 +1544,9 @@ async fn cmd_start_direct(
     {
         Ok(s) => s,
         // A stage that is being updated says so in one sentence, which is shown alone
-        Err(e) if crate::api::stage_updating(&e) => return fail(crate::api::start_failure(&e)),
+        Err(e) if crate::api::stage_updating(&e) => {
+            return fail_call(&e, crate::api::start_failure(&e));
+        }
         // Issue 1164: a repository the stage has not allowed. No run exists, and the start line says so: `blocked: <the stage's sentence>` (in
         // `--json`, the line with `status`, `code` and `blocked.reason` and no `runId`), with the code of a blocked run, never the 10 of an active one.
         Err(e) if crate::api::repo_not_allowed(&e).is_some() => {
@@ -1496,12 +1561,15 @@ async fn cmd_start_direct(
                 println!("blocked: {reason}");
             }
             let _ = std::io::stdout().flush();
-            // Issue 1269: with several backends, the backends whose allowlist holds the repository are named on standard error.
-            holder_hints(&cleared.api, &args.target, follows_a_run(&request)).await;
+            // Issue 1269: with several backends, the backends whose allowlist holds the repository are named on standard error. Issue 1357:
+            // not when only `--read` repositories were refused; the holders of the target need not hold them.
+            if !refused_only_for_reads(&reason) {
+                holder_hints(&cleared.api, &args.target, follows_a_run(&request)).await;
+            }
             return exit_code(Some(harness_protocol::goal::GoalStatus::Blocked));
         }
         Err(e) => {
-            let code = fail(format!("POST /v1/direct/runs: {e}"));
+            let code = fail_call(&e, format!("POST /v1/direct/runs: {e}"));
             // Issue 1370: the client's own tries all ended in an answer it retries, so the stage may have made the run; the value this start
             // used makes a resend from another `ham` process send the same key.
             if e.is_retryable() {
@@ -1551,6 +1619,10 @@ async fn cmd_start_direct(
         // them; a member that is absent leaves the stage's own default, as in the request.
         if let Some(base) = &request.base_ref {
             start["baseRef"] = json!(base);
+        }
+        // Issue 1365: the commit the run must start from, from `--base <branch>@<commit>`.
+        if let Some(sha) = &request.required_base_sha {
+            start["requiredBaseSha"] = json!(sha);
         }
         if let Some(compute) = &request.compute {
             start["compute"] = json!(compute.mode);
@@ -1668,8 +1740,7 @@ async fn cmd_continue(
     }
     let needs_editor = args.prompt.trim().is_empty();
     if needs_editor && !crate::tty::can_ask() {
-        eprintln!("usage: {CONTINUE_NEEDS}");
-        return USAGE;
+        return usage(CONTINUE_NEEDS);
     }
     let source = args.continue_from.clone().unwrap_or_default();
     args.target = match explicit {
@@ -1686,8 +1757,7 @@ async fn cmd_continue(
         harness_protocol::direct::clone_base(args.base.as_deref(), true),
         &args.fetch_branches,
     ) {
-        eprintln!("usage: {e}");
-        return USAGE;
+        return usage(e);
     }
     let note = FollowNote {
         target: serde_json::to_value(ham_core::request::run_target(&args.target))
@@ -1704,10 +1774,7 @@ async fn cmd_continue(
     if needs_editor {
         match prompt_from_editor() {
             Ok(text) => args.prompt = text,
-            Err(msg) => {
-                eprintln!("usage: {msg}");
-                return USAGE;
-            }
+            Err(msg) => return usage(msg),
         }
     }
     cmd_start_direct(api, &args, json, dir, cfg, Some(&note), listed).await
@@ -1810,7 +1877,7 @@ async fn cmd_models_server<P: ControlPlane>(
 ) -> i32 {
     let list = match api.direct_models().await {
         Ok(l) => l,
-        Err(e) => return fail_out(out, format!("GET /v1/direct/models: {e}")),
+        Err(e) => return fail_out_call(out, &e, format!("GET /v1/direct/models: {e}")),
     };
     if let Some(note) = config_cmd::default_drift(&list) {
         out.err_line(format!("ham: {note}"));
@@ -1822,6 +1889,39 @@ async fn cmd_models_server<P: ControlPlane>(
         out.err_line(format!("ham: {note}"));
     }
     code
+}
+
+/// The run a `ham watch` without `--session` reads: the one named, or the newest of the user's runs.
+/// The read stops at the first page that holds such a run. With several backends and none named (issue 1271) it is the newest of
+/// every backend's merged list, and standard error names its backend and each backend that did not answer. `Err` is the exit code.
+async fn run_id_or_newest(api: &CliApi, run_id: Option<&str>) -> Result<String, i32> {
+    if let Some(r) = run_id {
+        return Ok(r.to_string());
+    }
+    match api.newest_run(|r| !r.is_probe()).await {
+        Ok(Some(r)) => {
+            crate::session_watch::say_newest(api, &r.run_id);
+            Ok(r.run_id)
+        }
+        Ok(None) => {
+            crate::session_watch::say_newest(api, "");
+            Err(fail("no runs to watch"))
+        }
+        Err(e) => Err(fail_call(&e, &e)),
+    }
+}
+
+/// The end of `ham watch --once` and `--events` (issues 1079, 1364): the code of the view's status after, issue 1276, the same lines
+/// as after a followed watch; the summary's reason is on the view. Whether the run follows another is on its summary, read again only for
+/// a run blocked for no EC2 capacity with several backends.
+async fn once_end(api: &CliApi, run_id: &str, view: &ham_core::state::RunView) -> i32 {
+    let detail = if capacity_due(api, view) {
+        api.get_run(run_id).await.ok()
+    } else {
+        None
+    };
+    capacity_hints(api, run_id, view, detail.as_ref());
+    exit_of(view)
 }
 
 /// `ham watch` and a start line: the TUI dashboard on a terminal, else line output until the run is finished, with the zip or (issue 1068)
@@ -1840,18 +1940,8 @@ async fn follow_run(
         Follow::Dashboard => return tui_dashboard(api, run_id, dir, cfg).await,
         Follow::Once => {
             return match crate::watch::watch_once(api, run_id, json, &mut out).await {
-                Ok(view) => {
-                    // Issue 1276: the same line as after a followed watch; the summary's reason is on the view. Whether the run follows
-                    // another is on its summary, read again only for a run blocked for no EC2 capacity with several backends.
-                    let detail = if capacity_due(api, &view) {
-                        api.get_run(run_id).await.ok()
-                    } else {
-                        None
-                    };
-                    capacity_hints(api, run_id, &view, detail.as_ref());
-                    exit_of(&view)
-                }
-                Err(e) => fail(e),
+                Ok(view) => once_end(api, run_id, &view).await,
+                Err(e) => fail_with(JsonError::of_watch(&e), e),
             };
         }
         Follow::Lines { download } => download,
@@ -1871,7 +1961,7 @@ async fn follow_run(
             capacity_hints(api, run_id, &done.view, done.detail.as_ref());
             exit_of(&done.view)
         }
-        Err(e) => fail(e),
+        Err(e) => fail_with(JsonError::of_watch(&e), e),
     }
 }
 
@@ -1910,6 +2000,8 @@ pub fn apply_ui_settings(app: &mut App, env: EnvFn<'_>, cfg: &Config) {
     );
     app.set_mascot_motion(ham_core::config::mascot_motion_on(cfg));
     app.set_copy_limit(ham_core::config::copy_limit_bytes(cfg));
+    // Issue 524: the engines `engine.preview` turns on, which the Engine box, `/engine` and the start of the New run screen offer.
+    app.set_preview_engines(ham_core::config::preview_engines(cfg));
 }
 
 /// The mascot's switches for this environment and file (`ui.mascot`, `HAMH_NO_MASCOT`; `tui/head.rs`): the title band and the picture in
@@ -2174,11 +2266,11 @@ async fn cmd_pull<P: ControlPlane>(
         Err(crate::pull::PullError::NoArtifact(_)) if *which == PullArtifact::Zip => {
             return fail_out(out, no_zip_text(api, run_id).await);
         }
-        Err(e) => return fail_out(out, e),
+        Err(e) => return fail_out_with(out, JsonError::of_pull(&e, &e), e),
     };
     let mut state = RunState::new(run_id);
     if let Err(e) = api.poll(&mut state).await {
-        return fail_out(out, format!("reading events: {e}"));
+        return fail_out_call(out, &e, format!("reading events: {e}"));
     }
     let detail = api.get_run(run_id).await.ok();
     // Issue 1151: the card says why the run stopped with the reason the summary stores; no event carries it.
@@ -2267,7 +2359,10 @@ async fn cmd_clone<P: ControlPlane>(
         Err(crate::clone::CloneError::NoDelivery(_)) => {
             return fail_out(out, no_zip_text(api, run_id).await);
         }
-        Err(e) => return fail_out(out, sanitize_line(&e.to_string())),
+        Err(e) => {
+            let words = sanitize_line(&e.to_string());
+            return fail_out_with(out, JsonError::of_clone(&e, &words), words);
+        }
     };
     for w in &cloned.warnings {
         out.err_line(format!("ham: warning: {}", sanitize_line(w)));
@@ -2316,9 +2411,13 @@ async fn cmd_push<P: ControlPlane>(
         Ok(p) => p,
         Err(e @ PushError::Usage(_)) => {
             out.err_line(sanitize_line(&format!("usage: {e}")));
+            crate::json_error::write(out, &JsonError::usage(&e));
             return USAGE;
         }
-        Err(e) => return fail_out(out, sanitize_line(&e.to_string())),
+        Err(e) => {
+            let words = sanitize_line(&e.to_string());
+            return fail_out_with(out, JsonError::of_push(&e, &words), words);
+        }
     };
     if let Some(w) = &pushed.leftover {
         out.err_line(format!("ham: warning: {}", sanitize_line(w)));
@@ -2401,7 +2500,7 @@ fn expiry_text(expires_at: &str) -> String {
 async fn cmd_link<P: ControlPlane>(api: &Api<P>, run_id: &str, json: bool, out: &Output) -> i32 {
     let list = match api.list_artifacts(run_id).await {
         Ok(l) => l,
-        Err(e) => return fail_out(out, e),
+        Err(e) => return fail_out_call(out, &e, &e),
     };
     let a = match select(&list, &PullArtifact::Zip) {
         Ok(a) => a,
@@ -2422,7 +2521,7 @@ async fn cmd_link<P: ControlPlane>(api: &Api<P>, run_id: &str, json: bool, out: 
             out.out_bearer_line(&shell_text, &panel_text, &u.url);
             0
         }
-        Err(e) => fail_out(out, e),
+        Err(e) => fail_out_call(out, &e, &e),
     }
 }
 
@@ -2534,7 +2633,7 @@ async fn cmd_resume<P: ControlPlane>(
                 let runs: Vec<_> = rows.into_iter().map(|r| r.summary).collect();
                 ham_core::resume::plan(&runs)
             }
-            Err(e) => return fail_out(out, e),
+            Err(e) => return fail_out_call(out, &e, &e),
         }
     } else if let (true, Some(id)) = (dry_run, run_id) {
         // Issue 1157: the dry run of a named run reads its row, so a run the service would refuse for its uploads is named as left. A row
@@ -2690,7 +2789,7 @@ async fn cmd_runs<P: ControlPlane>(
     let api = &api.clone().with_list_messages(json);
     let (mut rows, unread) = match api.every_backend_rows().await {
         Ok(r) => r,
-        Err(e) => return fail_out(out, e),
+        Err(e) => return fail_out_call(out, &e, &e),
     };
     let runways = runway.map(|below| {
         runways_of(api, &rows, &unread)
@@ -2897,7 +2996,7 @@ async fn cmd_runs_matching<P: ControlPlane>(
     };
     let read = match api.every_backend_rows_matching(&filter).await {
         Ok(r) => r,
-        Err(e) => return fail_out(out, e),
+        Err(e) => return fail_out_call(out, &e, &e),
     };
     let mut rows = read.rows;
     let all = rows.len();
@@ -3152,7 +3251,7 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 /// that a run the stage holds reads `held` here and on the `ham runs` line (`listed_phase`, issue 1220), while the view of `ham watch --once
 /// --json`, which carries no `startWhen`, keeps the stored phase (`planning`).
 /// `providerDetail` is that run's provider's text (issue 1151), as the line shows it. `baseSha` is the commit the run started from (issue
-/// 1161), when the row carries it. `outcomeCode` is the outcome word (`stopped_other`, the `outcome` of `ham watch --json`) and `goalStop`
+/// 1161), when the row carries it; `requiredBaseSha`, a member of the summary, is the commit `--base <branch>@<commit>` required (issue 1365). `outcomeCode` is the outcome word (`stopped_other`, the `outcome` of `ham watch --json`) and `goalStop`
 /// the goal loop's stop (`rule`, and `workFiles` when the tree was counted), each when the row carries it (issue 1235): a queue finds a
 /// stop of the goal loop from the list alone, without the words of the label.
 /// `sessionGap` says that an active run goes on without a session that answers, from the row's own facts
@@ -3215,6 +3314,15 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     ) {
         obj.insert("goalStop".into(), json!(stop));
     }
+    // Issue 1362: the model a run that switched ended on and its switch count, when the row carries both; the client checks them again
+    // (a plain model id, a count of at least 1). `model` stays the model the run was started with.
+    if let (Some((model, switches)), Some(obj)) = (
+        ham_core::run_index::ended_on_pair(r.ended_on_model_id.as_deref(), r.model_switches),
+        v.as_object_mut(),
+    ) {
+        obj.insert("endedOnModelId".into(), json!(model));
+        obj.insert("modelSwitches".into(), json!(switches));
+    }
     if let (Some(gap), Some(obj)) = (session_gap_json(&r.summary), v.as_object_mut()) {
         obj.insert("sessionGap".into(), gap);
     }
@@ -3224,7 +3332,22 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     {
         obj.insert("seriesId".into(), json!(sanitize_line(series)));
     }
+    // Issue 1385: a delivered row names the command that reads its engine's final message, built from the row alone (no request). The run
+    // id comes from the server, so only a plain one (ASCII letters and digits) goes into the command.
+    if let Some(obj) = v.as_object_mut()
+        && let Some(from) = final_message_from(&r.summary.run_id, obj.get("phase"))
+    {
+        obj.insert("finalMessageFrom".into(), json!(from));
+    }
     v
+}
+
+/// Issue 1385: `ham watch <runId> --once --json` for a row whose listed `phase` (the member [`run_json`] wrote) is `delivered` and whose
+/// run id is ASCII letters and digits; `None` for every other row.
+fn final_message_from(run_id: &str, phase: Option<&serde_json::Value>) -> Option<String> {
+    let delivered = phase.and_then(serde_json::Value::as_str) == Some("delivered");
+    let plain = !run_id.is_empty() && run_id.chars().all(|c| c.is_ascii_alphanumeric());
+    (delivered && plain).then(|| format!("ham watch {run_id} --once --json"))
 }
 
 /// Issue 864: the `sessionGap` member of a row of `ham runs --json`, or `None` for a run whose session answers and for a run that has

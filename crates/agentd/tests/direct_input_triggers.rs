@@ -801,6 +801,7 @@ async fn the_second_silence_asks_and_cannot_continue() {
     ]]));
     s.plan = plan(30_000, 100);
     s.routes = others();
+    s.policy.max_auto_sessions = 0;
     let mut live = start(s);
     let q = live.needs_input(1).await;
     assert_eq!(q["reason"], "silence");
@@ -854,6 +855,7 @@ async fn the_silence_resume_is_one_for_the_whole_run_a_later_silence_asks_at_onc
     ]]));
     s.plan = plan(30_000, 100);
     s.tree = vec![Some(0)];
+    s.policy.max_auto_sessions = 0;
     let mut live = start(s);
     let q1 = live.needs_input(1).await;
     assert_eq!(q1["reason"], "no_changes");

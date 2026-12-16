@@ -340,7 +340,8 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
         return Some(error(400, "invalid-attachments", &e.to_string()));
     }
     // The repositories the run reads besides its own (protocol 1.71.0, issue 1082): the one check of `ham`, the repo-gateway and the worker.
-    // The stage's repository-name rule and allowlist are the repo-gateway's checks when it stages each one, as for the run's own target.
+    // The stage's repository-name rule and allowlist are asked of each one where the start asks them of the target (issue 1357,
+    // `repos_admitted`), and the repo-gateway asks them again when it stages each one.
     if let Err(e) = check_read_repos(&r.read_repos) {
         return Some(error(400, "invalid-read-repos", &e.to_string()));
     }
@@ -354,6 +355,13 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
         &r.fetch_branches,
     ) {
         return Some(error(400, "invalid-fetch-branches", &e.to_string()));
+    }
+    // Issue 1365 (protocol 1.89.0): the commit the run must start from. The repo-gateway compares the branch tip with it when it stages the
+    // run; here the member's form and the start it is part of are checked, before anything is written.
+    if let Some(sha) = &r.required_base_sha
+        && let Some(why) = required_base_refusal(r, sha)
+    {
+        return Some(error(400, "invalid-base", &why));
     }
     // The session of a coordinator's watch (protocol 1.82.0, issue 1245): the one check of `ham` and control-api. Nothing is written for a name
     // the rule refuses.
@@ -1237,9 +1245,10 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
             // answer that said the run is active. The gateway's checks of the target are asked now, before the deploy lock and the write that
             // creates the run; only the claim above is written by then, and the same key after `ham-admin repos allow` creates the run. Only a start
             // that would create the run is asked: a repeat whose Run item exists (its execution started, or it answered 202 for an upload) returns
-            // that run as before, also when an operator removed the entry in between.
+            // that run as before, also when an operator removed the entry in between. Issue 1357: each `--read` repository gets the same checks
+            // in the same place, and one refusal names the target and every read the stage does not admit, so one `ham-admin` pass clears them.
             if found.is_none()
-                && let Err(reply) = repo_admitted(&request.target, deps).await
+                && let Err(reply) = repos_admitted(request, deps).await
             {
                 return reply;
             }
@@ -1481,25 +1490,59 @@ async fn model_quota<S: Store, B: Blobs, E: Execution>(
 /// 1201: the start and `POST /v1/direct/runs/check` ask the same functions ([`rule_reason`], [`entry_reason`]); the start refuses with the first
 /// reason and reads the entry only when the rule covers the name. A `--new-repo` start is refused at once for a name outside the two forms
 /// ([`new_repo_form_reply`], before any write), and is not asked here otherwise: the gateway writes the entry when it makes the repository.
-async fn repo_admitted<S: Store, B: Blobs, E: Execution>(
-    target: &RunTarget,
+///
+/// Issue 1357: every `cc:` repository of `readRepos` gets the same checks, after the target, and every refused one is collected. One answer
+/// names them all: the target's sentence when it is refused, then ` | `, then [`ham_core::allowlist::refused_for_read`] of the reads in the
+/// request's order, with one log line for each part. A refused target with every read admitted keeps its own answer.
+async fn repos_admitted<S: Store, B: Blobs, E: Execution>(
+    request: &StartDirectRunRequest,
     deps: &Deps<S, B, E>,
 ) -> Result<(), Reply> {
-    let RunTarget::Repo {
-        repo: repo @ RepoTarget::CodeCommit { name },
-    } = target
-    else {
+    let mut parts = Vec::new();
+    let mut logs = Vec::new();
+    if let RunTarget::Repo {
+        repo: repo @ RepoTarget::CodeCommit { .. },
+    } = &request.target
+        && let Some(why) = repo_refusal(repo, deps).await?
+    {
+        logs.push(format!("start refused for {repo}: {why}"));
+        parts.push(why);
+    }
+    let mut reads = Vec::new();
+    for item in &request.read_repos {
+        if let Some(why) = repo_refusal(&item.repo, deps).await? {
+            reads.push(why);
+        }
+    }
+    if !reads.is_empty() {
+        let why = ham_core::allowlist::refused_for_read(&reads);
+        logs.push(format!("start refused for --read: {why}"));
+        parts.push(why);
+    }
+    if parts.is_empty() {
         return Ok(());
+    }
+    let (resp, _) = error(
+        422,
+        ham_core::allowlist::REPO_NOT_ALLOWED,
+        &parts.join(" | "),
+    );
+    Err((resp, logs))
+}
+
+/// The first reason the start gives a `cc:` repository, `None` when the stage admits it or it is no `cc:` repository: the rule's sentence,
+/// else the entry's, which is read only when the rule covers the name.
+async fn repo_refusal<S: Store, B: Blobs, E: Execution>(
+    repo: &RepoTarget,
+    deps: &Deps<S, B, E>,
+) -> Result<Option<String>, Reply> {
+    let RepoTarget::CodeCommit { name } = repo else {
+        return Ok(None);
     };
-    let why = match rule_reason(&deps.repo_names, name) {
-        Some(why) => why,
-        None => match entry_reason(repo, deps).await? {
-            None => return Ok(()),
-            Some(reason) => reason.message,
-        },
-    };
-    let (resp, _) = error(422, ham_core::allowlist::REPO_NOT_ALLOWED, &why);
-    Err((resp, vec![format!("start refused for {repo}: {why}")]))
+    if let Some(why) = rule_reason(&deps.repo_names, name) {
+        return Ok(Some(why));
+    }
+    Ok(entry_reason(repo, deps).await?.map(|r| r.message))
 }
 
 /// Whether the stage's repository-name rule covers the CodeCommit name `name`. Issue 1184: [`crate::handler::repo_name_covered`] is the one test of a
@@ -1649,10 +1692,21 @@ pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
         return reply;
     }
     let target = prepared.request.target.clone();
-    let (reasons, as_repo) = match target_reasons(&target, deps).await {
+    let (mut reasons, as_repo) = match target_reasons(&target, deps).await {
         Ok(r) => r,
         Err(reply) => return reply,
     };
+    // Issue 1357: the start refuses for every `--read` repository the stage does not admit, so the check gives their reasons too, after the
+    // target's: each reason of each read, as `repo_reasons` gives it, reads `refused for --read: <why>`.
+    for item in &prepared.request.read_repos {
+        match repo_reasons(&item.repo, deps).await {
+            Ok(rs) => reasons.extend(rs.into_iter().map(|r| StartCheckReason {
+                rule: r.rule,
+                message: ham_core::allowlist::refused_for_read(&[r.message]),
+            })),
+            Err(reply) => return reply,
+        }
+    }
     let word = match &target {
         RunTarget::Repo { repo } | RunTarget::NewRepo { repo } => repo.to_string(),
         RunTarget::S3Only => "s3-only".to_string(),
@@ -1671,6 +1725,39 @@ pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
     };
     let (resp, _) = json(200, &answer);
     (resp, vec![line])
+}
+
+/// Issue 1365: why a start cannot take its `requiredBaseSha`, in one sentence that names the member, or `None`. The commit is 40 lowercase
+/// hex characters and pins the tip of `baseRef` of an existing repository; a follow-up starts from the head an earlier run delivered, and
+/// each later run of a series starts from the branch as it is then, so neither takes it.
+fn required_base_refusal(r: &StartDirectRunRequest, sha: &str) -> Option<String> {
+    if !harness_protocol::direct::required_base_sha_ok(sha) {
+        return Some(
+            "requiredBaseSha is not a full commit: it must be 40 lowercase hex characters (ham sends it from --base <branch>@<commit>)"
+                .to_string(),
+        );
+    }
+    if r.continue_from.is_some() {
+        return Some(
+            "requiredBaseSha does not go with continueFrom: a follow-up starts from the head the earlier run delivered".to_string(),
+        );
+    }
+    if r.schedule.is_some() {
+        return Some(
+            "requiredBaseSha does not go with schedule: each later run of a series starts from the branch as it is then".to_string(),
+        );
+    }
+    if !matches!(r.target, RunTarget::Repo { .. }) {
+        return Some(
+            "requiredBaseSha pins the branch tip of an existing repository (--repo cc:<name>); this target has none".to_string(),
+        );
+    }
+    if r.base_ref.is_none() {
+        return Some(
+            "requiredBaseSha needs baseRef, the branch whose tip must be that commit".to_string(),
+        );
+    }
+    None
 }
 
 /// Protocol 1.84.0: the answer to a start that sets `tags`, `schedule` or `externalRef`, or `None`. A value that breaks the member's own check
@@ -1846,6 +1933,8 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         prompt_sha256: sha256_hex(request.prompt.as_bytes()),
         target: request.target.clone(),
         base_ref: request.base_ref.clone(),
+        // Issue 1365: the commit the run must start from, as the request named it; the summary names it beside `baseRef`.
+        required_base_sha: request.required_base_sha.clone(),
         status: GoalStatus::Active,
         phase: GoalPhase::Planning,
         budget: None,

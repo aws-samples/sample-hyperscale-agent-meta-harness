@@ -185,7 +185,7 @@ const OPT_DIRECT: &str =
     "Start the run with the coding agent directly; --direct is required on every start line.";
 const OPT_PROMPT: &str = "Give your prompt here when it starts with a dash or equals a command name. --prompt - reads the prompt from standard input, to its end.";
 const OPT_PROMPT_FILE: &str = "Read the prompt from this file, for a prompt longer than one command-line argument can be (131,072 bytes on Linux). The limit is the request's: {request_limit} bytes, quotes, backslashes and line breaks counting twice. Not with a prompt word, --prompt or --text.";
-const OPT_BASE: &str = "Start --repo from this repository branch instead of its default branch.";
+const OPT_BASE: &str = "Start --repo from this repository branch instead of its default branch. <branch>@<commit> with the full 40-character commit also requires the branch tip to be that commit when the run starts; a tip that moved stops the run before it starts.";
 const OPT_MODEL: &str = "Choose an id or alias ({aliases}) listed by ham models. The default is default_model when set, then the stage's own default model for a run on the default engine, otherwise {default_model}.";
 const OPT_RULES: &str = "Send a rule folder or one .md file instead of ~/.config/ham/rules/.";
 const OPT_NO_RULES: &str = "Send no rules; starting without rules requires this option.";
@@ -227,6 +227,8 @@ const OPT_WATCH_OLDEST: &str = "With --session: wait until the session holds a t
 const OPT_WATCH_ACK: &str = "With --session: record on the stage that you read the transition with this id, so later watches of the session leave it out; the same id twice is recorded once.";
 const OPT_WATCH_NO_DOWNLOAD: &str = "Follow the run in lines until it ends and download nothing; the exit code is still the run's. ham pull <runId> downloads the zip later.";
 const OPT_WATCH_ONCE: &str = "Read the run once, print the line a follow prints first and return with the exit code of the run's state; nothing is downloaded. With --json the line is the run's state as JSON, with the time and number of its newest saved copy and the turns of each agent.";
+const OPT_WATCH_EVENTS: &str = "Read the run once and print the events of its progress feed recorded so far, oldest first: one line per event that starts with its role word (you, the engine's name, tool or notice), its further lines indented, a tool call as its title and status. With --json each event is one JSON line whose one member \"event\" holds id, role, kind, head, body, and toolKind, status and truncated when it has them. Then it prints what --once prints and returns with the exit code of the run's state, without following the run or downloading anything; the progress-feed label goes to standard error.";
+const OPT_WATCH_TAIL: &str = "With --events: print only the newest n events, n a whole number of 1 or more; a number larger than the count prints them all.";
 const OPT_STALL_WINDOW: &str = "Set the minutes with no changed file in the checkout after which the stall rule ends this run, from 1 to 240; the default is run.stall_window_minutes, then the stage's own value (20 minutes unless an operator changed it). Needs the goal loop.";
 const OPT_COMMAND_GRACE: &str = "Set the minutes a running command may hold this run with no changed file in the checkout, from 0 to 1440, counted from the later of the last changed file and the start of the newest command; twice this from the last changed file ends the run whatever runs, and 0 looks for no running command. The default is run.command_grace_minutes, then the stage's own value (120 minutes unless an operator changed it). The stall window stays as it is. Needs the goal loop.";
 const OPT_SILENCE: &str = "Set the minutes the engine may go without any output in this run before the harness cancels the prompt, from 1 to 60; the engine's own limit on one silent model request is this less 120 seconds, never below 60 seconds. The default is run.silence_minutes, then the stage's own value (15 minutes unless an operator changed it). A stage that predates it refuses the start.";
@@ -259,7 +261,7 @@ const OPT_RESUME_ALL: &str =
     "Resume every paused and stalled run in your list that has not been resumed already.";
 const OPT_RESUME_DRY_RUN: &str =
     "Print which runs would be resumed and which would be left, and start nothing.";
-const ABOUT_WATCH: &str = "Omit the run id to follow your newest run. The command downloads the zip on completion and returns the run's exit code. In scripts, --no-download follows without the download and --once reads the run once and returns.";
+const ABOUT_WATCH: &str = "Omit the run id to follow your newest run. The command downloads the zip on completion and returns the run's exit code. In scripts, --no-download follows without the download, --once reads the run once and returns, and --events prints the run's events so far and returns.";
 const ABOUT_CANCEL: &str = "Give the run id. The work so far is kept: the service records the cancel, starts no further session and delivers what exists.";
 const OPT_CANCEL_DISCARD: &str = "Discard the run: stop it now and deliver nothing. The copies the run saved stay; ham pull <runId> --snapshot downloads the newest.";
 const ABOUT_MODELS: &str =
@@ -487,6 +489,7 @@ fn forms(name: &str) -> Vec<String> {
         }
         "watch" => {
             let mut all = fixed(&["ham watch [<runId>] [--no-download] [--once]"]);
+            all.push(crate::command::WATCH_EVENTS_FORM.to_string());
             all.extend(fixed(&crate::command::WATCH_SESSION_FORMS));
             all
         }
@@ -590,6 +593,8 @@ fn sections(name: &str) -> Vec<Section> {
         "watch" => with_json(&[
             ("--no-download", OPT_WATCH_NO_DOWNLOAD),
             ("--once", OPT_WATCH_ONCE),
+            ("--events", OPT_WATCH_EVENTS),
+            ("--tail <n>", OPT_WATCH_TAIL),
             ("--session <name>", OPT_WATCH_SESSION),
             ("--oldest", OPT_WATCH_OLDEST),
             ("--heartbeat <seconds>", OPT_WATCH_HEARTBEAT),

@@ -2488,6 +2488,33 @@ impl Execution for SfnExecution {
         }
     }
 
+    async fn version_image_protocol(
+        &self,
+        instances: bool,
+        version: &str,
+    ) -> Result<Option<String>, StoreError> {
+        // Issue 1391: one GetParameter of the one name the deploy writes for the version (`ImageProtocols` of the role); a value that is
+        // no protocol version is none, as run-session reads it.
+        let name =
+            crate::pinned_protocol::parameter_name(&self.deployment_prefix, instances, version);
+        match self.ssm.get_parameter().name(&name).send().await {
+            Ok(out) => Ok(out
+                .parameter()
+                .and_then(|p| p.value())
+                .filter(|v| harness_protocol::image_rows::is_protocol(v))
+                .map(str::to_string)),
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|s| s.is_parameter_not_found()) =>
+            {
+                Ok(None)
+            }
+            // The classes of the reads above: a read that may pass on a retry, and a read the stage's own setup refuses.
+            Err(e) if may_pass(&e) => Err(unavailable(e)),
+            Err(e) => Err(StoreError::NotSetUp(DisplayErrorContext(e).to_string())),
+        }
+    }
+
     async fn tpm_use(&self, region: &str, model: &str, window_min: u32) -> crate::quota::QuotaRead {
         use harness_protocol::limits::{TPM_USE_DIMENSION, TPM_USE_METRIC, TPM_USE_NAMESPACE};
         // Issue 1283: the Sum of each minute of the model's estimated quota use, in the row's Region; the highest minute is the use.

@@ -148,7 +148,16 @@ async fn pr_on_an_s3_only_run_says_there_is_no_pr_by_design() {
         assert!(err.contains(&format!("ham pull {run}")), "{err}");
         assert!(err.contains(&format!("ham clone {run}")), "{err}");
         assert!(!err.contains("no PR yet"), "{err}");
-        assert!(text(&o.stdout).is_empty(), "nothing on stdout");
+        let stdout = text(&o.stdout);
+        if args.contains(&"--json") {
+            // Issue 1367: under --json the error is also one JSON object on standard output, and nothing else is there.
+            let v: Value = serde_json::from_str(stdout.trim())
+                .unwrap_or_else(|_| panic!("one error object on stdout: {stdout}"));
+            assert_eq!(stdout.lines().count(), 1, "{stdout}");
+            assert_eq!(v["error"]["code"], "error", "{stdout}");
+        } else {
+            assert!(stdout.is_empty(), "nothing on stdout");
+        }
     }
     // A complete --s3-only run whose delivery.ready has not been announced is still a run with no PR by design: the target says so.
     let run = new_run(&fake, "pr-s3-nozip").await;

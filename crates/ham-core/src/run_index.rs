@@ -195,6 +195,21 @@ pub struct RunIndexItem {
         deserialize_with = "lenient"
     )]
     pub goal_stop: Option<DirectGoalStop>,
+    /// Issue 1362: the model id the run ended on, when its summary recorded a switch (`finalModel`), written with the label by `finalize`
+    /// and taken off by an end that names its outcome word without it. Attribute `endedOnModelId`, a string; a value of another type is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub ended_on_model_id: Option<String>,
+    /// Issue 1362: how many switches of route or model the run's summary lists, beside `ended_on_model_id`. Attribute `modelSwitches`, a number.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub model_switches: Option<u32>,
     #[serde(default)]
     pub last_activity: String,
     /// The checked name of the run, written once by run-session's `name-run`: at most 64 columns and 256 bytes, passes
@@ -314,6 +329,8 @@ impl RunIndexItem {
             provider_detail: None,
             outcome_code: None,
             goal_stop: None,
+            ended_on_model_id: None,
+            model_switches: None,
             last_activity: created_at.to_string(),
             run_name: None,
             run_name_source: None,
@@ -396,6 +413,22 @@ pub struct RunRow {
         deserialize_with = "lenient"
     )]
     pub goal_stop: Option<DirectGoalStop>,
+    /// Issue 1362: the model id a run that switched ended on (the item's `endedOnModelId`) when it is a plain model id and the item also holds
+    /// a count of at least 1; absent for a run without a switch, an item written before the attribute and a backend that predates the
+    /// member. `model` stays the model the run was started with. Read with `lenient`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub ended_on_model_id: Option<String>,
+    /// Issue 1362: how many switches the run made (the item's `modelSwitches`), at least 1, beside `ended_on_model_id`. Read with `lenient`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub model_switches: Option<u32>,
     /// The run's name: the stored name when it passes [`runname::accept_stored`], else the seed built from the prompt head.
     /// Absent for a run with no item, and for an item with neither a name nor a prompt head. Display text only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,6 +476,8 @@ impl PartialEq for RunRow {
             && self.provider_detail == other.provider_detail
             && self.outcome_code == other.outcome_code
             && self.goal_stop == other.goal_stop
+            && self.ended_on_model_id == other.ended_on_model_id
+            && self.model_switches == other.model_switches
             && self.name == other.name
             && self.name_source == other.name_source
             && self.tags == other.tags
@@ -465,6 +500,22 @@ fn is_commit_id(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Issue 1362: a model id the row may carry: 1 to 200 ASCII letters, digits and `.`, `-`, `_`, `:`, `/` (a route id, a profile ARN).
+pub fn is_plain_model_id(s: &str) -> bool {
+    (1..=200).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'/'))
+}
+
+/// Issue 1362: the model a run ended on and its switch count as a row carries them: both or neither, a plain model id and a count of at
+/// least 1, so a hand-edited item or a server forwards no arbitrary text.
+pub fn ended_on_pair(model: Option<&str>, switches: Option<u32>) -> Option<(String, u32)> {
+    match (model, switches) {
+        (Some(m), Some(n)) if n >= 1 && is_plain_model_id(m) => Some((m.to_string(), n)),
+        _ => None,
+    }
 }
 
 /// A stored `runNameSource` the row may carry: one to sixteen characters, a lowercase letter first, then lowercase letters, digits and
@@ -510,6 +561,8 @@ impl RunRow {
             provider_detail: None,
             outcome_code: None,
             goal_stop: None,
+            ended_on_model_id: None,
+            model_switches: None,
             name: None,
             name_source: None,
             tags: None,
@@ -528,6 +581,11 @@ impl RunRow {
             // Issue 1235: the outcome word and the stop as plain words only, so a hand-edited item forwards no arbitrary text.
             row.outcome_code = i.outcome_code.clone().filter(|c| is_plain_word(c));
             row.goal_stop = i.goal_stop.clone().filter(DirectGoalStop::is_valid);
+            // Issue 1362: the model the run ended on and its switch count, both or neither.
+            if let Some((m, n)) = ended_on_pair(i.ended_on_model_id.as_deref(), i.model_switches) {
+                row.ended_on_model_id = Some(m);
+                row.model_switches = Some(n);
+            }
             row.search_text.clone_from(&i.prompt_head);
             (row.name, row.name_source) = shown_name(i);
             let repository = i.tag_repository(&row.summary.target);

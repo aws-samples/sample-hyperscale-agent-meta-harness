@@ -300,10 +300,13 @@ async fn a_reported_done_run_with_a_pull_request_completes_with_the_label() {
         out.caught
     );
     assert_eq!(mem.run().status, GoalStatus::Complete);
+    // Issue 1368: the service's word that session 1 ended (`run.waiting`, kind `session-ended`, reason `engine-stop`). The clock of this
+    // walk does not move, so the event shares the millisecond of the start's two events and its id sorts between them by its hash.
     assert_eq!(
         mem.event_types(),
         [
             "goal.status",
+            "run.waiting",
             "session.started",
             "goal.status",
             "delivery.pr",
@@ -312,6 +315,14 @@ async fn a_reported_done_run_with_a_pull_request_completes_with_the_label() {
             "run.completed"
         ]
     );
+    let ended = mem
+        .events()
+        .into_iter()
+        .find(|(t, _)| t == "run.waiting")
+        .unwrap()
+        .1;
+    assert_eq!(ended["kind"], "session-ended", "{ended}");
+    assert_eq!(ended["reason"], "engine-stop", "{ended}");
     let completed = mem.events().pop().unwrap().1;
     assert_eq!(completed["label"], "Cline reported done");
     // the pull request URL reaches the packager through JsonMerge

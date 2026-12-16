@@ -209,7 +209,7 @@ image key (`scripts/image-key-guard.sh`).
   probe). A client with one backend sends one search and draws the rows and notes of before.
 - `engine_ui`: the capability record of the focused run
   (`App::caps`, read from its `session.capabilities` events after every poll) drives the popup (`engines::popup`: the built commands the session offers, then the engine's own commands named
-  `//word`; a typed `//` lists only those), the header's state words (`active · mode act`), `/engines` (the panel of `engines::panel_rows`) and the forwarding of a typed `//word` that the record
+  `//word`; a typed `//` lists only those), the header's state words (`active · mode act`), `/engines` and the forwarding of a typed `//word` that the record
   advertises (a message for after the turn with one slash; a pasted draft is refused). `/help` lists the engine's commands first. The `current_mode_update` and `available_commands_update` records of the stored conversation since
   the last `session` record are applied over the snapshot after every page (`StoredChat::capability_updates`, `Capabilities::apply_update`).
 - `ChatBox` (frozen for the modules that build against it; the in-house core and the `ratatui-textarea` core give the same behaviour):

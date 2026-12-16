@@ -495,6 +495,57 @@ const REQUEST_1_88: &[&str] = &[
     "uploads",
     "watchSession",
 ];
+/// 1.89.0 (issue 1365): `requiredBaseSha`, the commit a run must start from.
+const REQUEST_1_89: &[&str] = &[
+    "allowedModels",
+    "attachments",
+    "baseRef",
+    "build",
+    "compute",
+    "contentFilterLowerEffort",
+    "contentFilterOtherVendor",
+    "contentFilterSwitch",
+    "continueFrom",
+    "deliveryNote",
+    "deliveryWorkflowFiles",
+    "engine",
+    "engineConfig",
+    "externalRef",
+    "fetchBranches",
+    "goal",
+    "idleTimeoutRetries",
+    "inputWaitS",
+    "keepUploads",
+    "limits",
+    "maxRunS",
+    "memoryGuard",
+    "model",
+    "nudge",
+    "prIntoBase",
+    "prompt",
+    "providerSharing",
+    "providerSilenceS",
+    "readRepos",
+    "recoverAfterStop",
+    "removeEarlierRecords",
+    "reportStepS",
+    "reportTests",
+    "requiredBaseSha",
+    "research",
+    "review",
+    "rules",
+    "schedule",
+    "secretRepair",
+    "skills",
+    "snapshotEveryS",
+    "startWhen",
+    "tags",
+    "target",
+    "testCommand",
+    "thirdParty",
+    "uploads",
+    "watchSession",
+];
 const CONTROLS: &[&str] = &[
     crate::messages::MESSAGE_NEXT_CONTROL,
     crate::messages::MESSAGE_NOW_CONTROL,
@@ -547,6 +598,9 @@ pub const ROWS: &[Row] = &[
     // 1.88.0 (issue 1355): the start member `providerSilenceS`, a run's own silence limit; run-session writes it into the invocation's
     // existing member of the same name, so the invocation and the slice are those of 1.87.0.
     row_with("1.88.0", INVOCATION_1_85, SLICE_1_81, REQUEST_1_88),
+    // 1.89.0 (issue 1365): the start member `requiredBaseSha`, the commit a run must start from; the repo-gateway and run-session read it,
+    // and no invocation or slice member changes, so the invocation and the slice are those of 1.88.0.
+    row_with("1.89.0", INVOCATION_1_85, SLICE_1_81, REQUEST_1_89),
 ];
 
 /// The row of `protocol`; `None` for a version the table does not hold (older than [`OLDEST`], or newer than this build).

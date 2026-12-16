@@ -551,13 +551,14 @@ async fn i1179_the_message_box_config_get_default_engine_with_the_key_set_asks_n
 
 /// A stage on a port that takes each connection: `hold` keeps it open without an answer, else it is closed at once.
 async fn silent_stage(hold: bool) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = accepted.clone();
     tokio::spawn(async move {
         let mut held = Vec::new();
-        while let Ok((socket, _)) = listener.accept().await {
+        loop {
+            let (socket, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if hold {
                 held.push(socket);

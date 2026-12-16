@@ -93,6 +93,8 @@ mod i1196_tries_table;
 
 mod i1217_gateway_fetch_base;
 
+mod i1365_gateway_required_base;
+
 mod i1223_flat_export;
 
 mod i1226_outgoing_follow_ups;
@@ -110,6 +112,10 @@ mod i1342_fake_service_text;
 mod i1347_flat_follow_up;
 
 mod i1344_earlier_messages;
+
+mod i1373_evidence_no_report;
+
+mod i1357_gateway_read_refusals;
 
 mod i158_manifest_links;
 

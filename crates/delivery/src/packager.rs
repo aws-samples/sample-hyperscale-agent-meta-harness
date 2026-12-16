@@ -629,7 +629,8 @@ pub fn render_evidence_held(
             }
             line(String::new());
         }
-        if s.status != TestReportStatus::Off {
+        // Issue 1373: only a report that ran test commands records what they did; one that was not made has no steps.
+        if matches!(s.status, TestReportStatus::Ran | TestReportStatus::TimedOut) {
             line("It records what the repository's own test commands did in a clean checkout of this head, step by step, in `evidence/test-report.json`. It does not say the tests are meaningful.".into());
             line(String::new());
         }
@@ -810,8 +811,15 @@ pub fn render_evidence_held(
     } else {
         line("- `evidence/`: the run's evidence objects".into());
     }
-    if report.is_some_and(|s| s.status != TestReportStatus::Off) {
-        line("- `evidence/test-report.json`: the clean-checkout test report, step by step".into());
+    // Issue 1373: a report that was not made (`not_run`, `no_command`) ran no command, so its file is the record of that, not a list of steps.
+    match report.map(|s| s.status) {
+        None | Some(TestReportStatus::Off) => {}
+        Some(TestReportStatus::NotRun | TestReportStatus::NoCommand) => line(
+            "- `evidence/test-report.json`: the record of the clean-checkout test report: no command ran".into(),
+        ),
+        Some(TestReportStatus::Ran | TestReportStatus::TimedOut) => {
+            line("- `evidence/test-report.json`: the clean-checkout test report, step by step".into())
+        }
     }
     if links {
         line(format!(

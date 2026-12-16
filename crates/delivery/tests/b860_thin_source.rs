@@ -299,6 +299,7 @@ async fn b860_a_base_staged_twice_names_the_same_commits() {
     );
     publish(&work, &remotes_dir, FIXTURE);
     let req = StageRequest {
+        required_base_sha: None,
         run_id: RUN.into(),
         target: StageTarget::Repo(target.parse().unwrap()),
         base_ref: None,

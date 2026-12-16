@@ -707,7 +707,13 @@ fn run_edit(env: Env<'_>, engine: &str, out: &mut dyn Write, err: &mut dyn Write
 
 /// `ham engine <name>` with no action: whether the engine can be chosen and how, and what its settings file offers. Exit 2 for an engine
 /// this build does not know or does not offer.
-fn run_choose(engine: &str, json_out: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+fn run_choose(
+    env: Env<'_>,
+    engine: &str,
+    json_out: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     let Some(e) = engines::find(engine) else {
         let ids: Vec<&str> = engines::roadmap().iter().map(|e| e.id).collect();
         return refuse(
@@ -718,8 +724,13 @@ fn run_choose(engine: &str, json_out: bool, out: &mut dyn Write, err: &mut dyn W
             ),
         );
     };
-    let text = engines::describe(e);
-    let available = e.state == engines::EngineState::Available;
+    // Issue 524: an engine on its way reads as a preview when `engine.preview` turns it on, and names the setting when it does not. A file that cannot
+    // be read turns none on.
+    let preview = crate::config_cmd::load(env)
+        .map(|(cfg, _)| ham_core::config::preview_engines(&cfg))
+        .unwrap_or_default();
+    let text = engines::describe_with(e, &preview);
+    let available = engines::is_available_with(e.id, &preview);
     if json_out {
         let _ = writeln!(
             out,
@@ -743,7 +754,7 @@ pub fn run(
 ) -> i32 {
     let engine = cmd.engine.as_str();
     if cmd.action == EngineAction::Choose {
-        return run_choose(engine, json_out, out, err);
+        return run_choose(env, engine, json_out, out, err);
     }
     if let Err(e) = engine_ready(engine) {
         return refuse(err, e);

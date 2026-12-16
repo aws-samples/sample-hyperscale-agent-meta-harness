@@ -28,6 +28,7 @@ const RUNS: [&str; 3] = [
 
 fn summary(id: &str) -> RunSummary {
     RunSummary {
+        required_base_sha: None,
         start_tags: Vec::new(),
         schedule: None,
         scheduled_from: None,

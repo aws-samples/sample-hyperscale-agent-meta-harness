@@ -33,6 +33,9 @@ enum Rec<'a> {
     Text(&'a str, &'a str),
     /// A tool call.
     Tool,
+    /// A record whose kind says a message fragment while its `sessionUpdate` says a tool call: a record that contradicts itself, which the
+    /// reader skips.
+    Contradicts,
 }
 
 fn record(n: u64, r: &Rec) -> ChunkRecord {
@@ -46,6 +49,11 @@ fn record(n: u64, r: &Rec) -> ChunkRecord {
             Dir::In,
             "agent_message_chunk",
             json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}, "messageId": id}),
+        ),
+        Rec::Contradicts => (
+            Dir::In,
+            "agent_message_chunk",
+            json!({"sessionUpdate": "tool_call", "toolCallId": format!("call-{n}"), "title": "Read file", "kind": "read", "status": "pending"}),
         ),
         Rec::Tool => (
             Dir::In,
@@ -581,4 +589,33 @@ async fn i1344_a_record_hole_inside_or_between_chunks_ends_the_message() {
             "{label}"
         );
     }
+}
+
+/// Issue 1344: a record-number hole right before a record that contradicts its kind (it is skipped) still ends the message in progress, so
+/// the messages on the two sides of the hole stay two.
+#[tokio::test]
+async fn i1344_a_hole_before_a_skipped_record_still_ends_the_message() {
+    let chunks = vec![(
+        0,
+        chunk_numbered(
+            0,
+            &[
+                (0, Rec::Prompt),
+                (1, Rec::Text("m1", "Alpha.")),
+                // Record 2 is missing; record 3 contradicts its kind and is skipped.
+                (3, Rec::Contradicts),
+                (4, Rec::Text("m2", "Beta.")),
+                (5, Rec::Tool),
+                (6, Rec::Text("m3", LAST)),
+            ],
+        ),
+    )];
+    let mem = world(done(LAST), true, chunks);
+    let (_, bytes) = plan(&mem).await;
+    let record = json_of(&bytes);
+    assert_eq!(
+        record["earlierMessages"]["messages"],
+        json!(["Alpha.", "Beta."]),
+        "TRIGGER PRESENT: two messages show as one: {record:#}"
+    );
 }

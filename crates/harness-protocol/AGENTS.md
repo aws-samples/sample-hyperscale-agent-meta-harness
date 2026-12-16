@@ -289,7 +289,14 @@ This crate defines wire types for every harness component. These include the eve
   invocation's own `providerSilenceS` keeps its range of 1 to 3,600. One raise after the line of the not-read outcome, which no release had published: one new `FROZEN`
   line, the version tests moved to the new version, and one image row `REQUEST_1_88` (the request list of the line before and `providerSilenceS`) with its fixture; the
   invocation and the slice are those of the line before, whose line, row and fixture stay byte for byte. Release 5.69 published the new version: `PUBLISHED` holds the hash
-  of its line in the exported tree of release 5.69, `UNPUBLISHED` is empty, and this tree's line keeps its own.
+  of its line in the exported tree of release 5.69, and this tree's line keeps its own.
+- The commit a run must start from (issue 1365, protocol 1.89.0 or later; `direct_base_pin.rs`: `parse_base_pin`, `BasePin`, `BasePinError`, `required_base_sha_ok`,
+  `tip_differs_sentence`; `api::v1::StartDirectRunRequest.required_base_sha`, `RunSummary.required_base_sha`, `store::RunItem.required_base_sha`; tests
+  `tests/i1365_required_base_member.rs` and `schemas::i1365_frozen_1_89_0_is_a_new_line_and_the_1_88_0_line_did_not_move`): `parse_base_pin` is the one parse of
+  `--base <branch>@<commit>`, which `ham` calls: 40 hex characters after the last `@` are the commit (lower case), 7 to 39 are refused in one sentence, any other
+  text is the branch as before. `requiredBaseSha` (40 lowercase hex, left out when absent) is checked with `required_base_sha_ok` by control-api, run-session and the
+  repo-gateway; `tip_differs_sentence` is the gateway's refusal. One raise after the line of issue 1355: one new `FROZEN` line, the version tests moved, one image
+  row `REQUEST_1_89` (the request list of the line before and `requiredBaseSha`) with its fixture; the line, row and fixture before it stay byte for byte.
 
 ## Work Guidance
 

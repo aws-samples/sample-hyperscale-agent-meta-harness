@@ -963,6 +963,7 @@ async fn a_round_that_goes_silent_ends_the_run_at_the_silence_limit_like_a_promp
         scenario: "goal_silent_round",
         timeout_s: 60,
         provider_silence_s: Some(2),
+        edit_cfg: Some(Box::new(|c: &mut Config| c.direct.auto_sessions_max = 0)),
         ..Opts::default()
     })
     .await;

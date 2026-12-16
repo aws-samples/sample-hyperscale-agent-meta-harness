@@ -381,10 +381,27 @@ async fn b961_ham_runs_prints_nothing_when_a_later_page_fails() {
         replies[5] = (500, json!({"code": "internal", "message": "boom"}));
         let (p, plane) = ham_runs_replies(replies, extra).await;
         assert_eq!(p.code, ham_core::exit::ERROR, "{extra:?}");
-        assert_eq!(
-            p.out, "",
-            "{extra:?}: no run of the pages read so far is printed"
-        );
+        // Issue 1367: no run of the pages read so far is printed; under --json the error is one JSON object, the stage's code and status.
+        if extra.is_empty() {
+            assert_eq!(
+                p.out, "",
+                "{extra:?}: no run of the pages read so far is printed"
+            );
+        } else {
+            let v: Value =
+                serde_json::from_str(p.out.trim()).unwrap_or_else(|_| panic!("{}", p.out));
+            assert_eq!(
+                p.out.lines().count(),
+                1,
+                "{extra:?}: no run of the pages read so far is printed: {}",
+                p.out
+            );
+            assert_eq!(
+                v,
+                json!({"error": {"code": "internal", "message": "boom", "httpStatus": 500}}),
+                "{extra:?}"
+            );
+        }
         assert_eq!(p.err.lines().count(), 1, "{extra:?}: {}", p.err);
         assert!(p.err.starts_with("ham: "), "{extra:?}: {}", p.err);
         assert_eq!(plane.calls.lock().unwrap().len(), 6, "{extra:?}");

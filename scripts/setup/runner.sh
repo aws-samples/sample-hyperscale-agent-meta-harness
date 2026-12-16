@@ -763,6 +763,152 @@ rn_first12() { printf '%s' "$1" | cut -c1-12; }
 # the lock of the stage of the generation in use (GEN_ROOT of lib.sh): a teardown of the previous generation reads that generation's names only
 rn_lock_name() { printf '%s/%s/deploy-lock' "${GEN_ROOT:-/hamh}" "$STAGE"; }
 
+# ---- issue 1329, part c: the copy of the deploy lock in the stage's harness table ----------------------------------------------------------------
+# The stage's API service reads the deploy lock at a run start from the item PK=STAGE#deploy-lock, SK=META of the harness table <prefix>-<stage>-harness, with one
+# consistent GetItem (crates/control-api/src/stage_values.rs; scripts/lib/deploy.py writes the same item). Every write of the lock parameter goes through rn_lock_put,
+# which reads the parameter back and puts the item from that answer: lockText (the parameter's text exactly), writtenEpochS (the whole seconds of SSM's
+# LastModifiedDate, never this machine's clock), ssmVersion (its Version) and lockToken (its token line). Every delete goes through rn_lock_delete, which deletes
+# the item first. The put of a take replaces a copy of another acquisition; every other put replaces only an older copy of the same acquisition, so a delayed copy
+# never replaces a newer one. A copy whose Version or write time (:w, the whole seconds of the read-back's LastModifiedDate) is later is the newer one: a
+# parameter made again starts at Version 1, also with the same token (--overwrite of a lock someone deleted), and within one acquisition SSM's time only moves
+# forward, so the item follows a re-created parameter and a delayed copy of the same parameter still loses (a copy in the same whole second, or a delayed
+# copy from before a re-creation, can leave the item behind until the next write copies it). A table that does not exist yet (a stage before its first deploy) is
+# skipped with one line in the log; the deploy copies the lock into the item once its data stack is up.
+RN_LOCK_ITEM_KEY='{"PK":{"S":"STAGE#deploy-lock"},"SK":{"S":"META"}}'
+RN_LOCK_ITEM_TAKE='attribute_not_exists(PK) OR lockToken <> :t OR ssmVersion < :v OR writtenEpochS < :w'
+RN_LOCK_ITEM_KEEP='attribute_not_exists(PK) OR (lockToken = :t AND (ssmVersion < :v OR writtenEpochS < :w))'
+RN_LOCK_ITEM_MINE='lockToken = :t'
+
+# rn_lock_table: the harness table of the stage of the generation in use.
+rn_lock_table() { printf '%s-%s-harness' "${GEN_PREFIX:-hamh}" "$STAGE"; }
+
+# rn_lock_item_delete_command: the command that removes the lock item by hand; every message that tells how to remove a lock names it before the parameter's.
+rn_lock_item_delete_command() { printf "aws dynamodb delete-item --table-name %s --key '%s'" "$(rn_lock_table)" "$RN_LOCK_ITEM_KEY"; }
+
+# rn_json_text <text>: the text as the inside of a JSON string (backslash, double quote, tab, carriage return and newline escaped).
+rn_json_text() {
+  printf '%s' "$1" | LC_ALL=C awk 'BEGIN { RS = "\001" } {
+    s = $0; gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "\\r", s); gsub(/\n/, "\\n", s); printf "%s", s }'
+}
+
+# rn_lock_epoch <LastModifiedDate as the AWS CLI prints it>: whole Unix seconds. The CLI prints ISO 8601 (2026-12-14T10:00:00.123000+00:00) by default and Unix
+# seconds (1797242400.123) with `cli_timestamp_format = wire`; both are read. Returns 1 for anything else.
+rn_lock_epoch() {
+  local t=$1 day off sign hh mm base
+  case $t in
+    ''|*[!0-9.]*) ;;
+    *) printf '%s' "${t%%.*}"; return 0 ;;
+  esac
+  case $t in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*) ;;
+    *) return 1 ;;
+  esac
+  day=$(printf '%s' "$t" | cut -c1-19)
+  off=$(printf '%s' "$t" | cut -c20- | sed -e 's/^\.[0-9]*//')
+  base=$(rn_epoch_of "${day}Z") || return 1
+  case $off in
+    ''|Z) printf '%s' "$base"; return 0 ;;
+    [+-][0-9][0-9]:[0-9][0-9]|[+-][0-9][0-9][0-9][0-9]) ;;
+    *) return 1 ;;
+  esac
+  sign=${off%"${off#?}"}
+  off=${off#?}
+  off=${off/:/}
+  hh=${off%??}
+  mm=${off#??}
+  if [ "$sign" = + ]; then
+    printf '%s' "$((base - (10#$hh * 3600 + 10#$mm * 60)))"
+  else
+    printf '%s' "$((base + (10#$hh * 3600 + 10#$mm * 60)))"
+  fi
+}
+
+# rn_lock_item_put [take]: reads the lock parameter back and puts the lock item from that answer. 0 when the item holds the copy or a newer one, when the read-back
+# found no parameter (nothing is put) or when the table does not exist yet (one line in the log); 1 when a call failed (AWS_ERR says why). With `take` the put has
+# the condition of a take.
+rn_lock_item_put() {
+  local version at epoch token cond item values text rest
+  # one read gives the version, the time and the text of one write: the text is last, as the CLI prints it (raw, its newlines and tabs as they are)
+  aws_run ssm get-parameter --name "$(rn_lock_name)" --query 'Parameter.[Version,LastModifiedDate,Value]' --output text || { aws_missing && return 0; return 1; }
+  version=${AWS_OUT%%"$TAB"*}
+  rest=${AWS_OUT#*"$TAB"}
+  at=${rest%%"$TAB"*}
+  text=${rest#*"$TAB"}
+  case $AWS_OUT in *"$TAB"*"$TAB"*) ;; *) AWS_ERR="the read-back of the deploy lock is not version, time and text"; return 1 ;; esac
+  epoch=$(rn_lock_epoch "$at") || { AWS_ERR="the read-back of the deploy lock named no write time"; return 1; }
+  case $version in ''|*[!0-9]*) AWS_ERR="the read-back of the deploy lock named no version"; return 1 ;; esac
+  token=$(rn_kv "$text" token)
+  cond=$RN_LOCK_ITEM_KEEP
+  [ "${1:-}" != take ] || cond=$RN_LOCK_ITEM_TAKE
+  item=$(printf '{"PK":{"S":"STAGE#deploy-lock"},"SK":{"S":"META"},"lockText":{"S":"%s"},"writtenEpochS":{"N":"%s"},"ssmVersion":{"N":"%s"},"lockToken":{"S":"%s"}}' \
+    "$(rn_json_text "$text")" "$epoch" "$version" "$(rn_json_text "$token")")
+  values=$(printf '{":t":{"S":"%s"},":v":{"N":"%s"},":w":{"N":"%s"}}' "$(rn_json_text "$token")" "$version" "$epoch")
+  if aws_run dynamodb put-item --table-name "$(rn_lock_table)" --item "$item" --condition-expression "$cond" --expression-attribute-values "$values"; then
+    return 0
+  fi
+  case $AWS_ERR in
+    *ConditionalCheckFailedException*) return 0 ;;
+    *ResourceNotFoundException*) log_line "the deploy lock item is not written: the table $(rn_lock_table) does not exist yet; the deploy copies the lock into it"; return 0 ;;
+  esac
+  return 1
+}
+# rn_lock_put <text> [create|take]: the one writer of the lock parameter in setup. Without a second word it writes over the lock (--overwrite); `create` and
+# `take` create it only (no --overwrite, with the tags; ParameterAlreadyExists is the caller's to judge from AWS_ERR). After a write that went through it copies
+# the lock into the item (rn_lock_item_put; `take` with the condition of a take). Returns 0 when the parameter was written, whatever became of the copy; RN_ITEM_OK
+# is 0 when the copy failed (RN_ITEM_ERR says why), and a failed copy of any write but a take is said in the log, as a failed write of the parameter is.
+RN_ITEM_OK=1
+RN_ITEM_ERR=""
+rn_lock_put() {
+  local mode=${2:-overwrite} err
+  RN_ITEM_OK=1
+  RN_ITEM_ERR=""
+  if [ "$mode" = overwrite ]; then
+    aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$1" --overwrite || return 1
+  else
+    aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$1" \
+      --tags "Key=project,Value=$SETUP_PROJECT_TAG" "Key=stage,Value=$STAGE" "Key=managed-by,Value=setup.sh" || return 1
+  fi
+  if ! rn_lock_item_put "$([ "$mode" = take ] && printf take)"; then
+    err=${AWS_ERR:-no answer}
+    RN_ITEM_OK=0
+    RN_ITEM_ERR=$err
+    [ "$mode" = take ] || log_line "the write of the deploy lock went through, and its copy in the lock item of $(rn_lock_table) was not made: $err"
+  fi
+  # the parameter was written: no error of the copy reaches a caller that reads AWS_ERR
+  AWS_ERR=""
+  AWS_RC=0
+  return 0
+}
+
+# rn_lock_delete [seen]: the one remover of the lock parameter in setup: the lock item first, then the parameter. The item goes only while it holds this run's
+# token (lockToken = :t), or with `seen` only while its text is the text this run judged stale (lockText = :seen, RN_LOCK_SEEN): the rule the stale replacement
+# applies to the parameter. A delete of the item that fails is said in the log and the parameter is deleted all the same. Returns what the delete of the parameter
+# returns (AWS_ERR says why it failed; a parameter that is already gone is the caller's to judge with aws_missing).
+rn_lock_delete() {
+  local cond=$RN_LOCK_ITEM_MINE values
+  values=$(printf '{":t":{"S":"%s"}}' "$(rn_json_text "$RN_LOCK_TOKEN")")
+  if [ "${1:-}" = seen ]; then
+    cond='lockText = :seen'
+    values=$(printf '{":seen":{"S":"%s"}}' "$(rn_json_text "$RN_LOCK_SEEN")")
+  fi
+  if ! aws_run dynamodb delete-item --table-name "$(rn_lock_table)" --key "$RN_LOCK_ITEM_KEY" --condition-expression "$cond" --expression-attribute-values "$values"; then
+    case $AWS_ERR in
+      *ConditionalCheckFailedException*|*ResourceNotFoundException*) ;;
+      *) log_line "could not delete the deploy lock item of $(rn_lock_table): ${AWS_ERR:-no answer}" ;;
+    esac
+  fi
+  aws_run ssm delete-parameter --name "$(rn_lock_name)"
+}
+
+# rn_lock_take_undo: a take whose copy in the lock item failed (a call that got no answer within the AWS CLI's own time limits included) gives back what it made: the item of its own token, then the parameter it
+# just created. The handlers of the take go as they came; this run holds no lock.
+rn_lock_take_undo() {
+  rn_lock_delete || aws_missing || log_line "could not give back the deploy lock $(rn_lock_name) after its item failed: ${AWS_ERR:-no answer}"
+  RN_LOCK_HELD=0
+  RN_LOCK_MAYBE=0
+  trap - EXIT HUP
+}
+
 # rn_lock_read: RN_LOCK_TEXT is the value of the lock, empty when there is none. Returns 1 when the read failed (AWS_ERR says why): a failed read never counts as no lock.
 rn_lock_read() {
   RN_LOCK_TEXT=""
@@ -1181,7 +1327,7 @@ rn_lock_build_line() {
 rn_lock_replace_stale() {
   rn_lock_read || return 0
   [ -n "$RN_LOCK_TEXT" ] && [ "$RN_LOCK_TEXT" = "$RN_LOCK_SEEN" ] || return 0
-  if aws_run ssm delete-parameter --name "$(rn_lock_name)" || aws_missing; then
+  if rn_lock_delete seen || aws_missing; then
     log_line "replaced the stale deploy lock: ${RN_LOCK_STALE:-stale}"
   fi
   return 0
@@ -1225,8 +1371,13 @@ rn_lease_take() {
     RN_LOCK_MAYBE=1
     trap rn_lock_on_exit EXIT
     trap "$RN_LOCK_HANGUP_TRAP" HUP
-    if aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "")" \
-        --tags "Key=project,Value=$SETUP_PROJECT_TAG" "Key=stage,Value=$STAGE" "Key=managed-by,Value=setup.sh"; then
+    if rn_lock_put "$(rn_lock_value "")" take; then
+      # issue 1329, part c: the copy in the lock item comes right after the create, before anything else; a copy that failed gives the lock back and refuses
+      if [ "$RN_ITEM_OK" != 1 ]; then
+        rn_lock_take_undo
+        AWS_ERR=$RN_ITEM_ERR
+        rn_fail_before_build "could not write the deploy lock item of $(rn_lock_table) after taking the deploy lock $(rn_lock_name) of stage $STAGE, so the lock was given back"
+      fi
       RN_LOCK_HELD=1
       RN_LOCK_MAYBE=0
       RN_LOCK_OPEN=0
@@ -1270,8 +1421,15 @@ rn_lease_take_soft() {
   RN_LOCK_MAYBE=1
   trap rn_lock_on_exit EXIT
   trap "$RN_LOCK_HANGUP_TRAP" HUP
-  if aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "")" \
-      --tags "Key=project,Value=$SETUP_PROJECT_TAG" "Key=stage,Value=$STAGE" "Key=managed-by,Value=setup.sh"; then
+  if rn_lock_put "$(rn_lock_value "")" take; then
+    if [ "$RN_ITEM_OK" != 1 ]; then
+      # issue 1329, part c: the copy in the lock item failed right after the create: the lock goes back and this run holds none
+      rn_lock_take_undo
+      RN_BLOCKED_FAILED=1
+      RN_BLOCKED_WHY="the deploy lock item of $(rn_lock_table) could not be written after the deploy lock $(rn_lock_name) was taken (${RN_ITEM_ERR:-no answer}), so the lock was given back"
+      RN_LOCK_TOKEN=""
+      return 1
+    fi
     RN_LOCK_HELD=1
     RN_LOCK_MAYBE=0
     RN_LOCK_OPEN=1
@@ -1324,7 +1482,7 @@ rn_lock_renew() {
     RN_LOCK_STARTED=$(setup_now)
     RN_LOCK_AT=$SECONDS
     rn_lock_sync
-    if ! aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "${RN_LOCK_BUILD:-$RN_BUILD_ID}")" --overwrite; then
+    if ! rn_lock_put "$(rn_lock_value "${RN_LOCK_BUILD:-$RN_BUILD_ID}")"; then
       log_line "could not renew the deploy lock: ${AWS_ERR:-no answer}"
       return 0
     fi
@@ -1412,7 +1570,7 @@ rn_lease_record() {
   [ "$SETUP_STOPPING" = 1 ] || trap - INT TERM
   [ "$RN_LOCK_HELD" = 1 ] && [ "$RN_LOCK_LEGACY" != 1 ] || return 0
   rn_lock_sync
-  aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "$RN_BUILD_ID")" --overwrite ||
+  rn_lock_put "$(rn_lock_value "$RN_BUILD_ID")" ||
     warn "could not record the build in the deploy lock: ${AWS_ERR:-no answer}. A later run still finds the build: it carries the token of the lock."
 }
 
@@ -1420,7 +1578,7 @@ rn_lease_record() {
 rn_lock_mark() {
   [ "$RN_LOCK_HELD" = 1 ] && [ "$RN_LOCK_LEGACY" != 1 ] || return 0
   rn_lock_sync
-  aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "$RN_BUILD_ID" "$1")" --overwrite ||
+  rn_lock_put "$(rn_lock_value "$RN_BUILD_ID" "$1")" ||
     warn "could not mark the deploy lock: ${AWS_ERR:-no answer}"
 }
 
@@ -1440,7 +1598,7 @@ rn_lock_leave() {
     { print }')
   [ "$RN_LOCK_OTHERS" = "$last" ] || text="$text
 parties=$RN_LOCK_OTHERS"
-  if aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$text" --overwrite; then
+  if rn_lock_put "$text"; then
     RN_LOCK_LEFT=1
     log_line "left the deploy lock $(rn_lock_name) to the setup ${last%@*}, which follows the same build"
     return 0
@@ -1505,7 +1663,7 @@ rn_lease_release() {
   elif [ "$last" = 1 ]; then
     RN_RELEASE=last
     return 0
-  elif aws_run ssm delete-parameter --name "$(rn_lock_name)" || aws_missing; then
+  elif rn_lock_delete || aws_missing; then
     RN_RELEASE=released
   else
     rn_release_failed "${1:-}"
@@ -1539,7 +1697,7 @@ rn_release_kept() {
   else
     "$out" "It stays in your account. It says starts=yes (--allow-new-runs), so the stage keeps starting runs."
   fi
-  "$out" "To remove it sooner, run $(rn_retry_command) again on this machine. Or, when no other setup or deploy of the stage is running, delete it:  aws ssm delete-parameter --name $name"
+  "$out" "To remove it sooner, run $(rn_retry_command) again on this machine. Or, when no other setup or deploy of the stage is running, delete it:  $(rn_lock_item_delete_command)  and then  aws ssm delete-parameter --name $name"
 }
 
 # rn_release_said [words]: what became of this run's lock at the last rn_lease_release, as detail lines under the caller's message. "Released" is said only for a lock that
@@ -1637,7 +1795,13 @@ rn_lock_interrupted() {
     detail "The build may have started. The deploy lock stays, so the next run finds that build and attaches to it instead of starting a second one."
   else
     rn_lease_release quiet
-    detail "No build of the stage was started. The stage is unchanged."
+    case ${RT_CONTINUED:-0} in
+      # issue 1379: the recovery of the runtimes stack sent continue-update-rollback (full_runtimes_recover), so the stage may not be as it was
+      calling) detail "No build of the stage was started. This run was sending continue-update-rollback for the stack $RT_STACK when it was stopped: the call may have reached CloudFormation, so the stack may be rolling back; ./setup.sh --status shows its state." ;;
+      called) detail "No build of the stage was started. The stack $RT_STACK was given continue-update-rollback and may still be rolling back; ./setup.sh --status shows its state." ;;
+      done) detail "No build of the stage was started. This run's continue-update-rollback rolled the stack $RT_STACK back: it reads UPDATE_ROLLBACK_COMPLETE and holds the stage as it was before the failed update." ;;
+      *) detail "No build of the stage was started. The stage is unchanged." ;;
+    esac
     if [ "$RN_TEMPLATE_STARTING" = 1 ]; then
       detail "The build that prints the CDK bootstrap template may be running in your AWS account: the call that starts it was under way when this run was stopped."
       detail "That build ends by itself in a few minutes. It holds no deploy lock and changes nothing of the stage, and the next run starts a new one."

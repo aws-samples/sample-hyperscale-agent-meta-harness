@@ -336,7 +336,16 @@ fn say(
             0
         }
         Err(e) => {
-            out.err_line(format!("ham: {}", sanitize_line(&e.to_string())));
+            let words = sanitize_line(&e.to_string());
+            out.err_line(format!("ham: {words}"));
+            // Issue 1367: under --json the error is also one JSON object, with the stage's code and status when the stage refused the call.
+            let object = match &e {
+                crate::chat_routes::SnapshotFetchError::Api(a) => {
+                    crate::json_error::JsonError::refused(a, &words)
+                }
+                _ => crate::json_error::JsonError::error(&words),
+            };
+            crate::json_error::write(out, &object);
             ERROR
         }
     }

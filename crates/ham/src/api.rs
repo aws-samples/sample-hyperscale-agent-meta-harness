@@ -323,6 +323,13 @@ pub fn predates_fetch_branches_words() -> String {
     "this stage predates branches fetched into a run, so it cannot start a run with --fetch-branch; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run without it".to_string()
 }
 
+/// What `ham` says when the stage predates a pinned start commit (`--base <branch>@<commit>`, the `requiredBaseSha` member, protocol 1.89.0,
+/// issue 1365): one sentence that names the option and `ham update`. Such a stage would start the run from the branch tip as it is, which
+/// may be another commit, so the request is not sent again without the member.
+pub fn predates_required_base_words() -> String {
+    "this stage predates a pinned start commit, so it cannot start a run with --base <branch>@<commit>; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run with --base <branch> alone".to_string()
+}
+
 /// What `ham` says when the stage predates session watches (issue 1245, protocol 1.82.0): a start with `--session` (the `watchSession` member)
 /// and the ack route of `ham watch --session <name> --ack`. A stage that predates the member would start a run nobody watches, so the request
 /// is not sent again without the member.
@@ -682,9 +689,14 @@ pub fn start_failure_for(e: &ApiError, req: &StartDirectRunRequest) -> String {
 /// a newer backend is the way out.
 pub const TAGS_UNSUPPORTED: &str = "this stage cannot edit tags yet: it needs a newer backend (run ham update; ask the person who runs the stage if that is not you)";
 
+/// Whether a failed tag edit is the answer of a stage without the route of tag edits: a 404 ([`tags_failure`] then says [`TAGS_UNSUPPORTED`]).
+pub fn tags_route_missing(e: &ApiError) -> bool {
+    e.status() == Some(404)
+}
+
 /// The words for a failed tag edit: [`TAGS_UNSUPPORTED`] for a 404, else the error as the client words every API failure.
 pub fn tags_failure(e: &ApiError) -> String {
-    if e.status() == Some(404) {
+    if tags_route_missing(e) {
         TAGS_UNSUPPORTED.to_string()
     } else {
         e.to_string()
@@ -873,6 +885,9 @@ impl<P: ControlPlane> Api<P> {
     ///
     /// And for a run's own silence limit (issue 1355, the `providerSilenceS` member of `run.silence_minutes` or `--silence-minutes`): the code
     /// `stage-predates-run-silence` and the words of [`predates_run_silence_words`].
+    ///
+    /// And for a pinned start commit (issue 1365, the `requiredBaseSha` member of `--base <branch>@<commit>`): the code
+    /// `stage-predates-required-base` and the words of [`predates_required_base_words`].
     pub async fn start_direct_run(
         &self,
         req: &StartDirectRunRequest,
@@ -1390,6 +1405,23 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-fetch-branches".into(),
                         message: predates_fetch_branches_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issue 1365: the commit the run must start from, the `requiredBaseSha` member of `--base <branch>@<commit>` (protocol 1.89.0). The
+        // request is not sent again without the member: a stage that predates it would start the run from whatever the branch holds.
+        let result = match (result, req.required_base_sha.is_some()) {
+            (Err(ApiError::Http { status: 400, error }), true)
+                if names_member(&error, &body, "requiredBaseSha") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-required-base".into(),
+                        message: predates_required_base_words(),
                         request_id: error.request_id,
                     },
                 });

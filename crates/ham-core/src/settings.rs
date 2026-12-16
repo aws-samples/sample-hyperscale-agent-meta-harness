@@ -97,10 +97,14 @@
 //! exists only together with a reader that consumes it (rule R-consumer): every row here is read by a start of a run, by the terminal
 //! app or, for `run.lifecycle_flow`, by `ham rules init`. The keys of the engine file and the keys that wait for a backend are added with their readers.
 //!
+//! The row `engine.preview` lists the engines on their way that a person may choose
+//! before they are generally available; unset turns none on. It adds no member to a request: the client decides with it which engines it offers
+//! (`crate::engines::available_with`).
+//!
 //! The module names no engine: the rows of an engine's settings are not client keys.
 
 use crate::config::{
-    Config, LifecycleFlow, MascotMode, MouseMode, ResearchTable, RunTable, UiTable,
+    Config, EngineTable, LifecycleFlow, MascotMode, MouseMode, ResearchTable, RunTable, UiTable,
 };
 use crate::ticket::SameTicket;
 use harness_protocol::direct::ComputeMode;
@@ -200,11 +204,12 @@ pub enum Key {
     RunAllowedModels,
     RunDeliveryWorkflowFiles,
     RunSilenceMinutes,
+    EnginePreview,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 72] = [
+    pub const ALL: [Key; 73] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -277,6 +282,7 @@ impl Key {
         Key::RunAllowedModels,
         Key::RunDeliveryWorkflowFiles,
         Key::RunSilenceMinutes,
+        Key::EnginePreview,
     ];
 
     /// The row of this key.
@@ -565,6 +571,9 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .silence_minutes,
             ),
+            Key::EnginePreview => {
+                Slot::List(&mut cfg.engine.get_or_insert_with(EngineTable::default).preview)
+            }
         }
     }
 }
@@ -582,6 +591,8 @@ pub(crate) enum Slot<'a> {
     Review(&'a mut Option<ReviewMode>),
     Compute(&'a mut Option<ComputeMode>),
     SameTicket(&'a mut Option<SameTicket>),
+    /// A list of words, a TOML array of strings in the file.
+    List(&'a mut Option<Vec<String>>),
 }
 
 impl Slot<'_> {
@@ -596,6 +607,7 @@ impl Slot<'_> {
             Slot::Review(s) => s.is_some(),
             Slot::Compute(s) => s.is_some(),
             Slot::SameTicket(s) => s.is_some(),
+            Slot::List(s) => s.is_some(),
         }
     }
 
@@ -610,6 +622,7 @@ impl Slot<'_> {
             Slot::Review(s) => *s = None,
             Slot::Compute(s) => *s = None,
             Slot::SameTicket(s) => *s = None,
+            Slot::List(s) => *s = None,
         }
     }
 
@@ -625,6 +638,7 @@ impl Slot<'_> {
             Slot::Review(s) => s.map(|m| m.word().to_string()),
             Slot::Compute(s) => s.map(|m| m.word().to_string()),
             Slot::SameTicket(s) => s.map(|m| m.word().to_string()),
+            Slot::List(s) => s.as_ref().map(|l| l.join(", ")),
         }
     }
 }
@@ -667,6 +681,8 @@ pub enum Kind {
     Engine,
     /// Issue 1281: model ids or aliases of the model list separated by commas, each checked when set and stored as its full id.
     Models,
+    /// Issue 524: ids of engines on their way, separated by commas when set, a TOML array of strings in the file.
+    Engines,
 }
 
 impl Kind {
@@ -688,6 +704,7 @@ impl Kind {
             Kind::Models => "models",
             Kind::Signals => "signals",
             Kind::Engine => "engine",
+            Kind::Engines => "engines",
         }
     }
 
@@ -732,6 +749,7 @@ impl Kind {
             Kind::Models => "model ids or aliases separated by commas".into(),
             Kind::Signals => "signals separated by semicolons, default or none".into(),
             Kind::Engine => "an engine id".into(),
+            Kind::Engines => "a list of engine ids".into(),
         }
     }
 }
@@ -900,7 +918,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 72] = [
+pub static ROWS: [Row; 73] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -2092,10 +2110,24 @@ pub static ROWS: [Row; 72] = [
             "Minutes the engine may go without any output before the harness cancels the prompt and tries again; a model that thinks for a long time needs more. The engine's own limit on one silent model request is this value less 120 seconds, never below 60 seconds: 60 minutes give 3,480 seconds, and 1 or 2 minutes give 60 seconds. Unset, a run gets the stage's value, 15 minutes unless the person who runs the stage changed it. --silence-minutes sets it for one run. A stage that predates the key refuses a start with it set, and ham names the key. A run that ham resume or /retry starts keeps the limit of the run it comes from.",
         )
     },
+    Row {
+        // Issue 524: unset (the default) turns no engine on; the value adds no member to a request.
+        default_text: "none",
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::EnginePreview,
+            ("engine", "preview"),
+            "engine.preview",
+            Kind::Engines,
+            "Preview engines",
+            "Engines on their way that you may choose before they are generally available: the ids of the engines the /engines panel says are not available yet, separated by commas. A listed engine can be chosen with --engine, default_engine, /engine and the Engine box of the New run screen, and every start on it says it is a preview. Unset, such an engine is refused. The setting never turns on an engine that is not on its way, and the stage's default engine never turns one on.",
+        )
+    },
 ];
 
 /// The tables of the file, in registry order.
-pub const TABLES: [&str; 3] = ["run", "research", "ui"];
+pub const TABLES: [&str; 4] = ["run", "research", "ui", "engine"];
 
 /// The table of a key name used by the reader's hints: `Some("run")` for `goal`.
 pub fn table_of_key(name: &str) -> Option<&'static str> {

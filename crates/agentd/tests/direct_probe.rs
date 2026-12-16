@@ -53,7 +53,7 @@ async fn stub(
     let log = seen.clone();
     tokio::spawn(async move {
         loop {
-            let (mut sock, _) = listener.accept().await.unwrap();
+            let (mut sock, _) = crate::common::accept_retrying(|| listener.accept()).await;
             let log = log.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();

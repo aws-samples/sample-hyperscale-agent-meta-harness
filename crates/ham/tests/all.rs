@@ -239,9 +239,17 @@ mod d1331fix_composer_prompt_sources;
 
 mod d1355fix_composer_silence;
 
+mod d1367fix_json_review;
+
+mod d1367fixfix_error_arms;
+
+mod d1367fixfix_shell_arms;
+
 mod d21fix_costs_cli;
 
 mod d21fixfix_cost_json;
+
+mod d524pfix_preview_review;
 
 mod d757fix_ticket_review;
 
@@ -441,15 +449,39 @@ mod i1360_closed_admission_words;
 
 mod i1360_say_after_seal;
 
+mod i1362_ended_on_model;
+
+mod i1363_watch_once_row;
+
+mod i1364_watch_events;
+
+mod i1365_required_base_start;
+
+mod i1366_watch_final_message;
+
+mod i1367_json_errors;
+
+mod i1368_watch_sessions;
+
 mod i1369_memory_watch;
 
 mod i1370_uncertain_start;
+
+mod i1384_loaded_route_watch;
+
+mod i1385_final_message_list_follow;
+
+mod i1387_ham_accept_retry;
 
 mod i21_costs_cli;
 
 mod i277v_other_vendor_start;
 
 mod i524g_codex_choice;
+
+mod i524h_engine_preview;
+
+mod i524_model_note_paths;
 
 mod i540_story_cmd;
 

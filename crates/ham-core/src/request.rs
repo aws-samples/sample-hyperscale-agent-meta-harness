@@ -55,13 +55,32 @@ pub fn direct_run_request(
     inputs: DirectInputs,
     prefs: &ModelPrefs,
 ) -> Result<StartDirectRunRequest, ModelError> {
-    let model = resolve(models::builtin(), args.model.as_deref(), prefs)?;
+    direct_run_request_in(models::builtin(), args, inputs, prefs)
+}
+
+/// [`direct_run_request`] over the model list `models`: the list of the run's engine for a run on a preview engine, whose rows are its own.
+fn direct_run_request_in(
+    models: &Models,
+    args: &DirectArgs,
+    inputs: DirectInputs,
+    prefs: &ModelPrefs,
+) -> Result<StartDirectRunRequest, ModelError> {
+    let model = resolve(models, args.model.as_deref(), prefs)?;
+    // Issue 1365: `--base <branch>@<commit>` is the branch and the commit its tip must be; the parser refused a value the parse refuses.
+    let pin = args
+        .base
+        .as_deref()
+        .and_then(|b| harness_protocol::direct::parse_base_pin(b).ok());
     Ok(StartDirectRunRequest {
         allowed_models: Vec::new(),
         pr_into_base: None,
         prompt: args.prompt.clone(),
         target: run_target(&args.target),
-        base_ref: args.base.clone(),
+        base_ref: match &pin {
+            Some(p) => Some(p.branch.clone()),
+            None => args.base.clone(),
+        },
+        required_base_sha: pin.and_then(|p| p.required_sha),
         model: model.model.id.clone(),
         rules: inputs.rules,
         nudge: inputs.nudge,
@@ -279,7 +298,8 @@ pub enum SettingsError {
     #[error("run.container_signals: {0}")]
     ContainerSignals(String),
     /// `--engine` or `default_engine` names no engine a person can choose; the layer is named.
-    #[error(transparent)]
+    /// Issue 524: an engine on its way adds the clause that names `engine.preview` ([`engines::layer_refusal_words`]).
+    #[error("{}", engines::layer_refusal_words(.0))]
     Engine(#[from] engines::LayerError),
     /// `--stall-window-minutes` on a run whose goal loop is off: the window belongs to the loop's stall rule, so the flag would change
     /// nothing. The words name the layer that switched the loop off.
@@ -385,6 +405,9 @@ pub struct ResolvedRun {
     /// The engine of this run: `--engine` over `default_engine` of the file over the stage's own default engine (issue 1065) over the
     /// default engine.
     pub engine: &'static Engine,
+    /// Issue 524: the note a start prints once on standard error when the model of `default_model` or `HAMH_MODEL` is not a row of the preview
+    /// engine's own list and the run takes that engine's default row instead ([`engines::PREVIEW_MODEL_NOTE`]); `None` otherwise.
+    pub model_note: Option<String>,
     pub model: ChosenModel,
     origins: Vec<(Key, Origin)>,
 }
@@ -434,7 +457,7 @@ impl ResolvedRun {
     /// The request for `inputs` (what the caller read from disk), with the report switch applied (only `false` is sent) and the stall limits
     /// of the file laid into the `goal` member.
     pub fn request(&self, inputs: DirectInputs) -> Result<StartDirectRunRequest, ModelError> {
-        direct_run_request(&self.args, inputs, &self.prefs)
+        direct_run_request_in(preview_models(self.engine), &self.args, inputs, &self.prefs)
             .map(|r| {
                 let mut r = with_report_setting(r, self.report_tests);
                 r.report_step_s = self.report_step_s;
@@ -656,18 +679,49 @@ fn resolve_run_settings_of(
     };
     // Each engine's stage default decides only a run on that engine. A word that names no engine is refused below,
     // with its layer named; the model is then chosen as it was before the stage had defaults.
-    let run_engine = engines::resolve_with_stage(
+    // Issue 524: `engine.preview` of the file lets `--engine` and `default_engine` name an engine on its way; a run on it takes a model of its own rows.
+    let preview = crate::config::preview_engines(cfg);
+    let resolved_engine = engines::resolve_with_preview(
         args.engine.as_deref(),
         cfg.default_engine.as_deref(),
         stage_engine,
+        &preview,
     )
     .ok()
-    .and_then(|(e, _)| WireEngine::new(e.id).ok());
-    let chosen = match run_engine {
-        Some(engine) => {
+    .map(|(e, _)| e);
+    let run_engine = resolved_engine.and_then(|e| WireEngine::new(e.id).ok());
+    // Issue 524, the review of the preview switch: a model that `default_model` or `HAMH_MODEL` names and the preview engine's own list does not
+    // hold gives way to that engine's default row, with one note; an explicit `--model` it does not list is refused as before.
+    let mut model_note = None;
+    let chosen = match (resolved_engine, run_engine) {
+        (Some(e), Some(engine)) if e.state != engines::EngineState::Available => {
+            let own = preview_models(e);
+            match models::resolve_on_engine(own, engine, args.model.as_deref(), &prefs, stage) {
+                Err(ModelError::Unknown {
+                    input,
+                    from: from @ (ModelSource::Env | ModelSource::Config),
+                    ..
+                }) if args.model.is_none() => {
+                    let model = own.default_model().ok_or(ModelError::NoDefault)?;
+                    let named = models.find(&input).map_or(input, |m| m.name.clone());
+                    model_note = Some(
+                        e.say(engines::PREVIEW_MODEL_NOTE)
+                            .replace("{default}", &model.name)
+                            .replace("{source}", from.label())
+                            .replace("{model}", &named),
+                    );
+                    models::Resolved {
+                        model,
+                        source: ModelSource::BuiltIn,
+                    }
+                }
+                other => other?,
+            }
+        }
+        (_, Some(engine)) => {
             models::resolve_on_engine(models, engine, args.model.as_deref(), &prefs, stage)?
         }
-        None => resolve(models, args.model.as_deref(), &prefs)?,
+        (_, None) => resolve(models, args.model.as_deref(), &prefs)?,
     };
     let run = cfg.run.clone().unwrap_or_default();
     let provider_sharing = args
@@ -703,7 +757,7 @@ fn resolve_run_settings_of(
     let research = cfg.research.clone().unwrap_or_default();
     let mut out = args.clone();
     // The stage's default model (issue 1065) becomes the model of these arguments, from which `ResolvedRun::request` resolves the request's model.
-    if chosen.source == ModelSource::Stage {
+    if chosen.source == ModelSource::Stage || model_note.is_some() {
         out.model = Some(chosen.model.id.clone());
     }
     out.input_wait = Some(minutes);
@@ -871,10 +925,11 @@ fn resolve_run_settings_of(
         layer(args.max_run_hours.is_some(), run.max_run_hours.is_some()),
     ));
     // Issue 1065: the stage's own default engine is the layer after `default_engine`.
-    let (engine, engine_layer) = engines::resolve_with_stage(
+    let (engine, engine_layer) = engines::resolve_with_preview(
         args.engine.as_deref(),
         cfg.default_engine.as_deref(),
         stage_engine,
+        &preview,
     )?;
     out.engine = Some(engine.id.to_string());
     origins.push((
@@ -1032,6 +1087,7 @@ fn resolve_run_settings_of(
             research_run_bytes: research.max_run_mib.map(mib),
         },
         engine,
+        model_note,
         model,
         origins,
     })
@@ -1138,6 +1194,19 @@ pub fn with_compute_choice(
         container_signals.map(<[String]>::to_vec),
     );
     request
+}
+
+/// The model list a start on `engine` resolves its model in: the built-in list (the default engine's), except for an engine on its way that
+/// `engine.preview` turned on, whose rows are its own (an engine that serves only some models has a list of its own). An engine of the table that has
+/// no list of its own keeps the built-in one.
+fn preview_models(engine: &Engine) -> &'static Models {
+    if engine.state == engines::EngineState::Available {
+        return models::builtin();
+    }
+    WireEngine::new(engine.id)
+        .ok()
+        .and_then(|e| models::builtin_catalog().for_engine(e))
+        .unwrap_or_else(models::builtin)
 }
 
 /// `request` with the engine of the run: the `engine` member of the protocol names it when the run is on an engine other than the default,

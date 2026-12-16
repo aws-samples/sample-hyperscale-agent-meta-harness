@@ -829,6 +829,7 @@ impl Mem {
             content: "Write the test first.\n".into(),
         }];
         let request = StartDirectRunRequest {
+            required_base_sha: None,
             allowed_models: Vec::new(),
             pr_into_base: None,
             input_wait_s: None,
@@ -1321,6 +1322,88 @@ impl Mem {
     }
 }
 
+impl Mem {
+    /// The one update behind the fake's index ends, as `DynamoStore::index_end_update` (issue 1362): `ended_on` `None` names neither
+    /// attribute, `Some(None)` takes them off, `Some(Some(..))` sets them.
+    #[allow(clippy::too_many_arguments)]
+    fn index_end(
+        &self,
+        run: &RunItem,
+        outcome: Option<&str>,
+        last_activity: &str,
+        provider_detail: Option<&str>,
+        code: Option<&str>,
+        goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
+        ended_on: Option<Option<(&str, u32)>>,
+    ) -> Res<()> {
+        self.failing("touch_run_index")?;
+        self.0.index_touches.lock().unwrap().push((
+            run.owner_principal_arn.clone(),
+            run.created_at.clone(),
+            run.run_id.clone(),
+            outcome.map(str::to_string),
+            last_activity.to_string(),
+        ));
+        // The search item as the adapter's UpdateItem leaves it: the key fields where the item is new, `lastActivity` and the outcome
+        // when its condition holds (`attribute_not_exists(lastActivity) OR lastActivity < :t OR (lastActivity = :t AND ...)`), and
+        // never an attribute of another writer.
+        let mut items = self.0.search_items.lock().unwrap();
+        let item = items.entry(search_key(run)).or_default();
+        let allowed = match item.get("lastActivity") {
+            None => true,
+            Some(have) if have.as_str() < last_activity => true,
+            Some(have) if have == last_activity => match (item.get("outcome"), outcome) {
+                (None, _) => true,
+                (Some(have), Some(o)) => have == o,
+                (Some(_), None) => false,
+            },
+            Some(_) => false,
+        };
+        if allowed {
+            item.entry("runId".into())
+                .or_insert_with(|| run.run_id.clone());
+            item.entry("createdAt".into())
+                .or_insert_with(|| run.created_at.clone());
+            item.insert("lastActivity".into(), last_activity.to_string());
+            if let Some(o) = outcome {
+                item.insert("outcome".into(), o.to_string());
+                // Issue 1151: the provider's text goes with the outcome; an outcome without it takes an earlier one off.
+                match provider_detail {
+                    Some(d) => {
+                        item.insert("providerDetail".into(), d.to_string());
+                    }
+                    None => {
+                        item.remove("providerDetail");
+                    }
+                }
+                if let Some(c) = code {
+                    item.insert("outcomeCode".into(), c.to_string());
+                    match goal_stop {
+                        Some(g) => {
+                            item.insert("goalStop".into(), serde_json::to_string(g).unwrap());
+                        }
+                        None => {
+                            item.remove("goalStop");
+                        }
+                    }
+                    match ended_on {
+                        Some(Some((model, switches))) => {
+                            item.insert("endedOnModelId".into(), model.to_string());
+                            item.insert("modelSwitches".into(), switches.to_string());
+                        }
+                        Some(None) => {
+                            item.remove("endedOnModelId");
+                            item.remove("modelSwitches");
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Store for Mem {
     async fn get_run(&self, run_id: &str) -> Res<Option<RunItem>> {
         self.0.calls.lock().unwrap().push("get_run".into());
@@ -1787,60 +1870,36 @@ impl Store for Mem {
         code: Option<&str>,
         goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
     ) -> Res<()> {
-        self.failing("touch_run_index")?;
-        self.0.index_touches.lock().unwrap().push((
-            run.owner_principal_arn.clone(),
-            run.created_at.clone(),
-            run.run_id.clone(),
-            outcome.map(str::to_string),
-            last_activity.to_string(),
-        ));
-        // The search item as the adapter's UpdateItem leaves it: the key fields where the item is new, `lastActivity` and the outcome
-        // when its condition holds (`attribute_not_exists(lastActivity) OR lastActivity < :t OR (lastActivity = :t AND ...)`), and
-        // never an attribute of another writer.
-        let mut items = self.0.search_items.lock().unwrap();
-        let item = items.entry(search_key(run)).or_default();
-        let allowed = match item.get("lastActivity") {
-            None => true,
-            Some(have) if have.as_str() < last_activity => true,
-            Some(have) if have == last_activity => match (item.get("outcome"), outcome) {
-                (None, _) => true,
-                (Some(have), Some(o)) => have == o,
-                (Some(_), None) => false,
-            },
-            Some(_) => false,
-        };
-        if allowed {
-            item.entry("runId".into())
-                .or_insert_with(|| run.run_id.clone());
-            item.entry("createdAt".into())
-                .or_insert_with(|| run.created_at.clone());
-            item.insert("lastActivity".into(), last_activity.to_string());
-            if let Some(o) = outcome {
-                item.insert("outcome".into(), o.to_string());
-                // Issue 1151: the provider's text goes with the outcome; an outcome without it takes an earlier one off.
-                match provider_detail {
-                    Some(d) => {
-                        item.insert("providerDetail".into(), d.to_string());
-                    }
-                    None => {
-                        item.remove("providerDetail");
-                    }
-                }
-                if let Some(c) = code {
-                    item.insert("outcomeCode".into(), c.to_string());
-                    match goal_stop {
-                        Some(g) => {
-                            item.insert("goalStop".into(), serde_json::to_string(g).unwrap());
-                        }
-                        None => {
-                            item.remove("goalStop");
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
+        self.index_end(
+            run,
+            outcome,
+            last_activity,
+            provider_detail,
+            code,
+            goal_stop,
+            None,
+        )
+    }
+    /// Issue 1362: the adapter's update with the model a run that switched ended on and its count (the number as its text) too.
+    async fn touch_run_index_ended_on(
+        &self,
+        run: &RunItem,
+        outcome: Option<&str>,
+        last_activity: &str,
+        provider_detail: Option<&str>,
+        code: Option<&str>,
+        goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
+        ended_on: Option<(&str, u32)>,
+    ) -> Res<()> {
+        self.index_end(
+            run,
+            outcome,
+            last_activity,
+            provider_detail,
+            code,
+            goal_stop,
+            Some(ended_on),
+        )
     }
 
     /// Issue 1161: the adapter's `UpdateItem`: `runId` and `createdAt` where the item is new, `baseSha` only where it is not set, nothing else.

@@ -850,6 +850,7 @@ pub fn effects_of(command: &Command) -> Effects {
         | Command::TicketRuns { .. }
         | Command::RunsMatching { .. }
         | Command::Watch { .. }
+        | Command::WatchEvents { .. }
         | Command::Models
         | Command::ModelsServer
         | Command::Pr { .. }

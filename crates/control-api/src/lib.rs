@@ -18,6 +18,9 @@
 //! `stage-updating` and `Retry-After`.
 //! `stage_reads` wraps the execution client of the Lambda (issue 1329): the start's Parameter Store reads (the deployment, the Instances runtime
 //! parameter, the deploy lock) are tried again with jittered backoff inside the request and kept briefly in the container.
+//! `stage_values` sits under it (issue 1329, part c): on a stage whose deploy wrote the variable `HAMH_STAGE_DEPLOYED` the deploy-only values come
+//! from that variable and the deploy lock from the harness table item `STAGE#deploy-lock`, so a start makes no Parameter Store call.
+//! `stage_start` builds both from the function's environment at the start of a container (`main.rs` calls it).
 //! `version` is the backend's version (the root `VERSION` file that `build.rs` embeds) with the header that carries it on every answer;
 //! `version_check` is the shape check `build.rs` shares with the library.
 
@@ -39,6 +42,7 @@ pub mod input;
 pub mod lambda;
 pub mod limits;
 pub mod messages;
+pub mod pinned_protocol;
 pub mod prompt_help;
 pub mod quota;
 pub mod repo_names;
@@ -48,6 +52,8 @@ pub mod run_index;
 pub mod search;
 pub mod snapshot;
 pub mod stage_reads;
+pub mod stage_start;
+pub mod stage_values;
 pub mod tags;
 pub mod transcript;
 pub mod version;

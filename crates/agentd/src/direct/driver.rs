@@ -69,7 +69,8 @@ pub const CANCEL_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The nudge stops once this many prompts in a row changed nothing in the tree.
 pub const NUDGE_UNCHANGED_LIMIT: u32 = 2;
 /// Resumes a silence gets before the person is asked (the recovery ladder's class 7: the cancel the driver writes at the stall, then one
-/// resume of the same session). A run-wide count: a second silence anywhere asks.
+/// resume of the same session). A run-wide count: a second silence anywhere restarts the engine while the automatic session is left,
+/// and asks otherwise.
 pub const SILENCE_RESUMES: u32 = 1;
 /// After the cancel of a silence the engine's pipe is read until it has been quiet this long, so the answer to the cancelled prompt is
 /// consumed before the resume is written.
@@ -271,8 +272,9 @@ pub struct DriverEnd {
     /// What the review round did, or why it did not run; `None` for a run without the stage loop.
     pub review: Option<DirectReview>,
     /// The engine's last message of the turn before the review round, when the round ran and the run did not fall back to that turn (the
-    /// round's result is completed or cancelled): `raw.message` is then the last message of a later turn, and the summary keeps this one
-    /// beside it (protocol 1.69.0). `None` for every other run.
+    /// round's result is completed or cancelled, or it failed and the harness saw it change files: `review::puts_back_turn_before`, issue
+    /// 1378): `raw.message` is then the last message of a later turn, and the summary keeps this one beside it (protocol 1.69.0). `None` for
+    /// every other run.
     pub message_before_review: Option<String>,
 }
 
@@ -2190,8 +2192,8 @@ impl Machine {
         self.drain_stale();
         let mut classified = classify_stage(raw, files, collector, &inner.failover.stage);
         let mut facts = self.stage_facts(collector, plan, inner, raw, files);
-        // Silence (the recovery ladder's class 7): the driver wrote the cancel at the stall; the run resumes the same session once, and
-        // the second silence is a question.
+        // Silence (the recovery ladder's class 7): the driver wrote the cancel at the stall; the run resumes the same session once. Issue 277:
+        // the second silence restarts the engine (`assess`, as for a dead engine) while the automatic session is left, else it asks.
         if classified.outcome == DirectOutcome::StoppedSilence
             && self.silence_resumes < SILENCE_RESUMES
             && deadline > Instant::now()
@@ -2210,6 +2212,11 @@ impl Machine {
             settle_after_cancel(client, collector).await;
             return After::Run(Stage::Resume(RESUME_PROMPT_INTERRUPTED.to_string()));
         }
+        // Issue 277: a silence that is not resumed (the second one) is listed before the assessment, once, so the ask path, the end and
+        // the digest of a fresh session all show both stalled tries.
+        if classified.outcome == DirectOutcome::StoppedSilence {
+            self.note_stalled_attempt(inner, &classified);
+        }
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match assess(&classified, &facts, &self.st, &self.w.policy, left) {
@@ -2221,6 +2228,13 @@ impl Machine {
                 }
                 Assessment::Auto(auto) => {
                     self.st.auto_sessions += 1;
+                    if auto.reason == NeedsInputReason::Silence {
+                        // The stalled try was listed before the assessment, as the first silence's is.
+                        self.log(&format!(
+                            "direct turn silence: {}; the run restarts the engine",
+                            classified.detail.as_deref().unwrap_or("no engine output")
+                        ));
+                    }
                     let restart = auto.restart_process || !facts.client_alive;
                     let mut spec = self
                         .fresh_spec(
@@ -2236,10 +2250,14 @@ impl Machine {
                             &plan.engine,
                         )
                         .await;
-                    // Issue 277: agentd's own restart of a dead engine first tries to load the session it had (the host's switch decides,
-                    // `Respawn::loads_sessions`); a replayed history the provider refused or a full window is what failed, so those start
-                    // fresh, and so does a person's new session.
-                    spec.load = restart && auto.reason == NeedsInputReason::EngineDied;
+                    // Issue 277: agentd's own restart of a dead or silent engine first tries to load the session it had (the host's switch
+                    // decides, `Respawn::loads_sessions`); a replayed history the provider refused or a full window is what failed, so those
+                    // start fresh, and so does a person's new session.
+                    spec.load = restart
+                        && matches!(
+                            auto.reason,
+                            NeedsInputReason::EngineDied | NeedsInputReason::Silence
+                        );
                     return After::Run(Stage::FreshSession(spec));
                 }
                 Assessment::Ask(ask) => {

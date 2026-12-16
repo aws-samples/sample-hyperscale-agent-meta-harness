@@ -397,3 +397,29 @@ pub fn session_lost<T: Serialize>(
         payload,
     )
 }
+
+/// Issue 1368: the service's word that session `slice` of the run ended without being lost, and what follows (`run.waiting`, harness
+/// authority; the payload is `ham_core::session_end::SessionEnded`). It changes no status and shows no link, and a client older than the
+/// payload accepts the event and shows nothing for it. The id is made from the run, the kind and the session (as `series_event` makes
+/// its id from the run, the kind and the time), so a repeated `next-slice` writes the same event again and its id never equals that of
+/// [`session_lost`], whose seed is the event type and the session.
+pub fn session_ended<T: Serialize>(
+    run_id: &str,
+    decided_at_ms: u64,
+    slice: u32,
+    payload: &T,
+) -> Envelope {
+    let mut e = harness_event(
+        run_id,
+        decided_at_ms,
+        slice,
+        EventType::RunWaiting,
+        None,
+        payload,
+    );
+    e.event_id = ulid_from(
+        decided_at_ms,
+        format!("{run_id}/{}/{slice}", ham_core::session_end::KIND).as_bytes(),
+    );
+    e
+}

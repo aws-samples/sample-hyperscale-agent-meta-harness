@@ -2,7 +2,7 @@
 //! retries (HTTP 429 or 5xx, a dropped connection, a timeout), the stage may still have made the run, so `ham` prints one more line on
 //! standard error after the failure line: it names `HAMH_IDEMPOTENCY_NONCE=<the value this start used>` (set by the caller or the random
 //! one), says that resending the same start with it returns the run if the stage made one and starts no second one, and names `ham runs`.
-//! Standard output and the exit code stay as they were, in text and `--json` mode alike. A definite refusal (a 4xx other than 429) prints
+//! Standard output and the exit code stay as they were, in text and `--json` mode alike (under `--json` the one error object of issue 1367). A definite refusal (a 4xx other than 429) prints
 //! no such line. The real binary runs against the local `/v1` API.
 #![allow(clippy::unwrap_used)]
 
@@ -23,6 +23,27 @@ const VAR: &str = "HAMH_IDEMPOTENCY_NONCE";
 const PROMPT: &str = "a prompt that must never be printed 1370";
 /// A model this client lists as selectable, which the stand-in can refuse as a stage whose list lacks it (422 `unknown-model`).
 const MODEL: &str = "us.openai.gpt-6.1-sol";
+
+/// Issue 1367 merged with issue 1370: under `--json` a failed start prints one line on standard output, the error object of issue 1367, and
+/// issue 1370 adds nothing to it: the line has the one member `error` and names no value of `HAMH_IDEMPOTENCY_NONCE` (the resend line is on
+/// standard error alone).
+fn assert_json_error_only(o: &Output, label: &str) {
+    let out = text(&o.stdout);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "{label}: one line on standard output: {out}"
+    );
+    let v: Value = serde_json::from_str(lines[0]).unwrap();
+    let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["error"], "{label}: {out}");
+    assert!(
+        !out.contains(VAR),
+        "{label}: standard output names no value: {out}"
+    );
+    assert!(!out.contains("resend"), "{label}: {out}");
+}
 
 fn argv(json: bool) -> Vec<&'static str> {
     let mut a = vec![PROMPT, "--s3-only", "--direct", "--no-rules", "--no-follow"];
@@ -86,8 +107,8 @@ async fn i1370_an_uncertain_start_names_the_set_nonce_and_its_resend_makes_one_r
     let value = "i1370-coordinator-7";
     fake.faults.post_503.store(100, Ordering::SeqCst);
     let o = ham_env(&h, &argv(true), &[(VAR, value)]).await;
-    // `--json`: standard output holds what it held before the change, which for a failed start is nothing.
-    assert_eq!(text(&o.stdout), "", "standard output");
+    // `--json`: standard output holds what it held before the change: the error object of issue 1367 alone.
+    assert_json_error_only(&o, "set");
     assert_resend_line(&o, value);
     let failed = keys(&fake);
     assert_eq!(failed.len(), 1, "every try reused one key");
@@ -157,13 +178,13 @@ async fn i1370_a_refused_start_names_no_nonce_and_an_uncertain_one_does() {
         !err.contains(VAR),
         "a definite refusal names no value:\n{err}"
     );
-    assert_eq!(text(&o.stdout), "", "standard output");
+    assert_json_error_only(&o, "refused");
     assert_eq!(fake.mem.inner.lock().unwrap().started.len(), 0, "no run");
 
     // The same client, the same value, an answer that leaves the outcome open: the line is there.
     fake.faults.post_503.store(100, Ordering::SeqCst);
     let o = ham_env(&h, &argv(true), &[(VAR, value)]).await;
-    assert_eq!(text(&o.stdout), "", "standard output");
+    assert_json_error_only(&o, "uncertain");
     assert_resend_line(&o, value);
 }
 
@@ -178,7 +199,7 @@ async fn i1370_a_start_the_stage_made_but_never_answered_returns_that_run_on_the
         .store(100, Ordering::SeqCst);
     let o = ham_env(&h, &argv(true), &[]).await;
     assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
-    assert_eq!(text(&o.stdout), "", "standard output");
+    assert_json_error_only(&o, "made");
     let lines = nonce_lines(&o);
     assert_eq!(lines.len(), 1, "{}", text(&o.stderr));
     let value = named_value(&lines[0]);
@@ -225,7 +246,7 @@ async fn i1370_a_start_that_cannot_be_rebuilt_names_no_value_and_points_at_ham_r
             .store(100, Ordering::SeqCst);
         let o = ham_env(&h, &args, &[(VAR, value)]).await;
         assert_eq!(o.status.code(), Some(1), "{label}: {}", text(&o.stderr));
-        assert_eq!(text(&o.stdout), "", "{label}: standard output");
+        assert_json_error_only(&o, label);
         let err = text(&o.stderr);
         assert!(
             nonce_lines(&o).is_empty(),

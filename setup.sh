@@ -323,7 +323,8 @@ Later life of the system (they read or change this deployment only; --profile, -
   --doctor        PASS, WARN and FAIL checks of the AWS CLI, the stage, the endpoint, research, a runner left behind and the client's own doctor
   --update        build and deploy a revision of this clone (HEAD, or the full commit id of --revision).
                   Active runs stop ./setup.sh --update with exit 7 before anything is installed or built.
-                  --allow-active-runs skips that check; the build then refuses only an update that changes the worker runtime.
+                  --allow-active-runs skips that check; the build then refuses only an update that changes the worker runtime while a run's worker
+                  cannot be served. Setup makes that check itself first, before the deploy lock and the build, and stops with exit 7 when a run's worker cannot be served.
                   The stage starts no new runs while an update deploys. --allow-new-runs, with --allow-active-runs, lets the stage keep starting runs while the update deploys;
                   such an update keeps the worker runtime, and one that would change it stops with exit 7 or 5 and nothing deployed.
                   --wait-for-runs MINUTES (1 to 1440) waits for the active runs to end instead. The stage starts no new runs meanwhile.

@@ -698,6 +698,10 @@ mod i1294_report_short_tmp;
 
 mod i1296_report_no_shared_budget;
 
+mod i1371_reader;
+
+mod i1371_record_shorthand;
+
 mod i1193_fetch_branches;
 
 mod i1194_large_listings;
@@ -761,6 +765,10 @@ mod i277r_session_load_config;
 mod i277r_session_load_driver;
 
 mod i277r_transcript_load;
+
+mod i277s_silence_restart;
+
+mod i277s_silence_restart_driver;
 
 mod i277v_ladder;
 
@@ -935,3 +943,9 @@ mod i1360_seal_before_round_hook;
 mod i1338_goal_decision;
 
 mod i1338_options_rule;
+
+mod i1388_creds_accept;
+
+mod i1387_accept_retry;
+
+mod i1384_loaded_route_switch;

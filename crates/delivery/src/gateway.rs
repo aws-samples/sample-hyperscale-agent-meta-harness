@@ -39,7 +39,7 @@ use crate::ports::{Allowlist, Blobs, FollowUpIntents, PutMeta};
 use crate::repo_names::RepoNames;
 use harness_protocol::direct::{
     ReadRepo, check_fetch_base, check_fetch_run, check_read_repos, clone_base, fetch_branch_name,
-    fetch_ref, read_branch,
+    fetch_ref, read_branch, required_base_sha_ok, tip_differs_sentence,
 };
 use harness_protocol::store::{RepoAllowItem, s3};
 use harness_protocol::target::{E2E_ACCOUNT, E2E_REGION, RepoTarget, RunTarget};
@@ -213,6 +213,12 @@ pub struct StageRequest {
     /// output has no `fetchBranches`.
     #[serde(default)]
     pub fetch_branches: Vec<String>,
+    /// Issue 1365 (protocol 1.89.0): the commit the tip of `base_ref` must be, the request's `requiredBaseSha` as run-session copies it. It
+    /// must be 40 lowercase hex characters and needs a run of an existing repository with `base_ref` and no `from_run`; each is checked
+    /// before any call. [`Gateway::stage`] compares the tip it fetched with it before anything is written, and a tip that differs ends the
+    /// stage `Invalid` with [`tip_differs_sentence`]. Absent: the tip is staged as it is, as before.
+    #[serde(default)]
+    pub required_base_sha: Option<String>,
 }
 
 /// The source of a follow-up run: the verified bundle of `run_id` must hold `head_sha` on `refs/heads/harness/<run_id>`.
@@ -433,18 +439,6 @@ pub struct StagedRead {
     pub sha256: String,
 }
 
-/// A refusal of a target check for a repository of `readRepos` says which option it came from: `refused: <why>` becomes
-/// `refused for --read: <why>`. Every other error passes as it is.
-fn for_read(e: DeliveryError) -> DeliveryError {
-    match e {
-        DeliveryError::Refused(m) => DeliveryError::Refused(match m.strip_prefix("refused: ") {
-            Some(why) => format!("refused for --read: {why}"),
-            None => format!("refused for --read: {m}"),
-        }),
-        other => other,
-    }
-}
-
 /// Issue 1082: the full ref a repository of `readRepos` is read at: the branch after `@`, or the repository's default branch when the
 /// item names none. An empty repository has none and is refused.
 fn read_ref(item: &ReadRepo, name: &str, meta: &RepoMeta) -> Result<String, DeliveryError> {
@@ -465,6 +459,26 @@ fn missing_fetch_branch(name: &str, branch: &str) -> DeliveryError {
     DeliveryError::invalid(format!(
         "--fetch-branch {branch}: {branch} does not exist in cc:{name}"
     ))
+}
+
+/// Issue 1365: the stage member `requiredBaseSha` is a full lowercase commit beside `baseRef` of a run of an existing repository that is no
+/// follow-up: a `--new-repo` run, an `--s3-only` run and a follow-up start from no branch tip that could be compared.
+fn check_required_base(r: &StageRequest, sha: &str) -> Result<(), DeliveryError> {
+    if !required_base_sha_ok(sha) {
+        return Err(DeliveryError::invalid(
+            "requiredBaseSha is not a full commit: 40 lowercase hex characters",
+        ));
+    }
+    let repo_run = matches!(
+        &r.target,
+        StageTarget::Repo(_) | StageTarget::Run(RunTarget::Repo { .. })
+    );
+    if !repo_run || r.base_ref.is_none() || r.from_run.is_some() {
+        return Err(DeliveryError::invalid(
+            "requiredBaseSha needs baseRef on a run of an existing repository that continues no earlier run",
+        ));
+    }
+    Ok(())
 }
 
 /// Issue 1193: the run target a stage request stands for, for the target check of `fetchBranches`.
@@ -678,10 +692,26 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             &r.fetch_branches,
         )
         .map_err(|e| DeliveryError::invalid(e.to_string()))?;
+        // Issue 1365: the commit the run must start from is a full commit beside a branch of an existing repository, checked before any call.
+        if let Some(sha) = &r.required_base_sha {
+            check_required_base(r, sha)?;
+        }
+        // Issue 1357: every read is resolved and each refusal is kept, so a run whose reads the stage does not admit is blocked with one
+        // reason that names all of them in the request's order: `refused: <why>` of each becomes one `refused for --read: <why 1> | <why 2>`
+        // (`ham_core::allowlist::refused_for_read`). Any other error ends the stage at once, as before. Still before any fetch.
         let mut resolved = Vec::with_capacity(r.read_repos.len());
+        let mut refused = Vec::new();
         for item in &r.read_repos {
-            let (name, meta) = self.resolve(&item.repo).await.map_err(for_read)?;
-            resolved.push((item, name, meta));
+            match self.resolve(&item.repo).await {
+                Ok((name, meta)) => resolved.push((item, name, meta)),
+                Err(DeliveryError::Refused(why)) => refused.push(why),
+                Err(other) => return Err(other),
+            }
+        }
+        if !refused.is_empty() {
+            return Err(DeliveryError::Refused(
+                ham_core::allowlist::refused_for_read(&refused),
+            ));
         }
         let mut reads = Vec::with_capacity(resolved.len());
         if !resolved.is_empty() {
@@ -872,6 +902,18 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             self.git.rev_parse(&repo, &base_ref).await?.ok_or_else(|| {
                 DeliveryError::unavailable(format!("{base_ref} fetched but absent"))
             })?;
+        // Issue 1365: the run must start from this commit. The tip is compared before the bundle and the tree listing are written, so a branch
+        // that moved leaves no bundle and no tree listing in the bucket and the run is blocked before any session starts.
+        if let Some(required) = &r.required_base_sha
+            && *required != base_sha
+        {
+            return Err(DeliveryError::invalid(tip_differs_sentence(
+                &base_ref,
+                &format!("cc:{name}"),
+                &base_sha,
+                required,
+            )));
+        }
         let mut out = self
             .publish_base(
                 &r.run_id,

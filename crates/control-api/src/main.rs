@@ -1,6 +1,7 @@
 //! Lambda entry point for the public `/v1` API (API Gateway REST, AWS_IAM auth).
 //! Environment: `TABLE_NAME`, `BUCKET_NAME`, `RUN_STATE_MACHINE_ARN`, `ACCOUNT_ID`, `DEPLOYMENT_PARAMETER_PREFIX`
-//! (`/hamh/<stage>`) and `OPERATOR_PRINCIPALS` (comma-separated ARN patterns allowed on `/v1/admin/*`). `HAMH_REPO_NAMES` (optional, comma-separated) is the stage's rule for the
+//! (`/hamh/<stage>`) and `OPERATOR_PRINCIPALS` (comma-separated ARN patterns allowed on `/v1/admin/*`). `HAMH_STAGE_DEPLOYED` (optional, issue 1329) holds the
+//! deploy-only values of the stage; the deploy writes it after the stacks (`stage_values::StageDeployed`). `HAMH_REPO_NAMES` (optional, comma-separated) is the stage's rule for the
 //! CodeCommit repository names an operator may allow; without it the rule is the default `hamh-e2e-*`. `HAMH_DEFAULT_MODEL` (optional) is the stage's
 //! own default model (a selectable `id`; a wrong value stops the start). `HAMH_DEFAULT_ENGINE` (optional) is the stage's own default engine (an
 //! engine id; a wrong value stops the start). `HAMH_OPENCODE_DEFAULT_MODEL` (optional) is the stage's own default model for the second engine
@@ -8,14 +9,16 @@
 //! invokes; without it the route `POST /v1/prompt-help` answers `off`.
 //! The version every answer reports is the release label of the stage when it holds one for the source tree it runs, else the
 //! version compiled in; `lambda::serve` is the whole path of a request, and this file only builds what it needs. The execution client is the
-//! Step Functions/SSM adapter behind `stage_reads::StageReads` (issue 1329): the start's Parameter Store reads tried again and kept briefly.
+//! Step Functions/SSM adapter behind `stage_values::StageValues` and `stage_reads::StageReads` (issue 1329), built with the header's label
+//! store by `stage_start::start_reads`: on a stage whose deploy wrote `HAMH_STAGE_DEPLOYED` the start's deploy-only values come from that
+//! variable and its deploy lock from the harness table item, with no Parameter Store call; without it the start's Parameter Store reads are
+//! tried again and kept briefly, as before. The header's release label follows the same rule (`stage_values::StageLabel`).
 
-use control_api::aws::SsmReleaseLabel;
-use control_api::aws::{DynamoStore, RunSessionHelper, S3Blobs, SfnExecution};
+use control_api::aws::{DynamoStore, S3Blobs};
 use control_api::handler::Deps;
 use control_api::lambda::{operators_setting, serve};
 use control_api::repo_names::RepoNames;
-use control_api::stage_reads::StageReads;
+use control_api::stage_start::start_reads;
 use control_api::version::ReleaseLabel;
 use lambda_http::{Error, Request, service_fn};
 
@@ -26,6 +29,13 @@ fn env(name: &str) -> Result<String, Error> {
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     let config = aws_config::load_from_env().await;
+    // Issue 1329, part c: the stage's reads and the header's label store, built once for the life of this container (`stage_start`).
+    let reads = start_reads(
+        &config,
+        |k| std::env::var(k).ok(),
+        |line| println!("{line}"),
+    )
+    .map_err(Error::from)?;
     let deps = Deps {
         store: DynamoStore {
             client: aws_sdk_dynamodb::Client::new(&config),
@@ -36,19 +46,7 @@ async fn main() -> Result<(), Error> {
             bucket: env("BUCKET_NAME")?,
             credentials: config.credentials_provider(),
         },
-        // Issue 1329: the start's Parameter Store reads are tried again with jittered backoff and kept briefly (`stage_reads`); the SSM client of
-        // those reads makes one attempt per call, so `StageReads` alone decides the tries.
-        execution: StageReads::new(SfnExecution {
-            client: aws_sdk_sfn::Client::new(&config),
-            state_machine_arn: env("RUN_STATE_MACHINE_ARN")?,
-            ssm: control_api::stage_reads::ssm_client(&config),
-            // Issue 1212: the quota read of a run's model; each call names the row's Region.
-            quotas: aws_sdk_servicequotas::Client::new(&config),
-            // Issue 1283: the measured use of each model's quota; each call names the row's Region.
-            metrics: Some(aws_sdk_cloudwatch::Client::new(&config)),
-            deployment_prefix: env("DEPLOYMENT_PARAMETER_PREFIX")?,
-            helper: RunSessionHelper::from_lookup(&config, |k| std::env::var(k).ok()),
-        }),
+        execution: reads.execution,
         account: env("ACCOUNT_ID")?,
         operators: operators_setting(&env("OPERATOR_PRINCIPALS")?).map_err(Error::from)?,
         repo_names: RepoNames::from_lookup(|k| std::env::var(k).ok()).map_err(Error::from)?,
@@ -69,10 +67,7 @@ async fn main() -> Result<(), Error> {
             .map_err(Error::from)?,
     };
     let deps = &deps;
-    let release = ReleaseLabel::new(SsmReleaseLabel {
-        client: aws_sdk_ssm::Client::new(&config),
-        prefix: env("DEPLOYMENT_PARAMETER_PREFIX")?,
-    });
+    let release = ReleaseLabel::new(reads.label);
     let release = &release;
     lambda_http::run(service_fn(move |req: Request| async move {
         serve(&req, deps, release).await.map_err(Error::from)

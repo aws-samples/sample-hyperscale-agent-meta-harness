@@ -226,10 +226,16 @@ async fn b862_with_json_the_line_goes_to_standard_error_and_standard_output_stay
     assert_ne!(o.status.code(), Some(0), "{said}");
     assert_trigger(&fake, &said);
     assert!(said.contains(&named_line(OLDER)), "{said}");
-    assert_eq!(
-        out(&o),
-        "",
-        "a start that failed prints no JSON line, and the sentence is not on standard output"
+    // Issue 1367: a start that failed prints no start line; under --json its error is one JSON object with the stage's code and status,
+    // and the sentence about the backend stays on standard error.
+    let stdout = out(&o);
+    let v: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|_| panic!("one error object on stdout: {stdout}"));
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert_eq!(v["error"]["httpStatus"], 422, "{stdout}");
+    assert!(
+        !stdout.contains(&named_line(OLDER)),
+        "the sentence is not on standard output: {stdout}"
     );
 }
 

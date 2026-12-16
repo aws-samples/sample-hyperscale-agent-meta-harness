@@ -945,7 +945,294 @@ pf_image_refuse() {
   return 0
 }
 
-# pf_templates: the CloudFormation templates the runner needs are in the clone.
+# ---- issue 1383: the judgement of the deploy guard of --allow-active-runs, before the deploy lock --------------------------------------------------------------
+# pf_active_pins: with --allow-active-runs, an update whose plan may make a new worker runtime version (IMG_PLAN image or fork, or not compared) judges every running
+# run as the build's deploy guard does (scripts/lib/deploy.py guard_active, the words of scripts/lib/runtime_pins.py), with your credentials, before this run takes the
+# deploy lock, installs the runner or builds anything, in the dry run as in the update. Each running run's Run item gives its pin (runtimeEndpoint, runtimeVersion,
+# imageProtocol) and its Agent item the runtime it uses (`compute`). A `v<N>` pin whose Run item records no protocol gets the protocol of its version, in this order:
+# the parameter /hamh/<stage>/<runtime>-protocol/v<N>; else the records the worker of each run on that version wrote, `versions.protocol` of each ended session's
+# summary.json and the `protocol` of the header of the first transcript chunk, which must all agree. A run the stage can serve gets one `ok` line; a run it cannot
+# serve (the protocol cannot be learned, the records disagree, it is older than PF_OLDEST_PROTOCOL or newer than the tree's, or the image of its version is gone) ends
+# the run with exit 7, naming each such run with its version and the reason; a Run item that cannot be read ends it too. Only reads: nothing is written.
+# PINS_JUDGED is 1 when the judgement was made (the plan's guard line says so). The look for active runs that failed (pf_active_runs warned) leaves it to the build.
+PINS_JUDGED=0
+PF_OLDEST_PROTOCOL=1.76.0
+PF_PINS=""
+PF_LEARNED=""
+pf_active_pins() {
+  local run row endpoint version protocol runtime n mine="" outputs="" why rid refused="" nrefused=0 okl="" fields where
+  PINS_JUDGED=0
+  [ "${ALLOW_ACTIVE_RUNS:-0}" = 1 ] && [ "${SETUP_CLIENT_ONLY:-0}" != 1 ] || return 0
+  case ${IMG_PLAN:-unknown} in none) return 0 ;; esac
+  [ "${ACTIVE_RUNS_LOOK:-ok}" = ok ] || return 0
+  PINS_JUDGED=1
+  [ "${ACTIVE_RUN_COUNT:-0}" -gt 0 ] || return 0
+  PF_PINS=""
+  for run in $ACTIVE_RUNS; do
+    pf_run_pin "$run"
+  done
+  pf_learn_protocols
+  case $PF_PINS in
+    *"|v"*)
+      mine=$(git -C "$SELF_DIR" show "$SRC_COMMIT:crates/harness-protocol/Cargo.toml" 2>/dev/null | awk -F'"' '/^version[ \t]*=/ { print $2; exit }')
+      if aws_run cloudformation describe-stacks --stack-name "hamh-$STAGE-runtimes" --query 'Stacks[0].Outputs[].[OutputKey,OutputValue]' --output text; then
+        outputs=$AWS_OUT
+      elif ! aws_missing; then
+        setup_exit 1 "could not read the outputs of the stack hamh-$STAGE-runtimes: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks."
+      fi ;;
+  esac
+  while IFS='|' read -r run endpoint version protocol runtime n; do
+    [ -n "$run" ] || continue
+    why=""
+    if [ -n "$n" ]; then
+      if [ -z "$protocol" ]; then
+        fields=$(pf_learned_of "$runtime" "$n")
+        protocol=${fields%%|*}
+        why=${fields#*|}
+      fi
+      rid=$(printf '%s\n' "$outputs" | awk -F'\t' -v k="${runtime}RuntimeId" '$1 == k { print $2; exit }')
+      if [ -n "$why" ]; then
+        :
+      elif pf_protocol_older "$protocol" "$PF_OLDEST_PROTOCOL"; then
+        why="its worker protocol $protocol is older than the oldest the services answer ($PF_OLDEST_PROTOCOL)"
+      elif [ -n "$mine" ] && pf_protocol_older "$mine" "$protocol"; then
+        why="its worker protocol $protocol is newer than the protocol of this tree ($mine)"
+      elif [ -n "$rid" ]; then
+        why=$(pf_image_gone "$rid" "$n")
+      fi
+    fi
+    if [ -n "$why" ]; then
+      nrefused=$((nrefused + 1))
+      refused="$refused$run|$endpoint|$why$NL"
+    else
+      okl="$okl$(pf_pin_line "$run" "$endpoint" "$version" "$protocol")$NL"
+    fi
+  done <<EOF
+$PF_PINS
+EOF
+  while IFS='|' read -r runtime n protocol why where; do
+    [ -n "$protocol" ] && [ -z "$why" ] || continue
+    ok "worker protocol $protocol of v$n on $runtime learned from $where"
+  done <<EOF
+$PF_LEARNED
+EOF
+  while IFS= read -r row; do
+    [ -z "$row" ] || ok "$row"
+  done <<EOF
+$okl
+EOF
+  [ "$nrefused" -gt 0 ] || return 0
+  pf_pins_refuse "$nrefused" "$refused"
+}
+# pf_run_pin <run>: one line `run|endpoint|version|protocol|runtime|N` of PF_PINS from the run's Run item (and, for a `v<N>` pin, its Agent item's `compute`: the
+# Instances runtime for `instances`, else the microVM runtime). A member the item lacks is empty. A read that fails, or a value setup cannot take, ends the run with
+# exit 7 (the build's guard refuses it as `pin-unknown`).
+pf_run_pin() {
+  local run=$1 key endpoint version protocol runtime="" n="" word
+  key="{\"PK\":{\"S\":\"RUN#$run\"},\"SK\":{\"S\":\"META\"}}"
+  aws_run dynamodb get-item --table-name "hamh-$STAGE-harness" --key "$key" --consistent-read --projection-expression 'runtimeEndpoint, runtimeVersion, imageProtocol' \
+    --query '[Item.runtimeEndpoint.S, Item.runtimeVersion.S, Item.imageProtocol.S]' --output text || pf_pin_unread "$run" "${AWS_ERR:-no answer}"
+  IFS="$TAB" read -r endpoint version protocol <<EOF
+$AWS_OUT
+EOF
+  [ "$endpoint" != None ] || endpoint=""
+  [ "$version" != None ] || version=""
+  [ "$protocol" != None ] || protocol=""
+  for word in "$endpoint" "$version" "$protocol"; do
+    [ -z "$word" ] || setup_safe_word "$word" || pf_pin_unread "$run" "its Run item holds a value setup cannot read"
+  done
+  if setup_ere_match "$endpoint" '^v[1-9][0-9]*$'; then
+    n=${endpoint#v}
+    key="{\"PK\":{\"S\":\"RUN#$run\"},\"SK\":{\"S\":\"AGENT#direct\"}}"
+    aws_run dynamodb get-item --table-name "hamh-$STAGE-harness" --key "$key" --consistent-read --projection-expression compute --query 'Item.compute.S' --output text ||
+      pf_pin_unread "$run" "${AWS_ERR:-no answer}"
+    runtime=WorkerPython
+    [ "$AWS_OUT" != instances ] || runtime=WorkerPythonInstances
+  fi
+  PF_PINS="$PF_PINS$run|$endpoint|$version|$protocol|$runtime|$n$NL"
+}
+
+# pf_pin_unread <run> <reason>: the run's Run item cannot be read, so setup cannot tell which worker version it keeps: exit 7, nothing changed.
+pf_pin_unread() {
+  setup_exit 7 "the update is stopped: run $1: pin unknown (its Run item could not be read: $2)" \
+    "The stage is unchanged and no runner was installed." "You run ./setup.sh --update --allow-active-runs again when the Run item can be read."
+}
+
+# pf_learn_protocols: PF_LEARNED, one line `runtime|N|protocol|reason|where` for each `v<N>` of PF_PINS whose Run items record no protocol: the protocol and where it was
+# found, or no protocol and the reason (the words of scripts/lib/runtime_pins.py).
+pf_learn_protocols() {
+  local groups key runtime n runs slug run found="" line p kind kinds="" count=0 why
+  PF_LEARNED=""
+  groups=$(printf '%s' "$PF_PINS" | awk -F'|' '$6 != "" && $4 == "" { k = $5 "|" $6; if (!(k in r)) o[++c] = k; r[k] = r[k] " " $1 } END { for (i = 1; i <= c; i++) print o[i] "|" r[o[i]] }')
+  while IFS='|' read -r runtime n runs; do
+    [ -n "$n" ] || continue
+    slug=worker-python
+    [ "$runtime" != WorkerPythonInstances ] || slug=worker-python-instances
+    if aws_run ssm get-parameter --name "/hamh/$STAGE/$slug-protocol/v$n" --query Parameter.Value --output text; then
+      if setup_ere_match "$AWS_OUT" '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+        PF_LEARNED="$PF_LEARNED$runtime|$n|$AWS_OUT||the parameter /hamh/$STAGE/$slug-protocol/v$n$NL"
+        continue
+      fi
+    elif ! aws_missing; then
+      # As deploy.py read_param (`settings-read`): only a parameter that does not exist sends setup to the records of the runs' workers.
+      setup_exit 7 "the update is stopped: the parameter /hamh/$STAGE/$slug-protocol/v$n cannot be read (${AWS_ERR:-no answer})" \
+        "The stage is unchanged and no runner was installed. No run was cancelled." \
+        "Check that your credentials may call ssm:GetParameter on it, then run ./setup.sh --update --allow-active-runs again."
+    fi
+    found=""
+    kinds=""
+    count=0
+    why=""
+    for run in $runs; do
+      pf_worker_protocols "$run" || { why="the records of its worker could not be read ($PF_RECORDS_ERR)"; break; }
+      while IFS=' ' read -r p kind; do
+        [ -n "$p" ] || continue
+        count=$((count + 1))
+        case " $found " in *" $p "*) ;; *) found=${found:+$found }$p ;; esac
+        case " $kinds " in *" $kind "*) ;; *) kinds=${kinds:+$kinds, }$kind ;; esac
+      done <<EOF
+$PF_RECORDS
+EOF
+    done
+    if [ -z "$why" ]; then
+      case $found in
+        '') why="its worker protocol is not recorded, and no record of its worker names one" ;;
+        *' '*)
+          line=$(pf_protocols_sorted "$found")
+          why="the records of the workers of the runs on v$n name different protocols ($line)" ;;
+      esac
+    fi
+    if [ -n "$why" ]; then
+      PF_LEARNED="$PF_LEARNED$runtime|$n||$why|$NL"
+    else
+      PF_LEARNED="$PF_LEARNED$runtime|$n|$found||$count record(s) of its runs' workers ($kinds)$NL"
+    fi
+  done <<EOF
+$groups
+EOF
+}
+
+# pf_learned_of <runtime> <N>: `protocol|reason` of that version from PF_LEARNED.
+pf_learned_of() {
+  printf '%s' "$PF_LEARNED" | awk -F'|' -v r="$1" -v n="$2" '$1 == r && $2 == n { print $3 "|" $4; exit }'
+}
+
+# pf_protocols_sorted <protocols separated by spaces>: the protocols oldest first, separated by a comma and a space.
+pf_protocols_sorted() {
+  local p
+  for p in $1; do printf '%s\n' "$p"; done | sort -t . -k1,1n -k2,2n -k3,3n | awk 'NR > 1 { printf ", " } { printf "%s", $0 }'
+}
+
+# pf_protocol_older <a> <b>: 0 when protocol a is older than b (N.N.N each); a word of another form compares as neither (deploy.py older_protocol).
+pf_protocol_older() {
+  setup_ere_match "$1" '^[0-9]+\.[0-9]+\.[0-9]+$' && setup_ere_match "$2" '^[0-9]+\.[0-9]+\.[0-9]+$' || return 1
+  awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) { if (x[i] + 0 < y[i] + 0) exit 0; if (x[i] + 0 > y[i] + 0) exit 1 } exit 1 }'
+}
+
+# pf_image_gone <runtime id> <N>: the reason when the image of version N of the runtime is no longer in its repository (deploy.py image_kept), nothing otherwise. A
+# version whose image cannot be named, and a read that fails, count as kept: the build's guard asks again.
+pf_image_gone() {
+  local uri repo digest
+  aws_run bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$1" --agent-runtime-version "$2" \
+    --query 'agentRuntimeArtifact.containerConfiguration.containerUri' --output text || return 0
+  uri=$AWS_OUT
+  case $uri in *@sha256:*) ;; *) return 0 ;; esac
+  repo=${uri#*/}
+  repo=${repo%%@*}
+  digest=${uri#*@}
+  if aws_run ecr describe-images --repository-name "$repo" --image-ids "imageDigest=$digest" --query 'length(imageDetails)' --output text; then
+    [ "$AWS_OUT" = 0 ] || return 0
+  else
+    aws_missing || return 0
+  fi
+  printf '%s' "the image of version $2 is no longer in the worker image repository"
+}
+# pf_worker_protocols <run>: PF_RECORDS, one line `protocol kind` for each record the worker of the run wrote that names its protocol: `versions.protocol` of the
+# summary.json of each ended session (kind summary.json, the first 50 turns in numeric order) and the `protocol` of the header of the first transcript chunk (kind
+# transcript). Only the keys deploy.py run_worker_protocols takes: turns/<N>/summary.json with N from 1 and no leading zero, and turns/1/transcript/<12 digits>
+# .ndjson.gz. An object over 1 MiB is left out; each record is read through `s3 cp` to standard output (a chunk through gzip -dc, read to its end). A record that
+# names nothing is skipped; a listing or a download that fails returns 1 with PF_RECORDS_ERR. The reads are those of deploy.py run_worker_protocols.
+PF_RECORDS=""
+PF_RECORDS_ERR=""
+pf_worker_protocols() {
+  local run=$1 prefix listing key size p bucket
+  PF_RECORDS=""
+  PF_RECORDS_ERR=""
+  prefix="runs/$run/agents/direct/turns/"
+  bucket="hamh-$STAGE-harness-$ACCOUNT"
+  if ! aws_run s3api list-objects-v2 --bucket "$bucket" --prefix "$prefix" --expected-bucket-owner "$ACCOUNT" --query 'Contents[].[Key,Size]' --output text; then
+    PF_RECORDS_ERR="s3api list-objects-v2: ${AWS_ERR:-no answer}"
+    return 1
+  fi
+  # The summaries by turn number (the first 50), then the first chunk by name, as deploy.py sorts them; each line is `key<TAB>size`.
+  listing=$(printf '%s\n' "$AWS_OUT" | LC_ALL=C awk -F'\t' -v p="$prefix" '
+    index($1, p) == 1 { r = substr($1, length(p) + 1) }
+    index($1, p) != 1 { next }
+    r ~ /^[1-9][0-9]*\/summary\.json$/ { t = r; sub(/\/.*/, "", t); print "s\t" t "\t" $1 "\t" $2; next }
+    r ~ /^1\/transcript\/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]\.ndjson\.gz$/ { print "t\t0\t" $1 "\t" $2 }' |
+    LC_ALL=C sort -t "$TAB" -k1,1 -k2,2n -k3,3 |
+    awk -F'\t' '$1 == "s" && ++s <= 50 { print $3 "\t" $4 } $1 == "t" && ++c == 1 { print $3 "\t" $4 }')
+  while IFS="$TAB" read -r key size; do
+    [ -n "$key" ] || continue
+    case $size in ''|*[!0-9]*) continue ;; esac
+    [ "$size" -le 1048576 ] || continue
+    setup_safe_word "$key" || continue
+    case $key in
+      */summary.json)
+        aws_run s3 cp "s3://$bucket/$key" - --only-show-errors || { PF_RECORDS_ERR="s3 cp: ${AWS_ERR:-no answer}"; return 1; }
+        p=$(printf '%s\n' "$AWS_OUT" | json_flat 2>/dev/null |
+          awk -F'\t' -v r="$run" '$1 == "runId" { id = $2 } $1 == "versions.protocol" { v = $2 } END { if (id == "" || id == r) print v }')
+        ! setup_ere_match "$p" '^[0-9]+\.[0-9]+\.[0-9]+$' || PF_RECORDS="$PF_RECORDS$p summary.json$NL" ;;
+      *)
+        if ! command -v gzip >/dev/null 2>&1; then
+          PF_RECORDS_ERR="gzip is not installed on this machine, so the header of the transcript chunk $key cannot be read"
+          return 1
+        fi
+        # The chunk is gzip bytes, which a shell variable cannot hold, so it is read in a pipe. The download must exit 0, as in deploy.py s3_bytes. No reader may
+        # close the pipe early: the AWS CLI is a Python program, which ignores SIGPIPE, so it exits non-zero when it writes into a closed pipe (review of
+        # issue 1383). So awk reads the whole stream and keeps the first line, and cat drains what gzip leaves when the bytes are no gzip stream. The object is at
+        # most 1 MiB (above). Like chunk_protocol, which inflates 8 KiB, a first line longer than 8,192 bytes names nothing, and so does a chunk that is no gzip stream.
+        p=$(awsx s3 cp "s3://$bucket/$key" - --only-show-errors 2>/dev/null | { gzip -dc 2>/dev/null; cat >/dev/null; } | LC_ALL=C awk 'NR == 1 && length($0) <= 8192'
+            [ "${PIPESTATUS[0]}" = 0 ]) || { PF_RECORDS_ERR="s3 cp of $key failed"; return 1; }
+        p=$(printf '%s\n' "$p" | json_flat 2>/dev/null | awk -F'\t' '$1 == "v" { ver = $2 } $1 == "protocol" { v = $2 } END { if (ver == "1") print v }')
+        ! setup_ere_match "$p" '^[0-9]+\.[0-9]+\.[0-9]+$' || PF_RECORDS="$PF_RECORDS$p transcript$NL" ;;
+    esac
+  done <<EOF
+$listing
+EOF
+  return 0
+}
+
+# pf_pin_line <run> <endpoint> <version> <protocol>: the line of a run the stage can serve, in the words of runtime_pins.py pin_line.
+pf_pin_line() {
+  local worker=""
+  case $2 in
+    '') printf 'run %s has no pin: it has no session yet, and its first session takes the version live serves then' "$1" ;;
+    v[1-9]*)
+      [ -z "$4" ] || worker=", worker protocol $4"
+      printf 'run %s is pinned to %s (version %s%s): it stays on version %s, and the deploy keeps %s while the run runs' "$1" "$2" "${2#v}" "$worker" "${2#v}" "$2" ;;
+    live) printf 'run %s is pinned to live%s: it takes the new version at its next session' "$1" "${3:+ (version $3 at its first session)}" ;;
+    DEFAULT) printf 'run %s is pinned to DEFAULT: it takes the newest version of its runtime at its next session' "$1" ;;
+    *) printf 'run %s is pinned to %s, an endpoint the deploy does not keep: its sessions call that endpoint while it exists' "$1" "$2" ;;
+  esac
+}
+
+# pf_pins_refuse <count> <lines run|endpoint|reason>: the refusal of the runs the stage can no longer serve, in the words of runtime_pins.py refusal, then exit 7.
+pf_pins_refuse() {
+  local run endpoint why head="" named=""
+  while IFS='|' read -r run endpoint why; do
+    [ -n "$run" ] || continue
+    say "  refused: run $run is pinned to $endpoint: $why"
+    [ -n "$head" ] || head="run $run is pinned to $endpoint, whose worker the stage can no longer serve; wait until it ends, then deploy again ($why)"
+    named="${named:+$named; }run $run on $endpoint ($why)"
+  done <<EOF
+$2
+EOF
+  [ "$1" -eq 1 ] || head="$1 running runs are pinned to worker versions the stage can no longer serve: $named; wait until they end, then deploy again"
+  setup_exit 7 "the update is stopped: $head" \
+    "The stage is unchanged and no runner was installed. No run was cancelled." \
+    "You wait until these runs end, or cancel them with $HAMH_CLIENT_BIN cancel <runId>, then run ./setup.sh --update --allow-active-runs again."
+}
 pf_templates() {
   [ -f "$SELF_DIR/$SETUP_RUNNER_TEMPLATE" ] || setup_exit 5 "the runner template $SETUP_RUNNER_TEMPLATE is missing from this clone" \
     "It is part of the repository; fetch the whole repository (git pull) and run setup.sh again."
@@ -1761,11 +2048,15 @@ pf_retry_hint() {
 # A deploy of an earlier release moved the `live` endpoint to a runtime version that was still UPDATING; AgentCore refused it (409), and CloudFormation could not
 # roll the stack back while that version was UPDATING, so the stack ended in UPDATE_ROLLBACK_FAILED. pf_runtimes_recoverable decides, read-only, whether
 # `./setup.sh --update` may recover it before it updates: only the stack hamh-<stage>-runtimes, only with the stage's project and stage tags, and only while every
-# other stack of the stage is complete. It reads what the recovery needs (RT_*) and leaves STAGE_STATE as the other stacks say it. full_runtimes_recover
-# (full.sh) acts on it after the update's confirmation. Any other stack in a failed state keeps the refusal of a stage that is not healthy.
+# other stack of the stage is complete. It reads what the plan's forecast needs (RT_*) and leaves STAGE_STATE as the other stacks say it. full_runtimes_recover
+# (full.sh) acts on it after the update's confirmation, under the update's own deploy lock, and reads all of it again there (issue 1379). Any other stack in a failed
+# state keeps the refusal of a stage that is not healthy.
 #   RT_FAILED_ID/TYPE/WHY  the resources whose rollback failed (logical id, type, reason), from describe-stack-events
 #   RT_NAME/RT_RID         each runtime of the stack (its <Name>RuntimeId outputs); RT_NEWEST/RT_STATUS its newest version and status (GetAgentRuntime without a version)
-#   RT_SERVED              the stack's <Name>Version output: the version the last deploy that finished made, which the stage served before the failed update
+#   RT_SETS                the version the rollback sets on one resource (pf_rt_sets)
+#   RT_CONTINUED           what the recovery's continue-update-rollback has come to, for the lines of a Ctrl-C (rn_lock_interrupted): 0 not sent, `calling` while the
+#                          call is under way (it may have reached CloudFormation), `called` once CloudFormation took it, `done` once the stack reads
+#                          UPDATE_ROLLBACK_COMPLETE (full_runtimes_recover)
 #   RT_SKIP/RT_SKIP_WHY    the logical ids the skip rule allows (pf_rt_skips) and why
 RT_RECOVER=0
 RT_STACK=""
@@ -1776,7 +2067,7 @@ RT_NAME=()
 RT_RID=()
 RT_NEWEST=()
 RT_STATUS=()
-RT_SERVED=()
+RT_SETS=""
 RT_SKIP=()
 RT_SKIP_WHY=()
 pf_runtimes_recoverable() {
@@ -1800,7 +2091,7 @@ EOF
   pf_rt_tags || return 1
   pf_rt_failed
   pf_rt_runtimes
-  pf_rt_skips
+  pf_rt_skips plan
   RT_RECOVER=1
   STAGE_BAD=""
   if [ "$has_control" = 1 ] && pf_deploy_record; then STAGE_STATE=complete; else STAGE_STATE=partial; STAGE_UNFINISHED=1; fi
@@ -1861,17 +2152,15 @@ $AWS_OUT
 EOF
 }
 
-# pf_rt_runtimes: the runtimes of the stack (its <Name>RuntimeId outputs), each with its newest version and status and the stack's <Name>Version output.
+# pf_rt_runtimes: the runtimes of the stack (its <Name>RuntimeId outputs), each with its newest version and status.
 pf_rt_runtimes() {
-  local line key outputs i
+  local line key i
   RT_NAME=()
   RT_RID=()
   RT_NEWEST=()
   RT_STATUS=()
-  RT_SERVED=()
   aws_run cloudformation describe-stacks --stack-name "$RT_STACK" --query 'Stacks[0].Outputs[].[OutputKey,OutputValue]' --output text ||
     setup_exit 1 "could not read the outputs of the stack $RT_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks."
-  outputs=$AWS_OUT
   while IFS= read -r line; do
     key=${line%%"$TAB"*}
     case $key in
@@ -1879,19 +2168,13 @@ pf_rt_runtimes() {
         RT_NAME+=("${key%RuntimeId}")
         RT_RID+=("${line#*"$TAB"}")
         RT_NEWEST+=("")
-        RT_STATUS+=("")
-        RT_SERVED+=("") ;;
+        RT_STATUS+=("") ;;
     esac
   done <<EOF
-$outputs
+$AWS_OUT
 EOF
   i=0
   while [ "$i" -lt "${#RT_NAME[@]}" ]; do
-    while IFS= read -r line; do
-      [ "${line%%"$TAB"*}" != "${RT_NAME[$i]}Version" ] || RT_SERVED[$i]=${line#*"$TAB"}
-    done <<EOF
-$outputs
-EOF
     pf_rt_look "$i"
     i=$((i + 1))
   done
@@ -1912,10 +2195,14 @@ pf_rt_look() {
 
 # pf_rt_skips: the skip rule. By default no resource is skipped. A resource whose rollback failed is passed to --resources-to-skip only when the stage's own state
 # shows that its rollback has nothing left to do: it is a `live` endpoint (AWS::BedrockAgentCore::RuntimeEndpoint, logical id <Name>Live of a runtime of the
-# stack) and GetAgentRuntimeEndpoint answers READY on the version the stage served before the failed update (the stack's <Name>Version output). Rolling such an
-# endpoint back would set it to the version it already serves. Every other resource, the custom resource of the platform version included, is rolled back.
+# stack), and GetAgentRuntimeEndpoint of `live`, read now as scripts/lib/deploy.py reads it (live_versions), answers READY on the version the rollback sets on that
+# resource (pf_rt_sets: the AgentRuntimeVersion of its own rollback events). Rolling such an endpoint back would set it to the version it already serves. Issue
+# 1379: the stack's <Name>Version output is no input: after pass 1 of a deploy it names the version that deploy made, while `live` and the rollback's target stay on
+# the held one. A rollback event that names no version skips nothing. Every other resource, the custom resource of the platform version included, is rolled back.
 pf_rt_skips() {
-  local i=0 j name served live status
+  local i=0 j name sets live status rolled="is rolled back"
+  # issue 1379: the plan (`plan`: preflight, --dry-run, --preflight-only) rolls nothing back, so its line is a forecast
+  [ "${1:-}" != plan ] || rolled="would be rolled back"
   RT_SKIP=()
   RT_SKIP_WHY=()
   while [ "$i" -lt "${#RT_FAILED_ID[@]}" ]; do
@@ -1923,15 +2210,23 @@ pf_rt_skips() {
       j=0
       while [ "$j" -lt "${#RT_NAME[@]}" ]; do
         name=${RT_NAME[$j]}
-        served=${RT_SERVED[$j]}
-        if [ "${RT_FAILED_ID[$i]}" = "${name}Live" ] && [ -n "$served" ] &&
-            aws_run bedrock-agentcore-control get-agent-runtime-endpoint --agent-runtime-id "${RT_RID[$j]}" --endpoint-name live \
-              --query '[liveVersion,status]' --output text; then
-          live=${AWS_OUT%%"$TAB"*}
-          status=${AWS_OUT#*"$TAB"}
-          if [ "$status" = READY ] && [ "$live" = "$served" ]; then
-            RT_SKIP+=("${RT_FAILED_ID[$i]}")
-            RT_SKIP_WHY+=("its endpoint live on ${RT_RID[$j]} reads READY on version $served, the version the stage served before the failed update, so its rollback has nothing left to do")
+        if [ "${RT_FAILED_ID[$i]}" = "${name}Live" ]; then
+          pf_rt_sets "${RT_FAILED_ID[$i]}"
+          sets=$RT_SETS
+          if [ -z "$sets" ]; then
+            :
+          elif aws_run bedrock-agentcore-control get-agent-runtime-endpoint --agent-runtime-id "${RT_RID[$j]}" --endpoint-name live \
+                --query '[liveVersion,status]' --output text; then
+            live=${AWS_OUT%%"$TAB"*}
+            status=${AWS_OUT#*"$TAB"}
+            if [ "$status" = READY ] && [ "$live" = "$sets" ]; then
+              RT_SKIP+=("${RT_FAILED_ID[$i]}")
+              RT_SKIP_WHY+=("its endpoint live on ${RT_RID[$j]} reads READY on version $sets, the version the stage served before the failed update, so its rollback has nothing left to do")
+            fi
+          else
+            # the read failed: nothing says the endpoint's rollback has nothing left to do, so it is rolled back, and the line says why it was not skipped
+            log_line "could not read the endpoint live of the runtime ${RT_RID[$j]}: ${AWS_ERR:-no answer}"
+            warn "could not read the endpoint live of the runtime ${RT_RID[$j]} (${AWS_ERR:-no answer}); ${RT_FAILED_ID[$i]} $rolled, not skipped"
           fi
         fi
         j=$((j + 1))
@@ -1939,6 +2234,34 @@ pf_rt_skips() {
     fi
     i=$((i + 1))
   done
+}
+
+# pf_rt_sets <logical id>: RT_SETS, the version the stack's rollback sets on that resource: the AgentRuntimeVersion in the ResourceProperties of its newest event
+# since the stack's last UPDATE_ROLLBACK_IN_PROGRESS that names one (issue 1379); empty when none does. The properties are read in a call of their own, so that a
+# property text that spans lines cannot change what pf_rt_failed reads; a version split from its line is not found, and nothing is skipped for it.
+pf_rt_sets() {
+  local line logical rest status props version
+  RT_SETS=""
+  aws_run cloudformation describe-stack-events --stack-name "$RT_STACK" --query 'StackEvents[].[LogicalResourceId,ResourceStatus,ResourceProperties]' --output text ||
+    setup_exit 1 "could not read the events of the stack $RT_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStackEvents."
+  while IFS= read -r line; do
+    logical=${line%%"$TAB"*}
+    rest=${line#*"$TAB"}
+    status=${rest%%"$TAB"*}
+    props=${rest#*"$TAB"}
+    if [ "$logical" = "$RT_STACK" ]; then
+      [ "$status" != UPDATE_ROLLBACK_IN_PROGRESS ] || break
+      continue
+    fi
+    [ "$logical" = "$1" ] || continue
+    version=$(printf '%s\n' "$props" | sed -n 's/.*"AgentRuntimeVersion"[[:space:]]*:[[:space:]]*"\{0,1\}\([0-9][0-9]*\)"\{0,1\}[[:space:]]*[,}].*/\1/p' | head -n 1)
+    if [ -n "$version" ]; then
+      RT_SETS=$version
+      return 0
+    fi
+  done <<EOF
+$AWS_OUT
+EOF
 }
 
 # pf_rt_blocker: the first resource whose rollback failed, as `<logical id> (<type>) failed: <reason>`, for the sentences of the recovery.

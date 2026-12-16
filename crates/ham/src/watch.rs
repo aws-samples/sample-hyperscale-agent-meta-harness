@@ -21,6 +21,7 @@ use crate::api::{Api, ApiError};
 use crate::commands::now_unix;
 use crate::http::{ControlPlane, redact_url};
 use crate::pull::{PullError, Pulled, card, download, select};
+use ham_core::chat::{Block, BlockKind, ChatInputs, ChatModel, FinalMessage};
 use ham_core::command::PullArtifact;
 use ham_core::exit::exit_code;
 use ham_core::poll::PollPlan;
@@ -108,13 +109,48 @@ pub fn follow_of_start(no_follow: bool, json: bool, terminal: bool) -> Follow {
 /// `ham watch <runId> --once` (issues 1079, 1125): the owner check, one read of every event shard, and the line a follow prints first,
 /// the view as JSON (`{"run": ...}`, with `savedCopy` and each agent's `turns`) or the status line. Nothing is followed and nothing is
 /// downloaded; the caller returns with the code of the view's status. The service writes a run's first status event when it creates the
-/// run, so the view of a run that has not started has its status too.
+/// run, so the view of a run that has not started has its status too. With `json` (issue 1363) one more read, last, of the run's own row of
+/// the list ([`list_row`]) adds the row's members to the view ([`with_row`]), so one read gives what `ham runs --json` says of the run too.
 pub async fn watch_once<P: ControlPlane, O: Write>(
     api: &Api<P>,
     run_id: &str,
     json: bool,
     out: &mut O,
 ) -> Result<RunView, WatchError> {
+    watch_once_to(api, run_id, json, out, &mut std::io::stderr()).await
+}
+
+/// The most characters of the engine's final message that `ham watch <runId> --once --json` carries in `finalMessage.text` (issue
+/// 1366): the bound of the pull request description, `run_session::text::DESCRIPTION_MESSAGE_CHARS`. The whole message is in
+/// EVIDENCE.md of the run's evidence zip (`ham pull <runId> --artifact evidence`).
+pub const FINAL_MESSAGE_CHARS: usize = 6_000;
+
+/// [`watch_once`] with the warnings on `err`. Issue 1366: with `json`, a view of a run that works no more (`RunView::has_ended`) and shows
+/// a delivery (a zip or a pull request) reads `GET /v1/runs/{runId}/head` once and carries the engine's final message as `finalMessage`
+/// ([`final_message_json`]); a read that fails leaves the member out, says `ham: reading the final message: <error>` on `err` (a warning
+/// that cannot be written is dropped), and changes neither the line nor the code.
+pub async fn watch_once_to<P: ControlPlane, O: Write, E: Write>(
+    api: &Api<P>,
+    run_id: &str,
+    json: bool,
+    out: &mut O,
+    err: &mut E,
+) -> Result<RunView, WatchError> {
+    let read = read_once(api, run_id).await?;
+    print_once(api, run_id, &read, json, out, err).await?;
+    Ok(read.view)
+}
+
+/// One read of a run, as `--once` and `--events` make it: the run's detail (the owner check), its events from one read of every shard,
+/// the view of them and the state of each message the user sent.
+struct OnceRead {
+    detail: RunDetail,
+    state: RunState,
+    view: RunView,
+    page: Option<ham_core::messages::MessagesPage>,
+}
+
+async fn read_once<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Result<OnceRead, WatchError> {
     let detail = api.get_run(run_id).await.map_err(WatchError::Api)?;
     let mut state = RunState::new(run_id);
     api.poll(&mut state).await.map_err(WatchError::Api)?;
@@ -124,28 +160,213 @@ pub async fn watch_once<P: ControlPlane, O: Write>(
         .with_status_reason(detail.summary.status_reason.as_deref());
     // Issue 1325: the state of each message the user sent, from the control plane's own record.
     let page = crate::message_states::read(api, run_id).await;
-    let engine = ham_core::engines::of_view(&view).id;
+    Ok(OnceRead {
+        detail,
+        state,
+        view,
+        page,
+    })
+}
+
+/// What `--once` prints for `read`: the view as one JSON line, or the status line and the line of each message. With `json` it reads the
+/// run's own row of the list (issue 1363) through `api`, so `--events --json` ends with the same members as `--once --json`, and the
+/// engine's final message (issue 1366, [`insert_final_message`]), whose warning goes to `err`.
+async fn print_once<P: ControlPlane, O: Write, E: Write>(
+    api: &Api<P>,
+    run_id: &str,
+    read: &OnceRead,
+    json: bool,
+    out: &mut O,
+    err: &mut E,
+) -> Result<(), WatchError> {
+    let (view, page, detail) = (&read.view, &read.page, &read.detail);
+    let engine = ham_core::engines::of_view(view).id;
     if json {
+        // Issue 1363: the run's own row of the list, read with the server filter `q` set to the run id and `since` set to the run's
+        // creation time ([`list_row`]), after the reads of the run, its events and its messages. A read that fails gives no row.
+        let row = list_row(api, run_id, &detail.summary.created_at).await;
         // Issue 1325: the view with its `messages`, written as every view line is.
         let view_json = |v: &RunView| {
-            with_messages(
-                view_json(v),
-                page.as_ref()
-                    .and_then(|p| crate::message_states::json(engine, p, Some(v))),
+            with_row(
+                with_messages(
+                    view_json(v),
+                    page.as_ref()
+                        .and_then(|p| crate::message_states::json(engine, p, Some(v))),
+                ),
+                row.as_ref(),
+                &detail.summary,
             )
         };
-        let line = json!({ "run": view_json(&view) }).to_string();
+        let mut run = view_json(view);
+        // Issue 1366: only a view that shows a delivery of a run that works no more reads the head (the route answers 409 `run-active`
+        // while the run is active), so every other view is unchanged.
+        insert_final_message(api, run_id, view, &mut run, err).await;
+        let line = json!({ "run": run }).to_string();
         writeln!(out, "{line}").map_err(out_err)?;
     } else {
-        writeln!(out, "{}", status_line(&view)).map_err(out_err)?;
+        writeln!(out, "{}", status_line(view)).map_err(out_err)?;
         for l in page
             .iter()
-            .flat_map(|p| crate::message_states::lines(engine, p, Some(&view)))
+            .flat_map(|p| crate::message_states::lines(engine, p, Some(view)))
         {
             writeln!(out, "{l}").map_err(out_err)?;
         }
     }
-    Ok(view)
+    Ok(())
+}
+
+/// `ham watch <runId> --events [--tail <n>]` (issue 1364): the one read of [`watch_once`], the run's progress feed built from it
+/// (`ham_core::chat::ChatModel::from_progress_feed` with the run's prompt and no final message: nothing is downloaded), its blocks
+/// oldest first (the newest `tail` of them when given) as [`event_lines`] or [`event_json`], then what `--once` prints for the same read.
+/// Text mode says once on `err` that this is the progress feed. Nothing is followed and nothing is downloaded; the caller returns with
+/// the code of the view's status.
+pub async fn watch_events<P: ControlPlane, O: Write, E: Write>(
+    api: &Api<P>,
+    run_id: &str,
+    json: bool,
+    tail: Option<usize>,
+    out: &mut O,
+    err: &mut E,
+) -> Result<RunView, WatchError> {
+    let read = read_once(api, run_id).await?;
+    let inputs = ChatInputs {
+        prompt: read.detail.objective.as_deref(),
+        final_message: FinalMessage::NotLoaded,
+        zip_path: None,
+    };
+    let model = ChatModel::from_progress_feed(&read.state, &inputs);
+    let skip = model
+        .blocks
+        .len()
+        .saturating_sub(tail.unwrap_or(usize::MAX));
+    if !json && let Some(label) = model.label() {
+        writeln!(err, "ham: {label}").map_err(out_err)?;
+    }
+    for b in &model.blocks[skip..] {
+        if json {
+            writeln!(out, "{}", json!({ "event": event_json(&model, b) })).map_err(out_err)?;
+        } else {
+            for l in event_lines(&model, b) {
+                writeln!(out, "{l}").map_err(out_err)?;
+            }
+        }
+    }
+    print_once(api, run_id, &read, json, out, err).await?;
+    Ok(read.view)
+}
+
+/// The lower-case word of a block's kind in `ham watch --events --json` (issue 1364).
+pub fn event_kind(kind: &BlockKind) -> &'static str {
+    match kind {
+        BlockKind::Message => "message",
+        BlockKind::Thought => "thought",
+        BlockKind::ToolCall => "tool-call",
+        BlockKind::Diff => "diff",
+        BlockKind::Plan => "plan",
+        BlockKind::Usage => "usage",
+        BlockKind::Notice(_) => "notice",
+        BlockKind::Delivery => "delivery",
+        BlockKind::Gap(_) => "gap",
+        BlockKind::Unknown => "unknown",
+    }
+}
+
+/// The text lines of one block of `ham watch --events` (issue 1364): the role word and the block's first line (its head when it has
+/// one, else the first line of its body), with a tool call's status in brackets after it; then, for a block that is not folded, the
+/// rest of its body, each line indented by two spaces. A folded block (a tool call, a thought, a diff) prints its first line only. The
+/// text was made terminal safe and redacted when the block was built.
+pub fn event_lines(model: &ChatModel, b: &Block) -> Vec<String> {
+    let role = model.role_word(b);
+    let mut body = b.body.lines();
+    let first = if b.head.is_empty() {
+        body.next().unwrap_or("")
+    } else {
+        b.head.as_str()
+    };
+    let mut head = if first.is_empty() {
+        role
+    } else {
+        format!("{role} {first}")
+    };
+    if let Some(s) = &b.status {
+        head.push_str(&format!(" ({s})"));
+    }
+    let mut lines = vec![head];
+    if !b.folded {
+        lines.extend(body.map(|l| {
+            if l.is_empty() {
+                String::new()
+            } else {
+                format!("  {l}")
+            }
+        }));
+    }
+    lines
+}
+
+/// The object of one block in `ham watch --events --json` (issue 1364): `id`, `role` (the role word), `kind` ([`event_kind`]), `head`
+/// and `body`, and `toolKind`, `status` and `truncated` only for a block that has them.
+pub fn event_json(model: &ChatModel, b: &Block) -> Value {
+    let mut v = json!({
+        "id": b.id,
+        "role": model.role_word(b),
+        "kind": event_kind(&b.kind),
+        "head": b.head,
+        "body": b.body,
+    });
+    if let Some(o) = v.as_object_mut() {
+        if let Some(k) = &b.tool_kind {
+            o.insert("toolKind".into(), json!(k));
+        }
+        if let Some(s) = &b.status {
+            o.insert("status".into(), json!(s));
+        }
+        if b.truncated {
+            o.insert("truncated".into(), json!(true));
+        }
+    }
+    v
+}
+
+/// Issue 1366: the member `finalMessage` for the engine's final message as `DeliveredHead::message` gives it (terminal controls and
+/// escape sequences gone, bidirectional and invisible marks shown, token-shaped strings hidden): `{"text", "chars", "cut"}`, the text cut
+/// to its first [`FINAL_MESSAGE_CHARS`] characters at a character boundary, `chars` the count of the whole cleaned message and `cut`
+/// whether it was cut; `null` for no message or a blank one.
+pub fn final_message_json(message: Option<&str>) -> Value {
+    let Some(m) = message else {
+        return Value::Null;
+    };
+    let text = harness_protocol::direct::head_chars(m, FINAL_MESSAGE_CHARS);
+    json!({"text": text, "chars": m.chars().count(), "cut": text.len() < m.len()})
+}
+
+/// Issue 1366, and issue 1385 for the last line of a follow: for a view that shows a delivery (a zip or a pull request) of a run that
+/// works no more (`RunView::has_ended`), one `GET /v1/runs/{runId}/head` and `finalMessage` ([`final_message_json`]) in `run`, the view
+/// as JSON. Every other view reads nothing and `run` stays. A read that fails leaves the member out and says
+/// `ham: reading the final message: <error>` on `err`; a warning that cannot be written is dropped, so the line and the code stay.
+async fn insert_final_message<P: ControlPlane, E: Write>(
+    api: &Api<P>,
+    run_id: &str,
+    view: &RunView,
+    run: &mut Value,
+    err: &mut E,
+) {
+    if !((view.zip.is_some() || view.pr_url.is_some()) && view.has_ended()) {
+        return;
+    }
+    match api.delivered_head(run_id).await {
+        Ok(head) => {
+            if let Some(o) = run.as_object_mut() {
+                o.insert(
+                    "finalMessage".into(),
+                    final_message_json(head.message().as_deref()),
+                );
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(err, "ham: reading the final message: {e}");
+        }
+    }
 }
 
 fn out_err(e: std::io::Error) -> WatchError {
@@ -182,6 +403,76 @@ pub fn exit_of(v: &RunView) -> i32 {
 fn with_messages(mut view: Value, messages: Option<Value>) -> Value {
     if let (Some(m), Some(o)) = (messages, view.as_object_mut()) {
         o.insert("messages".into(), m);
+    }
+    view
+}
+
+/// Issue 1363: the members of the run's row of the list that `ham watch <runId> --once --json` adds to the view, as `ham runs --json`
+/// writes them ([`crate::cli::run_json`]).
+const ROW_MEMBERS: [&str; 8] = [
+    "lastActivity",
+    "createdAt",
+    "session",
+    "name",
+    "nameSource",
+    "tags",
+    "baseRef",
+    "target",
+];
+
+/// Issue 1363: the members of [`ROW_MEMBERS`] that the run's own summary holds too: the view takes them from the summary when no row was read.
+const SUMMARY_MEMBERS: [&str; 4] = ["createdAt", "session", "baseRef", "target"];
+
+/// Issue 1363: the row of `run_id` in the list, read once with the server filter `q` set to the run id and `since` set to the run's own
+/// `createdAt` ([`Api::every_backend_rows_matching`], the read of `ham runs --q`; on the backend that holds the run when the client knows
+/// it). The list is newest first, so `since` stops the stage's scan at the run's own page instead of every older page. The filter also passes
+/// a run whose prompt, name or tags hold the id, so only the row whose run id is `run_id` is kept. Two tries, as the read of the messages.
+/// `None` when the read fails or holds no such row.
+async fn list_row<P: ControlPlane>(
+    api: &Api<P>,
+    run_id: &str,
+    created_at: &str,
+) -> Option<ham_core::run_index::RunRow> {
+    let filter = ham_core::run_index::RunFilter {
+        q: Some(run_id.to_string()),
+        since: harness_protocol::common::is_utc_timestamp(created_at)
+            .then(|| created_at.to_string()),
+        ..ham_core::run_index::RunFilter::default()
+    };
+    api.owner_of(run_id)
+        .with_retry(crate::api::Retry {
+            attempts: 2,
+            base: Duration::from_millis(200),
+        })
+        .every_backend_rows_matching(&filter)
+        .await
+        .ok()?
+        .rows
+        .into_iter()
+        .find(|r| r.summary.run_id == run_id)
+}
+
+/// Issue 1363: the view with the members of [`ROW_MEMBERS`] that the run's row has, written by [`crate::cli::run_json`]; without a row,
+/// those of [`SUMMARY_MEMBERS`] that the run's summary has. A member the view already has is kept, and the row's `outcome` (the label) is
+/// never taken: the view's `outcome` is the outcome word.
+fn with_row(
+    mut view: Value,
+    row: Option<&ham_core::run_index::RunRow>,
+    summary: &harness_protocol::api::v1::RunSummary,
+) -> Value {
+    let (source, members): (Value, &[&str]) = match row {
+        Some(r) => (crate::cli::run_json(r), &ROW_MEMBERS),
+        None => (
+            serde_json::to_value(summary).unwrap_or_default(),
+            &SUMMARY_MEMBERS,
+        ),
+    };
+    if let Some(o) = view.as_object_mut() {
+        for m in members {
+            if let Some(v) = source.get(*m) {
+                o.entry(*m).or_insert_with(|| v.clone());
+            }
+        }
     }
     view
 }
@@ -237,6 +528,17 @@ pub fn view_json(v: &RunView) -> Value {
     if let Some(o) = out.as_object_mut() {
         insert_result(o, v);
     }
+    // Issue 1362: a run whose session recorded a switch names the model it is on (`modelInUseId`) while it goes on, or ended on
+    // (`endedOnModelId`) once it has ended, and the switch count, from its `provider-switch` events; `model` and `modelId` stay the chosen model.
+    if let (Some((model, switches)), Some(o)) = (v.switched_route(), out.as_object_mut()) {
+        let key = if v.has_ended() {
+            "endedOnModelId"
+        } else {
+            "modelInUseId"
+        };
+        o.insert(key.into(), json!(model));
+        o.insert("modelSwitches".into(), json!(switches));
+    }
     // Only a run that asked a question or restarted carries them, so every other view is unchanged.
     if let Some(o) = out.as_object_mut() {
         insert_input(o, v);
@@ -246,6 +548,14 @@ pub fn view_json(v: &RunView) -> Value {
     if let Some(o) = out.as_object_mut() {
         if !v.lost.is_empty() {
             o.insert("lostSessions".into(), json!(v.lost));
+        }
+        // Issue 1368: only a view that holds the end of a session carries the list of sessions: each one's number, start and end, why it
+        // ended and what followed. `sessions` stays the count of the engine's fresh sessions.
+        if v.session_list
+            .iter()
+            .any(ham_core::session_end::SessionRow::has_ended)
+        {
+            o.insert("sessionList".into(), json!(v.session_list));
         }
         if let Some(quiet) = v.silence() {
             o.insert("silentSince".into(), json!(quiet.since));
@@ -628,6 +938,17 @@ impl InputMemo {
                 if lost.restart().is_some() && (self.read_before || !v.session_open) {
                     self.awaiting = true;
                 }
+            }
+        }
+        // Issue 1368: a session that handed over at the session time limit is told once, with the session that starts and what it starts
+        // from. A lost session keeps its own sentence above and gets no second line.
+        for row in &v.session_list {
+            if let Some(ended) = row.handed_over()
+                && self
+                    .shown
+                    .insert(format!("ended:{}:{}", ended.session, ended.decided_at))
+            {
+                out.push(ended.sentence());
             }
         }
         // A session that has gone silent is told once per silence: since when, and what the service does when that lasts. A
@@ -1093,6 +1414,10 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
             "exitCode": exit_of(&view),
             "download": download,
         });
+        // Issue 1385: the last line of a run that delivered carries the `finalMessage` of `--once`; no earlier line reads the head.
+        if let Some(run) = last.get_mut("run") {
+            insert_final_message(api, run_id, &view, run, err).await;
+        }
         // The usage the stage reported; a run it reported none for has neither member (never a fake 0). A range gives `usd` as its low end
         // and `usdHigh` beside it (`pull::insert_usage_json`).
         if let (Some(u), Some(o)) = (c.usage, last.as_object_mut()) {

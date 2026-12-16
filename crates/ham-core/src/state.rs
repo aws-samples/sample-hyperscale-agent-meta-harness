@@ -16,7 +16,8 @@
 //! status} and no `kind`; `turn.progress` {text | summary}, whose `kind` `provider-retry`, `provider-switch`, `engine-stop`, `notify`,
 //! `provider-wait` and `provider-outage` (and `permission.requested`) are the harness notices of [`crate::notice`];
 //! `turn.ended` {text | summary}; `run.waiting` of kind `session-lost`: the service's word that a session
-//! was lost and what follows, which changes no status. `turn.started` may carry `session` and `beatS`. A notice about a copy
+//! was lost and what follows, which changes no status; `run.waiting` of kind `session-ended` (issue 1368, [`crate::session_end`]): its
+//! word about every other session end, which changes no status either. `turn.started` may carry `session` and `beatS`. A notice about a copy
 //! whose words say that the session was asked to end is kept as [`RunView::end_asked`]. The direct line
 //! writes no other event type that the client reads: an event of any other type is accepted and changes nothing.
 
@@ -302,6 +303,12 @@ pub struct RouteStatus {
     pub waiting: bool,
     /// Minutes every route has been down (`provider-outage`).
     pub outage_minutes: Option<u64>,
+    /// Issue 1362: the model id of the newest `provider-switch` since the worker's session began (its `turn.started`); `None` before
+    /// one, and after a `new-session` event put the run back on the model it was started with.
+    pub session_model: Option<String>,
+    /// Issue 1362: the switches the summary of the worker's session lists: the `n` of the newest `provider-switch` since its
+    /// `turn.started` (agentd numbers them from 1 in each worker and a fresh session keeps them), else how many there were. 0 before one.
+    pub session_switches: u32,
 }
 
 impl RouteStatus {
@@ -408,6 +415,9 @@ pub struct RunView {
     /// The sessions the service said were lost (its `run.waiting` events of kind `session-lost`), oldest first, at most the
     /// newest [`crate::lost_session::MAX_KEPT`].
     pub lost: Vec<crate::lost_session::SessionLost>,
+    /// Issue 1368: each session of the run, in session order, at most the newest [`crate::session_end::MAX_KEPT`]: its number and start
+    /// from its worker's `turn.started`, its end from the service's `run.waiting` of kind `session-ended` or `session-lost`.
+    pub session_list: Vec<crate::session_end::SessionRow>,
     /// The time of the newest event of the run that was read (RFC 3339 UTC, as the event wrote it).
     pub heard_at: Option<String>,
     /// The seconds between two events the session in progress promised at its start (`beatS` of `turn.started`); `None` for a
@@ -971,6 +981,28 @@ impl RunView {
             .filter(|m| !m.trim().is_empty())
     }
 
+    /// Issue 1362: the model the run is on after a switch (or ended on, once it is over) and the switches its session's summary lists, from
+    /// the `provider-switch` events, never from the detail. `None` while the session recorded no switch. After a `new-session` event the
+    /// model is the one the run was started with ([`Self::direct_model_id`]). A switch to a model id that
+    /// [`crate::run_index::is_plain_model_id`] refuses as the event wrote it gives `None`, the choice `ham runs --json` makes for the stored
+    /// row ([`crate::run_index::ended_on_pair`]), so both views carry the same members.
+    pub fn switched_route(&self) -> Option<(&str, u32)> {
+        let r = &self.route;
+        if r.session_switches == 0 {
+            return None;
+        }
+        // A switch whose model was no plain id left no session model while the route model (cleaned) names it.
+        if r.session_model.is_none() && r.model.is_some() {
+            return None;
+        }
+        let model = r
+            .session_model
+            .as_deref()
+            .or_else(|| self.direct_model_id())
+            .filter(|m| crate::run_index::is_plain_model_id(m))?;
+        Some((model, r.session_switches))
+    }
+
     /// Each model's effective context window as its agents report it: the largest of
     /// its sessions', sorted by model id. Models whose sessions report none are left out.
     pub fn windows(&self) -> Vec<(String, u32)> {
@@ -1145,6 +1177,7 @@ impl RunState {
             storage: crate::storage_notice::StorageSeen::default(),
             engine_started_unix: None,
             lost: Vec::new(),
+            session_list: Vec::new(),
             heard_at: None,
             beat_s: None,
             reads_back: false,
@@ -1299,6 +1332,7 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
     if kind == PROGRESS_NEW_SESSION {
         v.route.working_again();
         v.route.model = None;
+        v.route.session_model = None;
     }
     // The clean-checkout test report: the newest event says what it is doing; an event of a state this client does not know changes nothing.
     if kind == harness_protocol::direct::PROGRESS_REPORT
@@ -1325,6 +1359,18 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 .and_then(Value::as_str)
                 .map(sanitize_line)
                 .filter(|m| !m.is_empty());
+            // Issue 1362: the switch's own number is the count its session's summary lists.
+            v.route.session_switches = num("n")
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .unwrap_or_else(|| v.route.session_switches.saturating_add(1));
+            // Issue 1362: the model the JSON views name, only for a plain model id as the event wrote it, the choice `ham runs --json`
+            // makes for the stored row (`run_index::ended_on_pair`); a cleaned id would differ from it.
+            v.route.session_model = payload
+                .and_then(|p| p.get("to"))
+                .and_then(Value::as_str)
+                .filter(|m| crate::run_index::is_plain_model_id(m))
+                .map(str::to_string);
         }
         // Issue 885: whether the loop's follow-up rounds are under way.
         NoticeKind::GoalRound => v.goal_rounds_running = true,
@@ -1476,9 +1522,14 @@ fn fold(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 v.end_asked = None;
                 v.saved_after_end_asked = false;
                 v.lost_in_a_row = lost.lost_in_a_row;
+                // Issue 1368: the lost session's end in the list of sessions.
+                crate::session_end::note_lost(&mut v.session_list, &lost);
                 v.lost.push(lost);
                 let excess = v.lost.len().saturating_sub(crate::lost_session::MAX_KEPT);
                 v.lost.drain(..excess);
+            } else if let Some(ended) = crate::session_end::SessionEnded::parse(e) {
+                // Issue 1368: the service's word that a session ended without being lost. It changes no status and no label.
+                crate::session_end::note_ended(&mut v.session_list, &ended);
             } else if let Some(note) = crate::cancel_note::CancelNote::parse(e)
                 && v.cancel.is_none()
             {
@@ -1522,6 +1573,9 @@ fn fold(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
             // the first only).
             engine_started(v, e);
             v.route.working_again();
+            // Issue 1362: a new worker starts on the chosen model and numbers its switches from 1 again.
+            v.route.session_model = None;
+            v.route.session_switches = 0;
             // A session is in progress; a worker that writes beats says how often, and names the session.
             v.session_open = true;
             // A request to end was an earlier session's.
@@ -1540,6 +1594,10 @@ fn fold(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 v.copy_notices.clear();
             }
             v.session_now = session;
+            // Issue 1368: the session's start in the list of sessions.
+            if let Some(n) = session {
+                crate::session_end::note_started(&mut v.session_list, n, &e.ts);
+            }
             if let Some(id) = agent_id {
                 agent(v, &id).turns += 1;
             }

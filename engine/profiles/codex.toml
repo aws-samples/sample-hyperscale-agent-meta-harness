@@ -83,6 +83,8 @@ pass = { minPass = 1, runs = 1 }
 [[rows]]
 id = "K7-X"
 class = "gating"
+# A direct run gives the engine full access in the microVM, which is the boundary: agentd answers every session/request_permission with
+# allow_once and reverts no write, so no run can be exercised. The stage target prints NOT-RUN by design.
 check = "reject-and-continue on Codex, counted as K7: 8 of 9 exercised runs within maxRuns; every run's diff only test_*.py with 0 reverts"
 pass = { minPass = 8, runs = 9, thresholds = { maxRuns = 30.0 } }
 
@@ -95,6 +97,9 @@ pass = { minPass = 1, runs = 1 }
 [[rows]]
 id = "K13-X"
 class = "gating"
+# The stage target judges the session name with --k13-probe (issue 1392): a probe run reads it from a refused logs call and needs
+# <run>.direct of the harness-worker-session role. "Broker stopped fails closed" is a
+# part by design: no record the client reads holds it, and agentd's offline tests pin it.
 check = "credential binding on Codex: every Bedrock call is harness-worker-session <run>.<agent>; broker stopped fails closed"
 pass = { minPass = 1, runs = 1 }
 
@@ -103,5 +108,6 @@ id = "K16-X"
 class = "gating"
 # A live row (issue 1310): Codex 0.172.0 has no command time limit (its shell tool takes no timeout and no configuration key holds one, and
 # agentd's run_limit places none for Codex), so a local run has no cut to judge; the row waits for a release that reads a limit (engine/PARITY.md).
+# Until then it is a row by design, issue 1392: the stage target prints NOT-RUN by design.
 check = "command time limit on Codex, by effect: a hung command is cut at the run's limit with its process group; a limit the model names and a background call are kept; a background job started with the lifecycle pack's start line outlives a call that ends other than 0"
 pass = { minPass = 1, runs = 1, thresholds = { cutWithinS = 60.0, readyWithinS = 5.0 } }

@@ -113,10 +113,11 @@ async fn a_refused_connection_gets_no_hint() {
 #[tokio::test]
 async fn a_handshake_that_ends_gets_no_hint() {
     // A server that accepts the connection and closes it: the TLS handshake fails after the name resolved.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
+        loop {
+            let (socket, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             drop(socket);
         }
     });

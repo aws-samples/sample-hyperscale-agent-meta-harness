@@ -22,7 +22,7 @@ ham · Settings · config.toml (no file yet)
    Runway ask           24 hours                          default  now
    Same ticket          warn                              default  next run
    Watch session        not set                           default  next run
+   Preview engines      none                              default  next run
  Cline engine
-   Reasoning effort     model default                     default  next run
  no config.toml yet: every setting is at its default; a change makes the file
 Enter change · u use the default · e edit the file · Esc back · q quit

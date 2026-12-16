@@ -363,6 +363,14 @@ export class ControlStack extends Stack {
             // without the grant (a function that is newer than its role) answers AccessDenied, and control-api then lets the run start and logs one line.
             { Sid: "DeployLockParameter", Effect: "Allow", Action: ["ssm:GetParameter"],
               Resource: `arn:aws:ssm:${region}:${ACCOUNT}:parameter/hamh/${cfg.stage}/deploy-lock` },
+            // Issue 1391: a message that names a model, to a run pinned to `v<N>` whose Run item records no `imageProtocol` (a run pinned before the record,
+            // until its next session start), is judged by the protocol the deploy recorded for version N: control-api reads `<runtime>-protocol/v<N>` with
+            // GetParameter (crates/control-api/src/pinned_protocol.rs). The same names as run-session's `ImageProtocols`, read only; the version is the one
+            // wildcard, because no version number is known in advance. A role without the grant answers AccessDenied, and the message is judged as before.
+            { Sid: "ImageProtocols", Effect: "Allow", Action: ["ssm:GetParameter"], Resource: [
+              `arn:aws:ssm:${region}:${ACCOUNT}:parameter${names.protocolParameterPrefix(cfg, "worker-python")}v*`,
+              `arn:aws:ssm:${region}:${ACCOUNT}:parameter${names.protocolParameterPrefix(cfg, "worker-python-instances")}v*`,
+            ] },
             // Issue 1212: a run whose model has a tokens-per-minute quota of 0 in this account would be throttled on every call. Right before it creates a run,
             // and for GET /v1/direct/models, control-api reads the quota of the model's row (its `tpmQuotaCode` in engine/catalog/models.json, service code
             // bedrock) with GetServiceQuota in the row's Region; a 0 is a 422 `model-quota-zero`. The grant is the quota resources of service bedrock in this

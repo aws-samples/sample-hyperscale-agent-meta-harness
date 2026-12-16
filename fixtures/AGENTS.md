@@ -59,11 +59,11 @@ Owned by the root contract. `engines/<name>/` is owned with the matching `engine
     `goal_question_changed_in_round` (a round writes the calculator file, then the two `BLOCKED:` rounds) and `goal_question_no_message` (the first prompt served by
     `end_turn_empty`, a turn that ends `end_turn` with no final message, then rounds that read the calculator file and say nothing until the `no-progress` brake).
   - `engines/fake-acp/transcripts/direct/goal_decision_*/` (issue 1338; `crates/agentd/tests/i1338_goal_decision.rs`): goal-loop scenarios whose first prompt is served by
-    `writes_files` (a turn that changes the calculator file and ends with a message), so a brake of the loop is a stop after a changed file: `goal_decision_record` (a round
+    `writes_files` (a turn that changes the calculator file and ends with a message), all but `goal_decision_no_changes`, so a brake of the loop is a stop after a changed file: `goal_decision_record` (a round
     that writes a decision record into the records folder of the test repository, then two rounds that end with the same `BLOCKED:` line naming that record and `either ... or`, then
     after the person's message a round that edits the shared gate test of the scenario and one that calls the completion tool), `goal_decision_labels` (two rounds with the same line
     naming `option A` and `option B`), `goal_decision_no_options` (a round that writes a decision record, then two rounds with the line `BLOCKED: need the API key`, which
-    names no options) `goal_decision_no_changes` (the two rounds of `goal_decision_labels` after the first prompt of
+    names no options), `goal_decision_no_changes` (the two rounds of `goal_decision_labels` after the first prompt of
     `gave_up_no_change`, which changes no file) and `goal_decision_late_record` (two rounds with the line of `goal_decision_record`; the second writes the record after its text, so the record is
     written in the last round; run with `AGENTD_GOAL_SETTLE_MS=0`).
   - `engines/fake-acp/transcripts/direct/oc_goal_*/`: the scenarios of the goal loop the harness drives. Each is a handshake and one `turn-N.jsonl` per prompt, in the shape

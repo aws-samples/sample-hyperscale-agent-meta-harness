@@ -201,6 +201,8 @@ mod i1319_workflow_files_member;
 
 mod i1355_run_silence_member;
 
+mod i1365_required_base_member;
+
 mod i277v_other_vendor_members;
 
 mod i308_heartbeat_tail;

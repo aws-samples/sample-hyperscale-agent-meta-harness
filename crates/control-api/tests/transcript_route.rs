@@ -31,6 +31,7 @@ const INC_A: &str = "01K83DA0A0A0A0A0A0A0A0A0A0";
 
 fn run_item(id: &str, owner: &str, status: GoalStatus) -> RunItem {
     RunItem {
+        required_base_sha: None,
         start_tags: Vec::new(),
         schedule: None,
         scheduled_from: None,

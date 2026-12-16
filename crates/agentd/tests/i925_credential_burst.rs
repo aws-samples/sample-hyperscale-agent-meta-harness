@@ -127,6 +127,119 @@ struct Seen {
     closed_after_reply: bool,
 }
 
+/// The accept loop of the stand-in socket: each connection of `incoming` in turn gets `reply` after its request line, and what it sent
+/// goes to `noted`; the loop ends when the test stops listening to `noted`. An accept error is waited out for
+/// `common::ACCEPT_RETRY_AFTER` and the next connection is accepted (issue 1387).
+fn serve_stand_in(
+    incoming: impl Iterator<Item = std::io::Result<std::os::unix::net::UnixStream>>,
+    reply: &str,
+    noted: &tokio::sync::mpsc::UnboundedSender<Seen>,
+) {
+    for stream in incoming {
+        let Ok(mut stream) = stream else {
+            std::thread::sleep(common::ACCEPT_RETRY_AFTER);
+            continue;
+        };
+        let mut request = Vec::new();
+        let mut byte = [0u8; 1];
+        while stream.read(&mut byte).unwrap() == 1 {
+            request.push(byte[0]);
+            if byte[0] == b'\n' {
+                break;
+            }
+        }
+        stream.write_all(reply.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut rest = Vec::new();
+        let closed_after_reply = stream.read_to_end(&mut rest).is_ok() && rest.is_empty();
+        if noted
+            .send(Seen {
+                request,
+                closed_after_reply,
+            })
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// Issue 1387: the stand-in's accept loop waits `common::ACCEPT_RETRY_AFTER` after each accept error before it takes the next one, so a
+/// shortage of descriptors does not spin a processor: three errors, then a connection, take at least three such waits.
+#[test]
+fn i1387_the_stand_ins_accept_loop_waits_after_each_accept_error() {
+    let (client, server_side) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (noted, _seen) = tokio::sync::mpsc::unbounded_channel::<Seen>();
+    let mut script: Vec<std::io::Result<std::os::unix::net::UnixStream>> =
+        crate::i1387_accept_retry::accept_errors()
+            .into_iter()
+            .take(3)
+            .map(|(_, e)| Err(e))
+            .collect();
+    script.push(Ok(server_side));
+    let started = std::time::Instant::now();
+    let stand_in =
+        std::thread::spawn(move || serve_stand_in(script.into_iter(), "the reply\n", &noted));
+    let mut client = client;
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    client.write_all(b"credentials\n").unwrap();
+    let mut answer = Vec::new();
+    let read = client.read_to_end(&mut answer);
+    let elapsed = started.elapsed();
+    drop(client);
+    assert!(
+        read.is_ok() && answer == b"the reply\n",
+        "after three accept errors the stand-in answered the next connection: {read:?} {:?}",
+        String::from_utf8_lossy(&answer)
+    );
+    assert!(stand_in.join().is_ok(), "the stand-in's loop ran on");
+    assert!(
+        elapsed >= common::ACCEPT_RETRY_AFTER * 3,
+        "three waits of {:?} after the three errors: {elapsed:?}",
+        common::ACCEPT_RETRY_AFTER
+    );
+}
+
+/// Issue 1387: the stand-in's accept loop, given one accept error of each kind and then a connection, answers that connection. It needs
+/// no socket file and no credential socket: the connection is one end of a pair, the error is scripted.
+#[test]
+fn i1387_the_stand_ins_accept_loop_answers_the_connection_after_an_accept_error() {
+    for (name, error) in crate::i1387_accept_retry::accept_errors() {
+        let (client, server_side) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (noted, mut seen) = tokio::sync::mpsc::unbounded_channel::<Seen>();
+        let incoming = [Err(error), Ok(server_side)].into_iter();
+        let stand_in = std::thread::spawn(move || serve_stand_in(incoming, "the reply\n", &noted));
+        let mut client = client;
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        client.write_all(b"credentials\n").unwrap();
+        let mut answer = Vec::new();
+        let read = client.read_to_end(&mut answer);
+        drop(client);
+        assert!(
+            read.is_ok() && answer == b"the reply\n",
+            "after one {name} the stand-in answered the next connection: {read:?} {:?}",
+            String::from_utf8_lossy(&answer)
+        );
+        let joined = stand_in.join();
+        assert!(
+            joined.is_ok(),
+            "after one {name} the stand-in's loop ran on"
+        );
+        assert_eq!(
+            seen.try_recv().ok(),
+            Some(Seen {
+                request: b"credentials\n".to_vec(),
+                closed_after_reply: true,
+            }),
+            "after one {name} the stand-in noted the connection"
+        );
+    }
+}
+
 #[tokio::test]
 async fn i925_each_start_of_the_real_helper_makes_one_connection_with_one_request() {
     let dir = scratch("i925-stand-in");
@@ -139,32 +252,7 @@ async fn i925_each_start_of_the_real_helper_makes_one_connection_with_one_reques
     // The stand-in answers the connections one after the other, in the order they came, on a thread of its own, and sends what
     // each one sent to the test.
     let (noted, mut seen) = tokio::sync::mpsc::unbounded_channel::<Seen>();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let mut request = Vec::new();
-            let mut byte = [0u8; 1];
-            while stream.read(&mut byte).unwrap() == 1 {
-                request.push(byte[0]);
-                if byte[0] == b'\n' {
-                    break;
-                }
-            }
-            stream.write_all(reply.as_bytes()).unwrap();
-            stream.shutdown(std::net::Shutdown::Write).unwrap();
-            let mut rest = Vec::new();
-            let closed_after_reply = stream.read_to_end(&mut rest).is_ok() && rest.is_empty();
-            if noted
-                .send(Seen {
-                    request,
-                    closed_after_reply,
-                })
-                .is_err()
-            {
-                return;
-            }
-        }
-    });
+    std::thread::spawn(move || serve_stand_in(listener.incoming(), &reply, &noted));
     for _ in 0..8 {
         start_helper(&sock).await;
     }

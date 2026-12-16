@@ -365,10 +365,12 @@ const START_OPTIONS: [&str; 20] = [
 ];
 
 /// Every option word of any form of any command: the candidates the parser is asked about.
-const CANDIDATES: [&str; 33] = [
+const CANDIDATES: [&str; 35] = [
     "--probes",
     "--no-download",
     "--once",
+    "--events",
+    "--tail",
     "--server",
     "--artifact",
     "--snapshot",
@@ -434,7 +436,11 @@ fn every_option_a_command_accepts_is_in_its_help_and_nothing_else_is_offered() {
     // (command, prefix that reaches its option scan, the options it takes)
     let table: Vec<(&str, Vec<&str>, BTreeSet<&str>)> = vec![
         ("runs", vec!["runs"], set(&["--probes"])),
-        ("watch", vec!["watch"], set(&["--no-download", "--once"])),
+        (
+            "watch",
+            vec!["watch"],
+            set(&["--no-download", "--once", "--events", "--tail"]),
+        ),
         ("cancel", vec!["cancel", RUN], set(&[])),
         ("models", vec!["models"], set(&["--server"])),
         ("pr", vec!["pr", RUN], set(&[])),

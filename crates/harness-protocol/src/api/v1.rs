@@ -43,6 +43,15 @@ pub struct StartDirectRunRequest {
     pub target: RunTarget,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_ref: Option<String>,
+    /// Protocol 1.89.0 (issue 1365): the commit the tip of `baseRef` must be when the run starts, from `ham ... --base <branch>@<commit>`:
+    /// 40 lowercase hex characters ([`crate::direct::required_base_sha_ok`]). control-api answers 400 `invalid-base` for another form and
+    /// for the member without `baseRef`, beside a target other than an existing repository, beside `continueFrom` or beside `schedule`, and
+    /// stores it on the Run item. The repo-gateway compares the tip it fetched with it before it writes the run's base bundle and refuses a
+    /// tip that differs, so the run is blocked before any session starts and the engine makes no model call (the utility model may already
+    /// have named the run); the stage runs when the run starts, so a held run is checked then. Absent (the default, and what every older client sends) starts from the tip as it is and is left out of the stored request, so a
+    /// request without it is byte for byte a request of 1.88.0. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_base_sha: Option<String>,
     /// An `id` of the static model list (`engine/catalog/models.json`); anything else is 422 `unknown-model`.
     pub model: String,
     /// The user's rules, a flat list of `.md` files (`ham_core::rules` validates them); they become Cline's global rules.
@@ -551,6 +560,12 @@ pub struct RunSummary {
     /// service that predates the member, so the summary of such a run is the one every earlier client read. `RunDetail` carries it in its `summary`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_ref: Option<String>,
+    /// Protocol 1.89.0 (issue 1365): the commit the run's start request required the tip of `baseRef` to be (`requiredBaseSha`), as the Run
+    /// item stores it. The commit the run really started from is `baseSha` of the run list (`ham runs --json`). Absent for a run whose request
+    /// named none and from a service that predates the member, so the summary of such a run is the one every earlier client read. `RunDetail`
+    /// carries it in its `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_base_sha: Option<String>,
     /// Protocol 1.76.0 (issue 1157): how many files the run's start request listed in `uploads` (the files `ham` put into the run's own
     /// input before it started), as the Run item stores it. A retry or a resume of such a run is refused (`uploads-not-carried`), so a
     /// client can leave it before it asks. Absent for a run without uploads, for a run stored before the member existed and from a service

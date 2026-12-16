@@ -83,7 +83,15 @@ Owned by `scripts/AGENTS.md`, which documents each wrapper's user-facing contrac
   `cdk deploy` pass over every stack, checks the `live` and `v<N>` runtime endpoints, records invocation logging with its prior state, runs the keep step for an entry with
   role `test`,
   and writes
-  digests to SSM and a deploy record. What it creates itself (its SSM parameters through `tag_param`, the `v<N>` endpoints through `project_tags`, a new bootstrap through
+  digests to SSM and a deploy record. Issue 1329, part c: `control_environment` then keeps the control-api function's variable `HAMH_STAGE_DEPLOYED` (compact JSON
+  `{"v":1,"digest","sourceTree","label","instances"}` from `deployment-digest`, `deployed-source-tree`, `release-version` and the Instances runtime parameter;
+  `stage_deployed_value`) equal to those parameters: at step 7 after the parameters and the label and before the deploy record and the settings record `deployed`,
+  at the end of `--relabel` (also when the label was already right) and after the label lowering. It writes only when the function's value differs: `lambda wait
+  function-updated`, `get-function-configuration`, every other variable kept, the merged variables at most `LAMBDA_ENVIRONMENT_LIMIT` (4,096) UTF-8 bytes, an
+  `update-function-configuration` with the revision id it read, read and merged again after `PreconditionFailedException` (`CONTROL_ENVIRONMENT_TRIES`), and a wait.
+  A function that does not exist is skipped with one line; any other failure is `DEPLOY-FAIL control-environment <detail>`, so no `deployed` record follows a failed
+  write and a `--relabel` exits 1. A stack update of the function replaces its environment with the template's, so the variable is gone from the control stack's
+  deploy until this step writes it again. What it creates itself (its SSM parameters through `tag_param`, the `v<N>` endpoints through `project_tags`, a new bootstrap through
   `bootstrap_tags`) carries the keep tag `auto-delete=no` whenever the stage's `HAMH_KEEP_TAG` resolves to on (`keep_tag_on`), as the CDK app's tags do; both functions keep
   the four tags by default (`keep=False`). The worker image is the `BinaryImage` value `WORKER_IMAGE`, built from the zigbuild-cross-built `agentd`;
   `image_tag` and `build_binary_image` serve it. `resolve_tools_mode` (`TOOLS_MODES`, `DEFAULT_TOOLS_MODE`, `ToolsModeError`) resolves the stage setting `HAMH_TOOLS_MODE` by the same table as `infra/lib/config.ts`
@@ -108,7 +116,19 @@ Owned by `scripts/AGENTS.md`, which documents each wrapper's user-facing contrac
   a deploy with an account entry of another role keeps them. The record's
   `commit=` is the commit the user asked to deploy (`source_commit`: `HAMH_SOURCE_COMMIT` when it holds 40 hex digits, which the setup runner exports because
   it deploys from a source archive with a commit of its own; else HEAD); the deploy record file keeps `codeSha`, the HEAD of the tree that was built. `take_lock` and
-  `release_lock` hold SSM `/hamh/<stage>/deploy-lock` (create-only, `route=manual`) unless `HAMH_DEPLOY_LOCK_TOKEN` names the caller's lock; while the deploy
+  `release_lock` hold SSM `/hamh/<stage>/deploy-lock` (create-only, `route=manual`) unless `HAMH_DEPLOY_LOCK_TOKEN` names the caller's lock. Issue 1329, part c: every
+  write of the lock parameter goes through `lock_put` and every delete through `lock_delete` (`test_d1329c_deploy.py` scans for any other). `lock_put` reads the
+  parameter back after the write and puts the harness table item `STAGE#deploy-lock` / `META` from that answer (`copy_lock_to_item`: `lockText` the text exactly,
+  `writtenEpochS` the whole seconds of SSM's `LastModifiedDate` in either form the CLI prints, `ssmVersion` its Version, `lockToken` its token line), under
+  `LOCK_ITEM_TAKE` for a take (it replaces a copy of another acquisition) and `LOCK_ITEM_KEEP` for every other write (only an older copy of the same acquisition);
+  in both a copy whose Version or write time (`writtenEpochS < :w`) is later is the newer one, so the item follows a parameter made again with the same token
+  (SSM starts it at Version 1) and a delayed copy of the same parameter still loses (a copy in the same whole second, or a delayed copy from before a
+  re-creation, can leave the item behind until the next write copies it);
+  `ConditionalCheckFailedException` is a newer copy and counts as done, a table that does not exist is skipped with one line, and the lock is copied once when a
+  deploy starts under the caller's lock and right after the data stack, before the control stack. A take whose put fails or gets no answer in `LOCK_ITEM_TIMEOUT_S`
+  deletes the item of its token and the parameter and refuses (`DEPLOY-REFUSED reason=lock`). `lock_delete` deletes the item (`lockToken = :t`) before the
+  parameter, and every message that tells how to remove a lock by hand names `lock_item_delete_command` before `aws ssm delete-parameter`. The stage's API
+  service reads the item at a run start (`crates/control-api/src/stage_values.rs`). While the deploy
   runs, `keep_lock` (a daemon thread, `renew_lock` every `LOCK_RENEW_S` seconds) writes a new `started` into the lock as long as it holds this deploy's token,
   and `release_lock` deletes it only then, so a lock that another deploy replaced is left alone. Under the caller's lock the same thread
   writes that lock again every `LOCK_RENEW_S` seconds (`renew_caller_lock`): the text as it read it and one last line `renewed=<UTC time>`, only while
@@ -133,8 +153,11 @@ Owned by `scripts/AGENTS.md`, which documents each wrapper's user-facing contrac
   `make_version_before_live`, `older_protocol`): a manual deploy takes the flag `--allow-active-runs`, and a deploy under a caller's lock with the line `active=yes` (which
   `./setup.sh --update --allow-active-runs` writes) takes the same rule. The guard then reads each RUNNING run's Run item (projection `runtimeEndpoint, runtimeVersion,
   imageProtocol`) and refuses only a `v<N>` pin whose image is gone from the repository (`get-agent-runtime` of that version, then `ecr describe-images` by digest), whose
-  image protocol is not recorded (the run started before the protocol was recorded), or is older than `OLDEST_PROTOCOL` (the oldest row of `harness_protocol::image_rows`) or newer than the `version` of `crates/harness-protocol/Cargo.toml` of the tree (`reason=guard wait=yes`, `run <id>
-  is pinned to v<N>, whose worker the stage can no longer serve; wait until it ends, then deploy again`), and a Run item it cannot read (`reason=pin-unknown wait=no`); the
+  image protocol it cannot learn (issue 1383, `learn_protocols`: a Run item without `imageProtocol` takes the parameter `/hamh/<stage>/<slug>-protocol/v<N>`, then the
+  records the workers of the runs on that version wrote, `versions.protocol` of `turns/<N>/summary.json` and the header of the first `turns/1/transcript/<12 digits>.ndjson.gz`
+  (`run_worker_protocols`); no record, records that disagree or a record that cannot be read refuse, and a failed read of the parameter refuses as `settings-read`; the deploy
+  writes a learned protocol create-only with `write_protocol` before the first stack change, `record_learned_protocols`), or is older than `OLDEST_PROTOCOL` (the oldest row of `harness_protocol::image_rows`) or newer than the `version` of `crates/harness-protocol/Cargo.toml` of the tree (`reason=guard wait=yes`, `run <id>
+  is pinned to v<N>, whose worker the stage can no longer serve; wait until it ends, then deploy again`; a refusal of several runs names each with its version and reason), and a Run item it cannot read (`reason=pin-unknown wait=no`); the
   `new-runs` refusal of a lock with `starts=yes` comes first and stays until the default flips. Every other run gets its pin line (with `worker protocol <P>` when the item
   records one). A new worker runtime version is then made in the two passes of `deploy_runtimes` (issue 1343, below): after the READY wait between them
   `write_protocol` writes `PROTOCOL_PARAM` (`/hamh/<stage>/<runtime>-protocol/v<N>`, create-only, tagged; another value already there stops

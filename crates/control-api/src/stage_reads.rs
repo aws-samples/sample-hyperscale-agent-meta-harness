@@ -25,8 +25,18 @@
 //! - The deploy lock is kept for [`LOCK_KEEP`] at most, so a start sees a lock at most that long after it was taken.
 //!
 //! A read that failed is never kept. The clock is given to [`StageReads::with`], so the tests move it by hand.
+//!
+//! Issue 1329, part c: the Lambda puts [`crate::stage_values::StageValues`] under this module ([`StageReads::of_stage_values`]). On a stage
+//! whose deploy wrote the function's variable `HAMH_STAGE_DEPLOYED`, the deployment and the Instances answer come from that variable with no
+//! call, and the deploy lock is the harness table item `STAGE#deploy-lock`, read with one consistent GetItem: a start makes no Parameter Store
+//! call. The tries, the keeps and the drop rule above stay as they are and apply to those reads too. The item read has words of its own in its
+//! line (`stageRead` `deploy-lock-item`, `stageReadStore` `dynamodb`, `stageReadTries`, `stageReadOutcome`), so a tried DynamoDB read never
+//! writes a line that says `ssmRead`. Under the lock of a deploy at work the values kept from the variable are dropped and asked again, and
+//! `StageValues` answers from the variable again with no call: that is harmless. Without the variable every read here goes to Parameter Store
+//! as before, with one `stageValuesFrom` line per call.
 
 use crate::handler::{DeployLock, DeployedAs, Execution, StoreError};
+use crate::stage_values::{LOCK_ITEM_READ, LockItem, StageValues};
 use harness_protocol::api::v1::PromptHelpResponse;
 use serde_json::Value;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -116,6 +126,16 @@ pub struct StageReads<E> {
     clock: Clock,
     log: Log,
     kept: Mutex<Kept>,
+    /// Where the deploy lock is read, for the words of the line of a read tried more than once: the parameter (`ssmRead`), or the harness table
+    /// item of `crate::stage_values` (`stageRead`), so a tried DynamoDB read never logs a line that names Parameter Store.
+    lock_store: LockStore,
+}
+
+/// Where [`StageReads`] reads the deploy lock through its inner client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LockStore {
+    Parameter,
+    Item,
 }
 
 impl<E> std::fmt::Debug for StageReads<E> {
@@ -147,6 +167,7 @@ impl<E: Execution> StageReads<E> {
             clock: Box::new(clock),
             log: Box::new(log),
             kept: Mutex::new(Kept::default()),
+            lock_store: LockStore::Parameter,
         }
     }
 
@@ -195,13 +216,56 @@ impl<E: Execution> StageReads<E> {
             Err(StoreError::Unavailable(_)) => "unavailable",
             Err(_) => "refused",
         };
-        let line = serde_json::json!({
-            "diagnostic": format!("the Parameter Store read {read} of a run start was tried {tries} times: {outcome}"),
-            "ssmRead": read,
-            "ssmReadTries": tries,
-            "ssmReadOutcome": outcome,
-        });
+        let line = if read == LOCK_ITEM_READ {
+            // Issue 1329, part c: the lock item of the harness table, in words of its own.
+            serde_json::json!({
+                "diagnostic": format!("the deploy lock item read of a run start was tried {tries} times: {outcome}"),
+                "stageRead": read,
+                "stageReadStore": "dynamodb",
+                "stageReadTries": tries,
+                "stageReadOutcome": outcome,
+            })
+        } else {
+            serde_json::json!({
+                "diagnostic": format!("the Parameter Store read {read} of a run start was tried {tries} times: {outcome}"),
+                "ssmRead": read,
+                "ssmReadTries": tries,
+                "ssmReadOutcome": outcome,
+            })
+        };
         (self.log)(&line.to_string());
+    }
+}
+
+impl<I: Execution, L: LockItem> StageReads<StageValues<I, L>> {
+    /// The reads of the Lambda over the stage's values (issue 1329, part c): [`StageReads::new`], with the words of the lock item for a lock read
+    /// tried more than once while the values read the item (the variable is there).
+    pub fn of_stage_values(inner: StageValues<I, L>) -> Self {
+        let item = inner.reads_item();
+        let mut reads = Self::new(inner);
+        reads.lock_store = if item {
+            LockStore::Item
+        } else {
+            LockStore::Parameter
+        };
+        reads
+    }
+
+    /// [`StageReads::of_stage_values`] with the tries, the clock and the writer of the log lines the caller gives.
+    pub fn of_stage_values_with(
+        inner: StageValues<I, L>,
+        tries: Tries,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+        log: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        let item = inner.reads_item();
+        let mut reads = Self::with(inner, tries, clock, log);
+        reads.lock_store = if item {
+            LockStore::Item
+        } else {
+            LockStore::Parameter
+        };
+        reads
     }
 }
 
@@ -262,9 +326,11 @@ impl<E: Execution> Execution for StageReads<E> {
         {
             return Ok(lock.clone());
         }
-        let lock = self
-            .tried("deploy-lock", || self.inner.deploy_lock())
-            .await?;
+        let read = match self.lock_store {
+            LockStore::Parameter => "deploy-lock",
+            LockStore::Item => LOCK_ITEM_READ,
+        };
+        let lock = self.tried(read, || self.inner.deploy_lock()).await?;
         let mut kept = self.kept();
         // A deploy at work may write the values kept so far: they are dropped and read again while its lock is seen. A lock that deploys
         // nothing (`deploys=no`) or that nobody renewed marks no such deploy, so the values stay kept (`admission::a_deploy_is_at_work`).
@@ -317,6 +383,16 @@ impl<E: Execution> Execution for StageReads<E> {
 
     async fn stop(&self, name: &str, cause: &str) -> Result<(), StoreError> {
         self.inner.stop(name, cause).await
+    }
+
+    async fn version_image_protocol(
+        &self,
+        instances: bool,
+        version: &str,
+    ) -> Result<Option<String>, StoreError> {
+        // Issue 1391: one call, no keep and no try again; only a message that names a model to a run pinned to `v<N>` without
+        // `imageProtocol` asks.
+        self.inner.version_image_protocol(instances, version).await
     }
 }
 

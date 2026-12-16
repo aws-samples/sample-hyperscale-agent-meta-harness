@@ -783,10 +783,11 @@ async fn d757fix_a_stage_that_does_not_serve_ticket_keys_is_named_with_ham_updat
 /// backend's health stays up, but its run list cannot be read.
 async fn no_list_stage() -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
-        while let Ok((mut sock, _)) = listener.accept().await {
+        loop {
+            let (mut sock, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             tokio::spawn(async move {
                 let mut buf = [0u8; 8192];
                 let _ = sock.read(&mut buf).await;

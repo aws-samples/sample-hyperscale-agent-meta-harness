@@ -217,10 +217,14 @@ impl Gather {
             };
             let hole_before =
                 expected.is_some_and(|e| rec.n > e) && rec.kind != "gap" && !after_gap;
-            // The outer kind and the payload's own update word must agree, as for the index; a record that contradicts itself is skipped.
+            // The outer kind and the payload's own update word must agree, as for the index; a record that contradicts itself is skipped. A
+            // hole right before it still ends the message in progress, as before any other record.
             if let Some(inner) = rec.data.get("sessionUpdate").and_then(Value::as_str)
                 && inner != rec.kind
             {
+                if hole_before {
+                    self.end();
+                }
                 continue;
             }
             match (rec.kind.as_str(), rec.dir) {

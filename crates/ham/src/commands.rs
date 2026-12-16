@@ -6,6 +6,7 @@
 use crate::api::Api;
 use crate::api::ApiError;
 use crate::http::ControlPlane;
+use crate::json_error::JsonError;
 use crate::message_routes::mint_message_id;
 use crate::output::Output;
 use ham_core::exit::ERROR;
@@ -32,9 +33,30 @@ use serde_json::json;
 use std::time::Duration;
 use tokio::time::Instant;
 
+/// An error: `ham: <msg>` on standard error and exit 1; under `--json` also the object of [`crate::json_error`] with the code `error`
+/// (issue 1367).
 fn fail(out: &Output, msg: impl std::fmt::Display) -> i32 {
+    fail_with(out, JsonError::error(sanitize_line(&msg.to_string())), msg)
+}
+
+/// A refusal that the command's JSON answer already carries (the result of a tag edit with its `status`): `ham: <msg>` on standard error
+/// and exit 1, and no second object on standard output.
+fn fail_answered(out: &Output, msg: impl std::fmt::Display) -> i32 {
     out.err_line(format!("ham: {}", sanitize_line(&msg.to_string())));
     ERROR
+}
+
+/// [`fail`] whose object under `--json` is `json`.
+fn fail_with(out: &Output, json: JsonError, msg: impl std::fmt::Display) -> i32 {
+    out.err_line(format!("ham: {}", sanitize_line(&msg.to_string())));
+    crate::json_error::write(out, &json);
+    ERROR
+}
+
+/// [`fail`] of a call that failed with `e`: under `--json` the object carries the stage's code and status when the stage answered.
+fn fail_call(out: &Output, e: &ApiError, msg: impl std::fmt::Display) -> i32 {
+    let words = sanitize_line(&msg.to_string());
+    fail_with(out, JsonError::refused(e, &words), words)
 }
 
 fn word<T: serde::Serialize>(t: &T) -> String {
@@ -85,8 +107,16 @@ pub async fn cmd_tag<P: ControlPlane>(
         // it is a run not found, never a stage without the route.
         Err(e) => {
             return match crate::api::run_on_no_backend(&e, run_id) {
-                Some(words) => fail(out, format!("tag {id}: run not found: {words}")),
-                None => fail(out, format!("tag {id}: {}", crate::api::tags_failure(&e))),
+                Some(words) => fail_call(out, &e, format!("tag {id}: run not found: {words}")),
+                None => {
+                    let words = format!("tag {id}: {}", crate::api::tags_failure(&e));
+                    let json = if crate::api::tags_route_missing(&e) {
+                        JsonError::predates_route(&e, sanitize_line(&words))
+                    } else {
+                        JsonError::refused_as(&e, sanitize_line(&words))
+                    };
+                    fail_with(out, json, words)
+                }
             };
         }
     };
@@ -128,13 +158,14 @@ pub async fn cmd_tag<P: ControlPlane>(
             } else {
                 why
             };
-            fail(out, format!("tag {id}: nothing was changed: {why}"))
+            fail_answered(out, format!("tag {id}: nothing was changed: {why}"))
         }
-        EditStatus::NotFound => fail(
+        // Issue 1367: with `--json` the result line above is the answer, with its `status`; no error object follows it.
+        EditStatus::NotFound => fail_answered(
             out,
             format!("tag {id}: run not found: the service has no run with this id for you"),
         ),
-        EditStatus::Conflict => fail(
+        EditStatus::Conflict => fail_answered(
             out,
             format!("tag {id}: the tags changed while the edit was sent: try again"),
         ),
@@ -173,7 +204,7 @@ pub async fn cmd_cancel<P: ControlPlane>(
             cancel_answer(api, &r, series, json, out).await;
             0
         }
-        Err(e) => fail(out, format!("cancel {run_id}: {e}")),
+        Err(e) => fail_call(out, &e, format!("cancel {run_id}: {e}")),
     }
 }
 
@@ -334,7 +365,7 @@ fn how_it_ended(v: &RunView) -> String {
 pub async fn cmd_pr<P: ControlPlane>(api: &Api<P>, run_id: &str, json: bool, out: &Output) -> i32 {
     let mut state = RunState::new(run_id);
     if let Err(e) = api.poll(&mut state).await {
-        return fail(out, format!("reading events: {e}"));
+        return fail_call(out, &e, format!("reading events: {e}"));
     }
     let v = state.view();
     let status = v
@@ -808,7 +839,15 @@ fn write_answered(result: Result<Answered, AnswerError>, json: bool, out: &Outpu
             }
             code
         }
-        Err(e) => fail(out, e),
+        Err(e) => {
+            let json = match &e {
+                AnswerError::Read(a) | AnswerError::Api(a) => {
+                    JsonError::refused(a, sanitize_line(&e.to_string()))
+                }
+                _ => JsonError::error(sanitize_line(&e.to_string())),
+            };
+            fail_with(out, json, e)
+        }
     }
 }
 
@@ -891,8 +930,9 @@ async fn say_message<P: ControlPlane>(
     let id = sanitize_line(run_id);
     let mut state = RunState::new(run_id);
     if let Err(e) = api.poll(&mut state).await {
-        return fail(
+        return fail_call(
             out,
+            &e,
             format!("reading run {id}: {e}; the message was not sent"),
         );
     }
@@ -1015,8 +1055,9 @@ async fn say_message<P: ControlPlane>(
         Err(e @ ApiError::Http { .. }) => {
             let open = matches!(&e, ApiError::Http { error, .. }
                 if error.code == harness_protocol::messages::codes::QUESTION_OPEN);
-            fail(
+            fail_call(
                 out,
+                &e,
                 if open {
                     format!(
                         "run {id} did not take the message: {e}. Without {flag}, ham say answers it."
@@ -1026,8 +1067,9 @@ async fn say_message<P: ControlPlane>(
                 },
             )
         }
-        Err(e) => fail(
+        Err(e) => fail_call(
             out,
+            &e,
             format!(
                 "it is not known whether run {id} stored message {message_id} ({e}); sending the text again makes a second message"
             ),
@@ -1057,7 +1099,9 @@ pub async fn cmd_message_status<P: ControlPlane>(
     let id = sanitize_line(run_id);
     let page = match api.list_messages(run_id).await {
         Ok(p) => p,
-        Err(e) => return fail(out, format!("reading the messages of run {id}: {e}")),
+        Err(e) => {
+            return fail_call(out, &e, format!("reading the messages of run {id}: {e}"));
+        }
     };
     // The run's engine names the words; a run whose events cannot be read names the default engine.
     let mut state = RunState::new(run_id);

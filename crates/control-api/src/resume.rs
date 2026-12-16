@@ -145,6 +145,8 @@ pub(crate) async fn resume<S: Store, B: Blobs, E: Execution>(
         head_sha: None,
     });
     stored.base_ref = None;
+    // Issue 1365: the commit the stopped run was pinned to goes with its branch; the resume starts from the delivered head.
+    stored.required_base_sha = None;
     // A resume is the same request going on, so the lifecycle records at the live paths are this request's own. The new request
     // holds no member, whatever the stopped run's request held: the worker then keeps the records, and `prepare` never asks the rule of
     // a follow-up for this route.

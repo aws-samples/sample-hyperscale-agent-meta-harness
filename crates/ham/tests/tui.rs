@@ -92,6 +92,7 @@ fn snapshot_sizes(app: &App, name: &str) {
 
 fn summary(id: &str, status: GoalStatus, phase: GoalPhase, target: RunTarget) -> RunSummary {
     RunSummary {
+        required_base_sha: None,
         start_tags: Vec::new(),
         schedule: None,
         scheduled_from: None,

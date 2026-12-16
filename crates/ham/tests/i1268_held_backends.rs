@@ -93,7 +93,11 @@ async fn i1268_a_held_start_after_a_run_no_backend_holds_starts_nothing_and_name
         r.err
     );
     assert_eq!(work.starts() + spare.starts(), 0);
-    assert!(r.out.is_empty(), "{}", r.out);
+    // Issue 1367: the start line of --json is not printed; the error is one JSON object on standard output.
+    let v: serde_json::Value =
+        serde_json::from_str(r.out.trim()).unwrap_or_else(|_| panic!("{}", r.out));
+    assert_eq!(r.out.lines().count(), 1, "{}", r.out);
+    assert_eq!(v["error"]["code"], "error", "{}", r.out);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -118,7 +122,11 @@ async fn i1268_a_held_start_named_on_a_backend_without_its_run_is_refused_from_a
         r.err
     );
     assert_eq!(work.starts() + spare.starts(), 0, "{:?}", work.calls());
-    assert!(r.out.is_empty(), "{}", r.out);
+    // Issue 1367: the start line of --json is not printed; the error is one JSON object on standard output.
+    let v: serde_json::Value =
+        serde_json::from_str(r.out.trim()).unwrap_or_else(|_| panic!("{}", r.out));
+    assert_eq!(r.out.lines().count(), 1, "{}", r.out);
+    assert_eq!(v["error"]["code"], "error", "{}", r.out);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

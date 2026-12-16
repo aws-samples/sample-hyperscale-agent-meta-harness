@@ -22,7 +22,11 @@
 # AWS calls of the scripts the role's credentials reach):
 #   - write its build log, read the source archive and the account file, write the results and the client files, and read the stage state it needs (parameters,
 #     stacks, runtimes, images, running executions, the Run items of the harness table) in this account and Region, with the stage data key through S3 for the
-#     stage bucket and through DynamoDB (decrypt only) for the harness table;
+#     stage bucket and through DynamoDB (decrypt, data keys and describe) for the harness table;
+#   - write the deploy lock item STAGE#deploy-lock of the harness table (PutItem only, held to that partition key; no DeleteItem: setup deletes the item with
+#     the caller's own credentials);
+#   - read and update the configuration of the stage's control-api function hamh-direct-control-api (its variable HAMH_STAGE_DEPLOYED), only before
+#     AuthorityExpires;
 #   - assume the four roles of the CDK bootstrap stack (deploy, file publishing, image publishing, lookup) and the Go module store filler role of the stage;
 #   - start and read the builds of the stage's own image-build project, and publish the scanner rules package to the stage's CodeArtifact repository.
 #   It has no IAM permission, no organizations or account permission, and no S3 delete; iam:*, organizations:* and account:* are denied in its policy and in its
@@ -35,9 +39,9 @@
 # role, so it is as powerful as the bootstrap's execution role during a build, and the permissions boundary of the runner role does not reach what an assumed
 # role does: the boundary caps only the calls the runner role makes itself. The CDK roles are the account's own bootstrap resources, which setup.sh never modifies
 # when they exist; they are not bounded by this template, they trust the whole account and they stay after this stack is removed.
-# The limits that hold are the runner role's own policy; its lifetime (AuthorityExpires: the two statements that let the role assume roles hold only before that
-# time, which setup.sh sets 12 hours ahead at every install, so a runner that is left behind cannot assume the CDK roles any more, whether or not the stack is still
-# there; setup.sh also removes the stack after a successful setup unless --keep-runner is given); who may write the bucket (below); the condition on its trust policy
+# The limits that hold are the runner role's own policy; its lifetime (AuthorityExpires: the two statements that let the role assume roles, and the one that
+# updates the control-api function's configuration, hold only before that time, which setup.sh sets 12 hours ahead at every install, so a runner that is left
+# behind can neither assume the CDK roles nor change the API function's environment any more, whether or not the stack is still there; setup.sh also removes the stack after a successful setup unless --keep-runner is given); who may write the bucket (below); the condition on its trust policy
 # (only this account's CodeBuild, only this project); and a dedicated account for the stage. Anyone who may call codebuild:StartBuild on the project runs commands as the
 # runner role, with a buildspec of their own if they choose (IAM cannot restrict that), so until AuthorityExpires that permission is administrator access to the
 # account. The narrowest increment that follows is a service-level execution policy for the stage's nine stacks given to the bootstrap with
@@ -284,6 +288,7 @@ Resources:
             Action:
               - 'kms:Decrypt'
               - 'kms:GenerateDataKey'
+              - 'kms:DescribeKey'
             Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
           - Sid: BoundaryParameters
             Effect: Allow
@@ -331,8 +336,16 @@ Resources:
             Resource: !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:hamh-direct-run'
           - Sid: BoundaryRunTable
             Effect: Allow
-            Action: 'dynamodb:GetItem'
+            Action:
+              - 'dynamodb:GetItem'
+              - 'dynamodb:PutItem'
             Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/hamh-direct-harness'
+          - Sid: BoundaryControlApiEnvironment
+            Effect: Allow
+            Action:
+              - 'lambda:GetFunctionConfiguration'
+              - 'lambda:UpdateFunctionConfiguration'
+            Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:hamh-direct-control-api'
           - Sid: BoundaryImageBuilds
             Effect: Allow
             Action:
@@ -466,6 +479,13 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:s3:::hamh-direct-harness-${AWS::AccountId}'
                   - !Sub 'arn:${AWS::Partition}:s3:::hamh-direct-gomod-${AWS::AccountId}'
+              # Issue 1383: the deploy guard of --allow-active-runs reads the protocol the worker of a running run wrote into its own records.
+              - Sid: ReadRunWorkerRecords
+                Effect: Allow
+                Action: 's3:GetObject'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::hamh-direct-harness-${AWS::AccountId}/runs/*/agents/direct/turns/*/summary.json'
+                  - !Sub 'arn:${AWS::Partition}:s3:::hamh-direct-harness-${AWS::AccountId}/runs/*/agents/direct/turns/*/transcript/*'
               - Sid: StageDataKeyThroughS3
                 Effect: Allow
                 Action:
@@ -479,7 +499,10 @@ Resources:
                     kms:ResourceAliases: alias/hamh-direct-data
               - Sid: StageDataKeyThroughDynamoDb
                 Effect: Allow
-                Action: 'kms:Decrypt'
+                Action:
+                  - 'kms:Decrypt'
+                  - 'kms:GenerateDataKey'
+                  - 'kms:DescribeKey'
                 Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
                 Condition:
                   StringEquals:
@@ -545,6 +568,24 @@ Resources:
                 Effect: Allow
                 Action: 'dynamodb:GetItem'
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/hamh-direct-harness'
+              - Sid: WriteDeployLockItem
+                Effect: Allow
+                Action: 'dynamodb:PutItem'
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/hamh-direct-harness'
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: 'STAGE#deploy-lock'
+                  'Null':
+                    dynamodb:LeadingKeys: 'false'
+              - Sid: ControlApiEnvironment
+                Effect: Allow
+                Action:
+                  - 'lambda:GetFunctionConfiguration'
+                  - 'lambda:UpdateFunctionConfiguration'
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:hamh-direct-control-api'
+                Condition:
+                  DateLessThan:
+                    aws:CurrentTime: !Ref AuthorityExpires
               - Sid: StartImageBuilds
                 Effect: Allow
                 Action:

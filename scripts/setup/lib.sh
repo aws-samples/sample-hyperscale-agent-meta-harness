@@ -244,7 +244,7 @@ setup_ere_match() {
 # each try of a call. The number of tries stays the AWS CLI's own (three, unless the user's AWS configuration or AWS_MAX_ATTEMPTS names another): setup names
 # none, so a call of a stop that the account throttles, or whose connection is cut, is made again as in a run that goes on. With one try such a release left
 # the lock in the account. A call of a stop therefore ends within three times the sum of the limits, 60 seconds, and the CLI's short waits between its tries,
-# when the account does not answer; a stop makes two calls to give the lock back and five at the most (scripts/setup/AGENTS.md lists them). The limits go
+# when the account does not answer; a stop makes three calls to give the lock back and nine at the most (scripts/setup/AGENTS.md lists them). The limits go
 # last on the command line: the AWS CLI takes its global options anywhere.
 #
 # A call of a stop also runs with the core file size limit at 0 (`ulimit -c 0`). The QUIT signal (Ctrl-\) is the one a call of a stop still takes, and

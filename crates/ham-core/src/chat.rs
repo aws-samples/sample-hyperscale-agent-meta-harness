@@ -765,6 +765,16 @@ impl Builder {
                         NoticeKind::RunStatus,
                         &lost.sentence(),
                     ));
+                } else if let Some(ended) = crate::session_end::SessionEnded::parse(e)
+                    && ended.is_hand_over()
+                {
+                    // Issue 1368: the service's word that a session handed over at the session time limit, told where a lost one is.
+                    self.close_message();
+                    self.blocks.push(Block::notice(
+                        &format!("n:{}", e.event_id),
+                        NoticeKind::RunStatus,
+                        &ended.sentence(),
+                    ));
                 } else if let Some(note) = crate::cancel_note::CancelNote::parse(e) {
                     // The service's word that the user's cancel is recorded and what follows, and the command of the
                     // newest saved copy (root invariant 9). The notice row of the run screen is one row and cuts the same

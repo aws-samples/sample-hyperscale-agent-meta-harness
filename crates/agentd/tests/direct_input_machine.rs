@@ -316,7 +316,11 @@ fn silence_asks_without_continue() {
     let mut f = facts();
     f.client_alive = false;
     f.prompt_answered = false;
-    let ask = ask_of(assess_now(&c, &f));
+    let spent = RunInputState {
+        auto_sessions: 1,
+        ..RunInputState::default()
+    };
+    let ask = ask_of(assess(&c, &f, &spent, &policy(), left()));
     assert_eq!(ask.reason, R::Silence);
     assert_eq!(ask.options, NEW_OR_FINISH.to_vec());
     assert!(!ask.can_continue);

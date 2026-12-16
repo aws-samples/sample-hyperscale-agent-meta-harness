@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 const H: i64 = 3_600;
 const OWNER: &str = "arn:aws:sts::1:assumed-role/A/b";
@@ -19,13 +18,11 @@ const OWNER: &str = "arn:aws:sts::1:assumed-role/A/b";
 /// A stand-in stage on 127.0.0.1 that answers `GET <prefix>/v1/runs` with `rows` (one page) and every other route 404, with the backend
 /// version header a stage sends.
 async fn serve(rows: Vec<Value>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                break;
-            };
+            let (mut sock, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             let rows = rows.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();

@@ -10,7 +10,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 /// The principal every stand-in reports.
 pub const PRINCIPAL: &str = "arn:aws:sts::111111111111:assumed-role/Dev/me";
@@ -92,14 +91,12 @@ fn answer(spec: &Spec, method: &str, route: &str) -> (&'static str, Value) {
 
 /// Starts a stand-in on a free loopback port; its endpoint ends in `/direct`.
 pub async fn serve(spec: Spec) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     let version = version();
     tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                break;
-            };
+            let (mut sock, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             let (spec, version) = (spec.clone(), version.clone());
             tokio::spawn(async move {
                 let mut buf = Vec::new();
@@ -159,15 +156,13 @@ pub async fn closed_port() -> String {
 /// transport that the retry policy would ask again (a connection that drops before a whole answer arrives), so the record holds every attempt a
 /// client made. Its endpoint ends in `/direct`.
 pub async fn dropping() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                break;
-            };
+            let (mut sock, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             let log = log.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();

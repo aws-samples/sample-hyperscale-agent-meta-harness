@@ -138,7 +138,8 @@ class EarlyGuardCase(UpdateBase):
 class AllowActiveRunsCase(UpdateBase):
     """`--allow-active-runs`: the way to go past the early look. The build's own guard then decides, and it refuses only an update that changes the worker runtime."""
 
-    PLAN_LINE = "active runs are not checked before the build; the build refuses only when the worker runtime changes"
+    PLAN_LINE = ("the active runs were checked before the lock and the build: the stage can serve the worker version of each, and the build refuses only when the "
+                 "worker runtime changes while a run's worker cannot be served")
     SWITCH = UpdateBase.UPDATE + ("--allow-active-runs",)
 
     def test_the_switch_skips_the_early_look_and_the_update_goes_on(self) -> None:

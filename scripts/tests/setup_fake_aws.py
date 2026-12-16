@@ -672,6 +672,8 @@ class World:
         w.setdefault("params", {})[name] = value
         versions = w.setdefault("param_versions", {})
         versions[name] = versions.get(name, 0) + 1
+        # issue 1329, part c: the LastModifiedDate SSM sets (Unix seconds), behind the machine's clock by the scenario's `ssm_clock_skew_s`
+        w.setdefault("param_times", {})[name] = datetime.datetime.now(datetime.timezone.utc).timestamp() + float(self.scenario.get("ssm_clock_skew_s", 0))
         if tags is not None:
             w.setdefault("param_tags", {})[name] = dict(tags)
         return versions[name]
@@ -1538,10 +1540,12 @@ class Cli:
              "--log-group-name-prefix", "--path", "--key-id", "--secret-id", "--export-name", "--subnet-id", "--group-id", "--vpc-id", "--network-interface-id",
              "--max-keys", "--page-size", "--starting-token", "--prefix", "--resource-arn", "--association-id", "--function-name", "--recovery-window-in-days",
              "--capacity-provider-id", "--session-id", "--event-bus-name", "--route-table-id", "--internet-gateway-id", "--function-version", "--role-arn",
-             "--logging-config", "--value", "--type", "--resource-type", "--resource-id", "--payload", "--cli-binary-format", "--agent-runtime-version"}
+             "--logging-config", "--value", "--type", "--resource-type", "--resource-id", "--payload", "--cli-binary-format", "--agent-runtime-version",
+             "--item", "--condition-expression",
+             "--projection-expression"}
     FLAGS = {"--no-fail-on-empty-changeset", "--no-cli-pager", "--start-from-head", "--no-paginate", "--no-sign-request", "--recursive", "--quiet", "--only-show-errors",
              "--with-decryption", "--no-verify-ssl", "--debug", "--no-start-from-head", "--bypass-governance-retention", "--include-planned-deletion", "--generate-cli-skeleton", "--force-delete-without-recovery",
-             "--include-managed-resources", "--no-include-managed-resources", "--overwrite", "--no-overwrite"}
+             "--include-managed-resources", "--no-include-managed-resources", "--overwrite", "--no-overwrite", "--consistent-read"}
     MULTI = {"--capabilities", "--tags", "--environment-variables-override", "--retain-resources", "--stack-status-filter", "--filters", "--parameter-overrides", "--ids",
              "--image-ids", "--names", "--tag-filters", "--parameter-filters", "--vpc-ids", "--vpc-endpoint-ids", "--route-table-ids",
              "--resources-to-skip"}
@@ -1598,8 +1602,18 @@ class Cli:
             self.out.write(json.dumps(data, indent=4) + "\n")
 
     # -- faults named in the scenario: {"match": "<words the call starts with>", "exit": 254, "stderr": "...", "times": 1, "after": 0}
+    # Issue 1329, part c: the read-back that follows each write of the deploy lock (rn_lock_item_put of scripts/setup/runner.sh, recognized by its query of the version,
+    # the time and the value) is a read the scenarios written before it do not count: a fault or an `on_call` event matches it only when it says `"readback": true`.
+    # The faults and events count the reads that setup makes for its own decisions, and each of them keeps pointing at the call it was written for.
+    READBACK_QUERY = "Parameter.[Version,LastModifiedDate,Value]"
+
+    def is_readback(self) -> bool:
+        return self.READBACK_QUERY in self.argv
+
     def check_faults(self) -> None:
         for n, f in enumerate(self.world.scenario.get("faults") or []):
+            if self.is_readback() and not f.get("readback"):
+                continue
             if f["match"] in " ".join(self.argv):
                 seen = self.world.w["faults_seen"].get(str(n), 0)
                 self.world.w["faults_seen"][str(n)] = seen + 1
@@ -1613,12 +1627,16 @@ class Cli:
         interrupted between its two steps leaves it: in REVIEW_IN_PROGRESS, without an output, a resource or a tag. The same event plays a stack that changes while
         a run goes on: `status` puts the stack in that state, `tags` gives it those tags, `resources` those resources and `failed` those rows of resources that it
         failed to delete (logical id, type, physical id); whatever stood under the name is replaced.
-        `stack_gone`: the stack of that name is gone. `runner_made`: the stack of the runner's name is a runner with its bucket (World.make_runner)."""
+        `stack_gone`: the stack of that name is gone. `params_gone` (issue 1379): the SSM parameters of those names are gone (another person deleted them).
+        `runner_made`: the stack of the runner's name is a runner with its bucket (World.make_runner)."""
         for n, ev in enumerate(self.world.scenario.get("on_call") or []):
             if not ev.get("post") and self.event_due(n, ev):
                 for name, tags in (ev.get("params") or {}).items():
                     self.world.w.setdefault("params", {})[name] = "x"
                     self.world.w.setdefault("param_tags", {})[name] = tags
+                for name in ev.get("params_gone") or []:
+                    self.world.w.setdefault("params", {}).pop(name, None)
+                    self.world.w.get("param_tags", {}).pop(name, None)
                 for name in ev.get("log_groups") or []:
                     self.world.w.setdefault("log_groups", []).append({"name": name, "stack": None})
                 if ev.get("lock_join"):
@@ -1650,6 +1668,8 @@ class Cli:
         looked at only on a call after the one on which that event fired, so that a second change of the account can stand behind the first."""
         key, joined = f"event-{n}", " ".join(self.argv)
         if self.world.w["faults_seen"].get(key):
+            return False
+        if self.is_readback() and not ev.get("readback"):
             return False
         fired_now = self.__dict__.setdefault("fired_now", set())
         behind = ev.get("after_event")
@@ -1752,7 +1772,16 @@ class Cli:
             value = self.world.w.get("params", {}).get(name)
             if value is None:
                 raise AwsError("An error occurred (ParameterNotFound) when calling the GetParameter operation: ", 254)
-            self.emit({"Parameter": {"Name": name, "Type": "String", "Value": value, "Version": self.world.w.get("param_versions", {}).get(name, 1)}})
+            at = self.world.w.get("param_times", {}).get(name, 1797242400.0)
+            # the AWS CLI prints the time as ISO 8601, or as Unix seconds with `cli_timestamp_format = wire` (the scenario's `cli_timestamp_format`). The ISO
+            # form is in the machine's local zone (the scenario's `cli_utc_offset`, for example -07:00, +05:30 or +0530; +00:00 by default), as botocore prints it.
+            offset = str(self.world.scenario.get("cli_utc_offset") or "+00:00")
+            digits = offset[1:].replace(":", "")
+            zone = datetime.timezone((-1 if offset[0] == "-" else 1) * datetime.timedelta(hours=int(digits[:2]), minutes=int(digits[2:])))
+            shown = at if self.world.scenario.get("cli_timestamp_format") == "wire" else (
+                datetime.datetime.fromtimestamp(at, zone).strftime("%Y-%m-%dT%H:%M:%S.%f") + offset)
+            self.emit({"Parameter": {"Name": name, "Type": "String", "Value": value, "Version": self.world.w.get("param_versions", {}).get(name, 1),
+                                     "LastModifiedDate": shown}})
             return
         if not self.world.w["bootstrap"]:
             raise AwsError("An error occurred (ParameterNotFound) when calling the GetParameter operation: ", 254)
@@ -1824,8 +1853,26 @@ class Cli:
         if name.endswith("/deploy-lock"):
             # Every text written to a stage's deploy lock, in order
             self.world.w.setdefault("lock_writes", []).append(value)
+            if created:
+                self.lock_hook()
         version = self.world.put_param(name, value, tags if created else None)
         self.emit({"Version": version, "Tier": "Standard"})
+
+    def lock_hook(self) -> None:
+        """Issue 1379: the scenario `lock_hook` ({"runtimes": {id: {key: value}}, "stacks": {name: {key: value}}}) changes the account once, when a deploy lock is
+        created: what another person or a rollback that went on by itself changed between the plan of an update and its lock. A value None removes the key."""
+        hook = self.world.scenario.get("lock_hook")
+        if not hook or self.world.w["faults_seen"].get("lock-hook"):
+            return
+        self.world.w["faults_seen"]["lock-hook"] = 1
+        for kind in ("runtimes", "stacks"):
+            for name, change in (hook.get(kind) or {}).items():
+                thing = self.world.w[kind][name]
+                for key, value in change.items():
+                    if value is None:
+                        thing.pop(key, None)
+                    else:
+                        thing[key] = value
 
     def ssm__delete_parameter(self) -> None:
         name = self.opts.get("--name")
@@ -1835,6 +1882,7 @@ class Cli:
         params.pop(name)
         self.world.w.get("param_tags", {}).pop(name, None)
         self.world.w.get("param_versions", {}).pop(name, None)
+        self.world.w.get("param_times", {}).pop(name, None)
 
     def ssm__add_tags_to_resource(self) -> None:
         name = self.opts.get("--resource-id")
@@ -1953,7 +2001,9 @@ class Cli:
 
     def cloudformation__describe_stack_events(self) -> None:
         """The events of a stack, newest first: what a DELETE_FAILED stack failed to delete and why (the reason CloudFormation gives). Issue 1343: a stack seeded with
-        `rollback` ({"failed": [[logical id, type, reason], ...]}) lists the UPDATE_FAILED events of the rollback that failed, newest first, after the stack's own event."""
+        `rollback` ({"failed": [[logical id, type, reason], ...]}) lists the UPDATE_FAILED events of the rollback that failed, newest first, after the stack's own event.
+        Issue 1379: `rollback.properties` ({logical id: {property: value}}) gives such an event its ResourceProperties, the JSON text of the properties the rollback
+        sets; an event without an entry has none."""
         name = self.opts.get("--stack-name")
         st = self.stack(name)
         if st.get("events"):
@@ -1967,6 +2017,10 @@ class Cli:
             events += [{"StackId": sid, "EventId": f"r{i + 1}", "StackName": name, "LogicalResourceId": logical, "PhysicalResourceId": f"physical-{logical}",
                         "ResourceType": rtype, "Timestamp": "2026-12-12T18:04:00+00:00", "ResourceStatus": "UPDATE_FAILED", "ResourceStatusReason": reason}
                        for i, (logical, rtype, reason) in enumerate(st["rollback"]["failed"])]
+            for e in events:
+                props = (st["rollback"].get("properties") or {}).get(e["LogicalResourceId"])
+                if props is not None:
+                    e["ResourceProperties"] = json.dumps(props)
             events.append({"StackId": sid, "EventId": "r9", "StackName": name, "LogicalResourceId": name, "PhysicalResourceId": sid, "ResourceType": "AWS::CloudFormation::Stack",
                            "Timestamp": "2026-12-12T18:02:00+00:00", "ResourceStatus": "UPDATE_ROLLBACK_IN_PROGRESS", "ResourceStatusReason": "The following resource(s) failed to update."})
             self.emit({"StackEvents": events})
@@ -2021,7 +2075,8 @@ class Cli:
     def cloudformation__continue_update_rollback(self) -> None:
         """Issue 1343: ContinueUpdateRollback of a stack in UPDATE_ROLLBACK_FAILED. CloudFormation refuses it in any other state, and a name in --resources-to-skip
         that is not a resource whose rollback failed. The stack's seeded `rollback` says what the retry does: `complete` (UPDATE_ROLLBACK_COMPLETE, settled after
-        `looks` describe-stacks reads of UPDATE_ROLLBACK_IN_PROGRESS) or `fail` (UPDATE_ROLLBACK_FAILED again)."""
+        `looks` describe-stacks reads of UPDATE_ROLLBACK_IN_PROGRESS) or `fail` (UPDATE_ROLLBACK_FAILED again). Issue 1379: the world's `continue_locks` records the
+        value of the stage's deploy lock at each call."""
         name = self.opts.get("--stack-name")
         st = self.stack(name)
         if st["status"] != "UPDATE_ROLLBACK_FAILED":
@@ -2034,6 +2089,8 @@ class Cli:
             raise AwsError("An error occurred (ValidationError) when calling the ContinueUpdateRollback operation: Resources to skip must be in UPDATE_FAILED state "
                            "because of a failed rollback", 254)
         st.setdefault("continue_calls", []).append(list(skip))
+        # issue 1379: the stage's deploy lock as it stands at each call (None while there is none), kept in the world: a later deploy replaces the stack
+        self.world.w.setdefault("continue_locks", []).append(self.world.w.get("params", {}).get(LOCK_PARAM))
         then = "UPDATE_ROLLBACK_FAILED" if rb.get("retry") == "fail" else "UPDATE_ROLLBACK_COMPLETE"
         st.update(status="UPDATE_ROLLBACK_IN_PROGRESS", polls_left=int(rb.get("looks", 1)), then=then)
         if then == "UPDATE_ROLLBACK_COMPLETE":
@@ -2255,8 +2312,14 @@ class Cli:
             if body is None:
                 raise AwsError(f'fatal error: An error occurred (404) when calling the HeadObject operation: Key "{key}" does not exist', 1)
             if dst == "-":
-                sys.stdout.buffer.write(body)
-                sys.stdout.buffer.flush()
+                try:
+                    sys.stdout.buffer.write(body)
+                    sys.stdout.buffer.flush()
+                except BrokenPipeError:
+                    # The real AWS CLI is a Python program, and Python ignores SIGPIPE: when the reader closes the pipe early the CLI gets EPIPE and exits 1
+                    # (review of issue 1383). Standard output then points at /dev/null, so the exit does not fail again on the bytes still buffered.
+                    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+                    raise AwsError("[Errno 32] Broken pipe", 1) from None
             else:
                 Path(dst).parent.mkdir(parents=True, exist_ok=True)
                 Path(dst).write_bytes(body)
@@ -2514,6 +2577,43 @@ class Cli:
             raise AwsError("An error occurred (ResourceNotFoundException) when calling the StopRuntimeSession operation: session not found", 254)
         self.emit({})
 
+    def dynamodb__get_item(self) -> None:
+        """Issue 1383: GetItem of a Run item (`SK` META) or a run's Agent item (`SK` AGENT#direct) of the harness table. The scenario's `run_items`
+        ({run: {"endpoint", "version", "protocol", "compute"}}, each member optional) holds the members; a run it does not name has no item. `run_items_fail`
+        names the runs whose read fails, as a throttled read does."""
+        table = self.opts.get("--table-name")
+        if table not in (gen_text("hamh-direct-harness", "current"), gen_text("hamh-direct-harness", QA2)):
+            raise Refuse("get-item of another table")
+        try:
+            key = json.loads(self.opts.get("--key") or "")
+            run, sk = key["PK"]["S"].split("#", 1)[1], key["SK"]["S"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise AwsError("An error occurred (ValidationException) when calling the GetItem operation: the key is not a key of the table", 254) from None
+        if run in (self.world.scenario.get("run_items_fail") or []):
+            raise AwsError("An error occurred (ProvisionedThroughputExceededException) when calling the GetItem operation: Rate exceeded", 254)
+        spec = (self.world.scenario.get("run_items") or {}).get(run)
+        if spec is None:
+            self.emit({})
+            return
+        item = {"PK": {"S": f"RUN#{run}"}, "SK": {"S": sk}}
+        members = {"compute": "compute"} if sk.startswith("AGENT#") else {"endpoint": "runtimeEndpoint", "version": "runtimeVersion", "protocol": "imageProtocol"}
+        for field, name in members.items():
+            if spec.get(field):
+                item[name] = {"S": spec[field]}
+        self.emit({"Item": item})
+
+    def s3api__list_objects_v2(self) -> None:
+        """Issue 1383: a listing of the objects of a bucket under `--prefix` (the current version of each key that has one), with the size of each."""
+        bucket, prefix = self.opts.get("--bucket"), self.opts.get("--prefix", "")
+        if not self.world.bucket_exists(bucket):
+            raise AwsError("An error occurred (NoSuchBucket) when calling the ListObjectsV2 operation: The specified bucket does not exist", 254)
+        rows = []
+        for key in sorted(self.world.w["versions"].get(bucket, {})):
+            body = self.world.get(bucket, key) if key.startswith(prefix) else None
+            if body is not None:
+                rows.append({"Key": key, "Size": len(body)})
+        self.emit({"Contents": rows, "KeyCount": len(rows)} if rows else {"KeyCount": 0})
+
     def dynamodb__scan(self) -> None:
         table = self.opts.get("--table-name")
         if table not in (gen_text("hamh-direct-harness", "current"), gen_text("hamh-direct-harness", "legacy"), gen_text("hamh-direct-harness", QA2)):
@@ -2525,6 +2625,45 @@ class Cli:
             items.append({"SK": {"S": "AGENT#" + sess["agent"]}, "runId": {"S": sess["run"]}, "runtimeArn": {"S": sess["arn"]}, "runtimeSessionId": {"S": sess["session"]},
                           "status": {"S": sess.get("status", "running")}, **({"runtimeEndpoint": {"S": sess["endpoint"]}} if sess.get("endpoint") else {})})
         self.emit({"Items": items, "Count": len(items)})
+
+    # -- issue 1329, part c: the deploy lock item of the stage's harness table (`lock_items`: table -> the one item). The condition is judged as DynamoDB judges it
+    # (deploy_fakes.condition_holds). A table the world does not hold answers ResourceNotFoundException, as the table of a stage before its first deploy does;
+    # the scenario's `lock_item_fails` (`put-item`, `delete-item` or `all`) answers a throttle instead.
+    def lock_item_table(self, op: str) -> str:
+        table = self.opts.get("--table-name")
+        if table not in (gen_text("hamh-direct-harness", "current"), gen_text("hamh-direct-harness", "legacy"), gen_text("hamh-direct-harness", QA2)):
+            raise Refuse(f"{op} of another table")
+        if not self.world.w.get("tables", {}).get(table):
+            raise AwsError(f"An error occurred (ResourceNotFoundException) when calling the {op} operation: Requested resource not found", 254)
+        if self.world.scenario.get("lock_item_fails") in (op, "all"):
+            raise AwsError(f"An error occurred (ProvisionedThroughputExceededException) when calling the {op} operation: throughput exceeded", 254)
+        return table
+
+    def lock_item_write(self, op: str, key: dict, put: dict | None) -> None:
+        import deploy_fakes  # noqa: E402  the stand-ins share one reader of the conditions
+        table = self.lock_item_table(op)
+        if {k: key.get(k) for k in ("PK", "SK")} != {"PK": {"S": "STAGE#deploy-lock"}, "SK": {"S": "META"}}:
+            raise Refuse(f"{op} of an item other than the deploy lock item")
+        values = json.loads(self.opts.get("--expression-attribute-values") or "{}")
+        items = self.world.w.setdefault("lock_items", {})
+        cond = self.opts.get("--condition-expression")
+        if not cond:
+            raise Refuse(f"{op} of the deploy lock item without a condition")
+        if not deploy_fakes.condition_holds(cond, items.get(table), values):
+            raise AwsError(f"An error occurred (ConditionalCheckFailedException) when calling the {op} operation: The conditional request failed", 254)
+        if put is None:
+            items.pop(table, None)
+        else:
+            items[table] = put
+        self.world.w.setdefault("lock_item_writes", []).append({"op": op, "item": put})
+        self.emit({})
+
+    def dynamodb__put_item(self) -> None:
+        item = json.loads(self.opts.get("--item") or "{}")
+        self.lock_item_write("PutItem", item, item)
+
+    def dynamodb__delete_item(self) -> None:
+        self.lock_item_write("DeleteItem", json.loads(self.opts.get("--key") or "{}"), None)
 
     def stepfunctions__list_state_machines(self) -> None:
         self.emit({"stateMachines": [{"name": n, "stateMachineArn": a} for n, a in sorted(self.world.w.get("machines", {}).items())]})

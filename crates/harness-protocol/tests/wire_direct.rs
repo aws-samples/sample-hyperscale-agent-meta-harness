@@ -58,6 +58,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         max_nudges: 3,
     };
     let r = StartDirectRunRequest {
+        required_base_sha: None,
         allowed_models: Vec::new(),
         pr_into_base: None,
         // Leading and trailing whitespace and newlines are the user's: the prompt travels unchanged.

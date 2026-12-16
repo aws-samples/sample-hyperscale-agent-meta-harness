@@ -16,6 +16,12 @@ Owned by the root contract. Each script documents its inputs, outputs, and exit 
   reads the same field by the same rule and `lib/deploy.py` checks the live runtime against it; the stage setting `HAMH_RUNTIME_PLATFORM` comes before the field in both (issue 1317; `lib/deploy.py` `default_of` gives the field as the setting's default); the Rust build reads no such field. `lib/aws_target.py` also parses the optional entry `repoNames` (1 to 10 entries: a repository name, a prefix ending in `*`, or `*`) through `parse_repo_names` and `Target.repo_names`, resolves the rule through `repo_names_of` with nonempty `HAMH_REPO_NAMES` first (default `hamh-e2e-*`), matches names with `repo_name_allowed` and prints the list comma-joined through `get repoNames`. `tests/test_repo_names.py` and `infra/test/repo-names.test.ts` run the shared table `infra/test/fixtures/repo-names.json`; the Rust copies of the matcher in `crates/control-api`
   and `crates/delivery` run it too. Tests that were written against ham-acct-b02 select it explicitly, and each script has a case for the active default.
 - `lib/deploy.py` takes its deploy lock inside the try block of `deploy_lock`: a call that fails right after the create-only put, such as its tag call, still releases the lock.
+- Issue 1329, part c: the stage's API service starts a run without a Parameter Store call. `lib/deploy.py` and `setup/runner.sh` (which `setup/full.sh` uses) keep the
+  harness table item `STAGE#deploy-lock` / `META` equal to the lock parameter: each writes and deletes the parameter through one helper (`lock_put` and `lock_delete`;
+  `rn_lock_put` and `rn_lock_delete`), which reads the parameter back after a write and puts the item from SSM's answer, and deletes the item before the parameter;
+  the parameter stays. `lib/deploy.py` keeps the control-api function's variable `HAMH_STAGE_DEPLOYED` equal to the deploy-only parameters (`control_environment`, at
+  step 7, at the end of `--relabel` and after the label lowering; `DEPLOY-FAIL control-environment` when it cannot). The details are in `lib/AGENTS.md` and
+  `setup/AGENTS.md`; tests `tests/test_d1329c_deploy.py` and `tests/test_d1329c_setup.py`.
 - `dox_lint.py`: checks the DOX AGENTS.md tree; prints one line per problem and a final
   `DOX PASS` or `DOX FAIL`; exits 0 or 1.
   Package manifests nested under the `fixtures/` data root belong to fixture repositories and need

@@ -28,6 +28,7 @@ pub mod findings;
 pub mod flow;
 pub mod http;
 pub mod https;
+pub mod json_error;
 pub mod lifecycle_cmd;
 pub mod link;
 pub mod message_routes;

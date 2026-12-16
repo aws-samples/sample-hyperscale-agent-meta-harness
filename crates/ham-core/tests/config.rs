@@ -65,6 +65,7 @@ fn config_round_trips_and_holds_only_the_documented_keys() {
         default_backend: None,
         customer_content: None,
         backend: None,
+        engine: None,
         run: Some(RunTable {
             goal: Some(false),
             rules: Some(true),

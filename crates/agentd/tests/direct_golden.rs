@@ -526,6 +526,7 @@ async fn golden_silence() {
         scenario: "writes_files",
         engine_env: vec![("FAKE_ACP_SILENCE_S", "3600".into())],
         provider_silence_s: Some(1),
+        edit_cfg: Some(Box::new(|c: &mut Config| c.direct.auto_sessions_max = 0)),
         ..golden_opts()
     })
     .await;

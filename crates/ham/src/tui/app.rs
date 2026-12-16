@@ -54,7 +54,7 @@ use ham_core::agents::{AgentGroup, AgentRow, group_counts, rows};
 use ham_core::alert::{Alert, Alerts};
 use ham_core::chat::{BlockKind, ChatInputs, ChatModel, Role};
 use ham_core::command::{
-    Command, DirectArgs, EngineAction, EngineCommand, Invocation, TargetArg, parse,
+    Command, DirectArgs, EngineAction, EngineCommand, Invocation, TargetArg, parse_with_preview,
 };
 use ham_core::history::{HistoryRing, Recall, ReverseSearch};
 use ham_core::input::{InputRequest, check_text_for};
@@ -65,7 +65,7 @@ use ham_core::poll::PollPlan;
 use ham_core::registry;
 use ham_core::router::{
     ConfirmKey, ConfirmStep, RouteContext, RouteOutcome, Wait, complete, is_command_attempt,
-    prepare_argv, route,
+    prepare_argv, route, route_with_preview,
 };
 use ham_core::runfilter::{
     IndexEntry, IndexedRead, Refresh, RunRow, RunsFilter, RunsRead, select_after,
@@ -730,6 +730,9 @@ pub struct DirectSettings {
 #[derive(Clone, Debug)]
 struct Direct {
     models: &'static Models,
+    /// The list the app was made with (the default engine's): [`Direct::models`] is the list of the Engine box's engine, which differs from it only
+    /// for an engine `engine.preview` turned on, whose rows are its own.
+    base_models: &'static Models,
     settings: DirectSettings,
     /// The stage's own default model of each engine, read when the TUI started; the layer after
     /// `default_model` for a run on that engine.
@@ -898,6 +901,8 @@ pub struct App {
     pub(crate) caps: ham_core::engines::Capabilities,
     /// `default_engine` of the config file as the process read it at the start; `None` when the file sets none.
     pub(crate) file_engine: Option<String>,
+    /// Issue 524: the engines `engine.preview` of the config file turns on, as the process read them at the start; empty for none.
+    pub(crate) preview_engines: Vec<String>,
     /// The engine `/engine <name>` chose for the runs this session starts; `None` until the person chooses.
     pub(crate) session_engine: Option<&'static str>,
     /// The stage's own default engine (`defaultEngine` of `GET /v1/direct/models`, issue 1065), read when the app started; the layer after the
@@ -1159,6 +1164,7 @@ impl App {
     ) -> Self {
         let direct = Direct {
             models,
+            base_models: models,
             settings,
             stage_models: Default::default(),
             started_stage_models: Default::default(),
@@ -1193,6 +1199,7 @@ impl App {
             update: update_notice::UpdateState::default(),
             caps: ham_core::engines::Capabilities::unknown(),
             file_engine: None,
+            preview_engines: Vec::new(),
             stage_engine: None,
             started_stage_engine: None,
             session_engine: None,
@@ -2153,6 +2160,17 @@ impl App {
         self.copy_limit
     }
 
+    /// Issue 524: the engines `engine.preview` of the config file turns on, which the Engine box, `/engine` and the start of the New run screen
+    /// offer next to the engines a person can choose.
+    pub fn set_preview_engines(&mut self, ids: Vec<String>) {
+        self.preview_engines = ids;
+    }
+
+    /// The engines the New run screen and `/engine` offer: the available ones and those `engine.preview` turns on.
+    pub(crate) fn offered_engines(&self) -> Vec<&'static ham_core::engines::Engine> {
+        ham_core::engines::available_with(&self.preview_engines)
+    }
+
     /// The copy limit in bytes (`ui.copy_limit_kib`); it applies to the next copy.
     pub fn set_copy_limit(&mut self, bytes: usize) {
         self.copy_limit = bytes;
@@ -2788,6 +2806,7 @@ impl App {
         self.screen = Screen::Composer;
         // The composer lists the compiled-in models: nothing to load. The engine comes first: the stage's default model is the default engine's.
         self.composer.engine = self.initial_engine_pick();
+        self.sync_composer_models();
         self.composer.direct = initial_pick(&self.direct, self.composer_stage_model());
         let c = &mut self.composer;
         c.focus = Field::Prompt;
@@ -2833,9 +2852,25 @@ impl App {
     /// After the stage's model arrives or the Engine box moves: a Model field that still shows the user's default moves to the default for that
     /// engine; a model picked by hand stays.
     fn repick_default_model(&mut self) {
-        if matches!(self.composer.direct.source, PickSource::Default(_)) {
+        // Issue 524: a move to or from an engine with a list of its own picks again in that list, whatever was picked before.
+        if self.sync_composer_models()
+            || matches!(self.composer.direct.source, PickSource::Default(_))
+        {
             self.composer.direct = initial_pick(&self.direct, self.composer_stage_model());
         }
+    }
+
+    /// Issue 524: the Model list of the New run screen is the list of its Engine box's engine when that engine is one `engine.preview` turned on
+    /// (its rows are its own), else the list the app was made with. True when the list changed.
+    fn sync_composer_models(&mut self) -> bool {
+        let own = ham_core::engines::find(self.composer.engine.id)
+            .filter(|e| ham_core::engines::is_preview(e.id, &self.preview_engines))
+            .and_then(|e| harness_protocol::common::Engine::new(e.id).ok())
+            .and_then(|e| ham_core::models::builtin_catalog().for_engine(e));
+        let want = own.unwrap_or(self.direct.base_models);
+        let changed = !std::ptr::eq(want, self.direct.models);
+        self.direct.models = want;
+        changed
     }
 
     /// Tells the screen the `default_engine` of the config file, read at the start. A word that is no engine is ignored here; the start refuses it
@@ -2871,10 +2906,11 @@ impl App {
         self.session_engine
             .and_then(ham_core::engines::find)
             .or_else(|| {
-                ham_core::engines::resolve_with_stage(
+                ham_core::engines::resolve_with_preview(
                     None,
                     self.file_engine.as_deref(),
                     self.stage_engine.as_deref(),
+                    &self.preview_engines,
                 )
                 .ok()
                 .map(|(e, _)| e)
@@ -2906,7 +2942,7 @@ impl App {
 
     /// Moves the composer's engine to the next (or previous) engine a person can choose, wrapping at the ends.
     fn pick_engine(&mut self, forward: bool) {
-        let all = ham_core::engines::available();
+        let all = self.offered_engines();
         let n = all.len();
         if n < 2 {
             return;
@@ -2933,12 +2969,16 @@ impl App {
         self.clear_chat();
         let wanted = match args {
             [] => None,
-            [word] => match ham_core::engines::choose(word) {
+            [word] => match ham_core::engines::choose_with(word, &self.preview_engines) {
                 Ok(e) => Some(e),
                 Err(e) => {
+                    // Issue 524: the refusal of an engine on its way names the setting that turns it on.
                     self.panel = Some(Panel::not_run(
                         "ham /engine",
-                        &format!("{e}\nusage: /engine [<name>]"),
+                        &format!(
+                            "{}\nusage: /engine [<name>]",
+                            ham_core::engines::refusal_words(&e)
+                        ),
                     ));
                     return vec![];
                 }
@@ -2962,10 +3002,11 @@ impl App {
         // stage's engine is not the built-in one, else the default as before (`default_engine` of the file, or the built-in engine).
         let from_stage = self.session_engine.is_none()
             && matches!(
-                ham_core::engines::resolve_with_stage(
+                ham_core::engines::resolve_with_preview(
                     None,
                     self.file_engine.as_deref(),
                     self.stage_engine.as_deref(),
+                    &self.preview_engines,
                 ),
                 Ok((_, ham_core::engines::Layer::Stage))
             );
@@ -2981,12 +3022,17 @@ impl App {
             },
             ham_core::engines::choices_text()
         );
+        if ham_core::engines::is_preview(now.id, &self.preview_engines) {
+            text.push('\n');
+            text.push_str(&now.say(ham_core::engines::PREVIEW_LINE));
+        }
         if wanted.is_some() && self.screen == Screen::Composer {
             self.composer.engine = self.initial_engine_pick();
             self.repick_default_model();
             text.push_str("\nThe New run screen shows it now.");
         }
-        self.panel = Some(Panel::info("Engine", &text));
+        // Sentences: the preview line is longer than a narrow panel, so the lines wrap and stay whole.
+        self.panel = Some(Panel::note("Engine", &text));
         vec![]
     }
 
@@ -4163,7 +4209,8 @@ impl App {
             focused_run: self.focused_run().map(str::to_string),
             tainted: self.draft_is_tainted(),
         };
-        let outcome = route(text, &ctx);
+        // Issue 524: the line is read with the engines `engine.preview` turns on, as the shell reads it.
+        let outcome = route_with_preview(text, &ctx, &self.preview_engines);
         self.outcome_effects(outcome)
     }
 
@@ -4527,6 +4574,20 @@ impl App {
     /// The New run form with the values of a start line typed in the box. Nothing starts: the form's own Ctrl-S does that.
     fn open_composer_with(&mut self, args: &DirectArgs) -> Vec<Effect> {
         let effects = self.open_composer();
+        if let Some(e) = args
+            .engine
+            .as_deref()
+            .and_then(|w| ham_core::engines::choose_with(w, &self.preview_engines).ok())
+        {
+            self.composer.engine = EnginePick {
+                id: e.id,
+                chosen: true,
+            };
+            // Issue 524: a preview engine's own rows are the Model list.
+            if self.sync_composer_models() {
+                self.composer.direct = initial_pick(&self.direct, self.composer_stage_model());
+            }
+        }
         let models = self.direct.models;
         let c = &mut self.composer;
         c.prompt.set_text(&args.prompt);
@@ -4543,16 +4604,6 @@ impl App {
         }
         c.base.set_text(args.base.as_deref().unwrap_or(""));
         c.options.set_text(&option_text(args));
-        if let Some(e) = args
-            .engine
-            .as_deref()
-            .and_then(|w| ham_core::engines::choose(w).ok())
-        {
-            c.engine = EnginePick {
-                id: e.id,
-                chosen: true,
-            };
-        }
         if let Some(m) = &args.model {
             match ham_core::models::resolve_given(models, m) {
                 Ok(r) => {
@@ -5437,12 +5488,17 @@ impl App {
         argv.extend(["--direct".to_string(), "--model".to_string(), model]);
         // The engine goes into the start when the person chose one, and when the box shows the stage's own default engine (issue 1065), which the
         // start does not read for itself: the file's `default_engine` decides otherwise, at the start.
-        let alone = ham_core::engines::resolve(None, self.file_engine.as_deref())
-            .map_or(ham_core::engines::default_engine().id, |(e, _)| e.id);
+        let alone = ham_core::engines::resolve_with_preview(
+            None,
+            self.file_engine.as_deref(),
+            None,
+            &self.preview_engines,
+        )
+        .map_or(ham_core::engines::default_engine().id, |(e, _)| e.id);
         if self.composer.engine.chosen || self.composer.engine.id != alone {
             argv.extend(["--engine".to_string(), self.composer.engine.id.to_string()]);
         }
-        match parse(&argv) {
+        match parse_with_preview(&argv, &self.preview_engines) {
             Ok(inv) => match inv.command {
                 Command::StartDirect(mut args) => {
                     let d = &self.direct;
@@ -5693,6 +5749,13 @@ impl App {
                 self.name_started(&r.run_id);
                 self.engine_started(&r.run_id);
                 let effects = self.open_run(&r.run_id);
+                // Issue 524: a start on an engine that `engine.preview` turned on says so.
+                if let Some(e) = self
+                    .engine_started_on(&r.run_id)
+                    .filter(|e| ham_core::engines::is_preview(e.id, &self.preview_engines))
+                {
+                    self.say(&e.say(ham_core::engines::PREVIEW_LINE));
+                }
                 // The line of prompt help for this start: the helper failed, or the stage has no prompt help yet.
                 if let Some(line) = self.help_line.take() {
                     self.say(&line);
@@ -6491,7 +6554,8 @@ impl App {
 
     /// `s` on the Runs list and `/settings`: the Settings screen opens over this one and asks for the file; Esc comes back.
     fn open_settings(&mut self) -> Vec<Effect> {
-        self.settings.open(self.screen, self.direct.models);
+        // The built-in list: a composer left on a preview engine holds that engine's rows, which `default_model` does not take.
+        self.settings.open(self.screen, self.direct.base_models);
         self.screen = Screen::Settings;
         vec![Effect::Settings(settings::Job::Load)]
     }
@@ -6513,7 +6577,8 @@ impl App {
     }
 
     /// The answer of the Settings screen's work. A key it wrote that the running app reads takes effect now: the bell and the notification,
-    /// the model and the repository the next composer opens with. The rest apply to the next run or after a restart, as their rows say.
+    /// the model and the repository the next composer opens with, and `engine.preview` and `default_engine` for the Engine box, `/engine` and
+    /// the composer. The rest apply to the next run or after a restart, as their rows say.
     fn settings_done(&mut self, done: settings::Done) -> Vec<Effect> {
         let Some(key) = self.settings.done(done) else {
             return vec![];
@@ -6532,6 +6597,7 @@ impl App {
         let snap_help = snap.prompt_help;
         let (model, repo) = (snap.default_model.clone(), snap.default_repo.clone());
         let engine = snap.default_engine.clone();
+        let preview = snap.preview_engines.clone();
         match key {
             SettingKey::UiNotify => self.set_notify(notify),
             SettingKey::UiBell => self.set_bell(bell),
@@ -6539,8 +6605,10 @@ impl App {
             SettingKey::UiMascot => self.head = Head::for_mode(mascot, self.env_look),
             SettingKey::UiMascotMotion => self.set_mascot_motion(snap_motion),
             SettingKey::DefaultModel => self.direct.settings.prefs.config = model,
-            SettingKey::DefaultEngine => {
-                self.file_engine = engine;
+            // Issue 524: `engine.preview` and `default_engine` reach the Engine box, `/engine` and the composer now, as a restart would.
+            SettingKey::DefaultEngine | SettingKey::EnginePreview => {
+                self.set_preview_engines(preview);
+                self.set_default_engine(engine.as_deref());
                 if !self.composer.engine.chosen {
                     self.composer.engine = self.initial_engine_pick();
                     self.repick_default_model();

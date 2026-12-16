@@ -279,7 +279,8 @@ pub(crate) async fn touch_index<S, T, M, R, B, P>(
 }
 
 /// Issue 1235: [`touch_index`] for an end that knows its outcome: beside the label it records the outcome word (`outcomeCode`) and the
-/// goal loop's stop (`goalStop`), or takes an earlier stop off when this end has none.
+/// goal loop's stop (`goalStop`), or takes an earlier stop off when this end has none. Issue 1362: the same for the model a run that
+/// switched ended on and its switch count (`endedOnModelId`, `modelSwitches`).
 pub(crate) async fn touch_index_end<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run: &harness_protocol::store::RunItem,
@@ -288,19 +289,24 @@ pub(crate) async fn touch_index_end<S, T, M, R, B, P>(
     code: Option<(
         DirectOutcome,
         Option<&harness_protocol::direct::DirectGoalStop>,
+        Option<&crate::plan_delivery::EndedOn>,
     )>,
     at_ms: u64,
 ) where
     S: Store,
 {
     let at = dispatcher::items::rfc3339(at_ms / 1000);
-    let (word, stop) = match code {
-        Some((o, stop)) => (Some(o.as_str()), stop),
-        None => (None, None),
+    let (word, stop, ended_on) = match code {
+        Some((o, stop, ended_on)) => (
+            Some(o.as_str()),
+            stop,
+            ended_on.map(|e| (e.model_id.as_str(), e.switches)),
+        ),
+        None => (None, None, None),
     };
     if let Err(e) = deps
         .store
-        .touch_run_index_end(run, outcome, &at, provider_detail, word, stop)
+        .touch_run_index_ended_on(run, outcome, &at, provider_detail, word, stop, ended_on)
         .await
     {
         println!(
@@ -970,7 +976,11 @@ where
         &run,
         Some(plan.label.as_str()),
         provider_detail(stop.as_ref(), plan).as_deref(),
-        Some((plan.outcome, plan.goal_stop.as_ref())),
+        Some((
+            plan.outcome,
+            plan.goal_stop.as_ref(),
+            plan.ended_on.as_ref(),
+        )),
         ms,
     )
     .await;
@@ -1485,12 +1495,16 @@ where
         .put_event(&events::run_blocked(run_id, ms, engine, outcome, detail))
         .await?;
     // Issue 1235: the outcome word goes beside the label; a blocked run delivered nothing, so it names no stop (an earlier one is taken off).
+    // Issue 1362: the model the run ended on, when the plan names it (a plan made before the member names none).
+    let ended_on: Option<crate::plan_delivery::EndedOn> = plan
+        .and_then(|p| p.get("endedOn"))
+        .and_then(|e| serde_json::from_value(e.clone()).ok());
     touch_index_end(
         deps,
         &run,
         label.as_deref(),
         None,
-        outcome.map(|o| (o, None)),
+        outcome.map(|o| (o, None, ended_on.as_ref())),
         ms,
     )
     .await;

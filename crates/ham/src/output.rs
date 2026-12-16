@@ -15,6 +15,7 @@
 
 use std::fmt::Display;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Standard output or standard error.
@@ -37,6 +38,9 @@ pub struct Output {
     chunks: Mutex<Vec<Chunk>>,
     bearer: Mutex<Option<String>>,
     live: bool,
+    /// Issue 1367: whether an error of the command is also one JSON object on standard output (the command asked for `--json`;
+    /// `crate::json_error::write`).
+    json_errors: AtomicBool,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -50,6 +54,7 @@ impl Output {
             chunks: Mutex::new(Vec::new()),
             bearer: Mutex::new(None),
             live: false,
+            json_errors: AtomicBool::new(false),
         }
     }
 
@@ -116,6 +121,16 @@ impl Output {
             self.out_line(panel_text);
             *locked(&self.bearer) = Some(secret.to_string());
         }
+    }
+
+    /// Issue 1367: an error of the command is also one JSON object on standard output when `on` (the command's `--json`).
+    pub fn set_json_errors(&self, on: bool) {
+        self.json_errors.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether an error of the command is also one JSON object on standard output ([`Output::set_json_errors`]).
+    pub fn json_errors(&self) -> bool {
+        self.json_errors.load(Ordering::Relaxed)
     }
 
     /// A writer onto one stream, for the functions that take a `std::io::Write`.

@@ -118,7 +118,7 @@ fn the_first_new_key_opens_the_door_once_and_unset_returns_the_original_bytes() 
 
 #[test]
 fn every_key_sets_and_unsets_back_to_the_bytes_before_it() {
-    let values: [(&str, &str); 71] = [
+    let values: [(&str, &str); 72] = [
         (
             "api_endpoint",
             "https://x.execute-api.us-east-1.amazonaws.com/direct",
@@ -193,6 +193,7 @@ fn every_key_sets_and_unsets_back_to_the_bytes_before_it() {
         ("run.allowed_models", "us.anthropic.claude-opus-5-5"),
         ("run.delivery_workflow_files", "on"),
         ("run.silence_minutes", "60"),
+        ("engine.preview", "codex"),
     ];
     // `run.copy_every_seconds` is not in the list: it cannot be set beside `run.copy_every_minutes` (tests/b823_copy_seconds_key.rs).
     assert_eq!(values.len() + 1, KEYS.len());
@@ -369,7 +370,7 @@ fn a_bad_key_a_bad_value_and_a_hostile_value_change_nothing() {
         panic!("an unknown key");
     };
     assert_eq!(key, "nokey");
-    assert!(known.contains(&"run.goal".to_string()) && known.len() == 72);
+    assert!(known.contains(&"run.goal".to_string()) && known.len() == 73);
     assert!(matches!(
         plan_unset(OWNER, "nokey"),
         Err(PlanError::Config(ConfigError::UnknownKey { .. }))

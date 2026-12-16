@@ -264,6 +264,7 @@ async fn a_second_silence_asks_and_a_fresh_session_restarts_the_process() {
         ],
     );
     o.provider_silence_s = Some(1);
+    o.edit_cfg = tuned(|c| c.direct.auto_sessions_max = 0);
     let d = Direct::start(o).await;
     d.aws.instruct_on(
         "needs-input",

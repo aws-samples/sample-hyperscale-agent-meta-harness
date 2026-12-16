@@ -3,7 +3,8 @@
 
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{
-    DirectAttempt, DirectOutcome, DirectReview, DirectSummary, DirectSwitch, REVIEW_RAN, head_chars,
+    DirectAttempt, DirectOutcome, DirectReview, DirectSummary, DirectSwitch, REVIEW_RAN,
+    TestReportStatus, TestReportSummary, head_chars,
 };
 
 /// CodeCommit limits (`delivery::checks`): a title of 150 characters, a description or comment of 10,240.
@@ -467,26 +468,71 @@ pub fn description(f: &PrFacts<'_>) -> String {
     description_with(f, false)
 }
 
-/// The closing sentence of the description when a clean-checkout test report exists. The harness then ran the repository's own
-/// test commands and recorded what they did, so "nothing was checked" would be wrong; it still made no judgment of the work.
-fn with_report_closing(name: &str) -> String {
-    format!(
-        "The harness made no judgment of the work. The zip carries what {name} reported and the clean-checkout test report (EVIDENCE.md); a comment below gives the report's result."
-    )
+/// What the pull request says about the clean-checkout test report (issue 1373): the description's closing, the report comment and the
+/// switch comment all read this one choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportCase {
+    /// No report, or the user switched it off: the pull request names none.
+    NoReport,
+    /// The report was made (`ran`, `timed_out`): the repository's own test commands ran in a clean checkout of the head.
+    Made,
+    /// The report was not made (`not_run`, `no_command`): no test command ran, and the summary's sentence says why.
+    NotMade,
 }
 
-/// [`description`], with the closing sentence for a run that has a clean-checkout test report when `with_report` is set. Issue 1131: when
-/// the description of a run that switched would pass [`PR_DESCRIPTION_MAX_CHARS`], the paragraph about the switches gives up its end
-/// first, so that the closing sentence stays.
+impl ReportCase {
+    /// The case of the summary `plan-delivery` puts in the evidence.
+    pub fn of(report: Option<&TestReportSummary>) -> Self {
+        match report.map(|s| s.status) {
+            None | Some(TestReportStatus::Off) => Self::NoReport,
+            Some(TestReportStatus::Ran | TestReportStatus::TimedOut) => Self::Made,
+            Some(TestReportStatus::NotRun | TestReportStatus::NoCommand) => Self::NotMade,
+        }
+    }
+
+    /// The case of the older `with_report` flag: a report, or none.
+    fn of_flag(with_report: bool) -> Self {
+        if with_report {
+            Self::Made
+        } else {
+            Self::NoReport
+        }
+    }
+}
+
+/// The closing sentence of the description. With a report that was made the harness ran the repository's own test commands and
+/// recorded what they did, so "nothing was checked" would be wrong; it still made no judgment of the work. With a report that was not made
+/// (issue 1373) nothing ran, the zip holds no report of test commands, and the report comment says why.
+fn closing(name: &str, report: ReportCase) -> String {
+    match report {
+        ReportCase::Made => format!(
+            "The harness made no judgment of the work. The zip carries what {name} reported and the clean-checkout test report (EVIDENCE.md); a comment below gives the report's result."
+        ),
+        ReportCase::NotMade => format!(
+            "Nothing in this pull request was checked by the harness. The zip carries what {name} reported (EVIDENCE.md); no clean-checkout test report was made, and a comment below says why."
+        ),
+        ReportCase::NoReport => format!(
+            "Nothing in this pull request was checked by the harness. The zip carries what {name} reported (EVIDENCE.md)."
+        ),
+    }
+}
+
+/// [`description`], with the closing sentence for a run that has a clean-checkout test report when `with_report` is set.
 pub fn description_with(f: &PrFacts<'_>, with_report: bool) -> String {
-    let whole = description_parts(f, with_report, usize::MAX);
+    description_for(f, ReportCase::of_flag(with_report))
+}
+
+/// [`description`], with the closing sentence of `report`. Issue 1131: when the description of a run that switched would pass
+/// [`PR_DESCRIPTION_MAX_CHARS`], the paragraph about the switches gives up its end first, so that the closing sentence stays.
+pub fn description_for(f: &PrFacts<'_>, report: ReportCase) -> String {
+    let whole = description_parts(f, report, usize::MAX);
     if whole.chars().count() <= PR_DESCRIPTION_MAX_CHARS {
         return whole;
     }
-    let without = description_parts(f, with_report, 0).chars().count();
+    let without = description_parts(f, report, 0).chars().count();
     let room = PR_DESCRIPTION_MAX_CHARS.saturating_sub(without);
     head_chars(
-        &description_parts(f, with_report, room),
+        &description_parts(f, report, room),
         PR_DESCRIPTION_MAX_CHARS,
     )
     .to_string()
@@ -497,9 +543,14 @@ pub fn description_with(f: &PrFacts<'_>, with_report: bool) -> String {
 /// heading says why it is there; the paragraph follows as the description would have held it, cut only at [`COMMENT_MAX_CHARS`] (a
 /// paragraph of the longest record the summary allows is shorter).
 pub fn switch_comment(f: &PrFacts<'_>, with_report: bool) -> Option<String> {
+    switch_comment_for(f, ReportCase::of_flag(with_report))
+}
+
+/// [`switch_comment`] beside the description of [`description_for`] with `report`.
+pub fn switch_comment_for(f: &PrFacts<'_>, report: ReportCase) -> Option<String> {
     let s = f.switched.as_ref()?;
     let p = switch_paragraph(s);
-    if description_with(f, with_report).contains(&p) {
+    if description_for(f, report).contains(&p) {
         return None;
     }
     let body = format!(
@@ -509,7 +560,7 @@ pub fn switch_comment(f: &PrFacts<'_>, with_report: bool) -> Option<String> {
 }
 
 /// The description before its cut, with at most `switch_room` characters for the paragraph about the switches.
-fn description_parts(f: &PrFacts<'_>, with_report: bool, switch_room: usize) -> String {
+fn description_parts(f: &PrFacts<'_>, report: ReportCase, switch_room: usize) -> String {
     let name = f.engine.display_name();
     let mut out = String::new();
     out.push_str(&f.outcome.label_for_engine(f.engine, f.detail));
@@ -633,13 +684,7 @@ fn description_parts(f: &PrFacts<'_>, with_report: bool, switch_room: usize) -> 
         out.push_str(&records_sentence(c));
     }
     out.push_str("\n\n");
-    out.push_str(&if with_report {
-        with_report_closing(name)
-    } else {
-        format!(
-            "Nothing in this pull request was checked by the harness. The zip carries what {name} reported (EVIDENCE.md)."
-        )
-    });
+    out.push_str(&closing(name, report));
     out
 }
 
@@ -730,6 +775,18 @@ pub fn comments_for_run(
     message: Option<&str>,
     report: Option<&str>,
 ) -> Vec<String> {
+    comments_for_case(engine, before, message, report, ReportCase::Made)
+}
+
+/// [`comments_for_run`], with the report comment of `case` (issue 1373): the sentence `report` of a report that was not made
+/// ([`ReportCase::NotMade`]) stands alone, with no line about what the test commands did.
+pub fn comments_for_case(
+    engine: Engine,
+    before: Option<&str>,
+    message: Option<&str>,
+    report: Option<&str>,
+    case: ReportCase,
+) -> Vec<String> {
     let name = engine.display_name();
     let mut out = Vec::new();
     match before.map(str::trim).filter(|m| !m.is_empty()) {
@@ -757,7 +814,7 @@ pub fn comments_for_run(
         }
     }
     if let Some(sentence) = report {
-        out.push(report_comment(sentence));
+        out.push(report_comment(sentence, case));
     }
     out
 }
@@ -767,10 +824,15 @@ pub fn comments_for(engine: Engine, message: Option<&str>, report: Option<&str>)
     comments_for_run(engine, None, message, report)
 }
 
-/// The comment with the sentence of the clean-checkout test report.
-fn report_comment(sentence: &str) -> String {
-    let body = format!(
-        "Clean-checkout test report: {sentence}\nIt records what the repository's own test commands did in a clean checkout of this head. It does not say the tests are meaningful."
-    );
+/// The comment with the sentence of the clean-checkout test report; the line about what the test commands did only for a report that was
+/// made (issue 1373).
+fn report_comment(sentence: &str, case: ReportCase) -> String {
+    let body = if case == ReportCase::NotMade {
+        format!("Clean-checkout test report: {sentence}")
+    } else {
+        format!(
+            "Clean-checkout test report: {sentence}\nIt records what the repository's own test commands did in a clean checkout of this head. It does not say the tests are meaningful."
+        )
+    };
     head_chars(&body, COMMENT_MAX_CHARS).to_string()
 }

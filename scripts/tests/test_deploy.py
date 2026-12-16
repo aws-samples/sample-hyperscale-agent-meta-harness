@@ -116,7 +116,7 @@ sys.dont_write_bytecode = True
 # The folder of deploy_fakes.py: FAKE_FIXTURE_DIR when the caller sets it, else the tests folder that DeployCase.setUp writes in (a Deployer that a test
 # drives in its own process runs this fake without the variable).
 sys.path.insert(0, os.environ.get("FAKE_FIXTURE_DIR") or "__FIXTURE_DIR__")
-from deploy_fakes import apply_fake_aws_control, write_control_endpoint
+from deploy_fakes import apply_fake_aws_control, condition_holds, write_control_endpoint
 st = os.environ["FAKE_STATE"]
 args = sys.argv[1:]
 with open(os.path.join(st, "aws.log"), "a") as f:
@@ -327,8 +327,10 @@ if (svc, op) == ("dynamodb", "get-item"):
             item["runtimeVersion"] = {"S": pin["version"]}
         # Issue 1247 review: the image protocol run-session records beside a `v<N>` pin is the protocol parameter of version N of the run's runtime
         # (`session_image`), never a value the test writes: the parameter as the stage's deploys left it in the parameter store.
+        # Issue 1383: `"recorded": false` is a run whose sessions a release before the member ran (5.54): its Run item names no imageProtocol, whatever
+        # the parameter store holds.
         version = re.fullmatch(r"v([0-9]+)", pin.get("endpoint") or "")
-        if version:
+        if version and pin.get("recorded", True):
             stage = arg("--table-name")[len("hamh-"):-len("-harness")]
             agents = json.loads(read("agents.json")) if has("agents.json") else {}
             slug = "worker-python-instances" if agents.get(run) == "instances" else "worker-python"
@@ -395,11 +397,19 @@ if (svc, op) == ("ssm", "put-parameter"):
             return ("An error occurred (ParameterAlreadyExists) when calling the PutParameter operation: The parameter already exists. To overwrite this value, "
                     "set the overwrite option in the request to true.")
         d[arg("--name")] = arg("--value")
+        # Issue 1329, part c: the Version and the LastModifiedDate SSM keeps for each parameter (ssm-meta.json; a parameter it does not know is version 1, written now)
+        meta = json.load(open(os.path.join(st, "ssm-meta.json"))) if has("ssm-meta.json") else {}
+        prev = meta.get(arg("--name"), {}).get("version", 1 if arg("--name") in d else 0) if "--overwrite" in args else 0
+        meta[arg("--name")] = {"version": prev + 1, "at": time.time() + float(os.environ.get("FAKE_SSM_CLOCK_SKEW_S", "0"))}
+        json.dump(meta, open(os.path.join(st, "ssm-meta.json"), "w"))
     ssm_edit(put)
 if (svc, op) == ("ssm", "delete-parameter"):
     def delete(d):
         if arg("--name") not in d: return "An error occurred (ParameterNotFound) when calling the DeleteParameter operation: "
         d.pop(arg("--name"))
+        meta = json.load(open(os.path.join(st, "ssm-meta.json"))) if has("ssm-meta.json") else {}
+        meta.pop(arg("--name"), None)
+        json.dump(meta, open(os.path.join(st, "ssm-meta.json"), "w"))
     ssm_edit(delete)
 if (svc, op) == ("ssm", "get-parameter") and arg("--name") == "/cdk-bootstrap/hnb659fds/version":
     # The account's CDK bootstrap: FAKE_BOOTSTRAP_VERSION (default 32; `none`: never bootstrapped), or the
@@ -411,7 +421,10 @@ if (svc, op) == ("ssm", "get-parameter"):
     p = os.path.join(st, "ssm.json")
     d = json.load(open(p)) if os.path.exists(p) else {}
     if arg("--name") not in d: fail("An error occurred (ParameterNotFound) when calling the GetParameter operation")
-    out({"Parameter": {"Name": arg("--name"), "Value": d[arg("--name")]}})
+    meta = (json.load(open(os.path.join(st, "ssm-meta.json"))) if has("ssm-meta.json") else {}).get(arg("--name")) or {"version": 1, "at": time.time()}
+    # The CLI prints LastModifiedDate as ISO 8601, or as Unix seconds with `cli_timestamp_format = wire` (FAKE_CLI_TIMESTAMP=wire)
+    at = meta["at"] if os.environ.get("FAKE_CLI_TIMESTAMP") == "wire" else time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(meta["at"])) + ".123000+00:00"
+    out({"Parameter": {"Name": arg("--name"), "Value": d[arg("--name")], "Version": meta["version"], "LastModifiedDate": at}})
 if (svc, op) == ("ssm", "add-tags-to-resource"):
     # FAKE_TAG_FAIL: the tag call on that parameter fails, as a throttled call does right after a create
     if arg("--resource-id") == os.environ.get("FAKE_TAG_FAIL"):
@@ -432,12 +445,106 @@ if (svc, op) == ("bedrock", "get-model-invocation-logging-configuration"):
     sys.exit(0)
 if (svc, op) == ("bedrock", "put-model-invocation-logging-configuration"):
     open(os.path.join(st, "logging.json"), "w").write(arg("--logging-config")); sys.exit(0)
+if (svc, op) == ("s3api", "list-objects-v2") and "-harness-" in (arg("--bucket") or ""):
+    # Issue 1383: a listing of the stage bucket under --prefix (the records a run's worker wrote), from the store the fake s3 calls keep. The CLI prints nothing
+    # for a listing that finds no object.
+    store = os.path.join(st, "s3")
+    head = f"s3://{arg('--bucket')}/"
+    want = (head + (arg("--prefix") or "")).replace("/", "|")
+    names = sorted(n for n in (os.listdir(store) if os.path.isdir(store) else []) if n.startswith(want) and not n.endswith(".meta"))
+    if not names: sys.exit(0)
+    out({"Contents": [{"Key": n.replace("|", "/")[len(head):], "Size": os.path.getsize(os.path.join(store, n))} for n in names]})
 if (svc, op) == ("s3api", "list-objects-v2"):
     # The Go module store. FAKE_GOMOD: `objects` (default), `empty` (the CLI prints nothing for an empty bucket) or `denied`.
     mode = os.environ.get("FAKE_GOMOD", "objects")
     if mode == "denied": fail("An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied")
     if mode == "empty": sys.exit(0)
     out({"Contents": [{"Key": "_manifests/2026-10-14T00:00:00Z-x.json", "Size": 1}]})
+# Issue 1329, part c: the deploy lock item of the stage's harness table (dynamo-items.json: table -> the one item, PK STAGE#deploy-lock / SK META) and the
+# environment of the control-api function (lambda-env.json: {"Variables": ..., "RevisionId": n}). FAKE_TABLE: present (the default), absent, or after-data (the
+# table exists once the data stack was deployed); FAKE_FUNCTION: present (the default), absent, or after-control. FAKE_ITEM_FAILS: put or delete fails with a
+# throttle; FAKE_ITEM_HANGS: put sleeps that many seconds before it answers. FAKE_LAMBDA_PRECONDITION=<n>: the first n updates find another writer's revision
+# (PreconditionFailedException, and that writer's variable OTHER_WRITER appears); FAKE_LAMBDA_FAILS=1: every update is refused; FAKE_LAMBDA_PAD=<n>: the
+# function starts with a variable PAD of n bytes.
+def table_exists(table):
+    mode = os.environ.get("FAKE_TABLE", "present")
+    stage = table[len("hamh-"):-len("-harness")]
+    return mode == "present" or (mode == "after-data" and has(f"stack-hamh-{stage}-data"))
+def items_edit(change):
+    import fcntl
+    p = os.path.join(st, "dynamo-items.json")
+    with open(os.path.join(st, "dynamo-guard.lock"), "w") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        d = json.load(open(p)) if os.path.exists(p) else {}
+        err = change(d)
+        if err is None:
+            json.dump(d, open(p, "w"))
+    if err is not None: fail(err)
+    out({})
+if (svc, op) in (("dynamodb", "put-item"), ("dynamodb", "delete-item")):
+    table = arg("--table-name")
+    if not table_exists(table):
+        fail(f"An error occurred (ResourceNotFoundException) when calling the {'PutItem' if op == 'put-item' else 'DeleteItem'} operation: Requested resource not found")
+    if os.environ.get("FAKE_ITEM_FAILS") in (op, "all"):
+        fail("An error occurred (ProvisionedThroughputExceededException) when calling the PutItem operation: throughput exceeded")
+    if op == "put-item" and os.environ.get("FAKE_ITEM_HANGS"):
+        time.sleep(float(os.environ["FAKE_ITEM_HANGS"]))
+    key = json.loads(arg("--item") if op == "put-item" else arg("--key"))
+    if {k: key[k] for k in ("PK", "SK")} != {"PK": {"S": "STAGE#deploy-lock"}, "SK": {"S": "META"}}:
+        fail("fake aws: a write of an item other than the deploy lock item", 3)
+    values = json.loads(arg("--expression-attribute-values") or "{}")
+    def change(d):
+        held = d.get(table)
+        if not condition_holds(arg("--condition-expression") or "attribute_not_exists(PK) OR attribute_exists(PK)", held, values):
+            return f"An error occurred (ConditionalCheckFailedException) when calling the {'PutItem' if op == 'put-item' else 'DeleteItem'} operation: The conditional request failed"
+        if op == "put-item":
+            d[table] = key
+        else:
+            d.pop(table, None)
+        open(os.path.join(st, "item-writes.log"), "a").write(json.dumps({"op": op, "table": table, "item": key if op == "put-item" else None, "n": time.time_ns()}) + "\n")
+    items_edit(change)
+def function_exists():
+    mode = os.environ.get("FAKE_FUNCTION", "present")
+    return mode == "present" or (mode == "after-control" and any(n.startswith("stack-hamh-") and n.endswith("-control") for n in os.listdir(st)))
+def function_state():
+    p = os.path.join(st, "lambda-env.json")
+    if os.path.exists(p):
+        return json.load(open(p))
+    variables = {"TABLE_NAME": "hamh-direct-harness", "DEPLOYMENT_PARAMETER_PREFIX": "/hamh/direct"}
+    if os.environ.get("FAKE_LAMBDA_PAD"):
+        variables["PAD"] = "x" * int(os.environ["FAKE_LAMBDA_PAD"])
+    return {"Variables": variables, "RevisionId": 1}
+if svc == "lambda" and op in ("get-function-configuration", "update-function-configuration", "wait"):
+    name = arg("--function-name")
+    if not name or not name.endswith("-control-api"):
+        fail("fake aws: a Lambda call of another function", 3)
+    if op == "wait" and args[2:3] != ["function-updated"]:
+        fail("fake aws: lambda wait " + " ".join(args[2:3]), 3)
+    if not function_exists():
+        if op == "wait":
+            fail("Waiter FunctionUpdated failed: An error occurred (ResourceNotFoundException): Function not found: " + name, 255)
+        fail("An error occurred (ResourceNotFoundException) when calling the GetFunctionConfiguration operation: Function not found: " + name)
+    state = function_state()
+    if op == "wait":
+        sys.exit(0)
+    if op == "get-function-configuration":
+        out({"FunctionName": name, "Environment": {"Variables": state["Variables"]}, "RevisionId": str(state["RevisionId"])})
+    if os.environ.get("FAKE_LAMBDA_FAILS") == "1":
+        fail("An error occurred (AccessDeniedException) when calling the UpdateFunctionConfiguration operation: not authorized")
+    moved = int(os.environ.get("FAKE_LAMBDA_PRECONDITION", "0"))
+    seen = int(read("lambda-preconditions")) if has("lambda-preconditions") else 0
+    if seen < moved:
+        open(os.path.join(st, "lambda-preconditions"), "w").write(str(seen + 1))
+        state["Variables"]["OTHER_WRITER"] = str(seen + 1)
+        state["RevisionId"] += 1
+        json.dump(state, open(os.path.join(st, "lambda-env.json"), "w"))
+        fail("An error occurred (PreconditionFailedException) when calling the UpdateFunctionConfiguration operation: The Revision Id provided does not match")
+    if arg("--revision-id") != str(state["RevisionId"]):
+        fail("An error occurred (PreconditionFailedException) when calling the UpdateFunctionConfiguration operation: The Revision Id provided does not match")
+    state = {"Variables": json.loads(arg("--environment"))["Variables"], "RevisionId": state["RevisionId"] + 1}
+    json.dump(state, open(os.path.join(st, "lambda-env.json"), "w"))
+    open(os.path.join(st, "lambda-writes.log"), "a").write(json.dumps(state) + "\n")
+    out({"FunctionName": name, "Environment": {"Variables": state["Variables"]}, "RevisionId": str(state["RevisionId"])})
 fail("fake aws: unexpected " + " ".join(args), 3)
 '''
 
@@ -536,6 +643,12 @@ if args[:2] == ["cdk", "deploy"]:
             "outputs": {}}
     if name == f"{p}-delivery":
         open(os.path.join(st, f"repo-{p}-delivery"), "w").write("1")
+    if name == f"{p}-control" and os.path.exists(os.path.join(st, "lambda-env.json")):
+        # Issue 1329, part c: CloudFormation's update of the function replaces its environment with the template's, which holds no HAMH_STAGE_DEPLOYED
+        fn = json.load(open(os.path.join(st, "lambda-env.json")))
+        fn["Variables"].pop("HAMH_STAGE_DEPLOYED", None)
+        fn["RevisionId"] += 1
+        json.dump(fn, open(os.path.join(st, "lambda-env.json"), "w"))
     if name == f"{p}-runtimes":
         # Phase 1 creates the repository; the runtime exists only with its image.
         open(os.path.join(st, f"repo-{p}-worker-python"), "w").write("1")
@@ -2663,7 +2776,7 @@ class DeployCase(unittest.TestCase):
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertGreater(len(calls), 20)
         self.assertEqual({tuple(c["argv"][:1]) for c in calls} - {("s3",), ("s3api",), ("ecr",), ("ssm",), ("sts",), ("ec2",), ("cloudformation",), ("bedrock",),
-                                                              ("bedrock-agentcore-control",), ("dynamodb",), ("stepfunctions",), ("configure",)}, set())
+                                                              ("bedrock-agentcore-control",), ("dynamodb",), ("stepfunctions",), ("configure",), ("lambda",)}, set())
         for c in calls:
             self.assertEqual(c["profile"], ACCT_TWO_PROFILE)
             self.assertNotIn(foreign, " ".join(c["argv"]))
@@ -3011,6 +3124,8 @@ class DeployCase(unittest.TestCase):
                     "asl_versions": {},
                     "record_assets": None,
                     "guard": None,
+                    # issue 1329, part c: the write of the control-api variable is a step of its own, held by test_d1329c_deploy.py
+                    "control_environment": "written",
                 }
                 for name, value in replacements.items():
                     stack.enter_context(mock.patch.object(deployer, name, return_value=value))

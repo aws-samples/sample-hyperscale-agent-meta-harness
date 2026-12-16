@@ -1,7 +1,8 @@
 //! `POST /v1/direct/runs` with the `readRepos` member (issue 1082, protocol 1.71.0): the repositories a run reads besides its own. The one
 //! check (`check_read_repos`) that `ham`, the repo-gateway and the worker also call refuses a list it cannot take with a 400
-//! `invalid-read-repos` that names the item and the rule, before anything is written. A good list is stored as sent (the repo-gateway checks
-//! each repository against the stage's rule and allowlist when it stages it), and a request without the member is stored without it.
+//! `invalid-read-repos` that names the item and the rule, before anything is written. A good list is stored as sent (the start checks
+//! each repository against the stage's rule and allowlist as it checks the target, issue 1357, and the repo-gateway checks it again when it
+//! stages it), and a request without the member is stored without it.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -85,6 +86,8 @@ async fn i1082_a_good_list_is_stored_as_sent_and_a_request_without_it_is_stored_
     let reads =
         json!([{"repo": "cc:hamh-e2e-product"}, {"repo": "cc:hamh-e2e-notes", "ref": "main"}]);
     let w = World::new();
+    w.allow("cc:hamh-e2e-product");
+    w.allow("cc:hamh-e2e-notes");
     let (status, v) = start(&w, "k-good", &body(Some(reads.clone()))).await;
     assert_eq!(status, 201, "{v}");
     let run_id = v["runId"].as_str().unwrap();

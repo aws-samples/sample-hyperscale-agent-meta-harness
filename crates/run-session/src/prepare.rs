@@ -347,6 +347,11 @@ where
         if let Some(b) = &base_ref {
             v["baseRef"] = json!(b);
         }
+        // Issue 1365: the commit the tip of `baseRef` must be. The gateway compares the tip it fetches with it before it writes anything, and
+        // `prepare` runs at the run's real start (a held run's hold takes its condition off first), so the tip is the one of that moment.
+        if let Some(sha) = &request.required_base_sha {
+            v["requiredBaseSha"] = json!(sha);
+        }
         if let Some(f) = &from_run {
             v["fromRun"] = f.clone();
         }

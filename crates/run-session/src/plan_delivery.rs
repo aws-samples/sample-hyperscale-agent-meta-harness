@@ -127,6 +127,32 @@ pub struct PlannedDelivery {
     /// delivers (the last saved copy) never reads as a finished delivery. Left out when false; absent in a plan made before the member existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_end_record: bool,
+    /// Issue 1362: the model the run ended on and how many switches its summary lists (`finalModel`, the number of `switches`), when the
+    /// summary records a switch. `finalize` writes both on the run's search item, so `ham runs --json` names them. Absent for a run without
+    /// a switch and in a plan made before the member existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_on: Option<EndedOn>,
+}
+
+/// Issue 1362: the model a run that switched ended on, and its switch count (at least 1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndedOn {
+    pub model_id: String,
+    pub switches: u32,
+}
+
+/// Issue 1362: the summary's ended-on model and switch count: `None` without a switch. A run whose switches all kept its model (issue 1198,
+/// the lowered reasoning effort) has no `finalModel`; it ended on the model it started on, as the summary's own `Ran on` sentence says.
+fn ended_on_of(summary: Option<&DirectSummary>) -> Option<EndedOn> {
+    let s = summary?;
+    if s.switches.is_empty() {
+        return None;
+    }
+    Some(EndedOn {
+        model_id: s.final_model.clone().unwrap_or_else(|| s.model.id.clone()),
+        switches: u32::try_from(s.switches.len()).unwrap_or(u32::MAX),
+    })
 }
 
 fn first_slice() -> u32 {
@@ -1330,6 +1356,8 @@ where
             // No head is delivered, so no count describes what the user receives.
             goal_stop: None,
             no_end_record,
+            // Issue 1362: the summary still says which model the session ended on.
+            ended_on: ended_on_of(summary.as_ref()),
         });
     };
 
@@ -1452,6 +1480,8 @@ where
         .as_ref()
         .filter(|s| s.status != TestReportStatus::Off)
         .map(TestReportSummary::sentence);
+    // Issue 1373: whether the report was made, not made, or is not named, for the description and the comments alike.
+    let report_case = text::ReportCase::of(ev.test_report.as_ref());
     let mut package = json!({
         "runId": run_id, "repo": repo_name(&run.target), "headSha": head_sha,
         "objective": head_chars(&request.prompt, OBJECTIVE_MAX_CHARS),
@@ -1599,18 +1629,19 @@ where
                 };
                 let target = serde_json::to_value(repo)
                     .map_err(|e| RunSessionError::Invalid(e.to_string()))?;
-                let mut comments = text::comments_for_run(
+                let mut comments = text::comments_for_case(
                     engine,
                     ev.message_before_review.as_deref(),
                     message,
                     report_sentence.as_deref(),
+                    report_case,
                 );
                 // Issue 1196: a description cut for length keeps the whole failure of the last switch in a comment of its own.
-                comments.extend(text::switch_comment(&facts, report_sentence.is_some()));
+                comments.extend(text::switch_comment_for(&facts, report_case));
                 let mut push = json!({
                     "operation": "push-pr", "runId": run_id, "target": target, "headSha": head_sha,
                     "title": text::title_for(&request.prompt, outcome),
-                    "description": text::description_with(&facts, report_sentence.is_some()),
+                    "description": text::description_for(&facts, report_case),
                     "comments": comments,
                 });
                 if let Some((c, old_url)) = &follow_up {
@@ -1668,6 +1699,7 @@ where
         end_reason,
         goal_stop,
         no_end_record,
+        ended_on: ended_on_of(summary.as_ref()),
     })
 }
 

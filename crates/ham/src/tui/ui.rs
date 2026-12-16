@@ -113,20 +113,24 @@ const OPTIONS_HINT: [&str; 7] = [
 ];
 
 /// The width the Engine box needs for the engines a person can choose, with its borders: the radios side by side.
-fn engine_box_width() -> u16 {
-    let radios: usize = ham_core::engines::available()
+fn engine_box_width(all: &[&'static ham_core::engines::Engine], preview: &[String]) -> u16 {
+    let radios: usize = all
         .iter()
-        .map(|e| "(•) ".chars().count() + e.name.chars().count() + 3)
+        .map(|e| "(•) ".chars().count() + engine_label(e, preview).chars().count() + 3)
         .sum();
     u16::try_from(radios.saturating_sub(3) + 2).unwrap_or(u16::MAX)
 }
 
 /// The Target row split into the Target box and the Engine box. The engine box exists while there are two engines or more to choose from and the
 /// row is wide enough to keep the Target box whole (its radios need 46 columns).
-fn engine_split(row: Rect) -> (Rect, Option<Rect>) {
+fn engine_split(
+    row: Rect,
+    all: &[&'static ham_core::engines::Engine],
+    preview: &[String],
+) -> (Rect, Option<Rect>) {
     const TARGET_NEEDS: u16 = 48;
-    let want = engine_box_width().max(22);
-    if ham_core::engines::available().len() < 2 || row.width < TARGET_NEEDS + want {
+    let want = engine_box_width(all, preview).max(22);
+    if all.len() < 2 || row.width < TARGET_NEEDS + want {
         return (row, None);
     }
     let [t, e] =
@@ -136,19 +140,40 @@ fn engine_split(row: Rect) -> (Rect, Option<Rect>) {
 
 /// What the Engine box says: one radio for each engine a person can choose, the chosen one marked; when they do not fit in `width` columns,
 /// the chosen engine's name and its place in the list.
-fn engine_choice_text(chosen: &str, width: usize) -> String {
-    let all = ham_core::engines::available();
+fn engine_choice_text(
+    chosen: &str,
+    width: usize,
+    all: &[&'static ham_core::engines::Engine],
+    preview: &[String],
+) -> String {
     let radios = all
         .iter()
-        .map(|e| format!("{} {}", if e.id == chosen { "(•)" } else { "( )" }, e.name))
+        .map(|e| {
+            format!(
+                "{} {}",
+                if e.id == chosen { "(•)" } else { "( )" },
+                engine_label(e, preview)
+            )
+        })
         .collect::<Vec<_>>()
         .join("   ");
     if radios.chars().count() <= width {
         return radios;
     }
     let at = all.iter().position(|e| e.id == chosen).unwrap_or(0);
-    let name = all.get(at).map_or("", |e| e.name);
+    let name = all
+        .get(at)
+        .map_or(String::new(), |e| engine_label(e, preview));
     format!("‹ {name} ›  {} of {}", at + 1, all.len())
+}
+
+/// The name of an engine in the Engine box: its display name, with the word preview for one `engine.preview` turned on.
+fn engine_label(e: &ham_core::engines::Engine, preview: &[String]) -> String {
+    if ham_core::engines::is_preview(e.id, preview) {
+        format!("{} ({})", e.name, ham_core::engines::PREVIEW_NOTE)
+    } else {
+        e.name.to_string()
+    }
 }
 
 /// The hint of the empty Options box for a box `width` columns wide: as many whole words of [`OPTIONS_HINT`] as fit, joined by ` · `, so a
@@ -766,7 +791,8 @@ impl App {
         ] = split_form(rows, msg_h);
         // The Engine box shares the Target's row, so no row is added and the prompt keeps its height. It shows every engine a person can
         // choose, or only the chosen one when the names do not fit; a narrow terminal has no box and the engine stays what `/engine` and the file say.
-        let (target, engine_area) = engine_split(target);
+        let offered = self.offered_engines();
+        let (target, engine_area) = engine_split(target, &offered, &self.preview_engines);
         title_line(
             f,
             split.title_over(title),
@@ -796,8 +822,13 @@ impl App {
         if let Some(area) = engine_area {
             let width = usize::from(area.width.saturating_sub(2));
             f.render_widget(
-                Paragraph::new(engine_choice_text(c.engine.id, width))
-                    .block(block("Engine (↑↓ changes)", focus(Field::Target))),
+                Paragraph::new(engine_choice_text(
+                    c.engine.id,
+                    width,
+                    &offered,
+                    &self.preview_engines,
+                ))
+                .block(block("Engine (↑↓ changes)", focus(Field::Target))),
                 area,
             );
         }

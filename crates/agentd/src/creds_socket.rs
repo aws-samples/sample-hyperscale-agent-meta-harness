@@ -2,6 +2,8 @@
 //! Each connection gets one line: `ProcessCredentials` JSON, or `{"error": ...}` (fail closed).
 
 use crate::creds::CredStore;
+use crate::logging::{LogSink, StderrLog};
+use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -40,7 +42,8 @@ impl Callers {
     }
 }
 
-/// Binds the socket (0600) and serves until the handle is aborted.
+/// Binds the socket (0600) and serves until the handle is aborted; an accept error is logged to the runtime log and never ends the
+/// task ([`serve_accepted`]).
 pub async fn serve_credentials(
     path: &Path,
     store: Arc<CredStore>,
@@ -74,10 +77,91 @@ pub async fn serve_credentials_for(
         std::os::unix::fs::chown(path, Some(uid), Some(gid))?;
     }
     Ok(tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(answer(stream, store.clone(), callers));
-        }
+        let listener = &listener;
+        serve_accepted(
+            move || async move { Some(listener.accept().await.map(|(stream, _)| stream)) },
+            store,
+            callers,
+            Arc::new(StderrLog),
+        )
+        .await;
     }))
+}
+
+/// How long the loop waits after an accept error before it accepts again (issue 1388). A shortage of descriptors or memory can pass in
+/// a moment; the wait keeps a lasting one from spinning the loop.
+pub const ACCEPT_RETRY: Duration = Duration::from_millis(10);
+
+/// The accept loop of the socket, over a source of accepted connections: `accept` yields the next accepted stream, an accept error,
+/// or `None` when the source has ended, which alone ends the loop. Each connection is answered on a task of its own. An accept error
+/// (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`, `ECONNABORTED`, ...) never ends the loop: it waits [`ACCEPT_RETRY`] and accepts again
+/// (issue 1388). The first error of a run of the same error is one log line with its kind and OS error number; a run longer than one
+/// adds one line with its count when the run ends (the error changes, a connection is accepted or the source ends), so a run that ends
+/// writes two lines, not a hundred a second. A shortage that lasts until the session ends, when the task is aborted, leaves its first line
+/// only. Errors that alternate (`EMFILE`, then `ENFILE`, ...) start a new run each time, and each run writes its own first line. No line
+/// holds anything of the store.
+pub async fn serve_accepted<A, F>(
+    mut accept: A,
+    store: Arc<CredStore>,
+    callers: Callers,
+    log: Arc<dyn LogSink>,
+) where
+    A: FnMut() -> F,
+    F: Future<Output = Option<std::io::Result<UnixStream>>>,
+{
+    let mut run = ErrorRun::default();
+    while let Some(accepted) = accept().await {
+        match accepted {
+            Ok(stream) => {
+                run.end(log.as_ref());
+                tokio::spawn(answer(stream, store.clone(), callers));
+            }
+            Err(e) => {
+                run.add(&e, log.as_ref());
+                tokio::time::sleep(ACCEPT_RETRY).await;
+            }
+        }
+    }
+    run.end(log.as_ref());
+}
+
+/// A run of the same accept error: its kind, its OS error number and how many times it came.
+#[derive(Default)]
+struct ErrorRun {
+    error: Option<(std::io::ErrorKind, Option<i32>)>,
+    count: u64,
+}
+
+impl ErrorRun {
+    fn add(&mut self, e: &std::io::Error, log: &dyn LogSink) {
+        let this = (e.kind(), e.raw_os_error());
+        if self.error == Some(this) {
+            self.count += 1;
+            return;
+        }
+        self.end(log);
+        log.line(&format!(
+            "credential socket: accept failed: kind={:?} os_error={}; accepting again in {} ms",
+            this.0,
+            this.1.map_or_else(|| "none".to_string(), |n| n.to_string()),
+            ACCEPT_RETRY.as_millis()
+        ));
+        self.error = Some(this);
+        self.count = 1;
+    }
+
+    fn end(&mut self, log: &dyn LogSink) {
+        if let Some((kind, number)) = self.error.take()
+            && self.count > 1
+        {
+            log.line(&format!(
+                "credential socket: {} accept errors of kind={kind:?} os_error={} in a row",
+                self.count,
+                number.map_or_else(|| "none".to_string(), |n| n.to_string()),
+            ));
+        }
+        self.count = 0;
+    }
 }
 
 async fn answer(mut stream: UnixStream, store: Arc<CredStore>, callers: Callers) {

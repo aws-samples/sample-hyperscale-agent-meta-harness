@@ -108,6 +108,7 @@ fn read(repo: &str, branch: Option<&str>) -> ReadRepo {
 
 fn req(reads: Vec<ReadRepo>) -> StageRequest {
     StageRequest {
+        required_base_sha: None,
         run_id: RUN.into(),
         target: StageTarget::Repo(cc(FIXTURE).parse().unwrap()),
         base_ref: None,

@@ -55,14 +55,18 @@ def reaches(pattern: str, resource: str) -> bool:
 
 
 def data_key_gaps(statements, boundary) -> list:
-    """One line for each data-plane action of an Allow statement on a resource the data key encrypts whose KMS action has no Allow on the data key that names the
-    alias and holds through the service of the call, or that the boundary does not allow through that service."""
+    """One line for each data-plane action of an Allow statement (an action of `DATA_KEY_NEEDS` that one of its action patterns covers) on a resource the data
+    key encrypts whose KMS action has no Allow on the data key that names the alias and holds through the service of the call, or that the boundary does not
+    allow through that service."""
     gaps = []
     key = data_key_arn()
     for st in statements:
         if st.get("Effect") != "Allow":
             continue
-        for action in (a for a in sup.as_list(st.get("Action")) if a in DATA_KEY_NEEDS):
+        # Each action of the statement is expanded with the IAM wildcard rule (`sup.pattern_matches`), so `dynamodb:*` or `s3:Get*` is checked
+        # as every data-plane action it covers.
+        granted = sup.as_list(st.get("Action"))
+        for action in (a for a in DATA_KEY_NEEDS if any(sup.pattern_matches(g, a) for g in granted)):
             for res in sup.as_list(st.get("Resource")):
                 for _, _, service, arn in DATA_KEY_ENCRYPTS:
                     if not (action.split(":", 1)[0] == service and reaches(res, arn)):
@@ -176,6 +180,20 @@ class NarrowCase(unittest.TestCase):
         self.assertEqual(assume, ["AssumeCdkBootstrapRoles", "AssumeGomodFiller"])
         for st in (s for s in POLICY["statements"] if s["Sid"] in assume):
             self.assertEqual(st["Condition"], {"DateLessThan": {"aws:CurrentTime": "{authorityExpires}"}}, st["Sid"])
+
+    def test_d1329cfix_the_control_api_configuration_grant_ends_at_the_expiry(self) -> None:
+        """Review of issue 1329, part c: the runner may read and update the configuration of the stage's control-api function (the deploy writes its
+        variable HAMH_STAGE_DEPLOYED), and that grant ends at AuthorityExpires as the statements that assume a role do, so a runner that is left behind
+        (a failed setup, --keep-runner) cannot change the live API function's environment after that time. The boundary still allows the actions."""
+        lam = sorted(s["Sid"] for s in POLICY["statements"] if s.get("Effect") == "Allow"
+                     and any(a.startswith("lambda:") for a in sup.as_list(s["Action"])))
+        self.assertEqual(lam, ["ControlApiEnvironment"])
+        st = next(s for s in POLICY["statements"] if s["Sid"] == "ControlApiEnvironment")
+        self.assertEqual(st.get("Condition"), {"DateLessThan": {"aws:CurrentTime": "{authorityExpires}"}}, "the policy file")
+        in_template = sup.canonical_statements(TEMPLATE["Resources"]["RunnerRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"])
+        self.assertEqual(in_template["ControlApiEnvironment"].get("Condition"), {"DateLessThan": {"aws:CurrentTime": "{authorityExpires}"}}, "the template")
+        for action in ("lambda:GetFunctionConfiguration", "lambda:UpdateFunctionConfiguration"):
+            self.assertTrue(sup.is_allowed_on(POLICY["boundary"], action, st["Resource"], {}), action)
 
     def test_every_resource_names_this_project_or_the_cdk_bootstrap(self) -> None:
         for st in POLICY["statements"]:
@@ -404,6 +422,18 @@ class DataKeyCase(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(len(data_key_gaps([read, *key], POLICY["boundary"])), 1)
         self.assertEqual(data_key_gaps([read, good], POLICY["boundary"]), [])
+
+    def test_i1380_a_wildcard_data_plane_action_on_an_encrypted_resource_is_checked_too(self) -> None:
+        # A later statement that grants `dynamodb:*` or `s3:Get*` on what the data key encrypts, with no KMS grant, is a gap, as the exact
+        # action names are.
+        table = "arn:{partition}:dynamodb:{region}:{account}:table/hamh-direct-harness"
+        bucket = "arn:{partition}:s3:::hamh-direct-harness-{account}/*"
+        for action, res in (("dynamodb:*", table), ("s3:Get*", bucket)):
+            with self.subTest(action=action):
+                wild = {"Sid": "Wild", "Effect": "Allow", "Action": action, "Resource": res}
+                gaps = data_key_gaps([wild], POLICY["boundary"])
+                self.assertTrue(gaps, f"TRIGGER PRESENT: {action} on {res} with no kms grant is no gap")
+                self.assertTrue(all(g.startswith("Wild: ") and ("needs kms:Decrypt" in g or "needs kms:GenerateDataKey" in g) for g in gaps), gaps)
 
     def test_i1380_the_boundary_allows_the_kms_actions_on_the_data_key(self) -> None:
         boundary = [s for s in POLICY["boundary"] if s["Sid"] != "BoundaryDataKey"]

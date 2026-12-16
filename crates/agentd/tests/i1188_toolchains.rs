@@ -135,7 +135,8 @@ impl Store {
         let state = Arc::new(StoreState::default());
         let served = state.clone();
         tokio::spawn(async move {
-            while let Ok((conn, _)) = listener.accept().await {
+            loop {
+                let (conn, _) = common::accept_retrying(|| listener.accept()).await;
                 tokio::spawn(serve_one(conn, served.clone()));
             }
         });

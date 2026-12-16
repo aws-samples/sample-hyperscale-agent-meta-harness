@@ -191,6 +191,26 @@
   ],
   "summary": {
     "agentId": "direct",
+    "attempts": [
+      {
+        "detail": "provider stall: no engine output for 1 s",
+        "endedAt": "<time>",
+        "kind": "prompt",
+        "n": 1,
+        "result": "provider_error",
+        "retryClass": "silence",
+        "startedAt": "<time>"
+      },
+      {
+        "detail": "provider stall: no engine output for 1 s",
+        "endedAt": "<time>",
+        "kind": "resume",
+        "n": 2,
+        "result": "provider_error",
+        "retryClass": "silence",
+        "startedAt": "<time>"
+      }
+    ],
     "clineMessage": null,
     "detail": "provider stall: no engine output for 1 s",
     "engine": {
@@ -275,7 +295,7 @@
     },
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.88.0"
+      "protocol": "1.89.0"
     }
   },
   "wire": [

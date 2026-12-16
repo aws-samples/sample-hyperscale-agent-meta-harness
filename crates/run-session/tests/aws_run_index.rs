@@ -350,6 +350,72 @@ async fn i1235_an_end_without_a_stop_takes_an_earlier_one_off_and_an_older_calle
     );
 }
 
+// Issue 1362: an end that names its word sets the model a switched run ended on (`endedOnModelId`, a string) and its switch count
+// (`modelSwitches`, a number) in the same update as the label; an end with a word and without them takes earlier ones off; `touch_run_index`
+// (no word) names neither.
+#[tokio::test]
+async fn i1362_the_end_sets_the_ended_on_model_and_count_or_takes_them_off() {
+    let r = replay(vec![(200, "{}"), (200, "{}"), (200, "{}")]);
+    let s = ddb(&r);
+    s.touch_run_index_ended_on(
+        &run(),
+        Some("Cline reported done"),
+        "2026-12-11T09:15:03Z",
+        None,
+        Some("reported_done"),
+        None,
+        Some(("us.openai.gpt-6.1-sol", 5)),
+    )
+    .await
+    .unwrap();
+    s.touch_run_index_ended_on(
+        &run(),
+        Some("Cline reported done"),
+        "2026-12-11T09:15:04Z",
+        None,
+        Some("reported_done"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    s.touch_run_index(
+        &run(),
+        Some("Cline reported done"),
+        "2026-12-11T09:15:05Z",
+        None,
+    )
+    .await
+    .unwrap();
+    let b = bodies(&r);
+    let set = b[0]["UpdateExpression"].as_str().unwrap();
+    assert!(set.contains("endedOnModelId = :em"), "{set}");
+    assert!(set.contains("modelSwitches = :ms"), "{set}");
+    assert!(set.contains("outcomeCode = :oc"), "{set}");
+    let removes = set.split_once(" REMOVE ").map_or("", |(_, r)| r);
+    assert!(
+        !removes.contains("endedOnModelId") && !removes.contains("modelSwitches"),
+        "{set}"
+    );
+    assert_eq!(
+        b[0]["ExpressionAttributeValues"][":em"],
+        json!({"S": "us.openai.gpt-6.1-sol"})
+    );
+    assert_eq!(b[0]["ExpressionAttributeValues"][":ms"], json!({"N": "5"}));
+    let off = b[1]["UpdateExpression"].as_str().unwrap();
+    let removes = off.split_once(" REMOVE ").map_or("", |(_, r)| r);
+    assert!(
+        removes.contains("endedOnModelId") && removes.contains("modelSwitches"),
+        "{off}"
+    );
+    assert!(!off.contains(":em") && !off.contains(":ms"), "{off}");
+    let older = b[2]["UpdateExpression"].as_str().unwrap();
+    assert!(
+        !older.contains("endedOnModelId") && !older.contains("modelSwitches"),
+        "{older}"
+    );
+}
+
 /// Row R43 (review): the search item of the next run of a series. The adapter's update sets the start fields control-api's start sets,
 /// each only where it is not set (`if_not_exists`), on the owner-keyed item, with no condition and no attribute another writer owns.
 #[tokio::test]

@@ -1306,7 +1306,7 @@ async fn self_check_answers_for_a_server_that_is_ours() {
     let addr = other.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
-            let (mut s, _) = other.accept().await.unwrap();
+            let (mut s, _) = common::accept_retrying(|| other.accept()).await;
             let _ = s
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                 .await;

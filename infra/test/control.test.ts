@@ -313,8 +313,9 @@ describe("control stack", () => {
     expect(upd.Condition).toEqual({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["RUN#*"] } });
     expect(text).toContain("kms:ViaService");
     const ssm = stmts.filter((x: any) => JSON.stringify(x.Action).includes("ssm:"));
-    // Three SSM statements: the deployment words every new Run item records, the Instances runtime ARN and the stage's deploy lock, below.
-    expect(ssm.map((x: any) => x.Sid).sort()).toEqual(["DeployLockParameter", "DeploymentParameters", "InstancesRuntimeArnParameter"]);
+    // Four SSM statements: the deployment words every new Run item records, the Instances runtime ARN, the stage's deploy lock and
+    // (issue 1391) the image protocols of the worker runtime versions, below.
+    expect(ssm.map((x: any) => x.Sid).sort()).toEqual(["DeployLockParameter", "DeploymentParameters", "ImageProtocols", "InstancesRuntimeArnParameter"]);
     const deployment = ssm.find((x: any) => x.Sid === "DeploymentParameters");
     expect(deployment.Action).toEqual(["ssm:GetParameters"]);
     // The same read grant covers the stage's release label (`release-version`), which control-api reads beside `deployed-source-tree` to report the version of a
@@ -350,7 +351,7 @@ describe("control stack", () => {
 
   // A stage that is being updated starts no new runs. control-api reads the stage's deploy lock, the SSM parameter that setup and deploy create before
   // they change the stage and delete at the end, right before it creates a run. The grant is GetParameter on that one parameter: the role can neither write nor
-  // delete it, and no SSM statement of the role names a wildcard.
+  // delete it, and no SSM statement of the role names a wildcard but `ImageProtocols` (issue 1391), whose version cannot be named in advance.
   test("b804_admit: control-api may read the stage's deploy lock with GetParameter, that one parameter only", () => {
     const role = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any)
       .find((r) => r.RoleName === "hamh-direct-control-api");
@@ -365,6 +366,9 @@ describe("control stack", () => {
     const ssm = stmts.filter((x: any) => JSON.stringify(x.Action).includes("ssm:"));
     for (const s of ssm) {
       expect([s.Action].flat().filter((a: string) => a !== "ssm:GetParameter" && a !== "ssm:GetParameters"), s.Sid).toEqual([]);
+    }
+    // Issue 1391: `ImageProtocols` names a version wildcard, because no version number is known in advance; the i1391 test below pins it.
+    for (const s of ssm.filter((x: any) => x.Sid !== "ImageProtocols")) {
       expect(JSON.stringify(s.Resource), s.Sid).not.toContain("*");
     }
   });
@@ -645,7 +649,7 @@ describe("control stack", () => {
       .find((r) => r.RoleName === "hamh-direct-control-api");
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     expect(stmts.map((x: any) => x.Sid).sort()).toEqual([
-      "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OperatorRunList", "OwnLogs",
+      "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "ImageProtocols", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OperatorRunList", "OwnLogs",
       "PresignArtifacts", "ReadModelQuotas", "ReadQuotaUse", "ReadRunRequests", "ReadSessionQuotas", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
       "RunsByOwner", "SnapshotDownload", "StartRun", "TagRunUploads", "Tracing", "UpdateQueue", "UploadRunFiles", "VerifyRouteLadder",
     ]);

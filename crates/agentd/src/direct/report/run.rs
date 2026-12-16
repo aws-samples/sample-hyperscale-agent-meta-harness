@@ -14,7 +14,7 @@
 //! the tail are redacted before they are kept.
 
 use crate::checked_write::{FileCalls, Host};
-use crate::direct::report::command::{self, Parsed, UNREADABLE};
+use crate::direct::report::command::{self, Parsed, Shorthand, UNREADABLE};
 use crate::direct::report::parse::{OutputScan, last_bytes};
 use crate::direct::report::plan::{PlannedStep, first_words, pytest_words, uses_container_tools};
 use crate::engine::{LaunchSpec, command_argv};
@@ -1041,6 +1041,24 @@ pub fn skipped_for_setup(setup: &TestStep) -> String {
     skipped_for_setup_reason(&setup.command, !setup.is_not_run())
 }
 
+/// The detail line of a step whose command is a record file's shorthand (issue 1371): `Some` for a step of the run log or the goal card whose
+/// command holds text inside `$( )` or backquotes, or a placeholder in angle brackets ([`command::record_shorthand`]). It starts with
+/// [`NOT_AS_WRITTEN`] and says which kind it is and from which file. The project's own statement (`.ham/test-command`), the test command
+/// file sent with the run and the commands the report chose from the manifests are not read by this rule (`None`): they run as before.
+pub fn as_written_detail(step: &PlannedStep) -> Option<String> {
+    let file = match step.source {
+        TestCommandSource::LifecycleLog => "the run log LOG.md",
+        TestCommandSource::GoalCard => "the goal card GOAL.md",
+        TestCommandSource::TestCommandFile | TestCommandSource::Detected => return None,
+    };
+    let what = match command::record_shorthand(&step.command)? {
+        Shorthand::Substitution => "text inside $( ) or backquotes",
+        Shorthand::Placeholder => "a placeholder in angle brackets",
+    };
+    // The Tests line shows the reason and this line within 120 characters: the line stays within 92 so the file is named in full.
+    Some(format!("{NOT_AS_WRITTEN}: {what}, from {file}"))
+}
+
 /// A step whose command could not be read: marked not run with [`UNREADABLE`] and the detail on the second line. It has no exit code, no counts
 /// and no time, so nothing of it reads as a result of the suite.
 fn unreadable(step: &PlannedStep, command: &str, detail: &str) -> TestStep {
@@ -1195,6 +1213,15 @@ async fn run_step_files(
 ) -> (TestStep, Vec<u16>, BuildScan) {
     let started = Instant::now();
     let mut result = blank(step);
+    // A row of the run log or a check of the goal card whose command is the agent's shorthand is not run, not even read by `sh -n`
+    // (issue 1371): its text inside `$( )` would run as a command, and what is left would test something else.
+    if let Some(detail) = as_written_detail(step) {
+        return (
+            unreadable(step, &result.command, &detail),
+            Vec::new(),
+            BuildScan::default(),
+        );
+    }
     // A command that starts a container tool in a session without a runtime is not started: it could only fail, and a failure the session
     // caused is not the repository's.
     if let Some(why) = not_run_before(env, &step.command) {

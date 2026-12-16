@@ -108,9 +108,14 @@ class DeniedReasonCase(unittest.TestCase):
         self.assertLessEqual(len(line), 200, line)
 
     def test_i1380_a_key_of_a_longer_partition_and_region_is_kept_whole(self) -> None:
-        reason, key = self.denial("aws-us-gov", "us-gov-west-1")
+        partition, region = "aws-us-gov", "us-gov-west-1"
+        reason, key = self.denial(partition, region)
         line = runtime_pins.unread_line(RUN, reason)
         self.assertTrue(line.endswith(f"kms:Decrypt on {key})"), line)
+        # The bound runtime_pins.py states beside DENIED_CHARS: 200 characters with the 8-character run id and a key in us-east-1 of
+        # partition aws, plus the growth of the partition and Region names over those.
+        bound = 200 + (len(partition) - len("aws")) + (len(region) - len("us-east-1"))
+        self.assertLessEqual(len(line), bound, line)
 
     def test_i1380_a_quoted_resource_or_one_that_ends_the_sentence_is_the_arn_alone(self) -> None:
         reason, key = self.denial()

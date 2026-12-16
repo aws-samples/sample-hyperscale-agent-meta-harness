@@ -131,6 +131,13 @@ impl Panel {
         Self::new(sanitize_line(title), lines, State::Info, false)
     }
 
+    /// Sentences for the person to read (`/engine`): [`Panel::info`] whose lines wrap at word boundaries and stay whole, where `info` cuts
+    /// the rows of a table at the edge.
+    pub fn note(title: &str, text: &str) -> Self {
+        let lines = text.lines().map(sanitize_line).collect();
+        Self::new(sanitize_line(title), lines, State::Info, true)
+    }
+
     /// An offer the person confirms or withdraws: its lines are sentences, so they wrap at word
     /// boundaries and stay whole, where [`Panel::info`] cuts the rows of a table at the edge. The last line of `text` names the keys of
     /// the offer: it stays the last row of the panel while the sentences above it scroll, so a screen too short for the whole offer

@@ -127,7 +127,8 @@ Flow (every step prints `deploy: ...`; failures end with `DEPLOY-FAIL <step> <de
    (`lookup_fork`), so a pointer to a missing fork is refused before any stack changes.
 7. Digests (scripts/lib/digests.py) to SSM /hamh/<stage>/{deployment-digest,deployed-source-tree,
    image-digest}, plus /hamh/<stage>/worker-revision and /hamh/<stage>/deployment-config-digest, tagged; the CDK asset objects to s3://<harness bucket>/deploy/<stage>/cdk-assets.json
-   for teardown; an 11.6 evidence record to DEPLOY_RECORD_DIR.
+   for teardown; an 11.6 evidence record to DEPLOY_RECORD_DIR. Before the record: the control-api variable HAMH_STAGE_DEPLOYED is written from those parameters
+   (`control_environment`, issue 1329; DEPLOY-FAIL control-environment when it cannot be written).
 7a. The Go module store. The packages stack creates the bucket hamh-<stage>-gomod-<account> empty and nothing in the deploy fills it, so a stage in a fresh
    account fails the events sample on 404s for every Go module. One `s3api list-objects-v2 --max-items 1` says whether the bucket holds an object and prints one line,
    always before the pass line: `GOMOD-STORE OK ...`, `GOMOD-STORE EMPTY ...` (with the fill command and the check command of scripts/gomod-store.sh) or
@@ -277,7 +278,8 @@ HAMH_DEPLOY_LOCK_TOKEN set the deploy reads the lock and is refused (`lock`, wai
 lock. It is refused the same way under a lock with the line `deploys=no`: setup writes that line for a hold that changes nothing on the stage, and the
 stage's API service, which starts no new runs while a deploy holds the lock, starts them under such a lock. The release label alone (`--relabel`) is the one mode that
 runs under such a lock. Without it the deploy takes the lock itself with a create-only put (`route=manual`, tagged; a lock that exists is refused, naming its holder),
-renews it while it runs and deletes it when it ends, after a failure or a refusal too.
+renews it while it runs and deletes it when it ends, after a failure or a refusal too. Issue 1329: every write of the parameter is read back and copied into
+the harness table item STAGE#deploy-lock / META (`lock_put`), and every delete removes that item first (`lock_delete`); the stage's API service reads the item.
 The caller's lock is renewed too: the API service takes a lock that nobody wrote for 30 minutes for abandoned and starts runs again, and the setup that
 holds the lock may have stopped following its build (Ctrl-C, a closed terminal, a sign-in that ran out, a laptop that sleeps) while this deploy still changes
 the stage. So every LOCK_RENEW_S seconds the deploy reads the caller's lock and writes it again: every line as it read it, in its order, and one last line
@@ -326,7 +328,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -539,6 +543,64 @@ DEFAULTS_FILE = Path(__file__).resolve().parent / "stage-defaults.tsv"
 SETTINGS_PARAM = "/hamh/{stage}/settings"
 SETTINGS_SCHEMA = "1"
 LOCK_PARAM = "/hamh/{stage}/deploy-lock"
+# Issue 1329, part c: the copy of the deploy lock in the stage's harness table, which the stage's API service reads at a run start with one consistent GetItem
+# (crates/control-api/src/stage_values.rs holds the same key and attribute names, and scripts/setup/runner.sh writes the same item). Every write of the lock
+# parameter is followed by a read-back and a put of the item from SSM's answer (`lock_put`); every delete removes the item first (`lock_delete`). A take replaces
+# a copy of another acquisition; every other put replaces only an older copy of the same acquisition, so a delayed copy never replaces a newer one. A whole-number
+# Version orders the writes of one existence of the parameter only: a parameter made again starts at 1, also with the same token (a renewal that takes a lock
+# someone deleted). Both conditions therefore also take a copy whose write time is later (`writtenEpochS < :w`, :w the whole seconds of the read-back's
+# LastModifiedDate): SSM's time only moves forward, so a delayed copy of the same parameter still loses and the item does not stay behind a re-created one. A copy
+# in the same whole second as the one it would replace, or a delayed copy from before a re-creation, can leave the item behind until the next write copies it.
+LOCK_ITEM_PK = "STAGE#deploy-lock"
+LOCK_ITEM_SK = "META"
+LOCK_ITEM_TAKE = "attribute_not_exists(PK) OR lockToken <> :t OR ssmVersion < :v OR writtenEpochS < :w"
+LOCK_ITEM_KEEP = "attribute_not_exists(PK) OR (lockToken = :t AND (ssmVersion < :v OR writtenEpochS < :w))"
+LOCK_ITEM_MINE = "lockToken = :t"
+# How long one DynamoDB call of the copy may take; a call that gets no answer in time counts as a failure whose outcome is unknown.
+LOCK_ITEM_TIMEOUT_S = 60
+# Issue 1329, part c: the control-api function's variable of the values that change only at a deploy (crates/control-api/src/stage_values.rs). The deploy keeps it
+# equal to the parameters (`control_environment`); Lambda limits the variables of a function to 4,096 bytes in all.
+STAGE_DEPLOYED_VARIABLE = "HAMH_STAGE_DEPLOYED"
+LAMBDA_ENVIRONMENT_LIMIT = 4096
+CONTROL_ENVIRONMENT_TRIES = 4
+INSTANCES_RUNTIME_PARAM = "/hamh/{stage}/worker-python-instances-runtime-arn"
+LOCK_ITEM_TIME = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?(Z|[+-][0-9]{2}:?[0-9]{2})?")
+
+
+def lock_written_epoch(value) -> int | None:
+    """The whole Unix seconds of a LastModifiedDate as the AWS CLI prints it: ISO 8601 (the default) or Unix seconds (`cli_timestamp_format = wire`). None for
+    anything else."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value // 1)
+    text = str(value or "").strip()
+    if re.fullmatch(r"[0-9]+(\.[0-9]+)?", text):
+        return int(text.split(".", 1)[0])
+    m = LOCK_ITEM_TIME.fullmatch(text)
+    if not m:
+        return None
+    day, hh, mm, ss, zone = m.groups()
+    at = dt.datetime.strptime(f"{day} {hh}:{mm}:{ss}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc)
+    shift = 0
+    if zone and zone != "Z":
+        digits = zone[1:].replace(":", "")
+        shift = (int(digits[:2]) * 3600 + int(digits[2:]) * 60) * (1 if zone[0] == "+" else -1)
+    return int(at.timestamp()) - shift
+
+
+def lock_item_delete_command(table: str) -> str:
+    """The command that removes the lock item by hand (named before the parameter's in every message that tells how to remove a lock)."""
+    key = json.dumps({"PK": {"S": LOCK_ITEM_PK}, "SK": {"S": LOCK_ITEM_SK}}, separators=(",", ":"))
+    return f"aws dynamodb delete-item --table-name {table} --key '{key}'"
+
+
+class LockCopyFailed(Exception):
+    """The lock item could not be written or deleted, or the call got no answer in time (issue 1329, part c)."""
+
+
+class ControlEnvironmentMoved(Exception):
+    """An update of the control-api function's configuration that named a revision another writer had replaced (PreconditionFailedException)."""
 # The release label of the stage, `N.NN <source tree>` (the VERSION of the release the stage was given and the source tree it runs). control-api reports it when it is
 # a version no older than the one compiled into it and its tree is the one the stage runs (crates/control-api/src/version.rs). A deploy writes it with the digests; a
 # release that changes no file the stage runs writes it alone (`--relabel`).
@@ -574,6 +636,16 @@ RUNTIME_SLUGS = {"WorkerPython": "worker-python", "WorkerPythonInstances": "work
 # The oldest protocol version the services answer (harness_protocol::image_rows::OLDEST; the first fixture of crates/harness-protocol/tests/fixtures/image-rows).
 OLDEST_PROTOCOL = "1.76.0"
 PROTOCOL_WORD = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
+# Issue 1383: where the worker of a run writes the protocol of its own image (harness_protocol::direct::s3): `versions.protocol` of the `summary.json` of each
+# ended session under `runs/<run>/agents/direct/turns/<n>/`, and `protocol` of the header (the first line) of each transcript chunk under `turns/1/transcript/`.
+# A stage whose release recorded no protocol (5.54) has these and nothing else. The guard reads at most RECORD_TURNS summaries and the first chunk of each run,
+# an object of at most RECORD_MAX_BYTES (MAX_DIRECT_SUMMARY_BYTES and the chunk's MAX_OBJECT_BYTES) and a header of at most CHUNK_HEADER_BYTES.
+RUN_TURNS_PREFIX = "runs/{run}/agents/direct/turns/"
+RECORD_TURNS = 50
+RECORD_MAX_BYTES = 1 << 20
+CHUNK_HEADER_BYTES = 8 * 1024
+# Issue 1383: the word of `learn_protocols` for a protocol it found in the parameter of the version (nothing to write).
+PARAMETER_SOURCE = "parameter"
 # Addendum 4 (A4.1): the commit the user asked to deploy, for a deploy whose tree is no clone of it. The setup runner sets it; 40 hex digits, else it is ignored.
 SOURCE_COMMIT_VARIABLE = "HAMH_SOURCE_COMMIT"
 HEX40 = re.compile(r"[0-9a-fA-F]{40}")
@@ -755,6 +827,36 @@ def older_protocol(a: str, b: str) -> bool:
     """Issue 1247: whether protocol version `a` is older than `b` (N.N.N each); a word of another form is no version and compares as neither."""
     ma, mb = PROTOCOL_WORD.fullmatch(a or ""), PROTOCOL_WORD.fullmatch(b or "")
     return bool(ma and mb) and tuple(map(int, ma.groups())) < tuple(map(int, mb.groups()))
+
+
+def summary_protocol(body: bytes, run: str) -> str | None:
+    """Issue 1383: `versions.protocol` of a `summary.json` that the worker of `run` wrote, when it is a version N.N.N; None for any other object."""
+    try:
+        doc = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("runId", run) != run or not isinstance(doc.get("versions"), dict):
+        return None
+    word = doc["versions"].get("protocol")
+    return word if isinstance(word, str) and PROTOCOL_WORD.fullmatch(word) else None
+
+
+def chunk_protocol(body: bytes) -> str | None:
+    """Issue 1383: `protocol` of the header of a transcript chunk (a gzip stream whose first line is the header, format version 1), when it is a version
+    N.N.N; None for any other object. At most CHUNK_HEADER_BYTES are inflated."""
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(body)) as f:
+            head = f.read(CHUNK_HEADER_BYTES)
+        doc = json.loads(head.split(b"\n", 1)[0].decode("utf-8"))
+    except (OSError, EOFError, UnicodeDecodeError, ValueError):
+        return None
+    word = doc.get("protocol") if isinstance(doc, dict) and doc.get("v") == 1 else None
+    return word if isinstance(word, str) and PROTOCOL_WORD.fullmatch(word) else None
+
+
+def protocol_order(word: str) -> tuple[int, ...]:
+    m = PROTOCOL_WORD.fullmatch(word)
+    return tuple(map(int, m.groups())) if m else ()
 
 
 def say(msg: str) -> None:
@@ -1504,6 +1606,9 @@ class Deployer:
             self.wait_runtimes_settled()
         if self.cdk("deploy", name, "--exclusively", "--require-approval", "never", "--progress", "events", image=image) != 0:
             raise Fail("stack", name)
+        if name == f"{self.prefix}-data" and (self.lock_owned or self.lock_caller):
+            # Issue 1329, part c: the harness table exists from here on, so the lock is copied into its item before the control stack deploys
+            self.copy_lock_soft()
         if runtimes and ready:
             self.wait_runtimes_ready()
 
@@ -2194,15 +2299,16 @@ class Deployer:
                         "kept": kept, "deleted": deleted})
         return out
 
-    def write_protocol(self, slug: str, version: str, protocol: str) -> None:
+    def write_protocol(self, slug: str, version: str, protocol: str, source: str = "") -> None:
         """Issue 1247 part B: the protocol of the image of runtime version `version`, written once (create-only) and tagged; a parameter that exists keeps
-        its value (a rerun of the same version), and one that holds another protocol stops the deploy, because a version's image never changes."""
+        its value (a rerun of the same version), and one that holds another protocol stops the deploy, because a version's image never changes. Issue 1383:
+        `source` says where a protocol the deploy did not build came from (the guard learned it from the records of the runs' workers)."""
         name = PROTOCOL_PARAM.format(stage=self.stage, slug=slug, version=version)
         written = self.aws("ssm", "put-parameter", "--name", name, "--value", protocol, "--type", "String", ok_missing=("ParameterAlreadyExists",))
         if written is None:
             held = self.read_param(name)
             if held != protocol:
-                raise Fail("protocol", f"{name} holds {held}, and this deploy built version {version} with protocol {protocol}")
+                raise Fail("protocol", f"{name} holds {held}, and " + (source or f"this deploy built version {version} with protocol {protocol}"))
         self.tag_param(name)
         say(f"worker protocol {protocol} recorded for version {version} ({name})")
 
@@ -2468,31 +2574,141 @@ class Deployer:
     def guard_active(self, report: bool) -> None:
         """Issue 1247 part B: the guard of `--allow-active-runs` ("What the guard's refusal becomes" of the design of issue 1247). It reads every RUNNING run's pin and
         refuses only where a running run would be broken: its Run item cannot be read (`pin-unknown`, wait=no: the deploy cannot tell which endpoint to keep);
-        it is pinned to a `v<N>` whose image is gone from the repository, whose image protocol is not recorded (a run that started before the protocol was
-        recorded: its worker cannot say what it reads), older than the oldest the services answer, or newer than
-        the protocol of the tree this deploy builds (the deploy would roll the services back below it): wait=yes. Every other run is kept, and with `report`
-        each gets its line. The `new-runs` refusal of a lock with `starts=yes` comes before this rule and stays until the default flips (the design drops it then)."""
+        it is pinned to a `v<N>` whose image is gone from the repository, whose image protocol is not recorded and cannot be learned, older than the oldest the
+        services answer, or newer than the protocol of the tree this deploy builds (the deploy would roll the services back below it): wait=yes. Every other run
+        is kept, and with `report` each gets its line. The `new-runs` refusal of a lock with `starts=yes` comes before this rule and stays until the default flips.
+        Issue 1383: a `v<N>` pin whose Run item records no protocol (a run of a release before the record, 5.54) gets the protocol of its version from the
+        stage's records (`learn_protocols`). Every run is judged before the guard refuses, and the refusal names each run it cannot serve with its pin and the
+        reason (`runtime_pins.refusal`). The guard only reads: a protocol it learned from a worker's records is kept in `learned_protocols`, which the deploy
+        writes create-only before `live` moves (`record_learned_protocols`); `--check-guard` and the dry run of setup write nothing."""
         runs = self.running_runs()
         mine = self.tree_protocol() if runs else ""
         outputs = self.outputs(f"{self.prefix}-runtimes") if runs else {}
+        pins = []
         for run in runs:
             try:
                 endpoint, version, protocol = self.run_pin(run)
                 pinned = runtime_pins.VERSION_ENDPOINT.fullmatch(endpoint or "")
                 # Review of issue 1247 part B: a pinned image is judged on the runtime the run uses (its Agent item's `compute`), never on the other one.
-                rid = outputs.get(f"{self.run_runtime(run)}RuntimeId") if pinned else None
+                runtime = self.run_runtime(run) if pinned else ""
             except (Fail, ValueError) as e:
                 raise Fail("pin-unknown", runtime_pins.unread_line(run, e.detail if isinstance(e, Fail) else str(e)),
                            action="Deploy again when the Run item can be read.") from None
-            # A `v<N>` pin with no recorded image protocol is a run whose first session started before this release: its worker cannot say what it reads.
-            if pinned and (
-                    not protocol or older_protocol(protocol, OLDEST_PROTOCOL) or older_protocol(mine, protocol)
-                    or (rid and not self.image_kept(rid, pinned.group(1)))):
-                raise Fail("guard", f"run {run} is pinned to {endpoint}, whose worker the stage can no longer serve; wait until it ends, then deploy again")
-            if report and runs.index(run) < runtime_pins.SHOWN:
-                say(runtime_pins.pin_line(run, endpoint, version, protocol))
-        if report and len(runs) > runtime_pins.SHOWN:
-            say(runtime_pins.more_line(len(runs) - runtime_pins.SHOWN))
+            pins.append((run, endpoint, version, protocol, runtime, pinned.group(1) if pinned else ""))
+        learned = self.learn_protocols(pins)
+        refused, lines, kept_images = [], [], {}
+        for run, endpoint, version, protocol, runtime, n in pins:
+            why = None
+            if n:
+                if not protocol:
+                    protocol, why, _ = learned[(runtime, n)]
+                rid = outputs.get(f"{runtime}RuntimeId")
+                if why:
+                    pass
+                elif older_protocol(protocol, OLDEST_PROTOCOL):
+                    why = runtime_pins.reason_older(protocol, OLDEST_PROTOCOL)
+                elif older_protocol(mine, protocol):
+                    why = runtime_pins.reason_newer(protocol, mine)
+                elif rid and not self.image_kept_once(kept_images, rid, n):
+                    why = runtime_pins.reason_image_gone(n)
+            if why:
+                refused.append((run, endpoint, why))
+                lines.append(runtime_pins.refused_line(run, endpoint, why))
+            else:
+                lines.append(runtime_pins.pin_line(run, endpoint, version, protocol))
+        if report:
+            for (runtime, n), (protocol, why, where) in sorted(learned.items()):
+                if protocol and not why:
+                    say(runtime_pins.learned_line(f"v{n}", runtime, protocol, where))
+            for line in lines[:runtime_pins.SHOWN]:
+                say(line)
+            if len(runs) > runtime_pins.SHOWN:
+                say(runtime_pins.more_line(len(runs) - runtime_pins.SHOWN))
+        if refused:
+            raise Fail("guard", runtime_pins.refusal(refused))
+        self.learned_protocols = {key: protocol for key, (protocol, why, where) in learned.items() if protocol and not why and where != PARAMETER_SOURCE}
+    def image_kept_once(self, seen: dict, rid: str, version: str) -> bool:
+        """`image_kept`, asked once per runtime version of a guard: many runs pin one version."""
+        if (rid, version) not in seen:
+            seen[(rid, version)] = self.image_kept(rid, version)
+        return seen[(rid, version)]
+
+    def learn_protocols(self, pins: list[tuple]) -> dict[tuple[str, str], tuple[str | None, str | None, str]]:
+        """Issue 1383: the protocol of each worker runtime version `v<N>` that a running run pins while its Run item records none, by (runtime output name, N):
+        (protocol, None, where it was found), or (None, the reason, "") when it cannot be learned. In this order: the parameter /hamh/<stage>/<slug>-protocol/v<N>
+        (the one run-session reads, `PARAMETER_SOURCE`); else the records the worker of each such run wrote (`run_worker_protocols`). A version's image never
+        changes, so one protocol covers every run pinned to it, and the records of those runs must agree: two that differ, or none, leave it unlearned. Never
+        from the settings record, a release number, the image tag or the image label. Reads only."""
+        groups: dict[tuple[str, str], list[str]] = {}
+        for run, _endpoint, _version, protocol, runtime, n in pins:
+            if n and not protocol:
+                groups.setdefault((runtime, n), []).append(run)
+        out: dict[tuple[str, str], tuple[str | None, str | None, str]] = {}
+        for (runtime, n), runs in sorted(groups.items()):
+            slug = RUNTIME_SLUGS.get(runtime)
+            held = self.read_param(PROTOCOL_PARAM.format(stage=self.stage, slug=slug, version=n)) if slug else None
+            if held and PROTOCOL_WORD.fullmatch(held):
+                out[(runtime, n)] = (held, None, PARAMETER_SOURCE)
+                continue
+            found: dict[str, list[str]] = {}
+            try:
+                for run in runs:
+                    for protocol, kind in self.run_worker_protocols(run):
+                        found.setdefault(protocol, []).append(kind)
+            except Fail as e:
+                out[(runtime, n)] = (None, runtime_pins.reason_unread(e.detail), "")
+                continue
+            if len(found) > 1:
+                out[(runtime, n)] = (None, runtime_pins.reason_disagree(f"v{n}", sorted(found, key=protocol_order)), "")
+            elif found:
+                ((protocol, kinds),) = found.items()
+                out[(runtime, n)] = (protocol, None, f"{len(kinds)} record(s) of its runs' workers ({', '.join(sorted(set(kinds)))})")
+            else:
+                out[(runtime, n)] = (None, runtime_pins.reason_not_recorded(), "")
+        return out
+    def run_worker_protocols(self, run: str) -> list[tuple[str, str]]:
+        """Issue 1383: (protocol, kind) of each record the worker of `run` wrote into the stage bucket that names its own protocol: `versions.protocol` of the
+        `summary.json` of each ended session (kind `summary.json`) and `protocol` of the header of the first transcript chunk (kind `transcript`). One listing of
+        the run's turns (s3:ListBucket) and one download per record (s3:GetObject under runs/); an object larger than RECORD_MAX_BYTES and one of another shape
+        are left out. A read that fails raises Fail(`records`)."""
+        prefix = RUN_TURNS_PREFIX.format(run=run)
+        try:
+            doc = self.aws("s3api", "list-objects-v2", "--bucket", self.bucket, "--prefix", prefix, "--expected-bucket-owner", self.account) or {}
+        except Fail as e:
+            raise Fail("records", e.detail) from None
+        rows = doc.get("Contents") if isinstance(doc, dict) else None
+        contents = [o for o in (rows if isinstance(rows, list) else []) if isinstance(o, dict) and isinstance(o.get("Key"), str)]
+        summary_key = re.compile(re.escape(prefix) + r"([1-9][0-9]*)/summary\.json")
+        chunk_key = re.compile(re.escape(prefix) + r"1/transcript/[0-9]{12}\.ndjson\.gz")
+        summaries = sorted((o for o in contents if summary_key.fullmatch(o["Key"])), key=lambda o: int(summary_key.fullmatch(o["Key"]).group(1)))
+        chunks = sorted((o for o in contents if chunk_key.fullmatch(o["Key"])), key=lambda o: o["Key"])
+        out = []
+        for kind, obj in [*(("summary.json", o) for o in summaries[:RECORD_TURNS]), *(("transcript", o) for o in chunks[:1])]:
+            size = obj.get("Size")
+            if not isinstance(size, int) or size > RECORD_MAX_BYTES:
+                continue
+            body = self.s3_bytes(obj["Key"])
+            protocol = summary_protocol(body, run) if kind == "summary.json" else chunk_protocol(body)
+            if protocol:
+                out.append((protocol, kind))
+        return out
+
+    def s3_bytes(self, key: str) -> bytes:
+        """Issue 1383: the bytes of a small object of the stage bucket (`s3 cp` into a private temporary folder). A read that fails raises Fail(`records`)."""
+        with tempfile.TemporaryDirectory(prefix="deploy-records-") as work:
+            dest = Path(work) / "object"
+            proc = self.run([self.aws_bin, "s3", "cp", f"s3://{self.bucket}/{key}", str(dest), "--region", self.region, "--only-show-errors"])
+            if proc.returncode != 0 or not dest.is_file():
+                last = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else f"exit {proc.returncode}"
+                raise Fail("records", f"s3 cp: {last}")
+            return dest.read_bytes()
+
+    def record_learned_protocols(self) -> None:
+        """Issue 1383: the protocol the guard learned for each `v<N>` from the records of its runs' workers, written create-only as the parameter of that version
+        (`write_protocol`) after every check that can refuse and before the first stack change, so before `live` moves. run-session then answers those runs
+        with that row and records it on each Run item (`session_image`)."""
+        for (runtime, n), protocol in sorted(getattr(self, "learned_protocols", {}).items()):
+            self.write_protocol(RUNTIME_SLUGS[runtime], n, protocol, source=f"the records of the workers of the runs on v{n} name {protocol}")
 
     def report_pins(self, runs: list[str]) -> None:
         """Issue 1247: one `deploy: run <id> ...` line per running run (the first runtime_pins.SHOWN) from its Run item's runtimeEndpoint and runtimeVersion,
@@ -2549,6 +2765,112 @@ class Deployer:
         self.aws("ssm", "add-tags-to-resource", "--resource-type", "Parameter", "--resource-id", name, "--tags",
                  f"Key=project,Value={PROJECT}", f"Key=stage,Value={self.stage}",
                  f"Key=owner,Value={self.owner}", "Key=managed-by,Value=deploy.sh", *keep, env=env)
+
+    # ---- issue 1329, part c: the copy of the deploy lock in the harness table ---------------------------------------------------------------------
+
+    def table_name(self) -> str:
+        return f"{self.prefix}-harness"
+
+    def lock_put(self, value: str, *, create: bool, take: bool = False, env: dict | None = None) -> dict | None:
+        """The one writer of the lock parameter: a put (create-only with `create`, else with `--overwrite`) and then the copy of what SSM holds into the lock item
+        (`copy_lock_to_item`; a create puts the item with the condition of a take). None when a create found the name taken (ParameterAlreadyExists). With `take`
+        (the take of the lock) a copy that failed raises LockCopyFailed, so the take can undo itself; after any other write it is said in one line, as a failed
+        write of the parameter is at that site."""
+        put = ("ssm", "put-parameter", "--name", self.lock_name(), "--value", value, "--type", "String")
+        if create:
+            doc = self.aws(*put, ok_missing=("ParameterAlreadyExists",), env=env)
+            if doc is None:
+                return None
+        else:
+            doc = self.aws(*put, "--overwrite", env=env)
+        try:
+            self.copy_lock_to_item(take=create, env=env)
+        except LockCopyFailed as e:
+            if take:
+                raise
+            say(f"the write of the deploy lock {self.lock_name()} went through, and its copy in the lock item of {self.table_name()} was not made ({e}); the next "
+                "write of the lock copies it again")
+        return doc
+
+    def read_lock_doc(self, env: dict | None = None) -> dict | None:
+        """The Parameter of the GetParameter answer of the lock (Value, Version, LastModifiedDate), None when there is none."""
+        doc = self.aws("ssm", "get-parameter", "--name", self.lock_name(), ok_missing=("ParameterNotFound",), env=env)
+        return (doc or {}).get("Parameter") or None
+
+    def item_call(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        """One DynamoDB call on the lock item (`args` start with the service and the operation); a call that gets no answer within LOCK_ITEM_TIMEOUT_S raises
+        LockCopyFailed: its outcome is unknown."""
+        try:
+            return self.run([self.aws_bin, *args, "--table-name", self.table_name(), "--region", self.region, "--output", "json"], env=env, timeout=LOCK_ITEM_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise LockCopyFailed(f"{' '.join(args[:2])} got no answer within {LOCK_ITEM_TIMEOUT_S} s") from None
+
+    def copy_lock_soft(self) -> None:
+        """`copy_lock_to_item` where a failure is said in one line and changes nothing else: once when a deploy starts under the caller's lock, and right after the
+        data stack is up (the table of a fresh stage exists from then on), before the control stack."""
+        try:
+            self.copy_lock_to_item()
+        except LockCopyFailed as e:
+            say(f"the copy of the deploy lock {self.lock_name()} in the lock item of {self.table_name()} was not made ({e}); the next write of the lock copies it again")
+
+    def copy_lock_to_item(self, *, take: bool = False, env: dict | None = None) -> str:
+        """Reads the lock parameter back and puts the lock item from that answer: its text, the whole seconds of SSM's LastModifiedDate (never this machine's
+        clock), its Version and the value of its token line. A read-back that finds no parameter puts nothing (`absent`). The put of a take replaces a copy of
+        another acquisition (LOCK_ITEM_TAKE); every other put replaces only an older copy of the same acquisition (LOCK_ITEM_KEEP); in both, a copy whose Version or write
+        time is later is the newer one. ConditionalCheckFailedException
+        means a newer copy is there and counts as done (`newer`). A table that does not exist (a stage before its data stack) is skipped with one line (`no-table`).
+        Any other failure, and a call without an answer in time, raises LockCopyFailed."""
+        try:
+            held = self.read_lock_doc(env=env)
+        except Fail as e:
+            raise LockCopyFailed(f"the read-back of the lock failed: {e.detail or e}") from None
+        if held is None:
+            return "absent"
+        text = held.get("Value") or ""
+        version = held.get("Version")
+        written = lock_written_epoch(held.get("LastModifiedDate"))
+        if not isinstance(version, int) or isinstance(version, bool) or written is None:
+            raise LockCopyFailed("the read-back of the lock named no version or no write time")
+        token = self.lock_lines(text).get("token", "")
+        item = {"PK": {"S": LOCK_ITEM_PK}, "SK": {"S": LOCK_ITEM_SK}, "lockText": {"S": text}, "writtenEpochS": {"N": str(written)},
+                "ssmVersion": {"N": str(version)}, "lockToken": {"S": token}}
+        values = {":t": {"S": token}, ":v": {"N": str(version)}, ":w": {"N": str(written)}}
+        proc = self.item_call("dynamodb", "put-item", "--item", json.dumps(item, separators=(",", ":")), "--condition-expression", LOCK_ITEM_TAKE if take else LOCK_ITEM_KEEP,
+                              "--expression-attribute-values", json.dumps(values, separators=(",", ":")), env=env)
+        if proc.returncode == 0:
+            return "written"
+        if "ConditionalCheckFailedException" in proc.stderr:
+            return "newer"
+        if "ResourceNotFoundException" in proc.stderr:
+            say(f"the deploy lock item is not written: the table {self.table_name()} does not exist yet, and the deploy copies the lock into it once its data stack is up")
+            return "no-table"
+        raise LockCopyFailed(proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else f"exit {proc.returncode}")
+
+    def delete_lock_item(self, condition: str, values: dict, env: dict | None = None) -> str:
+        """Deletes the lock item while `condition` holds; `deleted`, or `kept` when the condition did not hold or there is no table, else LockCopyFailed."""
+        key = json.dumps({"PK": {"S": LOCK_ITEM_PK}, "SK": {"S": LOCK_ITEM_SK}}, separators=(",", ":"))
+        proc = self.item_call("dynamodb", "delete-item", "--key", key, "--condition-expression", condition,
+                              "--expression-attribute-values", json.dumps(values, separators=(",", ":")), env=env)
+        if proc.returncode == 0:
+            return "deleted"
+        if "ConditionalCheckFailedException" in proc.stderr or "ResourceNotFoundException" in proc.stderr:
+            return "kept"
+        raise LockCopyFailed(proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else f"exit {proc.returncode}")
+
+    def lock_delete(self, token: str, env: dict | None = None) -> bool:
+        """The one remover of the lock parameter: the lock item of this token first (`lockToken = :t`), then the parameter. True when the parameter is gone. A
+        failure of either is said with the commands that remove both by hand, the item first."""
+        name = self.lock_name()
+        by_hand = f"{lock_item_delete_command(self.table_name())}  and then  aws ssm delete-parameter --name {name}"
+        try:
+            self.delete_lock_item(LOCK_ITEM_MINE, {":t": {"S": token}}, env=env)
+        except LockCopyFailed as e:
+            say(f"the deploy lock item of {self.table_name()} could not be deleted ({e}); when no deploy of this stage is running, delete the lock by hand:  {by_hand}")
+        proc = self.run([self.aws_bin, "ssm", "delete-parameter", "--name", name, "--region", self.region, "--output", "json"], env=env)
+        if proc.returncode != 0 and "ParameterNotFound" not in proc.stderr:
+            say(f"the deploy lock {name} could not be deleted ({proc.stderr.strip()[-200:]}); delete it before the next deploy of this stage:  {by_hand}")
+            return False
+        return True
 
     # ----: the stage settings, the settings record and the deploy lock -----------------------------------------------
 
@@ -3142,13 +3464,89 @@ class Deployer:
             if then is None or (now is not None and now > then):
                 self.changed = True
                 self.put_param(name, f"{version} {tree}")
-                return f"DEPLOY-LABEL stage={self.stage} version={version} was={current or 'unknown'}"
-            if held is not None:
-                self.changed = True
-                self.tag_param(name)
-            if now == then:
-                return f"DEPLOY-LABEL stage={self.stage} version={current} unchanged"
-            return f"DEPLOY-LABEL stage={self.stage} version={current} kept: this commit's VERSION is {version}, older than the label."
+                line = f"DEPLOY-LABEL stage={self.stage} version={version} was={current or 'unknown'}"
+            else:
+                if held is not None:
+                    self.changed = True
+                    self.tag_param(name)
+                if now == then:
+                    line = f"DEPLOY-LABEL stage={self.stage} version={current} unchanged"
+                else:
+                    line = f"DEPLOY-LABEL stage={self.stage} version={current} kept: this commit's VERSION is {version}, older than the label."
+            # Issue 1329, part c: the control-api variable follows the label, also when the label was already right (an earlier write may have failed)
+            self.control_environment()
+            return line
+
+    def stage_deployed_value(self) -> str:
+        """Issue 1329, part c: the value of STAGE_DEPLOYED_VARIABLE from the parameters it copies: `deployment-digest`, `deployed-source-tree` and `release-version`
+        (each a string, or null for a parameter that does not exist) and whether the Instances runtime parameter names a runtime, as control-api's
+        `instances_available` judges its value. Compact JSON, members in this order."""
+        def read(name: str) -> str | None:
+            try:
+                return self.read_param(name)
+            except Fail as e:
+                raise Fail("control-environment", f"the parameter {name} cannot be read ({e.detail})") from None
+        root = f"/hamh/{self.stage}"
+        instances = read(INSTANCES_RUNTIME_PARAM.format(stage=self.stage))
+        return json.dumps({"v": 1, "digest": read(f"{root}/deployment-digest"), "sourceTree": read(f"{root}/deployed-source-tree"),
+                           "label": read(RELEASE_LABEL_PARAM.format(stage=self.stage)),
+                           "instances": bool(instances and instances.startswith("arn:aws:bedrock-agentcore:"))}, separators=(",", ":"))
+
+    def lambda_call(self, *args: str, missing: bool = False) -> dict | None:
+        """One Lambda call of `control_environment` (`args` start with the service and the operation). None for a function that does not exist when `missing`
+        allows it; any other failure is `DEPLOY-FAIL control-environment <detail>`, and PreconditionFailedException is raised as `ControlEnvironmentMoved`."""
+        try:
+            proc = self.run([self.aws_bin, *args, "--region", self.region, "--output", "json"], timeout=600)
+        except subprocess.TimeoutExpired:
+            raise Fail("control-environment", f"{' '.join(args[:2])} got no answer in time") from None
+        if proc.returncode == 0:
+            return json.loads(proc.stdout) if proc.stdout.strip() else {}
+        err = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else f"exit {proc.returncode}"
+        if missing and "ResourceNotFoundException" in proc.stderr:
+            return None
+        if "PreconditionFailedException" in proc.stderr:
+            raise ControlEnvironmentMoved(err)
+        raise Fail("control-environment", f"{' '.join(args[:2])}: {err}")
+
+    def control_environment(self) -> str:
+        """Issue 1329, part c: keeps the control-api function's variable STAGE_DEPLOYED_VARIABLE equal to the parameters it copies (`stage_deployed_value`), so a
+        run start reads them from its environment and makes no Parameter Store call. It runs at step 7 (after the parameters and the label, before the deploy
+        record, the settings record `deployed` and the open of the caller's lock), at the end of `--relabel` and after the label lowering, and writes when the
+        function's value differs, also when this run wrote no parameter. It waits until no update of the function is under way (`lambda wait function-updated`,
+        which reads GetFunctionConfiguration), reads the configuration, sets this one variable and keeps every other, checks that the merged variables stay within
+        LAMBDA_ENVIRONMENT_LIMIT bytes (the UTF-8 bytes of their JSON object, keys included; nothing is dropped or cut), and updates the configuration with the
+        revision id of that read; an update that another writer got in first (PreconditionFailedException) is read and merged again, up to
+        CONTROL_ENVIRONMENT_TRIES times. A function that does not exist yet (a fresh stage before its control stack) is skipped with one line: nothing reads it. Any
+        other failure is `DEPLOY-FAIL control-environment <detail>`, so a failed write never ends in a recorded deploy."""
+        value = self.stage_deployed_value()
+        fn = f"{self.prefix}-control-api"
+        for _ in range(CONTROL_ENVIRONMENT_TRIES):
+            if self.lambda_call("lambda", "wait", "function-updated", "--function-name", fn, missing=True) is None:
+                say(f"control environment: the function {fn} does not exist yet, so {STAGE_DEPLOYED_VARIABLE} is not written; nothing reads it")
+                return "no-function"
+            conf = self.lambda_call("lambda", "get-function-configuration", "--function-name", fn, missing=True)
+            if conf is None:
+                say(f"control environment: the function {fn} does not exist yet, so {STAGE_DEPLOYED_VARIABLE} is not written; nothing reads it")
+                return "no-function"
+            current = dict(((conf.get("Environment") or {}).get("Variables")) or {})
+            if current.get(STAGE_DEPLOYED_VARIABLE) == value:
+                say(f"control environment: {STAGE_DEPLOYED_VARIABLE} of {fn} already holds the stage's parameters")
+                return "unchanged"
+            merged = dict(current, **{STAGE_DEPLOYED_VARIABLE: value})
+            size = len(json.dumps(merged, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+            if size > LAMBDA_ENVIRONMENT_LIMIT:
+                raise Fail("control-environment", f"the variables of {fn} with {STAGE_DEPLOYED_VARIABLE} would take {size} bytes, more than Lambda's "
+                                                  f"{LAMBDA_ENVIRONMENT_LIMIT}; nothing was written")
+            self.changed = True
+            try:
+                self.lambda_call("lambda", "update-function-configuration", "--function-name", fn, "--environment",
+                                 json.dumps({"Variables": merged}, separators=(",", ":")), "--revision-id", str(conf.get("RevisionId") or ""))
+            except ControlEnvironmentMoved:
+                continue
+            self.lambda_call("lambda", "wait", "function-updated", "--function-name", fn)
+            say(f"control environment: {STAGE_DEPLOYED_VARIABLE} of {fn} written from the stage's parameters")
+            return "written"
+        raise Fail("control-environment", f"the configuration of {fn} changed under each of {CONTROL_ENVIRONMENT_TRIES} writes of {STAGE_DEPLOYED_VARIABLE}")
 
     def lower_release_label(self) -> None:
         """A label above this deploy's VERSION is lowered to it before the first stack change. The label of the deploy that is being replaced names the live source
@@ -3171,6 +3569,8 @@ class Deployer:
             return
         self.put_param(name, f"{version} {m.group(2)}")
         say(f"release label {m.group(1)} lowered to {version} {name}: this deploy builds that version")
+        # Issue 1329, part c: the header of the stage's API service reads the label from the control-api variable
+        self.control_environment()
 
     def begin_changes(self) -> None:
         """Right before the first stack change (the bootstrap of an account that has none, else the first cdk deploy): the label is brought down to this deploy's VERSION when
@@ -3267,14 +3667,13 @@ class Deployer:
             if self.lock_stop.is_set():
                 return False
             self.lock_fields["started"] = self.lock_time()
-            put = ("ssm", "put-parameter", "--name", name, "--value", self.lock_value(), "--type", "String")
             if held is not None:
-                self.aws(*put, "--overwrite", env=env)
-            elif self.aws(*put, ok_missing=("ParameterAlreadyExists",), env=env) is not None:
+                self.lock_put(self.lock_value(), create=False, env=env)
+            elif self.lock_put(self.lock_value(), create=True, env=env) is not None:
                 # Create-only, as in `take_lock`: when another deploy took the name this moment, the next renewal reads its token and stops.
                 self.tag_param(name, env=env)
                 say(f"the deploy lock {name} was gone while this deploy runs and is taken again")
-        except (Fail, OSError, ValueError, RuntimeError) as e:
+        except (Fail, LockCopyFailed, OSError, ValueError, RuntimeError) as e:
             say(f"the deploy lock {name} could not be renewed ({getattr(e, 'detail', '') or e}); the next try is in {self.lock_renew_s:g} s")
         return True
 
@@ -3302,7 +3701,7 @@ class Deployer:
                 return False
             lines = [ln for ln in text.splitlines() if not ln.startswith(LOCK_RENEWED_KEY + "=")]
             lines.append(f"{LOCK_RENEWED_KEY}={self.lock_time()}")
-            self.aws("ssm", "put-parameter", "--name", name, "--value", "\n".join(lines), "--type", "String", "--overwrite", env=env)
+            self.lock_put("\n".join(lines), create=False, env=env)
         except (Fail, OSError, ValueError, RuntimeError) as e:
             say(f"the deploy lock {name} could not be renewed ({getattr(e, 'detail', '') or e}); the next try is in {self.lock_renew_s:g} s")
         return True
@@ -3343,7 +3742,7 @@ class Deployer:
                     return
                 lines = [ln for ln in text.splitlines() if not ln.startswith(LOCK_RENEWED_KEY + "=")]
                 lines.append(LOCK_OPEN_LINE)
-                self.aws("ssm", "put-parameter", "--name", name, "--value", "\n".join(lines), "--type", "String", "--overwrite")
+                self.lock_put("\n".join(lines), create=False)
                 if attempt == 2:
                     say(f"deploy lock {name}: a write of the caller at the same moment had replaced the line {LOCK_OPEN_LINE}; it is written again")
                     return
@@ -3389,6 +3788,7 @@ class Deployer:
                 # lock stays open to new runs and is the caller's to write: no keeper renews it.
                 say(f"deploy lock {name} held by the caller ({self.describe_lock(held)}); it says deploys=no, and the release label changes nothing the stage runs")
                 self.lock_caller = token
+                self.copy_lock_soft()
                 return
             if held.get("deploys") == "no":
                 # The stage's API service starts runs under a lock with this line, so a deploy must never run under one.
@@ -3402,17 +3802,26 @@ class Deployer:
             say(f"deploy lock {name} held by the caller ({self.describe_lock(held)})"
                 + ("; it says starts=yes, so the stage keeps starting runs and this deploy makes no new worker runtime version" if self.lock_starts else ""))
             self.lock_caller = token
+            # Issue 1329, part c: the caller's lock is copied into the lock item once when the deploy starts (a caller whose take found no table yet)
+            self.copy_lock_soft()
             self.start_lock_keeper()
             return
         self.lock_idle = not deploys
         self.lock_fields = dict(zip(LOCK_FIELDS, (secrets.token_hex(16), f"{socket.gethostname()}:{os.getpid()}", self.caller_arn, "manual", self.lock_time(),
                                                   self.commit, "", "")))
-        # Create-only (no --overwrite): a name that exists is another deploy's lock.
-        if self.aws("ssm", "put-parameter", "--name", name, "--value", self.lock_value(), "--type", "String", ok_missing=("ParameterAlreadyExists",)) is None:
+        # Create-only (no --overwrite): a name that exists is another deploy's lock. Issue 1329, part c: the lock item is put right after the create, before
+        # anything else; a put that failed, or whose outcome is unknown, undoes the take (the item of this token, then the parameter) and refuses.
+        try:
+            created = self.lock_put(self.lock_value(), create=True, take=True)
+        except LockCopyFailed as e:
+            self.lock_delete(self.lock_fields["token"])
+            raise Fail("lock", f"the deploy lock item of {self.table_name()} could not be written after the lock {name} was taken ({e}), so the lock was given back.",
+                       action="Nothing was changed. Deploy again.") from None
+        if created is None:
             held = self.read_lock() or {}
             raise Fail("lock", f"another deploy holds the deploy lock {name} ({self.describe_lock(held)}).",
                        action=f"It may be your own earlier setup. Wait until it ends, then deploy again; when no deploy of this stage is running, delete the "
-                              f"parameter {name} and deploy again.")
+                              f"lock and deploy again:  {lock_item_delete_command(self.table_name())}  and then  aws ssm delete-parameter --name {name}")
         self.lock_owned = True
         self.tag_param(name)
         say(f"deploy lock {name} taken (route manual)" + ("; it says deploys=no, so the stage keeps starting runs" if self.lock_idle else ""))
@@ -3445,16 +3854,20 @@ class Deployer:
             held = self.read_lock()
         except Fail as e:
             say(f"the deploy lock {name} could not be read ({e.detail or e}) and is left as it is; when it still names holder {self.lock_fields.get('holder')}, "
-                "delete it before the next deploy of this stage")
+                f"delete it before the next deploy of this stage:  {lock_item_delete_command(self.table_name())}  and then  aws ssm delete-parameter --name {name}")
             return
         if held is None:
+            # the parameter is gone; a copy of this deploy's acquisition may still be in the table (its condition leaves any other copy alone)
+            try:
+                self.delete_lock_item(LOCK_ITEM_MINE, {":t": {"S": self.lock_fields.get("token", "")}})
+            except LockCopyFailed as e:
+                say(f"the deploy lock item of {self.table_name()} could not be deleted ({e}); when no deploy of this stage is running, delete it:  "
+                    f"{lock_item_delete_command(self.table_name())}")
             return
         if held.get("token") != self.lock_fields.get("token"):
             say(f"the deploy lock {name} now belongs to another deploy ({self.describe_lock(held)}); it is left alone")
             return
-        proc = self.run([self.aws_bin, "ssm", "delete-parameter", "--name", name, "--region", self.region, "--output", "json"])
-        if proc.returncode != 0 and "ParameterNotFound" not in proc.stderr:
-            say(f"the deploy lock {name} could not be deleted ({proc.stderr.strip()[-200:]}); delete it before the next deploy of this stage")
+        self.lock_delete(self.lock_fields["token"])
 
     def record_assets(self) -> None:
         key = f"s3://{self.bucket}/deploy/{self.stage}/cdk-assets.json"
@@ -3592,13 +4005,20 @@ class Deployer:
             if self.instances_state["change"] and not guarded:
                 self.guard(report=True)
                 guarded = True
-            self.build_lambda()
-            self.install_infra()
+            # Issue 1383: whether the worker image is new is decided before the Lambda build too (cargo metadata, the image tag, the lookup of the image), and a
+            # new image meets the guard here, so a refusal of a manual deploy costs seconds, as each guard above.
             meta = self.run([*self.cargo, "metadata", "--format-version", "1", "--locked"])
             if meta.returncode != 0:
                 raise Fail("cargo-metadata", meta.stderr.strip()[-200:])
             doc = json.loads(meta.stdout)
             tag = self.image_tag(WORKER_IMAGE, doc)
+            image = self.find_image(tag) if self.repo_exists() else None
+            if not guarded and self.current_image and image != self.current_image:
+                # A new worker image is a new runtime version.
+                self.guard(report=True)
+                guarded = True
+            self.build_lambda()
+            self.install_infra()
             # Same hashing as the worker key (git tree hashes of the inputs), over the delivery inputs.
             delivery_tag = "dl-" + digests._hash_paths(
                 self.root, [*digests.local_crate_closure(doc, DELIVERY_PACKAGE), *DELIVERY_IMAGE_PATHS])
@@ -3613,16 +4033,14 @@ class Deployer:
                     self.guard(report=True)
                     guarded = True
             boot = self.check_bootstrap()
-            image = self.find_image(tag) if self.repo_exists() else None
-            if not guarded and self.current_image and image != self.current_image:
-                # A new worker image is a new runtime version.
-                self.guard(report=True)
-                guarded = True
             if image is None:
                 # The fork binary of the image to build, looked up read-only: a pointer to a missing binary is refused before any stack change.
                 self.lookup_fork()
             # Every check that can refuse has passed. The first stack change (create_bootstrap, else the first deploy_stack) writes the settings record with
             # status=deploying first (begin_changes); a failure before it, the image build included, leaves every stack as it was.
+            # Issue 1383: the protocol the guard learned for a running run's `v<N>` from the records of its worker is written create-only now, before any
+            # stack change and so before `live` moves.
+            self.record_learned_protocols()
             if boot["outcome"] == "missing":
                 boot = self.create_bootstrap(boot)
             if image:
@@ -3664,6 +4082,8 @@ class Deployer:
                                 ("worker-revision", str(self.revision)), ("deployment-config-digest", self.config_digest)):
                 self.put_param(f"/hamh/{self.stage}/{name}", value)
             self.write_release_label()
+            # Issue 1329, part c: the control-api variable of the parameters just written, before the deploy record and the settings record say the deploy is done
+            self.control_environment()
             gomod = self.report_gomod_store()
             crit = Path(os.environ.get("DEPLOY_CRITERIA", ""))
             self.write_record({

@@ -1,8 +1,11 @@
 //! The stage starts no new runs while a deploy holds its deploy lock.
 //!
 //! Setup and deploy create the SSM parameter `<deployment prefix>/deploy-lock` before they change the stage, write it again at least every ten
-//! minutes while they work and delete it at the end (the deploy lock of `scripts/setup/runner.sh` and `scripts/lib/deploy.py`). The lock is the one
-//! mark of an update: there is no second flag. A request that would launch a run reads it right before the write that creates the run
+//! minutes while they work and delete it at the end (the deploy lock of `scripts/setup/runner.sh` and `scripts/lib/deploy.py`). Issue 1329,
+//! part c: after each write they copy what SSM holds into the harness table item `STAGE#deploy-lock` / `META` (its text, the whole seconds of the
+//! parameter's `LastModifiedDate` and its version), and they delete the item before the parameter, so the two are kept equal. On a stage whose
+//! deploy wrote the function's variable `HAMH_STAGE_DEPLOYED` the start reads the item (`crate::stage_values`), else the parameter. The lock is
+//! the one mark of an update: there is no second flag. A request that would launch a run reads it right before the write that creates the run
 //! ([`look`], called by `direct::start_prepared`, where `POST /v1/direct/runs`, the retry and the resume all end), and the stage is closed to it
 //! while the lock
 //!
@@ -10,7 +13,8 @@
 //! 2. has no line that is exactly `deploys=no` (setup writes it for a hold that changes nothing on the stage: a client-only update, the removal of
 //!    a runner that was left, and the time after its build has succeeded),
 //! 3. was written by SSM at most [`STALE_AFTER_S`] seconds ago: the deploy's own rule for a lock nobody renews. The time is the parameter's
-//!    `LastModifiedDate`, which SSM sets, and not a time inside the value, which comes from the clock of the holder's machine, and
+//!    `LastModifiedDate`, which SSM sets, and not a time inside the value, which comes from the clock of the holder's machine; the item carries
+//!    the time SSM set, which its writer reads back from SSM after each write, never the writer's own clock, and
 //! 4. has no line that is exactly `starts=yes`. The refusal is the default of an update and its way off is a switch of that update:
 //!    `./setup.sh --update --allow-active-runs --allow-new-runs` writes the line into the lock it holds, for an operator who updates while people
 //!    work. The stage then keeps starting runs, and each start under such a lock logs one line, because the run begins while a deploy may change
@@ -26,7 +30,8 @@
 //! stage's own setup refuses, for example a role without the grant on a stage whose function is newer than its role (one log line with the
 //! reason): no retry would help, and an unreadable parameter must not stop every user. A read that may pass on a retry (a throttle, a fault of
 //! SSM, no answer) is the 503 of the deployment read beside it: every start already depends on SSM, and letting the run start there would open
-//! the stage at the moment a deploy puts load on it.
+//! the stage at the moment a deploy puts load on it. The item read has one refusal of the setup only, a table that does not exist; every other
+//! failure of it (AccessDenied and a KMS refusal included) is the 503, so a lock read that fails never opens the stage.
 
 use crate::handler::{DeployLock, Execution, Reply, StoreError, V1Response, unavailable};
 use harness_protocol::api::ApiError;

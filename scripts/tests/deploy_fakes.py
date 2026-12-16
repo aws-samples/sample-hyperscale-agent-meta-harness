@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import json
 import os
 import subprocess  # nosec B404: the fakes build CompletedProcess answers and start no program
@@ -93,3 +94,91 @@ def selected_region(root: Path, profile: str) -> str:
     path = Path(os.environ.get("HAMH_ACCOUNTS_FILE") or root / "accounts.json")
     document = json.loads(path.read_text(encoding="utf-8"))
     return next(entry["region"] for entry in document["accounts"] if entry["profile"] == profile)
+
+
+# ---- issue 1329, part c: the conditions of the DynamoDB writes of the deploy lock item, as the stand-ins of the AWS CLI judge them -----------------------
+
+_COND_TOKEN = re.compile(r"\s*(attribute_not_exists|attribute_exists|\(|\)|<>|<=|>=|=|<|>|AND\b|OR\b|NOT\b|:[A-Za-z0-9_]+|[A-Za-z_][A-Za-z0-9_]*|,)")
+
+
+def _attribute_value(av: dict):
+    """An attribute value of DynamoDB JSON as a comparable Python value: a number for N, the text for S."""
+    if "N" in av:
+        return float(av["N"])
+    if "S" in av:
+        return av["S"]
+    raise ValueError(f"the stand-in compares N and S only, not {sorted(av)}")
+
+
+def condition_holds(expr: str, item: dict | None, values: dict) -> bool:
+    """Whether the ConditionExpression `expr` holds for `item` (None: no item) with the ExpressionAttributeValues `values`. It reads what the lock item's
+    writers send: attribute_not_exists(name), attribute_exists(name), name <op> :value with = <> < <= > >=, AND, OR, NOT and parentheses, with AND before OR.
+    A comparison with an attribute the item lacks is false, as in DynamoDB. A form it cannot read raises ValueError, so a changed condition fails a test."""
+    toks, pos = [], 0
+    while pos < len(expr):
+        m = _COND_TOKEN.match(expr, pos)
+        if not m:
+            if expr[pos:].strip() == "":
+                break
+            raise ValueError(f"the stand-in cannot read the condition {expr!r} at {pos}")
+        toks.append(m.group(1))
+        pos = m.end()
+    item = item or {}
+    at = [0]
+
+    def peek():
+        return toks[at[0]] if at[0] < len(toks) else None
+
+    def take(want=None):
+        tok = peek()
+        if tok is None or (want is not None and tok != want):
+            raise ValueError(f"the stand-in cannot read the condition {expr!r}: expected {want}, found {tok}")
+        at[0] += 1
+        return tok
+
+    def primary() -> bool:
+        tok = peek()
+        if tok == "(":
+            take("(")
+            v = disjunction()
+            take(")")
+            return v
+        if tok == "NOT":
+            take("NOT")
+            return not primary()
+        if tok in ("attribute_not_exists", "attribute_exists"):
+            take()
+            take("(")
+            name = take()
+            take(")")
+            return (name in item) == (tok == "attribute_exists")
+        name, op, ref = take(), take(), take()
+        if not ref.startswith(":") or ref not in values:
+            raise ValueError(f"the condition {expr!r} names the value {ref}, which the call does not send")
+        if name not in item:
+            return False
+        a, b = _attribute_value(item[name]), _attribute_value(values[ref])
+        if type(a) is not type(b):
+            return False
+        return {"=": a == b, "<>": a != b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op]
+
+    def conjunction() -> bool:
+        v = primary()
+        while peek() == "AND":
+            take("AND")
+            w = primary()
+            v = v and w
+        return v
+
+    def disjunction() -> bool:
+        v = conjunction()
+        while peek() == "OR":
+            take("OR")
+            w = conjunction()
+            v = v or w
+        return v
+
+    result = disjunction()
+    if peek() is not None:
+        raise ValueError(f"the stand-in cannot read the condition {expr!r}: {peek()} is left over")
+    return result

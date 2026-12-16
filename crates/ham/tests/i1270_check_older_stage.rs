@@ -9,7 +9,6 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 /// The sentence a client with one backend prints for a stage without the check.
 const ONE_BACKEND: &str = "ham: this stage predates the check of a start (it has no POST /v1/direct/runs/check): update it with ham update, or ask the person who runs the stage";
@@ -49,13 +48,11 @@ fn answer(method: &str, route: &str, has_check: bool) -> (&'static str, serde_js
 
 /// A stand-in stage at `version` on a loopback port: its `/direct` address.
 async fn serve(version: &'static str, has_check: bool) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                break;
-            };
+            let (mut sock, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];

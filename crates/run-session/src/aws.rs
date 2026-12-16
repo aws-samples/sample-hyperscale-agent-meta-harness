@@ -307,6 +307,106 @@ impl DynamoStore {
     }
 }
 
+impl DynamoStore {
+    /// The one update behind `touch_run_index`, `touch_run_index_end` and `touch_run_index_ended_on` (issue 1362): `ended_on` is `None`
+    /// for a caller that names neither `endedOnModelId` nor `modelSwitches`, `Some(None)` to take them off, `Some(Some(..))` to set them.
+    #[allow(clippy::too_many_arguments)]
+    async fn index_end_update(
+        &self,
+        run: &RunItem,
+        outcome: Option<&str>,
+        last_activity: &str,
+        provider_detail: Option<&str>,
+        code: Option<&str>,
+        goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
+        ended_on: Option<Option<(&str, u32)>>,
+    ) -> Res<()> {
+        // The key fields only where the item is new, the end fields always; the start's fields (prompt head, model, repository) are not
+        // here, so the start and the backfill cannot be undone by this and cannot undo it. A time that is not later than the one stored is
+        // a delayed repeat of an earlier attempt: its condition fails and nothing is lost.
+        let mut sets = vec![
+            "runId = if_not_exists(runId, :r)",
+            "createdAt = if_not_exists(createdAt, :c)",
+            "lastActivity = :t",
+        ];
+        let mut update = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(owner_pk(&run.owner_principal_arn)))
+            .key("SK", s(search_sk(&run.created_at, &run.run_id)))
+            .expression_attribute_values(":r", s(&run.run_id))
+            .expression_attribute_values(":c", s(&run.created_at))
+            .expression_attribute_values(":t", s(last_activity));
+        // On equal times the write goes through only when it cannot replace another outcome: the start and the end of a run may share a
+        // second, and two attempts of the same end carry the same word.
+        let mut removes: Vec<&str> = Vec::new();
+        let condition = if let Some(o) = outcome {
+            sets.push("outcome = :o");
+            update = update.expression_attribute_values(":o", s(o));
+            // Issue 1151: the provider's text of a run the model provider stopped goes with the outcome; an outcome without it takes the
+            // text of an earlier end off.
+            match provider_detail {
+                Some(d) => {
+                    sets.push("providerDetail = :p");
+                    update = update.expression_attribute_values(":p", s(d));
+                }
+                None => removes.push("providerDetail"),
+            }
+            // Issue 1235: the outcome word and the goal loop's stop go with the outcome too; an end that names its word without a stop
+            // takes an earlier stop off. An end that names no word (an older caller) names neither attribute.
+            if let Some(c) = code {
+                sets.push("outcomeCode = :oc");
+                update = update.expression_attribute_values(":oc", s(c));
+                match goal_stop {
+                    Some(g) => {
+                        let mut stop = HashMap::from([("rule".to_string(), s(&g.rule))]);
+                        if let Some(n) = g.work_files {
+                            stop.insert("workFiles".to_string(), AttributeValue::N(n.to_string()));
+                        }
+                        sets.push("goalStop = :gs");
+                        update = update.expression_attribute_values(":gs", AttributeValue::M(stop));
+                    }
+                    None => removes.push("goalStop"),
+                }
+                // Issue 1362: the model a run that switched ended on and its switch count go with the word; an end of
+                // `touch_run_index_ended_on` without them takes earlier ones off; `touch_run_index_end` names neither.
+                match ended_on {
+                    Some(Some((model, switches))) => {
+                        sets.push("endedOnModelId = :em");
+                        sets.push("modelSwitches = :ms");
+                        update = update
+                            .expression_attribute_values(":em", s(model))
+                            .expression_attribute_values(
+                                ":ms",
+                                AttributeValue::N(switches.to_string()),
+                            );
+                    }
+                    Some(None) => {
+                        removes.push("endedOnModelId");
+                        removes.push("modelSwitches");
+                    }
+                    None => {}
+                }
+            }
+            "attribute_not_exists(lastActivity) OR lastActivity < :t OR (lastActivity = :t AND (attribute_not_exists(outcome) OR outcome = :o))"
+        } else {
+            "attribute_not_exists(lastActivity) OR lastActivity < :t OR (lastActivity = :t AND attribute_not_exists(outcome))"
+        };
+        update = update.condition_expression(condition);
+        let expression = if removes.is_empty() {
+            format!("SET {}", sets.join(", "))
+        } else {
+            format!("SET {} REMOVE {}", sets.join(", "), removes.join(", "))
+        };
+        match update.update_expression(expression).send().await {
+            Ok(_) => Ok(()),
+            Err(e) if conditional_failed(&e) => Ok(()),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+}
+
 impl Store for DynamoStore {
     async fn get_run(&self, run_id: &str) -> Res<Option<RunItem>> {
         self.get_item(keys::run_pk(run_id), keys::META.into()).await
@@ -1011,70 +1111,38 @@ impl Store for DynamoStore {
         code: Option<&str>,
         goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
     ) -> Res<()> {
-        // The key fields only where the item is new, the end fields always; the start's fields (prompt head, model, repository) are not
-        // here, so the start and the backfill cannot be undone by this and cannot undo it. A time that is not later than the one stored is
-        // a delayed repeat of an earlier attempt: its condition fails and nothing is lost.
-        let mut sets = vec![
-            "runId = if_not_exists(runId, :r)",
-            "createdAt = if_not_exists(createdAt, :c)",
-            "lastActivity = :t",
-        ];
-        let mut update = self
-            .client
-            .update_item()
-            .table_name(&self.table)
-            .key("PK", s(owner_pk(&run.owner_principal_arn)))
-            .key("SK", s(search_sk(&run.created_at, &run.run_id)))
-            .expression_attribute_values(":r", s(&run.run_id))
-            .expression_attribute_values(":c", s(&run.created_at))
-            .expression_attribute_values(":t", s(last_activity));
-        // On equal times the write goes through only when it cannot replace another outcome: the start and the end of a run may share a
-        // second, and two attempts of the same end carry the same word.
-        let mut removes: Vec<&str> = Vec::new();
-        let condition = if let Some(o) = outcome {
-            sets.push("outcome = :o");
-            update = update.expression_attribute_values(":o", s(o));
-            // Issue 1151: the provider's text of a run the model provider stopped goes with the outcome; an outcome without it takes the
-            // text of an earlier end off.
-            match provider_detail {
-                Some(d) => {
-                    sets.push("providerDetail = :p");
-                    update = update.expression_attribute_values(":p", s(d));
-                }
-                None => removes.push("providerDetail"),
-            }
-            // Issue 1235: the outcome word and the goal loop's stop go with the outcome too; an end that names its word without a stop
-            // takes an earlier stop off. An end that names no word (an older caller) names neither attribute.
-            if let Some(c) = code {
-                sets.push("outcomeCode = :oc");
-                update = update.expression_attribute_values(":oc", s(c));
-                match goal_stop {
-                    Some(g) => {
-                        let mut stop = HashMap::from([("rule".to_string(), s(&g.rule))]);
-                        if let Some(n) = g.work_files {
-                            stop.insert("workFiles".to_string(), AttributeValue::N(n.to_string()));
-                        }
-                        sets.push("goalStop = :gs");
-                        update = update.expression_attribute_values(":gs", AttributeValue::M(stop));
-                    }
-                    None => removes.push("goalStop"),
-                }
-            }
-            "attribute_not_exists(lastActivity) OR lastActivity < :t OR (lastActivity = :t AND (attribute_not_exists(outcome) OR outcome = :o))"
-        } else {
-            "attribute_not_exists(lastActivity) OR lastActivity < :t OR (lastActivity = :t AND attribute_not_exists(outcome))"
-        };
-        update = update.condition_expression(condition);
-        let expression = if removes.is_empty() {
-            format!("SET {}", sets.join(", "))
-        } else {
-            format!("SET {} REMOVE {}", sets.join(", "), removes.join(", "))
-        };
-        match update.update_expression(expression).send().await {
-            Ok(_) => Ok(()),
-            Err(e) if conditional_failed(&e) => Ok(()),
-            Err(e) => Err(unavailable(context(e))),
-        }
+        self.index_end_update(
+            run,
+            outcome,
+            last_activity,
+            provider_detail,
+            code,
+            goal_stop,
+            None,
+        )
+        .await
+    }
+
+    async fn touch_run_index_ended_on(
+        &self,
+        run: &RunItem,
+        outcome: Option<&str>,
+        last_activity: &str,
+        provider_detail: Option<&str>,
+        code: Option<&str>,
+        goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
+        ended_on: Option<(&str, u32)>,
+    ) -> Res<()> {
+        self.index_end_update(
+            run,
+            outcome,
+            last_activity,
+            provider_detail,
+            code,
+            goal_stop,
+            Some(ended_on),
+        )
+        .await
     }
 
     async fn put_run_base_sha(&self, run: &RunItem, base_sha: &str) -> Res<()> {

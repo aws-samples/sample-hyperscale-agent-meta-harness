@@ -16,8 +16,8 @@
 
 use crate::push::{check_branch, check_git_url, mask_userinfo};
 use harness_protocol::direct::{
-    ComputeMode, MAX_SLICES, ReadRepo, check_fetch_base, check_fetch_run, check_read_repos,
-    clone_base,
+    BasePin, ComputeMode, MAX_SLICES, ReadRepo, check_fetch_base, check_fetch_run,
+    check_read_repos, clone_base, parse_base_pin,
 };
 use harness_protocol::target::RepoTarget;
 use std::collections::BTreeMap;
@@ -123,6 +123,15 @@ pub enum Command {
         /// Issues 1079 and 1125: `--once`: read the run once, print the line a follow prints first, download nothing and return with the
         /// code of the run's status.
         once: bool,
+    },
+    /// `ham watch [<runId>] --events [--tail <n>]` ([`WATCH_EVENTS_FORM`], issue 1364): read the run (the newest when none is named)
+    /// once, print the progress-feed events it recorded so far (the newest `tail` when given) and then what `--once` prints, and return
+    /// with the code of the run's state. Nothing is followed and nothing is downloaded; `--once` and `--no-download` beside it change
+    /// nothing.
+    WatchEvents {
+        run_id: Option<String>,
+        /// `--tail <n>`: only the newest n events, n a whole number of 1 or more; more than the run has prints them all.
+        tail: Option<usize>,
     },
     /// `ham watch --session <name> [--once] [--heartbeat <seconds>] [--stale-after <seconds>]` and `ham watch --session <name> --ack
     /// <runId>:<transitionId>` (issue 1245): every run of a coordinator's watch session, read from the stage alone, and the transitions no
@@ -477,6 +486,9 @@ pub struct WatchAck {
 /// The most seconds of `--heartbeat` and `--stale-after` (one day).
 pub const MAX_WATCH_SECONDS: u32 = 86_400;
 
+/// The form of the read of a run's events so far (issue 1364), for the help and the usage errors.
+pub const WATCH_EVENTS_FORM: &str = "ham watch [<runId>] --events [--tail <n>]";
+
 /// `ham `-relative form lines of the session watch (issues 1245, 1251), for the help and the usage errors.
 pub const WATCH_SESSION_FORMS: [&str; 3] = [
     "ham watch --session <name> [--once] [--heartbeat <seconds>] [--stale-after <seconds>]",
@@ -789,6 +801,8 @@ fn err<T>(msg: impl Into<String>) -> Result<T, ParseError> {
 struct Args {
     tokens: Vec<String>,
     pos: usize,
+    /// Issue 524: the engines `engine.preview` turns on, which `--engine` takes too ([`parse_with_preview`]); empty for [`parse`].
+    preview: Vec<String>,
 }
 
 impl Args {
@@ -915,10 +929,11 @@ fn parse_silence_minutes(v: &str) -> Result<u32, ParseError> {
 
 /// `--engine <name>`: the id of an engine a person can choose, read in any case and stored in lower case. The table of
 /// `crate::engines` decides, so a new engine needs no change here.
-fn parse_engine(v: &str) -> Result<String, ParseError> {
-    match crate::engines::choose(v) {
+fn parse_engine(v: &str, preview: &[String]) -> Result<String, ParseError> {
+    match crate::engines::choose_with(v, preview) {
         Ok(e) => Ok(e.id.to_string()),
-        Err(e) => err(format!("--engine: {e}")),
+        // Issue 524: the refusal of an engine on its way names the setting that turns it on.
+        Err(e) => err(format!("--engine: {}", crate::engines::refusal_words(&e))),
     }
 }
 
@@ -1208,7 +1223,7 @@ fn parse_start_mode(
                 }
             }
             "--engine" => {
-                let id = parse_engine(&a.value("--engine")?)?;
+                let id = parse_engine(&a.value("--engine")?, &a.preview)?;
                 if engine.replace(id).is_some() {
                     return err("--engine is given twice");
                 }
@@ -1404,10 +1419,37 @@ fn parse_start_mode(
         return err("--command-grace-minutes needs the goal loop; drop --goal off");
     }
     check_read_repos(&read).map_err(|e| ParseError(e.to_string()))?;
+    // Issue 1365: `--base <branch>@<commit>` pins the commit the run starts from (the protocol's one parse). A short commit is refused here,
+    // and a pinned base needs a run of an existing repository whose branch tip can be compared, as one run: each later run of a series
+    // starts from the branch as it is then. The value stays as typed in the arguments; the request splits it.
+    let base_pin = match base.as_deref().map(parse_base_pin).transpose() {
+        Ok(pin) => pin,
+        Err(e) => return err(e.to_string()),
+    };
+    if let Some(BasePin {
+        branch,
+        required_sha: Some(_),
+    }) = &base_pin
+    {
+        let shown = base.as_deref().unwrap_or_default();
+        if !matches!(target, TargetArg::Repo(_)) {
+            return err(format!(
+                "--base {shown} pins the tip of {branch} in an existing repository; use it with --repo cc:<name>"
+            ));
+        }
+        if schedule.is_some() {
+            return err(format!(
+                "--base {shown} pins one start commit and --every starts each later run from the branch as it is then; give one"
+            ));
+        }
+    }
     // Issue 1193: the list's own check, and the target of a new run. A follow-up without a target flag takes its source run's target later,
     // so its target is checked when the request is built (`request::direct_run_request`), and control-api checks both again. Issue 1217: the
     // base branch the run names, `--base` for a new run and `main` for a follow-up; without `--base` the stage checks the default branch.
-    let fetch_base = clone_base(base.as_deref(), mode == StartMode::Continue);
+    let fetch_base = clone_base(
+        base_pin.as_ref().map(|p| p.branch.as_str()),
+        mode == StartMode::Continue,
+    );
     if mode == StartMode::Continue && explicit_target.is_none() {
         harness_protocol::direct::check_fetch_branches(&fetch_branches)
             .and_then(|()| check_fetch_base(fetch_base, &fetch_branches))
@@ -2022,6 +2064,18 @@ fn watch_command(s: &Sub) -> Result<Command, ParseError> {
                 ));
             }
         }
+        // Issue 1364: the run's events so far; `--once` and `--no-download` beside it change nothing.
+        if s.has("--events") {
+            return Ok(Command::WatchEvents {
+                run_id: s.positional.first().cloned(),
+                tail: s.opt("--tail").map(|v| watch_tail(&v)).transpose()?,
+            });
+        }
+        if s.has("--tail") {
+            return err(format!(
+                "--tail keeps the newest events of {WATCH_EVENTS_FORM}; give --events"
+            ));
+        }
         return Ok(Command::Watch {
             run_id: s.positional.first().cloned(),
             no_download: s.has("--no-download"),
@@ -2030,6 +2084,11 @@ fn watch_command(s: &Sub) -> Result<Command, ParseError> {
     };
     if let Err(rule) = harness_protocol::session_watch::check_watch_session(&session) {
         return err(format!("--session {session:?}: {rule}"));
+    }
+    if s.has("--events") || s.has("--tail") {
+        return err(format!(
+            "ham watch --session reads the transitions of a session; --events and --tail read one run: {WATCH_EVENTS_FORM}"
+        ));
     }
     if let Some(run) = s.positional.first() {
         return err(format!(
@@ -2094,6 +2153,17 @@ fn watch_command(s: &Sub) -> Result<Command, ParseError> {
     }))
 }
 
+/// The `n` of `--tail <n>` (issue 1364): a whole number of 1 or more, written in decimal digits. There is no upper bound: a number too
+/// large to count is every event.
+fn watch_tail(v: &str) -> Result<usize, ParseError> {
+    if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) && v.bytes().any(|b| b != b'0') {
+        return Ok(v.parse::<usize>().unwrap_or(usize::MAX));
+    }
+    err(format!(
+        "--tail takes a whole number of 1 or more, as in {WATCH_EVENTS_FORM}, got {v:?}"
+    ))
+}
+
 fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
     let one = |a: Args| -> Result<String, ParseError> {
         scan(name, a, &[], &[], 1)?.pos(0, name, "runId")
@@ -2132,16 +2202,44 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
             if twice("--session") {
                 return err("--session is given twice; one watch reads one session");
             }
-            for f in ["--ack", "--heartbeat", "--stale-after", "--oldest"] {
+            for f in [
+                "--ack",
+                "--heartbeat",
+                "--stale-after",
+                "--oldest",
+                "--tail",
+            ] {
                 if twice(f) {
                     return err(format!("{f} is given twice; give it once"));
+                }
+            }
+            // Issue 1364: `--tail` takes its value as [`Args::value_not_option`] does, so `--tail --events` names the missing value of
+            // `--tail`; a negative number (`--tail -1`) is a value, refused by the rule of `--tail`.
+            if let Some(i) = a.tokens[a.pos..].iter().position(|t| t == "--tail") {
+                let mut probe = Args {
+                    tokens: a.tokens.clone(),
+                    pos: a.pos + i + 1,
+                    preview: a.preview.clone(),
+                };
+                if !probe
+                    .tokens
+                    .get(probe.pos)
+                    .is_some_and(|n| n.parse::<i64>().is_ok())
+                {
+                    probe.value_not_option("--tail")?;
                 }
             }
             let s = scan(
                 name,
                 a,
-                &["--session", "--heartbeat", "--stale-after", "--ack"],
-                &["--no-download", "--once", "--oldest"],
+                &[
+                    "--session",
+                    "--heartbeat",
+                    "--stale-after",
+                    "--ack",
+                    "--tail",
+                ],
+                &["--no-download", "--once", "--oldest", "--events"],
                 1,
             )?;
             watch_command(&s)?
@@ -2329,6 +2427,7 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
             let a = Args {
                 tokens: rest,
                 pos: 0,
+                preview: a.preview.clone(),
             };
             let s = scan(name, a, &[], &[], 32)?;
             let run_id = s.pos(0, name, "runId")?;
@@ -2511,7 +2610,8 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
     }
     let read_one = run_id.map(|id| {
         format!(
-            "; to read run {id} once: ham watch {id} --once --json, and to list your runs: ham runs --json"
+            "; to read run {id} once: ham watch {id} --once --json, and to list your runs: ham runs --json; to read its events so far: \
+             ham watch {id} --events"
         )
     });
     let typed = first.to_ascii_lowercase();
@@ -2625,6 +2725,15 @@ pub fn value_positions<S: AsRef<str>>(args: &[S]) -> Vec<bool> {
 
 /// Parses `ham` arguments (without the program name).
 pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Invocation, ParseError> {
+    parse_with_preview(args, &[])
+}
+
+/// [`parse`] with the engines `engine.preview` of the config file turns on: `--engine` takes such an engine too. The binary reads the
+/// list before it parses (a file that cannot be read turns none on); with an empty list this is [`parse`].
+pub fn parse_with_preview<S: AsRef<str>>(
+    args: &[S],
+    preview: &[String],
+) -> Result<Invocation, ParseError> {
     let mut json = false;
     let mut tokens = Vec::with_capacity(args.len());
     // `--json` is a flag wherever it stands, except as the value of the option before it.
@@ -2646,6 +2755,7 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Invocation, ParseError> {
     let rest = Args {
         tokens: tokens[1..].to_vec(),
         pos: 0,
+        preview: preview.to_vec(),
     };
     // The registry is the list of subcommands (a test pins it equal to `SUBCOMMANDS`).
     let command = if crate::registry::subcommand(&first).is_some() {
@@ -2976,6 +3086,16 @@ impl Invocation {
                 }
                 if *once {
                     push(&["--once"]);
+                }
+            }
+            Command::WatchEvents { run_id, tail } => {
+                push(&["watch"]);
+                if let Some(r) = run_id {
+                    push(&[r]);
+                }
+                push(&["--events"]);
+                if let Some(n) = tail {
+                    push(&["--tail", &n.to_string()]);
                 }
             }
             Command::WatchSession(w) => {

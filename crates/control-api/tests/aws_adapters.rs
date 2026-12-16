@@ -81,6 +81,7 @@ fn claim(run_id: &str) -> IdempotencyItem {
 
 fn run_item() -> RunItem {
     RunItem {
+        required_base_sha: None,
         start_tags: Vec::new(),
         schedule: None,
         scheduled_from: None,
@@ -2017,6 +2018,49 @@ async fn i1235_the_window_read_takes_the_outcome_word_and_the_goal_stop() {
         Some(SONNET),
         "the item is still read"
     );
+}
+
+// Issue 1362: the window read takes the model a switched run ended on (`endedOnModelId`, a string) and its switch count (`modelSwitches`, a
+// number) that run-session's end wrote, with no code of its own; a value of another type is left out while the item, and the page, are read.
+#[tokio::test]
+async fn i1362_the_window_read_takes_the_ended_on_model_and_the_switch_count() {
+    let (got, _) = window(vec![
+        stored_item(
+            RUN,
+            json!({"outcomeCode": {"S": "reported_done"}, "endedOnModelId": {"S": "us.openai.gpt-6.1-sol"},
+                   "modelSwitches": {"N": "5"}}),
+        ),
+        stored_item(
+            "01M4X3Q7R9S0V1W2X3Y4Z5A6B8",
+            json!({"outcomeCode": {"S": "reported_done"}, "endedOnModelId": {"N": "7"}, "modelSwitches": {"S": "five"}}),
+        ),
+    ])
+    .await;
+    assert_eq!(got.len(), 2, "the page still decodes: {got:?}");
+    let first = serde_json::to_value(&got[0]).unwrap();
+    assert_eq!(
+        first["endedOnModelId"], "us.openai.gpt-6.1-sol",
+        "TRIGGER PRESENT: the item read has no ended-on model: {first}"
+    );
+    assert_eq!(first["modelSwitches"], 5, "{first}");
+    assert_eq!(first["model"], SONNET, "the chosen model stays: {first}");
+    let second = serde_json::to_value(&got[1]).unwrap();
+    assert!(
+        second.get("endedOnModelId").is_none() && second.get("modelSwitches").is_none(),
+        "{second}"
+    );
+    assert_eq!(second["model"], SONNET, "the item is still read");
+    assert_eq!(second["outcomeCode"], "reported_done", "{second}");
+    // The row built from the item carries them.
+    let summary: harness_protocol::api::v1::RunSummary = serde_json::from_value(json!({
+        "runId": RUN, "status": "complete", "phase": "delivering", "target": {"mode": "s3-only"},
+        "createdAt": CREATED, "ownerPrincipalArn": OWNER, "resumeMode": "follow_up",
+    }))
+    .unwrap();
+    let row =
+        serde_json::to_value(ham_core::run_index::RunRow::new(summary, Some(&got[0]))).unwrap();
+    assert_eq!(row["endedOnModelId"], "us.openai.gpt-6.1-sol", "{row}");
+    assert_eq!(row["modelSwitches"], 5, "{row}");
 }
 
 #[tokio::test]

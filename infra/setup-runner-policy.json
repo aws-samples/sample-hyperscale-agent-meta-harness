@@ -1,6 +1,6 @@
 {
   "schema": "1",
-  "note": "What the setup runner role may call. `statements` is the inline policy of the runner role in infra/setup-runner.yaml, `boundary` the permissions boundary policy next to it; the template and this file are held equal by scripts/tests/test_setup_runner_policy.py. `calls` lists every AWS CLI call made by the scripts that run with the runner role's credentials, with the IAM actions each needs; the test scans those scripts and fails on a call the table lacks and on a table entry whose call is gone, so a script cannot start to call an API this file does not allow. `unscopable` explains each action allowed on every resource. `platform` lists actions that CodeBuild, the CDK CLI or an HTTPS upload use with the role and that no aws call names. Tokens {partition}, {region} and {account} stand for the pseudo parameters of the template, and {authorityExpires} for its parameter AuthorityExpires: the two statements that assume a role hold only before that UTC time, which setup.sh sets a number of hours ahead at every install. The role has no IAM permission at all, it assumes the four CDK bootstrap roles of the account and the Go module store filler role, and what those roles can do is set by the CDK bootstrap stack, which this file does not bound (see the header of the template).",
+  "note": "What the setup runner role may call. `statements` is the inline policy of the runner role in infra/setup-runner.yaml, `boundary` the permissions boundary policy next to it; the template and this file are held equal by scripts/tests/test_setup_runner_policy.py. `calls` lists every AWS CLI call made by the scripts that run with the runner role's credentials, with the IAM actions each needs; the test scans those scripts and fails on a call the table lacks and on a table entry whose call is gone, so a script cannot start to call an API this file does not allow. `unscopable` explains each action allowed on every resource. `platform` lists actions that CodeBuild, the CDK CLI or an HTTPS upload use with the role and that no aws call names. Tokens {partition}, {region} and {account} stand for the pseudo parameters of the template, and {authorityExpires} for its parameter AuthorityExpires: the two statements that assume a role and the statement ControlApiEnvironment hold only before that UTC time, which setup.sh sets a number of hours ahead at every install. The role has no IAM permission at all, it assumes the four CDK bootstrap roles of the account and the Go module store filler role, and what those roles can do is set by the CDK bootstrap stack, which this file does not bound (see the header of the template).",
   "statements": [
     {
       "Sid": "OwnBuildLog",
@@ -66,6 +66,15 @@
       ]
     },
     {
+      "Sid": "ReadRunWorkerRecords",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:{partition}:s3:::hamh-direct-harness-{account}/runs/*/agents/direct/turns/*/summary.json",
+        "arn:{partition}:s3:::hamh-direct-harness-{account}/runs/*/agents/direct/turns/*/transcript/*"
+      ]
+    },
+    {
       "Sid": "StageDataKeyThroughS3",
       "Effect": "Allow",
       "Action": ["kms:Decrypt", "kms:GenerateDataKey"],
@@ -78,7 +87,7 @@
     {
       "Sid": "StageDataKeyThroughDynamoDb",
       "Effect": "Allow",
-      "Action": "kms:Decrypt",
+      "Action": ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"],
       "Resource": "arn:{partition}:kms:{region}:{account}:key/*",
       "Condition": {
         "StringEquals": {"kms:ViaService": "dynamodb.{region}.amazonaws.com"},
@@ -154,6 +163,23 @@
       "Resource": "arn:{partition}:dynamodb:{region}:{account}:table/hamh-direct-harness"
     },
     {
+      "Sid": "WriteDeployLockItem",
+      "Effect": "Allow",
+      "Action": "dynamodb:PutItem",
+      "Resource": "arn:{partition}:dynamodb:{region}:{account}:table/hamh-direct-harness",
+      "Condition": {
+        "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": "STAGE#deploy-lock"},
+        "Null": {"dynamodb:LeadingKeys": "false"}
+      }
+    },
+    {
+      "Sid": "ControlApiEnvironment",
+      "Effect": "Allow",
+      "Action": ["lambda:GetFunctionConfiguration", "lambda:UpdateFunctionConfiguration"],
+      "Resource": "arn:{partition}:lambda:{region}:{account}:function:hamh-direct-control-api",
+      "Condition": {"DateLessThan": {"aws:CurrentTime": "{authorityExpires}"}}
+    },
+    {
       "Sid": "StartImageBuilds",
       "Effect": "Allow",
       "Action": ["codebuild:StartBuild", "codebuild:BatchGetBuilds"],
@@ -221,7 +247,8 @@
     "s3:GetBucketLocation": "CodeBuild reads the location of the source bucket before it downloads the S3 source.",
     "s3:GetBucketVersioning": "CodeBuild reads the versioning of the source bucket before it downloads the S3 source.",
     "kms:Decrypt": "Reads of the stage bucket, whose default encryption uses the stage data key, decrypt through S3 with the role (the stage's own image-build role holds the same pair); the dynamodb get-item of a Run item in scripts/lib/deploy.py decrypts through DynamoDB, because the harness table is encrypted with the same key.",
-    "kms:GenerateDataKey": "Writes to the stage bucket, whose default encryption uses the stage data key, take a data key through S3 with the role (the stage's own image-build role holds the same pair).",
+    "kms:GenerateDataKey": "Writes to the stage bucket, whose default encryption uses the stage data key, take a data key through S3 with the role (the stage's own image-build role holds the same pair); the dynamodb put-item of the deploy lock item in scripts/lib/deploy.py takes one through DynamoDB, because the harness table is encrypted with the same key (the control-api role's statement for its writes of the table holds the same three actions).",
+    "kms:DescribeKey": "DynamoDB describes the stage data key, the customer managed key of the harness table, with the caller's credentials when the dynamodb put-item of the deploy lock item in scripts/lib/deploy.py writes the table; the statement holds it to calls through DynamoDB.",
     "sts:AssumeRole": "The CDK CLI assumes the deploy, file-publishing, image-publishing and lookup roles of the CDK bootstrap stack.",
     "codeartifact:PublishPackageVersion": "scripts/scanner_kit_rules.py uploads the wheel over HTTPS to the repository endpoint with the bearer token; CodeArtifact authorizes the upload with this action.",
     "codeartifact:PutPackageMetadata": "scripts/scanner_kit_rules.py uploads the wheel over HTTPS to the repository endpoint with the bearer token; CodeArtifact authorizes the metadata of the upload with this action."
@@ -252,7 +279,7 @@
     {
       "Sid": "BoundaryDataKey",
       "Effect": "Allow",
-      "Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+      "Action": ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"],
       "Resource": "arn:{partition}:kms:{region}:{account}:key/*"
     },
     {
@@ -310,8 +337,14 @@
     {
       "Sid": "BoundaryRunTable",
       "Effect": "Allow",
-      "Action": "dynamodb:GetItem",
+      "Action": ["dynamodb:GetItem", "dynamodb:PutItem"],
       "Resource": "arn:{partition}:dynamodb:{region}:{account}:table/hamh-direct-harness"
+    },
+    {
+      "Sid": "BoundaryControlApiEnvironment",
+      "Effect": "Allow",
+      "Action": ["lambda:GetFunctionConfiguration", "lambda:UpdateFunctionConfiguration"],
+      "Resource": "arn:{partition}:lambda:{region}:{account}:function:hamh-direct-control-api"
     },
     {
       "Sid": "BoundaryImageBuilds",
@@ -385,6 +418,11 @@
     {"script": "scripts/lib/deploy.py", "service": "ecr", "operation": "describe-images", "actions": ["ecr:DescribeImages"]},
     {"script": "scripts/lib/deploy.py", "service": "ecr", "operation": "describe-repositories", "actions": ["ecr:DescribeRepositories"]},
     {"script": "scripts/lib/deploy.py", "service": "dynamodb", "operation": "get-item", "actions": ["dynamodb:GetItem"]},
+    {"script": "scripts/lib/deploy.py", "service": "dynamodb", "operation": "put-item", "actions": ["dynamodb:PutItem"]},
+    {"script": "scripts/lib/deploy.py", "service": "dynamodb", "operation": "delete-item", "actions": [], "denied": ["dynamodb:DeleteItem"], "guarded": "deploy.py deletes the deploy lock item STAGE#deploy-lock only with the lock it took itself, which it does only without HAMH_DEPLOY_LOCK_TOKEN: on the manual route, with the caller's credentials. setup.sh takes the lock before it starts a deploy build, passes its token, and deletes the item and the parameter with your own credentials, so the runner is not given the permission."},
+    {"script": "scripts/lib/deploy.py", "service": "lambda", "operation": "get-function-configuration", "actions": ["lambda:GetFunctionConfiguration"]},
+    {"script": "scripts/lib/deploy.py", "service": "lambda", "operation": "update-function-configuration", "actions": ["lambda:UpdateFunctionConfiguration"]},
+    {"script": "scripts/lib/deploy.py", "service": "lambda", "operation": "wait", "actions": ["lambda:GetFunctionConfiguration"]},
     {"script": "scripts/lib/deploy.py", "service": "stepfunctions", "operation": "list-executions", "actions": ["states:ListExecutions"]},
     {"script": "scripts/lib/deploy.py", "service": "bedrock", "operation": "get-model-invocation-logging-configuration", "actions": ["bedrock:GetModelInvocationLoggingConfiguration"]},
     {"script": "scripts/lib/deploy.py", "service": "bedrock", "operation": "put-model-invocation-logging-configuration", "actions": [], "denied": ["bedrock:PutModelInvocationLoggingConfiguration"], "guarded": "deploy.py makes this call only for an accounts entry whose invocationLogging is enable-and-restore; scripts/setup/runner-build.sh refuses that mode in the account-file phase, before any deploy, so the runner is not given the permission."},

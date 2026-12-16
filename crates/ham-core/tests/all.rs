@@ -256,6 +256,8 @@ mod d135fix_region_notice;
 
 mod d21fix_costs_render;
 
+mod d524pfix_panel_rows;
+
 mod d762fix_risk_score_record;
 
 mod deprecation_notices_key;
@@ -448,13 +450,25 @@ mod i1332_unavailable_engine_rows;
 
 mod i1355_silence_key;
 
+mod i1357_read_refusal_bound;
+
 mod i135_route_list;
 
 mod i1360_sealed_words;
 
+mod i1362_ended_on_row;
+
+mod i1364_watch_events;
+
+mod i1365_base_pin_option;
+
+mod i1368_session_list;
+
 mod i1369_memory_notices;
 
 mod i1370_nonce_help;
+
+mod i1384_session_loaded_switch_notice;
 
 mod i21_costs_render;
 
@@ -467,6 +481,8 @@ mod i277v_content_filter_other_vendor_key;
 mod i524g_codex_catalog;
 
 mod i524g_codex_choice;
+
+mod i524h_engine_preview;
 
 mod i540_story;
 

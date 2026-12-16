@@ -20,7 +20,7 @@ use ham_core::config_write::{Plan, PlanError, door_note, plan_set, plan_unset};
 use ham_core::envnames::answered_by;
 use ham_core::exit::ERROR;
 use ham_core::models::{
-    DEFAULT_MODEL_ID, ModelError, ModelList, ModelPrefs, ModelSource, builtin, render_models_on,
+    DEFAULT_MODEL_ID, ModelError, ModelList, ModelPrefs, ModelSource, builtin, render_models_with,
     resolve,
 };
 use ham_core::request::Origin;
@@ -913,7 +913,10 @@ pub fn print_models(
     print_models_choosing(
         list,
         selected(env, cfg),
-        harness_protocol::common::Engine::DEFAULT,
+        (
+            harness_protocol::common::Engine::DEFAULT,
+            &ham_core::config::preview_engines(cfg),
+        ),
         json_out,
         false,
         out,
@@ -956,7 +959,10 @@ pub fn print_stage_models(
     let code = print_models_choosing(
         list,
         choice,
-        run_engine.unwrap_or(harness_protocol::common::Engine::DEFAULT),
+        (
+            run_engine.unwrap_or(harness_protocol::common::Engine::DEFAULT),
+            &ham_core::config::preview_engines(cfg),
+        ),
         json_out,
         true,
         out,
@@ -993,7 +999,8 @@ pub fn stage_engine_line(list: &ModelList, cfg: &Config) -> Option<String> {
 fn print_models_choosing(
     list: &ModelList,
     choice: Result<(String, ModelSource), ModelError>,
-    engine: harness_protocol::common::Engine,
+    // The engine of the next run and the engines `engine.preview` turns on.
+    (engine, preview): (harness_protocol::common::Engine, &[String]),
     json_out: bool,
     routes: bool,
     out: &mut dyn Write,
@@ -1022,7 +1029,7 @@ fn print_models_choosing(
         let _ = writeln!(out, "{v}");
     } else {
         // Issue 892: the stage's list holds a row of the same model for each engine; the mark goes on the row of the next run's engine.
-        let _ = write!(out, "{}", render_models_on(list, sel, engine));
+        let _ = write!(out, "{}", render_models_with(list, sel, engine, preview));
         if routes {
             let _ = write!(out, "{}", ham_core::route_list::routes_block(list));
         }
@@ -1113,7 +1120,13 @@ pub fn run_models(env: Env<'_>, json_out: bool, out: &mut dyn Write, err: &mut d
             return ERROR;
         }
     };
-    print_models(&builtin().list(), env, &cfg, json_out, out, err)
+    // Issue 524: with `engine.preview` on, the rows of the engines it turns on are listed too, with the note `preview`.
+    let list = if ham_core::config::preview_engines(&cfg).is_empty() {
+        builtin().list()
+    } else {
+        ham_core::models::builtin_catalog().list()
+    };
+    print_models(&list, env, &cfg, json_out, out, err)
 }
 
 // ---- ham config migrate ----------------------------------------------------------------------------------------------------------------

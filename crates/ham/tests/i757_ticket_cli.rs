@@ -271,7 +271,10 @@ async fn i757_refuse_starts_nothing_and_allow_says_nothing() {
         said(&o)
     );
     assert_eq!(starts(&fake), 1, "nothing was sent\n{}", said(&o));
-    assert!(out(&o).trim().is_empty(), "{}", said(&o));
+    // Issue 1367: the usage error is one JSON object on standard output under --json, with the code usage.
+    let v: Value = serde_json::from_str(out(&o).trim()).unwrap_or_else(|_| panic!("{}", said(&o)));
+    assert_eq!(out(&o).lines().count(), 1, "{}", said(&o));
+    assert_eq!(v["error"]["code"], "usage", "{}", said(&o));
     // Another key starts.
     let other = ham(&refuse, &start_args("Tidy the readme", Some("jira:PROJ-9"))).await;
     assert_eq!(other.status.code(), Some(10), "{}", said(&other));

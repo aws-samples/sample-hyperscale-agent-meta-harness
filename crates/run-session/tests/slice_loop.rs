@@ -1487,9 +1487,22 @@ async fn b842_b841_the_session_that_starts_for_a_lost_one_keeps_the_copy_interva
         .into_iter()
         .filter(|e| e.event_type == harness_protocol::envelope::EventType::RunWaiting)
         .collect();
+    // Issue 1368: one event says that session 1 was lost, and one that session 2 ended (the engine's stop); no other.
+    let kinds: Vec<_> = lost
+        .iter()
+        .map(|e| match &e.payload {
+            harness_protocol::envelope::Payload::Inline { value } => {
+                (value["kind"].clone(), value["session"].clone())
+            }
+            _ => (json!(null), json!(null)),
+        })
+        .collect();
     assert_eq!(
-        lost.len(),
-        1,
+        kinds,
+        vec![
+            (json!("session-lost"), json!(1)),
+            (json!("session-ended"), json!(2))
+        ],
         "one event says that session 1 was lost: {lost:?}"
     );
     assert_eq!(mem.run().status, GoalStatus::Complete);

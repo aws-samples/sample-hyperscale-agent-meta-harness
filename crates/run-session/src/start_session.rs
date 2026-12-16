@@ -297,6 +297,18 @@ where
             )));
         }
     }
+    // Issue 1365: a run pinned to its start commit runs on that commit. A repo-gateway image that predates `requiredBaseSha` ignores the
+    // member and stages the branch tip as it is, which may be another commit; the start is refused instead, before anything is minted or
+    // invoked, with the two commits named.
+    if let Some(want) = &request.required_base_sha
+        && base_sha.as_deref() != Some(want.as_str())
+    {
+        return Err(invalid(format!(
+            "requiredBaseSha {}: the staged base {} is not the commit the run must start from; the run did not start",
+            short(want),
+            short(base_sha.as_deref().unwrap_or("none"))
+        )));
+    }
 
     // 2. the machine, its runtime and the endpoint the run is pinned to. The machine is chosen once: a run whose Agent item
     // exists (an earlier attempt got that far) keeps what the item records, and a fresh run takes the user's explicit word, else the stage's

@@ -30,7 +30,7 @@ import setup_fake_aws
 from setup_waits import GroupProcess, limit, wait_for
 from test_setup_script import BASH, REPO, SCRIPT, STUB_HAM, SYSTEM_TOOLS, SetupBase
 
-FULL_TOOLS = SYSTEM_TOOLS + ["date", "sleep", "uniq", "mktemp", "rm", "rmdir"]  # the last three are used by scripts/setup/empty-bucket.sh for its own temporary files
+FULL_TOOLS = SYSTEM_TOOLS + ["date", "sleep", "uniq", "mktemp", "rm", "rmdir", "gzip"]  # mktemp, rm and rmdir are used by scripts/setup/empty-bucket.sh for its own temporary files; gzip reads the header of a transcript chunk (issue 1383)
 # The key of the client the runner builds for the machine the tests run on (cl_platform of scripts/setup/client.sh gives the same).
 HOST_PLATFORM = {("Darwin", "arm64"): "darwin-arm64", ("Linux", "x86_64"): "linux-amd64", ("Linux", "aarch64"): "linux-arm64",
                  ("Linux", "arm64"): "linux-arm64"}.get((platform.system(), platform.machine()), "linux-amd64")

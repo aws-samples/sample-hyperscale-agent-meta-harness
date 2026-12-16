@@ -468,7 +468,7 @@ full_zone_words() {
 }
 
 full_plan() {
-  local action=$1 how zone_note runs left
+  local action=$1 how zone_note runs left guard
   step "What setup will do"
   say "  account:       $ACCOUNT ($CALLER_ARN)"
   if [ -n "${OP_CHANGE:-}" ]; then
@@ -624,7 +624,14 @@ full_plan() {
     esac
     [ "${FORCE_DEPLOY:-0}" != 1 ] || say "  deploy:        --force-deploy: the deploy runs even when the stage already runs this commit"
     if [ "${ALLOW_ACTIVE_RUNS:-0}" = 1 ]; then
-      say "  guard:         active runs are not checked before the build; the build refuses only when the worker runtime changes"
+      # One `guard:` line per branch of the plan (ham-core b843_core b841_the_sentences_the_plan_is_read_by_are_the_ones_setup_prints counts them): ham update
+      # reads only the guard lines of a plan that deploys nothing (PLAN_GUARD_NOTHING), so the words of this one are setup's own.
+      if [ "${PINS_JUDGED:-0}" = 1 ]; then
+        guard="the active runs were checked before the lock and the build: the stage can serve the worker version of each, and the build refuses only when the worker runtime changes while a run's worker cannot be served"
+      else
+        guard="the active runs were not judged before the lock (this update needs no new worker image, or the runs could not be listed); the build refuses only when the worker runtime changes while a run's worker cannot be served"
+      fi
+      say "  guard:         $guard"
       if [ "${ACTIVE_RUN_COUNT:-0}" -gt 0 ]; then
         say "  active runs:   $ACTIVE_RUN_COUNT running run(s): $(full_first_runs). They keep running (--allow-active-runs), and the Lambda functions and the run state machine change under them; their worker runtime stays."
       fi
@@ -782,6 +789,8 @@ full_runner_flow() {
   local endpoint
   RN_ACTION=deploy
   if [ "${FULL_REUSE:-0}" = 1 ]; then
+    # this route takes no deploy lock, so it cannot recover the runtimes stack (issue 1379)
+    full_rt_no_lock
     full_reuse_flow
     return 0
   fi
@@ -791,6 +800,8 @@ full_runner_flow() {
       # The stage starts no new runs while this lock is held, so the look for active runs that decides comes now. A run that attached to the build of another
       # setup meanwhile makes none: that setup made it.
       case $RN_MODE in new|stale) full_runs_gate ;; esac
+      # issue 1379: the runtimes stack is recovered under this run's own lock, after the look, before the runner is installed; a run that attached meanwhile does not
+      case $RN_MODE in new|stale) [ "${RT_RECOVER:-0}" != 1 ] || full_runtimes_recover ;; esac
       rn_install
       rn_upload
       rn_bootstrap
@@ -1134,16 +1145,19 @@ full_gate_pause() {
 # recorded yet, and no other setup shares a lock without a build. A read that fails here does not end the wait: it is said, nothing is written, and the renewal is due
 # again at the next look. The read-back that lets the update go on stays strict (full_gate_own). Returns 1 when a renewal was due and was not made (the read or the write
 # failed; RN_LOCK_AT moves only with a write that went through), and ends the update when the lock was not written for 30 minutes (full_gate_closed).
+# [what]: what this run was doing, for the words of those ends (full_gate_closed, full_gate_mine); `looked for active runs` by default, and the recovery of the
+# runtimes stack passes its own (full_rt_keep).
 full_gate_keep() {
-  full_gate_closed
+  local what=${1:-looked for active runs}
+  full_gate_closed "$what"
   [ $((SECONDS - RN_LOCK_AT)) -ge "$(setup_number "${HAMH_SETUP_LOCK_REFRESH_SECONDS:-600}" 600)" ] || return 0
   if ! rn_lock_read; then
     warn "could not read the deploy lock $(rn_lock_name) of stage $STAGE (${AWS_ERR:-no answer}); reading it again at the next look"
     return 1
   fi
-  full_gate_mine
+  full_gate_mine "$what"
   RN_LOCK_STARTED=$(setup_now)
-  if aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "")" --overwrite; then
+  if rn_lock_put "$(rn_lock_value "")"; then
     RN_LOCK_AT=$SECONDS
     return 0
   fi
@@ -1154,10 +1168,10 @@ full_gate_keep() {
 
 # full_gate_closed: the stage's API service takes a lock that was not written for 30 minutes (RN_LOCK_STALE_SECONDS) for one nobody renews, and starts runs again. When this
 # run could not write its lock for that long (reads or writes that failed, a machine that slept), what its looks found no longer holds: the update ends with exit 6, and
-# the lock is given back.
+# the lock is given back. [what]: what this run was doing meanwhile (full_gate_keep).
 full_gate_closed() {
   [ $((SECONDS - RN_LOCK_AT)) -gt "$RN_LOCK_STALE_SECONDS" ] || return 0
-  full_gate_stop 6 "the deploy lock $(rn_lock_name) of stage $STAGE was not written for more than $((RN_LOCK_STALE_SECONDS / 60)) minutes while this run looked for active runs" \
+  full_gate_stop 6 "the deploy lock $(rn_lock_name) of stage $STAGE was not written for more than $((RN_LOCK_STALE_SECONDS / 60)) minutes while this run ${1:-looked for active runs}" \
     "The stage has started runs again meanwhile, so this run deploys nothing. No deployment or client change was made. No run was cancelled." @lock@ \
     "Run $(rn_retry_command) again."
 }
@@ -1177,17 +1191,18 @@ full_gate_own() {
 }
 
 # full_gate_mine: the lock just read (RN_LOCK_TEXT) is still this run's (the token decides). A machine that slept through the 30 minutes of a lock nobody renews may find
-# the lock of another setup in its place: this run then deploys nothing and leaves that lock alone. Exit 7.
+# the lock of another setup in its place: this run then deploys nothing and leaves that lock alone. Exit 7. [what]: what this run was doing meanwhile (full_gate_keep).
 full_gate_mine() {
+  local what=${1:-looked for active runs}
   [ "$(rn_lock_get token)" != "$RN_LOCK_TOKEN" ] || return 0
   RN_LOCK_HELD=0
   # the lock in the account is not this run's any more, so nothing of it goes back: a hang-up is at its default again, like INT and TERM
   trap - INT TERM HUP
   st_set state failed || true
   st_save || true
-  [ -n "$RN_LOCK_TEXT" ] || setup_exit 7 "the deploy lock $(rn_lock_name) of this run was removed by someone else while it looked for active runs" \
+  [ -n "$RN_LOCK_TEXT" ] || setup_exit 7 "the deploy lock $(rn_lock_name) of this run was removed by someone else while it $what" \
     "This run deploys nothing, so it cannot race another deploy. No deployment or client change was made. No run was cancelled." "Run $(rn_retry_command) again."
-  rn_lock_held_exit "another setup took it while this run looked for active runs, so this run deploys nothing"
+  rn_lock_held_exit "another setup took it while this run $what, so this run deploys nothing"
 }
 
 # full_gate_stop <exit code> <message> [detail line ...]: the looks end the update before anything was installed or deployed: the lock is given back first. A detail line
@@ -1304,7 +1319,7 @@ full_local_lock_refresh() {
   [ $((SECONDS - FULL_LOCK_AT)) -ge "${HAMH_SETUP_LOCK_REFRESH_SECONDS:-600}" ] || return 0
   FULL_LOCK_AT=$SECONDS
   RN_LOCK_STARTED=$(setup_now)
-  aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "")" --overwrite </dev/null ||
+  rn_lock_put "$(rn_lock_value "")" </dev/null ||
     log_line "could not renew the deploy lock: ${AWS_ERR:-no answer}"
   return 0
 }
@@ -1387,6 +1402,8 @@ full_local_flow() {
   if [ "${SETUP_CLIENT_ONLY:-0}" = 1 ]; then
     # the stage already runs this commit with these settings (rn_same_deployment_check; C7): nothing is deployed, so setup takes no lock, and only the client is built here.
     # scripts/deploy.sh writes the label of this release alone.
+    # Without a lock of its own this route cannot recover the runtimes stack (issue 1379).
+    full_rt_no_lock
     say_log "scripts/deploy.sh deploys nothing: the stage already runs the source tree of this commit. It writes the release label, and the client is built on this machine."
     # The exports are for the deploy of this subshell alone; the deploy of the other branch below exports them again in its own.
     # shellcheck disable=SC2030,SC2031
@@ -1421,6 +1438,8 @@ full_local_flow() {
     esac
     # With the lock held the stage starts no new runs; the look for active runs that decides comes before the deploy
     full_runs_gate
+    # issue 1379: the runtimes stack is recovered under this run's own lock, after the look and before scripts/deploy.sh
+    [ "${RT_RECOVER:-0}" != 1 ] || full_runtimes_recover
     trap "$FULL_LOCAL_INTERRUPTED_TRAP" INT TERM
     # The deploy runs under the lock from here, so an exit that nothing handles leaves the lock to it (rn_lock_on_exit)
     RN_LOCK_BUSY=1
@@ -1642,7 +1661,7 @@ full_run() {
   pf_zones "$ACCT_PROFILE_FILE"
   pf_stage
   # issue 1343: an update of a stage whose own runtimes stack is UPDATE_ROLLBACK_FAILED (and every other stack complete) recovers that stack after its
-  # confirmation (full_runtimes_recover); here it is only read, and the stage reads as its other stacks say
+  # confirmation, under its own deploy lock (full_runtimes_recover, issue 1379); here it is only read for the plan, and the stage reads as its other stacks say
   [ "$action" != update ] || pf_runtimes_recoverable || :
   # a stage deployed under the previous names is neither updated nor replaced: the run ends here, before the runner is installed or anything is created (LEGACY-TOMBSTONE)
   pf_legacy_refuse
@@ -1657,6 +1676,8 @@ full_run() {
   else
     full_local_lock_check
   fi
+  # issue 1379: a run that attaches to the build of the lock, or finishes from it, takes no lock of its own: the setup that holds the lock recovers the runtimes stack
+  case $RN_MODE in attach|finish) RT_RECOVER=0 ;; esac
   # A build of this checkout that is running or has just succeeded explains the stacks it left in whatever state, and is attached to or read first (its client is
   # still to come); only without one does the state of the stage decide.
   case $RN_MODE in
@@ -1718,12 +1739,14 @@ full_run() {
         full_reuse_runner_left
         # an update does not start while a run is active: found here, it costs seconds and leaves the account as it was. --allow-active-runs leaves the decision to the
         # build's own deploy guard, which keeps each active run on its worker runtime version (issue 1247 part B); the runs are listed in the plan, and with
-        # --allow-new-runs a new worker image is refused here.
+        # --allow-new-runs a new worker image is refused here. Issue 1383: an update that may make a new worker runtime version makes the guard's judgement of
+        # every running run here, before the deploy lock, the runner and the build, in the dry run as in the update (pf_active_pins).
         if [ "${SETUP_CLIENT_ONLY:-0}" = 1 ]; then
           :
         elif [ "${ALLOW_ACTIVE_RUNS:-0}" = 1 ]; then
           pf_active_runs
           pf_image_refuse
+          pf_active_pins
         elif [ -n "${WAIT_FOR_RUNS:-}" ]; then
           # --wait-for-runs: the runs are listed for the plan; the wait comes after the question and the lock (full_runs_gate)
           pf_active_runs
@@ -1757,8 +1780,7 @@ full_run() {
   fi
   YES=1
   full_state_begin
-  # issue 1343: the recovery of the stage's runtimes stack comes after the update's yes and before anything else changes the account
-  [ "${RT_RECOVER:-0}" != 1 ] || full_runtimes_recover
+  # issue 1379: the recovery of the stage's runtimes stack comes after the update's yes, under this run's own deploy lock (full_runner_flow, full_local_flow)
   if [ "${BUILD_ON:-runner}" = local ]; then
     full_local_flow
   else
@@ -1767,27 +1789,48 @@ full_run() {
   FULL_RAN=1
 }
 
-# full_runtimes_recover (issue 1343): after the update's yes, the stage's runtimes stack in UPDATE_ROLLBACK_FAILED (pf_runtimes_recoverable) is recovered with your
-# credentials, in this process: (1) the resources whose rollback failed and the runtimes were read by the preflight; (2) while a runtime's newest version is
-# CREATING, UPDATING or DELETING the run waits (HAMH_SETUP_STACK_LOOKS looks, 120 by default, a pause apart; one line, then a line when it settles), and a version
-# still busy after the last look ends the run with exit 7 and nothing changed; (3) one `cloudformation continue-update-rollback`, with --resources-to-skip only
-# for the resources of the skip rule (pf_rt_skips), each named; (4) the stack is waited for while it is UPDATE_ROLLBACK_IN_PROGRESS (the same looks): UPDATE_ROLLBACK_COMPLETE
-# goes on, UPDATE_ROLLBACK_FAILED again ends the run with exit 5; (5) the stage is read again (pf_stage) and the update goes on. Each end names the stack, its
-# status, the resource that blocks it (logical id, type, reason) and the next step in one sentence.
+# full_runtimes_recover (issues 1343 and 1379): after the update's yes, the stage's runtimes stack in UPDATE_ROLLBACK_FAILED (pf_runtimes_recoverable) is recovered with
+# your credentials, in this process, under this run's own deploy lock: full_runner_flow calls it right after rn_lease_take and full_runs_gate, before rn_install, and
+# full_local_flow right after rn_lease_take local and full_runs_gate, before scripts/deploy.sh. The preflight's reading served the plan's forecast only; the stage can
+# change before the lock exists, so everything is read again here: (1) the stack's status: UPDATE_ROLLBACK_COMPLETE is said and the stage is read again with no call,
+# any state but UPDATE_ROLLBACK_FAILED ends the update with the refusal of a stage that is not healthy (exit 7); (2) the resources whose rollback failed (pf_rt_failed)
+# and the runtimes (pf_rt_runtimes); (3) while a runtime's newest version is CREATING, UPDATING or DELETING the run waits (HAMH_SETUP_STACK_LOOKS looks, 120 by default,
+# a pause apart; one line, then a line when it settles), and a version still busy after the last look ends the run with exit 7 and nothing changed; (4) the skip rule
+# (pf_rt_skips), read right before the call, and one `cloudformation continue-update-rollback`, with --resources-to-skip only for its resources, each named; (5) the
+# stack is waited for while it is UPDATE_ROLLBACK_IN_PROGRESS (the same looks; then exit 6): UPDATE_ROLLBACK_COMPLETE goes on, UPDATE_ROLLBACK_FAILED again ends the
+# run with exit 5; (6) the stage is read again (pf_stage) and the update goes on. Each end names the stack, its status, the resource that blocks it (logical id, type,
+# reason) and the next step in one sentence. During the waits the lock is written again every HAMH_SETUP_LOCK_REFRESH_SECONDS (full_rt_keep), and every end of the
+# recovery gives the lock back first and says what became of it (full_rt_stop). RT_CONTINUED (calling, called, done) tells a Ctrl-C how far the call has come.
 full_runtimes_recover() {
   local looks=0 limit=${HAMH_SETUP_STACK_LOOKS:-120} b said=0 i=0 status skip=()
   step "Recovering the stack $RT_STACK"
+  rn_stack_status "$RT_STACK" || full_rt_stop 1 "could not look at the stack $RT_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks."
+  case $RN_STATUS in
+    UPDATE_ROLLBACK_FAILED) ;;
+    UPDATE_ROLLBACK_COMPLETE)
+      ok "the stack $RT_STACK is UPDATE_ROLLBACK_COMPLETE already: its rollback ended after the plan was read, so no continue-update-rollback is needed"
+      log_line "the stack $RT_STACK was UPDATE_ROLLBACK_COMPLETE under the lock: no continue-update-rollback"
+      full_rt_done
+      return 0 ;;
+    *)
+      full_rt_stop 7 "the stage $STAGE exists in account $ACCOUNT but is not healthy: $RT_STACK ${RN_STATUS:-not there}" \
+        "Its state changed after the plan was read, so setup does not recover it. Look at the stack in the CloudFormation console, then run $(rn_retry_command) again." \
+        "Nothing was changed." ;;
+  esac
+  pf_rt_failed
+  pf_rt_runtimes
   say_log "The stack $RT_STACK is UPDATE_ROLLBACK_FAILED: the rollback of $(pf_rt_blocker)"
   while b=$(pf_rt_busy); do
     looks=$((looks + 1))
     if [ "$looks" -gt "$limit" ]; then
-      setup_exit 7 "the stack $RT_STACK is UPDATE_ROLLBACK_FAILED and its rollback cannot go on yet: version ${RT_NEWEST[$b]} of the runtime ${RT_RID[$b]} is still ${RT_STATUS[$b]} after $limit looks, and the rollback of $(pf_rt_blocker). Wait until that version leaves ${RT_STATUS[$b]}, then run $(rn_retry_command) again." \
+      full_rt_stop 7 "the stack $RT_STACK is UPDATE_ROLLBACK_FAILED and its rollback cannot go on yet: version ${RT_NEWEST[$b]} of the runtime ${RT_RID[$b]} is still ${RT_STATUS[$b]} after $limit looks, and the rollback of $(pf_rt_blocker). Wait until that version leaves ${RT_STATUS[$b]}, then run $(rn_retry_command) again." \
         "Nothing was changed."
     fi
     if [ "$said" = 0 ]; then
       say_log "Waiting for version ${RT_NEWEST[$b]} of the runtime ${RT_RID[$b]} to leave ${RT_STATUS[$b]} before the rollback goes on (up to $limit looks) ..."
       said=1
     fi
+    full_rt_keep
     setup_sleep
     pf_rt_look "$b"
     case ${RT_STATUS[$b]} in
@@ -1795,47 +1838,88 @@ full_runtimes_recover() {
       *) ok "version ${RT_NEWEST[$b]} of the runtime ${RT_RID[$b]} is ${RT_STATUS[$b]}"; said=0 ;;
     esac
   done
+  # the skip rule reads the endpoints and the rollback events now, right before the call
+  pf_rt_skips
   while [ "$i" -lt "${#RT_SKIP[@]}" ]; do
     say_log "Skipping ${RT_SKIP[$i]}: ${RT_SKIP_WHY[$i]}"
     skip+=("${RT_SKIP[$i]}")
     i=$((i + 1))
   done
+  full_rt_keep
   say_log "Continuing the rollback of $RT_STACK (continue-update-rollback, $(pf_rt_skip_words)) ..."
+  # a Ctrl-C from here on says that the stack may have been changed (rn_lock_interrupted): while the call is under way it may already have reached CloudFormation
+  RT_CONTINUED=calling
   if [ "${#skip[@]}" -gt 0 ]; then
     aws_run cloudformation continue-update-rollback --stack-name "$RT_STACK" --resources-to-skip "${skip[@]}"
   else
     aws_run cloudformation continue-update-rollback --stack-name "$RT_STACK"
-  fi || setup_exit 5 "the stack $RT_STACK is UPDATE_ROLLBACK_FAILED and CloudFormation refused continue-update-rollback: ${AWS_ERR:-no answer}. The rollback of $(pf_rt_blocker). Look at that resource in the CloudFormation console, then run $(rn_retry_command) again." \
+  fi || full_rt_stop 5 "the stack $RT_STACK is UPDATE_ROLLBACK_FAILED and CloudFormation refused continue-update-rollback: ${AWS_ERR:-no answer}. The rollback of $(pf_rt_blocker). Look at that resource in the CloudFormation console, then run $(rn_retry_command) again." \
     "Check that your credentials may call cloudformation:ContinueUpdateRollback."
+  # CloudFormation took the call: a Ctrl-C from here on says that the stack may still be rolling back (rn_lock_interrupted)
+  RT_CONTINUED=called
   looks=0
   while :; do
-    rn_stack_status "$RT_STACK" || setup_exit 1 "could not look at the stack $RT_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks."
+    rn_stack_status "$RT_STACK" || full_rt_stop 1 "could not look at the stack $RT_STACK: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks."
     status=$RN_STATUS
     case $status in
       UPDATE_ROLLBACK_COMPLETE) break ;;
       UPDATE_ROLLBACK_FAILED)
         pf_rt_failed
-        setup_exit 5 "the stack $RT_STACK is UPDATE_ROLLBACK_FAILED again after continue-update-rollback: the rollback of $(pf_rt_blocker). Look at ${RT_FAILED_ID[0]:-the failed resource} in the CloudFormation console (account $ACCOUNT, Region $REGION) and fix what its reason names, then run $(rn_retry_command) again." ;;
+        full_rt_stop 5 "the stack $RT_STACK is UPDATE_ROLLBACK_FAILED again after continue-update-rollback: the rollback of $(pf_rt_blocker). Look at ${RT_FAILED_ID[0]:-the failed resource} in the CloudFormation console (account $ACCOUNT, Region $REGION) and fix what its reason names, then run $(rn_retry_command) again." ;;
       *_IN_PROGRESS)
         looks=$((looks + 1))
-        [ "$looks" -le "$limit" ] || setup_exit 6 "the stack $RT_STACK is still $status after continue-update-rollback" \
+        [ "$looks" -le "$limit" ] || full_rt_stop 6 "the stack $RT_STACK is still $status after continue-update-rollback" \
           "CloudFormation is still rolling it back. Run $(rn_retry_command) again when it reads UPDATE_ROLLBACK_COMPLETE; ./setup.sh --status shows the state."
         [ "$looks" != 1 ] || say_log "The stack $RT_STACK is $status; waiting for UPDATE_ROLLBACK_COMPLETE ..."
+        full_rt_keep
         setup_sleep ;;
       *)
-        setup_exit 5 "the stack $RT_STACK is $status after continue-update-rollback, not UPDATE_ROLLBACK_COMPLETE: the rollback of $(pf_rt_blocker). Look at the stack in the CloudFormation console, then run $(rn_retry_command) again." ;;
+        full_rt_stop 5 "the stack $RT_STACK is $status after continue-update-rollback, not UPDATE_ROLLBACK_COMPLETE: the rollback of $(pf_rt_blocker). Look at the stack in the CloudFormation console, then run $(rn_retry_command) again." ;;
     esac
   done
+  # the rollback has ended: a Ctrl-C from here on, before the build is recorded, says that the stack was rolled back (rn_lock_interrupted)
+  RT_CONTINUED=done
   ok "the stack $RT_STACK is UPDATE_ROLLBACK_COMPLETE: it holds the stage as it was before the failed update"
   log_line "the stack $RT_STACK recovered: UPDATE_ROLLBACK_COMPLETE"
-  b=$(pf_rt_record_words)
-  [ -z "$b" ] || say_log "$b"
+  full_rt_done
+}
+
+# full_rt_done: the end of a recovery that went through: the sentence about the settings record, then the stage read again (pf_stage) under the lock.
+full_rt_done() {
+  local words
+  words=$(pf_rt_record_words)
+  [ -z "$words" ] || say_log "$words"
   RT_RECOVER=0
   pf_stage
   case $STAGE_STATE in
     complete|partial) ;;
-    *) setup_exit 7 "the stage $STAGE is ${STAGE_STATE} after the recovery of $RT_STACK: ${STAGE_BAD:-no stack named}" "Run ./setup.sh --status to look, then run $(rn_retry_command) again." ;;
+    *) full_rt_stop 7 "the stage $STAGE is ${STAGE_STATE} after the recovery of $RT_STACK: ${STAGE_BAD:-no stack named}" "Run ./setup.sh --status to look, then run $(rn_retry_command) again." ;;
   esac
+}
+
+# full_rt_keep: while the recovery waits, the lock is written again every HAMH_SETUP_LOCK_REFRESH_SECONDS seconds (600 by default) with the renewal of the look for
+# active runs (full_gate_keep): it reads the lock first and ends the update when another setup holds it (exit 7) or when the lock was not written for 30 minutes
+# (exit 6), and those ends name the recovery as what this run was doing. A renewal that failed is said and made again at the next look.
+full_rt_keep() {
+  full_gate_keep "recovered the stack $RT_STACK" || true
+}
+
+# full_rt_stop <exit code> <message> [detail line ...]: an end of the recovery. The lock is given back first, as the look for active runs ends (full_gate_stop), the
+# receipt says failed, and the last detail line says what became of the lock.
+full_rt_stop() {
+  local code=$1 message=$2
+  shift 2
+  full_gate_stop "$code" "$message" "$@" @lock@
+}
+
+# full_rt_no_lock: a route that takes no deploy lock of its own (an update that installs the client it kept, or the local route's release label alone) does not
+# recover the runtimes stack (issue 1379): it ends with the refusal of a stage that is not healthy, before anything changes. Both routes need every stack of the stage
+# complete (rn_same_deployment), so a stack in UPDATE_ROLLBACK_FAILED does not lead to them; the guard keeps it so.
+full_rt_no_lock() {
+  [ "${RT_RECOVER:-0}" = 1 ] || return 0
+  setup_exit 7 "the stage $STAGE exists in account $ACCOUNT but is not healthy: $RT_STACK UPDATE_ROLLBACK_FAILED" \
+    "Setup does not update on top of it. Look at the stack in the CloudFormation console, or remove the stage with ./setup.sh --teardown and set it up again with ./setup.sh --full." \
+    "Nothing was changed."
 }
 
 # full_repo_names_env: HAMH_REPO_NAMES is the same setting as --repo-name (the CDK app reads it before the account file), so it becomes the rule of the plan and of the account file

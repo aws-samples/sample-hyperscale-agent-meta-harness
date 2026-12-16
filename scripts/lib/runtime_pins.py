@@ -12,8 +12,11 @@ running; with its report on, it reads each running run's pin first and prints on
 - any other name: an endpoint the deploy does not keep;
 - a read that failed: the pin is unknown, with the reason in a few words; a denied read names the denied action and its resource (issue 1380).
 
+Issue 1383: under `--allow-active-runs` a run the stage can no longer serve gets the line `run <id> is pinned to v<N>: refused: <reason>` (`refused_line`, the
+reasons of `reason_*`), a protocol the guard learned from the stage's records its line (`learned_line`), and the refusal names every such run (`refusal`).
+
 The lines are a report, never a refusal: no line starts with a marker of the deploy's own result lines. Standard library only; no AWS call and no process.
-Tests: scripts/tests/test_i1247_runtime_pins.py, and the guard's lines in scripts/tests/test_deploy.py (`test_i1247_`).
+Tests: scripts/tests/test_i1247_runtime_pins.py, scripts/tests/test_i1383_deploy_guard.py, and the guard's lines in scripts/tests/test_deploy.py (`test_i1247_`).
 """
 
 from __future__ import annotations
@@ -85,6 +88,55 @@ def unread_line(run: str, reason: str) -> str:
 def more_line(rest: int) -> str:
     """The sentence after `deploy: ` for the running runs past the first SHOWN."""
     return f"{rest} more running run(s): their pins are not read (the guard reads the first {SHOWN})"
+
+
+def refused_line(run: str, endpoint: str, reason: str) -> str:
+    """Issue 1383: the sentence after `deploy: ` for a running run whose worker the stage can no longer serve, with the reason (a `reason_*` sentence)."""
+    return f"run {run} is pinned to {endpoint}: refused: {reason}"
+
+
+def learned_line(endpoint: str, runtime: str, protocol: str, where: str) -> str:
+    """Issue 1383: the sentence after `deploy: ` for the protocol of a `v<N>` that no Run item of its runs records, learned from the stage's records (`where`)."""
+    return f"worker protocol {protocol} of {endpoint} on {runtime} learned from {where}"
+
+
+def refusal(refused: list[tuple[str, str, str]]) -> str:
+    """Issue 1383: the sentence of the guard's refusal for the running runs it cannot serve, `(run, endpoint, reason)` each. One run keeps the sentence of
+    issue 1247; several are each named with their pin and the reason."""
+    if len(refused) == 1:
+        run, endpoint, _ = refused[0]
+        return f"run {run} is pinned to {endpoint}, whose worker the stage can no longer serve; wait until it ends, then deploy again"
+    named = "; ".join(f"run {run} on {endpoint} ({reason})" for run, endpoint, reason in refused)
+    return (f"{len(refused)} running runs are pinned to worker versions the stage can no longer serve: {named}; "
+            "wait until they end, then deploy again")
+
+
+# Issue 1383: why the guard of `--allow-active-runs` cannot serve a run pinned to `v<N>` (the reasons of `refused_line` and `refusal`).
+def reason_image_gone(version: str) -> str:
+    return f"the image of version {version} is no longer in the worker image repository"
+
+
+def reason_not_recorded() -> str:
+    return "its worker protocol is not recorded, and no record of its worker names one"
+
+
+def reason_disagree(endpoint: str, protocols: list[str]) -> str:
+    return f"the records of the workers of the runs on {endpoint} name different protocols ({', '.join(protocols)})"
+
+
+def reason_unread(detail: str) -> str:
+    words = " ".join(MARKERS.sub("", detail or "").split())
+    if len(words) > REASON_CHARS:
+        words = words[:REASON_CHARS - 3].rstrip() + "..."
+    return f"the records of its worker could not be read ({words or 'no answer'})"
+
+
+def reason_older(protocol: str, oldest: str) -> str:
+    return f"its worker protocol {protocol} is older than the oldest the services answer ({oldest})"
+
+
+def reason_newer(protocol: str, mine: str) -> str:
+    return f"its worker protocol {protocol} is newer than the protocol of this tree ({mine})"
 
 
 def pin_of(doc: object) -> tuple[str | None, str | None]:

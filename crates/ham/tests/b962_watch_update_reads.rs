@@ -162,7 +162,7 @@ struct ListServer {
 
 impl ListServer {
     async fn start(rows: Vec<Value>, refused: Option<&str>) -> Arc<ListServer> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = crate::support::reachable::reachable_tokio_listener();
         let addr = listener.local_addr().unwrap();
         let server = Arc::new(ListServer {
             rows,

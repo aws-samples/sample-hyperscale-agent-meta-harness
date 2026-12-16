@@ -12,6 +12,10 @@
 //! A slice that was lost is also told to the run's events ([`announce_lost`]): one `run.waiting` event of the harness that names
 //! the session, why it was lost and what follows, so a client can say it while the run goes on.
 //!
+//! Issue 1368: every other end of a slice is told too ([`announce_ended`]): one `run.waiting` event of the harness of kind `session-ended`
+//! that names the session, when it started and ended, why it ended (the session time limit, the engine's stop, the run's time, no
+//! progress, the user's cancel) and what follows, so a client lists each session and says when one handed over to the next.
+//!
 //! A cancel that sticks. The user's keep-the-work cancel is one attribute of the Run item (`cancelRequestedAt`, written by control-api).
 //! `next-slice` reads the Run item again right before its decision, after everything that takes time, and with the record set it starts
 //! no further session: a verdict to go on, and every end the loop would count itself (a lost session, a failed restore, no progress, no time
@@ -905,6 +909,7 @@ where
     if let Some(end) = read_end(&deps.blobs, run_id, n).await? {
         note_recovered(deps, run_id, &end).await;
         tell_lost(deps, run_id, &end).await;
+        tell_ended(deps, run_id, &end).await;
         return Ok(end.state());
     }
     let now = deps.cfg.now_ms();
@@ -1330,6 +1335,7 @@ where
     let end = write_once(&deps.blobs, &end_key(run_id, n), end).await?;
     note_recovered(deps, run_id, &end).await;
     tell_lost(deps, run_id, &end).await;
+    tell_ended(deps, run_id, &end).await;
     Ok(end.state())
 }
 
@@ -1539,6 +1545,162 @@ where
         .await
 }
 
+/// Issue 1368: [`announce_ended`] for a decision that is stored, as [`tell_lost`] is for a lost slice. The word never changes what the run
+/// does: a failure that a second try can change gets that try after the same pause, and then it is logged as one JSON warning line; the
+/// caller returns the decision. A repeated `next-slice` writes the event again.
+async fn tell_ended<S, T, M, R, B, P>(deps: &Deps<S, T, M, R, B, P>, run_id: &str, end: &SliceEnd)
+where
+    S: Store,
+    B: Blobs,
+{
+    let told = crate::tag_run::retry_once_after(LOST_WORD_PAUSE.0, LOST_WORD_PAUSE.1, || {
+        announce_ended(deps, run_id, end)
+    })
+    .await;
+    if let Err(e) = told {
+        println!(
+            "{}",
+            serde_json::json!({ "warning": "session-ended-event", "runId": run_id, "session": end.slice, "reason": e.to_string() })
+        );
+    }
+}
+
+/// Issue 1368: the reason word of a slice end that is no loss: a hand-over the loop goes on from is the session time limit; a hand-over
+/// that ends the run keeps the loop's reason; the engine's own end, the last slice's deadline and a slice that could not restore the work
+/// keep their kind's word. `None` for an end this word never tells: a lost slice (its `session-lost` event tells it) and a run that
+/// someone else ended. Issue 1368: every kind and every reason has its own arm and no arm is a wildcard, so a new `EndKind` or
+/// `EndReason` does not compile here until it has a word. A combination that `decide` and the overrides of `next_slice` never store
+/// keeps the word its kind or the loop's reason gives, so a record read back says no more than it holds.
+fn ended_reason(end: &SliceEnd) -> Option<&'static str> {
+    use EndReason as R;
+    use ham_core::session_end::{
+        REASON_CANCEL, REASON_ENGINE_STOP, REASON_NO_PROGRESS, REASON_RESTORE_FAILED,
+        REASON_RUN_TIME, REASON_SESSION_LOST, REASON_TIME_LIMIT,
+    };
+    let word = match end.kind {
+        EndKind::Done => match end.end_reason {
+            None | Some(R::TotalTime | R::SessionLost | R::RestoreFailed) => REASON_ENGINE_STOP,
+            Some(R::NoProgress) => REASON_NO_PROGRESS,
+            Some(R::Cancelled) => REASON_CANCEL,
+            Some(R::RunEnded) => return None,
+        },
+        EndKind::Deadline => match end.end_reason {
+            None | Some(R::TotalTime | R::SessionLost | R::RestoreFailed) => REASON_RUN_TIME,
+            Some(R::NoProgress) => REASON_NO_PROGRESS,
+            Some(R::Cancelled) => REASON_CANCEL,
+            Some(R::RunEnded) => return None,
+        },
+        EndKind::Handoff => match end.end_reason {
+            // The loop goes on: the session reached its time limit and handed over.
+            None => REASON_TIME_LIMIT,
+            Some(R::TotalTime) => REASON_RUN_TIME,
+            Some(R::NoProgress) => REASON_NO_PROGRESS,
+            Some(R::Cancelled) => REASON_CANCEL,
+            // The loop would go on, but no next session can start: the run names no base commit (an empty repository) or the slice
+            // left no head (`next_slice`, `base_sha.is_none() || restore.head.is_none()`). The run ends stalled with `session_lost`.
+            Some(R::SessionLost) => REASON_SESSION_LOST,
+            // Stored only for a slice of kind `RestoreFailed`; kept as that kind's word.
+            Some(R::RestoreFailed) => REASON_RESTORE_FAILED,
+            Some(R::RunEnded) => return None,
+        },
+        EndKind::RestoreFailed => match end.end_reason {
+            None | Some(R::TotalTime | R::SessionLost | R::RestoreFailed) => REASON_RESTORE_FAILED,
+            Some(R::NoProgress) => REASON_NO_PROGRESS,
+            Some(R::Cancelled) => REASON_CANCEL,
+            Some(R::RunEnded) => return None,
+        },
+        // Unreachable from `announce_ended`, which returns first for a lost slice: the session-lost event tells it.
+        EndKind::Lost => return None,
+    };
+    Some(word)
+}
+
+/// Issue 1368: the service's word to the run's events that the session of `end` ended without being lost: when it started and ended, why,
+/// and the session that starts with what it starts from, or the end of the run. It is built from the stored records alone (the end record,
+/// the plans of this slice and the next, and the Turn item), so a repeated `next-slice` writes the same event. It is written for every end
+/// that [`announce_lost`] does not announce, with the same exceptions: a start that was refused ran no session, a run that someone else
+/// ended is theirs to tell, and a slice of a cancelled run that was never invoked never ran.
+async fn announce_ended<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    end: &SliceEnd,
+) -> Res<()>
+where
+    S: Store,
+    B: Blobs,
+{
+    let told_lost =
+        end.kind == EndKind::Lost || end.lost_cause.as_deref() == Some(CAUSE_RESTORE_FAILED);
+    if end.refused_start || told_lost || end.end_reason == Some(EndReason::RunEnded) {
+        return Ok(());
+    }
+    let turn = deps
+        .store
+        .get_turn(run_id, DIRECT_AGENT_ID, end.slice)
+        .await?;
+    if end.end_reason == Some(EndReason::Cancelled)
+        && !turn.as_ref().is_some_and(|t| t.invoked_at.is_some())
+    {
+        return Ok(());
+    }
+    let Some(reason) = ended_reason(end) else {
+        return Ok(());
+    };
+    let decided_at = dispatcher::items::rfc3339(end.decided_at_ms / 1000);
+    let limit_s = if reason == ham_core::session_end::REASON_TIME_LIMIT {
+        read_plan(&deps.blobs, run_id, end.slice)
+            .await?
+            .map(|p| p.engine_s)
+    } else {
+        None
+    };
+    let (from, head) = if end.cont {
+        match read_plan(&deps.blobs, run_id, end.slice + 1).await? {
+            Some(plan) => match &plan.recovery {
+                Some(r) => (Some(FROM_RECOVERED), Some(r.head.clone())),
+                None => (
+                    Some(match plan.restore.kind {
+                        RestoreKind::Base => FROM_START,
+                        RestoreKind::Bundle | RestoreKind::Snapshot => FROM_COPY,
+                    }),
+                    plan.restore.head.clone(),
+                ),
+            },
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let payload = ham_core::session_end::SessionEnded {
+        kind: ham_core::session_end::KIND.to_string(),
+        session: end.slice,
+        started_at: turn
+            .as_ref()
+            .and_then(|t| t.invoked_at.clone().or_else(|| Some(t.started_at.clone())))
+            .filter(|t| is_utc_timestamp(t)),
+        ended_at: turn
+            .as_ref()
+            .and_then(|t| t.ended_at.clone())
+            .filter(|t| is_utc_timestamp(t))
+            .or_else(|| Some(decided_at.clone())),
+        decided_at,
+        reason: reason.to_string(),
+        limit_s,
+        then: if end.cont { THEN_RESTART } else { THEN_END }.to_string(),
+        next_session: end.cont.then_some(end.slice + 1),
+        from: from.map(str::to_string),
+        head: head.filter(|h| sha_ok(h)),
+    };
+    deps.store
+        .put_event(&crate::events::session_ended(
+            run_id,
+            end.decided_at_ms,
+            end.slice,
+            &payload,
+        ))
+        .await
+}
+
 /// The time the record of the snapshot at `restore.key` names, when the record is that copy's: the session that saved it is the newest
 /// one (`newest` down to 1) whose snapshot key is the restore's. `plan-delivery` asks it too, for the work the last slice restored.
 pub(crate) async fn copy_time<B: Blobs>(
@@ -1557,4 +1719,111 @@ pub(crate) async fn copy_time<B: Blobs>(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod d1368fixfix_tests {
+    use super::*;
+
+    /// A stored slice end of `kind` with `end_reason`; `ended_reason` reads only those two members.
+    fn end(kind: EndKind, end_reason: Option<EndReason>) -> SliceEnd {
+        SliceEnd {
+            slice: 1,
+            kind,
+            cont: false,
+            lost: 0,
+            empty: 0,
+            end_reason,
+            head: None,
+            decided_at_ms: 0,
+            lost_cause: None,
+            last_heartbeat_at: None,
+            ended_at: None,
+            recovery: None,
+            cancel_requested_at: None,
+            storage_full: None,
+            refused_start: false,
+        }
+    }
+
+    /// Issue 1368: every end kind with every end reason (none and each variant) gets the word the doc
+    /// comment of `ended_reason` states, or none, including the pairs that `decide` and the overrides of `next_slice` never store.
+    #[test]
+    fn d1368fixfix_ended_reason_gives_every_end_kind_and_end_reason_its_word() {
+        use EndKind as K;
+        use EndReason as R;
+        let reasons = [
+            None,
+            Some(R::TotalTime),
+            Some(R::SessionLost),
+            Some(R::RestoreFailed),
+            Some(R::NoProgress),
+            Some(R::RunEnded),
+            Some(R::Cancelled),
+        ];
+        // One row per kind; its words in the order of `reasons`.
+        let table: [(EndKind, [Option<&str>; 7]); 5] = [
+            (
+                K::Done,
+                [
+                    Some("engine-stop"),
+                    Some("engine-stop"),
+                    Some("engine-stop"),
+                    Some("engine-stop"),
+                    Some("no-progress"),
+                    None,
+                    Some("cancel"),
+                ],
+            ),
+            (
+                K::Deadline,
+                [
+                    Some("run-time"),
+                    Some("run-time"),
+                    Some("run-time"),
+                    Some("run-time"),
+                    Some("no-progress"),
+                    None,
+                    Some("cancel"),
+                ],
+            ),
+            (
+                K::Handoff,
+                [
+                    Some("time-limit"),
+                    Some("run-time"),
+                    Some("session-lost"),
+                    Some("restore-failed"),
+                    Some("no-progress"),
+                    None,
+                    Some("cancel"),
+                ],
+            ),
+            (
+                K::RestoreFailed,
+                [
+                    Some("restore-failed"),
+                    Some("restore-failed"),
+                    Some("restore-failed"),
+                    Some("restore-failed"),
+                    Some("no-progress"),
+                    None,
+                    Some("cancel"),
+                ],
+            ),
+            (K::Lost, [None; 7]),
+        ];
+        let mut wrong = Vec::new();
+        for (kind, words) in table {
+            for (reason, want) in reasons.iter().zip(words) {
+                let got = ended_reason(&end(kind, *reason));
+                if got != want {
+                    wrong.push(format!(
+                        "{kind:?} with {reason:?}: got {got:?}, want {want:?}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("; "));
+    }
 }

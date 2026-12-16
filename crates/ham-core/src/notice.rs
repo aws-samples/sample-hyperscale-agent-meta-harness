@@ -161,6 +161,10 @@ fn switch(v: &Value) -> String {
         }
         // Issue 1281: the user asked for the model with `ham say --model`; no failure caused it.
         Some("requested") => ", as you asked".to_string(),
+        // Issue 1384: agentd restarted a dead engine, and the restarted engine loaded the saved conversation on this route; no failure caused it.
+        Some("session_loaded") => {
+            ", because the restarted engine loaded the saved conversation on it".to_string()
+        }
         Some(other) => format!(", after a failure ({})", class_words(other)),
         None => String::new(),
     };

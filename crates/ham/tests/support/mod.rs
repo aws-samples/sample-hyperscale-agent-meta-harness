@@ -6,6 +6,7 @@
 //! ranged GETs like S3. Tests play the harness by appending events, artifacts and objects.
 #![allow(dead_code, clippy::unwrap_used)]
 
+pub mod accept;
 pub mod reachable;
 
 use aws_credential_types::Credentials;

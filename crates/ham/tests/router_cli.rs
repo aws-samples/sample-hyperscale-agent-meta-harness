@@ -1204,7 +1204,15 @@ async fn the_shell_names_the_closest_command_for_a_mistyped_word_and_exits_2() {
             "{args:?}: {}",
             o.err
         );
-        assert!(o.out.is_empty(), "{}", o.out);
+        if args.contains(&"--json") {
+            // Issue 1367: under --json the usage error is also one JSON object on standard output.
+            let v: serde_json::Value =
+                serde_json::from_str(o.out.trim()).unwrap_or_else(|_| panic!("{}", o.out));
+            assert_eq!(o.out.lines().count(), 1, "{}", o.out);
+            assert_eq!(v["error"]["code"], "usage", "{}", o.out);
+        } else {
+            assert!(o.out.is_empty(), "{}", o.out);
+        }
     }
     // A prompt that is a real word still gets the old message about the missing target, and a complete start form is not refused.
     let o = shell(&sh, &["hello"]).await;

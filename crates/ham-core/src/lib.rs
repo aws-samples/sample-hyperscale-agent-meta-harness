@@ -70,6 +70,7 @@ pub mod saved_copy;
 pub mod search;
 pub mod secret_repair;
 pub mod series;
+pub mod session_end;
 pub mod session_watch;
 pub mod settings;
 pub mod sharing;

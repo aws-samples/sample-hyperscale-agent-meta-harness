@@ -593,6 +593,15 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
     for lost in &v.lost[first..] {
         lines.push(lost.card_row());
     }
+    // Issue 1368: the sessions that handed over at the session time limit (the newest three) and what each next session started from.
+    let handed: Vec<_> = v
+        .session_list
+        .iter()
+        .filter_map(crate::session_end::SessionRow::handed_over)
+        .collect();
+    for ended in &handed[handed.len().saturating_sub(3)..] {
+        lines.push(ended.card_row());
+    }
     // Issue 470: the run's one repair attempt after a refusal for secret findings alone, and whose outcome the label is.
     if let Some(repair) = &v.secret_repair {
         lines.push(repair.card_row());

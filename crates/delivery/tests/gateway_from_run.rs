@@ -81,6 +81,7 @@ fn deliver(w: &World) -> (String, String) {
 
 fn follow_up(head: &str) -> StageRequest {
     StageRequest {
+        required_base_sha: None,
         run_id: RUN.into(),
         target: StageTarget::Run(RunTarget::S3Only),
         base_ref: None,

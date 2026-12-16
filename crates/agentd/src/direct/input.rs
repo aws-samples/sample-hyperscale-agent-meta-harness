@@ -182,7 +182,7 @@ pub enum Assessment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AutoStage {
     pub reason: NeedsInputReason,
-    /// True when the engine process must be stopped and started again (a dead engine).
+    /// True when the engine process must be stopped and started again.
     pub restart_process: bool,
 }
 
@@ -291,7 +291,8 @@ fn reason_allows_continue(reason: NeedsInputReason) -> bool {
 /// 1. No reason: [`Assessment::Finish`]. A disk stop whose root volume has no room (`DiskFull::takes_no_prompt`, issue 1375) is
 ///    [`Assessment::Finish`] too: no message could reach a session, and a question would only hold the run until its window ends.
 /// 2. `replay_rejected`, `context_full` and `engine_died` with an automatic session left: [`Assessment::Auto`]. Never for `engine_stop`:
-///    a fresh session would dodge the engine's own guard.
+///    a fresh session would dodge the engine's own guard. Issue 277: `silence` too (the second silence, after the driver's one resume),
+///    with time left: the engine process is restarted as for `engine_died`.
 /// 3. Otherwise [`Assessment::Ask`], unless the policy waits zero, the questions are used up or `left - margin` is shorter than the
 ///    smallest window: [`Assessment::Finish`]. The window is `min(wait, left - margin)`, so a user's wait of 1 to 299 s is honoured
 ///    as it is; the smallest window is the least life the run must have left after the margin, not a floor on the wait.
@@ -316,12 +317,15 @@ pub fn assess(
     {
         return Assessment::Finish;
     }
-    if matches!(reason, R::ReplayRejected | R::ContextFull | R::EngineDied)
+    // Issue 277: a silence that reaches this rule is the second one (the driver resumed the first): the engine may be stuck, so it is
+    // restarted as a dead one is, while the automatic session is left and the run has time.
+    if (matches!(reason, R::ReplayRejected | R::ContextFull | R::EngineDied)
+        || (reason == R::Silence && !left.is_zero()))
         && st.auto_sessions < p.max_auto_sessions
     {
         return Assessment::Auto(AutoStage {
             reason,
-            restart_process: reason == R::EngineDied,
+            restart_process: matches!(reason, R::EngineDied | R::Silence),
         });
     }
     if p.wait.is_zero() || st.requests >= p.max_requests {

@@ -1358,6 +1358,17 @@ pub fn render_models_on(
     selected: Option<(&str, ModelSource)>,
     engine: Engine,
 ) -> String {
+    render_models_with(list, selected, engine, &[])
+}
+
+/// [`render_models_on`] with the engines `engine.preview` turns on: a row of such an engine is listed as a row a person can pick, with the
+/// note `preview` ([`crate::engines::PREVIEW_NOTE`]); a row of an engine on its way that the list does not turn on says it is not available yet.
+pub fn render_models_with(
+    list: &ModelList,
+    selected: Option<(&str, ModelSource)>,
+    engine: Engine,
+    preview: &[String],
+) -> String {
     let width = alias_column(list);
     let engines = engine_column(list);
     let lead = |row: &ModelRow| match engines {
@@ -1374,8 +1385,11 @@ pub fn render_models_on(
     };
     // Issue 1332: a row of an engine a person cannot choose (one on its way) is listed with its engine and says only that it is not available yet:
     // no `default`, no `next run`, no `*`, no pending words, so the table offers it as no row to pick.
-    let offered =
-        |m: &ModelRow| crate::engines::is_available(Engine::or_default(m.engine).as_str());
+    let offered = |m: &ModelRow| {
+        crate::engines::is_available_with(Engine::or_default(m.engine).as_str(), preview)
+    };
+    let previewed =
+        |m: &ModelRow| crate::engines::is_preview(Engine::or_default(m.engine).as_str(), preview);
     for m in &list.models {
         let mut notes: Vec<String> = Vec::new();
         if !offered(m) {
@@ -1389,6 +1403,9 @@ pub fn render_models_on(
                 crate::engines::NOT_YET_SHORT
             ));
             continue;
+        }
+        if previewed(m) {
+            notes.push(crate::engines::PREVIEW_NOTE.into());
         }
         if m.default {
             notes.push("default".into());

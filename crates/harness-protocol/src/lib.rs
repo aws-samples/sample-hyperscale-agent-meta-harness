@@ -16,6 +16,7 @@ pub mod common;
 pub mod decisions;
 pub mod direct;
 pub mod direct_attachments;
+pub mod direct_base_pin;
 pub mod direct_build;
 pub mod direct_compute;
 pub mod direct_continue;

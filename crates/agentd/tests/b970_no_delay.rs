@@ -73,7 +73,8 @@ impl StandIn {
         let addr = listener.local_addr().unwrap();
         let (tx, seen) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            loop {
+                let (stream, _) = common::accept_retrying(|| listener.accept()).await;
                 tokio::spawn(serve(stream, tx.clone()));
             }
         });

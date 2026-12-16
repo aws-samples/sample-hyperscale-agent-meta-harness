@@ -70,6 +70,7 @@ fn publish_own(w: &World, name: &str) -> String {
 
 fn stage_req(target: &str) -> StageRequest {
     StageRequest {
+        required_base_sha: None,
         run_id: RUN.into(),
         target: StageTarget::Repo(target.parse().unwrap()),
         base_ref: None,

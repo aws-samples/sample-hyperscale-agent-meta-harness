@@ -13,6 +13,7 @@
 
 use crate::api::{Api, ApiError};
 use crate::http::ControlPlane;
+use crate::json_error::JsonError;
 use crate::output::Output;
 use ham_core::sanitize::sanitize_line;
 use harness_protocol::decisions::{DecisionRow, DecisionsResponse};
@@ -321,6 +322,22 @@ fn run_on_backends(
             sanitize_line(why)
         ));
     }
+    // Issue 1367: no backend answered, so no list was printed; under --json the error is one JSON object on standard output whose message is
+    // the lines above, joined with `; `. A list with a backend missing is the answer itself (its `partial` and `unread` say so) and gets no
+    // second object.
+    if answers.is_empty() && !unread.is_empty() {
+        let said: Vec<String> = unread
+            .iter()
+            .map(|(alias, why)| {
+                format!(
+                    "{}: its decisions could not be read: {}",
+                    sanitize_line(alias),
+                    sanitize_line(why)
+                )
+            })
+            .collect();
+        crate::json_error::write(out, &JsonError::error(said.join("; ")));
+    }
     i32::from(!unread.is_empty())
 }
 
@@ -337,8 +354,13 @@ pub async fn run<P: ControlPlane>(
     }
     let answer = match api.list_decisions().await {
         Ok(a) => a,
-        Err(e) if route_missing(&e) => return fail(out, PREDATES),
-        Err(e) => return fail(out, format!("GET /v1/decisions: {e}")),
+        Err(e) if route_missing(&e) => {
+            return fail_with(out, JsonError::predates_route(&e, PREDATES), PREDATES);
+        }
+        Err(e) => {
+            let words = format!("GET /v1/decisions: {e}");
+            return fail_with(out, JsonError::refused(&e, &words), words);
+        }
     };
     if let Some(file) = download {
         // One file and nothing else; an existing file is replaced, as a download names a file of the user's choosing.
@@ -365,7 +387,15 @@ pub async fn run<P: ControlPlane>(
     0
 }
 
+/// An error: `ham: <msg>` on standard error and exit 1; under `--json` also the object of [`crate::json_error`] (issue 1367), with the
+/// code `error`.
 fn fail(out: &Output, msg: impl std::fmt::Display) -> i32 {
+    fail_with(out, JsonError::error(&msg), msg)
+}
+
+/// [`fail`] whose object under `--json` is `json`.
+fn fail_with(out: &Output, json: JsonError, msg: impl std::fmt::Display) -> i32 {
     out.err_line(format!("ham: {msg}"));
+    crate::json_error::write(out, &json);
     1
 }

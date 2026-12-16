@@ -2624,6 +2624,13 @@
           "phase": {
             "$ref": "#/components/schemas/GoalPhase"
           },
+          "requiredBaseSha": {
+            "description": "Protocol 1.89.0 (issue 1365): the commit the run's start request required the tip of `baseRef` to be (`requiredBaseSha`), as the Run\nitem stores it. The commit the run really started from is `baseSha` of the run list (`ham runs --json`). Absent for a run whose request\nnamed none and from a service that predates the member, so the summary of such a run is the one every earlier client read. `RunDetail`\ncarries it in its `summary`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "resumeMode": {
             "anyOf": [
               {
@@ -3314,6 +3321,13 @@
               "null"
             ]
           },
+          "requiredBaseSha": {
+            "description": "Protocol 1.89.0 (issue 1365): the commit the tip of `baseRef` must be when the run starts, from `ham ... --base <branch>@<commit>`:\n40 lowercase hex characters ([`crate::direct::required_base_sha_ok`]). control-api answers 400 `invalid-base` for another form and\nfor the member without `baseRef`, beside a target other than an existing repository, beside `continueFrom` or beside `schedule`, and\nstores it on the Run item. The repo-gateway compares the tip it fetched with it before it writes the run's base bundle and refuses a\ntip that differs, so the run is blocked before any session starts and the engine makes no model call (the utility model may already\nhave named the run); the stage runs when the run starts, so a held run is checked then. Absent (the default, and what every older client sends) starts from the tip as it is and is left out of the stored request, so a\nrequest without it is byte for byte a request of 1.88.0. A stage that predates the member refuses a request that holds it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "research": {
             "anyOf": [
               {
@@ -3785,7 +3799,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.88.0"
+    "version": "1.89.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

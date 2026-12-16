@@ -8,21 +8,25 @@
 //! (never `session/set_config_option`, never a route exclusion), and the `new-session` event. The prompt and the digest are built by the
 //! caller ([`crate::direct::input`]); the first send of the new session is the caller's `prompt_with_retry_from`.
 //!
-//! Issue 277: when agentd itself restarted a dead engine ([`FreshSpec::load`]), [`try_load`] first loads the session the run had into the
-//! new process (`session/load`) when that process offers `loadSession`; the conversation then goes on with the fixed resume sentence and no
-//! fresh session starts. Every way the load is not possible ends in the fresh session above, on the same process.
+//! Issue 277: when agentd itself restarted a dead engine, or one silent a second time ([`FreshSpec::load`]), [`try_load`] first loads the
+//! session the run had into the new process (`session/load`) when that process offers `loadSession`; the conversation then goes on with
+//! the fixed resume sentence and no fresh session starts. Every way the load is not possible ends in the fresh session above, on the same
+//! process.
 
 use crate::acp::{AcpClient, AcpError, Activity};
 use crate::direct::collector::DirectCollector;
 use crate::direct::driver::{
     Fail, Inner, PromptPlan, Respawn, SessionTrigger, init_params, model_option, step,
 };
+use crate::direct::failover::FailoverRecord;
 use crate::direct::hooks::{Event, SessionEnd, SessionEnded, SessionStarted};
 use crate::engine::config::{acp_model_value, catalog_model_id};
 use crate::time::{format_rfc3339, now_unix};
 use harness_protocol::direct::{
-    DIRECT_TURN, DirectFreshSession, NewSessionPayload, PROGRESS_NEW_SESSION,
+    DIRECT_TURN, DirectFreshSession, DirectSwitch, DirectSwitchKind, MAX_DIRECT_SWITCHES,
+    NewSessionPayload, PROGRESS_NEW_SESSION,
 };
+use harness_protocol::model_choice::same_model;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -34,7 +38,7 @@ pub struct FreshSpec {
     pub restart: bool,
     /// Issue 277: after the restart, load the session the run had (`session/load`) when the new process offers `loadSession`
     /// ([`try_load`]); a session that is not loaded is a fresh session with [`Self::prompt`]. Set only for agentd's own restart of a
-    /// dead engine with the switch `AGENTD_DIRECT_SESSION_LOAD` on.
+    /// dead engine or of one silent a second time; the host's switch `AGENTD_DIRECT_SESSION_LOAD` decides whether the load is tried.
     pub load: bool,
     /// The harness-written first prompt of the new session.
     pub prompt: String,
@@ -130,7 +134,7 @@ where
         );
     }
     if spec.load && host.loads_sessions() {
-        match try_load(client, collector, plan, inner, &initialized).await {
+        match try_load(client, collector, plan, inner, &initialized, &spec.reason).await {
             Loaded::Yes(sid, answer) => {
                 // As after any start of the process: the engine's sign for the command time limit is looked for again.
                 if let Some(note) = host.confirm().await {
@@ -250,6 +254,43 @@ pub fn loaded_sentence(engine_label: &str) -> String {
     )
 }
 
+/// Issue 277: the worker's sentence of the [`SESSION_LOADED_REASON`] notice when the restart followed a second silence.
+pub fn loaded_after_silence_sentence(engine_label: &str) -> String {
+    format!(
+        "{engine_label} sent no output, so the harness started it again; it loaded its saved conversation and goes on with the task."
+    )
+}
+
+/// Issue 1384: the class of the switch a load records when the loaded session is on a route of the run that the run's switch record does
+/// not name. The same word as the notice's reason ([`SESSION_LOADED_REASON`]); no failure caused the switch.
+pub const SESSION_LOADED_CLASS: &str = "session_loaded";
+
+/// Issue 1384: the switch a load of the session on `on` records, or `None`. The record names the model the run was on before the load
+/// (`final_model`, else the launch model); a session on that model is no switch, and with the list full ([`MAX_DIRECT_SWITCHES`], the most
+/// the summary lists) none is recorded. A session back on the launch model after a switch is one, so the newest switch names the model the
+/// run is on. The switch is not the ladder's: no fruitless-switch bound counts it.
+fn loaded_switch(record: &FailoverRecord, launch: &str, on: &str) -> Option<DirectSwitch> {
+    let named = record.final_model.as_deref().unwrap_or(launch);
+    if on == named || record.switches.len() >= MAX_DIRECT_SWITCHES {
+        return None;
+    }
+    Some(DirectSwitch {
+        n: u32::try_from(record.switches.len() + 1).unwrap_or(u32::MAX),
+        at: format_rfc3339(now_unix()),
+        from: named.to_string(),
+        to: on.to_string(),
+        kind: if same_model(named, on) {
+            DirectSwitchKind::Route
+        } else {
+            DirectSwitchKind::Model
+        },
+        class: SESSION_LOADED_CLASS.to_string(),
+        detail: Some(format!(
+            "The engine stopped and was started again; the restarted engine loaded its saved conversation on {on}."
+        )),
+    })
+}
+
 /// Issue 277: the session the client names while a session loads: no engine line carries it, so every line tagged with a session is a
 /// line of no live session ([`AcpClient::set_session`]).
 const LOADING: &str = "";
@@ -292,6 +333,7 @@ async fn try_load<R, W>(
     plan: &PromptPlan,
     inner: &mut Inner,
     initialized: &Value,
+    reason: &str,
 ) -> Loaded
 where
     R: AsyncRead + Unpin + Send,
@@ -359,6 +401,8 @@ where
     inner.failover.effort = crate::direct::driver::session_effort(&loaded);
     let on = model.unwrap_or_else(|| plan.model.clone());
     inner.pinned = Some(on.clone());
+    // Issue 1384: a session on a route of the run that the record does not name is a switch the record has not seen.
+    let switch = loaded_switch(&inner.failover, &plan.model, &on);
     // The ladder starts the resume on the model the session is on: the launch model unless the answer names a route.
     inner.failover.final_model =
         (on != plan.model || !inner.failover.switches.is_empty()).then_some(on);
@@ -366,12 +410,71 @@ where
     if inner.failover.preferred.is_some() {
         inner.failover.reapply = inner.failover.preferred.clone();
     }
-    collector.record_note(
-        SESSION_LOADED_REASON,
-        &loaded_sentence(crate::engine::direct::engine_label(&plan.engine)),
-    );
+    let label = crate::engine::direct::engine_label(&plan.engine);
+    let sentence = if reason == harness_protocol::direct::NeedsInputReason::Silence.as_str() {
+        loaded_after_silence_sentence(label)
+    } else {
+        loaded_sentence(label)
+    };
+    collector.record_note(SESSION_LOADED_REASON, &sentence);
     collector.log_line(SESSION_LOADED_LINE);
+    if let Some(switch) = switch {
+        collector.record_provider_switch(&switch);
+        inner.failover.switches.push(switch);
+    }
     // Only a load names the earlier session again: its replay is over with the answer.
     client.set_session(&earlier);
     Loaded::Yes(earlier, loaded)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod loaded_switch_record {
+    //! Issue 1384: what [`loaded_switch`] records for a session the restarted engine loaded, from the run's switch record alone.
+    use super::{FailoverRecord, MAX_DIRECT_SWITCHES, loaded_switch};
+    use harness_protocol::direct::{DirectSwitch, DirectSwitchKind};
+
+    const OPUS: &str = "us.anthropic.claude-opus-5-5";
+    const OPUS_G: &str = "global.anthropic.claude-opus-5-5";
+    const SONNET: &str = "us.anthropic.claude-sonnet-5-5";
+
+    fn switched(n: usize, last: &str) -> FailoverRecord {
+        let mut r = FailoverRecord::default();
+        for i in 0..n {
+            r.switches.push(DirectSwitch {
+                n: u32::try_from(i + 1).unwrap(),
+                at: "2026-12-14T12:00:00Z".into(),
+                from: OPUS.into(),
+                to: last.into(),
+                kind: DirectSwitchKind::Model,
+                class: "transient".into(),
+                detail: None,
+            });
+        }
+        r.final_model = (n > 0).then(|| last.to_string());
+        r
+    }
+
+    #[test]
+    fn i1384_a_session_on_the_model_the_record_names_is_no_switch() {
+        assert!(loaded_switch(&switched(0, OPUS), OPUS, OPUS).is_none());
+        assert!(loaded_switch(&switched(1, SONNET), OPUS, SONNET).is_none());
+    }
+
+    #[test]
+    fn i1384_a_session_back_on_the_launch_model_after_a_switch_is_one() {
+        let w = loaded_switch(&switched(1, OPUS_G), OPUS, OPUS).unwrap();
+        assert_eq!((w.n, w.from.as_str(), w.to.as_str()), (2, OPUS_G, OPUS));
+        assert_eq!(w.kind, DirectSwitchKind::Route);
+    }
+
+    #[test]
+    fn i1384_with_the_list_full_the_load_records_none() {
+        let full = switched(MAX_DIRECT_SWITCHES, SONNET);
+        assert!(loaded_switch(&full, OPUS, OPUS_G).is_none());
+        let one_short = switched(MAX_DIRECT_SWITCHES - 1, SONNET);
+        let w = loaded_switch(&one_short, OPUS, OPUS_G).unwrap();
+        assert_eq!(w.n, u32::try_from(MAX_DIRECT_SWITCHES).unwrap());
+        assert_eq!(w.kind, DirectSwitchKind::Model);
+    }
 }

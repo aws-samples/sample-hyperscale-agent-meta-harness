@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub use crate::direct_attachments::*;
+pub use crate::direct_base_pin::*;
 pub use crate::direct_build::*;
 pub use crate::direct_compute::*;
 pub use crate::direct_continue::*;

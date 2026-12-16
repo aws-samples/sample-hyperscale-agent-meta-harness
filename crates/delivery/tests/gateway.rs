@@ -90,6 +90,7 @@ fn cc(name: &str) -> String {
 
 fn stage_req(target: &str) -> StageRequest {
     StageRequest {
+        required_base_sha: None,
         run_id: RUN.into(),
         target: StageTarget::Repo(target.parse().unwrap()),
         base_ref: None,
@@ -102,6 +103,7 @@ fn stage_req(target: &str) -> StageRequest {
 
 fn s3_only_req() -> StageRequest {
     StageRequest {
+        required_base_sha: None,
         run_id: RUN.into(),
         target: StageTarget::Run(RunTarget::S3Only),
         base_ref: None,

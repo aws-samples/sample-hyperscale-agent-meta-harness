@@ -262,3 +262,36 @@ async fn i1269_a_customer_content_start_placed_on_a_backend_not_declared_safe_is
     );
     assert_eq!(work.starts() + spare.starts(), 0);
 }
+
+/// Issue 1357: a start refused only for a `--read` repository names no holder of the run's own target. `work` holds the target and not
+/// the read repository, `spare` holds the target; a start aimed at `work` is refused for the read alone, so a hint that names `spare` for
+/// the target would point at a backend that need not hold the read. The same holds for the check of that start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1357_a_start_refused_only_for_a_read_names_no_holder_of_the_target() {
+    const NOTES: &str = "cc:hamh-e2e-notes";
+    let (work, spare, h) = world(vec!["hamh-e2e-demo"], vec!["hamh-e2e-demo"]).await;
+    for extra in [
+        &["--backend", "work"][..],
+        &["--backend", "work", "--check"][..],
+    ] {
+        let mut more: Vec<&str> = vec!["--read", NOTES];
+        more.extend_from_slice(extra);
+        let r = ham(&h, &refs(&start(&["--repo", DEMO], &more))).await;
+        assert_ne!(r.code, 0, "{extra:?}: {}{}", r.out, r.err);
+        assert!(
+            r.out.contains(&format!(
+                "refused for --read: {NOTES} is not on the allowlist"
+            )),
+            "{extra:?}: {}{}",
+            r.out,
+            r.err
+        );
+        assert!(
+            !r.err.contains("is on the allowlist of backend"),
+            "TRIGGER PRESENT: {extra:?}: a refusal of the read alone names a holder of the target: {}",
+            r.err
+        );
+    }
+    assert_eq!(work.starts(), 1);
+    assert_eq!(spare.starts() + spare.checks(), 0);
+}

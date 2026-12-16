@@ -267,6 +267,10 @@ pub struct RunItem {
     pub target: RunTarget,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_ref: Option<String>,
+    /// Protocol 1.89.0 (issue 1365): the commit the start request required the tip of `base_ref` to be (`requiredBaseSha`), written by
+    /// control-api when it creates the run. Absent for a run whose request named none and for every item written before the member existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_base_sha: Option<String>,
     pub status: GoalStatus,
     pub phase: GoalPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]

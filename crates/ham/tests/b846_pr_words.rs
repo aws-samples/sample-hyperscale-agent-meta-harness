@@ -6,7 +6,7 @@
 //! - a run that ended blocked or was cleared delivered nothing and opens none, and the line says where its saved work is;
 //! - a repository run that still works may get one: "no PR yet"; a zip-only run that still works has none by design.
 //!
-//! The binary runs against the local `/v1` API, as in `commands.rs`. The exit code stays 1 and nothing goes to standard output.
+//! The binary runs against the local `/v1` API, as in `commands.rs`. The exit code stays 1; standard output is empty, or with `--json` one error object (issue 1367).
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -25,7 +25,16 @@ async fn no_pr_lines(h: &home::Home, run: &str) -> Vec<String> {
     for args in [vec!["pr", run], vec!["pr", run, "--json"]] {
         let o = ham(h, &args).await;
         assert_eq!(o.status.code(), Some(1), "{args:?}: exit 1 stays");
-        assert!(text(&o.stdout).is_empty(), "{args:?}: nothing on stdout");
+        let stdout = text(&o.stdout);
+        if args.contains(&"--json") {
+            // Issue 1367: under --json the error is also one JSON object on standard output, and nothing else is there.
+            let v: serde_json::Value = serde_json::from_str(stdout.trim())
+                .unwrap_or_else(|_| panic!("{args:?}: one error object on stdout: {stdout}"));
+            assert_eq!(stdout.lines().count(), 1, "{args:?}: {stdout}");
+            assert_eq!(v["error"]["code"], "error", "{args:?}: {stdout}");
+        } else {
+            assert!(stdout.is_empty(), "{args:?}: nothing on stdout");
+        }
         lines.push(text(&o.stderr));
     }
     lines

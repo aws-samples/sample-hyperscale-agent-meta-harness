@@ -1830,6 +1830,13 @@ expression: value
           ],
           "description": "The copy the service read back from a stopped session's storage and chose to go on from. `next-slice`\nwrites it only for a copy it uses, and only over none or over one of an earlier session; control-api serves it for the newest\ncopy of the run until a later session saves one of its own. A copy that was read back and not used is not named here: it is\nfound by its session's key. Absent for a run that used no such copy."
         },
+        "requiredBaseSha": {
+          "description": "Protocol 1.89.0 (issue 1365): the commit the start request required the tip of `base_ref` to be (`requiredBaseSha`), written by\ncontrol-api when it creates the run. Absent for a run whose request named none and for every item written before the member existed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "resumeMode": {
           "anyOf": [
             {

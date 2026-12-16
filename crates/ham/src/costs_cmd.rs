@@ -7,6 +7,7 @@
 
 use crate::api::{Api, ApiError};
 use crate::http::ControlPlane;
+use crate::json_error::JsonError;
 use crate::output::Output;
 use ham_core::costs::{CostsBy, answer_lines};
 
@@ -16,10 +17,10 @@ pub const PREDATES: &str = "this stage does not serve the cost totals yet (GET /
 /// The code a stage of the protocol raise answers before it serves the route.
 const NOT_SERVED: &str = "costs-not-served";
 
-/// Whether the stage does not serve the route: an older stage (404 `no such route`) or one that declares it only (422 `costs-not-served`).
+/// Whether the stage declares the route without serving it: the 422 `costs-not-served` of a stage of the protocol raise. A stage that
+/// predates the route (404 `no such route`) is `crate::api::check_route_missing`, which [`run`] asks first; each arm gives its own JSON code.
 pub fn not_served(e: &ApiError) -> bool {
-    crate::api::check_route_missing(e)
-        || matches!(e, ApiError::Http { status: 422, error } if error.code == NOT_SERVED)
+    matches!(e, ApiError::Http { status: 422, error } if error.code == NOT_SERVED)
 }
 
 /// Runs the command.
@@ -33,8 +34,18 @@ pub async fn run<P: ControlPlane>(
 ) -> i32 {
     let answer = match api.costs_of_every_backend(since, until).await {
         Ok(a) => a,
-        Err(e) if not_served(&e) => return fail(out, PREDATES),
-        Err(e) => return fail(out, format!("GET /v1/costs: {e}")),
+        // Issue 1367, the costs finding: a stage without the route (404) is `stage-predates-route`; a stage that declares it without serving it keeps
+        // its own code `costs-not-served` and its 422 under `--json`.
+        Err(e) if crate::api::check_route_missing(&e) => {
+            return fail_with(out, JsonError::predates_route(&e, PREDATES), PREDATES);
+        }
+        Err(e) if not_served(&e) => {
+            return fail_with(out, JsonError::refused_as(&e, PREDATES), PREDATES);
+        }
+        Err(e) => {
+            let words = format!("GET /v1/costs: {e}");
+            return fail_with(out, JsonError::refused(&e, &words), words);
+        }
     };
     if json {
         match serde_json::to_string(&answer) {
@@ -49,7 +60,15 @@ pub async fn run<P: ControlPlane>(
     0
 }
 
+/// An error: `ham: <msg>` on standard error and exit 1; under `--json` also the object of [`crate::json_error`] (issue 1367), with the
+/// code `error`.
 fn fail(out: &Output, msg: impl std::fmt::Display) -> i32 {
+    fail_with(out, JsonError::error(&msg), msg)
+}
+
+/// [`fail`] whose object under `--json` is `json`.
+fn fail_with(out: &Output, json: JsonError, msg: impl std::fmt::Display) -> i32 {
     out.err_line(format!("ham: {msg}"));
+    crate::json_error::write(out, &json);
     1
 }

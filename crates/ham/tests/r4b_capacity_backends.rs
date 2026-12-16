@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use stages::{Log, Ran, ham, home, one, two};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 const GLM: &str = "us.zai.glm-5.3";
 const HELD_ON_WORK: &str = "01M9H00000000000000000W301";
@@ -157,16 +156,14 @@ fn answer(spec: &Spec, method: &str, route: &str, query: &str) -> (&'static str,
 }
 
 async fn serve(spec: Spec) -> Stage {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     let log: Log = Arc::default();
     let seen = Arc::clone(&log);
     let spec = Arc::new(spec);
     tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                break;
-            };
+            let (mut sock, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             let (spec, seen) = (Arc::clone(&spec), Arc::clone(&seen));
             tokio::spawn(async move {
                 let mut buf = Vec::new();

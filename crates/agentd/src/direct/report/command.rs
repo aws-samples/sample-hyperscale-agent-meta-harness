@@ -256,6 +256,51 @@ pub fn classify(command: &str) -> Result<Parsed, Unreadable> {
     })
 }
 
+/// Why a command of a record file (a row of the run log, a check of the goal card) cannot run as written (issue 1371): the agent's own
+/// shorthand stands where the command's words are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shorthand {
+    /// `$(` or a backquote anywhere in the text, inside single quotes too: the row is the engine's note, and a shell the command starts
+    /// (`bash -c '...'`) would run the text inside.
+    Substitution,
+    /// A `<...>` placeholder ([`record_shorthand`]): `<goal check 2 files>`, `<test_file>`.
+    Placeholder,
+}
+
+/// Whether `command`, a command of a record file, holds shorthand in place of words (issue 1371): text inside `$( )` or backquotes
+/// ([`Shorthand::Substitution`]), else a placeholder in angle brackets ([`Shorthand::Placeholder`]): a `<` that starts a word, a `>` that
+/// ends a word and is followed by a blank or the end of the line, and between them text that starts with a letter and holds no quote, `<`,
+/// `>`, `|`, `;`, `&` or line break. A redirect is no placeholder: `pytest -q < /dev/null`, `pytest -q <in.txt >out.txt`, `pytest -q
+/// 2>err.txt`, `pytest -q <in.txt 2>err.txt`. A pure reading of the text: nothing is started.
+pub fn record_shorthand(command: &str) -> Option<Shorthand> {
+    if command.contains("$(") || command.contains('`') {
+        return Some(Shorthand::Substitution);
+    }
+    let chars: Vec<char> = command.chars().collect();
+    let blank = |c: char| c == ' ' || c == '\t';
+    let placeholder_at = |open: usize| -> bool {
+        if open > 0 && !blank(chars[open - 1]) {
+            return false;
+        }
+        if !chars.get(open + 1).is_some_and(|c| c.is_alphabetic()) {
+            return false;
+        }
+        let Some(len) = chars[open + 1..].iter().position(|&c| c == '>') else {
+            return false;
+        };
+        let close = open + 1 + len;
+        let inside = &chars[open + 1..close];
+        inside
+            .iter()
+            .all(|c| !matches!(c, '\'' | '"' | '<' | '|' | ';' | '&' | '\n'))
+            && !blank(chars[close - 1])
+            && chars.get(close + 1).is_none_or(|&c| blank(c))
+    };
+    (0..chars.len())
+        .any(|i| chars[i] == '<' && placeholder_at(i))
+        .then_some(Shorthand::Placeholder)
+}
+
 /// Whether the user the step runs as may start the file: the harness's own user when `who` is `None`, else `(uid, gid)` with no other groups
 /// (the launcher clears them), judged from the mode bits. A file the harness could start but the test user cannot is not found, so the shell
 /// says "Permission denied" as it always did.

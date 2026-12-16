@@ -97,26 +97,64 @@ pub(crate) async fn send<S: Store, B: Blobs, E: Execution>(
     }
     // Issue 1281: a worker image built before the switch sets the control aside and keeps its model, so a new message
     // that names a model to a run on such an image is refused in one sentence and nothing is stored, as a message to a run that cannot take
-    // messages is (`no-message-control`, issue 1247). The image is the one run-session recorded for the run; none recorded reads as this
-    // build. A finished run is refused as finished first, so the sentence's advice (send it again without --model) is never wrong.
+    // messages is (`no-message-control`, issue 1247). The image is the one run-session recorded for the run; issue 1391: for a run pinned to
+    // `v<N>` without that record, the one the deploy recorded for version N (`pinned_protocol`); none of the two reads as this build. A
+    // finished run is refused as finished first, so the sentence's advice (send it again without --model) is never wrong.
+    let mut listed = None;
+    let mut logs = Vec::new();
     if body.model.is_some() {
-        match deps.store.image_protocol_of(run_id).await {
-            Ok(image) if !harness_protocol::model_choice::takes_model_switch(image.as_deref()) => {
-                return error(
+        let judged = match deps.store.image_protocol_of(run_id).await {
+            Ok(image) => {
+                crate::pinned_protocol::switch_protocol(
+                    &deps.store,
+                    &deps.execution,
+                    run_id,
+                    &run,
+                    image,
+                )
+                .await
+            }
+            Err(e) => Err(e),
+        };
+        match judged {
+            Ok(j) if !harness_protocol::model_choice::takes_model_switch(j.image.as_deref()) => {
+                let (reply, _) = error(
                     409,
                     harness_protocol::model_choice::NO_MODEL_SWITCH,
                     &harness_protocol::model_choice::older_worker_switch_sentence(&engine),
                 );
+                return (reply, j.logs);
             }
-            Ok(_) => {}
+            Ok(j) => (listed, logs) = (j.agents, j.logs),
             Err(e) => {
                 return unavailable(&e, "retry; the same message id is safe to send again");
             }
         }
     }
-    let agents = match deps.store.list_agents(run_id).await {
-        Ok(a) => a,
-        Err(e) => return unavailable(&e, "retry"),
+    // Issue 1391: the lines of the worker check go with every answer below.
+    let (resp, mut more) =
+        after_the_worker_check(run_id, caller, &body, &run, listed, deps, &engine).await;
+    more.splice(0..0, logs);
+    (resp, more)
+}
+
+/// The checks of [`send`] after the worker check: the run's session, then the ledger. `listed` is the run's Agent items when the worker
+/// check read them (issue 1391), so they are not read again.
+async fn after_the_worker_check<S: Store, B: Blobs, E: Execution>(
+    run_id: &str,
+    caller: &str,
+    body: &SendMessageRequest,
+    run: &RunItem,
+    listed: Option<Vec<AgentItem>>,
+    deps: &Deps<S, B, E>,
+    engine: &str,
+) -> Reply {
+    let agents = match listed {
+        Some(a) => a,
+        None => match deps.store.list_agents(run_id).await {
+            Ok(a) => a,
+            Err(e) => return unavailable(&e, "retry"),
+        },
     };
     // Issue 1257: an active run whose first session has not started has no Agent item of the direct agent yet: a run the stage holds
     // (`startWhen`: it waits for a time or another run), and a run the stage has started whose session is starting (run-session's
@@ -136,7 +174,7 @@ pub(crate) async fn send<S: Store, B: Blobs, E: Execution>(
                 ),
             );
         }
-        return question_then_admit(run_id, caller, &body, deps, &engine).await;
+        return question_then_admit(run_id, caller, body, deps, engine).await;
     }
     let Some(agent) = agents
         .iter()
@@ -161,7 +199,7 @@ pub(crate) async fn send<S: Store, B: Blobs, E: Execution>(
             ),
         );
     }
-    question_then_admit(run_id, caller, &body, deps, &engine).await
+    question_then_admit(run_id, caller, body, deps, engine).await
 }
 
 /// The most bytes of a stored request the switch check reads (the bound of the retry route).

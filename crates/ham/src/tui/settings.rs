@@ -145,6 +145,8 @@ pub struct Snapshot {
     pub default_repo: Option<String>,
     /// The file's `default_engine`, which the composer and the display text read.
     pub default_engine: Option<String>,
+    /// The engines `engine.preview` of the file turns on, which the Engine box, `/engine` and the composer read.
+    pub preview_engines: Vec<String>,
     /// The selected engine's settings file (`None` until [`snapshot`] has read it).
     pub engine: Option<EngineSnapshot>,
 }
@@ -301,6 +303,7 @@ impl Snapshot {
             default_model: cfg.default_model.clone(),
             default_repo: cfg.default_repo.clone(),
             default_engine: cfg.default_engine.clone(),
+            preview_engines: ham_core::config::preview_engines(cfg),
             engine: None,
         }
     }
@@ -389,7 +392,8 @@ fn shown_value(row: &Row, e: &Effective, models: &Models) -> String {
             | Kind::SameTicket
             | Kind::Session
             | Kind::Signals
-            | Kind::Models => e.value.clone(),
+            | Kind::Models
+            | Kind::Engines => e.value.clone(),
         }
     };
     sanitize_line(&text)
@@ -1006,7 +1010,8 @@ impl SettingsState {
             | Kind::Text
             | Kind::Session
             | Kind::Signals
-            | Kind::Models => {
+            | Kind::Models
+            | Kind::Engines => {
                 let text: Vec<char> = view.in_file.unwrap_or_default().chars().collect();
                 let at = text.len();
                 self.mode = Mode::Text(TextBox {

@@ -255,6 +255,31 @@ pub trait Store: Send + Sync {
         let _ = (code, goal_stop);
         self.touch_run_index(run, outcome, last_activity, provider_detail)
     }
+    /// Issue 1362: [`Store::touch_run_index_end`] that also names the model a run that switched ended on and its switch count: with `code`,
+    /// `ended_on` sets `endedOnModelId` (a string) and `modelSwitches` (a number) in the same update, and `None` takes earlier ones off.
+    /// Without `code` neither is named. [`Store::touch_run_index_end`] names neither attribute. A store without search items stores what
+    /// that one stores.
+    #[allow(clippy::too_many_arguments)]
+    fn touch_run_index_ended_on(
+        &self,
+        run: &RunItem,
+        outcome: Option<&str>,
+        last_activity: &str,
+        provider_detail: Option<&str>,
+        code: Option<&str>,
+        goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
+        ended_on: Option<(&str, u32)>,
+    ) -> impl Future<Output = Res<()>> + Send {
+        let _ = ended_on;
+        self.touch_run_index_end(
+            run,
+            outcome,
+            last_activity,
+            provider_detail,
+            code,
+            goal_stop,
+        )
+    }
     /// Issue 1161: records the commit the run started from (the staged `baseSha`) on its search item as `baseSha`, only where the item holds
     /// none (`if_not_exists`), so a later session or a retry of the start keeps the first one; `runId` and `createdAt` where the item is new,
     /// and nothing else. The run list names it (`RunRow.baseSha`). A store without search items stores nothing.

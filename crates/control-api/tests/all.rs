@@ -85,6 +85,10 @@ mod d21fix_costs_range;
 
 mod d1325bfix_run_list_messages;
 
+mod d1329c_stage_values;
+
+mod d1329cfix_stage_start;
+
 mod direct;
 
 mod direct_compute;
@@ -172,6 +176,10 @@ mod i1281_model_choice;
 mod i1319_workflow_files_setting;
 
 mod i1355_run_silence;
+
+mod i1357_read_allowlist_start;
+mod i1365_required_base;
+mod i1391_pinned_protocol;
 
 mod i21_costs_route;
 

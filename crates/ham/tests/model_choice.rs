@@ -1023,3 +1023,65 @@ async fn i1161_runs_json_names_the_commit_a_run_started_from() {
     assert_eq!(row["baseSha"], COMMIT, "{row}");
     assert!(row.get("baseRef").is_none(), "{row}");
 }
+
+// Issue 1365: `--base <branch>@<commit>` pins the commit a run starts from. The start line names the branch and the required commit under
+// the request's own names, and `ham runs --json` names the required commit (`requiredBaseSha`, from the Run item) beside the commit the run
+// started from (`baseSha`, which its first session records), so a script compares the two from the list alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1365_the_start_line_and_runs_json_name_the_required_and_the_started_commit() {
+    const PINNED: &str = "9d2f1a7c4b8e03d56a1f7c9e2b4d6a8c0e1f3a5b";
+    let fake = direct_fake().await;
+    fake.mem.allow_repo("cc:hamh-e2e-python-calc");
+    let h = home(&fake, "i1365-runs", "");
+    let base = format!("main@{PINNED}");
+    let o = ham(
+        &h,
+        &[
+            "Add a function",
+            "--repo",
+            "cc:hamh-e2e-python-calc",
+            "--base",
+            &base,
+            "--direct",
+            "--no-rules",
+            "--json",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    let posts = fake.mem.posts("/v1/direct/runs");
+    let sent: Value = serde_json::from_slice(&posts[0].body).unwrap();
+    assert_eq!(sent["baseRef"], "main");
+    assert_eq!(sent["requiredBaseSha"], PINNED);
+    assert_eq!(first["baseRef"], "main", "{first}");
+    assert_eq!(first["requiredBaseSha"], PINNED, "{first}");
+    let run = first["runId"].as_str().unwrap().to_string();
+    // What start-session writes on the search item once the stage staged the required commit.
+    for item in fake.mem.inner.lock().unwrap().index.values_mut() {
+        if item.run_id == run {
+            let mut v = serde_json::to_value(&*item).unwrap();
+            v["baseSha"] = json!(PINNED);
+            *item = serde_json::from_value(v).unwrap();
+        }
+    }
+    let o = ham(&h, &["runs", "--json"], &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
+    let row = v["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["runId"] == run.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(row["requiredBaseSha"], PINNED, "{row}");
+    assert_eq!(row["baseSha"], PINNED, "{row}");
+    assert_eq!(row["baseRef"], "main", "{row}");
+    // A start that pins nothing prints no required commit, and its row names none.
+    let o = ham(&h, &start(&[]), &[]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    assert!(first.get("requiredBaseSha").is_none(), "{first}");
+}

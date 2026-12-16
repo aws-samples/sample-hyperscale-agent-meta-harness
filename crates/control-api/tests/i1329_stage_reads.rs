@@ -816,6 +816,16 @@ impl Execution for Recorder {
         self.called(format!("stop {name} {cause}"));
         Err(StoreError::Unavailable("stop-answer".into()))
     }
+
+    // Issue 1391: the protocol read of a pinned runtime version.
+    async fn version_image_protocol(
+        &self,
+        instances: bool,
+        version: &str,
+    ) -> Result<Option<String>, StoreError> {
+        self.called(format!("version_image_protocol {instances} {version}"));
+        Ok(Some("1.85.0".into()))
+    }
 }
 
 #[tokio::test]
@@ -890,6 +900,15 @@ async fn i1329_every_other_call_reaches_the_inner_client_with_its_arguments_and_
 
     assert_eq!(recorded(&x), want, "one call each, in order, as sent");
     assert_eq!(want.len(), 14, "every method of the execution client");
+    // Issue 1391 adds a fifteenth method after the fourteen above, the protocol read of a pinned runtime version: it reaches the inner
+    // client the same way.
+    assert_eq!(
+        x.version_image_protocol(true, "40").await,
+        Ok(Some("1.85.0".into()))
+    );
+    want.push("version_image_protocol true 40".into());
+    assert_eq!(recorded(&x), want, "one call each, in order, as sent");
+    assert_eq!(want.len(), 15, "every method of the execution client");
     let called: std::collections::BTreeSet<String> = want
         .iter()
         .map(|c| c.split(' ').next().unwrap_or_default().to_string())

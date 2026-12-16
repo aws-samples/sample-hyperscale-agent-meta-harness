@@ -4,7 +4,9 @@
 //! - **Popup.** The built commands the session offers, then the engine's own commands named with a second slash (`//review`).
 //! - **Status words.** The mode and the plain options of the session are added to the header's state (`active · mode act`).
 //! - **`/engines`.** A panel: the selected engine with what the session said (or `capabilities unknown`), and every other engine of the
-//!   roadmap as "not available in this release", or "not available yet" for an engine on its way (`ham_core::engines::NOT_YET_SHORT`).
+//!   roadmap as "not available in this release", or "not available yet" for an engine on its way (`ham_core::engines::NOT_YET_SHORT`); an
+//!   engine on its way that `engine.preview` lists reads "preview" (`ham_core::engines::PREVIEW_NOTE`), with " · selected" when the focused
+//!   run is on it, and no hint or session detail.
 //! - **`//word`.** A typed double slash that the record advertises is sent to the engine as a message with one slash; any other double
 //!   slash is the router's refusal that names `/send`. A pasted draft is never forwarded.
 
@@ -144,7 +146,8 @@ impl App {
     /// `/engines`: the panel.
     pub(crate) fn engines_panel(&mut self) {
         self.clear_chat();
-        let rows = engines::panel_rows(&self.caps, self.run_engine());
+        // Issue 524: an engine `engine.preview` turns on reads as a preview, as the Engine box and `/engine` take it.
+        let rows = engines::panel_rows_with(&self.caps, self.run_engine(), &self.preview_engines);
         self.panel = Some(Panel::info(engines::panel_title(), &rows.join("\n")));
     }
 

@@ -92,6 +92,26 @@ pub fn reachable_tokio_listener() -> tokio::net::TcpListener {
     tokio::net::TcpListener::from_std(listener).unwrap()
 }
 
+/// Issue 1387: how long a stand-in waits after an accept error before it accepts again ([`accept_retrying`], and the std loop of
+/// `tests/i925_credential_burst.rs`).
+pub const ACCEPT_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Issue 1387: the next connection that `accept` gives, for the accept loop of a tokio stand-in (call it as
+/// `accept_retrying(|| listener.accept()).await`): an accept error is waited out for [`ACCEPT_RETRY_AFTER`] and the accept is made
+/// again, so the stand-in keeps listening (the base's loops ended at the first error, and every later connection was refused).
+pub async fn accept_retrying<T, F, Fut>(mut accept: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<T>>,
+{
+    loop {
+        match accept().await {
+            Ok(conn) => return conn,
+            Err(_) => tokio::time::sleep(ACCEPT_RETRY_AFTER).await,
+        }
+    }
+}
+
 /// Review of issue 1322: a listener on the wildcard address (`0.0.0.0`) at a port of `127.0.0.1` that this process may connect to, for
 /// a test that checks that the product serves nothing on a listener off the loopback address: a connect to the loopback address at
 /// that port is then refused by the address, never by the machine (`EACCES`, a port the session closes), so the test's refusal is the

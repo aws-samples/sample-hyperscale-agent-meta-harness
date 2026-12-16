@@ -166,7 +166,7 @@ class StopTakesNoSignalCase(StopBase):
         self.assertIn("Stopped following the build", flat)
         self.assertIn(RELEASED, flat)
         self.assertEqual([b["status"] for b in self.builds().values()], ["IN_PROGRESS"], "the build that prints the template runs on, and no other build was started")
-        self.assert_the_stop_made(calls, "get-parameter", "delete-parameter")
+        self.assert_the_stop_made(calls, "get-parameter", "delete-item", "delete-parameter")
         self.assertEqual(call.limits(), ("5", "15", "-"), "the held call carried the limits, and setup named no number of tries")
 
     def between_the_two_builds(self, pause, start=None):
@@ -186,7 +186,7 @@ class StopTakesNoSignalCase(StopBase):
         self.assertIn(RELEASED, flat)
         self.assertNotIn("Stopped", flat, "TRIGGER PRESENT: setup has no handler of its own between the two builds")
         self.assertEqual(len(self.builds()), 1, "the build of the stage was never started")
-        self.assert_the_stop_made(calls, "get-parameter", "delete-parameter")
+        self.assert_the_stop_made(calls, "get-parameter", "delete-item", "delete-parameter")
 
     def test_r178b_more_ctrl_c_while_the_exit_handler_gives_the_lock_back_between_the_two_builds(self) -> None:
         pause = self.held_program("sleep")
@@ -218,7 +218,7 @@ class StopTakesNoSignalCase(StopBase):
         self.assertIn("again to go on.", flat, "the handler said its last line")
         self.assertIsNone(self.lock_now(), "the lock is given back")
         self.assertEqual(self.count_calls("codebuild", "start-build"), 0, "no build was started")
-        self.assert_the_stop_made(calls, "get-parameter", "delete-parameter")
+        self.assert_the_stop_made(calls, "get-parameter", "delete-item", "delete-parameter")
 
     def test_r178b_a_hangup_and_ctrl_c_while_the_look_for_active_runs_is_stopped(self) -> None:
         # full_gate_interrupted: an update that waits for active runs
@@ -239,7 +239,7 @@ class StopTakesNoSignalCase(StopBase):
         self.assertIsNone(self.lock_now(), "the lock is given back")
         self.assertFalse(self.runner_installed())
         self.assertEqual(self.stop_calls(), [], "no run is ever cancelled")
-        self.assert_the_stop_made(calls, "get-parameter", "delete-parameter")
+        self.assert_the_stop_made(calls, "get-parameter", "delete-item", "delete-parameter")
 
     def test_r178b_more_ctrl_c_while_a_run_that_stops_following_the_build_of_the_stage_says_its_lines(self) -> None:
         # rn_interrupted with the build of the lock: the lock stays with the build, and the lines say what the stage does with new runs meanwhile
@@ -297,7 +297,7 @@ class LocalRouteStopCase(StopBase):
         self.assertIn(RELEASED, flat)
         self.assertIn("Run ./setup.sh --full --build-on local to deploy again.", flat, "the handler said its last line")
         self.assertIsNone(self.lock_now(), "the lock is given back")
-        self.assert_the_stop_made(calls, "get-parameter", "delete-parameter")
+        self.assert_the_stop_made(calls, "get-parameter", "delete-item", "delete-parameter")
 
 
 class StopBoundCase(StopBase):
@@ -886,7 +886,8 @@ class HangupTrapTextCase(unittest.TestCase):
     # changes one of these texts.
     SET = 'trap "$RN_LOCK_HANGUP_TRAP" HUP'
     OFF = "trap - HUP"
-    CREATE = 'if aws_run ssm put-parameter --name "$(rn_lock_name)" --type String --value "$(rn_lock_value "")" \\'
+    # issue 1329, part c: the create of the lock goes through rn_lock_put, the one writer of the lock parameter, which copies it into the lock item
+    CREATE = 'if rn_lock_put "$(rn_lock_value "")" take; then'
     PLACES = (
         ("runner.sh", SET, [("rn_lease_take", "trap rn_lock_on_exit EXIT", CREATE), ("rn_lease_take_soft", "trap rn_lock_on_exit EXIT", CREATE)]),
         ("runner.sh", OFF, [("rn_lease_take", "trap - EXIT", "case $AWS_ERR in"), ("rn_lease_take_soft", "trap - EXIT", "case $AWS_ERR in"),

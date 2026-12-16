@@ -111,7 +111,10 @@ class B816SharedLockCase(RunnerUpdateBase):
 
 class B816RemovalCase(RunnerUpdateBase):
     def lock_reads(self, since: int) -> int:
-        return sum(1 for c in self.normalized_calls()[since:] if c[:2] == ["ssm", "get-parameter"] and fake.LOCK_PARAM in c)
+        # issue 1329, part c: the read-back after each write of the lock (its query names the version, the time and the value) is no read of setup's own
+        # decisions, and the stand-in's faults do not count it unless they say so (setup_fake_aws.Cli.is_readback)
+        return sum(1 for c in self.normalized_calls()[since:] if c[:2] == ["ssm", "get-parameter"] and fake.LOCK_PARAM in c
+                   and fake.Cli.READBACK_QUERY not in c)
 
     def clear_faults(self) -> None:
         w = self.open_world()

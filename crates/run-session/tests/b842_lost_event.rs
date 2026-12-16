@@ -70,15 +70,26 @@ async fn next_slice(mem: &Mem, session: SessionState, state: LoopState) -> Value
     .unwrap()
 }
 
+/// The service's words about lost sessions. Issue 1368: every other `run.waiting` of a slice end is its word that a session ended without
+/// being lost (`session-ended`), which the client reads with `ham_core::session_end::SessionEnded`; no other event is written.
 fn lost_events(mem: &Mem) -> Vec<SessionLost> {
     mem.envelopes()
         .into_iter()
         .filter(|e| e.event_type == EventType::RunWaiting)
-        .map(|e| {
+        .filter(|e| {
             assert_eq!(e.authority, Authority::Harness);
             assert!(e.task_id.is_none() && e.agent_id.is_none(), "{e:?}");
-            SessionLost::parse(&e).expect("the client reads the payload")
+            ham_core::session_end::SessionEnded::parse(e).is_none()
         })
+        .map(|e| SessionLost::parse(&e).expect("the client reads the payload"))
+        .collect()
+}
+
+/// Issue 1368: the service's words that a session ended without being lost.
+fn ended_events(mem: &Mem) -> Vec<ham_core::session_end::SessionEnded> {
+    mem.envelopes()
+        .iter()
+        .filter_map(ham_core::session_end::SessionEnded::parse)
         .collect()
 }
 
@@ -215,6 +226,10 @@ async fn b842_a_session_that_ended_with_a_result_and_a_run_someone_ended_are_not
     )
     .await;
     assert!(lost_events(&mem).is_empty());
+    // Issue 1368: the hand-over is told as a session end instead, once.
+    let ended = ended_events(&mem);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0].session, 1);
 
     // A run that was discarded while its session ran: the loop ends, and there is nothing to tell.
     let mem = started().await;
@@ -222,6 +237,10 @@ async fn b842_a_session_that_ended_with_a_result_and_a_run_someone_ended_are_not
     mem.set_now_ms(T0 + 700_000);
     next_slice(&mem, missed_heartbeat(), LoopState::default()).await;
     assert!(lost_events(&mem).is_empty());
+    assert!(
+        ended_events(&mem).is_empty(),
+        "a run someone else ended is theirs to tell"
+    );
 }
 
 #[tokio::test]

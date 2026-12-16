@@ -10,7 +10,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -29,15 +28,13 @@ async fn serve(
     version: &'static str,
     started: &'static str,
 ) -> Stage {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     let log: Log = Arc::default();
     let seen = Arc::clone(&log);
     tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                break;
-            };
+            let (mut sock, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             let (rows, seen) = (rows.clone(), Arc::clone(&seen));
             tokio::spawn(async move {
                 let mut buf = Vec::new();

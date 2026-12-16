@@ -764,11 +764,12 @@ async fn i1271_watch_a_follow_of_one_backend_or_a_named_one_keeps_its_lines() {
 
 /// An address that accepts every connection and never answers, for as long as the test process lives: a backend whose reads hang.
 async fn hanging_port() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         let mut held = Vec::new();
-        while let Ok((sock, _)) = listener.accept().await {
+        loop {
+            let (sock, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             held.push(sock);
         }
     });

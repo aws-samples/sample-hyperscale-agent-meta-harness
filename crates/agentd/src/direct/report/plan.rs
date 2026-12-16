@@ -1877,7 +1877,10 @@ fn test_extra_install(root: &Path) -> Option<String> {
 fn with_installs(root: &Path, steps: Vec<PlannedStep>) -> Vec<PlannedStep> {
     use TestCommandSource::Detected;
     use TestStepRole::Setup;
-    let needs_node = |s: &PlannedStep| works_at_root(&s.command) && runs_node(&s.command);
+    // Issue 1371: a step that could not run as written (`run::as_written_detail`) runs no command, so it takes no install and places none.
+    let marked = |s: &PlannedStep| crate::direct::report::run::as_written_detail(s).is_some();
+    let needs_node =
+        |s: &PlannedStep| !marked(s) && works_at_root(&s.command) && runs_node(&s.command);
     // The Node install is added only when some command needs it.
     let node = node_install(root).filter(|_| steps.iter().any(needs_node));
     let venv = if has_file(root, "requirements.txt") {
@@ -1891,6 +1894,7 @@ fn with_installs(root: &Path, steps: Vec<PlannedStep>) -> Vec<PlannedStep> {
         let serves = node.is_some() && needs_node(&s);
         if let Some(install) = node
             && !node_placed
+            && !marked(&s)
             && (serves || !needs_no_node(&s.command))
         {
             out.push(of_install(Install::Node, step(Setup, Detected, install)));

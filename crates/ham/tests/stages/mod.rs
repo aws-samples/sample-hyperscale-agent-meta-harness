@@ -1,7 +1,7 @@
 //! Loopback stand-ins for two stages, for the tests of issues 1268, 1269 and 1273 that run the compiled `ham`. Each stage holds its own runs
 //! and its own repository allowlist and answers as a stage does: `GET /v1/runs/<id>` is 200 for its own runs and 404 `no such run` for any
 //! other; a start that continues or waits for a run it does not hold is 404 `no run <id> for this caller`; a `cc:` start whose name is not on
-//! its allowlist is 422 `repo-not-allowed`. The check of a start gives the reason `allowlist` for such a name, the reason `allowlist-target` for a
+//! its allowlist is 422 `repo-not-allowed`, and so is a start with a `readRepos` repository not on it (issue 1357, `refused for --read: ...`). The check of a start gives the reason `allowlist` for such a name, the reason `allowlist-target` for a
 //! `cc:` name that ends in `-elsewhere` (an entry that names another target) and the reason `repo-names` for a
 //! `cc:` name outside `hamh-e2e-*` (the stage's rule of repository names). Every call is logged as `<METHOD> <route>`. The AWS identity is a test-only access key in the
 //! process environment; nothing leaves 127.0.0.1.
@@ -16,7 +16,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 pub type Log = Arc<Mutex<Vec<String>>>;
 
@@ -87,16 +86,14 @@ fn cc_name(target: &Value) -> Option<String> {
 }
 
 pub async fn serve(spec: Spec) -> Stage {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable::reachable_tokio_listener();
     let port = listener.local_addr().unwrap().port();
     let log: Log = Arc::default();
     let seen = Arc::clone(&log);
     let spec = Arc::new(spec);
     tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                break;
-            };
+            let (mut sock, _) = crate::support::accept::accept_retrying(|| listener.accept()).await;
             let (spec, seen) = (Arc::clone(&spec), Arc::clone(&seen));
             tokio::spawn(async move {
                 let mut buf = Vec::new();
@@ -170,9 +167,26 @@ fn not_held(spec: &Spec, body: &Value) -> Option<String> {
 /// The stage's sentence for a `cc:` target that is not on its allowlist.
 fn refused_repo(spec: &Spec, body: &Value) -> Option<String> {
     let name = cc_name(body.get("target")?)?;
-    (!spec.repos.contains(&name.as_str())).then(|| {
-        format!("cc:{name} is not on the allowlist of this stage; an operator allows it with `ham-admin repos allow cc:{name}`")
-    })
+    (!spec.repos.contains(&name.as_str())).then(|| not_allowed(&name))
+}
+
+fn not_allowed(name: &str) -> String {
+    format!(
+        "cc:{name} is not on the allowlist of this stage; an operator allows it with `ham-admin repos allow cc:{name}`"
+    )
+}
+
+/// Issue 1357: the `cc:` repositories of `readRepos` that are not on the allowlist, each with the stage's sentence, in the request's order.
+fn refused_reads(spec: &Spec, body: &Value) -> Vec<String> {
+    body.get("readRepos")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| r.get("repo")?.as_str()?.strip_prefix("cc:"))
+        .filter(|n| !spec.repos.contains(n))
+        .map(not_allowed)
+        .collect()
 }
 
 fn answer(spec: &Spec, method: &str, route: &str, body: &Value) -> (&'static str, Value) {
@@ -204,10 +218,16 @@ fn answer(spec: &Spec, method: &str, route: &str, body: &Value) -> (&'static str
             if let Some(id) = not_held(spec, body) {
                 return no_run(&id);
             }
-            if let Some(why) = refused_repo(spec, body) {
+            // Issue 1357: the target's sentence, then one reason for every refused read, as control-api answers.
+            let mut parts: Vec<String> = refused_repo(spec, body).into_iter().collect();
+            let reads = refused_reads(spec, body);
+            if !reads.is_empty() {
+                parts.push(format!("refused for --read: {}", reads.join(" | ")));
+            }
+            if !parts.is_empty() {
                 return (
                     "422 Unprocessable Entity",
-                    json!({"code": "repo-not-allowed", "message": why}),
+                    json!({"code": "repo-not-allowed", "message": parts.join(" | ")}),
                 );
             }
             ("200 OK", json!({"runId": spec.started, "status": "active"}))
@@ -234,6 +254,11 @@ fn answer(spec: &Spec, method: &str, route: &str, body: &Value) -> (&'static str
                     "message": format!("refused: the allowlist entry of cc:{name} names another target")}));
             } else if let Some(why) = refused_repo(spec, body) {
                 reasons.push(json!({"rule": "allowlist", "message": format!("refused: {why}")}));
+            }
+            for why in refused_reads(spec, body) {
+                reasons.push(
+                    json!({"rule": "allowlist", "message": format!("refused for --read: {why}")}),
+                );
             }
             (
                 "200 OK",
