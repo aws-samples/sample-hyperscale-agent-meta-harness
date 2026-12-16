@@ -183,17 +183,14 @@ struct Printed {
 
 /// Runs the compiled `ham` with a `git` stand-in first on its `PATH` that leaves a mark when it is started: `ham` must not start it.
 async fn shell(h: &Home, args: &[&str]) -> (Printed, bool) {
-    use std::os::unix::fs::PermissionsExt;
     let bin = h.root.join("stand-in-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let mark = h.root.join("git-was-started");
     let script = bin.join("git");
-    std::fs::write(
+    crate::support::script::executable(
         &script,
-        format!("#!/bin/sh\necho started >> {}\nexit 1\n", mark.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        &format!("#!/bin/sh\necho started >> {}\nexit 1\n", mark.display()),
+    );
     let mut cmd = home::command(h, args, &[]);
     cmd.env(
         "PATH",

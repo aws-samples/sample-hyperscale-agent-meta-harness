@@ -1978,7 +1978,8 @@ async fn tui_dashboard(api: &CliApi, run_id: &str, dir: PathBuf, cfg: &Config) -
     // The chat opens without the Runs screen: the list is read once, so that the history has the prompts of earlier runs.
     first.extend(app.load_earlier_runs());
     first.extend(app.update_look_first());
-    let modes = crate::tui::session::Modes::for_session(&env, cfg.mouse);
+    let modes = crate::tui::session::Modes::for_session(&env, cfg.mouse)
+        .with_keyboard(ham_core::config::keyboard_enhancement_on(cfg));
     match crate::tui::run(api.clone(), dir, app, first, modes).await {
         Ok(view) => view.map_or_else(|| exit_code(None), |v| exit_of(&v)),
         Err(e) => fail(format!("terminal: {e}")),
@@ -2182,7 +2183,8 @@ async fn tui_session(backend: Option<String>) -> i32 {
     let mut first = app.start();
     // The first look for a newer release does not wait for the first tick.
     first.extend(app.update_look_first());
-    let modes = crate::tui::session::Modes::for_session(&env, cfg.mouse);
+    let modes = crate::tui::session::Modes::for_session(&env, cfg.mouse)
+        .with_keyboard(ham_core::config::keyboard_enhancement_on(&cfg));
     match crate::tui::run(api, downloads(&cfg), app, first, modes).await {
         Ok(_) => 0,
         Err(e) => fail(format!("terminal: {e}")),

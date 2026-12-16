@@ -314,6 +314,14 @@ builds the payloads of all three.
   refused. EVIDENCE.md ends its Detail row and the description adds one sentence naming each such file and one naming each such file it removes
   (`harness_protocol::direct::pull_request_workflows`, from the changes since `judgedBaseSha` / `workflowBase`). Without it the refusal keeps its words and names the setting before its last words (`WORKFLOW_SETTING_WORDS`), so it still ends
   with the kind of change. Every member is off the wire when off.
+- Lockfiles that name the session's package proxy:
+  `ProxyLockfiles::read` lists the head's tree, keeps the regular files named `package-lock.json`, `yarn.lock`, `uv.lock` or `pnpm-lock.yaml` at any depth, reads them in one
+  `Git::blobs` batch within `MAX_FILE_BYTES` (16 MiB) a file and `MAX_TOTAL_BYTES` (64 MiB) in all (a file past either is listed as not read, never as clean), and `scan` counts
+  the URLs of each whose host is `127.0.0.1`, `localhost` or `[::1]` (any port; plain byte matching over `String::from_utf8_lossy`, so `localhost-utils` and a bare address are not
+  URLs). The packager writes the section `## Lockfiles that name the session's package proxy` after the held-back section of both EVIDENCE.md files (`render_evidence_held`
+  passes `None`, so its callers and the golden files are unchanged), and `Gateway::with_proxy_lockfiles` appends it to the pull request description after `with_held_back`'s text,
+  scanned on its own and left out alone when flagged or over CodeCommit's limit, so the held-back section stays. The evidence zip's section points to the source zip's `src/`
+  and `repo.bundle`. The text names a file by what it holds, a loopback URL, and never claims that the run's proxy wrote it (a repository may hold one of its own). The lint edits no file and refuses nothing; a read that fails adds nothing and logs one line.
 
 ## Work Guidance
 

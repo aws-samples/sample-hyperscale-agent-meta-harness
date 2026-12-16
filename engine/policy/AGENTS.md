@@ -13,7 +13,7 @@ Owned by `engine/AGENTS.md`. Only `scripts/image-key-guard.sh --update` writes t
 
 - `image-key.pin` is `#` comment lines and one line of 64 lowercase hex digits. Never edit it by hand.
 - The key is `scripts/lib/digests.py` `worker_image_key`: the same value `scripts/lib/deploy.py` tags the worker image with. It hashes the
-  crate closure of `agentd`, the Cargo files, `accounts.json`, `engine/` outside `engine/catalog/` and `engine/policy/`, and the image
+  crate closure of `agentd` without each crate's top-level `tests/` folder, the Cargo files, `accounts.json`, `engine/` outside `engine/catalog/` and `engine/policy/`, and the image
   sources. `IMAGE_EXCLUDED` keeps this directory out of the key, so rewriting the pin never moves it.
 - A commit that changes the key on purpose updates the pin in the same commit: `git add` the change, run `scripts/image-key-guard.sh
   --update`, `git add engine/policy/image-key.pin`, commit. Any other commit leaves the key equal to the pin.

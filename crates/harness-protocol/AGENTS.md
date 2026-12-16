@@ -6,7 +6,7 @@ This crate defines wire types for every harness component. These include the eve
 
 ## Ownership
 
-`crates/AGENTS.md` owns this crate. The generated files under `schemas/` belong to this crate. The crate is in agentd's crate closure. A change here therefore moves the worker image key.
+`crates/AGENTS.md` owns this crate. The generated files under `schemas/` belong to this crate. The crate is in agentd's crate closure. A change here outside its `tests/` folder therefore moves the worker image key.
 
 ## Local Contracts
 
@@ -211,7 +211,8 @@ This crate defines wire types for every harness component. These include the eve
 - The goal loop's stop (issue 1174; tests `tests/i1174_goal_stop_member.rs` and the `i1174_` test of `tests/schemas.rs`): `DirectSummary.goalStop`
   (optional, `DirectGoalStop { rule, workFiles? }`): the brake's rule word and the count of delivered files outside the harness's records. `validate`
   refuses a rule that is not 1 to `MAX_GOAL_RULE_CHARS` (32) of `[a-z0-9-]` (`GoalStopInvalid`). `GOAL_NO_PROGRESS_RULES` names the four stops for no
-  progress and `DirectGoalStop::left_no_work` is true for one of them with `workFiles` 0; run-session ends such a run `stalled`. No new outcome; a summary
+  progress; run-session ends a stop of any of them `stalled`, whatever `workFiles` is (issue 1390). `DirectGoalStop::left_no_work` (true for one of them with
+  `workFiles` 0) stays; run-session reads `workFiles` only for the reason's wording and calls no `left_no_work`. No new outcome; a summary
   without the member is byte for byte a summary from before the member.
 - The run's base in the session summary (issue 1111; tests `tests/i1111_run_base_member.rs`): `DirectGit.runBaseSha` (optional) names the run's base, the commit the pull request and `EVIDENCE.md` call Base, when `baseSha` is the harness's own commit on it (the DOX starter, or the removal of a follow-up's earlier records); `filesChanged` counts `baseSha..headSha`. A summary whose base is its measured commit leaves the member out.
 - Contract wording: the description of `StartDirectRunRequest.removeEarlierRecords` names every kind of record the worker's commit takes out, as that commit's message does (the goal card, the run log, the red records, the research notes and any script a run kept there), and the description of `RunCompletedPayload.detail` states `MAX_DIRECT_DETAIL_CHARS`, 1,000 characters. No member, type or rule changed; `openapi-v1.json`, `openapi-internal.json` (its `info.version`) and `orchestration.schema.json` changed.
@@ -296,7 +297,9 @@ This crate defines wire types for every harness component. These include the eve
   `--base <branch>@<commit>`, which `ham` calls: 40 hex characters after the last `@` are the commit (lower case), 7 to 39 are refused in one sentence, any other
   text is the branch as before. `requiredBaseSha` (40 lowercase hex, left out when absent) is checked with `required_base_sha_ok` by control-api, run-session and the
   repo-gateway; `tip_differs_sentence` is the gateway's refusal. One raise after the line of issue 1355: one new `FROZEN` line, the version tests moved, one image
-  row `REQUEST_1_89` (the request list of the line before and `requiredBaseSha`) with its fixture; the line, row and fixture before it stay byte for byte.
+  row `REQUEST_1_89` (the request list of the line before and `requiredBaseSha`) with its fixture; the line, row and fixture before it stay byte for byte. Release
+  5.72 published the new version: `PUBLISHED` holds the hash of its line in the exported tree of release 5.72, `UNPUBLISHED` is empty, and this tree's line keeps its
+  own.
 
 ## Work Guidance
 

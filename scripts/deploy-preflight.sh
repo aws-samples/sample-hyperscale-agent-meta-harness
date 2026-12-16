@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Run the read-only deployment preflight for a stage: `--stage direct`, or `--stage <name>` for a stage of another name (issue 1168).
-# Last line of standard output: DEPLOY-PREFLIGHT READY (exit 0), NOT-READY (exit 1), or USAGE (exit 2): `USAGE arguments`, `USAGE target-config`,
-# or `USAGE python` when the machine has no Python 3.11 or later (the reason is on standard error).
-# READY covers the caller, the Availability Zones and the VPC range; the deploy makes its other checks (the lock, the owner, the bootstrap, the stage settings) when it runs.
+# Run the read-only deployment preflight for a stage: `--stage direct`, or `--stage <name>` for a stage of another name (issue 1168). Last line of standard output:
+# DEPLOY-PREFLIGHT READY (exit 0), NOT-READY (exit 1), or USAGE (exit 2): `USAGE arguments`, `USAGE target-config`, or `USAGE python` when the machine has no Python 3.11 or
+# later (the reason is on standard error). The deploy makes its other checks (the lock, the owner, the stage settings) when it runs. Test hooks: DEPLOY_AWS_BIN (the AWS CLI)
+# and DEPLOY_DOCKER_BIN (the Docker program).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 set +e

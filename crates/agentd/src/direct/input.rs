@@ -165,6 +165,10 @@ pub struct AssessFacts {
     /// Issue 1338: a module's stop asks the person to choose (`Hooks::asks_to_choose`: the goal loop's `BLOCKED:` line names options). The
     /// stop is then judged as a stop that changed no file (`no_changes`, the same actions), and the question says `decision`.
     pub decision: bool,
+    /// Issue 20: the stage ended on a -32603 whose error `data` says the model's context window ended the turn
+    /// ([`crate::direct::retry::is_window_error`]), set by the driver from the prompt's error. A provider stop with it is `context_full`
+    /// whatever its detail says.
+    pub window_stop: bool,
 }
 
 /// What to do about a stop.
@@ -213,7 +217,8 @@ fn is_rejected_replay(text: &str) -> bool {
     })
 }
 
-/// Words in a provider error that say the conversation no longer fits the model (the same words the retry rules treat as final).
+/// Words in a provider error that say the conversation no longer fits the model (the same words the retry rules treat as final). A stop
+/// whose error data names a full window is `context_full` before these words are read (`AssessFacts::window_stop`, issue 20).
 fn is_context_full(text: &str) -> bool {
     [
         "context window",
@@ -274,6 +279,8 @@ pub fn reason_of(c: &Classified, f: &AssessFacts) -> Option<NeedsInputReason> {
         O::StoppedOther => Some(R::OtherStop),
         O::StoppedEngineDied => Some(R::EngineDied),
         O::StoppedSilence => Some(R::Silence),
+        // Issue 20: the provider's field for a full window comes before the words of the detail, as in `retry::classify_failure`.
+        O::StoppedProviderError if f.window_stop => Some(R::ContextFull),
         O::StoppedProviderError => Some(provider_reason(detail)),
     }
 }

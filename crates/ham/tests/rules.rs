@@ -9,7 +9,7 @@ use crate::support;
 use ham_core::rules::{DEFAULT_CONTINUE, DEFAULT_RULES};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -40,10 +40,12 @@ impl Home {
         self.root.join(".config/ham/continue.md")
     }
     fn script(&self, name: &str, body: &str) -> PathBuf {
+        // An editor line `sh '<path>'`: ham runs the editor with `sh -c`, so the script is read, never executed.
         let p = self.root.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        p
+        PathBuf::from(crate::support::script::shell_command(
+            &p,
+            &format!("#!/bin/sh\n{body}\n"),
+        ))
     }
     fn run(&self, args: &[&str], env: &[(&str, &Path)]) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ham"));
@@ -578,9 +580,12 @@ fn edit_prefers_visual_then_editor_and_accepts_arguments_and_quotes() {
     );
     // A path with a space is quoted by the user, as in git.
     let spaced = h.root.join("my editor.sh");
-    std::fs::write(&spaced, "#!/bin/sh\nprintf 'spaced\\n' >> \"$1\"\n").unwrap();
-    std::fs::set_permissions(&spaced, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let quoted = format!("'{}'", spaced.display());
+    let quoted =
+        crate::support::script::shell_command(&spaced, "#!/bin/sh\nprintf 'spaced\\n' >> \"$1\"\n");
+    assert!(
+        quoted.ends_with("'") && quoted.contains("my editor.sh"),
+        "{quoted}"
+    );
     let o = h.run(&["rules", "edit"], &[("EDITOR", Path::new(&quoted))]);
     assert_eq!(code(&o), 0, "{}", err(&o));
     assert!(

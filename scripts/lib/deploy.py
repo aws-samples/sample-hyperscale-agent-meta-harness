@@ -51,7 +51,7 @@ Flow (every step prints `deploy: ...`; failures end with `DEPLOY-FAIL <step> <de
    existing CDKToolkit is never modified; none: `cdk bootstrap aws://<account>/<region>` with the tags
    project, stage=shared, owner and managed-by=deploy.sh, then the version is read again. The version is read after the synth; the
    bootstrap is created only after every check that can refuse (the image guard and the fork pointer below) has passed.
-4. Worker image, tagged `in-<image key>` (the key covers the crate closure of agentd and the IMAGE_PATHS of lib/digests.py):
+   and the IMAGE_PATHS of lib/digests.py; digests.image_key computes it):
    reused when ECR has the tag. Otherwise: a fresh stage (no ECR repository) first gets a phase-1 pass of every stack without
    an image (the runtimes stack holds the image-build project). Then agentd is cross-built in one zigbuild through
    scripts/lib/agentd_build.py (its argv, the CARGO_HOME remap and the selection environment; the image-build record carries
@@ -1974,12 +1974,11 @@ class Deployer:
                         ok_missing=("RepositoryNotFoundException",)) is not None
 
     def image_tag(self, spec: BinaryImage, metadata: dict) -> str:
-        """`<prefix>-<key>`: git tree hashes of the binaries' crate closures and the spec's paths."""
+        """`<prefix>-<key>`: digests.image_key over the binaries' crate closures and the spec's paths."""
         crates = sorted({d for name, _ in spec.binaries for d in digests.local_crate_closure(metadata, name)})
-        # Paths an image never reads (digests.IMAGE_EXCLUDED: engine/catalog, engine/policy) stay out
-        # of its key, as in digests.image_key.
-        paths = digests._without(self.root, spec.paths, digests.IMAGE_EXCLUDED)
-        return f"{spec.tag_prefix}-" + digests._hash_paths(self.root, [*crates, *paths])
+        # One definition with the guard (digests.worker_image_key): paths an image never reads
+        # (digests.image_excluded: engine/catalog, engine/policy and each crate's tests/) stay out of its key.
+        return f"{spec.tag_prefix}-" + digests.image_key(self.root, crates, paths=spec.paths)
 
     def build_binary_image(self, spec: BinaryImage, sha: str, tag: str, extra: dict[str, str] | None = None) -> str:
         """Cross-builds the spec's binaries in one zigbuild, uploads each to builds/out/<binary>/<sha>/, and

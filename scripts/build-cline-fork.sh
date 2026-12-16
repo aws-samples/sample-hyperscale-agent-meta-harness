@@ -22,8 +22,9 @@
 # listed patch to match its SHA-256; clone the tag; require HEAD to equal the locked commit;
 # git am the series one patch at a time, applying each test-only patch ([[tdd]]) on a side
 # branch just before its series patch and requiring its tree; require HEAD^{tree} to equal the
-# locked tree. A build then fetches the pinned bun zip into <work>/tools, checks its SHA-256,
-# and, unless --no-gate, runs the gate inside the pinned build image as the host uid with a
+# locked tree. A build then fetches the pinned bun zip into <work>/tools, checks its SHA-256 (a failed
+# transfer or a mismatch is fetched again after a pause: HAMH_RETRY_ATTEMPTS, default 4, and
+# HAMH_RETRY_PAUSES, default "5 15 45", as images/tools/fetch.sh reads them), and, unless --no-gate, runs the gate inside the pinned build image as the host uid with a
 # passwd entry: on the unpatched tag and on the patched tree, bun install --frozen-lockfile,
 # bun run build:sdk, the five package suites (@cline/llms test, @cline/core test:unit,
 # @cline/shared test:unit, @cline/agents test, @cline/cli test:unit) and bun run types, every
@@ -129,6 +130,29 @@ fi
 if [ -n "$RECORD_DIR" ] && { [ "$MODE" = verify-only ] || [ "$GATE" = 0 ]; }; then
   die 2 "--record-dir needs a gated build (drop --verify-only and --no-gate)"
 fi
+
+# ---- download retries ----------------------------------------------------------------------------
+# The Bun zip of a build is fetched again after a failed transfer or a SHA-256 mismatch, by the rule of images/tools/fetch.sh:
+# HAMH_RETRY_ATTEMPTS attempts in all (default 4), HAMH_RETRY_PAUSES the seconds before attempt 2, 3,... (default "5 15 45"; the last value
+# repeats). A malformed value stops a build here, before the lock is read; a --verify-only run downloads nothing and reads neither.
+RETRY_ATTEMPTS="${HAMH_RETRY_ATTEMPTS:-4}"
+RETRY_PAUSES="${HAMH_RETRY_PAUSES-5 15 45}"
+retry_settings() {
+  local num='[0-9]+(\.[0-9]+)?' re
+  [[ $RETRY_ATTEMPTS =~ ^[1-9][0-9]*$ ]] || die 2 "HAMH_RETRY_ATTEMPTS must be a positive integer, got '$RETRY_ATTEMPTS'"
+  re="^$num( $num)*\$"
+  [[ $RETRY_PAUSES =~ $re ]] || die 2 "HAMH_RETRY_PAUSES must be seconds separated by spaces, got '$RETRY_PAUSES'"
+}
+retry_pause() { # <failed attempt n>: the n-th value of RETRY_PAUSES, or its last
+  local n=$1 i=0 p pause=""
+  for p in $RETRY_PAUSES; do
+    pause=$p
+    i=$((i + 1))
+    [ "$i" -lt "$n" ] || break
+  done
+  printf '%s' "$pause"
+}
+[ "$MODE" = verify-only ] || retry_settings
 
 case $(uname -m) in
   x86_64 | amd64) HOST_ARCH=x64 ;;
@@ -514,17 +538,37 @@ command -v curl >/dev/null 2>&1 || die 8 "curl not found"
 
 TOOLS_DIR="$WORK_DIR/tools/bun-v$L_toolchain_bun_version"
 mkdir -p "$TOOLS_DIR" "$WORK_DIR/cache/bun-install"
-if [ ! -f "$TOOLS_DIR/$BUN_ZIP" ]; then
-  url="https://github.com/oven-sh/bun/releases/download/bun-v$L_toolchain_bun_version/$BUN_ZIP"
-  say "fetching $url"
-  env HOME="$RUN_DIR/home" curl -fsSL --retry 5 --retry-all-errors -o "$TOOLS_DIR/$BUN_ZIP.part" "$url" ||
-    die 8 "download failed: $url"
-  mv "$TOOLS_DIR/$BUN_ZIP.part" "$TOOLS_DIR/$BUN_ZIP"
-fi
-actual=$(sha256_of "$TOOLS_DIR/$BUN_ZIP")
+# A zip already in the work folder is used when it matches the lock; one that does not is removed and fetched afresh. Each download goes to a
+# staging file that takes the zip's name only when its SHA-256 is the lock's; a failed transfer or other bytes are removed and, after a pause,
+# fetched again. After the last attempt the build fails with exit 8 and the words of that attempt.
+actual=""
+[ ! -f "$TOOLS_DIR/$BUN_ZIP" ] || actual=$(sha256_of "$TOOLS_DIR/$BUN_ZIP")
 if [ "$actual" != "$BUN_SHA" ]; then
   rm -f "$TOOLS_DIR/$BUN_ZIP"
-  die 8 "SHA-256 mismatch for $BUN_ZIP: lock $BUN_SHA, file $actual (file removed)"
+  url="https://github.com/oven-sh/bun/releases/download/bun-v$L_toolchain_bun_version/$BUN_ZIP"
+  say "fetching $url"
+  attempt=1
+  while :; do
+    rc=0
+    env HOME="$RUN_DIR/home" curl -fsSL --retry 5 --retry-all-errors -o "$TOOLS_DIR/$BUN_ZIP.part" "$url" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      rm -f "$TOOLS_DIR/$BUN_ZIP.part"
+      why="download failed (curl exit status $rc)" last="download failed: $url"
+    else
+      actual=$(sha256_of "$TOOLS_DIR/$BUN_ZIP.part")
+      if [ "$actual" = "$BUN_SHA" ]; then
+        mv "$TOOLS_DIR/$BUN_ZIP.part" "$TOOLS_DIR/$BUN_ZIP"
+        break
+      fi
+      rm -f "$TOOLS_DIR/$BUN_ZIP.part"
+      why="SHA-256 lock $BUN_SHA, file $actual" last="SHA-256 mismatch for $BUN_ZIP: lock $BUN_SHA, file $actual (file removed)"
+    fi
+    [ "$attempt" -lt "$RETRY_ATTEMPTS" ] || die 8 "$last"
+    pause=$(retry_pause "$attempt")
+    printf '%s: retry: %s attempt %s of %s: %s; fetching again in %ss\n' "$PROG" "$BUN_ZIP" "$attempt" "$RETRY_ATTEMPTS" "$why" "$pause" >&2
+    sleep "$pause" || :
+    attempt=$((attempt + 1))
+  done
 fi
 unzip -q -o "$TOOLS_DIR/$BUN_ZIP" -d "$RUN_DIR/tools"
 BUN_DIR="$RUN_DIR/tools/${BUN_ZIP%.zip}"

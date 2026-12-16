@@ -37,6 +37,25 @@ import wait_scale  # noqa: E402 (scripts/lib: the scale of a wait's ceiling on a
 
 SCALE = wait_scale.from_environment()
 
+# Issue 108: the last source of a tool is asked again after a failed transfer or other bytes, with the pauses of HAMH_RETRY_PAUSES (default
+# "5 15 45"). The cases here that serve a last source which never works keep their meaning (the same TOOL FAIL line and exit code) without the
+# 65 s of pauses: the module runs with no pause, and the scripts it starts inherit that. The retry itself is tested in test_i108_tools_lock_retry.py.
+_RETRY_ENV = mock.patch.dict(os.environ, {"HAMH_RETRY_PAUSES": "0"})
+
+
+def setUpModule() -> None:  # noqa: N802 (unittest hook name)
+    _RETRY_ENV.start()
+    os.environ.pop("HAMH_RETRY_ATTEMPTS", None)
+
+
+def tearDownModule() -> None:  # noqa: N802 (unittest hook name)
+    _RETRY_ENV.stop()
+
+
+def one_attempt() -> "mock._patch_dict":
+    """The environment of a case that counts the lines or the requests of one attempt of the last source."""
+    return mock.patch.dict(os.environ, {"HAMH_RETRY_ATTEMPTS": "1"})
+
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -662,7 +681,8 @@ class ToolLinesCase(SourcesBase):
         self.assertEqual(again.stdout, "TOOL OK hello 1.0 (present)\n", "a tool that is present downloads nothing and has no start line")
 
     def test_b941_a_tool_that_fails_has_its_start_line_too(self) -> None:
-        proc = self.install(entry("hello", f"file://{self.missing}", sha(self.data)))
+        with one_attempt():
+            proc = self.install(entry("hello", f"file://{self.missing}", sha(self.data)))
         lines = proc.stdout.splitlines()
         self.assertEqual(len(lines), 2, proc.stdout)
         self.assertEqual(lines[0], "TOOL GET hello 1.0")
@@ -780,7 +800,8 @@ class CommandLineCase(SourcesBase):
         self.assertGreater(len(mirrors), 2, "TRIGGER PRESENT: the lock names more further sources than an install asks")
         first: "collections.Counter[str]" = collections.Counter()
         for _ in range(300):
-            rc, asked, shown = self.run_main(LOCK, "--only", "zig")
+            with one_attempt():
+                rc, asked, shown = self.run_main(LOCK, "--only", "zig")
             self.assertEqual(rc, 5, shown)
             further = [a[0] for a in asked[:-1]]
             self.assertEqual(len(further), 2, f"never more than two further sources are asked, and no fewer while they fail: {asked}")

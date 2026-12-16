@@ -1452,6 +1452,10 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         // Issue 1319: the description names what the run kept under `.ham/held-back/`, and the workflow files a pull request that takes
         // them holds; both read from the head before anything is pushed.
         let description = self.with_held_back(r, &loaded.repo, &description).await;
+        // Issue 301: then the lockfiles of the head that name the session's package proxy, as a text of its own.
+        let description = self
+            .with_proxy_lockfiles(r, &loaded.repo, &description)
+            .await;
         // Issue 457: after a squash merge of the earlier pull request the description says that the list repeats its changes; every input is
         // the request's or the aim's, so a retry that reads the same aim writes the same description.
         let description = match (&follow, &aim) {
@@ -1743,6 +1747,64 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         if whole.chars().count() > PR_DESCRIPTION_MAX_CHARS {
             eprintln!(
                 "repo-gateway: run {}: the text on what the run held back would make the description longer than CodeCommit allows, so it is left out",
+                r.run_id
+            );
+            return description.to_string();
+        }
+        whole
+    }
+
+    /// Issue 301: `description` with the section on the lockfiles of the head that name the session's package proxy
+    /// ([`crate::proxy_lockfiles`]) after it. The section is its own text: scanned like the description, and left out alone when the scan
+    /// flags it or it would pass CodeCommit's limit, so the sections before it stay. A read that fails adds nothing; the delivery goes on.
+    async fn with_proxy_lockfiles(
+        &self,
+        r: &PushPrRequest,
+        repo: &Path,
+        description: &str,
+    ) -> String {
+        let section = match crate::proxy_lockfiles::ProxyLockfiles::read(
+            &self.git,
+            repo,
+            &r.head_sha,
+        )
+        .await
+        {
+            Ok(Some(p)) => p.section(),
+            Ok(None) => return description.to_string(),
+            Err(e) => {
+                eprintln!(
+                    "repo-gateway: run {}: the lockfiles were not read for the session's package proxy, so the description names none: {e}",
+                    r.run_id
+                );
+                return description.to_string();
+            }
+        };
+        let text = [crate::outgoing::Outgoing::text(
+            "pull request description",
+            &section,
+        )];
+        match crate::outgoing::leave_out_flagged(&self.gitleaks_bin, &self.work_root, &text).await {
+            Ok(left) if left.iter().all(Option::is_none) => {}
+            Ok(_) => {
+                eprintln!(
+                    "repo-gateway: run {}: the scan flagged the section on the lockfiles that name the package proxy, so the description leaves it out",
+                    r.run_id
+                );
+                return description.to_string();
+            }
+            Err(e) => {
+                eprintln!(
+                    "repo-gateway: run {}: the section on the lockfiles that name the package proxy was not scanned, so the description leaves it out: {e}",
+                    r.run_id
+                );
+                return description.to_string();
+            }
+        }
+        let whole = format!("{description}\n\n{section}");
+        if whole.chars().count() > PR_DESCRIPTION_MAX_CHARS {
+            eprintln!(
+                "repo-gateway: run {}: the section on the lockfiles that name the package proxy would make the description longer than CodeCommit allows, so it is left out",
                 r.run_id
             );
             return description.to_string();

@@ -133,7 +133,7 @@ async fn i1324_the_other_rules_that_keep_complete_store_no_reason() {
     for stop in [
         json!({"rule": "blocked-twice", "workFiles": 0}),
         json!({"rule": "goal-cleared", "workFiles": 0}),
-        json!({"rule": "round-no-progress", "workFiles": 2}),
+        // Issue 1390: a stop of a no-progress rule ends `stalled` with its reason whatever files it changed (`i1390_goal_open_stalled.rs`).
     ] {
         let (mem, _) = delivered(FAILED_STOP, stop.clone()).await;
         let run = mem.run();

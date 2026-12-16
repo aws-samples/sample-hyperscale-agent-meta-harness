@@ -12,7 +12,7 @@ the CDK CLI) and scripts/codebuild-run.sh (DEPLOY_CODEBUILD_BIN). The contract:
   variables of the caller's environment never reach cdk;
 - the Lambdas (worker-api, control-api, run-session, the research package's two binaries and the delivery package's three binaries) are built in
   one cargo lambda call; a missing bootstrap fails before any cdk call;
-- the worker image is keyed on its inputs (tag `in-<key>`, over the crate closure of agentd and the
+- the worker image is keyed on its inputs (tag `in-<key>`, over the crate closure of agentd without its crates' tests/ folders and the
   IMAGE_PATHS of lib/digests.py), so a rerun at the same inputs reuses it; agentd is the one cross-built
   binary (one zigbuild), uploaded, and its SHA-256 passed to the image build, which also asks for the
   `direct` language family (LANG_FAMILY=direct);

@@ -12,9 +12,14 @@ CARGO_BUILD_RUSTFLAGS joins.
 A stand-in cargo records the environment `build_lambda` gives it. With `cargo` on PATH, a tiny crate (a panic in a dependency of a
 directory source inside its CARGO_HOME, and a panic in code its build script writes to OUT_DIR) is built in two roots, each with its
 own CARGO_HOME, with that environment: the binaries are byte-equal, and built without the remaps they differ (TRIGGER PRESENT). No
-network and no registry: the dependency comes from a directory source the test writes.
+network and no registry: the dependency comes from a directory source the test writes. `TwoHomesBuild` builds one checkout at one target
+directory path with two CARGO_HOME copies of that source, so CARGO_HOME alone is the trigger.
+
+With I734_REAL_BUILD=1, `RealLambdaBuild` builds the package research-api of this checkout (the research-api and research-job Lambdas,
+whose tree compiles C code) for the host in two CARGO_HOME folders, without and with the settings; it runs `cargo fetch --locked` once.
 
   python3 -m unittest discover -s scripts/tests -p test_i734_lambda_repro.py
+  I734_REAL_BUILD=1 python3 -m unittest discover -s scripts/tests -p test_i734_lambda_repro.py -k real_lambda
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess  # nosec B404: tests start cargo with argument lists, never a shell
 import sys
@@ -221,6 +227,124 @@ class TwoRootsBuild(LambdaBuildCase):
         self.assertIn("target-cpu=generic", line, "the --config build.rustflags of cargo-lambda reached rustc")
         self.assertIn(f"--remap-path-prefix={root}=/src", line)
         self.assertIn(f"--remap-path-prefix={home}=/cargo-home", line)
+
+
+def second_home(home: Path, other: Path) -> Path:
+    """A copy of the tiny crate's CARGO_HOME `home` at `other`, its directory source pointing at its own copy of the dependency."""
+    shutil.copytree(home, other)
+    config = (home / "config.toml").read_text()
+    (other / "config.toml").write_text(config.replace(str(home), str(other)))
+    return other
+
+
+def set_aside(target: Path, label: str) -> Path:
+    """Renames the target directory `target` out of the way, so the next build starts cold at the same path and nothing is deleted."""
+    aside = target.with_name(f"{target.name}.{label}")
+    target.rename(aside)
+    return aside
+
+
+@unittest.skipUnless(shutil.which("cargo"), "cargo is not on PATH: the two-home build cannot run")
+class TwoHomesBuild(LambdaBuildCase):
+    """One checkout, one target directory path, two CARGO_HOME folders that hold the same directory source: CARGO_HOME alone is the trigger."""
+
+    build = TwoRootsBuild.build
+
+    def test_i734_one_checkout_built_with_two_cargo_homes_differs_without_the_settings_and_is_equal_with_them(self) -> None:
+        root, home_a = tiny_root(self.tmp / "one")
+        home_b = second_home(home_a, self.tmp / "other-cargo-home")
+        envs = [self.recorded_build(root, home)["env"] for home in (home_a, home_b)]
+        target = Path(envs[0]["CARGO_TARGET_DIR"])
+        self.assertEqual(target, Path(envs[1]["CARGO_TARGET_DIR"]), "both builds use one target directory path")
+        hashes: dict[str, list[str]] = {"plain": [], "built": []}
+        for kind in ("plain", "built"):
+            for label, env in zip("ab", envs):
+                if kind == "plain":
+                    env = {k: v for k, v in env.items() if k not in FLAG_VARIABLES}
+                hashes[kind].append(self.build(root, env, target)[0])
+                set_aside(target, f"{kind}-{label}")
+        plain, built = hashes["plain"], hashes["built"]
+        self.assertNotEqual(plain[0], plain[1], "the trigger: without the settings two CARGO_HOME folders give two binaries")
+        print(f"TRIGGER PRESENT a={plain[0][:12]} b={plain[1][:12]}")
+        self.assertEqual(built[0], built[1], "one checkout and two CARGO_HOME folders, built with the Lambda build's environment")
+        print(f"EQUAL a={built[0][:12]} b={built[1][:12]}")
+
+
+REAL_BINS = ("research-api", "research-job")
+# What a home of the real build takes from the session's CARGO_HOME: the registry index, the downloaded crates and its config, never a credentials file.
+HOME_PARTS = (("registry", "index"), ("registry", "cache"), ("config.toml",), ("config",))
+
+
+def strings_with(data: bytes, needle: str, limit: int = 10) -> list[str]:
+    """Up to `limit` printable strings of `data` that hold `needle`, each cut to start where `needle` does (at most 200 characters)."""
+    found = []
+    for run in re.findall(rb"[\x20-\x7e]{4,}", data):
+        at = run.find(needle.encode())
+        if at >= 0:
+            found.append(run[at:at + 200].decode("ascii"))
+            if len(found) == limit:
+                break
+    return found
+
+
+@unittest.skipUnless(os.environ.get("I734_REAL_BUILD") == "1", "set I734_REAL_BUILD=1 to build the real package research-api four times")
+class RealLambdaBuild(LambdaBuildCase):
+    """The package research-api of this checkout (two of the five Lambdas; its tree compiles the C code of aws-lc-sys and ring), built for
+    the host by cargo four times at one target directory path: two CARGO_HOME folders, each without and with the Lambda build's settings.
+    Once the variable is set a step that fails fails the test; it never skips."""
+
+    def cargo(self, args: list[str], env: dict) -> None:
+        self.assertTrue(shutil.which("cargo"), "I734_REAL_BUILD=1 needs cargo on PATH")
+        proc = subprocess.run(["cargo", *args], cwd=REPO, env=env, capture_output=True, text=True, timeout=3600)  # nosec B603: argument list, no shell, program under test that is the interpreter, a repository script or a standard tool; B607: bare name of a standard tool such as git, bash, grep or uv looked up on PATH, as the scripts under test do
+        self.assertEqual(proc.returncode, 0, f"cargo {' '.join(args)}: {proc.stdout[-4000:]}{proc.stderr[-4000:]}")
+
+    def homes(self) -> list[Path]:
+        """Two new CARGO_HOME folders with what `cargo fetch --locked` left in the session's own."""
+        self.cargo(["fetch", "--locked"], dict(os.environ))
+        source = Path(deploy.agentd_build.cargo_home(os.environ))
+        homes = []
+        for name in ("cargo-home-a", "cargo-home-b"):
+            home = self.tmp / name
+            home.mkdir()
+            for part in HOME_PARTS:
+                src = source.joinpath(*part)
+                if src.is_dir():
+                    shutil.copytree(src, home.joinpath(*part))
+                elif src.is_file():
+                    shutil.copy2(src, home.joinpath(*part))
+            self.assertTrue((home / "registry" / "cache").is_dir(), f"cargo fetch left no registry/cache in {source}")
+            homes.append(home)
+        return homes
+
+    def test_i734_real_lambda_research_api_in_two_cargo_homes_differs_without_the_settings_and_is_equal_with_them(self) -> None:
+        homes = self.homes()
+        target = self.tmp / "target"
+        envs = [dict(self.recorded_build(REPO, home)["env"], CARGO_TARGET_DIR=str(target)) for home in homes]
+        sums: dict[tuple[str, str], list[str]] = {}
+        paths: dict[str, list[Path]] = {name: [] for name in REAL_BINS}
+        for kind in ("plain", "built"):
+            for label, env in zip("ab", envs):
+                if kind == "plain":
+                    env = {k: v for k, v in env.items() if k not in FLAG_VARIABLES}
+                self.cargo(["build", "--release", "--locked", "--offline", "-p", "research-api", "--config", LAMBDA_CONFIG], env)
+                aside = set_aside(target, f"{kind}-{label}")
+                for name in REAL_BINS:
+                    binary = aside / "release" / name
+                    sums.setdefault((kind, name), []).append(hashlib.sha256(binary.read_bytes()).hexdigest())
+                    if kind == "built":
+                        paths[name].append(binary)
+        for name in REAL_BINS:
+            a, b = sums[("plain", name)]
+            print(f"{'TRIGGER PRESENT' if a != b else 'NO TRIGGER'} {name} a={a[:12]} b={b[:12]}")
+        for name in REAL_BINS:
+            a, b = sums[("built", name)]
+            print(f"{'EQUAL' if a == b else 'DIFFER'} {name} a={a[:12]} b={b[:12]}")
+            if a != b:
+                for home, binary in zip(homes, paths[name]):
+                    print(f"{name} {home.name} strings holding its CARGO_HOME: {strings_with(binary.read_bytes(), str(home)) or 'none'}")
+        for name in REAL_BINS:
+            self.assertNotEqual(*sums[("plain", name)], f"the trigger: without the settings two CARGO_HOME folders give two {name} binaries")
+            self.assertEqual(*sums[("built", name)], f"{name}: one checkout and two CARGO_HOME folders, built with the Lambda build's environment")
 
 
 if __name__ == "__main__":

@@ -89,10 +89,12 @@ fn stored_stop(item: &std::collections::BTreeMap<String, String>) -> Option<Valu
 
 #[tokio::test]
 async fn i1235_a_goal_stop_that_changed_project_files_is_on_the_search_item_and_on_run_completed() {
-    // W6c2: the goal loop stopped the run after five rounds without a change, and the run had changed 60 files of the project.
-    let stop = json!({"rule": "no-progress", "workFiles": 60});
+    // A goal-loop stop of a run that had changed 60 files of the project. Issue 1390: a stop of a no-progress rule (W6c2's `no-progress`)
+    // ends stalled now whatever it changed, and `i1390_goal_open_stalled.rs` holds that case with the stop on the item and on run.completed;
+    // this test keeps a rule that ends complete, so the stop is on both with the status complete.
+    let stop = json!({"rule": "goal-cleared", "workFiles": 60});
     let mem = delivered(DirectOutcome::StoppedOther, Some(stop.clone())).await;
-    // The documented status stays: a stop that changed project files ends complete.
+    // A stop of a rule that is no stop for no progress ends complete.
     assert_eq!(mem.run().status, GoalStatus::Complete);
     let item = mem.search_item().unwrap();
     assert_eq!(

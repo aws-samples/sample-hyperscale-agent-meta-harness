@@ -11,7 +11,6 @@ use crate::support;
 use harness_protocol::common::Usage;
 use harness_protocol::store::RunItem;
 use serde_json::{Value, json};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
@@ -69,12 +68,11 @@ fn home(label: &str, backends: &[(&str, &str)]) -> PathBuf {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {REGION}\n",
-            script.display()
+            crate::support::script::shell_line(&script)
         ),
     )
     .unwrap();

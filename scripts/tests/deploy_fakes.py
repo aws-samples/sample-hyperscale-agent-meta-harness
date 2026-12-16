@@ -16,7 +16,9 @@ TEST_OTHER_ACCOUNT = f"{(int(TEST_ACCOUNT) + 1) % 10**12:012d}"
 
 
 class FakeAwsRecorder:
-    """A subprocess.run replacement that records and answers approved preflight reads."""
+    """A subprocess.run replacement that records and answers approved preflight reads. Issue 551: it also answers the readiness reads (the role Admin,
+    the CDK bootstrap version, the Bedrock read of the default model) and the closed local command `docker info`: any argv whose second word is `info`
+    and whose program is named `docker` or ends in `/docker` or `-docker` (an answering daemon unless `responses` holds another answer for ("docker", "info"))."""
 
     def __init__(self, responses: dict[tuple[str, str], object] | None = None) -> None:
         self.responses = responses or {}
@@ -24,20 +26,33 @@ class FakeAwsRecorder:
 
     def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         self.calls.append({"argv": list(argv), **kwargs})
-        pair = (argv[1], argv[2])
+        program = os.path.basename(argv[0])
+        docker = (program == "docker" or program.endswith("-docker")) and list(argv[1:]) == ["info"]
+        pair = ("docker", "info") if docker else (argv[1], argv[2])
         response = self.responses.get(pair)
         if isinstance(response, BaseException):
             raise response
         if isinstance(response, subprocess.CompletedProcess):
             return response
+        if docker:
+            return subprocess.CompletedProcess(argv, 0, None, None)  # nosemgrep: dangerous-subprocess-use-audit -- builds the result object of a stand-in; it starts no process
         defaults = {
             ("sts", "get-caller-identity"): {"Account": TEST_ACCOUNT},
             ("ec2", "describe-availability-zones"): {
                 "AvailabilityZones": [{"ZoneName": "us-east-1a", "ZoneId": "use1-az1"}]
             },
             ("ec2", "describe-vpcs"): {"Vpcs": []},
+            ("iam", "get-role"): {"Role": {"RoleName": "Admin"}},
+            ("ssm", "get-parameter"): {"Parameter": {"Name": "/cdk-bootstrap/hnb659fds/version", "Value": "99"}},
+            ("bedrock", "get-inference-profile"): {"inferenceProfileId": _arg(argv, "--inference-profile-identifier"), "status": "ACTIVE"},
+            ("bedrock", "get-foundation-model"): {"modelDetails": {"modelId": _arg(argv, "--model-identifier"), "modelLifecycle": {"status": "ACTIVE"}}},
         }
         return subprocess.CompletedProcess(argv, 0, json.dumps(response if response is not None else defaults[pair]), "")
+
+
+def _arg(argv: list[str], flag: str) -> str | None:
+    """The value after `flag` in `argv`, or None."""
+    return argv[argv.index(flag) + 1] if flag in argv[:-1] else None
 
 
 def apply_fake_aws_control(pair: tuple[str, str], arguments: list[str] | None = None) -> subprocess.CompletedProcess[str] | None:

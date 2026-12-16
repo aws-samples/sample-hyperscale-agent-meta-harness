@@ -196,10 +196,12 @@ impl Home {
         self.script("quiet.sh", ":")
     }
     fn script(&self, name: &str, body: &str) -> PathBuf {
+        // An editor line `sh '<path>'`: ham runs the editor with `sh -c`, so the script is read, never executed.
         let p = self.root.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        p
+        PathBuf::from(crate::support::script::shell_command(
+            &p,
+            &format!("#!/bin/sh\n{body}\n"),
+        ))
     }
     fn edit(&self, which: &[&str]) -> Output {
         let editor = self.quiet_editor();

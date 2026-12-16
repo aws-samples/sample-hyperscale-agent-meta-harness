@@ -34,6 +34,7 @@ fn ui(notify: Option<bool>, bell: Option<bool>) -> Config {
             update_notice: None,
             signed_links: None,
             deprecation_notices: None,
+            keyboard_enhancement: None,
         }),
         ..Config::default()
     }

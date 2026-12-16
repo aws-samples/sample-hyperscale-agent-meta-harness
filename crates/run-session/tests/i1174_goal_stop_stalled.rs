@@ -1,8 +1,9 @@
-//! Issue 1174: a run that the goal loop stopped for no progress, and that changed no file outside the run's own records, is not shown as
-//! finished work. It ends `stalled` with a reason that names the stop. run-session reads the typed stop of `summary.json` (`goalStop`,
-//! protocol 1.78.0), never the words of the detail and never `git.filesChanged`, which counts the records too. The refusal of the run's
-//! final files and a cancel that no session answered keep the status they had; the zip, the pull request and the saved
-//! copies stay as they are.
+//! Issue 1174: a run that the goal loop stopped for no progress is not shown as finished work. It ends `stalled` with a reason that names
+//! the stop. run-session reads the typed stop of `summary.json` (`goalStop`, protocol 1.78.0), never the words of the detail and never
+//! `git.filesChanged`, which counts the records too. Issue 1390: such a stop ends `stalled` whatever files it changed (a count of changed
+//! files and a tree that could not be counted too; `i1390_goal_open_stalled.rs`); a stop with no file changed outside the run's records
+//! keeps the sentence below. The refusal of the run's final files and a cancel that no session answered keep the status they had; the
+//! zip, the pull request and the saved copies stay as they are.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -131,11 +132,9 @@ async fn i1174_every_no_progress_rule_of_the_goal_loop_ends_stalled() {
 
 #[tokio::test]
 async fn i1174_a_goal_stop_that_left_work_or_was_no_stall_keeps_complete() {
+    // Issue 1390: a stop of a no-progress rule that changed files, or whose tree could not be counted, ends `stalled` now
+    // (`i1390_goal_open_stalled.rs`).
     for stop in [
-        // The run changed a source file: it delivered work.
-        json!({"rule": "round-no-progress", "workFiles": 2}),
-        // The tree could not be counted: unknown is never "no change".
-        json!({"rule": "round-no-progress"}),
         // The engine said it is blocked, or claimed the goal: no stop for no progress.
         json!({"rule": "blocked-twice", "workFiles": 0}),
         json!({"rule": "unfinished-claim", "workFiles": 0}),

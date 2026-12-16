@@ -152,9 +152,7 @@ fn source_repo_of(root: &Path, src: &Source<'_>) -> (PathBuf, String) {
     .unwrap();
     if let Some(text) = src.setup {
         let setup = repo.join("setup.sh");
-        std::fs::write(&setup, with_plan(text)).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::support::script::executable(&setup, &with_plan(text));
     }
     git(&repo, &["add", "."]);
     git(
@@ -207,13 +205,11 @@ fn home(fake: &Fake, label: &str, source: &str) -> Home {
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         h.root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {REGION}\n",
-            script.display()
+            crate::support::script::shell_line(&script)
         ),
     )
     .unwrap();
@@ -1567,8 +1563,7 @@ fn fix515_an_earlier_client_that_cannot_be_renamed_back_is_said() {
     let bin_dir = root.join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
     let bin = bin_dir.join("ham");
-    std::fs::write(&bin, "#!/bin/sh\necho 'ham v9.99'\n").unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::support::script::executable(&bin, "#!/bin/sh\necho 'ham v9.99'\n");
     let prev = bin_dir.join("ham.prev");
     std::fs::write(&prev, "the client that ran").unwrap();
     let before = sha256_file(&prev).unwrap();
@@ -3333,19 +3328,16 @@ fn on_path(program: &str) -> PathBuf {
 /// A `PATH` for `h` whose `git` is git itself and, when `B843_HOLD` names a file, makes that file after a clone and stays (two minutes at
 /// most): the check is then at a known place, with the commit in its folder.
 fn path_with_a_git_that_stays_after_a_clone(h: &Home) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let tools = h.root.join("tools");
     std::fs::create_dir_all(&tools).unwrap();
     let git = tools.join("git");
-    std::fs::write(
+    crate::support::script::executable(
         &git,
-        format!(
+        &format!(
             "#!/bin/sh\n\"{}\" \"$@\" || exit $?\n[ -n \"${{B843_HOLD:-}}\" ] || exit 0\nfor arg in \"$@\"; do\n  [ \"$arg\" = clone ] || continue\n  : > \"$B843_HOLD\"\n  exec sleep 120\ndone\n",
             on_path("git").display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     format!(
         "{}:{}",
         tools.display(),

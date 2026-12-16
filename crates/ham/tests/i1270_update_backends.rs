@@ -107,9 +107,7 @@ fn source_repo(root: &Path, version: &str) -> (PathBuf, String) {
     )
     .unwrap();
     let setup = repo.join("setup.sh");
-    std::fs::write(&setup, SETUP).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::support::script::executable(&setup, SETUP);
     git(&repo, &["add", "."]);
     git(
         &repo,
@@ -163,7 +161,6 @@ fn home(label: &str, source: &str, config: &str) -> Home {
         format!("configVersion = 1\nupdateSource = \"{source}\"\n{config}"),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
     let script = h.root.join("creds.sh");
     std::fs::write(
         &script,
@@ -172,20 +169,17 @@ fn home(label: &str, source: &str, config: &str) -> Home {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let lapsed = h.root.join("lapsed.sh");
-    std::fs::write(
+    let lapsed = crate::support::script::shell_command(
         &lapsed,
         "#!/bin/sh\necho 'Error when retrieving token from sso: Token has expired and refresh failed' >&2\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&lapsed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     std::fs::write(
         h.root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {REGION}\n\n[profile lab-out]\ncredential_process = {}\nregion = {REGION}\n",
-            script.display(),
-            lapsed.display()
+            crate::support::script::shell_line(&script),
+            lapsed
         ),
     )
     .unwrap();
@@ -1194,14 +1188,12 @@ async fn i1270fix_a_setup_that_took_effect_still_counts_when_a_later_one_stops_w
 #[test]
 fn i1270fix_a_kept_client_whose_checksum_changed_is_not_put_back() {
     use ham::update::{ClientFit, client_fit_kept};
-    use std::os::unix::fs::PermissionsExt;
     let root = support::scratch("i1270fix-kept");
     let bin_dir = root.join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
     let bin = bin_dir.join("ham");
     let wrong = "#!/bin/sh\necho 'ham v9.99'\n";
-    std::fs::write(&bin, wrong).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::support::script::executable(&bin, wrong);
     std::fs::write(bin_dir.join("ham.prev"), "the first setup's client").unwrap();
     let kept = root.join("ham.before-update");
     std::fs::write(&kept, "the client that ran").unwrap();

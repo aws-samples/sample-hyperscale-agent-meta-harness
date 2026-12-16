@@ -395,6 +395,11 @@ The engine's own goal plugin runs the goal loop by default; agentd places it, wa
   `completed` names the round's own error from its record (`RoundEnd.error`) as `with the error "<error>"` after the status (`machine.rs` `round_error_words`:
   `harness_core::refusal::redact`, one line, `. ` written `; `, `"` written `'`, cut by `fit_quote` to `MAX_ROUND_ERROR_CHARS`, 200; a blank error or one with a banned claim
   word names the status alone); a `completed` round with no message keeps `but its round ended with no message.` Tests: `crates/agentd/tests/i1324_unfinished_round_error.rs`.
+  Issue 1390: a round that a person's `ham say --now` message ended counts toward no brake. The message module's interrupt ends the turn with `TurnEnd.interrupted`,
+  which `GoalHook::step` answers after the module's own interrupts (`round_brake`, `helper_stall_vote`); there it calls `Machine::person_interrupted`, which sets the
+  no-change counts (`kicks`, `idle`, `text_only`) to 0, drops the pending continue and excuses the round still open, so its end line read later adds to no count
+  either: the result is the same whichever the module learns first (tests `crates/agentd/tests/i1390_now_round.rs`). The count of the same `BLOCKED:` line and a
+  brake that already fired stay; a `--next` message interrupts nothing and changes no count (`GoalHook::user_message` touches no count of the machine).
   Every `TurnVote::Stop` of a brake goes through `GoalHook::stop_for`, which keeps the brake's rule; `on_summary` writes it as `summary.goalStop` (issue 1174;
   tests `crates/agentd/tests/i1174_goal_stop.rs`) with `SummaryCtx.work_files`, the count the end sequence makes after its commit:
   `records::work_files` over the committed range from the base and the untracked files the commit left out, leaving out only the `lifecycle/`, `research/`

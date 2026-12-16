@@ -33,5 +33,5 @@ id = "K1"
 class = "gating"
 trigger = "T5"
 local = true
-check = "the staged agentd starts, answers /ping Healthy and refuses a request that is not a direct invocation with HTTP 400"
+check = "the staged agentd starts, answers /ping Healthy and refuses a request that is not a direct invocation with HTTP 400; then one real direct turn against the driver's fake S3 and fake internal API ends with result.json completed, summary.json reported_done, one turn-complete and events turn.started ... turn.ended"
 pass = { minPass = 1, runs = 1 }

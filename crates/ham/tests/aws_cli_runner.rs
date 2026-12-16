@@ -35,11 +35,9 @@ fn scratch(label: &str) -> PathBuf {
 
 /// A program that is a shell script with this body.
 fn script(label: &str, body: &str) -> (Program, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = scratch(label);
     let path = dir.join("aws");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::support::script::executable(&path, &format!("#!/bin/sh\n{body}\n"));
     (Program::named(path), dir)
 }
 

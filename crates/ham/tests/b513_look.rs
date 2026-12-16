@@ -16,7 +16,6 @@ use ham::update::{
     Git, LOOK_LIMIT, LOOK_OUTPUT_CAP, LookOutcome, look_program, look_source, run_look,
 };
 use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -99,8 +98,7 @@ fn url(repo: &Path) -> String {
 fn script(dir: &Path, name: &str, text: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join(name);
-    std::fs::write(&path, text).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    support::script::executable(&path, text);
     path
 }
 

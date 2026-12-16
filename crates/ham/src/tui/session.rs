@@ -1,7 +1,8 @@
 //! The terminal session guard. One object puts the terminal into the modes the TUI needs and takes every one of
 //! them out again on a normal exit, Ctrl-C, SIGTERM (and SIGINT and SIGHUP) and a panic. ratatui's own restore undoes only raw mode and
 //! the alternate screen, so a TUI that also turns on bracketed paste, focus events or mouse reports must undo those itself: a terminal
-//! left in mouse mode prints escape sequences for every click, and one left in bracketed paste wraps the next program's input.
+//! left in mouse mode prints escape sequences for every click, and one left in bracketed paste wraps the next program's input. Where the
+//! terminal reports support, the session also pushes keyboard enhancement flag 1 on the alternate screen and pops it there.
 //!
 //! The sequences are pure functions over a writer ([`write_enter`], [`write_restore`]), tested without a terminal; [`TerminalSession`] is the
 //! thin part that owns the process-wide state (raw mode, the stdout writes, the panic hook). The modes that are on are recorded in one
@@ -13,8 +14,10 @@ use std::io::{self, Write};
 use std::sync::Once;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// The terminal modes of a TUI session. `raw` is the tty's line discipline; the others are DEC private modes written as escape
-/// sequences.
+/// The terminal modes of a TUI session. `raw` is the tty's line discipline; `keyboard` is flag 1 of the keyboard enhancement flags;
+/// the others are DEC private modes written as escape
+/// sequences. Given to [`TerminalSession::enter`], `keyboard` is the setting `ui.keyboard_enhancement` (ask the terminal); the session keeps it
+/// only when the terminal reports support ([`ask_keyboard`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Modes {
     pub raw: bool,
@@ -22,6 +25,7 @@ pub struct Modes {
     pub paste: bool,
     pub focus: bool,
     pub mouse: bool,
+    pub keyboard: bool,
 }
 
 const RAW: u8 = 1;
@@ -29,6 +33,7 @@ const ALT_SCREEN: u8 = 2;
 const PASTE: u8 = 4;
 const FOCUS: u8 = 8;
 const MOUSE: u8 = 16;
+const KEYBOARD: u8 = 32;
 
 impl Modes {
     /// What the TUI uses: raw input, the alternate screen, bracketed paste and focus events, and mouse reports when `mouse`.
@@ -39,6 +44,15 @@ impl Modes {
             paste: true,
             focus: true,
             mouse,
+            keyboard: false,
+        }
+    }
+
+    /// These modes with the keyboard enhancement flag `on` (the setting `ui.keyboard_enhancement` on the way into the session).
+    pub const fn with_keyboard(self, on: bool) -> Self {
+        Self {
+            keyboard: on,
+            ..self
         }
     }
 
@@ -54,6 +68,7 @@ impl Modes {
             (self.paste, PASTE),
             (self.focus, FOCUS),
             (self.mouse, MOUSE),
+            (self.keyboard, KEYBOARD),
         ]
         .into_iter()
         .filter(|(on, _)| *on)
@@ -67,6 +82,7 @@ impl Modes {
             paste: bits & PASTE != 0,
             focus: bits & FOCUS != 0,
             mouse: bits & MOUSE != 0,
+            keyboard: bits & KEYBOARD != 0,
         }
     }
 }
@@ -111,6 +127,14 @@ pub fn wants_mouse(env: &dyn Fn(&str) -> Option<String>, setting: Option<MouseMo
     }
 }
 
+/// Whether the session pushes the keyboard enhancement flag: `setting` is `ui.keyboard_enhancement`, and `ask` asks the terminal
+/// whether it supports the flags. The terminal is not asked while the setting is off.
+/// Support is `Ok(true)` only: `Ok(false)` (the terminal answered the attributes query alone) and an error (no answer within crossterm's
+/// 2 s, or the terminal could not be written) mean no push.
+pub fn ask_keyboard(setting: bool, ask: impl FnOnce() -> io::Result<bool>) -> bool {
+    setting && matches!(ask(), Ok(true))
+}
+
 /// Mouse reports as press and release (1000), drag (1002) and SGR coordinates (1006). crossterm's own capture also writes all-motion
 /// (1003) and the RXVT encoding (1015), which the TUI has no use for.
 const MOUSE_ON: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h";
@@ -133,10 +157,21 @@ pub fn selection_hint(env: &dyn Fn(&str) -> Option<String>) -> String {
     format!("mouse is on: hold {key} to select text with the terminal · /mouse off")
 }
 
-/// Writes the sequences that turn on every escape-sequence mode of `m` (raw mode is not a sequence).
+/// Pushes flag 1 of the keyboard enhancement flags (disambiguate escape codes): Shift-Enter then arrives as `ESC [ 13 ; 2 u` and Alt-Enter as
+/// `ESC [ 13 ; 3 u`. Key releases (flag 2) and every key as an escape code (flag 8) are not asked for.
+const KEYBOARD_PUSH: &[u8] = b"\x1b[>1u";
+/// Pops the flags [`KEYBOARD_PUSH`] pushed.
+const KEYBOARD_POP: &[u8] = b"\x1b[<1u";
+
+/// Writes the sequences that turn on every escape-sequence mode of `m` (raw mode is not a sequence). The keyboard flag is pushed right after
+/// the alternate screen is entered: the keyboard protocol keeps one stack of flags for the main screen and one for the alternate screen, so
+/// the push and the pop of [`write_restore`] both act on the alternate screen's.
 pub fn write_enter<W: Write>(w: &mut W, m: &Modes) -> io::Result<()> {
     if m.alt_screen {
         w.write_all(b"\x1b[?1049h")?;
+    }
+    if m.keyboard {
+        w.write_all(KEYBOARD_PUSH)?;
     }
     if m.paste {
         w.write_all(b"\x1b[?2004h")?;
@@ -174,6 +209,9 @@ pub fn write_restore<W: Write>(w: &mut W, m: &Modes) -> io::Result<()> {
     }
     if m.paste {
         w.write_all(b"\x1b[?2004l")?;
+    }
+    if m.keyboard {
+        w.write_all(KEYBOARD_POP)?;
     }
     if m.alt_screen {
         w.write_all(b"\x1b[?1049l")?;
@@ -282,6 +320,11 @@ impl TerminalSession {
         if modes.raw {
             crossterm::terminal::enable_raw_mode()?;
         }
+        // The question goes out once, before the key reader starts, so crossterm stays the one reader of the terminal.
+        let modes = modes.with_keyboard(ask_keyboard(
+            modes.keyboard,
+            crossterm::terminal::supports_keyboard_enhancement,
+        ));
         // Recorded before the write: a write that fails half way is undone by the same restore.
         ACTIVE.store(modes.bits(), Ordering::SeqCst);
         let mut out = io::stdout().lock();

@@ -112,9 +112,10 @@ async fn clone_without_a_directory_uses_the_repo_name_in_the_working_directory()
 
 /// An executable shell program at `path` that creates `marker` with a builtin redirect and then runs `tail`.
 fn marker_program(path: &std::path::Path, marker: &std::path::Path, tail: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, format!("#!/bin/sh\n: > {}\n{tail}", marker.display())).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::support::script::executable(
+        path,
+        &format!("#!/bin/sh\n: > {}\n{tail}", marker.display()),
+    );
 }
 
 #[tokio::test]

@@ -252,6 +252,8 @@ mod d1304fix_review;
 
 mod d1331fix_lone_dash_prompt;
 
+mod d1390fix_exit_stalled_help;
+
 mod d135fix_region_notice;
 
 mod d21fix_costs_render;
@@ -478,6 +480,8 @@ mod i277v_chain;
 
 mod i277v_content_filter_other_vendor_key;
 
+mod i454_keyboard_enhancement_key;
+
 mod i524g_codex_catalog;
 
 mod i524g_codex_choice;
@@ -487,6 +491,8 @@ mod i524h_engine_preview;
 mod i540_story;
 
 mod i567b_tag_option;
+
+mod i577_retry_request;
 
 mod i757_ticket_core;
 

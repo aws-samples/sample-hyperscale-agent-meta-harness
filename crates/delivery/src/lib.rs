@@ -7,7 +7,8 @@
 //! - `packager` (no secrets): the zip with `MANIFEST.sha256` and SHA-256 metadata; for a delivery from a saved copy of the
 //!   work tree it also says which files of the copy differ from the engine's last commit (`copy_differs`), and for a head the end of a
 //!   session committed it names what that commit took in (`end_commit`, issue 1259; `push-pr` names it in the pull request description).
-//!   EVIDENCE.md and the pull request description list what the run kept under `.ham/held-back/` (`held_back`, issue 1319).
+//!   EVIDENCE.md and the pull request description list what the run kept under `.ham/held-back/` (`held_back`, issue 1319), and the
+//!   lockfiles of the head that name the session's package proxy.
 //!
 //! Handlers are independent of the Lambda event types; CodeCommit, S3 and DynamoDB sit behind
 //! traits, and `git` and `gitleaks` run as child processes.
@@ -32,6 +33,7 @@ pub mod lambda;
 pub mod outgoing;
 pub mod packager;
 pub mod ports;
+pub mod proxy_lockfiles;
 pub mod repo_names;
 pub mod risk;
 pub mod risk_model;

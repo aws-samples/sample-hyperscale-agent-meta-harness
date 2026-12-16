@@ -201,6 +201,8 @@ mod i277v_chain;
 
 mod i524g_codex_words;
 
+mod i577_tag_retry;
+
 mod i683b_pr_minutes;
 
 mod i762_risk_model;
@@ -258,3 +260,5 @@ mod tag_run;
 mod test_report;
 
 mod words;
+
+mod i1390_goal_open_stalled;

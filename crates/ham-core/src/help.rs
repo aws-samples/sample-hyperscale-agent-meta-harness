@@ -244,7 +244,7 @@ const EXIT_BLOCKED: &str = "The run is blocked: it ended without a delivery, and
 const EXIT_USAGE_LIMITED: &str = "The run stops at a usage limit.";
 const EXIT_BUDGET_LIMITED: &str = "The run stops at a budget limit.";
 const EXIT_CLEARED: &str = "The run is cleared.";
-const EXIT_STALLED: &str = "The run is stalled: it lost its progress (the session stopped answering, several sessions changed nothing, the goal loop stopped it for no progress with no file changed outside its records, or the model provider stopped it) and its work was delivered. ham resume continues it. A run started with files that ham uploaded is the exception: ham continue <runId> with the same --attach continues it and uploads the files again.";
+const EXIT_STALLED: &str = "The run is stalled: it lost its progress (the session stopped answering, several sessions changed nothing, the goal loop stopped it for no progress, or the model provider stopped it) and its work was delivered. ham resume continues it. A run started with files that ham uploaded is the exception: ham continue <runId> with the same --attach continues it and uploads the files again.";
 const EXIT_NOTE: &str =
     "Exit codes 10 to 16 describe the run states returned by ham watch and a start line.";
 const MORE: &str = "Read command help with ham help <command> or ham <command> --help.\nPrint the ham version with ham --version.\nOpen the terminal app with ham and no arguments.";

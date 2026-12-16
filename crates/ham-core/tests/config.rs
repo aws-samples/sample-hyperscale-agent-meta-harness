@@ -85,6 +85,7 @@ fn config_round_trips_and_holds_only_the_documented_keys() {
             update_notice: None,
             signed_links: None,
             deprecation_notices: None,
+            keyboard_enhancement: None,
         }),
     };
     let text = render_config(&cfg);

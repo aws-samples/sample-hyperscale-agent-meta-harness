@@ -42,17 +42,10 @@ fn source(root: &Path, version: &str) -> (PathBuf, String) {
         format!("# Changelog\n\n## [Unreleased]\n\n## [{version}] - 2026-12-01\n\n- A change.\n"),
     )
     .unwrap();
-    std::fs::write(
-        repo.join("setup.sh"),
+    crate::support::script::executable(
+        &repo.join("setup.sh"),
         "#!/bin/sh\ntouch \"$I864_RAN\"\nexit 0\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        repo.join("setup.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    );
     git(&repo, &["add", "."]);
     git(
         &repo,
@@ -96,13 +89,11 @@ fn home(fake: &Fake, label: &str, repo: &Path) -> (PathBuf, PathBuf) {
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         root.join("aws-config"),
         format!(
             "[profile stage-two]\ncredential_process = {}\nregion = {REGION}\n",
-            script.display()
+            crate::support::script::shell_line(&script)
         ),
     )
     .unwrap();

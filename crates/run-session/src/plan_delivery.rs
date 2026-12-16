@@ -30,10 +30,10 @@ use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::common::{Engine, parse_utc_unix};
 use harness_protocol::direct::{
     DIRECT_AGENT_ID, DirectEvidence, DirectGoalStop, DirectObservation, DirectOutcome,
-    DirectRuleRef, DirectSummary, HARNESS_STOP_PREFIX, HeadSource, MAX_DIRECT_DETAIL_CHARS,
-    MAX_DIRECT_OBSERVATIONS, MAX_DIRECT_SUMMARY_BYTES, MAX_REPORT_BYTES, MAX_STATE_MESSAGE_BYTES,
-    REPORT_SKIPPED_NO_TIME, TestReport, TestReportStatus, TestReportSummary, head_chars,
-    message_preview, s3,
+    DirectRuleRef, DirectSummary, GOAL_NO_PROGRESS_RULES, HARNESS_STOP_PREFIX, HeadSource,
+    MAX_DIRECT_DETAIL_CHARS, MAX_DIRECT_OBSERVATIONS, MAX_DIRECT_SUMMARY_BYTES, MAX_REPORT_BYTES,
+    MAX_STATE_MESSAGE_BYTES, REPORT_SKIPPED_NO_TIME, TestReport, TestReportStatus,
+    TestReportSummary, banned_claim_word, head_chars, message_preview, s3,
 };
 use harness_protocol::goal::GoalPhase;
 use harness_protocol::output_pins::OutputPins;
@@ -122,6 +122,13 @@ pub struct PlannedDelivery {
     /// member existed and for every run the goal loop did not stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_stop: Option<DirectGoalStop>,
+    /// Issue 1390: the clause the `no_progress` reason adds for a stop of a no-progress rule ([`GOAL_NO_PROGRESS_RULES`]) whose summary
+    /// lists the goal loop's rounds (`goalRounds`): the end words of the newest rounds and the engine's last non-blank line, quoted
+    /// ([`goal_rounds_clause`]). Built at plan time from the same summary as `goal_stop`, and only when `goal_stop` is kept. Absent in a
+    /// plan made before the member existed, for every other stop and for a summary with no rounds. Run-session's own member: the state
+    /// machine passes the plan whole and reads none of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds_clause: Option<String>,
     /// Issue 1286: the last session sent its turn-complete without the record of the files it saved at its end, on a run that requires the
     /// records. `finalize` ends such a run `stalled` with the reason code `no_end_record`, so the work it
     /// delivers (the last saved copy) never reads as a finished delivery. Left out when false; absent in a plan made before the member existed.
@@ -424,6 +431,102 @@ fn goal_stop_of(
 
 fn cut(s: &str) -> String {
     head_chars(s, MAX_DIRECT_DETAIL_CHARS).to_string()
+}
+
+/// Issue 1390: the most rounds of the goal loop whose end words [`goal_rounds_clause`] names: the newest ones.
+pub const ROUNDS_CLAUSE_ROUNDS: usize = 3;
+
+/// Issue 1390: the most characters of the engine's last line that [`goal_rounds_clause`] quotes, the ellipsis included.
+pub const ROUNDS_CLAUSE_QUOTE_CHARS: usize = 200;
+
+/// The longest end word of a round the clause names as it is; a longer word, or one of another form, reads `unknown`.
+const ROUND_WORD_CHARS: usize = 32;
+
+/// A round's end word as the clause names it: the engine's own word when it is 1 to [`ROUND_WORD_CHARS`] of lower-case letters, digits,
+/// `-` and `_` and no word the product never uses for a run, else `unknown`.
+fn round_word(status: &str) -> &str {
+    let plain = (1..=ROUND_WORD_CHARS).contains(&status.len())
+        && status
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if plain && banned_claim_word(status).is_none() {
+        status
+    } else {
+        "unknown"
+    }
+}
+
+/// Issue 1390: the engine's last non-blank line as the clause quotes it, as agentd quotes a round's error
+/// (`agentd::direct::goal::machine::round_error_words`): secret shapes hidden (`harness_core::refusal::redact`), on one line with its white
+/// space joined, a sentence break inside it written `; ` and a double quote `'`, with no closing period, cut at a word with an ellipsis
+/// (`fit_quote`) to [`ROUNDS_CLAUSE_QUOTE_CHARS`]. `None` for a message with no such line and for a line that holds a word the product
+/// never uses for a run (`banned_claim_word`).
+fn last_line_words(message: &str) -> Option<String> {
+    let line = message.lines().rev().find(|l| !l.trim().is_empty())?;
+    let redacted = harness_core::refusal::redact(line);
+    let one_line = redacted
+        .chars()
+        .map(|c| match c {
+            '"' => '\'',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(". ", "; ");
+    let words = one_line.trim_end_matches(['.', ' ']);
+    if words.is_empty() || banned_claim_word(words).is_some() {
+        return None;
+    }
+    Some(agentd::direct::goal::machine::fit_quote(
+        words,
+        ROUNDS_CLAUSE_QUOTE_CHARS,
+    ))
+}
+
+/// Issue 1390: the clause the `no_progress` reason of a stop for no progress adds (`finalize::run_stop`), from the summary's rounds of the
+/// goal loop (`goalRounds`) and the engine's last message (`clineMessage`): the end words of the newest [`ROUNDS_CLAUSE_ROUNDS`] rounds that
+/// recorded one, whether none of them changed a file, and the engine's last non-blank line, quoted ([`last_line_words`]). For example
+/// `the last 2 rounds of the goal loop ended completed and completed, none of them with a changed file, and Cline's last line was "I will
+/// wait for the reviewer"`. `None` when the summary lists no round with an end word. The quote is the engine's text inside the harness's
+/// words; no stop's detail is quoted.
+pub fn goal_rounds_clause(summary: &DirectSummary, engine_name: &str) -> Option<String> {
+    let ended: Vec<_> = summary
+        .goal_rounds
+        .as_ref()?
+        .rounds
+        .iter()
+        .filter(|r| r.status.is_some())
+        .collect();
+    let newest = &ended[ended.len().saturating_sub(ROUNDS_CLAUSE_ROUNDS)..];
+    let words: Vec<&str> = newest
+        .iter()
+        .map(|r| round_word(r.status.as_deref().unwrap_or_default()))
+        .collect();
+    let (last, before) = words.split_last()?;
+    let none_changed = newest.iter().all(|r| r.changed_files == Some(0));
+    let mut clause = if before.is_empty() {
+        format!("the last round of the goal loop ended {last}")
+    } else {
+        format!(
+            "the last {} rounds of the goal loop ended {} and {last}",
+            words.len(),
+            before.join(", ")
+        )
+    };
+    if none_changed {
+        clause.push_str(if before.is_empty() {
+            ", with no changed file"
+        } else {
+            ", none of them with a changed file"
+        });
+    }
+    if let Some(q) = summary.cline_message.as_deref().and_then(last_line_words) {
+        clause.push_str(&format!(", and {engine_name}'s last line was \"{q}\""));
+    }
+    Some(clause)
 }
 
 /// How the session state ended, when `summary.json` says nothing.
@@ -1355,6 +1458,7 @@ where
             end_reason,
             // No head is delivered, so no count describes what the user receives.
             goal_stop: None,
+            rounds_clause: None,
             no_end_record,
             // Issue 1362: the summary still says which model the session ended on.
             ended_on: ended_on_of(summary.as_ref()),
@@ -1679,6 +1783,12 @@ where
         Some((head_sha.as_str(), head_source)),
         turn.as_ref(),
     );
+    // Issue 1390: the rounds and the last line, for the reason of a stop for no progress that the plan keeps.
+    let rounds_clause = goal_stop
+        .as_ref()
+        .filter(|g| GOAL_NO_PROGRESS_RULES.contains(&g.rule.as_str()))
+        .and(summary.as_ref())
+        .and_then(|s| goal_rounds_clause(s, engine.display_name()));
     Ok(PlannedDelivery {
         sessions: Some(sessions),
         deliver: true,
@@ -1698,6 +1808,7 @@ where
         slice,
         end_reason,
         goal_stop,
+        rounds_clause,
         no_end_record,
         ended_on: ended_on_of(summary.as_ref()),
     })

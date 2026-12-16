@@ -19,6 +19,12 @@ use std::collections::HashSet;
 
 /// The version of the prompt, written to the search item with the tags.
 pub const PROMPT_VERSION: &str = "rt-1";
+/// Issue 577: the version of the retry request ([`retry_request`]), written to the search item instead of [`PROMPT_VERSION`] when the
+/// retry's reply is the one stored. The first request is prompt `rt-1` unchanged; the retry's user turn adds [`RETRY_REMINDER`].
+pub const RETRY_PROMPT_VERSION: &str = "rt-1-r1";
+/// Issue 577: the one sentence the retry adds after the ask of the first request's user turn. It holds no angle bracket, so it cannot
+/// open or close an element of the prompt.
+pub const RETRY_REMINDER: &str = "A previous reply gave no usable tag. Reply with one to three topic or tech tags, and no project: tag.";
 /// The most tokens the model may write; a reply is a few dozen.
 pub const MAX_TOKENS: u32 = 400;
 /// The stop sequence: the model's closing tag ends the call.
@@ -70,6 +76,21 @@ pub fn request(
     if !extra_fields.is_null() {
         body["additionalModelRequestFields"] = extra_fields.clone();
     }
+    Ok(body)
+}
+
+/// Issue 577: the Converse body of the one retry the tag branch makes when the first reply left no accepted tag. It is [`request`] with
+/// one change: the user turn ends with a blank line and [`RETRY_REMINDER`]. The system text, the inference config and the extra fields are
+/// the first request's, so the retry has the request shape of prompt `rt-1`; its text is new, so it has a version of its own
+/// ([`RETRY_PROMPT_VERSION`]). The first request is never changed by this function.
+pub fn retry_request(
+    extra_fields: &Value,
+    vocab: &Vocabulary,
+    escaped_excerpt: &str,
+) -> Result<Value, Reason> {
+    let mut body = request(extra_fields, vocab, escaped_excerpt)?;
+    let user = format!("{}\n\n{RETRY_REMINDER}", user_text(vocab, escaped_excerpt)?);
+    body["messages"][0]["content"][0]["text"] = Value::String(user);
     Ok(body)
 }
 

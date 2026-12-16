@@ -1048,16 +1048,13 @@ async fn api(fake: &Fake) -> Api<HttpsPlane> {
 fn stand_in(dir: &Path, code: i32) -> (String, PathBuf) {
     let record = dir.join("opened.txt");
     let script = dir.join(format!("opener-{code}.sh"));
-    std::fs::write(
+    crate::support::script::executable(
         &script,
-        format!(
+        &format!(
             "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\nexit {code}\n",
             record.display()
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     (script.display().to_string(), record)
 }
 

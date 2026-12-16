@@ -152,6 +152,9 @@ class Rig:
             "PATH": f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": str(self.tmp / "home"), "TMPDIR": str(self.tmp / "tmp"),
             "HAMH_PYTHON": sys.executable, "FAKE_LOG": str(self.log), "FAKE_DOCKER_UP": str(self.docker_up),
             "RUNNER_TOOLCHAIN_DOCKER_WAIT": "5",
+            # Issue 108 fetches the Go archive again after a failed transfer or a mismatch, with pauses; a case whose archive never matches keeps its
+            # meaning (the same TOOLCHAIN FAIL go line) without them. The retry itself is tested in test_i108_runner_go_retry.py.
+            "HAMH_RETRY_PAUSES": "0",
         }
         (self.tmp / "home").mkdir(exist_ok=True)
         (self.tmp / "tmp").mkdir(exist_ok=True)

@@ -755,6 +755,8 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
   PATH), the Rust toolchain (a re-run installs the pinned toolchain, components and targets again, so an interrupted install is completed), the Go toolchain of `images/tools/lang/lang.lock` and a
   running Docker daemon, and writes `<tools folder>/env.sh`. It passes the installer's TOOL lines on as they come and keeps a copy in `<tools folder>/tools.log`, so the build log holds a time for
   each tool: `TOOL GET <tool> <version>`, a `TOOL SOURCE ... given up` line for a source of `tools.lock` `mirrors` that was left, `TOOL OK <tool> <version> <seconds>s from <host>`.
+  The Go archive goes to a staging file and is fetched again after a failed transfer or a SHA-256 mismatch;
+  after the last attempt the step fails with `TOOLCHAIN FAIL go ...` in the words of that attempt and nothing is unpacked.
   Last line `TOOLCHAIN PASS ...` or `TOOLCHAIN FAIL <step> <detail>`. With `RUNNER_TOOLCHAIN_ONLY=template` it installs the AWS CLI and
   starts the daemon and nothing else (last line `TOOLCHAIN PASS awscli=<v>`).
 - Every AWS CLI call of the scripts that run with the runner role's credentials is listed in `infra/setup-runner-policy.json` with the IAM actions it needs;

@@ -433,6 +433,28 @@ pub fn render_evidence_held(
     risk: bool,
     held_back: Option<&HeldBack>,
 ) -> String {
+    render_evidence_lockfiles(
+        r, zip_holds, copy, plan, record, zip, flat, end, links, risk, held_back, None,
+    )
+}
+
+/// [`render_evidence_held`] with the lockfiles of the head that name the session's package proxy:
+/// the section [`crate::proxy_lockfiles::HEADING`] stands after the held-back section. `None` adds nothing.
+#[allow(clippy::too_many_arguments)] // the request and each fact the packager read are named by the callers; a struct would only rename them
+pub fn render_evidence_lockfiles(
+    r: &PackageRequest,
+    zip_holds: Option<&str>,
+    copy: Option<&CopyDiffers>,
+    plan: &PlanFacts,
+    record: Option<&RecordFacts>,
+    zip: ZipKind,
+    flat: Option<&Flattened>,
+    end: Option<&EndCommit>,
+    links: bool,
+    risk: bool,
+    held_back: Option<&HeldBack>,
+    lockfiles: Option<&crate::proxy_lockfiles::ProxyLockfiles>,
+) -> String {
     let d = &r.direct;
     // The engine that ran the session: every line that says who reported, left, stopped or worked takes its name from here.
     let name = d.engine_or_default().display_name().to_string();
@@ -598,6 +620,15 @@ pub fn render_evidence_held(
         line(crate::held_back::HEADING.into());
         line(String::new());
         for l in h.lines(true) {
+            line(l);
+        }
+        line(String::new());
+    }
+    // Issue 301: the lockfiles of the head that name the session's package proxy, which an install outside the session cannot reach.
+    if let Some(p) = lockfiles {
+        line(crate::proxy_lockfiles::HEADING.into());
+        line(String::new());
+        for l in p.lines(true) {
             line(l);
         }
         line(String::new());
@@ -1493,13 +1524,30 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 None
             }
         };
+        // Issue 301: the lockfiles of the head that name the session's package proxy; a read that fails names nothing.
+        let lockfiles = match crate::proxy_lockfiles::ProxyLockfiles::read(
+            &self.git,
+            repo,
+            &r.head_sha,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!(
+                    "packager: run {}: the lockfiles were not read for the session's package proxy, so EVIDENCE.md names none: {e}",
+                    r.run_id
+                );
+                None
+            }
+        };
         // Issue 1319: a pull request that takes workflow files names each one at the end of the Detail row, where a zip names its own.
         let detail_holds = match &zip_holds {
             Some(h) => Some(h.clone()),
             None => self.pull_request_holds(repo, r).await,
         };
         let render = |zip: ZipKind| {
-            render_evidence_held(
+            render_evidence_lockfiles(
                 r,
                 detail_holds.as_deref(),
                 copy.as_ref(),
@@ -1511,6 +1559,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 has_links && zip == ZipKind::Source,
                 risk.is_some(),
                 held.as_ref(),
+                lockfiles.as_ref(),
             )
             .into_bytes()
         };

@@ -347,7 +347,10 @@ const CONTENT_FILTER_WORDS: &str = "the response was blocked by a content filter
 /// limit was reached.
 const NEVER_WORDS: [&str; 2] = ["blocked by a content filter", "maximum output token limit"];
 
-/// Words in an error that mean the conversation no longer fits the model's window ([`RetryClass::HistoryUnusable`]).
+/// Words in an error that mean the conversation no longer fits the model's window ([`RetryClass::HistoryUnusable`]). They stay a rule
+/// after [`is_window_stop`]: Bedrock's own input-too-long error is a `ValidationException` (400), a name that covers many causes; the
+/// engine fork adds the class `context_window_exceeded` to it only when it ends the turn as a window overflow (patch 0009), and an engine
+/// that sets no class leaves its words alone to tell it apart. A refused replay ([`names_a_message`]) has no field of its own.
 const HISTORY_WORDS: [&str; 4] = [
     "context window",
     "too long for requested model",
@@ -405,6 +408,32 @@ pub fn error_name(data: Option<&serde_json::Map<String, Value>>) -> Option<&str>
         .find_map(|k| data.and_then(|d| d.get(*k)).and_then(Value::as_str))
 }
 
+/// Issue 20: true when the error `data` says that the model's context window ended the turn, whatever the error's text says. The engine
+/// fork (its patch 0009) puts the provider failure's structure in `data`: Bedrock's `stopReason` `model_context_window_exceeded` (compared as
+/// the fork compares it: trimmed, lower case, `-` read as `_`), the error name `ModelContextWindowExceeded` (the first of
+/// [`ERROR_NAME_KEYS`] that holds a name, as [`error_name`] reads it) and the class `context_window_exceeded`. Any one of the three is
+/// enough.
+pub fn is_window_stop(data: Option<&serde_json::Map<String, Value>>) -> bool {
+    let field = |k: &str| data.and_then(|d| d.get(k)).and_then(Value::as_str);
+    field("stopReason")
+        .is_some_and(|r| r.trim().to_lowercase().replace('-', "_") == WINDOW_STOP_REASON)
+        || error_name(data) == Some(WINDOW_ERROR_NAME)
+        || field("errorClass") == Some(WINDOW_ERROR_CLASS)
+}
+
+/// Bedrock's `stopReason` for a response the context window ended, after the fork's normalisation ([`is_window_stop`]).
+const WINDOW_STOP_REASON: &str = "model_context_window_exceeded";
+/// The error name the fork gives that stop (patch 0009).
+const WINDOW_ERROR_NAME: &str = "ModelContextWindowExceeded";
+/// The class the fork gives a full window (patch 0009).
+const WINDOW_ERROR_CLASS: &str = "context_window_exceeded";
+
+/// Issue 20: true for a -32603 whose `data` passes [`is_window_stop`]; the stop's reason (`AssessFacts::window_stop`, set by the
+/// driver) reads the same fact as [`classify_failure`].
+pub fn is_window_error(err: &AcpError) -> bool {
+    matches!(err, AcpError::Rpc { code: -32603, data, .. } if is_window_stop(data.as_ref().and_then(Value::as_object)))
+}
+
 /// Issue 277: names of an error (lower case, without the `Exception` suffix) that say the request's signature or credentials were
 /// refused. The pinned engine sends its own auth-required error (-32000) only when its text test of the error matches; one it does not
 /// recognise comes as -32603 with these names (fork patch 0009). Every try and every route of a run signs with the same session
@@ -444,6 +473,12 @@ pub fn classify_failure(err: &AcpError) -> RetryClass {
     else {
         return RetryClass::Never;
     };
+    let data = data.as_ref().and_then(Value::as_object);
+    // Issue 20: the provider's own field for a full window comes before every rule on words, the retry flag, the status and the name,
+    // so a full window is never resumed or switched as a 5xx.
+    if is_window_stop(data) {
+        return RetryClass::HistoryUnusable;
+    }
     let text = message
         .strip_prefix("Internal error: ")
         .unwrap_or(message)
@@ -460,7 +495,6 @@ pub fn classify_failure(err: &AcpError) -> RetryClass {
     if is_idle_timeout(message) {
         return RetryClass::Transient;
     }
-    let data = data.as_ref().and_then(Value::as_object);
     let field = |k: &str| data.and_then(|d| d.get(k));
     let flag = field("isRetryable").and_then(Value::as_bool);
     let status = field("statusCode")

@@ -8,6 +8,7 @@
 
 pub mod accept;
 pub mod reachable;
+pub mod script;
 
 use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{SignableBody, SignableRequest, SigningSettings, sign};

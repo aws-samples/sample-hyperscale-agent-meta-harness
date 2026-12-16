@@ -53,10 +53,11 @@ fn i524h_engine_preview_is_a_registry_row_of_the_engine_table_off_by_default_who
     );
     assert!(row.wire.is_none(), "the key adds no member to a request");
     assert!(TABLES.contains(&"engine"), "{TABLES:?}");
+    // The row of the keyboard flags follows it as the last row of the registry.
     assert_eq!(
-        Key::ALL.last(),
-        Some(&key),
-        "the row is appended after the last one"
+        Key::ALL[Key::ALL.len() - 2],
+        key,
+        "the row is appended after the rows before it, with the keyboard flags row after it"
     );
     assert!(
         engine_words(row.help).is_empty(),

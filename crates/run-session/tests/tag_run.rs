@@ -245,15 +245,20 @@ async fn a_reply_whose_whole_text_is_unsafe_keeps_nothing() {
             "invisible_chars",
         ),
     ] {
-        let (mem, client) = tagged(PROMPT, vec![Scripted::Text(text.clone())]);
+        // Issue 577: a reply refused as a whole earns the one retry with the reminder; the retry is refused the same way.
+        let (mem, client) = tagged(
+            PROMPT,
+            vec![Scripted::Text(text.clone()), Scripted::Text(text.clone())],
+        );
         let r = op(&mem).await.unwrap();
         assert_eq!(r["tagged"], "none", "{reason}");
         assert_eq!(r["tagReason"], reason);
         assert_eq!(
             client.tag_requests().len(),
-            1,
-            "{reason}: a refusal repeats, so no second attempt"
+            2,
+            "{reason}: the one retry with the reminder, no transient retry"
         );
+        assert_eq!(tag_line(&mem)["retry"]["result"], reason);
         assert!(
             mem.tag_item()
                 .is_none_or(|i| i.at.is_none() && i.auto.is_empty()),
@@ -551,7 +556,11 @@ async fn at_most_the_limits_of_the_purpose_per_call() {
 #[tokio::test]
 async fn empty_answer_is_a_completed_answer() {
     for text in ["<tags>", "<tags></tags>", "<tags>[]"] {
-        let (mem, client) = tagged(PROMPT, vec![Scripted::Text(text.into())]);
+        // Issue 577: the empty first answer earns the one retry with the reminder, which answers empty too.
+        let (mem, client) = tagged(
+            PROMPT,
+            vec![Scripted::Text(text.into()), Scripted::Text(text.into())],
+        );
         let r = op(&mem).await.unwrap();
         assert_eq!(r["tagged"], "written", "{text}");
         assert_eq!(r["tagReason"], "no_tags", "{text}");
@@ -566,21 +575,29 @@ async fn empty_answer_is_a_completed_answer() {
         // A second op is kept with no call.
         let again = op(&mem).await.unwrap();
         assert_eq!(again["tagged"], "kept");
-        assert_eq!(client.tag_requests().len(), 1);
+        assert_eq!(
+            client.tag_requests().len(),
+            2,
+            "the first call and the retry"
+        );
     }
 }
 
 #[tokio::test]
 async fn a_reply_the_judge_refuses_in_every_tag_is_an_empty_completed_answer() {
     // Outcome words, a status word, a generic word and a project the model may not write.
+    // Issue 577: the retry with the reminder proposes a refused tag again, so the empty result is stored.
     let (mem, _client) = tagged(
         PROMPT,
-        vec![Scripted::tags(&[
-            "topic:verified-login",
-            "topic:blocked",
-            "topic:testing",
-            "project:admin",
-        ])],
+        vec![
+            Scripted::tags(&[
+                "topic:verified-login",
+                "topic:blocked",
+                "topic:testing",
+                "project:admin",
+            ]),
+            Scripted::tags(&["project:admin"]),
+        ],
     );
     let r = op(&mem).await.unwrap();
     assert_eq!(r["tagged"], "written");
@@ -593,6 +610,10 @@ async fn a_reply_the_judge_refuses_in_every_tag_is_an_empty_completed_answer() {
         line["rejected"],
         json!({"generic": 1, "model_project": 1, "outcome_token": 1, "status_word": 1})
     );
+    assert_eq!(
+        line["retry"],
+        json!({"result": "no_tags", "callMs": line["retry"]["callMs"], "stopReason": "stop_sequence", "inputTokens": 454, "outputTokens": 22, "proposed": 1, "keptN": 0, "rejected": {"model_project": 1}})
+    );
 }
 
 #[tokio::test]
@@ -603,11 +624,8 @@ async fn model_failure_on_a_plain_run_writes_nothing() {
         Scripted::stop("max_tokens", "<tags>[\"topic:retry-logic\""),
         Scripted::Text("I cannot do that.".into()),
     ] {
-        let answers = if matches!(answer, Scripted::Http(..)) {
-            vec![answer.clone(), answer.clone()]
-        } else {
-            vec![answer.clone()]
-        };
+        // A transient fault is tried again; a reply refused as a whole earns the one retry with the reminder.
+        let answers = vec![answer.clone(), answer.clone()];
         let (mem, _client) = tagged(PROMPT, answers);
         let r = op(&mem).await.unwrap();
         assert_eq!(r["tagged"], "none", "{answer:?}");
@@ -1189,7 +1207,7 @@ async fn tag_failure_never_touches_the_name_and_the_reverse() {
         (
             "refusal",
             Box::new(|_: &Mem| {}),
-            vec![Scripted::stop("refusal", "")],
+            vec![Scripted::stop("refusal", ""), Scripted::stop("refusal", "")],
         ),
         (
             "timeout",
@@ -1221,7 +1239,10 @@ async fn tag_failure_never_touches_the_name_and_the_reverse() {
         (
             "judge rejection",
             Box::new(|_: &Mem| {}),
-            vec![Scripted::tags(&["topic:verified-login"])],
+            vec![
+                Scripted::tags(&["topic:verified-login"]),
+                Scripted::tags(&["topic:verified-login"]),
+            ],
         ),
     ];
     for (label, arrange, answers) in cases {

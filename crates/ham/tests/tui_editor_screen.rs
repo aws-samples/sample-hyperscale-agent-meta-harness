@@ -204,16 +204,13 @@ fn scratch(label: &str) -> std::path::PathBuf {
 
 #[test]
 fn an_editor_that_appends_a_line_returns_the_draft_with_that_line() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = scratch("append");
     let script = dir.join("append-editor.sh");
-    std::fs::write(
+    let line = crate::support::script::shell_command(
         &script,
         "#!/bin/sh\nprintf 'appended by the editor\\n' >> \"$1\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let editor = Editor::from_command(script.to_str().unwrap());
+    );
+    let editor = Editor::from_command(&line);
     let msg = run_editor_with(editor, "my draft", &dir, |cmd| cmd.status());
     let Msg::Edited(Ok(report)) = msg else {
         panic!("{msg:?}");

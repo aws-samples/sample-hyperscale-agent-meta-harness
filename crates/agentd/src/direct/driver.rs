@@ -2167,6 +2167,8 @@ impl Machine {
             run_s: self.started.elapsed().as_secs(),
             disk_full: inner.failover.stage.disk_full.clone(),
             decision: collector.hooks().asks_to_choose(),
+            // Issue 20: the error data of a full window, read as `classify_failure` reads it, whatever the error's text says.
+            window_stop: matches!(&raw.watched, Watched::Done(Err(e)) if crate::direct::retry::is_window_error(e)),
         }
     }
 

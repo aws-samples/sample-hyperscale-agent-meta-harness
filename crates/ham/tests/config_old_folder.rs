@@ -120,15 +120,16 @@ async fn the_edit_commands_refuse_before_they_open_an_editor() {
     let h = earlier_home("old-edit");
     let marker = h.root.join("editor-ran");
     let script = h.root.join("editor.sh");
-    std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script = crate::support::script::shell_command(
+        &script,
+        &format!("#!/bin/sh\ntouch {}\n", marker.display()),
+    );
     for args in [
         vec!["config", "edit"],
         vec!["rules", "edit"],
         vec!["engine", "cline", "edit"],
     ] {
-        let o = home::ham_env(&h, &args, &[("EDITOR", script.to_str().unwrap())]).await;
+        let o = home::ham_env(&h, &args, &[("EDITOR", script.as_str())]).await;
         assert_eq!(
             o.status.code(),
             Some(2),

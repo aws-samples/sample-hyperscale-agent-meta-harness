@@ -9,7 +9,6 @@ use crate::support;
 use ham_core::models::{ModelList, builtin_catalog};
 use ham_core::route_list::{ROUTES_GAP, profile_kind};
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
 use std::sync::Arc;
@@ -43,12 +42,11 @@ fn home(fake: &Fake, label: &str) -> PathBuf {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {}\n",
-            script.display(),
+            crate::support::script::shell_line(&script),
             REGION
         ),
     )

@@ -45,6 +45,26 @@ export const INTERFACE_ENDPOINT_SERVICES: readonly string[] = [
 ];
 
 /**
+ * The endpoint policy of every interface endpoint (issue 1166): only the stage's own roles, `arn:aws:iam::<account>:role/<prefix>-*`, may
+ * use the private links; credentials of another account, another stage or any other principal of the account are refused there (root
+ * invariant 2). `StringEquals` and `ArnLike` deny a request that lacks the key, so an unsigned request is refused too. The policy says
+ * who may use the link; each role's own IAM policy still says what it may do, so the actions stay `*`. Changing only PolicyDocument
+ * updates an endpoint in place; keep the logical ids.
+ */
+export function interfaceEndpointPolicy(account: string, prefix: string): Record<string, unknown> {
+  return {
+    Version: "2012-10-17",
+    Statement: [{
+      Sid: "StageRolesOnly", Effect: "Allow", Principal: "*", Action: "*", Resource: "*",
+      Condition: {
+        StringEquals: { "aws:PrincipalAccount": account },
+        ArnLike: { "aws:PrincipalArn": [`arn:aws:iam::${account}:role/${prefix}-*`] },
+      },
+    }],
+  };
+}
+
+/**
  * The home Regions a stage deploys in. The egress allowlist, the model catalog and the AgentCore session-storage policy are set
  * up for these Regions only; any other Region fails synth.
  */
@@ -298,6 +318,7 @@ export class NetworkStack extends Stack {
       const ep = new ec2.CfnVPCEndpoint(this, `Endpoint-${svc.replace(/\./g, "-")}`, {
         vpcId: vpc.ref, serviceName: `com.amazonaws.${this.region}.${svc}`, vpcEndpointType: "Interface",
         privateDnsEnabled: true, subnetIds: this.privateSubnetIds, securityGroupIds: [endpointSg.attrGroupId],
+        policyDocument: interfaceEndpointPolicy(this.account, cfg.prefix),
       });
       this.endpointIds.push(ep.ref);
       if (svc === "execute-api") this.executeApiEndpointId = ep.ref;

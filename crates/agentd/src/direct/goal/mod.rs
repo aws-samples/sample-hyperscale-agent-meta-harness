@@ -1084,6 +1084,12 @@ impl GoalHook {
         *lock(&self.own_starts)
     }
 
+    /// Issue 1390: the continues the loop sent with no change of the tree since, as the module's goal machine counts them (tests read it;
+    /// nothing of the product does).
+    pub fn continues_without_change(&self) -> u32 {
+        lock(&self.core).machine.kicks()
+    }
+
     /// The settings of this run: the request's `goal` member over the stage's, once `arm` has read the request.
     fn cfg(&self) -> &GoalSettings {
         self.effective.get().unwrap_or(&self.settings)
@@ -1773,8 +1779,10 @@ impl GoalHook {
         if let Some(vote) = self.helper_stall_vote(at, end) {
             return vote;
         }
-        // A module's interrupt (a user's message that cannot wait) is answered by that module; this one has no opinion.
+        // A module's interrupt (a user's message that cannot wait) is answered by that module; this one has no opinion. Issue 1390: the
+        // round that message ended, and the continues before it, count toward no brake for no change.
         if end.interrupted {
+            lock(&self.core).machine.person_interrupted(at);
             return TurnVote::Done;
         }
         // The loop the harness drives: this turn is a round, and the module asks again itself (`harness`).

@@ -26,7 +26,7 @@ import deploy_fakes  # noqa: E402
 import deploy_preflight as preflight  # noqa: E402
 
 SCRIPT = REPO / "scripts" / "deploy-preflight.sh"
-# A stand-in AWS CLI for the script test: it logs each call with its profile and answers the three reads from FAKE_AWS_ANSWERS ("<service> <operation>": JSON).
+# A stand-in AWS CLI for the script test: it logs each call with its profile and answers the reads from FAKE_AWS_ANSWERS ("<service> <operation>": JSON).
 FAKE_AWS = """#!{python}
 import json, os, sys
 args = sys.argv[1:]
@@ -285,6 +285,10 @@ class PreflightCase(unittest.TestCase):
             f"DEPLOY-PREFLIGHT PASS CALLER_ACCOUNT ACCOUNT_MATCH account={masked}",
             "DEPLOY-PREFLIGHT PASS AZ_MAPPING AZ_MAPPING_MATCH",
             "DEPLOY-PREFLIGHT PASS VPC_OVERLAP VPC_CLEAR",
+            "DEPLOY-PREFLIGHT PASS ADMIN_ROLE ADMIN_ROLE_PRESENT",
+            "DEPLOY-PREFLIGHT PASS CDK_BOOTSTRAP BOOTSTRAP_CURRENT",
+            "DEPLOY-PREFLIGHT PASS DEFAULT_MODEL MODEL_OFFERED",
+            "DEPLOY-PREFLIGHT PASS DOCKER DOCKER_ANSWERS",
             f"DEPLOY-PREFLIGHT READY stage=direct region=us-east-1 account={masked}",
         ])
         text = out.getvalue() + err.getvalue()
@@ -402,9 +406,15 @@ class ScriptCase(unittest.TestCase):
         if not fake.exists():
             fake.write_text(FAKE_AWS.format(python=sys.executable), encoding="utf-8")
             fake.chmod(0o755)
+        # Issue 551: a stand-in Docker that answers `docker info` (DEPLOY_DOCKER_BIN), so the script never reaches the machine's own Docker.
+        docker = tmp / "docker"
+        if not docker.exists():
+            docker.write_text("#!/bin/sh\n[ \"$*\" = info ] || exit 98\n", encoding="utf-8")
+            docker.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not _own_aws_variable(k)}
         env.update(HAMH_ACCOUNTS_FILE=str(accounts_fixture.write_accounts(tmp)), HAMH_AWS_PROFILE=accounts_fixture.ACTIVE["profile"],
-                   DEPLOY_AWS_BIN=str(fake), FAKE_AWS_LOG=str(tmp / "aws.log"), FAKE_AWS_ANSWERS=json.dumps(answers), PYTHONDONTWRITEBYTECODE="1")
+                   DEPLOY_AWS_BIN=str(fake), DEPLOY_DOCKER_BIN=str(docker), FAKE_AWS_LOG=str(tmp / "aws.log"), FAKE_AWS_ANSWERS=json.dumps(answers),
+                   PYTHONDONTWRITEBYTECODE="1")
         return subprocess.run(["bash", str(SCRIPT), "--stage", "direct"], capture_output=True, text=True, env=env, timeout=120)  # nosec B603: the script under test with an argument list, no shell; B607: bash looked up on PATH, as the scripts under test do
 
     def calls(self, tmp: Path) -> list[dict]:
@@ -413,10 +423,20 @@ class ScriptCase(unittest.TestCase):
 
     def test_b835_the_script_reads_the_selected_entry_and_says_ready(self) -> None:
         active = accounts_fixture.ACTIVE
+        default = next(r["id"] for r in json.loads((REPO / "engine" / "catalog" / "models.json").read_text(encoding="utf-8"))["models"]
+                       if "engine" not in r and r.get("default") is True)
+        profile = default.startswith(("us.", "global.", "eu.", "apac."))
+        model_read = (["bedrock", "get-inference-profile", "--inference-profile-identifier", default] if profile
+                      else ["bedrock", "get-foundation-model", "--model-identifier", default])
+        model_answer = ({"inferenceProfileId": default, "status": "ACTIVE"} if profile
+                        else {"modelDetails": {"modelId": default, "modelLifecycle": {"status": "ACTIVE"}}})
         answers = {
             "sts get-caller-identity": {"Account": active["account"], "Arn": f"arn:aws:sts::{active['account']}:assumed-role/Any/session"},
             "ec2 describe-availability-zones": {"AvailabilityZones": [{"ZoneName": "us-east-1b", "ZoneId": "use1-az1"}]},
             "ec2 describe-vpcs": {"Vpcs": [{"VpcId": "vpc-default", "CidrBlock": "172.31.0.0/16"}]},
+            "iam get-role": {"Role": {"RoleName": "Admin"}},
+            "ssm get-parameter": {"Parameter": {"Name": "/cdk-bootstrap/hnb659fds/version", "Value": "30"}},
+            " ".join(model_read[:2]): model_answer,
         }
         with tempfile.TemporaryDirectory(prefix="preflight-script-") as raw:
             tmp = Path(raw)
@@ -429,6 +449,9 @@ class ScriptCase(unittest.TestCase):
             ["sts", "get-caller-identity", "--region", "us-east-1", "--output", "json"],
             ["ec2", "describe-availability-zones", "--zone-names", "us-east-1b", "--region", "us-east-1", "--output", "json"],
             ["ec2", "describe-vpcs", "--region", "us-east-1", "--output", "json"],
+            ["iam", "get-role", "--role-name", "Admin", "--region", "us-east-1", "--output", "json"],
+            ["ssm", "get-parameter", "--name", "/cdk-bootstrap/hnb659fds/version", "--region", "us-east-1", "--output", "json"],
+            [*model_read, "--region", "us-east-1", "--output", "json"],
         ])
         self.assertEqual({c["profile"] for c in calls}, {active["profile"]})
         self.assertNotIn(active["account"], proc.stdout + proc.stderr)

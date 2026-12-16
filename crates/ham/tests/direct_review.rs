@@ -11,7 +11,6 @@ use ham_core::rules::{REVIEW_NAME, default_review_file};
 use harness_protocol::direct::DEFAULT_REVIEW_PROMPT;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use support::{AKID, Fake, SECRET, TOKEN};
@@ -35,10 +34,12 @@ impl Home {
         self.root.join(".config/ham/rules")
     }
     fn script(&self, name: &str, body: &str) -> PathBuf {
+        // An editor line `sh '<path>'`: ham runs the editor with `sh -c`, so the script is read, never executed.
         let p = self.root.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        p
+        PathBuf::from(crate::support::script::shell_command(
+            &p,
+            &format!("#!/bin/sh\n{body}\n"),
+        ))
     }
 }
 
@@ -63,12 +64,11 @@ fn home(fake: &Fake, label: &str) -> Home {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {}\n",
-            script.display(),
+            crate::support::script::shell_line(&script),
             support::REGION
         ),
     )

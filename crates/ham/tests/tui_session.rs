@@ -80,6 +80,7 @@ fn every_combination() -> Vec<Modes> {
             paste: b & 4 != 0,
             focus: b & 8 != 0,
             mouse: b & 16 != 0,
+            keyboard: false,
         })
         .collect()
 }
@@ -170,6 +171,7 @@ fn restore_leaves_the_cursor_visible_even_when_nothing_else_was_on() {
         paste: false,
         focus: false,
         mouse: false,
+        keyboard: false,
     };
     assert!(String::from_utf8_lossy(&restore(&nothing)).contains("\x1b[?25h"));
     assert!(String::from_utf8_lossy(&restore(&Modes::tui(true))).contains("\x1b[?25h"));

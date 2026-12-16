@@ -70,8 +70,7 @@ fn source(root: &Path, version: &str) -> (String, String) {
     )
     .unwrap();
     let setup = repo.join("setup.sh");
-    std::fs::write(&setup, SETUP).unwrap();
-    std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::support::script::executable(&setup, SETUP);
     git(&repo, &["add", "."]);
     git(
         &repo,
@@ -134,12 +133,11 @@ impl Caller {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(
             c.root.join("aws-config"),
             format!(
                 "[profile ham-test]\ncredential_process = {}\nregion = {REGION}\n",
-                script.display()
+                crate::support::script::shell_line(&script)
             ),
         )
         .unwrap();
@@ -214,16 +212,14 @@ impl Caller {
         let tools = self.root.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
         let git = tools.join("git");
-        std::fs::write(
+        crate::support::script::executable(
             &git,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
                 log.display(),
                 on_path("git").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         format!(
             "{}:{}",
             tools.display(),
@@ -708,17 +704,15 @@ async fn i1298_the_look_folder_under_the_temporary_folder_is_private() {
     let tools = c.root.join("tools-mode");
     std::fs::create_dir_all(&tools).unwrap();
     let git = tools.join("git");
-    std::fs::write(
+    crate::support::script::executable(
         &git,
-        format!(
+        &format!(
             "#!/bin/sh\n\"{}\" \"$@\" || exit $?\nfor arg in \"$@\"; do\n  [ \"$arg\" = clone ] || continue\n  for d in \"{}\"/.ham-update-*; do stat -c '%a' \"$d\" >> \"{}\"; done\ndone\n",
             on_path("git").display(),
             c.tmp.display(),
             seen.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path = format!(
         "{}:{}",
         tools.display(),

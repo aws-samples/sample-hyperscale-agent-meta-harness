@@ -89,6 +89,9 @@
 //! start; it adds no member to a request.
 //! The row `run.watch_session` (issue 1304) names the watch session every run the client starts joins at acceptance: a start, `ham continue`
 //! and a follow-up of the terminal app send it as `watchSession` (protocol 1.82.0) unless `--session` names another; unset sends no member.
+//! The row `ui.keyboard_enhancement` is the switch of the question the terminal app asks the terminal at start: on,
+//! a terminal that reports support for the keyboard enhancement flags gets flag 1 pushed for the session (`tui::session`); `false` asks
+//! nothing. It is on unless the file says `false`, applies at the next start and rides in no request.
 //!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
@@ -205,11 +208,12 @@ pub enum Key {
     RunDeliveryWorkflowFiles,
     RunSilenceMinutes,
     EnginePreview,
+    UiKeyboardEnhancement,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 73] = [
+    pub const ALL: [Key; 74] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -283,6 +287,7 @@ impl Key {
         Key::RunDeliveryWorkflowFiles,
         Key::RunSilenceMinutes,
         Key::EnginePreview,
+        Key::UiKeyboardEnhancement,
     ];
 
     /// The row of this key.
@@ -399,6 +404,12 @@ impl Key {
             Key::UiMascotMotion => {
                 Slot::Bool(&mut cfg.ui.get_or_insert_with(UiTable::default).mascot_motion)
             }
+            Key::UiKeyboardEnhancement => Slot::Bool(
+                &mut cfg
+                    .ui
+                    .get_or_insert_with(UiTable::default)
+                    .keyboard_enhancement,
+            ),
             Key::RunMaxRunHours => {
                 Slot::Number(&mut cfg.run.get_or_insert_with(RunTable::default).max_run_hours)
             }
@@ -918,7 +929,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 73] = [
+pub static ROWS: [Row; 74] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -2122,6 +2133,21 @@ pub static ROWS: [Row; 73] = [
             Kind::Engines,
             "Preview engines",
             "Engines on their way that you may choose before they are generally available: the ids of the engines the /engines panel says are not available yet, separated by commas. A listed engine can be chosen with --engine, default_engine, /engine and the Engine box of the New run screen, and every start on it says it is a preview. Unset, such an engine is refused. The setting never turns on an engine that is not on its way, and the stage's default engine never turns one on.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        applies: Applies::Restart,
+        since: 1,
+        group: Group::Interface,
+        ..row(
+            Key::UiKeyboardEnhancement,
+            ("ui", "keyboard_enhancement"),
+            "ui.keyboard_enhancement",
+            Kind::Bool,
+            "Keyboard flags",
+            "Ask the terminal at start whether it supports the keyboard enhancement flags, and turn on the first of them where it does: Shift-Enter then adds a line and Alt-Enter sends the whole box as typed, with no setting in the terminal. The flag is turned off again on every exit ham handles. A terminal that answers neither question delays the start by up to 2 seconds. Elsewhere Ctrl-J adds a line, as before. false asks nothing.",
         )
     },
 ];

@@ -13,7 +13,6 @@ use harness_protocol::direct::{
 };
 use serde_json::{Value, json};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use support::{AKID, Fake, REGION, SECRET, TOKEN};
@@ -174,12 +173,11 @@ fn home(fake: &Fake, label: &str) -> Home {
         format!("#!/bin/sh\necho '{{\"Version\": 1, \"AccessKeyId\": \"{AKID}\", \"SecretAccessKey\": \"{SECRET}\", \"SessionToken\": \"{TOKEN}\", \"Expiration\": \"2099-01-01T00:00:00Z\"}}'\n"),
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         h.root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {}\n",
-            script.display(),
+            crate::support::script::shell_line(&script),
             REGION
         ),
     )

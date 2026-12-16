@@ -39,7 +39,7 @@ Owned by the root contract. Each crate's `AGENTS.md` owns its local rules.
   That tick is the one bound it has left: a look whose git work takes about 30 s or more misses it (`agentd/AGENTS.md` has the numbers). Without a row, 300 runs of it with 16 at a time passed on a calm disk, and 300 more
   when every git call waited 0.45 s. A row is not free: it holds every test thread for the length of its test. With the priority the test runs at the start of the run, when no test is in flight; in its place in the list it
   also waited for every test in flight while no other test could start, and the four rows then added about a third to the length of a full run of the workspace's tests. Add one only for a test that failed a first pass
-  beside the other tests and passed alone. The note stands here and not in the agentd crate because every file of that crate is an input of the worker image key.
+  beside the other tests and passed alone. The note stands here and not in the agentd crate because every file of that crate outside its `tests/` folder is an input of the worker image key.
 - A test that holds a cost under a multiple of the noise which its own run measures gets such a row as well: the other tests of a run make that noise
   larger, so beside them the bound is wider than alone and a cost that the test catches alone passes. The cost test of the first process,
   `b883_cost_a_turn_behind_process_1_against_process_1_serving_itself` of `agentd/tests/b883_first_process.rs`, held a turn under 20.6 to 27.7 ms alone

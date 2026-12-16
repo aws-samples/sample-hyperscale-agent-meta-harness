@@ -303,24 +303,19 @@ async fn the_users_own_git_configuration_and_ssh_are_used() {
     // to reach and serves receive-pack from the local repository.
     let ssh = h.root.join("ssh-stand-in.sh");
     let record = h.root.join("ssh-record.txt");
-    std::fs::write(
+    let ssh_command = crate::support::script::shell_command(
         &ssh,
-        format!(
+        &format!(
             "#!/bin/sh\nfor last; do :; done\necho \"$@\" >> '{}'\ncase \"$last\" in\n  git-receive-pack\\ *) eval exec git receive-pack \"${{last#git-receive-pack }}\" ;;\nesac\nexit 1\n",
             record.display()
         ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     let ssh_url = format!("ssh://git@git.example.test{}", remote.display());
     let o = ham_in(
         &h,
         &h.root,
         &["push", &run, &ssh_url, "--branch", "via-ssh"],
-        &[("GIT_SSH_COMMAND", ssh.to_str().unwrap())],
+        &[("GIT_SSH_COMMAND", ssh_command.as_str())],
     )
     .await;
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));

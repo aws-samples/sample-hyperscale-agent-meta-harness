@@ -128,10 +128,9 @@ fn i1355_the_settings_row_has_its_wire_member_and_flag() {
     }
 }
 
-/// The registry holds 72 client keys: issue 1319's `run.delivery_workflow_files` is the 71st and this key the 72nd, the last.
 #[test]
 fn i1355_the_key_is_the_72nd_after_the_workflow_files_key() {
-    assert_eq!(Key::ALL.len(), 73);
+    assert_eq!(Key::ALL.len(), 74);
     assert_eq!(Key::ALL[70], Key::RunDeliveryWorkflowFiles);
     assert_eq!(Key::ALL.get(71).copied(), Key::lookup(KEY));
     assert_eq!(ham_core::config::KEYS.get(71).copied(), Some((KEY, KEY)));

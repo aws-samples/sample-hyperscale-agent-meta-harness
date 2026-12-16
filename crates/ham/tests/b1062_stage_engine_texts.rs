@@ -237,21 +237,19 @@ async fn b1062_the_message_box_asks_no_stage_when_its_config_names_an_engine() {
 
 /// Puts a counter in front of the profile's `credential_process`: each run of it adds a line to the file this returns.
 fn count_credential_runs(h: &Home) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let real = h.root.join("creds-real.sh");
     std::fs::rename(h.root.join("creds.sh"), &real).unwrap();
     let calls = h.root.join("creds-calls");
     let wrapper = h.root.join("creds.sh");
-    std::fs::write(
+    // The profile runs `sh '<creds.sh>'`, so the wrapper is read by sh and runs the real script the same way.
+    crate::support::script::shell_command(
         &wrapper,
-        format!(
-            "#!/bin/sh\necho run >> '{}'\nexec '{}'\n",
+        &format!(
+            "#!/bin/sh\necho run >> '{}'\nexec sh '{}'\n",
             calls.display(),
             real.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     calls
 }
 
@@ -324,21 +322,15 @@ async fn b1062_a_rule_error_that_names_no_engine_asks_no_stage() {
 /// file named `AGENTS.md` (the refusal) names the stage's engine twice with one read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b1062_a_rules_command_that_prints_both_texts_asks_the_stage_once() {
-    use std::os::unix::fs::PermissionsExt;
     let fake = opencode_stage().await;
     let h = home(&fake, "b1062-both-texts");
     let rules = h.config.join("ham/rules");
     std::fs::create_dir_all(&rules).unwrap();
     std::fs::write(rules.join("AGENTS.md"), "# my rules\n").unwrap();
     let editor = h.root.join("editor.sh");
-    std::fs::write(&editor, "#!/bin/sh\nprintf '# mine\\n' > \"$1\"\n").unwrap();
-    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let o = ham_env(
-        &h,
-        &["rules", "edit"],
-        &[("EDITOR", editor.to_str().unwrap())],
-    )
-    .await;
+    let editor =
+        crate::support::script::shell_command(&editor, "#!/bin/sh\nprintf '# mine\\n' > \"$1\"\n");
+    let o = ham_env(&h, &["rules", "edit"], &[("EDITOR", editor.as_str())]).await;
     assert_eq!(o.status.code(), Some(1), "{}", text(&o.stdout));
     assert!(
         text(&o.stdout).lines().any(|l| l.ends_with(NUDGE_OPENCODE)),

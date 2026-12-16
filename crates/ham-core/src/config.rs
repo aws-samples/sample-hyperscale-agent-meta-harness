@@ -392,6 +392,10 @@ pub struct UiTable {
     /// on unless this says `false`; `HAMH_NO_SIGNED_LINKS=1` turns it off whatever the file says. `ham link` prints the whole link either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_links: Option<bool>,
+    /// Issue 454: whether the terminal app asks the terminal at start for the keyboard enhancement flags and pushes flag 1 where it reports
+    /// support; on unless this says `false`, which sends no question. No flag and no environment variable take part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard_enhancement: Option<bool>,
 }
 
 /// The keys of `[engine]`.
@@ -519,7 +523,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 73] = [
+pub const KEYS: [(&str, &str); 74] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -599,6 +603,7 @@ pub const KEYS: [(&str, &str); 73] = [
     ("run.delivery_workflow_files", "run.delivery_workflow_files"),
     ("run.silence_minutes", "run.silence_minutes"),
     ("engine.preview", "engine.preview"),
+    ("ui.keyboard_enhancement", "ui.keyboard_enhancement"),
 ];
 
 /// The default of `run.runway_ask_hours` (issue 1264): `ham runs` asks for more work when the runway is below 24 hours.
@@ -937,6 +942,15 @@ pub fn mascot_motion_on(cfg: &Config) -> bool {
     cfg.ui
         .as_ref()
         .and_then(|u| u.mascot_motion)
+        .unwrap_or(true)
+}
+
+/// Whether the terminal session asks the terminal for the keyboard enhancement flags: on unless `ui.keyboard_enhancement` says
+/// `false`. No flag and no environment variable take part.
+pub fn keyboard_enhancement_on(cfg: &Config) -> bool {
+    cfg.ui
+        .as_ref()
+        .and_then(|u| u.keyboard_enhancement)
         .unwrap_or(true)
 }
 

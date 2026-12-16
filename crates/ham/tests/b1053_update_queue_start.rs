@@ -333,13 +333,11 @@ fn cli_home(fake: &Fake, label: &str) -> PathBuf {
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {REGION}\n",
-            script.display()
+            crate::support::script::shell_line(&script)
         ),
     )
     .unwrap();

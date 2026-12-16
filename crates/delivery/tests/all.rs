@@ -115,6 +115,8 @@ mod i1344_earlier_messages;
 
 mod i1373_evidence_no_report;
 
+mod i301_lockfile_proxy_urls;
+
 mod i1357_gateway_read_refusals;
 
 mod i158_manifest_links;

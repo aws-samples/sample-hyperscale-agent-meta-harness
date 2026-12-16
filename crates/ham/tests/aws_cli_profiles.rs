@@ -101,22 +101,15 @@ fn home(fake: &Fake, aws_profile: Option<&str>, extra: &str) -> Home {
     h
 }
 
-fn make_executable(path: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 /// Installs a stand-in `aws` at `dir/name` with this script body; every call appends its arguments to `<root>/<log>`.
 fn script_at(h: &Home, dir: &std::path::Path, name: &str, log: &str, body: &str) {
     let root = h.root.display();
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join(name);
-    std::fs::write(
+    crate::support::script::executable(
         &path,
-        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{root}/{log}'\n{body}\n"),
-    )
-    .unwrap();
-    make_executable(&path);
+        &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{root}/{log}'\n{body}\n"),
+    );
 }
 
 /// The standard stand-in `aws` on `PATH`: it refuses any arguments but those for `profile` (exit 252), then prints `stdout` and `stderr`

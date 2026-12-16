@@ -18,6 +18,11 @@
 //!    makes the vocabulary (it is optional: a failure means `(none yet)`), and the model is asked with the shared excerpt.
 //! 5. `ham_core::runtag::judge::judge_reply` checks the whole reply and then each tag. A reply that fails as a whole keeps nothing and is
 //!    never cleaned; a reply that passes is an answer even when every tag was refused.
+//!    Issue 577: when the first reply leaves no accepted tag (an empty list, every tag refused, or the whole reply refused), the model is
+//!    asked once more with `judge::retry_request` (the first user turn plus `judge::RETRY_REMINDER`), judged the same way. The retry is the
+//!    second of the purpose's attempts, so it runs only when the first reply came on the first attempt, and only while the branch's limit
+//!    still holds one attempt and [`RETRY_WRITE_MARGIN`]. Its tags are stored with `judge::RETRY_PROMPT_VERSION` when the judge keeps one;
+//!    a retry that fails, times out or keeps none leaves the first reply's result, stored as before.
 //! 6. The automatic list is the model's kept tags, then the parent's automatic tags, up to six, none of them on an off list.
 //! 7. One conditional write stores the list and the marker. The marker means "the automatic step finished"; `runTagsVer` is present only
 //!    when the model answered. A model failure on a plain run writes nothing, so a later catch-up can fill the run.
@@ -144,6 +149,23 @@ struct JudgeFacts {
     rejected: BTreeMap<&'static str, usize>,
 }
 
+/// Issue 577: what the one retry with the reminder gave, for the log member `retry`. Counts and fixed words only.
+#[derive(Clone, Debug)]
+struct RetryFacts {
+    /// `tags` (the judge kept at least one tag, which is stored), `no_tags` (the reply parsed and no tag was kept), a fault code of the
+    /// model (`timeout`, `throttle`, ...) or the reason the judge refused the whole reply (`bad_json`, `stop_refusal`, ...).
+    result: &'static str,
+    call_ms: u64,
+    /// The stop reason and the token counts of the retry's reply, when it got one (the first call's are the line's own members).
+    reply: Option<(String, u64, u64)>,
+    /// The judged reply when it parsed.
+    judged: Option<JudgeFacts>,
+}
+
+/// Issue 577: the time the retry must leave for the write of the marker inside [`TagBudget::total`], besides one attempt. A retry that
+/// cannot fit both is not started, so the branch's limit never cuts the write of the first reply's result.
+const RETRY_WRITE_MARGIN: Duration = Duration::from_secs(1);
+
 /// What happened, for the op's answer and for the log line.
 #[derive(Clone, Debug)]
 pub struct TagReport {
@@ -157,6 +179,8 @@ pub struct TagReport {
     age_s: Option<u64>,
     vocab: Option<VocabFacts>,
     judged: Option<JudgeFacts>,
+    /// Issue 577: the retry with the reminder, when it ran.
+    retry: Option<RetryFacts>,
     /// The copy of the parent's lists was stored, so the follow-up holds something even when the rest of the branch fails.
     wrote_inherit: bool,
 }
@@ -174,6 +198,7 @@ impl TagReport {
             age_s: None,
             vocab: None,
             judged: None,
+            retry: None,
             wrote_inherit: false,
         }
     }
@@ -251,6 +276,22 @@ impl TagReport {
             m.insert("reused".into(), json!(j.reused));
             m.insert("new".into(), json!(j.new));
             m.insert("rejected".into(), json!(j.rejected));
+        }
+        if let Some(r) = &self.retry {
+            let mut retry = Map::new();
+            retry.insert("result".into(), json!(r.result));
+            retry.insert("callMs".into(), json!(r.call_ms));
+            if let Some((stop, input, output)) = &r.reply {
+                retry.insert("stopReason".into(), json!(stop));
+                retry.insert("inputTokens".into(), json!(input));
+                retry.insert("outputTokens".into(), json!(output));
+            }
+            if let Some(j) = &r.judged {
+                retry.insert("proposed".into(), json!(j.proposed));
+                retry.insert("keptN".into(), json!(j.kept));
+                retry.insert("rejected".into(), json!(j.rejected));
+            }
+            m.insert("retry".into(), Value::Object(retry));
         }
         Value::Object(m).to_string()
     }
@@ -342,6 +383,96 @@ async fn ask(
     }
 }
 
+/// The judge's verdict on one reply: the kept tags and their facts, or the reason code that refuses the whole reply.
+fn judge_answer(
+    reply: &UtilityReply,
+    vocab: &Vocabulary,
+    off: &[String],
+    escaped_excerpt: &str,
+) -> Result<(Vec<String>, JudgeFacts), &'static str> {
+    let proposed = read_reply(&reply.stop_reason, &reply.text).map_err(|r| r.as_str())?;
+    let judged = judge_reply(&reply.stop_reason, &reply.text, vocab, off, escaped_excerpt);
+    let reused = judged
+        .kept
+        .iter()
+        .filter(|t| vocab.keys.contains_key(&key_of(t)))
+        .count();
+    let mut rejected: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for reason in &judged.rejects {
+        *rejected.entry(reason.as_str()).or_default() += 1;
+    }
+    let facts = JudgeFacts {
+        proposed: proposed.len(),
+        kept: judged.kept.len(),
+        reused,
+        new: judged.kept.len() - reused,
+        rejected,
+    };
+    Ok((judged.kept, facts))
+}
+
+/// Issue 577: the one retry with the reminder. One call within one attempt's limit and no try after it (it is the purpose's last
+/// attempt), judged like the first reply. The kept tags come back only when the judge kept at least one.
+async fn ask_again<S>(
+    deps: &TagDeps<'_, S>,
+    body: &Value,
+    budget: &TagBudget,
+    vocab: &Vocabulary,
+    off: &[String],
+    escaped_excerpt: &str,
+) -> (RetryFacts, Option<Vec<String>>) {
+    let started = Instant::now();
+    let call = UtilityCall {
+        route: &deps.model.id,
+        region: &deps.model.region,
+        body,
+        timeout: budget.attempt,
+    };
+    let result = match tokio::time::timeout(budget.attempt, deps.client.converse(&call)).await {
+        Ok(r) => r,
+        Err(_) => Err(UtilityFault::Timeout),
+    };
+    let call_ms = millis(started.elapsed());
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(fault) => {
+            let facts = RetryFacts {
+                result: fault.code(),
+                call_ms,
+                reply: None,
+                judged: None,
+            };
+            return (facts, None);
+        }
+    };
+    let facts_of_reply = Some((
+        reply.stop_reason.clone(),
+        reply.input_tokens,
+        reply.output_tokens,
+    ));
+    match judge_answer(&reply, vocab, off, escaped_excerpt) {
+        Err(reason) => {
+            let facts = RetryFacts {
+                result: reason,
+                call_ms,
+                reply: facts_of_reply,
+                judged: None,
+            };
+            (facts, None)
+        }
+        Ok((kept, judged)) => {
+            let any = !kept.is_empty();
+            let facts = RetryFacts {
+                result: if any { "tags" } else { why::NO_TAGS },
+                call_ms,
+                reply: facts_of_reply,
+                judged: Some(judged),
+            };
+            (facts, any.then_some(kept))
+        }
+    }
+}
+
 /// Runs the tag branch for `run` and says what happened. Never fails, never waits past [`TagBudget::total`].
 pub async fn tag_run<S: Store>(
     deps: &TagDeps<'_, S>,
@@ -377,6 +508,7 @@ async fn flow<S: Store>(
     budget: &TagBudget,
     rep: &mut TagReport,
 ) {
+    let began = Instant::now();
     let store = deps.store;
 
     // The marker and the person's removals. A marker ends the branch.
@@ -434,6 +566,7 @@ async fn flow<S: Store>(
     // The model: why there is no answer is a reason code; an answer is the judged tags.
     let mut no_answer: &'static str = why::SHORT_PROMPT;
     let mut answer: Option<Vec<String>> = None;
+    let mut version = judge::PROMPT_VERSION;
     let mut vocab_ok = true;
     if !is_short(excerpt) {
         let (vocab, ok, facts) = read_vocabulary(deps, run, budget).await;
@@ -457,33 +590,38 @@ async fn flow<S: Store>(
                             reply.input_tokens,
                             reply.output_tokens,
                         ));
-                        match read_reply(&reply.stop_reason, &reply.text) {
-                            Err(reason) => no_answer = reason.as_str(),
-                            Ok(proposed) => {
-                                let judged = judge_reply(
-                                    &reply.stop_reason,
-                                    &reply.text,
-                                    &vocab,
-                                    &off,
-                                    &excerpt.escaped,
-                                );
-                                let reused = judged
-                                    .kept
-                                    .iter()
-                                    .filter(|t| vocab.keys.contains_key(&key_of(t)))
-                                    .count();
-                                let mut rejected: BTreeMap<&'static str, usize> = BTreeMap::new();
-                                for reason in &judged.rejects {
-                                    *rejected.entry(reason.as_str()).or_default() += 1;
-                                }
-                                rep.judged = Some(JudgeFacts {
-                                    proposed: proposed.len(),
-                                    kept: judged.kept.len(),
-                                    reused,
-                                    new: judged.kept.len() - reused,
-                                    rejected,
-                                });
-                                answer = Some(judged.kept);
+                        match judge_answer(&reply, &vocab, &off, &excerpt.escaped) {
+                            Err(reason) => no_answer = reason,
+                            Ok((kept, facts)) => {
+                                rep.judged = Some(facts);
+                                answer = Some(kept);
+                            }
+                        }
+                        // Issue 577: a reply that left no accepted tag earns one more request with the reminder, as the second of the
+                        // purpose's attempts and only with time left for it and the write. Its tags replace the first result only when
+                        // the judge keeps one; otherwise the first reply's result is stored as before.
+                        let none_kept = answer.as_ref().is_none_or(Vec::is_empty);
+                        let time_left = budget.total.saturating_sub(began.elapsed());
+                        if none_kept
+                            && rep.attempts < budget.attempts
+                            && time_left >= budget.attempt + RETRY_WRITE_MARGIN
+                            && let Ok(retry_body) =
+                                judge::retry_request(&extra, &vocab, &excerpt.escaped)
+                        {
+                            rep.attempts += 1;
+                            let (facts, kept) = ask_again(
+                                deps,
+                                &retry_body,
+                                budget,
+                                &vocab,
+                                &off,
+                                &excerpt.escaped,
+                            )
+                            .await;
+                            rep.retry = Some(facts);
+                            if let Some(kept) = kept {
+                                answer = Some(kept);
+                                version = judge::RETRY_PROMPT_VERSION;
                             }
                         }
                     }
@@ -500,7 +638,7 @@ async fn flow<S: Store>(
         let tags = composed.tags;
         let answered = Answered {
             route: &deps.model.id,
-            version: judge::PROMPT_VERSION,
+            version,
         };
         let stored = retry_once(budget, || {
             store.put_run_tags_auto(run, &tags, &composed.carried, &at, Some(answered))

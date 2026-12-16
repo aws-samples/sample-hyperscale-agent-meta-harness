@@ -2,14 +2,15 @@
 
 - source_tree: SHA-256 over the git tree hashes of the deployable paths at HEAD.
 - image_key: SHA-256 over the git hashes of what goes into a worker image (agentd's local crate
-  closure, the Cargo files, accounts.json,
+  closure without each crate's top-level tests/ folder, the Cargo files, accounts.json,
   engine/ except engine/catalog/ and engine/policy/, the image sources, images/tools (the pinned tool installers
   the image runs) and images/services, the native services installer).
   deploy.sh tags the image `in-<key>`, so a commit that leaves those inputs alone reuses the image
   and keeps imageDigest. The image never reads engine/catalog/ (the published model catalog) or
-  engine/policy/ (the engine-policy versions agentd reads from the table).
+  engine/policy/ (the engine-policy versions agentd reads from the table), and the release build reads no
+  file under a crate's tests/, so a tests-only commit keeps the key; `image_excluded` names those paths.
 - worker_image_key: `image_key` over the crate closure of the worker binary (agentd), exactly the key deploy.py
-  tags the worker image with. Any function here takes a tree-ish `rev` (default HEAD), so scripts/image-key-guard.sh can pin
+  tags the worker image with (deploy.py's image_tag calls `image_key`). Any function here takes a tree-ish `rev` (default HEAD), so scripts/image-key-guard.sh can pin
   the tree a commit is about to make.
 - image_digest: SHA-256 over the sorted image digests the live endpoints serve plus the lock SHA-256.
 - deployment_digest: SHA-256 over sourceTree, those image digests, the lock SHA-256, the ASL
@@ -38,6 +39,9 @@ IMAGE_PATHS = ("Cargo.toml", "Cargo.lock", "accounts.json", "engine", "images/wo
                "images/codebuild/worker-python.yml", "images/services", "images/tools", "fixtures/cheat-suite",
                "scripts/lib/agentd_build.py", "rust-toolchain.toml", "LICENSE", "NOTICE")
 IMAGE_EXCLUDED = ("engine/catalog", "engine/policy")
+# The folder of a crate that holds its integration tests (cargo's `tests/`); `image_excluded` leaves it out of
+# every image key. The crate's other files (src/, Cargo.toml, build.rs, examples/, AGENTS.md) stay in.
+CRATE_TESTS = "tests"
 
 
 def _tree(root: Path, path: str, rev: str = "HEAD") -> str:
@@ -94,8 +98,20 @@ def local_crate_closure(metadata: dict, package: str) -> list[str]:
     return sorted(d[len(root):] if d.startswith(root) else d for d in dirs)
 
 
-def image_key(root: Path, crate_dirs: list[str], rev: str = "HEAD") -> str:
-    return _hash_paths(root, [*sorted(crate_dirs), *_without(root, IMAGE_PATHS, IMAGE_EXCLUDED, rev)], rev)
+def image_excluded(crate_dirs) -> tuple[str, ...]:
+    """The paths an image key leaves out: IMAGE_EXCLUDED and the top-level `tests` folder of each crate
+    directory."""
+    return (*IMAGE_EXCLUDED, *(f"{d}/{CRATE_TESTS}" for d in sorted(crate_dirs)))
+
+
+def image_key(root: Path, crate_dirs: list[str], rev: str = "HEAD", paths=IMAGE_PATHS) -> str:
+    """The key of an image built from `crate_dirs` and `paths` at tree-ish `rev`, without `image_excluded`.
+    The one definition: worker_image_key and deploy.py's image tags call it."""
+    crates = sorted(crate_dirs)
+    excluded = image_excluded(crates)
+    # A crate the tree lacks has no children to split into: it stays one entry (`<dir>:none`), so its absence is an input.
+    parts = [p for c in crates for p in (_without(root, [c], excluded, rev) if _tree(root, c, rev) != "none" else [c])]
+    return _hash_paths(root, [*parts, *_without(root, paths, excluded, rev)], rev)
 
 
 # The cargo packages whose binaries the worker image carries.

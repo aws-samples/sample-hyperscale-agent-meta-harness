@@ -16,7 +16,6 @@ use ham::config_cmd::name_drift;
 use ham_core::models::{ModelList, ModelRow, builtin, builtin_catalog};
 use harness_protocol::common::Engine;
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
 use std::sync::Arc;
@@ -80,12 +79,11 @@ fn home(fake: &Fake, label: &str) -> PathBuf {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {}\n",
-            script.display(),
+            crate::support::script::shell_line(&script),
             REGION
         ),
     )

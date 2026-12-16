@@ -10,7 +10,7 @@ use ham_core::pack;
 use harness_protocol::direct::{check_skills, skill_sha256};
 use harness_protocol::store::s3;
 use serde_json::Value;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use support::{AKID, Fake, SECRET, TOKEN};
@@ -48,12 +48,11 @@ fn home(fake: &Fake, label: &str) -> Home {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {}\n",
-            script.display(),
+            crate::support::script::shell_line(&script),
             support::REGION
         ),
     )

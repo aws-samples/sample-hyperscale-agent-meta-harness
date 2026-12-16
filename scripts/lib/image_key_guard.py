@@ -1,10 +1,8 @@
 """The worker image key guard: implementation of scripts/image-key-guard.sh.
 
-The worker image is tagged `in-<key>`; the key hashes agentd's crate closure, the Cargo files,
-accounts.json, engine/ outside engine/catalog and engine/policy, and the image sources
-(digests.worker_image_key, the same value deploy.py tags the image with). The guard compares the
-key of a tree with the pin in engine/policy/image-key.pin (outside the key, so updating the pin
-never moves it) and fails when they differ.
+The worker image is tagged `in-<key>`; the key hashes agentd's crate closure, the Cargo files, accounts.json, engine/ outside engine/catalog
+and engine/policy, and the image sources (digests.worker_image_key, the same value deploy.py tags the image with). The guard compares the
+key of a tree with the pin in engine/policy/image-key.pin (outside the key, so updating the pin never moves it) and fails when they differ.
 
 usage: image_key_guard.py [--root DIR] [--staged] [--update]
 

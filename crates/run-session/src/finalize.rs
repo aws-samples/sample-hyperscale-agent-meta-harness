@@ -4,7 +4,8 @@
 //! `outcome` and `label` of `run.completed`. A run that Cline stopped itself halfway (the mistake limit, a refusal)
 //! still ends `complete` with a label that says so, because the zip and the pull request exist; a run that stopped at its
 //! time limit is `paused`, and one that lost its progress, that the model provider stopped, or that the goal loop stopped for no progress
-//! with no file changed outside the run's records is `stalled` ([`run_stop`]).
+//! while its goal was not done, or for `round-no-progress` after its goal module switched itself off once its round watch had started (issue 1390:
+//! whatever files it changed), is `stalled` ([`run_stop`]).
 //! A run is `blocked` only when nothing could be delivered.
 
 use crate::compute::Compute;
@@ -17,8 +18,8 @@ use crate::slices::EndReason;
 use dispatcher::endpoints::session_qualifier;
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{
-    DIRECT_AGENT_ID, DirectOutcome, HARNESS_STOP_PREFIX, HeadSource, MAX_DIRECT_DETAIL_CHARS,
-    head_chars, shown_path,
+    DIRECT_AGENT_ID, DirectGoalStop, DirectOutcome, GOAL_NO_PROGRESS_RULES, HARNESS_STOP_PREFIX,
+    HeadSource, MAX_DIRECT_DETAIL_CHARS, head_chars, shown_path,
 };
 use harness_protocol::goal::{GoalStatus, ResumeMode};
 use harness_protocol::orchestration::DeliveryReadyPayload;
@@ -90,11 +91,34 @@ fn unfinished_claim_sentence(plan: &PlannedDelivery) -> String {
     }
 }
 
+/// Issue 1390: the sentence of the `no_progress` reason of a stop for no progress: the rule, what the stop left outside the run's records
+/// (no file, how many files, which are delivered, or that they could not be counted), and the plan's clause of the goal loop's rounds and
+/// the engine's last line when there is one ([`PlannedDelivery::rounds_clause`]). The clause is bounded where it is built (3 round words of
+/// at most 32 characters and a quote of at most 200), so the reason stays well within [`MAX_DIRECT_DETAIL_CHARS`]; the cut below only
+/// guards a plan made by another build.
+fn no_progress_sentence(stop: &DirectGoalStop, rounds: Option<&str>, engine_name: &str) -> String {
+    let left = match stop.work_files {
+        Some(0) => "no file changed outside the run's records".to_string(),
+        Some(1) => "1 file changed outside the run's records and is delivered".to_string(),
+        Some(n) => format!("{n} files changed outside the run's records and are delivered"),
+        None => "the files changed outside the run's records could not be counted".to_string(),
+    };
+    let sentence = format!(
+        "the harness ended the run because {engine_name} made no progress (rule {}), and {left}",
+        stop.rule
+    );
+    let whole = match rounds.map(|r| r.split_whitespace().collect::<Vec<_>>().join(" ")) {
+        Some(r) if !r.is_empty() => format!("{sentence}; {r}"),
+        _ => sentence,
+    };
+    head_chars(&whole, MAX_DIRECT_DETAIL_CHARS).to_string()
+}
+
 /// The status a delivered run ends in. The loop's own end reason decides first; without one the outcome does: a run that stopped at the
 /// time limit is paused, a run whose session was lost or whose Cline went silent is stalled, a run the model provider stopped (issue 1151:
 /// `stopped_provider_error`, after the worker's resumes and switches) is stalled with the reason `provider_error`, a run the goal loop's
-/// brake stopped for no progress with no file changed outside the run's records (issue 1174: the summary's typed `goalStop`) is stalled
-/// with the reason `no_progress`, a run whose last session sent no record of its end-of-run files (issue 1286: the plan's typed
+/// brake stopped for no progress (issue 1174: the summary's typed `goalStop`; issue 1390: whatever files it changed, [`no_progress_sentence`])
+/// is stalled with the reason `no_progress`, a run whose last session sent no record of its end-of-run files (issue 1286: the plan's typed
 /// `noEndRecord`) is stalled with the reason `no_end_record`, a run the goal loop's brake ended under `unfinished-claim` (issue 1324: the
 /// summary's typed `goalStop`) stays `complete` with the reason `unfinished_claim: <the stop>`, and every other end (Cline's own, a refusal,
 /// the mistake limit) stays `complete` with its label and no reason, as before.
@@ -147,16 +171,17 @@ pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
             "provider_error",
             &provider_stop_sentence(engine_name, plan.detail.as_deref()),
         )),
-        // Issue 1174: the goal loop's brake ended the run for no progress and no file outside the run's records changed. The typed stop
-        // of the summary decides, never the words of the detail: a refusal of the final files and a cancel no session answered read
-        // no summary and keep their end.
+        // Issue 1174: the goal loop's brake ended the run for no progress. Issue 1390: such a stop comes with a goal that is not done (agentd's
+        // goal machine answers a claim of the goal first, and a goal that left the state file is a brake of its own); the in-round rule
+        // `round-no-progress` can also end a run whose goal module switched off (`go_off` sets `Phase::Off` and the round watch goes on), a
+        // plain run with no goal claimed. Either way the run is no finished work whatever files it changed: it ends `stalled` and `ham resume`
+        // continues it. The typed stop of the summary decides,
+        // never the words of the detail or of the goal card: a refusal of the final files and a cancel no session answered read no summary
+        // and keep their end.
         (None, DirectOutcome::StoppedOther) => match plan.goal_stop.as_ref() {
-            Some(g) if g.left_no_work() => Some(stalled(
+            Some(g) if GOAL_NO_PROGRESS_RULES.contains(&g.rule.as_str()) => Some(stalled(
                 "no_progress",
-                &format!(
-                    "the harness ended the run because {engine_name} made no progress (rule {}), and no file changed outside the run's records",
-                    g.rule
-                ),
+                &no_progress_sentence(g, plan.rounds_clause.as_deref(), engine_name),
             )),
             // Issue 1324: the harness ended the loop after the engine called its goal-complete tool, because the round after the call did
             // not end completed with a message. The run delivered, so it stays `complete`; its reason is the stop the summary recorded,

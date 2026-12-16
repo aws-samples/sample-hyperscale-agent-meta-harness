@@ -191,9 +191,9 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_final_message_row() {
-    assert_eq!(Key::ALL.len(), 73);
-    assert_eq!(ROWS.len(), 73);
-    assert_eq!(KEYS.len(), 73);
+    assert_eq!(Key::ALL.len(), 74);
+    assert_eq!(ROWS.len(), 74);
+    assert_eq!(KEYS.len(), 74);
     assert_eq!(Key::ALL[21], Key::RunFinalMessage);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     let row = Key::RunLifecycleFlow.row();

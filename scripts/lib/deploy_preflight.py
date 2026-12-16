@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Read-only deployment preflight for stage ``direct``.
 
-The module has one AWS process boundary, ``AwsReader.read``. Registration
-validates the full check composition, but never grants operation authority.
+Registration validates the full check composition, but never grants operation authority.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import dataclasses
 import json
 import math
 import os
 import re
-import subprocess  # nosec B404: one closed, argument-list-only AWS read boundary
+import subprocess  # nosec B404: one closed, argument-list-only AWS read boundary and one closed local command boundary
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from types import MappingProxyType
 from typing import Callable, Literal, Mapping, Sequence, TypeAlias
 
@@ -90,6 +91,11 @@ class Context:
     operator: aws_target.Operator | None = None
     # Issue 1168 review, finding 2: the value of VPC_SETTING ("" when unset). The range checked is `wanted_vpc_cidr` of it and of the stage's own VPC.
     vpc_setting: str = ""
+    # Issue 551: the stage's default model (`_stage_default_model`), that of its default engine: the entry's `defaultModel`, else the catalog default, or for
+    # an entry whose `defaultEngine` is opencode its `opencodeDefaultModel`, else OpenCode's catalog default; None when the catalog is unreadable.
+    default_model: str | None = None
+    # Issue 551: the reason the default model gets no read, or "" when it gets one (`model_problem`).
+    model_problem: str = ""
 
 
 @dataclass(frozen=True)
@@ -98,6 +104,14 @@ class ReadSpec:
     service: str
     operation: str
     arguments: Callable[[Context], tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class LocalSpec:
+    """Issue 551: one command of the machine itself (not AWS), from the closed list LOCAL_COMMANDS: `program` is replaced by its path at launch."""
+    read_id: str
+    program: str
+    arguments: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -135,6 +149,8 @@ class Registration:
     reads: tuple[BoundRead, ...]
     checks: tuple[CheckSpec, ...]
     common_count: int
+    # Issue 551: the local commands (LocalSpec) the checks may read, each on the closed list LOCAL_COMMANDS.
+    local: tuple[LocalSpec, ...] = ()
 
 
 def _reject_json_constant(_value: str) -> object:
@@ -299,6 +315,174 @@ def _vpc_check(context: Context, reads: Mapping[str, ReadResult]) -> CheckResult
     return evaluate_vpc_overlap(document, wanted, dict(context.owned_tags))
 
 
+# ---- Issue 551: the readiness checks after the common ones ------------------------------------------------------------------------------------------------
+# The role a stage trusts when its entry names no operator (infra/lib/config.ts OPERATOR_PRINCIPALS: the sessions of the IAM role Admin).
+ADMIN_ROLE = "Admin"
+# The SSM parameter of the CDK bootstrap version and the minimum the deploy needs (scripts/lib/deploy.py BOOTSTRAP_PARAM and read_min_bootstrap, which this
+# module cannot import, because deploy.py imports it; scripts/tests/test_i551_preflight.py holds the two equal).
+BOOTSTRAP_PARAM = "/cdk-bootstrap/hnb659fds/version"
+BOOTSTRAP_MIN_FILE = Path(__file__).resolve().parent / "bootstrap-min-version.txt"
+# The model list the product compiles in (infra/lib/config.ts MODELS_URL); the stage's default model is a selectable row of the default engine.
+MODELS_FILE = Path(__file__).resolve().parents[2] / "engine" / "catalog" / "models.json"
+# The prefixes of a Bedrock inference-profile id; any other id without a slash is a foundation-model id; an id with a slash (aws-mantle/...) is another route.
+PROFILE_PREFIXES = ("us.", "global.", "eu.", "apac.")
+# The engine id of an entry's `defaultEngine` whose runs default to OpenCode (infra/lib/config.ts STAGE_DEFAULT_ENGINES); its rows in the catalog carry it.
+OPENCODE_ENGINE = "opencode"
+
+
+def read_min_bootstrap(path: Path | None = None) -> int:
+    """The one positive integer line of scripts/lib/bootstrap-min-version.txt, as deploy.py reads it; anything else is a ValueError."""
+    text = (path or BOOTSTRAP_MIN_FILE).read_text(encoding="utf-8")
+    if not re.fullmatch(r"[1-9][0-9]*\n?", text):
+        raise ValueError("bootstrap-min-version.txt must hold one positive integer line")
+    return int(text)
+
+
+def _selectable_rows(path: Path, engine: str | None = None) -> list[Mapping[str, object]]:
+    """The rows of one engine with a smoke record: `engine` None takes the rows of the default engine (no `engine`), as infra/lib/config.ts
+    selectableDefaultModels takes them; OPENCODE_ENGINE takes OpenCode's rows, as selectableOpencodeDefaultModels does."""
+    doc = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+    rows = doc.get("models") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("the catalog has no models list")
+    return [r for r in rows if isinstance(r, dict) and r.get("engine") == engine and ("engine" in r) == (engine is not None)
+            and isinstance(r.get("id"), str) and isinstance(r.get("smokeRecordId"), str) and r["smokeRecordId"].strip()]
+
+
+def _entry_of(environment: Mapping[str, str], target: aws_target.Target) -> Mapping[str, object]:
+    """The selected entry as the account file holds it, or {}. aws_target.Target does not carry `defaultModel`, `defaultEngine` or `opencodeDefaultModel`,
+    so the entry is read again from the same file: the one entry whose profile, account, Region and role are the target's (aws_target.select has already
+    checked the file and found the entry; an entry the second read does not find names none of the three)."""
+    doc = json.loads(aws_target.accounts_path(environment).read_text(encoding="utf-8"))
+    entries = doc.get("accounts") if isinstance(doc, dict) else None
+    want = (target.profile, target.account, target.region, target.role)
+    return next((e for e in entries or () if isinstance(e, dict)
+                 and (e.get("profile"), e.get("account"), e.get("region"), e.get("role")) == want), {})
+
+
+def _stage_default_model(entry: Mapping[str, object]) -> tuple[str | None, str]:
+    """(model, problem) of the stage's default engine (infra/lib/config.ts): an entry whose `defaultEngine` is `opencode` runs OpenCode by default, so its
+    model is the entry's `opencodeDefaultModel`, else OpenCode's catalog default; any other entry's is the entry's `defaultModel`, else the catalog default.
+    The id of the other engine, when the entry sets it, is checked against that engine's own list first: the CDK app refuses an off-list `defaultModel`
+    and an off-list `opencodeDefaultModel` at synth whatever the default engine is, so such an entry fails here too (MODEL_NOT_LISTED) and gets no read."""
+    opencode = entry.get("defaultEngine") == OPENCODE_ENGINE
+    other, other_engine = ("defaultModel", None) if opencode else ("opencodeDefaultModel", OPENCODE_ENGINE)
+    if entry.get(other) is not None:
+        _model, problem = default_model_of(entry.get(other), engine=other_engine)
+        if problem in ("CATALOG_UNREADABLE", "MODEL_NOT_LISTED"):
+            return None, problem
+    if opencode:
+        return default_model_of(entry.get("opencodeDefaultModel"), engine=OPENCODE_ENGINE)
+    return default_model_of(entry.get("defaultModel"))
+
+
+def default_model_of(named: object, catalog: Path | None = None, *, engine: str | None = None) -> tuple[str | None, str]:
+    """(model, problem) for the stage's default model: `named` (the entry's `defaultModel`) when it is set, else the catalog row with `default: true`.
+    `engine` None takes the rows of the default engine; OPENCODE_ENGINE takes OpenCode's rows (`named` is then the entry's `opencodeDefaultModel`).
+    The problem is "" when the model gets a Bedrock read, else the reason of DEFAULT_MODEL: CATALOG_UNREADABLE, MODEL_NOT_LISTED (not a selectable row, as the
+    CDK app refuses it) or MODEL_ROUTE_UNCHECKED (an id of another route, which the Bedrock control plane does not describe)."""
+    try:
+        rows = _selectable_rows(catalog or MODELS_FILE, engine)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None, "CATALOG_UNREADABLE"
+    ids = [r["id"] for r in rows]
+    if named is None:
+        defaults = [r["id"] for r in rows if r.get("default") is True]
+        if len(defaults) != 1:
+            return None, "CATALOG_UNREADABLE"
+        model = defaults[0]
+    elif not isinstance(named, str) or named not in ids:
+        return None, "MODEL_NOT_LISTED"
+    else:
+        model = named
+    if "/" in model or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:_-]{0,199}", model):
+        return model, "MODEL_ROUTE_UNCHECKED"
+    return model, ""
+
+
+def _model_read(context: Context) -> tuple[str, tuple[str, ...]] | None:
+    """(operation, arguments) of the Bedrock read of the default model, or None when it gets none (no model, a problem, an id of another route)."""
+    model = context.default_model
+    if context.model_problem or not model or "/" in model:
+        return None
+    if model.startswith(PROFILE_PREFIXES):
+        return "get-inference-profile", ("--inference-profile-identifier", model)
+    return "get-foundation-model", ("--model-identifier", model)
+
+
+def _admin_check(context: Context, reads: Mapping[str, ReadResult]) -> CheckResult:
+    if context.operator is not None:
+        # The stage trusts the operator the entry names, and CALLER_ACCOUNT has checked the caller against it: no IAM read.
+        return CheckResult("ADMIN_ROLE", "PASS", "OPERATOR_NAMED", _facts())
+    result = reads["admin-role"]
+    if result.state != "OK":
+        if result.reason_code == "NOT_FOUND":
+            return CheckResult("ADMIN_ROLE", "FAIL", "ADMIN_ROLE_MISSING", _facts())
+        return CheckResult("ADMIN_ROLE", "UNKNOWN", result.reason_code, _facts())
+    role = result.document.get("Role") if result.document is not None else None
+    if not isinstance(role, Mapping) or role.get("RoleName") != ADMIN_ROLE:
+        return CheckResult("ADMIN_ROLE", "UNKNOWN", "MALFORMED_RESPONSE", _facts())
+    return CheckResult("ADMIN_ROLE", "PASS", "ADMIN_ROLE_PRESENT", _facts())
+
+
+def _bootstrap_check(_context: Context, reads: Mapping[str, ReadResult]) -> CheckResult:
+    result = reads["cdk-bootstrap"]
+    if result.state != "OK":
+        if result.reason_code == "NOT_FOUND":
+            # deploy.py check_bootstrap: an account and Region with no bootstrap get one from the deploy.
+            return CheckResult("CDK_BOOTSTRAP", "PASS", "BOOTSTRAP_MISSING", _facts())
+        return CheckResult("CDK_BOOTSTRAP", "UNKNOWN", result.reason_code, _facts())
+    parameter = result.document.get("Parameter") if result.document is not None else None
+    value = parameter.get("Value") if isinstance(parameter, Mapping) else None
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,6}", value):
+        return CheckResult("CDK_BOOTSTRAP", "UNKNOWN", "MALFORMED_RESPONSE", _facts())
+    try:
+        need = read_min_bootstrap()
+    except (OSError, ValueError):
+        return CheckResult("CDK_BOOTSTRAP", "UNKNOWN", "INTERNAL_ERROR", _facts())
+    if int(value) < need:
+        return CheckResult("CDK_BOOTSTRAP", "FAIL", "BOOTSTRAP_OUTDATED", _facts(version=int(value), required=need))
+    return CheckResult("CDK_BOOTSTRAP", "PASS", "BOOTSTRAP_CURRENT", _facts(version=int(value), required=need))
+
+
+def _model_check(context: Context, reads: Mapping[str, ReadResult]) -> CheckResult:
+    operation = _model_read(context)
+    if operation is None:
+        problem = context.model_problem or ("MODEL_ROUTE_UNCHECKED" if context.default_model else "CATALOG_UNREADABLE")
+        return CheckResult("DEFAULT_MODEL", "FAIL" if problem == "MODEL_NOT_LISTED" else "UNKNOWN", problem, _facts())
+    result = reads["default-model"]
+    if result.state != "OK":
+        if result.reason_code == "NOT_FOUND":
+            return CheckResult("DEFAULT_MODEL", "FAIL", "MODEL_NOT_OFFERED", _facts())
+        return CheckResult("DEFAULT_MODEL", "UNKNOWN", result.reason_code, _facts())
+    doc = result.document if result.document is not None else MappingProxyType({})
+    if operation[0] == "get-inference-profile":
+        found, status = doc.get("inferenceProfileId"), doc.get("status")
+    else:
+        details = doc.get("modelDetails")
+        details = details if isinstance(details, Mapping) else MappingProxyType({})
+        lifecycle = details.get("modelLifecycle")
+        found = details.get("modelId")
+        status = lifecycle.get("status") if isinstance(lifecycle, Mapping) else None
+    if found != context.default_model or not isinstance(status, str):
+        return CheckResult("DEFAULT_MODEL", "UNKNOWN", "MALFORMED_RESPONSE", _facts())
+    if status != "ACTIVE":
+        return CheckResult("DEFAULT_MODEL", "FAIL", "MODEL_NOT_ACTIVE", _facts())
+    # Offered in the Region is no proof that the account may call the model (model access, a service control policy, quotas): the reason says offered only.
+    return CheckResult("DEFAULT_MODEL", "PASS", "MODEL_OFFERED", _facts())
+
+
+def _docker_check(_context: Context, reads: Mapping[str, ReadResult]) -> CheckResult:
+    result = reads["docker-info"]
+    if result.state == "OK":
+        return CheckResult("DOCKER", "PASS", "DOCKER_ANSWERS", _facts())
+    if result.reason_code == "PROGRAM_MISSING":
+        return CheckResult("DOCKER", "FAIL", "DOCKER_MISSING", _facts())
+    if result.reason_code == "NONZERO_EXIT":
+        return CheckResult("DOCKER", "FAIL", "DOCKER_NOT_ANSWERING", _facts())
+    return CheckResult("DOCKER", "UNKNOWN", result.reason_code, _facts())
+
+
 def _no_arguments(_context: Context) -> tuple[str, ...]:
     return ()
 
@@ -319,6 +503,51 @@ COMMON_CHECKS = (
 )
 
 
+def _admin_arguments(_context: Context) -> tuple[str, ...]:
+    return ("--role-name", ADMIN_ROLE)
+
+
+def _bootstrap_arguments(_context: Context) -> tuple[str, ...]:
+    return ("--name", BOOTSTRAP_PARAM)
+
+
+def _model_arguments(context: Context) -> tuple[str, ...]:
+    operation = _model_read(context)
+    return operation[1] if operation else ()
+
+
+def readiness_reads(context: Context) -> tuple[ReadSpec, ...]:
+    """Issue 551: the AWS reads of the readiness checks, in order: the role Admin (only when the entry names no operator), the bootstrap version, and the
+    Bedrock read of the default model (only when it has one: an inference-profile id or a foundation-model id)."""
+    reads: list[ReadSpec] = []
+    if context.operator is None:
+        reads.append(ReadSpec("admin-role", "iam", "get-role", _admin_arguments))
+    reads.append(ReadSpec("cdk-bootstrap", "ssm", "get-parameter", _bootstrap_arguments))
+    operation = _model_read(context)
+    if operation is not None:
+        reads.append(ReadSpec("default-model", "bedrock", operation[0], _model_arguments))
+    return tuple(reads)
+
+
+# Issue 551: the commands of the machine itself, a closed list of its own: `docker info` only (the deploy builds and runs the CDK in a container, scripts/node.sh).
+LOCAL_COMMANDS = (LocalSpec("docker-info", "docker", ("info",)),)
+SAFE_LOCAL = frozenset({("docker", ("info",))})
+
+# Issue 551: the readiness checks after the common ones, independent of the engine. Each declares the reads it may use; readiness_checks drops a read the
+# context does not make (the role read of an entry with an operator, the model read of a model without one), and the evaluator then makes no use of it.
+READINESS_CHECKS = (
+    CheckSpec("ADMIN_ROLE", ("admin-role",), _admin_check),
+    CheckSpec("CDK_BOOTSTRAP", ("cdk-bootstrap",), _bootstrap_check),
+    CheckSpec("DEFAULT_MODEL", ("default-model",), _model_check),
+    CheckSpec("DOCKER", ("docker-info",), _docker_check),
+)
+
+
+def readiness_checks(context: Context) -> tuple[CheckSpec, ...]:
+    made = {spec.read_id for spec in readiness_reads(context)} | {spec.read_id for spec in LOCAL_COMMANDS}
+    return tuple(dataclasses.replace(spec, read_ids=tuple(r for r in spec.read_ids if r in made)) for spec in READINESS_CHECKS)
+
+
 def _safe_arguments(context: Context, service: str, operation: str, arguments: tuple[str, ...]) -> bool:
     pair = (service, operation)
     if pair == ("sts", "get-caller-identity"):
@@ -327,6 +556,13 @@ def _safe_arguments(context: Context, service: str, operation: str, arguments: t
         return arguments == ("--zone-names", *(name for name, _ in context.expected_azs))
     if pair == ("ec2", "describe-vpcs"):
         return arguments == ()
+    if pair == ("iam", "get-role"):
+        # The role the stage trusts when the entry names no operator; with an operator the stage does not trust it, so there is nothing to read.
+        return context.operator is None and arguments == ("--role-name", ADMIN_ROLE)
+    if pair == ("ssm", "get-parameter"):
+        return arguments == ("--name", BOOTSTRAP_PARAM)
+    if pair in (("bedrock", "get-inference-profile"), ("bedrock", "get-foundation-model")):
+        return _model_read(context) == (operation, arguments)
     return False
 
 
@@ -334,6 +570,10 @@ SAFE_READS = frozenset({
     ("sts", "get-caller-identity"),
     ("ec2", "describe-availability-zones"),
     ("ec2", "describe-vpcs"),
+    ("iam", "get-role"),
+    ("ssm", "get-parameter"),
+    ("bedrock", "get-inference-profile"),
+    ("bedrock", "get-foundation-model"),
 })
 
 
@@ -343,15 +583,23 @@ def _validate_bound(context: Context, bound: BoundRead) -> None:
         raise ValueError("AWS read is not authorized")
 
 
+def _validate_local(spec: LocalSpec) -> None:
+    if not isinstance(spec, LocalSpec) or not isinstance(spec.arguments, tuple) or (spec.program, spec.arguments) not in SAFE_LOCAL:
+        raise ValueError("local command is not authorized")
+
+
 def register(
     context: Context,
     reads: Sequence[ReadSpec],
     common: Sequence[CheckSpec],
     engine: Sequence[CheckSpec] = (),
+    local: Sequence[LocalSpec] = (),
 ) -> Registration:
-    read_ids = [spec.read_id for spec in reads]
+    read_ids = [spec.read_id for spec in reads] + [spec.read_id for spec in local]
     if any(not isinstance(read_id, str) or not read_id for read_id in read_ids) or len(read_ids) != len(set(read_ids)):
         raise ValueError("read IDs must be unique and non-empty")
+    for spec in local:
+        _validate_local(spec)
     bound: list[BoundRead] = []
     for spec in reads:
         arguments = spec.arguments(context)
@@ -370,7 +618,7 @@ def register(
             raise ValueError("check dependencies must be a unique tuple")
         if any(read_id not in available for read_id in spec.read_ids):
             raise ValueError("check dependency is not registered")
-    return Registration(tuple(bound), checks, len(common))
+    return Registration(tuple(bound), checks, len(common), tuple(local))
 
 
 def _authorized_argv(context: Context, bound: BoundRead, aws_bin: str) -> list[str]:
@@ -408,7 +656,7 @@ class AwsReader:
             if key in ("AWS_REGION", "AWS_DEFAULT_REGION", "AWS_ENDPOINT_URL") or key.startswith("AWS_ENDPOINT_URL_"):
                 environment.pop(key)
         try:
-            process = subprocess.run(  # nosemgrep: dangerous-subprocess-use-audit -- the argv is one of three AWS reads of the closed read policy, rechecked just before; no shell
+            process = subprocess.run(  # nosemgrep: dangerous-subprocess-use-audit -- the argv is one of the AWS reads of the closed read policy, rechecked just before; no shell
                 argv, capture_output=True, text=True, encoding="utf-8", errors="strict",
                 env=environment, timeout=READ_TIMEOUT_S,
             )  # nosec B603: closed AWS read policy rechecked immediately before launch
@@ -421,6 +669,10 @@ class AwsReader:
         except Exception:
             return ReadResult(read_id, "UNKNOWN", "INTERNAL_ERROR", None)
         if process.returncode != 0:
+            # Issue 551: the error code of the AWS CLI's own line, `An error occurred (<code>) when calling ...`; the rest of standard error is never kept.
+            code = re.search(r"An error occurred \(([A-Za-z]{1,64})\)", process.stderr or "")
+            if code and (code.group(1) in NOT_FOUND_CODES or code.group(1) in NOT_FOUND_CODES_OF.get(bound.spec.service, ())):
+                return ReadResult(read_id, "UNKNOWN", "NOT_FOUND", None)
             denied = re.search(r"\b(?:AccessDenied|AccessDeniedException|UnauthorizedOperation)\b", process.stderr or "")
             return ReadResult(read_id, "UNKNOWN", "ACCESS_DENIED" if denied else "AWS_ERROR", None)
         if not process.stdout.strip():
@@ -437,6 +689,59 @@ class AwsReader:
         if not isinstance(frozen, Mapping):
             return ReadResult(read_id, "UNKNOWN", "MALFORMED_RESPONSE", None)
         return ReadResult(read_id, "OK", "READ_OK", frozen)
+
+
+# Issue 551: the AWS error codes that say the thing read does not exist (IAM, SSM and Bedrock), mapped to NOT_FOUND.
+NOT_FOUND_CODES = frozenset({"NoSuchEntity", "ParameterNotFound", "ResourceNotFoundException"})
+# The codes that say not found for one service only: Bedrock may answer GetFoundationModel or GetInferenceProfile for an id the Region does not have with
+# ValidationException ("the provided model identifier is invalid") instead of ResourceNotFoundException; the preflight sends only ids of selectable catalog
+# rows of the form _model_read builds, so that answer is a model the Region does not offer. The same code from IAM, SSM or STS stays AWS_ERROR.
+NOT_FOUND_CODES_OF = MappingProxyType({"bedrock": frozenset({"ValidationException"})})
+
+
+class LocalReader:
+    """Issue 551: the one boundary for commands of the machine itself. It runs a registered LocalSpec, rechecked against SAFE_LOCAL right before the call,
+    as an argument list with no shell, no input and a timeout; standard output and standard error are discarded. Results: READ_OK, PROGRAM_MISSING (the
+    program cannot be started), NONZERO_EXIT, TIMEOUT or INTERNAL_ERROR."""
+
+    def __init__(self, registration: Registration, *, docker_bin: str, parent_environment: Mapping[str, str]) -> None:
+        self.registration = registration
+        self.programs = MappingProxyType({"docker": docker_bin})
+        self.parent_environment = MappingProxyType(dict(parent_environment))
+
+    def read(self, read_id: str) -> ReadResult:
+        try:
+            spec = next(item for item in self.registration.local if item.read_id == read_id)
+        except StopIteration:
+            raise KeyError(read_id) from None
+        _validate_local(spec)
+        argv = [self.programs[spec.program], *spec.arguments]
+        try:
+            process = subprocess.run(  # nosemgrep: dangerous-subprocess-use-audit -- the argv is `docker info` of the closed local list, rechecked just before; no shell
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=dict(self.parent_environment), timeout=READ_TIMEOUT_S,
+            )  # nosec B603: closed local command list rechecked immediately before launch
+        except (FileNotFoundError, PermissionError, NotADirectoryError):
+            return ReadResult(read_id, "UNKNOWN", "PROGRAM_MISSING", None)
+        except subprocess.TimeoutExpired:
+            return ReadResult(read_id, "UNKNOWN", "TIMEOUT", None)
+        except Exception:
+            return ReadResult(read_id, "UNKNOWN", "INTERNAL_ERROR", None)
+        if process.returncode != 0:
+            return ReadResult(read_id, "UNKNOWN", "NONZERO_EXIT", None)
+        return ReadResult(read_id, "OK", "READ_OK", MappingProxyType({}))
+
+
+class Readers:
+    """The reader `run_checks` gets from `main`: a read of the closed local list goes to the LocalReader, every other read to the AwsReader."""
+
+    def __init__(self, aws: AwsReader, local: LocalReader) -> None:
+        self.aws, self.local = aws, local
+
+    def read(self, read_id: str) -> ReadResult:
+        if any(spec.read_id == read_id for spec in self.local.registration.local):
+            return self.local.read(read_id)
+        return self.aws.read(read_id)
 
 
 def run_checks(
@@ -464,12 +769,35 @@ def _masked_account(value: object) -> str:
     return "********" + value[-4:] if isinstance(value, str) and re.fullmatch(r"[0-9]{12}", value) else "<unavailable>"
 
 
+# Issue 551: what to do about a check that did not pass, one line on standard error per such check (its reason code first). The lines hold no value read from
+# AWS or from Docker.
+ACTIONS = MappingProxyType({
+    "ADMIN_ROLE_MISSING": "the account has no IAM role Admin, which the stage trusts when the account entry names no operator: name an operator in the "
+                          "account entry (\"operator\": {\"kind\": \"role\", \"name\": \"<role>\"}) or create the role Admin, then run the preflight again.",
+    "BOOTSTRAP_OUTDATED": "the CDK bootstrap of the account and Region is older than the deploy needs (scripts/lib/bootstrap-min-version.txt), and the deploy "
+                          "never changes an existing bootstrap: upgrade it with cdk bootstrap, then run the preflight again.",
+    "MODEL_NOT_OFFERED": "Bedrock in the stage's Region does not offer the stage's default model: name another defaultModel (opencodeDefaultModel for "
+                         "a stage whose defaultEngine is opencode) in the account entry, or deploy in a Region that offers it.",
+    "MODEL_NOT_ACTIVE": "the stage's default model is not active in the stage's Region: name another defaultModel (opencodeDefaultModel for a stage "
+                        "whose defaultEngine is opencode) in the account entry.",
+    "MODEL_NOT_LISTED": "the account entry's defaultModel (opencodeDefaultModel for a stage whose defaultEngine is opencode) is not a selectable model "
+                        "of its engine in engine/catalog/models.json: name one of its ids with a smoke record.",
+    "MODEL_ROUTE_UNCHECKED": "the stage's default model runs on a route that the Bedrock control plane does not describe, so the preflight cannot check it.",
+    "CATALOG_UNREADABLE": "engine/catalog/models.json cannot be read or names no single default model.",
+    "DOCKER_MISSING": "the deploy runs the CDK in a container and no Docker program can be started: install Docker, then run the preflight again.",
+    "DOCKER_NOT_ANSWERING": "the Docker daemon does not answer docker info: start Docker Desktop (macOS) or the docker service (Linux), then run the "
+                            "preflight again.",
+})
+
+
 def _print_results(context: Context, results: Sequence[CheckResult], *, expected_count: int) -> int:
     for result in results:
         suffix = ""
         if result.check_id == "CALLER_ACCOUNT":
             suffix = " account=" + _masked_account(result.facts.get("account"))
         print(f"DEPLOY-PREFLIGHT {result.state} {result.check_id} {result.reason_code}{suffix}")
+        if result.state != "PASS" and result.reason_code in ACTIONS:
+            print(f"deploy-preflight: {result.reason_code}: {ACTIONS[result.reason_code]}", file=sys.stderr)
     if len(results) == expected_count and all(result.state == "PASS" for result in results):
         print(f"DEPLOY-PREFLIGHT READY stage={context.stage} region={context.region} "
               f"account={_masked_account(context.expected_account)}")
@@ -493,15 +821,22 @@ def main(argv: Sequence[str], *, environ: Mapping[str, str] | None = None, aws_b
         target = aws_target.select(environment)
         azs, az_ids = aws_target.stage_azs(target, stage)
         expected = tuple(zip(azs, az_ids))
+        # Issue 551: the stage's default model, that of its default engine: the entry's defaultModel or the catalog's default, or for an entry whose
+        # defaultEngine is opencode its opencodeDefaultModel or OpenCode's catalog default.
+        model, problem = _stage_default_model(_entry_of(environment, target))
         context = Context(
             stage=stage, region=target.region, profile=target.profile, expected_account=target.account,
             expected_azs=expected, wanted_cidr=VPC_CIDR,
             owned_tags=(("project", PROJECT), ("stage", stage)), operator=target.operator, vpc_setting=vpc_setting(environment),
+            default_model=model, model_problem=problem,
         )
-        registration = register(context, COMMON_READS, COMMON_CHECKS, engine=())
-        reader = AwsReader(context, registration, aws_bin=aws_bin or environment.get("DEPLOY_AWS_BIN", "aws"),
-                           parent_environment=environment)
-        results = run_checks(context, registration, reader)
+        registration = register(context, (*COMMON_READS, *readiness_reads(context)), (*COMMON_CHECKS, *readiness_checks(context)),
+                                engine=(), local=LOCAL_COMMANDS)
+        aws = AwsReader(context, registration, aws_bin=aws_bin or environment.get("DEPLOY_AWS_BIN", "aws"),
+                        parent_environment=environment)
+        # DEPLOY_DOCKER_BIN is the test hook of the Docker program, as DEPLOY_AWS_BIN is the AWS CLI's.
+        local = LocalReader(registration, docker_bin=environment.get("DEPLOY_DOCKER_BIN") or "docker", parent_environment=environment)
+        results = run_checks(context, registration, Readers(aws, local))
         return _print_results(context, results, expected_count=len(registration.checks))
     except aws_target.TargetError:
         print("DEPLOY-PREFLIGHT USAGE target-config")

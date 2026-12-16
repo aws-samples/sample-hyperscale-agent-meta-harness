@@ -339,11 +339,11 @@ export type DeliveryFunction = (typeof DELIVERY_FUNCTIONS)[number];
  * version routes it (an empty `ENGINEPOLICY` partition). control-api's `ENGINE_POLICY_VERSION`. */
 export const ENGINE_POLICY_VERSION = 0;
 
-/** The models the product supports: two from OpenAI, two from
- * Anthropic and one from Z.ai: GPT-6.1 Sol, GPT-6 Astra, Claude Opus 5.5, Claude Sonnet 5.5 and Z.ai GLM-5 (the stage account lists
- * no GLM 5.3; `zai.glm-5` is the nearest). The declaration stays on one line (scripts and Rust tests read the
- * list by that shape: crates/control-api/tests/cost.rs). */
-export const RUN_SUPPORTED_MODELS = ["us.openai.gpt-6.1-sol", "us.openai.gpt-6-astra", "us.anthropic.claude-opus-5-5", "global.anthropic.claude-sonnet-5-5", "zai.glm-5"];
+/** The five models the product supports, two from OpenAI, two from Anthropic and one from Z.ai, in this order: GPT-6.1 Sol, GPT-6 Astra,
+ * Claude Opus 5.5, Claude Sonnet 5.5 and Z.ai GLM 5.3, each the `id` of a row of engine/catalog/models.json with a smoke record
+ * (test/i551_supported_models.test.ts). Issue 551: no code reads this list at run time; the catalog is the list control-api and `ham` compile in.
+ * Only test/engine.test.ts and test/i551_supported_models.test.ts read it, and the first holds the declaration to one line. */
+export const RUN_SUPPORTED_MODELS = ["us.openai.gpt-6.1-sol", "us.openai.gpt-6-astra", "us.anthropic.claude-opus-5-5", "global.anthropic.claude-sonnet-5-5", "us.zai.glm-5.3"];
 
 /** Evaluators with a passing calibration (0 false accepts on the 28-case corpus without worker summaries), in preference
  * order. The declaration stays on one line: crates/control-api/tests/cost.rs (every evaluator has a price row) reads it by

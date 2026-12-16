@@ -80,7 +80,7 @@ fn i1176_the_registry_has_the_key_off_by_default_with_the_switch_as_its_flag() {
     // the row of the same ticket, the row of the watch session (issue 1304), the row of the approved model list (issue 1281) and the row of the
     // workflow files (issue 1319).
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 10],
+        Key::ALL[Key::ALL.len() - 11],
         key,
         "the seventh row before the newest"
     );

@@ -90,9 +90,7 @@ fn stand_in(h: &Home, stdout: &str, stderr: &str, code: i32) {
          cat '{root}/aws-stdout.txt'\ncat '{root}/aws-stderr.txt' >&2\nexit {code}\n"
     );
     let path = h.bin.join("aws");
-    std::fs::write(&path, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::support::script::executable(&path, &script);
 }
 
 /// The argument lines the stand-in `aws` was called with.

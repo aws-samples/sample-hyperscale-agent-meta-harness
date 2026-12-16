@@ -6,6 +6,32 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.73] - 2026-12-16
+
+### Added
+
+- Shift-Enter inserts a newline and Alt-Enter sends the input in the TUI on terminals that support keyboard enhancement flags. `ui.keyboard_enhancement` is on by default; turn it off to stop `ham` from requesting the flags. `ham` restores the terminal's flags on every exit it handles.
+
+- `scripts/deploy-preflight.sh` now checks the Admin role, the CDK bootstrap version, Docker, and whether Bedrock lists the stage's default model. It also checks the other engine's model when the stage entry sets one.
+
+### Changed
+
+- `EVIDENCE.md` and the pull request description now list each delivered `package-lock.json`, `yarn.lock`, `uv.lock` or `pnpm-lock.yaml` that contains a loopback URL, which an install on another machine cannot reach. The user guide gives the commands to regenerate such a file, including for Yarn 2 and later.
+
+- If the first tagging answer leaves a run without an accepted tag, the service asks the tagging model once more with a reminder.
+
+- The setup runner, the Cline fork build and `tools.lock` now try a tool download again when it fails or does not match its checksum. `HAMH_RETRY_ATTEMPTS` sets the number of tries (default `4`) and `HAMH_RETRY_PAUSES` the pauses (default `5 15 45`). A file that does not match its checksum is never used.
+
+- `disk-guard --clean` now also removes old entries of the shared temp folder that belong to the user running it and that no process holds. `DISK_GUARD_SHARED_TMP`, `DISK_GUARD_TMP_AGE_HOURS` and `DISK_GUARD_TMP_BATCH` set the folder, the age and the batch size. A bad setting fails only that step.
+
+- A change inside a crate's own `tests/` folder no longer changes the worker image key, so a change to tests alone needs no new worker image.
+
+### Fixed
+
+- A run that the goal loop stops for lack of progress now ends `stalled` even if it changed files, and `ham resume` continues it. A round that `ham say --now` ended does not count toward that stop.
+
+- A run now recognizes a full context window from the provider's own stop reason in the error data as well as from the error text, so either one gives the run its one automatic fresh session.
+
 ## [5.72] - 2026-12-15
 
 ### Added

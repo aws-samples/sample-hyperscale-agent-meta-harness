@@ -194,8 +194,8 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
     panic!("the mark never reached {label}:\n{}", screen(app));
 }
 
-/// The fixture that holds the whole list: 73 client rows, 6 engine rows, 6 headings, a locked row, and a title, notice and footer.
-const WHOLE_LIST_ROWS: u16 = 89;
+/// The fixture that holds the whole list: 74 client rows, 6 engine rows, 6 headings, a locked row, and a title, notice and footer.
+const WHOLE_LIST_ROWS: u16 = 90;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -555,7 +555,7 @@ fn the_locked_line_text_equals_the_harness_protocol_table() {
         assert_eq!((client.label, client.reason), (table.label, table.reason));
     }
     // The screen's registry rows are untouched by the new group.
-    assert_eq!(ROWS.len(), 73);
+    assert_eq!(ROWS.len(), 74);
 }
 
 // ---- the OpenCode group -------------------------------------------------------------------------------------------------------

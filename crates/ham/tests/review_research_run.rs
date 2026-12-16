@@ -11,7 +11,6 @@ use crate::support;
 use harness_protocol::store::s3;
 use serde_json::{Value, json};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Output;
 use support::{AKID, Fake, MODEL, REGION, SECRET, TOKEN, sha256_hex};
@@ -55,12 +54,11 @@ fn home(fake: &Fake, label: &str) -> Home {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {}\n",
-            script.display(),
+            crate::support::script::shell_line(&script),
             REGION
         ),
     )

@@ -949,3 +949,7 @@ mod i1388_creds_accept;
 mod i1387_accept_retry;
 
 mod i1384_loaded_route_switch;
+
+mod i1390_now_round;
+
+mod i20_window_class;

@@ -277,13 +277,11 @@ fn home(endpoint: &str, label: &str) -> PathBuf {
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         root.join("aws-config"),
         format!(
             "[profile ham-test]\ncredential_process = {}\nregion = {REGION}\n",
-            script.display()
+            crate::support::script::shell_line(&script)
         ),
     )
     .unwrap();
@@ -541,9 +539,7 @@ impl Update {
         )
         .unwrap();
         let setup = repo.join("setup.sh");
-        std::fs::write(&setup, script.replace("NEWEST", &newest)).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::support::script::executable(&setup, &script.replace("NEWEST", &newest));
         git(&repo, &["add", "."]);
         git(
             &repo,

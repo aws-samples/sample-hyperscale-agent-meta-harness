@@ -477,6 +477,8 @@ mod i21_costs_cli;
 
 mod i277v_other_vendor_start;
 
+mod i454_keyboard_flags;
+
 mod i524g_codex_choice;
 
 mod i524h_engine_preview;
@@ -490,6 +492,8 @@ mod i567b_tag_at_start;
 mod i683b_tests_line;
 
 mod i757_ticket_cli;
+
+mod i778_script_race;
 
 mod i864_copy_late_screen;
 

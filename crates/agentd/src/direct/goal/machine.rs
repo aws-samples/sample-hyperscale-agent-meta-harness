@@ -218,6 +218,8 @@ pub struct Machine {
     /// The goal was last read as active (`true`) or missing since the given time.
     goal_missing_since: Option<Instant>,
     brake: Option<Brake>,
+    /// Issue 1390: the round open when a person's `--now` message cancelled the prompt; its end adds to no count of no change.
+    excused: bool,
 }
 
 impl Machine {
@@ -238,6 +240,7 @@ impl Machine {
             last_line: None,
             goal_missing_since: None,
             brake: None,
+            excused: false,
         }
     }
 
@@ -292,6 +295,11 @@ impl Machine {
         }
     }
 
+    /// How many continues were sent with no change of the tree since (issue 1390: tests read it; nothing of the product does).
+    pub fn kicks(&self) -> u32 {
+        self.kicks
+    }
+
     /// A continue was sent at `at`.
     pub fn kicked(&mut self, at: Instant) {
         self.kicks += 1;
@@ -301,12 +309,27 @@ impl Machine {
         });
     }
 
+    /// Issue 1390: a person's message that could not wait (`ham say --now`) cancelled the engine's prompt at `at`. The round it ended and
+    /// the continues before it count toward no brake: the counts of rounds and continues with no change (`kicks`, `idle`, `text_only`)
+    /// and the pending continue start again. A round still open now is the one the message ended; its end, read later from the rounds log,
+    /// adds to no count either, so the result is the same whichever the module learns first. The count of the same `BLOCKED:` line is left
+    /// as it is, and so is the brake once it fired.
+    pub fn person_interrupted(&mut self, _at: Instant) {
+        self.kicks = 0;
+        self.idle = 0;
+        self.text_only = 0;
+        self.kicked = None;
+        self.excused = self.open.is_some();
+    }
+
     pub fn observe(&mut self, at: Instant, obs: Obs) {
         match obs {
             Obs::Line => self.last_line = Some(at),
             Obs::Start { n } => {
                 self.starts += 1;
                 self.open = Some(n);
+                // A new round: the one a person's interrupt ended left no end line, so nothing waits to be excused.
+                self.excused = false;
                 if self
                     .kicked
                     .as_ref()
@@ -327,6 +350,8 @@ impl Machine {
     fn round_ended(&mut self, at: Instant, end: RoundEnd, fp: Fp) {
         self.ends += 1;
         self.open = None;
+        // Issue 1390: the round a person's `--now` message ended counts toward no brake for no change.
+        let excused = std::mem::take(&mut self.excused);
         let progress = match &fp {
             Fp::Unknown => true,
             Fp::Same => false,
@@ -351,8 +376,8 @@ impl Machine {
                 }
                 None => self.blocked = None,
             }
-            if progress {
-                // counters were reset above
+            if progress || excused {
+                // counters were reset above, or by the person's interrupt
             } else {
                 self.idle += 1;
                 self.text_only = if end.iterations <= 1 {

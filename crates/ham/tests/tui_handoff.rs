@@ -4,7 +4,6 @@
 #![allow(clippy::unwrap_used)]
 
 use ham::tui::handoff::run_child_with;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 fn scratch(label: &str) -> PathBuf {
@@ -27,8 +26,7 @@ fn scratch(label: &str) -> PathBuf {
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let p = dir.join(name);
-    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::support::script::executable(&p, &format!("#!/bin/sh\n{body}\n"));
     p
 }
 

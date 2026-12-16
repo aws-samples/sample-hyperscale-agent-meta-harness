@@ -19,15 +19,15 @@ describe("run engine", () => {
     expect(envOf("direct", "control", "hamh-direct-control-api").ENGINE).toBe(RUN_ENGINE);
   });
 
-  // The list is declared once here, on one line, because scripts, probes and Rust tests read it by that shape
-  // (crates/control-api/tests/cost.rs, crates/ham-e2e/tests/live_scope.rs and live_e2e9_models.rs).
+  // The list is declared once in config.ts, on one line. Issue 551: no code reads it at run time, and the Z.ai entry is the
+  // catalog's GLM row (test/i551_supported_models.test.ts holds every entry to a smoked catalog id).
   test("the supported models are the five, declared once on one line", () => {
     expect([...RUN_SUPPORTED_MODELS]).toEqual([
       "us.openai.gpt-6.1-sol",
       "us.openai.gpt-6-astra",
       "us.anthropic.claude-opus-5-5",
       "global.anthropic.claude-sonnet-5-5",
-      "zai.glm-5",
+      "us.zai.glm-5.3",
     ]);
     expect(/^export const RUN_SUPPORTED_MODELS = \[[^\]\n]*\];$/m.test(configText())).toBe(true);
   });
