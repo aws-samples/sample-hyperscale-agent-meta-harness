@@ -1,5 +1,8 @@
 {
   "files": {
+    ".agents/skills/lifecycle-adr/SKILL.md": {
+      "0a756f2d9d80587581a07fd1eda6b34f34bde3313abb0e2fdff95d870b2520e0": "1.30.0"
+    },
     ".agents/skills/lifecycle-build-test/SKILL.md": {
       "242501afd06c617ffe92fcab8dd7d0103f7bceb0c448872fc9f8993117cdab6f": "1.20.0",
       "2b586c34636854dec5481a06a76200a1a1ab518dfb0b4f62f06ceb5bbc12b649": "1.11.0",

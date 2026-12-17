@@ -673,12 +673,7 @@ pub fn validate_direct_invocation(
     }
     // 7. the model
     let m = &req.model;
-    if m.id.is_empty()
-        || !m
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-    {
+    if !route_id_ok(&m.id, Some(m.protocol)) {
         return Err(E::BadModelId);
     }
     if !region_name_ok(&m.region) {
@@ -695,10 +690,7 @@ pub fn validate_direct_invocation(
         return Err(E::TooManyFailoverRoutes);
     }
     for r in &req.failover {
-        let id_ok = !r.id.is_empty()
-            && r.id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+        let id_ok = route_id_ok(&r.id, Some(r.protocol));
         if !id_ok || !region_name_ok(&r.region) || r.context_tokens == 0 || r.max_output_tokens == 0
         {
             return Err(E::BadFailoverRoute);
@@ -715,19 +707,13 @@ pub fn validate_direct_invocation(
     if req.content_filter_chain.len() > MAX_DIRECT_ROUTES {
         return Err(E::TooManyChainRoutes);
     }
-    let id_ok = |id: &str| {
-        !id.is_empty()
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-    };
     for c in &req.content_filter_chain {
         let r = &c.route;
-        if !id_ok(&r.id)
+        if !route_id_ok(&r.id, Some(r.protocol))
             || !region_name_ok(&r.region)
             || r.context_tokens == 0
             || r.max_output_tokens == 0
-            || !c.leaves_out.iter().all(|id| id_ok(id))
+            || !c.leaves_out.iter().all(|id| route_id_ok(id, None))
         {
             return Err(E::BadChainRoute);
         }
@@ -773,6 +759,25 @@ pub fn validate_direct_invocation(
         return Err(E::BadDelivery);
     }
     Ok(())
+}
+
+/// Issue 1404: the id of a route of the invocation (the model, a failover route, a route of the content filter chain or an id it leaves out):
+/// `[A-Za-z0-9._:-]+`, or the Mantle route a Codex row of the catalog names, the one prefix `aws-mantle/` followed by such an id. A Mantle id
+/// names a route on a Mantle protocol; `protocol` is `None` for an id that has no route of its own here (a `leavesOut` id).
+fn route_id_ok(id: &str, protocol: Option<Protocol>) -> bool {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    };
+    match id.strip_prefix("aws-mantle/") {
+        Some(rest) => {
+            plain(rest)
+                && protocol
+                    .is_none_or(|p| matches!(p, Protocol::MantleResponses | Protocol::MantleChat))
+        }
+        None => plain(id),
+    }
 }
 
 /// 40 lowercase hexadecimal characters: a full git commit id.

@@ -17,6 +17,7 @@ pub mod aws;
 pub mod bundle;
 pub mod changes;
 pub mod checks;
+pub mod codecommit_reads;
 pub mod copy_differs;
 pub mod credential;
 pub mod earlier;

@@ -197,6 +197,10 @@ mod i1365_required_base;
 
 mod i1383_older_definition;
 
+mod i1404_invocation_refusal;
+
+mod i1404_refusal_rule;
+
 mod i277v_chain;
 
 mod i524g_codex_words;

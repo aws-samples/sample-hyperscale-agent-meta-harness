@@ -14,7 +14,10 @@
 //! rewrote it) has no commit that can be called the engine's or the run's start, and the comparison is not made.
 //!
 //! This is an aid to the reader and changes no delivery: the copy is packaged as it is, and a comparison that cannot be made
-//! ([`CopyDiffers::Unknown`]) is said in one sentence and never fails the package.
+//! ([`CopyDiffers::Unknown`]) is said in one sentence (and the paragraph below) and never fails the package.
+//!
+//! Issue 1345: the section ends, in every state, with what a copy leaves out under the worker's rules (untracked install and build
+//! output in the folders it lists in the checkout's local exclude list), and with how many of the files that differ lie in those folders.
 
 use crate::error::DeliveryError;
 use crate::git::{Change, Git};
@@ -177,7 +180,23 @@ impl CopyDiffers {
 
     /// The lines of the section of EVIDENCE.md under [`HEADING`]: one paragraph, then the files one on a line with what became of each,
     /// at most [`MOST_NAMES_IN_EVIDENCE`], and behind them how many more there are. `engine` is the display name of the run's engine.
+    /// The section ends with [`left_out`]: what every copy leaves out (issue 1345).
     pub fn lines(&self, engine: &str) -> Vec<String> {
+        let mut lines = self.compared(engine);
+        lines.push(String::new());
+        let in_folders = match self {
+            CopyDiffers::Unknown => None,
+            CopyDiffers::Done { changes, .. } => Some((
+                changes.iter().filter(|c| in_left_out(&c.path)).count(),
+                changes.len(),
+            )),
+        };
+        lines.push(left_out(in_folders));
+        lines
+    }
+
+    /// The lines of [`Self::lines`] that say what the comparison found.
+    fn compared(&self, engine: &str) -> Vec<String> {
         const SAVED: &str = "The delivered work is a copy of the work tree that the harness saved.";
         let (commit, engine_commit, changes) = match self {
             CopyDiffers::Unknown => {
@@ -268,6 +287,42 @@ impl CopyDiffers {
 /// The first seven characters of a commit id, as the zip's name has them.
 fn short(commit: &str) -> &str {
     &commit[..7.min(commit.len())]
+}
+
+/// Issue 1345: whether `path` lies in a folder that the worker lists in the checkout's local exclude list (agentd `workspace.rs`:
+/// `node_modules/` and `target/` in any folder, `/build/` at the top). Such a file differs only when a commit tracks it or the
+/// repository's own `.gitignore` keeps its folder. A file whose own name is one of these words is no folder and is not counted.
+fn in_left_out(path: &str) -> bool {
+    path.starts_with("build/")
+        || path.rsplit_once('/').is_some_and(|(folders, _)| {
+            folders
+                .split('/')
+                .any(|f| f == "node_modules" || f == "target")
+        })
+}
+
+/// Issue 1345: the last paragraph of the section, in every state: what a copy leaves out under the worker's rules, how a project keeps
+/// such a folder, and that a downloaded copy needs its packages again. `in_folders` is `(k, n)`, `k` of the `n` files that differ lying
+/// in those folders ([`in_left_out`]); `None` when the comparison could not be made. With `k` at least 1 it says the count.
+fn left_out(in_folders: Option<(usize, usize)>) -> String {
+    const LEFT_OUT: &str = "Like the end commit, the copy leaves out untracked files that an ignore rule matches: the harness lists `node_modules/` in any folder, `build/` at the top of the repository when the commit the session started on had no file there, and `target/` unless `run.exclude_target_dir` is `false`, in the repository's local exclude list.";
+    const PACKAGES: &str = "So a copy, the one that `ham pull <runId> --snapshot` downloads included, lacks the installed packages that these rules leave out: install them again.";
+    let kept = match in_folders {
+        Some((k, n)) if k > 0 => {
+            let count = match (k == n, n) {
+                (true, 1) => "The 1 file that differs is".to_string(),
+                (true, _) => format!("All {n} files that differ are"),
+                (false, _) => {
+                    format!("{k} of the {n} files that differ {}", if k == 1 { "is" } else { "are" })
+                }
+            };
+            format!(
+                "{count} in those folders: a file a commit tracks there stays in the copy, as does a folder that a `.gitignore` line `!node_modules/` or `!/build/` keeps."
+            )
+        }
+        _ => "A file a commit tracks stays in the copy, and a `.gitignore` line `!node_modules/` or `!/build/` keeps such a folder.".to_string(),
+    };
+    format!("{LEFT_OUT} {kept} {PACKAGES}")
 }
 
 /// The comparison; `None` when no commit below the copies is found within [`MOST_COMMITS`], and when the commit that is found cannot

@@ -1287,7 +1287,8 @@ impl TestReport {
     /// counts are in `partial_counts`, combined by the same rule, with the first test command that has none.
     /// Steps are grouped by runner name, with unnamed steps forming a separate group.
     /// Each group's passed, failed, and skipped counts are the largest corresponding values reported by its steps, except a pytest group
-    /// whose steps each name test files and no file twice: its counts are added ([`pytest_files`]).
+    /// whose steps each name test files and no file twice: its counts are added ([`pytest_files`]). A unittest group whose steps each
+    /// discover a folder that no other step's folder equals or holds ([`unittest_dir`], issue 1401) adds its counts too.
     /// Group counts are added, with identical triples included once.
     /// Step order does not affect the result.
     /// The result is bounded by the largest step and the sum of all steps.
@@ -2189,6 +2190,133 @@ fn files_apart(steps: &[&TestStep]) -> bool {
     true
 }
 
+/// The flags of the Python program the reading of [`unittest_dir`] takes between the program and `-m`: none of them changes the folder
+/// the tests are found in.
+const PYTHON_FLAGS: [&str; 7] = ["-B", "-I", "-u", "-E", "-O", "-S", "-q"];
+
+/// The flags of `unittest discover` (Python 3.12, `unittest/main.py`) the reading of [`unittest_dir`] takes after `discover`: none of them
+/// changes which tests are found.
+const UNITTEST_FLAGS: [&str; 11] = [
+    "-v",
+    "--verbose",
+    "-q",
+    "--quiet",
+    "-b",
+    "--buffer",
+    "-c",
+    "--catch",
+    "-f",
+    "--failfast",
+    "--locals",
+];
+
+/// The folder a unittest command discovers (issue 1401), written by its parts ([`normal_path`]): a command of exactly the form
+/// `[NAME=value ...] <python> [flag ...] -m unittest discover <option ...>`, where `<python>` is `python`, `python3` or `python3.N`, or a
+/// path that ends in one, a flag is one of [`PYTHON_FLAGS`], and the options of discover give the start folder exactly once (`-s <dir>`,
+/// `--start-directory <dir>` or `--start-directory=<dir>`) beside a pattern (`-p`, `--pattern`) and the flags of [`UNITTEST_FLAGS`].
+/// `None` for every other command, as for [`pytest_files`]: shell syntax or a `cd` word, a top-level folder (`-t`), any other option, a
+/// word in a positional place (discover reads a start folder, a pattern and a top-level folder there), `-s=<dir>` (whose value is
+/// `=<dir>`), no start folder, a folder in quotes, with a backslash or braces, a folder [`normal_path`] refuses, `.`, which holds every
+/// other folder, and a start of one part with a dot (`pkg.tests`), which unittest imports as a module when no folder has that name. A
+/// pattern counts only as one word the shell keeps ([`plain_pattern`]): `-p test*` may become the names of files.
+pub fn unittest_dir(command: &str) -> Option<String> {
+    if command.contains(['&', '|', ';', '(', ')', '$', '`', '<', '>']) {
+        return None;
+    }
+    let words: Vec<&str> = command.split_whitespace().collect();
+    if words.contains(&"cd") {
+        return None;
+    }
+    let assignment = |w: &str| {
+        w.split_once('=').is_some_and(|(name, _)| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    let python = |w: &str| {
+        let name = w.rsplit('/').next().unwrap_or(w);
+        name == "python"
+            || name == "python3"
+            || name
+                .strip_prefix("python3.")
+                .is_some_and(|minor| !minor.is_empty() && minor.chars().all(|c| c.is_ascii_digit()))
+    };
+    let mut rest = words.iter().copied().skip_while(|w| assignment(w));
+    if !rest.next().is_some_and(python) {
+        return None;
+    }
+    let mut rest = rest.skip_while(|w| PYTHON_FLAGS.contains(w));
+    if rest.next() != Some("-m")
+        || rest.next() != Some("unittest")
+        || rest.next() != Some("discover")
+    {
+        return None;
+    }
+    let mut start: Option<&str> = None;
+    while let Some(word) = rest.next() {
+        if UNITTEST_FLAGS.contains(&word) {
+            continue;
+        }
+        let value = match word {
+            "-s" | "--start-directory" | "-p" | "--pattern" => match rest.next() {
+                Some(v) if !v.starts_with('-') => v,
+                _ => return None,
+            },
+            _ => word
+                .strip_prefix("--start-directory=")
+                .or_else(|| word.strip_prefix("--pattern="))?,
+        };
+        if matches!(word, "-p" | "--pattern") || word.starts_with("--pattern=") {
+            if !plain_pattern(value) {
+                return None;
+            }
+            continue;
+        }
+        if start.replace(value).is_some() {
+            return None;
+        }
+    }
+    let start = start?;
+    if start.contains(['\'', '"', '\\', '{']) {
+        return None;
+    }
+    // A start word that names no folder is imported as a module (`pkg.tests` runs the tests of `pkg/tests`): a word of one part with a
+    // dot may be one.
+    normal_path(start).filter(|dir| dir.contains('/') || !dir.contains('.'))
+}
+
+/// Whether the shell hands a pattern of `unittest discover` over as the one word it reads: a word with none of the characters the shell
+/// expands or unquotes, or such a word in one pair of single or double quotes around it whole.
+fn plain_pattern(pattern: &str) -> bool {
+    let special = |s: &str| s.contains(['*', '?', '[', '{', '\'', '"', '\\', '~']);
+    let quoted = ['\'', '"']
+        .iter()
+        .find_map(|q| pattern.strip_prefix(*q).and_then(|p| p.strip_suffix(*q)));
+    match quoted {
+        Some(inner) => !inner.contains(['\'', '"', '\\']),
+        None => !special(pattern),
+    }
+}
+
+/// Whether every step discovers a folder of its own ([`unittest_dir`]) and no folder equals another or lies inside another.
+fn dirs_apart(steps: &[&TestStep]) -> bool {
+    let mut seen: Vec<String> = Vec::new();
+    for s in steps {
+        let Some(dir) = unittest_dir(&s.command) else {
+            return false;
+        };
+        let inside = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
+        if seen
+            .iter()
+            .any(|d| *d == dir || inside(d, &dir) || inside(&dir, d))
+        {
+            return false;
+        }
+        seen.push(dir);
+    }
+    true
+}
+
 /// The errors of a pytest stop while it collected the tests, from one line of output: `Interrupted: 381 errors during collection`, with
 /// pytest's border of `!` around it (it prints the line right before its last summary line and runs no test). `None` for any other line.
 /// pytest prints no such line when `-x` (`--maxfail`) stopped the collection (issue 1250): that stop is the second form of
@@ -2325,6 +2453,8 @@ fn collection_words(n: u32) -> String {
 /// The counts of test steps that all have counts, as [`TestReport::summary`] states: the largest of each count among the steps of one runner, the groups
 /// added, and groups with exactly the same counts taken once (two runners that report the same counts ran the same tests, as `pytest` does for a `unittest`
 /// suite). A pytest group whose steps each name test files and no file twice ([`pytest_files`]) ran different tests in each step: its counts are added.
+/// So does a unittest group whose steps each discover a folder ([`unittest_dir`]) that equals no other step's folder, lies inside none and
+/// holds none (issue 1401); a group with a step the reading cannot read keeps the largest.
 /// A count is never more than the sum of the steps and never less than the largest step. Two pytest steps whose commands name other files
 /// can still share tests the commands do not name (an `addopts` path of the settings, a test module that imports another's tests): the
 /// reading follows only the words of the commands.
@@ -2352,7 +2482,11 @@ fn combine_counts(tests: &[&TestStep]) -> TestCounts {
     };
     let mut distinct: Vec<TestCounts> = Vec::new();
     for (runner, steps) in groups {
-        let apart = runner == Some("pytest") && files_apart(&steps);
+        let apart = match runner {
+            Some("pytest") => files_apart(&steps),
+            Some("unittest") => dirs_apart(&steps),
+            _ => false,
+        };
         let c = steps
             .iter()
             .filter_map(|s| s.counts)

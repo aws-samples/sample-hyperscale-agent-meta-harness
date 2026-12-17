@@ -269,6 +269,9 @@ pub struct DriverEnd {
     pub disk_full: Option<crate::direct::disk::DiskFull>,
     /// The end sequence adds them to the detail ([`crate::direct::classify::with_off_list`]).
     pub off_list: Option<String>,
+    /// Issue 1397: the last stage stopped at a content filter with no model left to move to. The end sequence names `ham continue` with a
+    /// model in the detail ([`crate::direct::classify::with_continue_hint`]).
+    pub content_filter_stop: bool,
     /// What the review round did, or why it did not run; `None` for a run without the stage loop.
     pub review: Option<DirectReview>,
     /// The engine's last message of the turn before the review round, when the round ran and the run did not fall back to that turn (the
@@ -1155,6 +1158,7 @@ where
     // The last stage's cause: a stage that began later (the person's message) starts its facts over.
     let disk_full = inner.failover.stage.disk_full.take();
     let off_list = inner.failover.stage.off_list.take();
+    let content_filter_stop = std::mem::take(&mut inner.failover.stage.content_filter_stop);
     // A round that was not sent is recorded with the first rule that stopped it, read from how the run ended.
     let review_note = review_note.or_else(|| {
         review.as_ref().map(|rp| {
@@ -1222,6 +1226,7 @@ where
         hook_stop,
         disk_full,
         off_list,
+        content_filter_stop,
         review: review_note,
         message_before_review,
     }

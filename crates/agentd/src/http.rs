@@ -32,8 +32,9 @@ pub const FILE_FRAME_BYTES: usize = 64 * 1024;
 /// How many pieces of a streamed file wait between the thread that reads them and the connection.
 const FILE_PIECES_AHEAD: usize = 4;
 /// The body of a download has at least this long, and one second more for each [`BODY_BYTES_PER_S`] bytes of it, when the
-/// whole-time limit of its request is shorter ([`body_time`]). Before the body of a download had no limit at all, and the
-/// restore of a session's repository is one download without a second try, so a body that still moves must not be cut where it
+/// whole-time limit of its request is shorter ([`body_time`]). Before the body of a download had no limit at all, and a cut
+/// download of a session's repository to restore costs the whole read again,
+/// so a body that still moves must not be cut where it
 /// came through before. What ends a download that hangs is the no-progress limit ([`Limits::no_progress`]); this limit ends only a
 /// body that moves a little now and then and would never end.
 pub const BODY_TIME: Duration = Duration::from_secs(30);

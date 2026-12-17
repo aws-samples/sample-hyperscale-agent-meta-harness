@@ -16,7 +16,8 @@
 //! - `versions`: `ham v4.01 | backend v4.01`: this client's version and the backend's, as the `x-hamh-backend-version` header of the doctor's
 //!   own signed calls reported it. A backend that differs, or reports none (one that predates the tag), is a WARN that says which way
 //!   ("backend older than this ham"); it never changes the exit code.
-//! - `git-host`: the credential mode per target scheme.
+//! - `git-host`: the credential mode per target scheme. With several backends (issue 1272), a backend whose checks stopped at one cause (it
+//!   cannot sign in, cannot be reached, or ran out of time before this line) gets a WARN `not checked: <cause>` here in place of the modes, never a PASS.
 //! - `allowlist`: `GET /v1/repos` answered; the detail is the entry count.
 //! - `model-quotas` (issue 1212): from `GET /v1/direct/models`, the tokens-per-minute quota the stage read for each model in its own account (`tpmQuota`,
 //!   protocol 1.82.0; [`quota_check`]): a WARN that names each model whose quota is 0 with its code, account and Region and says a run on it is refused,
@@ -32,7 +33,8 @@
 //! - `provider-data-sharing`: whether `run.provider_sharing` is on and which Bedrock data retention mode the account has in the stage's Region,
 //!   read with the user's own credentials (`GET /data-retention`). It is advice and never a failure: it warns when the setting is on and the mode does not
 //!   let such a model run (a mode other than `provider_data_share` and `aws_review`), says that ham switches it when such a run starts and names the AWS
-//!   command the account owner runs, and says `unknown` when the read is denied or does not answer. The doctor itself never changes the mode; the start of
+//!   command the account owner runs, and says `unknown` when the read is denied or does not answer. With several backends, a backend whose checks stopped
+//!   at one cause is not read and its line is a WARN that says the mode was not read and names the cause ([`sharing_not_checked`], issue 1272). The doctor itself never changes the mode; the start of
 //!   a run does.
 
 use crate::api::{Api, ApiError, Retry};
@@ -643,7 +645,7 @@ async fn backend_checks<P: ControlPlane>(
         };
         let not_checked = format!("not checked: {cause}");
         push(check("catalog", false, not_checked.clone()));
-        push(check("git-host", true, GIT_HOST_MODES));
+        push(warning("git-host", not_checked.clone()));
         push(check("allowlist", false, not_checked.clone()));
         push(warning("model-quotas", not_checked));
         partial(p).unread = Some(cause);
@@ -715,7 +717,7 @@ fn timed_out(t: &DoctorTarget, mut p: Partial, deadline: Duration) -> Partial {
             continue;
         }
         let line = if n == "git-host" {
-            check(n, true, GIT_HOST_MODES)
+            warning(n, format!("not checked: {why}"))
         } else if n == name || (n == "api" && name == "identity") {
             check(n, false, why.clone())
         } else if n == "model-quotas" {
@@ -988,12 +990,11 @@ pub fn stopped_cause(d: &Doctor, alias: &str) -> Option<String> {
 }
 
 /// The `provider-data-sharing` line of a backend whose checks stopped at `cause` (issue 1272): the setting, and the mode not read for that
-/// cause. Advice, never a failure, as every line of this check.
+/// cause. A WARN: the mode was not checked, and it is advice, never a failure, as every line of this check.
 pub fn sharing_not_checked(setting_on: bool, cause: &str) -> Check {
     let state = if setting_on { "on" } else { "off" };
-    check(
+    warning(
         "provider-data-sharing",
-        true,
         format!(
             "run.provider_sharing is {state}; the Bedrock data retention mode was not read: {cause}"
         ),

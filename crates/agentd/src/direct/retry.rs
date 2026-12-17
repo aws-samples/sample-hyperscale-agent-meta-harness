@@ -751,6 +751,8 @@ where
             log(format!(
                 "direct turn the engine is on {on}, which the content filter blocked in this session, and no other model of its vendor took the session: the prompt is not sent"
             ));
+            // Issue 1397: the call ends as the block ended, with no model left to move to.
+            record.stage.content_filter_stop = true;
             return Err(blocked);
         };
         let target = ladder.route(to).clone();
@@ -1365,6 +1367,8 @@ where
                     if why == StopWhy::NoRouteRemains {
                         region_stop(&mut ladder, collector, attempts, policy.log.as_ref());
                     }
+                    // Issue 1397: a content filter with no model left to move to; the run's detail names `ham continue` with a model.
+                    record.stage.content_filter_stop = class == RetryClass::ContentFilter;
                     if let Some(note) = ladder.take_off_list_note() {
                         if let Some(log) = &policy.log {
                             log.line(&format!("direct turn ladder stop: {note}"));

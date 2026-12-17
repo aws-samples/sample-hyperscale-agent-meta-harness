@@ -1076,7 +1076,8 @@ where
     }
 
     // Issue 1206: a start refused for its machine before anything of the session was written (the stored request, the stage's policy
-    // and the staged check give the same refusal again). No session ran. A recorded cancel keeps its own end.
+    // and the staged check give the same refusal again). No session ran. A recorded cancel keeps its own end. Issue 1404: a first start the
+    // invocation check refused (`slices::invocation_refused`) ran no session either, and ends the same way with the refusal's words.
     let refused = match session.failure.as_ref() {
         Some(f) if turn.is_none() && cancel_at.is_none() => crate::compute::refused_start(
             f.error.as_deref(),
@@ -1088,7 +1089,8 @@ where
             request.compute.as_ref(),
             deps.cfg.compute.policy,
             staged,
-        ),
+        )
+        .or(slices::invocation_refused(deps, run_id, slice, f).await?),
         _ => None,
     };
     // Review of issue 1247 part B (finding 2): the start of the repair slice was refused because the run's worker does not read the findings

@@ -888,6 +888,30 @@ where
     )
 }
 
+/// Issue 1404: the words of the refusal when the start of slice `n` was refused by the invocation check
+/// ([`crate::start_session::invocation_refusal`]); `None` for every other failure. It reads the slice's Turn item, a stored record, so a
+/// repeated `next-slice` or `plan-delivery` decides the same.
+pub(crate) async fn invocation_refused<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    n: u32,
+    f: &crate::ops::StatesFailure,
+) -> Res<Option<String>>
+where
+    S: Store,
+{
+    let message = crate::ops::failure_reason(f);
+    let invoked = deps
+        .store
+        .get_turn(run_id, DIRECT_AGENT_ID, n)
+        .await?
+        .is_some_and(|t| t.invoked_at.is_some());
+    Ok(
+        crate::start_session::invocation_refusal(f.error.as_deref(), &message, n, invoked)
+            .then_some(message),
+    )
+}
+
 /// The op `next-slice`: how did slice n end, and does the run go on?
 pub async fn next_slice<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
@@ -954,6 +978,7 @@ where
                     staged,
                 )
                 .or(older_worker_refused(deps, run_id, n, f, plan.as_ref()).await?)
+                .or(invocation_refused(deps, run_id, n, f).await?)
             }
             None => None,
         };

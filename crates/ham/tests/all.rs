@@ -391,6 +391,8 @@ mod i1271_watch_backends;
 
 mod i1272_doctor_causes;
 
+mod i1272_doctor_not_reached;
+
 mod i1273_config_backends;
 
 mod i1273_not_found;

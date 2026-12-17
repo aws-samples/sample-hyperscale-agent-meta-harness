@@ -4,6 +4,7 @@
 //! refusal or failure), never the body.
 
 use crate::aws::{CodeCommitApi, CodeCommitRemotes, DynamoTable, S3Blobs};
+use crate::codecommit_reads::CodeCommitReads;
 use crate::error::DeliveryError;
 use crate::gateway::{CodeCommit, Gateway, GatewayRequest, Remotes};
 use crate::git::Git;
@@ -158,7 +159,9 @@ pub async fn load_aws() -> SdkConfig {
         .await
 }
 
-pub type AwsGateway = Gateway<CodeCommitApi, DynamoTable, S3Blobs, CodeCommitRemotes>;
+/// The gateway of the Lambda: its CodeCommit GetRepository reads are tried again inside the call (issue 1395, `codecommit_reads`).
+pub type AwsGateway =
+    Gateway<CodeCommitReads<CodeCommitApi>, DynamoTable, S3Blobs, CodeCommitRemotes>;
 pub type AwsValidator = Validator<S3Blobs, Gitleaks>;
 pub type AwsPackager = Packager<S3Blobs, DynamoTable>;
 
@@ -181,9 +184,9 @@ pub fn gateway(cfg: &Config, aws: &SdkConfig) -> Result<AwsGateway, DeliveryErro
         .credentials_provider()
         .ok_or_else(|| DeliveryError::unavailable("no AWS credentials provider"))?;
     Ok(Gateway {
-        codecommit: CodeCommitApi {
+        codecommit: CodeCommitReads::new(CodeCommitApi {
             client: aws_sdk_codecommit::Client::new(aws),
-        },
+        }),
         allowlist: table(cfg, aws),
         blobs: blobs(cfg, aws),
         remotes: CodeCommitRemotes {

@@ -723,7 +723,8 @@ where
             serde_json::json!({ "warning": "package-token", "runId": run_id, "reason": e })
         ),
     }
-    validate_direct_invocation(&req).map_err(|e| invalid(format!("invocation: {e}")))?;
+    validate_direct_invocation(&req)
+        .map_err(|e| invalid(format!("{INVOCATION_REFUSAL_PREFIX}{e}")))?;
     let body = serde_json::to_vec(&req).map_err(|e| invalid(e.to_string()))?;
     // Issue 1247 (design (b)): the body is checked against the row of the run's image before it is sent. A member the image does not read
     // means the session is not started: the run records the older-worker words once and goes on without it (the machine's catch takes the
@@ -1001,6 +1002,28 @@ pub fn older_worker_refusal(
         && !invoked
         && failure_message.starts_with(&words)
         && plan.is_some_and(|p| !p.secret_findings.is_empty())
+}
+
+/// Issue 1404: the words a start refused by the invocation check (`validate_direct_invocation`) begins with, before the rule it broke.
+pub const INVOCATION_REFUSAL_PREFIX: &str = "invocation: ";
+
+/// Issue 1404: whether a failed start was the refusal of the invocation check, made again from what `next-slice` and `plan-delivery` can read:
+/// the error name `RunSessionInvalid`, words that begin with [`INVOCATION_REFUSAL_PREFIX`], the first slice, and no Turn item of it that was
+/// invoked (`invoked`). The check runs after the Agent item is written and the credentials are minted, so the run has an Agent item. The first
+/// session's invocation is built from the run's stored request, the catalog's model and routes and the stage's settings, so another start of it
+/// meets the same check with the same inputs. Such a start, like a start refused for its machine (issue 1206), is no lost session. A later
+/// slice keeps the path of a lost session: its invocation is built from its own plan,
+/// and the work of the slices before it is delivered.
+pub fn invocation_refusal(
+    failure_error: Option<&str>,
+    failure_message: &str,
+    slice: u32,
+    invoked: bool,
+) -> bool {
+    failure_error == Some("RunSessionInvalid")
+        && slice == DIRECT_TURN
+        && !invoked
+        && failure_message.starts_with(INVOCATION_REFUSAL_PREFIX)
 }
 
 /// Issue 1247 (design (b)): the invocation `body` against `row`. A member the image does not read: the session is not started, and the run

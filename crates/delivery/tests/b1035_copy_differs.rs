@@ -12,7 +12,7 @@
 //!   the sentence of the run card.
 //! * A copy holds no file the repository ignores (the worker stages a copy with the repository's own rules), so none is named.
 //! * When the engine made no commit the text says so and compares with the commit the run started from.
-//! * A comparison that cannot be made is one sentence. The package is made all the same, with the same entries but for those words.
+//! * A comparison that cannot be made is one sentence, followed by the paragraph of issue 1345 on what a copy leaves out. The package is made all the same, with the same entries but for those words.
 //! * A run that is delivered from its final bundle gets no such section and no such member.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
@@ -42,6 +42,8 @@ const DETAIL: &str =
     "no heartbeat for 600 s. The work is the last saved snapshot, taken at 2026-12-01 10:19 UTC.";
 const HEADING: &str = "## The delivered copy";
 const SAVED: &str = "The delivered work is a copy of the work tree that the harness saved.";
+/// Issue 1345: the paragraph that ends the section in every state, when no file that differs lies in a folder the worker leaves out.
+const LEFT_OUT: &str = "Like the end commit, the copy leaves out untracked files that an ignore rule matches: the harness lists `node_modules/` in any folder, `build/` at the top of the repository when the commit the session started on had no file there, and `target/` unless `run.exclude_target_dir` is `false`, in the repository's local exclude list. A file a commit tracks stays in the copy, and a `.gitignore` line `!node_modules/` or `!/build/` keeps such a folder. So a copy, the one that `ham pull <runId> --snapshot` downloads included, lacks the installed packages that these rules leave out: install them again.";
 
 const RLE: &str = "def encode(text):\n    out = []\n    i = 0\n    while i < len(text):\n        j = i\n        while j < len(text) and text[j] == text[i]:\n            j += 1\n        out.append(f\"{text[i]}{j - i}\")\n        i = j\n    return \"\".join(out)\n";
 /// The module in the middle of a try: one sign of line 6 turned, as the copy of the lost run held it.
@@ -263,6 +265,8 @@ async fn b1035_a_copy_from_the_middle_of_an_edit_names_the_files_that_differ_fro
             "- kata/dedupe.py (changed)".to_string(),
             "- kata/digits.py (changed)".to_string(),
             "- kata/rle.py (changed)".to_string(),
+            String::new(),
+            LEFT_OUT.to_string(),
         ],
         "{md}"
     );
@@ -303,10 +307,14 @@ async fn b1035_a_copy_that_equals_the_engines_last_commit_says_so() {
     let md = evidence_md(&entries);
     assert_eq!(
         section(&md),
-        vec![format!(
-            "{SAVED} It equals Cline's last commit `{}`: no file differs.",
-            &last[..7]
-        )],
+        vec![
+            format!(
+                "{SAVED} It equals Cline's last commit `{}`: no file differs.",
+                &last[..7]
+            ),
+            String::new(),
+            LEFT_OUT.to_string(),
+        ],
         "{md}"
     );
     assert_eq!(
@@ -352,6 +360,8 @@ async fn b1035_an_added_file_is_named_and_a_file_the_repository_ignores_is_not()
             ),
             String::new(),
             "- kata/primes.py (added)".to_string(),
+            String::new(),
+            LEFT_OUT.to_string(),
         ],
         "{md}"
     );
@@ -386,6 +396,8 @@ async fn b1035_a_removed_file_is_named_and_a_rename_is_one_removed_and_one_added
             "- kata/dedupe.py (removed)".to_string(),
             "- kata/digits.py (removed)".to_string(),
             "- kata/unique.py (added)".to_string(),
+            String::new(),
+            LEFT_OUT.to_string(),
         ],
         "{md}"
     );
@@ -422,7 +434,13 @@ async fn b1035_more_files_than_evidence_names_are_counted_exactly_and_the_rest_i
     staged(&w);
     let (answer, entries) = packaged(&w.p, &req(&w, &head, lost(HeadSource::Snapshot, None))).await;
     let md = evidence_md(&entries);
-    let lines = section(&md);
+    let mut lines = section(&md);
+    // Issue 1345: the section ends with an empty line and the paragraph on what the copy leaves out; the lines above are as before.
+    assert_eq!(
+        lines.split_off(lines.len() - 2),
+        vec![String::new(), LEFT_OUT.to_string()],
+        "{md}"
+    );
     assert!(
         lines[0].contains(&format!(
             "{all} files of it differ from Cline's last commit `{}`",
@@ -504,6 +522,8 @@ async fn b1035_a_name_is_shown_as_the_file_shows_a_path_elsewhere() {
             "- notes/tab here.txt (added)".to_string(),
             "- notes/to do & done; v2.txt (added)".to_string(),
             "- notes/two lines.txt (added)".to_string(),
+            String::new(),
+            LEFT_OUT.to_string(),
         ],
         "{md}"
     );
@@ -561,6 +581,8 @@ async fn b1035_a_run_whose_engine_made_no_commit_says_so_and_compares_with_the_c
             String::new(),
             "- kata/primes.py (added)".to_string(),
             "- kata/rle.py (changed)".to_string(),
+            String::new(),
+            LEFT_OUT.to_string(),
         ],
         "the harness's own file of the start is not named: {md}"
     );
@@ -598,10 +620,14 @@ async fn b1035_a_copy_on_the_staged_base_compares_with_that_base() {
     let (_, entries) = packaged(&w.p, &req(&w, &head, lost(HeadSource::Snapshot, None))).await;
     assert_eq!(
         section(&evidence_md(&entries)),
-        vec![format!(
-            "{SAVED} Cline made no commit in this run, and the copy equals the commit the run started from, `{}`: no file differs.",
-            &w.base[..7]
-        )]
+        vec![
+            format!(
+                "{SAVED} Cline made no commit in this run, and the copy equals the commit the run started from, `{}`: no file differs.",
+                &w.base[..7]
+            ),
+            String::new(),
+            LEFT_OUT.to_string(),
+        ]
     );
 }
 
@@ -652,9 +678,13 @@ async fn b1035_a_copy_on_a_commit_below_the_staged_base_is_compared_with_nothing
     );
     assert_eq!(
         section(&evidence_md(&entries)),
-        vec![format!(
-            "{SAVED} Which of its files differ from Cline's last commit could not be read."
-        )]
+        vec![
+            format!(
+                "{SAVED} Which of its files differ from Cline's last commit could not be read."
+            ),
+            String::new(),
+            LEFT_OUT.to_string(),
+        ]
     );
     assert_eq!(
         entries["src/kata/rle.py"],
@@ -868,11 +898,18 @@ async fn b1035_a_chain_or_a_tree_that_cannot_be_read_is_one_sentence_and_the_zip
         let md = evidence_md(&entries);
         assert_eq!(
             section(&md),
-            vec![format!("{SAVED} {NOT_READ}")],
+            vec![
+                format!("{SAVED} {NOT_READ}"),
+                String::new(),
+                LEFT_OUT.to_string(),
+            ],
             "{word}: {md}"
         );
         // But for the section, EVIDENCE.md is the file as it was written before.
-        let without = md.replace(&format!("{HEADING}\n\n{SAVED} {NOT_READ}\n\n"), "");
+        let without = md.replace(
+            &format!("{HEADING}\n\n{SAVED} {NOT_READ}\n\n{LEFT_OUT}\n\n"),
+            "",
+        );
         assert_eq!(without, before, "{word}");
         // Every other entry of the zip is the one the plain git gives: the code, the bundle and the evidence.
         let names = |e: &BTreeMap<String, Vec<u8>>| e.keys().cloned().collect::<Vec<_>>();
@@ -909,7 +946,11 @@ async fn b1035_a_copy_without_a_commit_below_it_is_the_same_sentence() {
     );
     assert_eq!(
         section(&evidence_md(&entries)),
-        vec![format!("{SAVED} {NOT_READ}")]
+        vec![
+            format!("{SAVED} {NOT_READ}"),
+            String::new(),
+            LEFT_OUT.to_string(),
+        ]
     );
     assert_eq!(
         entries["src/kata/rle.py"],

@@ -985,9 +985,150 @@ pub fn checkout_left(workspace_root: &Path, run: &str, agent: &str) -> bool {
         .exists()
 }
 
-/// The folder a restore that takes the base first is made in, beside the place of the checkout. It holds a repository only
-/// while such a restore is being made, or after one failed or was cut.
+/// The folder every restore is made in, beside the place of the checkout.
+/// It holds a repository only while a restore is being made, or after one failed or was cut.
 const RESTORE_STAGE: &str = "repo.restoring";
+
+/// The steps of a restore that takes no base, in `stage`: the clone of `bundle` without a checkout and the checkout of its
+/// HEAD on `branch`, or of its first ref when the bundle has no HEAD. The tree is written once, as in [`restore_above_base`].
+async fn restore_alone(
+    root: &Path,
+    stage: &Path,
+    branch: &str,
+    bundle: &Path,
+) -> Result<(), WsError> {
+    let (bundle_arg, stage_arg) = (bundle.display().to_string(), stage.display().to_string());
+    git(
+        root,
+        &["clone", "-q", "--no-checkout", &bundle_arg, &stage_arg],
+    )
+    .await?;
+    // A bundle without HEAD clones to an unborn HEAD; start from its first ref instead.
+    let head = match git(stage, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).await {
+        Ok(sha) => sha,
+        Err(_) => {
+            let heads = git(stage, &["bundle", "list-heads", &bundle_arg]).await?;
+            heads
+                .split_whitespace()
+                .next()
+                .ok_or_else(|| WsError::Git("bundle has no refs".into()))?
+                .to_string()
+        }
+    };
+    git(stage, &["checkout", "-q", "-B", branch, &head]).await?;
+    Ok(())
+}
+
+/// Issue 905: the check of a restored tree before it is moved into place: every file the index of `stage` tracks must have been written
+/// whole. A checkout that cannot create a file (a name longer than the file system takes) or cannot finish writing one (a full disk,
+/// errno 28; a file-size limit) says so on its error output, leaves what it wrote, keeps the file's index entry with empty stat data and
+/// still ends with exit 0, and `git status` then reads the tree as clean. git fills an entry's stat data only after a complete write, so
+/// an entry whose ctime is `0:0` and whose inode is 0 (`git ls-files --debug -z`) is a file not written whole; a tracked file that is not
+/// in the tree (`git ls-files --deleted -z`) fails the check too. The error names the first such file in the index's order. A file
+/// written whole that reads as modified (a line-ending rule of the repository makes a freshly written file do so) has its stat data and
+/// is no failure.
+async fn check_restored_tree(stage: &Path) -> Result<(), WsError> {
+    let missing = git_bytes(stage, &["ls-files", "--deleted", "-z"]).await?;
+    let missing: std::collections::HashSet<&[u8]> = missing
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let listed = git_bytes(stage, &["ls-files", "--debug", "-z"]).await?;
+    let entries = unwritten_entries(&listed)?;
+    // `--deleted` lists only entries of the index, so every missing file is among `entries`.
+    let mut bad = entries
+        .iter()
+        .filter(|(path, unwritten)| *unwritten || missing.contains(path))
+        .map(|(path, _)| *path);
+    match bad.next() {
+        None => Ok(()),
+        Some(first) => Err(WsError::Git(format!(
+            "the checkout did not finish writing {}, which the commit holds ({} file(s) not written whole)",
+            String::from_utf8_lossy(first),
+            1 + bad.count()
+        ))),
+    }
+}
+
+/// The entries of `git ls-files --debug -z` in the index's order: each path, and whether git left its stat data empty (ctime `0:0` and
+/// inode 0: a file the checkout did not write whole). Each path ends with a NUL and is followed by five lines of stat data (ctime, mtime,
+/// dev and ino, uid and gid, size and flags), each ending with a newline; the next path starts right after them. `None` when the output
+/// does not read that way.
+fn stat_written(listed: &[u8]) -> Option<Vec<(&[u8], bool)>> {
+    let mut entries = Vec::new();
+    let mut rest = listed;
+    while !rest.is_empty() {
+        let end = rest.iter().position(|b| *b == 0)?;
+        let path = &rest[..end];
+        rest = &rest[end + 1..];
+        let mut stat_end = 0;
+        for _ in 0..5 {
+            stat_end += rest[stat_end..].iter().position(|b| *b == b'\n')? + 1;
+        }
+        let stat = std::str::from_utf8(&rest[..stat_end]).ok()?;
+        rest = &rest[stat_end..];
+        let field = |name: &str| {
+            stat.split(['\n', '\t'])
+                .find_map(|part| part.trim().strip_prefix(name))
+                .map(str::trim)
+        };
+        let unwritten = field("ctime:")? == "0:0" && field("ino:")? == "0";
+        entries.push((path, unwritten));
+    }
+    Some(entries)
+}
+
+/// [`stat_written`] of the output of `git ls-files --debug -z`, or the error of an index that does not read that way: the check then
+/// fails closed, so a git whose layout of that output changed refuses every restore and never passes a tree cut short.
+fn unwritten_entries(listed: &[u8]) -> Result<Vec<(&[u8], bool)>, WsError> {
+    stat_written(listed).ok_or_else(|| {
+        WsError::Git("ls-files --debug: the index of the restored tree cannot be read".into())
+    })
+}
+
+/// Test hook: [`unwritten_entries`] of a recorded `git ls-files --debug -z` listing, each path with whether git left its stat
+/// data empty, so a test pins the layout the check reads and its rule. The product never calls it.
+#[doc(hidden)]
+pub fn unwritten_entries_for_tests(listed: &[u8]) -> Result<Vec<(Vec<u8>, bool)>, WsError> {
+    unwritten_entries(listed).map(|e| e.into_iter().map(|(p, u)| (p.to_vec(), u)).collect())
+}
+
+/// Test hook: [`check_restored_tree`] of a repository a test made, so a test reaches each half of the check alone. The
+/// product never calls it.
+#[doc(hidden)]
+pub async fn check_restored_tree_for_tests(stage: &Path) -> Result<(), WsError> {
+    check_restored_tree(stage).await
+}
+
+/// Makes a restore in [`RESTORE_STAGE`] and moves it to the place of the checkout only when it is whole: what a
+/// restore that failed or was cut left there is removed first (no engine has run in it: an engine starts only after the rename), the
+/// steps of the restore run in the stage, [`check_restored_tree`] checks the tree, and only then is the stage renamed to `wt.repo`. A
+/// step, the check or the rename that fails removes the stage again and leaves the place of the checkout as it was.
+async fn restore_staged(wt: &Worktree, bundle: &Path, base: Option<&Path>) -> Result<(), WsError> {
+    let stage = wt.root.join(RESTORE_STAGE);
+    remove(&stage).map_err(io)?;
+    let made = async {
+        match base {
+            Some(base) => restore_above_base(&wt.root, &stage, &wt.branch, bundle, base).await?,
+            None => restore_alone(&wt.root, &stage, &wt.branch, bundle).await?,
+        }
+        check_restored_tree(&stage).await
+    }
+    .await;
+    if let Err(e) = made {
+        // The space is given back at once; when that fails the next invocation removes it before it clones.
+        let _ = remove(&stage);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&stage, &wt.repo) {
+        let _ = remove(&stage);
+        return Err(WsError::Io(format!(
+            "the restored repository could not be moved to {}: {e}",
+            wt.repo.display()
+        )));
+    }
+    Ok(())
+}
 
 /// The three steps of a restore that takes the base first, in `stage`: the clone of `base` without a checkout, the fetch of every
 /// ref of `bundle` under `refs/restore/`, and the checkout of the bundle's first ref on `branch`.
@@ -1041,6 +1182,12 @@ async fn restore_above_base(
 /// is renamed into place after the checkout. A step that fails, and a machine that is ended between two steps, leaves no repository
 /// where the next invocation looks for the checkout of an earlier one: a clone of the base alone stands at the base's head and has
 /// no file in its tree, and it would be returned as the work. The next invocation removes what was left and restores again.
+///
+/// Issue 905: the restore without `base` (the run's own start bundle, or a copy that needs no start bundle) is made the same way,
+/// all or nothing ([`restore_staged`]): the bundle is cloned without a checkout in the stage, its HEAD (or first ref) is checked out on
+/// the harness branch, and both restores move the stage into place only after [`check_restored_tree`] found every tracked file in the
+/// tree written whole (a write the checkout began and could not finish, a full disk or a file-size limit, fails it too). On a failure
+/// the place of the checkout is unchanged and the error names the first file that was not written whole, or else the step that failed.
 pub async fn prepare_from_bundle_state(
     workspace_root: &Path,
     run: &str,
@@ -1055,40 +1202,7 @@ pub async fn prepare_from_bundle_state(
         return Ok((wt, false));
     }
     std::fs::create_dir_all(&wt.root).map_err(io)?;
-    let bundle_arg = bundle.display().to_string();
-    let repo_arg = wt.repo.display().to_string();
-    if let Some(base) = base {
-        let stage = wt.root.join(RESTORE_STAGE);
-        // What a restore that failed or was cut left there. No engine has run in it: an engine starts only after the rename below.
-        remove(&stage).map_err(io)?;
-        if let Err(e) = restore_above_base(&wt.root, &stage, &wt.branch, bundle, base).await {
-            // The space is given back at once; when that fails the next invocation removes it before it clones.
-            let _ = remove(&stage);
-            return Err(e);
-        }
-        if let Err(e) = std::fs::rename(&stage, &wt.repo) {
-            let _ = remove(&stage);
-            return Err(WsError::Io(format!(
-                "the restored repository could not be moved to {}: {e}",
-                wt.repo.display()
-            )));
-        }
-        return Ok((wt, true));
-    }
-    git(&wt.root, &["clone", "-q", &bundle_arg, &repo_arg]).await?;
-    // A bundle without HEAD clones to an unborn HEAD; start from its first ref instead.
-    let base = match git(&wt.repo, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).await {
-        Ok(sha) => sha,
-        Err(_) => {
-            let heads = git(&wt.repo, &["bundle", "list-heads", &bundle_arg]).await?;
-            heads
-                .split_whitespace()
-                .next()
-                .ok_or_else(|| WsError::Git("bundle has no refs".into()))?
-                .to_string()
-        }
-    };
-    git(&wt.repo, &["checkout", "-q", "-B", &wt.branch, &base]).await?;
+    restore_staged(&wt, bundle, base).await?;
     Ok((wt, true))
 }
 

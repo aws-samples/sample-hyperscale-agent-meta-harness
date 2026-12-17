@@ -56,7 +56,8 @@ where
 /// comment on a pull request with no commits, and the input-validation `Invalid*` exceptions,
 /// matched on the SDK's typed variants. Everything else stays `Unavailable` and is retried:
 /// throttling, 5xx and transport errors, access and key errors, and the `...DoesNotExist` answers,
-/// which right after a push can name a reference the API does not see yet.
+/// which right after a push can name a reference the API does not see yet. Issue 1395: its text names
+/// the service and the operation (`CodeCommit <op>: <SDK text>`), so a run blocked by it says which call failed.
 fn codecommit_error<E, R>(op: &str, e: SdkError<E, R>, permanent: fn(&E) -> bool) -> DeliveryError
 where
     E: std::error::Error + ProvideErrorMetadata + 'static,
@@ -68,7 +69,7 @@ where
             s.code().unwrap_or("unknown"),
             s.message().unwrap_or_default()
         )),
-        _ => unavailable(e),
+        _ => DeliveryError::Unavailable(format!("CodeCommit {op}: {}", DisplayErrorContext(e))),
     }
 }
 
@@ -208,11 +209,18 @@ fn pull_request_info(
 }
 
 impl CodeCommit for CodeCommitApi {
+    /// One request per call (issue 1395): the SDK's own retries are off for this operation alone, because
+    /// `codecommit_reads::CodeCommitReads` tries a read that may pass again, and the tries must not multiply with the SDK's.
     async fn get_repository(&self, name: &str) -> Result<Option<RepoMeta>, DeliveryError> {
         match self
             .client
             .get_repository()
             .repository_name(name)
+            .customize()
+            .config_override(
+                aws_sdk_codecommit::config::Builder::default()
+                    .retry_config(aws_sdk_codecommit::config::retry::RetryConfig::disabled()),
+            )
             .send()
             .await
         {

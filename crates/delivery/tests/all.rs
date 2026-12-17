@@ -113,11 +113,15 @@ mod i1347_flat_follow_up;
 
 mod i1344_earlier_messages;
 
+mod i1345_copy_left_out;
+
 mod i1373_evidence_no_report;
 
 mod i301_lockfile_proxy_urls;
 
 mod i1357_gateway_read_refusals;
+
+mod i1395_codecommit_reads;
 
 mod i158_manifest_links;
 

@@ -825,11 +825,19 @@ mod i605_upload_time;
 
 mod i683_guess_build;
 
+mod i759h_adr_closing_lines;
+
 mod i774_restore_safe;
 
 mod i775_compose_no_stand_in;
 
 mod i879_head_moved_back;
+
+mod i905_check_rule;
+
+mod i905_cut_write;
+
+mod i905_restore_whole;
 
 mod i917_process_handle;
 
@@ -953,3 +961,5 @@ mod i1384_loaded_route_switch;
 mod i1390_now_round;
 
 mod i20_window_class;
+
+mod i1397_continue_hint;

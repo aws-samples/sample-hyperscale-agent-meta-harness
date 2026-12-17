@@ -230,6 +230,66 @@ pub fn with_off_list(classified: Classified, note: Option<&str>) -> Classified {
     }
 }
 
+/// Issue 1397: the room a content-filter stop's detail leaves for the sentences the summary puts before it (`Ran on <model> after <n>
+/// switches.`, the sentence of the lowered effort, the outage sentence and one sentence of a wait for the user; together at most 295
+/// characters for a model id of up to 80), so that `summary.json`'s detail, cut at [`MAX_DIRECT_DETAIL_CHARS`], keeps the whole
+/// sentence of [`continue_hint`].
+pub const CONTINUE_HINT_LEAD_ROOM: usize = 300;
+
+/// Issue 1397: the sentence that names the command which goes on from the run's code on another model. `ham continue` with no prompt opens an
+/// editor only in a terminal, so the command carries a prompt; agentd does not read the model catalog, so the alias is a placeholder.
+pub fn continue_hint(run_id: &str) -> String {
+    format!(
+        "To go on from this run's code on another model: ham continue {run_id} --model <alias> '<prompt>'; ham models lists the aliases."
+    )
+}
+
+/// Issue 1397: a provider-error stop at a content filter with no model left to move the session to
+/// ([`crate::direct::engine_stop::StageFacts::content_filter_stop`]) names the command that goes on from the run's code on another model
+/// ([`continue_hint`]) after its own words. `off_list` is the note of [`with_off_list`] that the same stop may carry (issue 1281); it stays
+/// whole between the provider's words and the sentence. Only the provider's words are cut, so that the whole detail holds at most
+/// [`MAX_DIRECT_DETAIL_CHARS`] less [`CONTINUE_HINT_LEAD_ROOM`] characters. Every other end, and a provider error that is no such stop, passes
+/// through. The end sequence calls it after [`with_off_list`]. Pure.
+pub fn with_continue_hint(
+    classified: Classified,
+    off_list: Option<&str>,
+    content_filter_stop: bool,
+    run_id: &str,
+) -> Classified {
+    if !content_filter_stop || classified.outcome != DirectOutcome::StoppedProviderError {
+        return classified;
+    }
+    let max = MAX_DIRECT_DETAIL_CHARS.saturating_sub(CONTINUE_HINT_LEAD_ROOM);
+    let said = scrub_detail(classified.detail.as_deref().unwrap_or_default());
+    // The provider's words without the note `with_off_list` put after them, so that the note is not cut with them.
+    let note = off_list
+        .map(scrub_detail)
+        .and_then(|n| Some((said.strip_suffix(n.as_str())?.to_string(), n)));
+    let hint = continue_hint(run_id);
+    let (said, tail) = match note {
+        // A note longer than the room left (an approved list of many long ids) is cut at its end; the sentence stays whole.
+        Some((head, n)) => (
+            head.trim_end_matches([';', ' ']).to_string(),
+            format!(
+                "{} {hint}",
+                head_chars(&n, max.saturating_sub(hint.chars().count() + 1)).trim_end()
+            ),
+        ),
+        None => (said, hint),
+    };
+    let room = max.saturating_sub(tail.chars().count() + 2);
+    let head = head_chars(&said, room).trim_end();
+    let detail = match head {
+        "" => tail,
+        h if h.ends_with(['.', '!', '?']) => format!("{h} {tail}"),
+        h => format!("{h}; {tail}"),
+    };
+    Classified {
+        detail: Some(scrub_detail(&detail)),
+        ..classified
+    }
+}
+
 /// Row 8, read with the facts of the attempt: a prompt the engine ended `cancelled` with no cancel from agentd is its own brake,
 /// so the fault hint carries the shape of [`StopReport`] (`loop-guard`, `mistake-limit` or `unexplained`),
 /// no transport, and the detail names what the last calls looked like. Every other outcome passes through unchanged. Pure.

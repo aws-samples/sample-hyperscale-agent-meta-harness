@@ -125,6 +125,8 @@ const OLD_CHECK_1_29_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.29.0-lifecycle_check.py.txt");
 const OLD_CHECK_SKILL_1_29_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.29.0-lifecycle-check-SKILL.md.txt");
+const OLD_ADR_SKILL_1_30_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.30.0-lifecycle-adr-SKILL.md.txt");
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -941,7 +943,7 @@ fn b766_the_starter_tells_when_to_fill_the_project_part_and_still_holds_no_build
 
 #[test]
 fn the_pack_is_version_1_27_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
-    assert_eq!(pack::version(), "1.30.0");
+    assert_eq!(pack::version(), "1.31.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1707,4 +1709,42 @@ fn i1372_the_history_names_the_1_29_0_check_texts_and_an_install_replaces_them()
             "{pack_path}"
         );
     }
+}
+
+// Pack 1.31.0 changed the skill lifecycle-adr for the first time since pack 1.27.0: the section keeps the exact
+// heading `ADRs consulted` whatever the request calls the records, and every closing message repeats it. A machine that holds the unedited text of packs
+// 1.27.0 to 1.30.0 (the history names 1.30.0, the last lock that held it) gets the new one from `ham rules init`, and an edited copy is kept.
+#[test]
+fn i759r_the_history_names_the_1_30_0_adr_skill_and_an_install_replaces_it() {
+    let pack_path = ".agents/skills/lifecycle-adr/SKILL.md";
+    let old = OLD_ADR_SKILL_1_30_0;
+    assert_eq!(
+        History::pack().earlier_version(pack_path, old.as_bytes()),
+        Some("1.30.0")
+    );
+    assert_ne!(old, pack_text(pack_path));
+    assert!(
+        pack_text(pack_path)
+            .contains("heading line is exactly one of `## ADRs consulted` or `ADRs consulted:`")
+    );
+    let skills = scratch("i759r-adr");
+    let file = skills.join("lifecycle-adr").join("SKILL.md");
+    write(&file, old);
+    assert_eq!(
+        pack::install_skill_file(&skills, "lifecycle-adr", "SKILL.md", pack_text(pack_path))
+            .unwrap(),
+        Installed::Updated {
+            was: "1.30.0".to_string()
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        pack_text(pack_path)
+    );
+    write(&file, &format!("{old}\n# my own line\n"));
+    assert_eq!(
+        pack::install_skill_file(&skills, "lifecycle-adr", "SKILL.md", pack_text(pack_path))
+            .unwrap(),
+        Installed::KeptEdited
+    );
 }

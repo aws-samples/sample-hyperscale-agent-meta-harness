@@ -6,6 +6,30 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.74] - 2026-12-16
+
+### Changed
+
+- The `lifecycle-adr` skill keeps the exact heading of its section on the decision records it consulted, whatever the request or the repository calls those records, and repeats the section in every message that ends a prompt, including the reply to the review of the delivery. The section goes before the closing lines, so a `BLOCKED:` line stays last. `Missing knowledge:` lines are statements without question marks.
+
+- The section "The delivered copy" in `EVIDENCE.md` ends with what a saved copy leaves out: untracked files under `node_modules/`, the top-level `build/` folder and `target/` (see `run.exclude_target_dir`). It also gives the count of differing files in those folders when any differ.
+
+- When the model provider's content filter stops a run and no other model remains to take it, the Detail line shows `ham continue <runId> --model <alias> '<prompt>'` to continue from the run's code on another model. It also points to `ham models` for the aliases.
+
+### Fixed
+
+- Codex runs no longer stop at the first check when the model ID starts with `aws-mantle/`.
+
+- A run whose first session the stage refuses at its check of the session request now ends after that one start, with the refused field in the reason, instead of being retried as a lost session.
+
+- Restoring a saved copy checks that every file in the commit is present and complete before the restored tree is used, also when no start bundle is needed. A partial file caused by a full disk or a file-size limit fails the check even when `git` exits with 0. When the check fails, the destination stays unchanged, and the error names the first incomplete or missing file when it finds one.
+
+- When CodeCommit `GetRepository` fails in a way that may pass on a retry, for example a throttle, a server error (5xx) or no answer, the repository read gets up to 8 tries within 30 seconds, with random pauses whose upper limit grows from 0.2 to 5 seconds. A read that still fails after its tries blocks the run at planning, with a reason that starts with `unavailable: CodeCommit GetRepository:`.
+
+- The clean-checkout test report adds the counts of separate `unittest discover` commands when they discover different folders and neither folder contains the other. Before, it used only the largest count.
+
+- With several backends, for a backend that `ham doctor` cannot sign in to or reach, or whose checks run out of time, each `git-host` or `provider-data-sharing` line it could not check shows `WARN` with the cause instead of `PASS`: `git-host` says `not checked` and `provider-data-sharing` says the Bedrock data retention mode was not read. A line checked before the time ran out keeps its result. The exit codes are unchanged.
+
 ## [5.73] - 2026-12-16
 
 ### Added

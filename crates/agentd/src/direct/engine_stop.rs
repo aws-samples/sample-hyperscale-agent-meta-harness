@@ -122,6 +122,10 @@ pub struct StageFacts {
     pub disk_full: Option<crate::direct::disk::DiskFull>,
     /// The stage classifier and the end sequence add them to the detail ([`crate::direct::classify::with_off_list`]).
     pub off_list: Option<String>,
+    /// Issue 1397: the stage stopped at a content filter with no model left to move the session to (no next model of the vendor and no step
+    /// to another vendor's model, or the move switched off). The end sequence then names the command that goes on from the run's code on
+    /// another model ([`crate::direct::classify::with_continue_hint`]).
+    pub content_filter_stop: bool,
 }
 
 /// What the harness knows about one stop the engine chose: the shape, the facts it was read from and how long the attempt ran. The

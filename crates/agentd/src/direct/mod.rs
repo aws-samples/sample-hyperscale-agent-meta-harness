@@ -759,6 +759,8 @@ struct State {
     /// harness's own stop that names the disk ([`classify::with_disk`]).
     disk_full: Option<disk::DiskFull>,
     off_list: Option<String>,
+    /// Issue 1397: the last stop was a content filter with no model left to move to ([`classify::with_continue_hint`]).
+    content_filter_stop: bool,
     /// What the review round did, or why it did not run.
     review: Option<harness_protocol::direct::DirectReview>,
     /// The engine's last message of the turn before the review round, when the run did not fall back to that turn (protocol 1.69.0).
@@ -2522,6 +2524,7 @@ async fn start_and_prompt(
         st.hook_stop = end.hook_stop;
         st.disk_full = end.disk_full;
         st.off_list = end.off_list;
+        st.content_filter_stop = end.content_filter_stop;
         st.review = end.review;
         st.message_before_review = end.message_before_review;
         Ok(end.raw)
@@ -5691,6 +5694,13 @@ async fn finish(
     // A prompt that ended on error -32603 while the session disk was short ended on the disk, not on the provider.
     classified = classify::with_off_list(classified, st.off_list.as_deref());
     classified = classify::with_disk(classified, st.disk_full.as_ref());
+    // Issue 1397: a content filter with no model left to move to names the command that goes on from the run's code on another model.
+    classified = classify::with_continue_hint(
+        classified,
+        st.off_list.as_deref(),
+        st.content_filter_stop,
+        run,
+    );
     // The engine's own stop is worded with the facts of its last attempt (the loop guard or the mistake limit), not as a cut stream.
     if let Some(report) = &st.engine_stop {
         classified = classify::refine_engine_stop(classified, report);

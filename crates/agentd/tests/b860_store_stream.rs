@@ -368,7 +368,7 @@ async fn b860_a_download_that_moves_has_the_time_its_size_needs() {
             (bytes, sha.as_str()),
             (2 * MIB, served[0].sha256_hex.as_str())
         );
-        // The restore of a session is one download without a second try. Over a path of half a megabyte a second a repository of
+        // A cut download of a restore is asked for whole again. Over a path of half a megabyte a second a repository of
         // 2 GiB took 68 minutes to come before the body had a limit, and came through: it still has that time, and more.
         assert!(
             agentd::http::body_time(2048 * MIB) >= Duration::from_secs(68 * 60),
@@ -386,7 +386,7 @@ async fn b860_a_download_that_moves_has_the_time_its_size_needs() {
 
 /// The head of the answer to a download has the whole-time limit of its request, as it had before the body was streamed. Nothing
 /// of a GET moves before its head comes, so the no-progress limit must not count that wait: a head that the bucket sends after
-/// 40 s came through before, and a restore has no second try. Here the head comes after 5 s to a client whose no-progress limit is
+/// 40 s came through before, and a restore asks again. Here the head comes after 5 s to a client whose no-progress limit is
 /// 2 s and whose requests have 60 s, and the download comes through. A head that does not come within the request's limit ends
 /// the request with `timed out` and leaves no file.
 #[tokio::test]
