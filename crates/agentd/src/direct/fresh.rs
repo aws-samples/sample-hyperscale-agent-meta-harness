@@ -104,6 +104,7 @@ where
 {
     // What the session before used is final from here on, whatever happens next.
     inner.usage.new_session(collector.usage());
+    collector.note_tally(inner.usage.total());
     let initialized = if spec.restart {
         let (reader, writer) = host
             .respawn()

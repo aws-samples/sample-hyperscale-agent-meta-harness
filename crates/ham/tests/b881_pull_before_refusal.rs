@@ -145,7 +145,8 @@ fn files_in(dir: &Path) -> Vec<String> {
 #[tokio::test]
 async fn b881_pull_before_refusal_downloads_checks_and_names_the_file() {
     // The download directory does not exist yet: the command makes it once the stage has answered about the notice.
-    let dir = support::scratch("b881-before-refusal").join("downloads");
+    let home = support::scratch("b881-before-refusal");
+    let dir = home.join("downloads");
     let api = scripted(
         answer(&thin_copy(), Some(&whole_base()), Some(NOTICE)),
         thin_copy(),
@@ -235,7 +236,8 @@ async fn b881_pull_before_refusal_downloads_checks_and_names_the_file() {
     );
 
     // A copy that clones alone: one file and the one clone line.
-    let dir = support::scratch("b881-before-refusal-whole").join("downloads");
+    let whole_home = support::scratch("b881-before-refusal-whole");
+    let dir = whole_home.join("downloads");
     let api = scripted(answer(&whole_copy(), None, Some(NOTICE)), whole_copy());
     let f = fetch_before_refusal(&api, RUN, NOTICE, &dir).await.unwrap();
     assert_eq!(

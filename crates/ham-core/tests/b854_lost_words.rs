@@ -23,6 +23,9 @@ fn read_back() -> SessionLost {
     SessionLost {
         cancelled_at: None,
         storage_full: None,
+        end_reason: None,
+        pause_s: None,
+        start_failure: None,
         kind: KIND.to_string(),
         session: 1,
         decided_at: "2026-11-16T14:04:22Z".into(),
@@ -30,7 +33,7 @@ fn read_back() -> SessionLost {
         cause: CAUSE_END_REQUESTED.to_string(),
         silence_s: SESSION_LOST_AFTER_S,
         lost_in_a_row: 1,
-        limit: MAX_LOST_SLICES,
+        limit: Some(MAX_LOST_SLICES),
         then: THEN_RESTART.to_string(),
         next_session: Some(2),
         from: Some(FROM_RECOVERED.to_string()),

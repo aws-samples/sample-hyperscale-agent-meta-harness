@@ -13,9 +13,10 @@
 //!
 //! Per edit, `EDIT_GROUP` (8) at a time as the run list's joins read:
 //!
-//! 1. The run must exist and belong to the caller ([`crate::handler::owned`]); any other case, a run that does not exist included, is
-//!    `not-found` with the same body, and nothing more is read or written. The owner partition of every read and write is the hash of the
-//!    authenticated caller, never anything in the request.
+//! 1. The run must exist and belong to the caller ([`crate::handler::owned`]; any run for a controller of the stage, issue 1396); any other
+//!    case, a run that does not exist included, is `not-found` with the same body, and nothing more is read or written. The owner partition
+//!    of every read and write is the hash of the run's owner as the Run item names it, the authenticated caller for its own runs, never
+//!    anything in the request. A controller's edit of another owner's run that writes is one log line under the acting role.
 //! 2. The search item's tag state is read once, consistently ([`Store::get_run_tag_state`]). No item is an empty state; the edit creates
 //!    the item with `runId` and `createdAt` (the run's own, so the key is the start's key) and the start's search-item write or the backfill completes it
 //!    later without touching a tag attribute. If the item holds an attribute the edit would replace (`runTagsUser`, `runTagsOff`) or compare
@@ -41,7 +42,8 @@
 
 use crate::body::parse_body;
 use crate::handler::{
-    Blobs, Deps, Execution, Reply, Store, StoreError, V1Request, error, json, owned, unavailable,
+    Blobs, Caller, Deps, Execution, Reply, Store, StoreError, V1Request, error, json, owned,
+    unavailable,
 };
 use crate::run_index::join_bounded;
 use ham_core::run_index::target_text;
@@ -103,7 +105,7 @@ pub(crate) async fn edit<S: Store, B: Blobs, E: Execution>(
         let outcomes = join_bounded(
             group
                 .iter()
-                .map(|edit| edit_one(store, caller, edit))
+                .map(|edit| edit_one(store, deps.caller(caller), edit))
                 .collect(),
             EDIT_GROUP,
         )
@@ -129,10 +131,16 @@ pub(crate) async fn edit<S: Store, B: Blobs, E: Execution>(
 }
 
 /// One edit, from the ownership check to the answer. `Err` is a store error, which fails the request.
-async fn edit_one<S: Store>(store: &S, caller: &str, edit: &TagEdit) -> Result<Done, StoreError> {
-    let Some(run) = owned(store, &edit.run_id, caller).await? else {
+async fn edit_one<S: Store>(
+    store: &S,
+    who: Caller<'_>,
+    edit: &TagEdit,
+) -> Result<Done, StoreError> {
+    let Some(run) = owned(store, &edit.run_id, who).await? else {
         return Ok(TagEditResult::not_found(&edit.run_id).into());
     };
+    // Issue 1396: the run's own owner partition, which is the caller's for its own runs.
+    let caller = run.owner_principal_arn.as_str();
     let mut attempt = 1;
     loop {
         let read = store.get_run_tag_state(caller, &run).await?;
@@ -177,7 +185,15 @@ async fn edit_one<S: Store>(store: &S, caller: &str, edit: &TagEdit) -> Result<D
             revision,
         );
         match store.put_run_tags(caller, &run, &spec).await {
-            Ok(()) => return Ok(TagEditResult::ok(&edit.run_id, shown(&next)).into()),
+            Ok(()) => {
+                return Ok(Done {
+                    result: TagEditResult::ok(&edit.run_id, shown(&next)),
+                    logs: who
+                        .write_line("POST /v1/tags/edit", &run)
+                        .into_iter()
+                        .collect(),
+                });
+            }
             Err(StoreError::Conflict) if attempt < 2 => attempt += 1,
             Err(StoreError::Conflict) => {
                 return Ok(TagEditResult::conflict(&edit.run_id).into());

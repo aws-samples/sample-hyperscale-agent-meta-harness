@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used)]
 
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -97,7 +97,7 @@ async fn serve(version: &'static str, has_check: bool) -> String {
 }
 
 /// A new home folder with `config` as its config file.
-fn home(label: &str, config: &str) -> PathBuf {
+fn home(label: &str, config: &str) -> crate::support::Scratch {
     let dir = crate::support::scratch(&format!("i1270-check-{label}"));
     std::fs::create_dir_all(dir.join(".config/ham")).unwrap();
     std::fs::write(dir.join(".config/ham/config.toml"), config).unwrap();

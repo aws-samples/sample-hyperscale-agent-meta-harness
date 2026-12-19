@@ -288,6 +288,7 @@ async fn b860_a_base_staged_twice_names_the_same_commits() {
         gitleaks_bin: common_gitleaks_bin(),
         clock: || 1_790_337_600,
         repo_names: Default::default(),
+        throttle: Default::default(),
     };
     let (work, shas) = work_repo(
         &root,

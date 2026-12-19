@@ -10,7 +10,7 @@ You deploy this sample application into your own AWS account and drive it from t
 
 The quickstart run with `--s3-only` returns an S3 zip. [What "tested code" means](#what-tested-code-means) says what "tested" covers. A pull request comes back only when you target an allowlisted CodeCommit repository whose name the stage allows (default names start with `hamh-e2e-`, as in `--repo cc:hamh-e2e-<name>`); see [Use a repository instead](#use-a-repository-instead-optional).
 
-ham is the terminal app; a harness is a coding-agent program. The project runs two engines, Cline and OpenCode; AgentCore is Amazon Bedrock AgentCore, the AWS service that hosts the agent sessions. AgentCore hosts one microVM (a small isolated virtual machine) per run; AWS Step Functions orchestrates each run. agentd, the supervisor program inside the microVM, drives the engine of the run.
+ham is the terminal app; a harness is a coding-agent program. Cline is the default engine, and OpenCode is the second engine that runs. Codex is a preview engine for the GPT models on Bedrock: `ham config set engine.preview codex` turns it on. AgentCore is Amazon Bedrock AgentCore, the AWS service that hosts the agent sessions. AgentCore hosts one microVM (a small isolated virtual machine) per run; AWS Step Functions orchestrates each run. agentd, the supervisor program inside the microVM, drives the engine of the run.
 
 > **Disclaimer.** This is sample/reference software. A deployed stage creates real AWS resources that **incur cost**, some of them even when no run is active. [Costs](#costs) lists them. Review it before you deploy.
 >
@@ -19,13 +19,13 @@ ham is the terminal app; a harness is a coding-agent program. The project runs t
 ## Table of Contents
 
 - [What this is](#what-this-is)
+  - [Architecture](#architecture)
+    - [How it works in 8 steps](#how-it-works-in-8-steps)
   - [Key properties](#key-properties)
   - [Headline counts](#headline-counts)
   - [What "tested code" means](#what-tested-code-means)
-  - [What people ask most](#what-people-ask-most)
+  - [Frequently asked questions](#frequently-asked-questions)
   - [Where your data goes](#where-your-data-goes)
-- [Architecture](#architecture)
-  - [How it works in 8 steps](#how-it-works-in-8-steps)
 - [Feature and capability catalog](#feature-and-capability-catalog)
   - [Harnesses and engines](#harnesses-and-engines)
 - [Quickstart](#quickstart)
@@ -40,7 +40,7 @@ ham is the terminal app; a harness is a coding-agent program. The project runs t
 - [Usage](#usage)
   - [Your first run](#your-first-run)
   - [Keys and commands of the terminal app](#keys-and-commands-of-the-terminal-app)
-- [Frequently asked questions](#frequently-asked-questions)
+- [More frequently asked questions](#more-frequently-asked-questions)
 - [Models and accounts](#models-and-accounts)
   - [The eight models](#the-eight-models)
   - [Pick a model](#pick-a-model)
@@ -71,7 +71,30 @@ ham is the terminal app; a harness is a coding-agent program. The project runs t
 
 ## What this is
 
-Hyperscale Agent Meta Harness is a sample project for multi-harness orchestration. You deploy it into your own AWS account and drive it from a Mac or Linux terminal. A harness is a coding-agent program. The project starts one harness per run, and its design is meant for several of them. The project runs two engines, Cline and OpenCode. A run uses the engine you choose and Cline when you choose none. One prompt in ham, the terminal app, starts a remote run on Amazon Bedrock AgentCore, the AWS service hosting agent sessions. The run continues with your laptop closed. Work returns in an Amazon S3 zip with source and a git bundle with full history. When you target an AWS CodeCommit repository, work also returns as a pull request there.
+Hyperscale Agent Meta Harness is a sample project for multi-harness orchestration. You deploy it into your own AWS account and drive it from a Mac or Linux terminal. A harness is a coding-agent program. The project starts one harness per run, and its design is meant for several of them. Cline is the default engine, and OpenCode is the second engine that runs. Codex is a preview engine that serves only the GPT models on Bedrock and has not passed this release's gate yet. Turn it on with `ham config set engine.preview codex`, then choose it with `--engine codex`. A run uses the engine you choose and Cline when you choose none. One prompt in ham, the terminal app, starts a remote run on Amazon Bedrock AgentCore, the AWS service hosting agent sessions. The run continues with your laptop closed. Work returns in an Amazon S3 zip with source and a git bundle with full history. When you target an AWS CodeCommit repository, work also returns as a pull request there.
+
+### Architecture
+
+![Architecture of Hyperscale Agent Meta Harness. The ham terminal app on your Mac or Linux machine calls Amazon API Gateway and AWS Lambda in your AWS account. Step Functions start a session in an Amazon Bedrock AgentCore microVM, where agentd runs the engine of the run, Cline, OpenCode or Codex as a preview, and the engine calls Amazon Bedrock models. Results land in Amazon S3 and AWS CodeCommit. Eight numbered steps follow the picture.](docs/images/architecture.svg)
+
+The picture uses the official AWS Architecture Icons. If it does not load, open the [PNG version](docs/images/architecture.png).
+
+#### How it works in 8 steps
+
+The numbers 1 to 8 in the picture match the steps below.
+
+1. The ham terminal app on your Mac or Linux machine sends one request, signed with your AWS credentials (SigV4), that carries your prompt, your rules files and your model choice.
+2. Amazon API Gateway accepts the request after AWS IAM authorization, admits only callers from the same AWS account, and passes it to the control-api AWS Lambda function.
+3. The control-api function checks the model, rules and size, records the run in Amazon DynamoDB and Amazon S3, and starts one AWS Step Functions run of the state machine hamh-direct-run. The prompt, rules, skills and attachments together must fit one request, which carries about 6 MiB; an attached file that does not fit is uploaded to the run's input before the run starts, up to 5,368,709,120 bytes each.
+4. AWS Step Functions runs the hamh-direct-run state machine: its run-session Lambda function mints short-lived AWS credentials and starts the session, the worker-api function takes the session's events and "done" signal over a private API, and hamh-direct-run-ended cleans up runs that end early.
+5. Amazon Bedrock AgentCore Runtime starts one microVM (a small isolated virtual machine) per run in a private subnet of the VPC; inside it agentd drives the engine of the run, Cline, OpenCode or Codex as a preview, which calls Amazon Bedrock models.
+6. The engine installs packages through a local package proxy on 127.0.0.1:3128 that reads AWS CodeArtifact and keeps its token away from the engine, and AWS Network Firewall on the outbound path allows a short list of hosts and drops and logs the rest (AWS services in the Region are reached through VPC endpoints).
+7. When the engine stops, AWS Step Functions has Lambda functions check the work for secrets, protected paths and size, open an AWS CodeCommit pull request to main (when you targeted a repository) and build the zip in Amazon S3, and ham pull, ham clone and ham watch bring the zip, a local git clone and the run events back to your machine.
+8. AWS IAM roles and AWS STS short-lived credentials serve every step with no long-lived key inside the microVM, Amazon ECR holds the worker and delivery container images, and Amazon CloudWatch collects Lambda, firewall and Bedrock logs.
+
+Full service names (the picture uses the short forms): Amazon S3 = Amazon Simple Storage Service; AWS IAM = AWS Identity and Access Management; AWS STS = AWS Security Token Service; Amazon ECR = Amazon Elastic Container Registry; VPC = Amazon Virtual Private Cloud; ACP = Agent Client Protocol (agentd talks to the engine over it); TUI = text user interface.
+
+A run that ends as `blocked` delivers no zip. Its work is kept: `ham pull <runId> --snapshot` downloads the latest saved copy. A lost session does not end the run: the service reads the lost session's storage back and starts a new session from those files, or from the last saved copy when its checks leave a doubt, without the lost conversation and with the messages you sent to the run that were delivered before.
 
 ### Key properties
 
@@ -100,20 +123,20 @@ Each count comes from the source file in the last column. Message-box commands a
 | Construct | Count | Source of truth |
 | --- | --- | --- |
 | Amazon Bedrock models you can pick | 8 | `engine/catalog/models.json` |
-| `ham` subcommands | 25 | `crates/ham-core/src/command.rs` |
-| Message-box commands | 37 | `crates/ham-core/src/registry.rs` |
+| `ham` subcommands | 26 | `crates/ham-core/src/command.rs` |
+| Message-box commands | 38 | `crates/ham-core/src/registry.rs` |
 | Key bindings in the terminal app | 48 (14 typing-mode keys and 34 browse-mode keys) | `crates/ham/src/tui/keys.rs` |
 | Fixed stop outcomes | 15 | `crates/harness-protocol/src/direct.rs` |
 | CloudFormation stacks in stage `direct` | 9 | `infra/lib/config.ts` |
-| States in the run state machine `hamh-direct-run` | 29 (15 of them task states) | `statemachines/direct.asl.json` |
+| States in the run state machine `hamh-direct-run` | 35 (16 of them task states) | `statemachines/direct.asl.json` |
 | Patches on the pinned Cline series | 18 | `engine/cline/lock.toml` |
 | Rust workspace crates | 15 | `Cargo.toml` |
 
 ### What "tested code" means
 
-"Tested code" in the tagline at the top of this README means this: Cline writes and runs its own tests under your rules. The harness does not judge those tests and records how Cline stopped. The clean-checkout test report reruns the repository's own test commands on a fresh copy of the delivered head and says what they did. While it runs the screen says `running the repository's tests`, and a command that goes over its limit is named in the Tests line with the seconds it had. Each command runs up to its own limit (`run.report_command_minutes`), the commands share no time limit of the report step (a stage can set one with `AGENTD_REPORT_BUDGET_S`), and the report never takes more than what is left of the run's time limit less 3 minutes (with under 4 minutes of the run's time limit left it is skipped, and the run's detail says so); a run you cancelled or one that ran out of time makes no report. It never changes the label.
+"Tested code" in the tagline at the top of this README means this: Cline writes and runs its own tests under your rules. The harness does not judge those tests and records how Cline stopped. The clean-checkout test report reruns the repository's own test commands on a fresh copy of the delivered head and says what they did. While it runs the screen says `running the repository's tests`, and a command that goes over its limit is named in the Tests line with the seconds it had. Each command runs up to its own limit (`run.report_command_minutes`), the commands share no time limit of the report step (a stage can set one with `AGENTD_REPORT_BUDGET_S`), and the report never takes more than what is left of the session's time less 3 minutes. When a session ends with under 4 minutes of its time left and the run has time for another session, one more session makes only the report; when the run has no time for another session it is skipped, and the run's detail says so. A run you cancelled or one that ran out of time makes no report. It never changes the label.
 
-### What people ask most
+### Frequently asked questions
 
 **Does a run stop when my sign-in expires?**
 No. The run works in the stage's AWS account: Step Functions drives it, and each session gets its own short-lived credentials from the service, which renews them while the session works. Your own sign-in is needed only for what `ham` does for you: start, watch, answer and download. When it has ended, `ham` prints what to run, for example `aws sso login --profile <name>`; sign in again and run `ham watch <runId>`. A question the run asks waits for your answer, 30 minutes for a run started in the terminal app (`--input-wait` sets it), and without an answer the run finishes with what exists. See [Which stage, and how you get in](#which-stage-and-how-you-get-in).
@@ -126,6 +149,8 @@ Yes, with no retry by hand. After a throttle, a 5xx, a timeout or a cut stream, 
 
 **Can I get an interrupted run back after a disconnect, reboot or crash?**
 Yes. While the engine works, the service saves a copy of the work in the stage's bucket when files changed, every 15 seconds by default (`run.copy_every_seconds` makes it longer). A lost session is followed by a new session, which goes on from the work the service saved or read back. The newest copy stays until the stage is removed, and however a run ends, `ham pull <runId> --snapshot` downloads the newest copy. A closed laptop or a reboot of your machine does not touch the run, and `ham watch <runId>` picks it up again. See [Your work is kept](docs/user-guide.md#your-work-is-kept) for what a lost session can lose and [Long runs, paused runs and resume](docs/user-guide.md#long-runs-paused-runs-and-resume).
+
+See [More frequently asked questions](#more-frequently-asked-questions) below.
 
 ### Where your data goes
 
@@ -141,36 +166,13 @@ Everything below runs in the stage's AWS account and Region unless the line says
 - **Claude Haiku 5.5**, the utility model on Bedrock, sees an excerpt of your prompt to name and tag the run, never your files or the conversation. A stage in `us-west-2` runs with it off and sends it nothing.
 - **No engine vendor** gets anything: the engines run with telemetry off and the network firewall drops every host outside its list.
 
-## Architecture
-
-![Architecture of Hyperscale Agent Meta Harness. The ham terminal app on your Mac or Linux machine calls Amazon API Gateway and AWS Lambda in your AWS account. Step Functions start a session in an Amazon Bedrock AgentCore microVM, where agentd runs the engine of the run, Cline or OpenCode, and the engine calls Amazon Bedrock models. Results land in Amazon S3 and AWS CodeCommit. Eight numbered steps follow the picture.](docs/images/architecture.svg)
-
-The picture uses the official AWS Architecture Icons. If it does not load, open the [PNG version](docs/images/architecture.png).
-
-### How it works in 8 steps
-
-The numbers 1 to 8 in the picture match the steps below.
-
-1. The ham terminal app on your Mac or Linux machine sends one request, signed with your AWS credentials (SigV4), that carries your prompt, your rules files and your model choice.
-2. Amazon API Gateway accepts the request after AWS IAM authorization, admits only callers from the same AWS account, and passes it to the control-api AWS Lambda function.
-3. The control-api function checks the model, rules and size, records the run in Amazon DynamoDB and Amazon S3, and starts one AWS Step Functions run of the state machine hamh-direct-run. The prompt, rules, skills and attachments together must fit one request, which carries about 6 MiB; an attached file that does not fit is uploaded to the run's input before the run starts, up to 5,368,709,120 bytes each.
-4. AWS Step Functions runs the hamh-direct-run state machine: its run-session Lambda function mints short-lived AWS credentials and starts the session, the worker-api function takes the session's events and "done" signal over a private API, and hamh-direct-run-ended cleans up runs that end early.
-5. Amazon Bedrock AgentCore Runtime starts one microVM (a small isolated virtual machine) per run in a private subnet of the VPC; inside it agentd drives the engine of the run, Cline or OpenCode, which calls Amazon Bedrock models.
-6. The engine installs packages through a local package proxy on 127.0.0.1:3128 that reads AWS CodeArtifact and keeps its token away from the engine, and AWS Network Firewall on the outbound path allows a short list of hosts and drops and logs the rest (AWS services in the Region are reached through VPC endpoints).
-7. When the engine stops, AWS Step Functions has Lambda functions check the work for secrets, protected paths and size, open an AWS CodeCommit pull request to main (when you targeted a repository) and build the zip in Amazon S3, and ham pull, ham clone and ham watch bring the zip, a local git clone and the run events back to your machine.
-8. AWS IAM roles and AWS STS short-lived credentials serve every step with no long-lived key inside the microVM, Amazon ECR holds the worker and delivery container images, and Amazon CloudWatch collects Lambda, firewall and Bedrock logs.
-
-Full service names (the picture uses the short forms): Amazon S3 = Amazon Simple Storage Service; AWS IAM = AWS Identity and Access Management; AWS STS = AWS Security Token Service; Amazon ECR = Amazon Elastic Container Registry; VPC = Amazon Virtual Private Cloud; ACP = Agent Client Protocol (agentd talks to Cline over it); TUI = text user interface.
-
-A run that ends as `blocked` delivers no zip. Its work is kept: `ham pull <runId> --snapshot` downloads the latest saved copy. A lost session does not end the run: the service reads the lost session's storage back and starts a new session from those files, or from the last saved copy when its checks leave a doubt, without the lost conversation and with the messages you sent to the run that were delivered before.
-
 ## Feature and capability catalog
 
 | Feature | What it does |
 |---|---|
 | Terminal app (TUI, a full-screen text interface) | Screens show runs, dashboard, artifacts and a new-run composer. `ham "<prompt>" --s3-only --direct` starts a run from the command line. |
 | One prompt, passed through | Your prompt reaches Cline byte for byte, after one short block of the harness on how the run delivers. Cline plans and picks its own modes and sub-agents. |
-| Sub-agents (several agents?) | Sub-agents are helpers Cline starts itself. Each run uses one Cline session. The harness starts no other agent. It runs no planner or roles. Cline can use `spawn_agent` to start a helper. The harness leaves this tool on by default; you can switch it off with `tools.disable` in the engine file. The harness does not start or steer helpers. Cline decides whether to use helpers, so a run may use none. See [Does a run use several agents?](docs/user-guide.md#does-a-run-use-several-agents). |
+| Sub-agents (several agents?) | Sub-agents are helpers Cline starts itself. Each run uses one engine session. The harness starts no other agent. It runs no planner or roles. Cline can use `spawn_agent` to start a helper. The harness leaves this tool on by default; you can switch it off with `tools.disable` in the engine file. The harness does not start or steer helpers. Cline decides whether to use helpers, so a run may use none. See [Does a run use several agents?](docs/user-guide.md#does-a-run-use-several-agents). |
 | Eight Bedrock models | Claude Opus 5.5; Claude Sonnet 5.5 (default); GPT-6.1 Sol; GPT-6 Astra; GLM 5.3; Claude Fable 5.2 (needs provider data sharing); GPT-6.2 Sol; GPT-6.2 Astra. Choose through TUI, `--model`, `HAMH_MODEL`, or `ham config set default_model`. |
 | Your own rules | Editable markdown rules accompany every run: `ham rules init`, `ham rules edit`, `ham rules show`. The optional `continue.md` nudge file is off by default. |
 | Laptop-closed runs | Step Functions, the AWS workflow service, keeps runs going with AgentCore, Amazon Bedrock AgentCore hosting agent sessions. You can close your laptop. `ham watch` rebuilds state later. |
@@ -184,7 +186,7 @@ A run that ends as `blocked` delivers no zip. Its work is kept: `ham pull <runId
 | Start a run later | `--start-at <time>` starts a direct run at that time, and `--after <runId>` starts it when that run of yours has delivered with the outcome that its engine reported done. The stage holds the run and starts it under its own roles, so your machine and your login are not needed then. `ham runs` shows what a waiting run waits for, and says when a run did not start; `ham cancel` ends a waiting run. |
 | Engine settings | `engines/cline.toml` sets reasoning effort: how hard the model thinks. It also sets command time limits, compaction mode and compaction trigger. It also sets tools to switch off. Reasoning is on by default at the model's level. `off` turns reasoning off. Manage the file with `ham engine cline check` (prints problems with their lines), `edit` (opens your editor, then runs check), `unset <key>` (removes one setting) and `import <file>` (checks the file and copies it to `engines/cline.toml`; `--replace` overwrites an existing file). |
 | Run tags | A small model gives each new run topic and tech tags a few seconds after it starts; a run on a repository shows its repository as a project tag at once; you add and remove tags with `/tag`, or from a shell with `ham tag <runId> <tag>...`; `t` on the Runs list opens the tag explorer; and a tag you remove stays removed. |
-| Long runs and resume | A run is not cut off at the 8-hour session limit. When the prompt deadline of a session comes and the run has time left, the service saves the work and continues the run in a new session under the same run id, from the best saved head, with a new Cline chat that is told where the work stands and receives the messages you sent to the run that were delivered before, from the service, as your own words. When the service cannot give them, Cline receives a quoted record. A run lasts 24 hours in all unless `run.max_run_hours` or `--max-run-hours` says otherwise (1 to 720 hours). A run that used its total time stops as `paused`. A run whose Cline sent no output for the silence limit, whose last session was lost or could not restore the earlier work and no new session started (the third in a row, no time left, or its storage was read back nearly full), or whose sessions changed nothing three times in a row, stops as `stalled`. Both deliver the work and store the reason, which `ham runs --json` shows. The Runs list marks them (`=` yellow for paused, `~` magenta for stalled) and the filter finds them by status. `R` on the Runs screen and on a run, `/resume --all` and `ham resume --all` start a follow-up run for each, from the code it delivered, after one confirmation that names the count, and report what each did; `ham resume <runId>` does one. A run started with files that `ham` uploaded is the exception: `ham continue <runId>` with the same `--attach` continues it and uploads the files again. Resuming twice never starts a second run for the same run. The exit codes are 11 for paused and 16 for stalled. |
+| Long runs and resume | A run is not cut off at the 8-hour session limit. When the prompt deadline of a session comes and the run has time left, the service saves the work and continues the run in a new session under the same run id, from the best saved head, with a new Cline chat that is told where the work stands and receives the messages you sent to the run that were delivered before, from the service, as your own words. When the service cannot give them, Cline receives a quoted record. A run lasts 24 hours in all unless `run.max_run_hours` or `--max-run-hours` says otherwise (1 to 720 hours). A run that used its total time stops as `paused`. A run whose Cline sent no output for the silence limit, whose last session was lost or could not restore the earlier work and no new session started (no time left, or its storage was read back nearly full), or whose sessions changed nothing three times in a row, stops as `stalled`. Both deliver the work and store the reason, which `ham runs --json` shows. The Runs list marks them (`=` yellow for paused, `~` magenta for stalled) and the filter finds them by status. `R` on the Runs screen and on a run, `/resume --all` and `ham resume --all` start a follow-up run for each, from the code it delivered, after one confirmation that names the count, and report what each did; `ham resume <runId>` does one. A run started with files that `ham` uploaded is the exception: `ham continue <runId>` with the same `--attach` continues it and uploads the files again. Resuming twice never starts a second run for the same run. The exit codes are 11 for paused and 16 for stalled. |
 | Fixed outcome labels | Every run ends with one fixed label: "Cline reported done", "Cline stopped: <reason>" or "Cline did not start". |
 | Correction path | After automatic recovery fails, "Cline needs you" asks you. Use p, s, m, f twice; `ham say`, `ham new-session`, `ham try-model`, `ham finish`. |
 | Snapshots | While Cline works, the service saves a copy of the work (a snapshot) when files changed: every 15 seconds by default. A copy after a tool call comes no sooner than 15 seconds after the last one. A session's first copy can come at the end of its first tool call; after it, under the default timer, the copies keep the 15-second timer, and a tool call brings the next copy forward only when you lengthened the timer. A commit that changes no file is saved by the next look too. When Cline stops, it saves the end state. However a run ends, `ham pull <runId> --snapshot` downloads the latest copy. After a lost session, the service starts a new session from the files it read back from that session's storage, or from the last saved copy when its checks leave a doubt; `ham pull <runId> --read-back <n>` downloads files it read back and did not use. |
@@ -199,7 +201,7 @@ Fifteen stop outcomes use fixed labels: "Cline reported done", "Cline did not st
 
 ### Harnesses and engines
 
-A harness is a coding-agent program that reads a task, edits files and runs commands. This project starts one harness per run in its own microVM. It passes the prompt and your rules, gives the harness short-lived credentials and a limited network, saves snapshots and delivers the result. The project runs two engines, Cline and OpenCode. Pi, etc. are the harnesses the design is meant for. A run uses one engine from start to end. The engine-specific functions are in `crates/agentd/src/engine/`, keyed on the engine name; a general engine adapter for other harnesses is a design.
+A harness is a coding-agent program that reads a task, edits files and runs commands. This project starts one harness per run in its own microVM. It passes the prompt and your rules, gives the harness short-lived credentials and a limited network, saves snapshots and delivers the result. Cline is the default engine, and OpenCode is the second engine that runs. Codex runs as a preview. Pi, etc. are the harnesses the design is meant for. A run uses one engine from start to end. The engine-specific functions are in `crates/agentd/src/engine/`, keyed on the engine name; a general engine adapter for other harnesses is a design.
 
 #### Choose the engine of a run
 
@@ -219,31 +221,38 @@ ham config set default_engine opencode
 
 Cline is used when you choose none. `ham engine opencode` shows whether it is available. A model is offered on an engine only when it has a passing smoke record for that engine. The service names the engine and model pair when it refuses one.
 
-#### What both engines share
+#### Codex as a preview
+
+Codex is a preview engine in this release. It serves only the GPT models on Bedrock: GPT-6.2 Sol and GPT-6.2 Astra. It has not passed this release's gate yet, and its behaviour may change. Turn it on with `ham config set engine.preview codex`, then choose it with `--engine codex`. `ham config unset engine.preview` turns it off. Every start on Codex prints one line that says it is a preview. See [Trying an engine as a preview](docs/user-guide.md#trying-an-engine-as-a-preview).
+
+#### What the engines share
+
+These hold for Cline, OpenCode and the Codex preview.
 
 - Your rules in `~/.config/ham/rules` and skills in `~/.config/ham/skills` go with each run.
-- Both engines use the harness `code_search` tool to search the work tree with ripgrep.
+- Every engine uses the harness `code_search` tool to search the work tree with ripgrep.
 - Bedrock is the only model provider.
 - Delivery includes the S3 zip, the local git clone through `ham clone` and the CodeCommit pull request.
 - Outcome sentences use the engine's name.
-- The goal loop sends your first prompt as typed, after the harness's short block on how the run delivers, and uses follow-up prompts to ask whether the goal is complete. Both engines use the same stall rules: blocked-twice, text-only-stall, no-progress, dead-loop, unfinished-claim, goal-cleared and round-no-progress. The harness never counts rounds or tokens.
-- Both engines share snapshots and recovery.
-- Both engines receive short-lived credentials through the `agent` profile and `credential_process`.
-- The same network allowlist applies to both engines.
-- The package proxy and the recovery and correction tools work the same way for both engines.
+- The goal loop sends your first prompt as typed, after the harness's short block on how the run delivers, and uses follow-up prompts to ask whether the goal is complete. Every engine uses the same stall rules: blocked-twice, text-only-stall, no-progress, dead-loop, unfinished-claim, goal-cleared and round-no-progress. The harness never counts rounds or tokens.
+- Every engine has the same snapshots and recovery.
+- Every engine receives short-lived credentials through the `agent` profile and `credential_process`.
+- The same network allowlist applies to every engine.
+- The package proxy and the recovery and correction tools are the same on every engine.
 - The ACP client, the event collector, the stop classifier and the session driver in agentd name no engine.
 
 #### Where the engines differ
 
 - Settings: Cline's engine file includes `context.window_tokens` to lower the model's input window. `engines/opencode.toml` has one setting, `commands.timeout_seconds`, the time a shell command gets when it names none (10 minutes unless you change it).
-- Goal loop: Cline's goal plugin runs its loop. The harness drives OpenCode's loop with the claim line `GOAL COMPLETE <nonce>: <summary>`.
-- Helper agents: Cline uses `spawn_agent`. OpenCode uses `subagent`.
-- Tool-idle limit: it is off for Cline. It is 3600 seconds for OpenCode.
+- Goal loop: Cline's goal plugin runs its loop. The harness drives the loop of OpenCode and of Codex with the claim line `GOAL COMPLETE <nonce>: <summary>`.
+- Helper agents: Cline uses `spawn_agent`. OpenCode uses `subagent`. Codex uses `spawn_agent`.
+- Tool-idle limit: it is off for Cline. It is 3600 seconds for OpenCode and 5400 seconds for Codex.
+- Command time limit: Codex has none. A run on Codex says so once in a notice.
 - Models: each engine has its own smoke records.
-- Tool name: Cline shows `code_search` as `ham__code_search`. OpenCode shows it as `ham_code_search`.
-- Pinned releases: Cline is the project's fork at version `3.0.71`, pinned by SHA-256 in `engine/lock.toml`. OpenCode is release `2.2.6`, pinned by URL and SHA-256 in `engine/sources/opencode.toml` and `engine/lock.toml`.
+- Tool name: Cline shows `code_search` as `ham__code_search`. OpenCode shows it as `ham_code_search`. On Codex, the ACP adapter codex-acp titles a call of it `ham: code_search`, as the adapter's source writes it; no recorded Codex session shows it yet.
+- Pinned releases: Cline is the project's fork at version `3.0.71`, pinned by SHA-256 in `engine/lock.toml`. OpenCode is release `2.2.6`, pinned by URL and SHA-256 in `engine/sources/opencode.toml` and `engine/lock.toml`. Codex is release `0.172.0` with its ACP adapter codex-acp `2.13.0`, each pinned by SHA-256 in `engine/sources/codex.toml`, `engine/sources/codex-acp.toml` and `engine/lock.toml`.
 
-Engine profiles live under `engine/profiles/`: `cline.toml`, `opencode.toml` and the test profile `fake-acp.toml`.
+Engine profiles live under `engine/profiles/`: `cline.toml`, `opencode.toml`, `codex.toml` and the test profile `fake-acp.toml`.
 
 ## Quickstart
 
@@ -266,8 +275,6 @@ ham "Write a Python command-line tool that counts the words in a text file. Add 
 RUN_ID=$(ham runs | head -n 1 | cut -d ' ' -f 1)
 ham clone "$RUN_ID"
 ```
-
-`setup.sh` installs `ham` plus a link named `cah`, which works until version 6.00. The alias `cah` prints one notice on standard error and then behaves exactly as `ham`. You silence every compatibility notice with `HAMH_NO_DEPRECATION_NOTICES=1`. See [Moving from the earlier command name](docs/user-guide.md#moving-from-the-earlier-command-name) for the rest.
 
 **What setup asks and does**
 
@@ -414,7 +421,7 @@ You see the usage text, which states the prerequisite:
 
 The only tool you must already have is the AWS CLI, version 2 (plus git, or a zip download of this repository, to get setup.sh).
 
-It lists every option: `--full`, `--client-only`, `--yes`, `--acknowledge-costs`, `--preflight-only`, `--keep-runner`, `--build-on`, `--account-id`, `--stage`, `--azs`, `--invocation-logging`, `--repo-name`, `--default-model`, `--default-engine`, `--opencode-default-model`, `--status`, `--doctor`, `--update`, `--revision`, `--allow-active-runs`, `--allow-new-runs`, `--wait-for-runs`, `--change-operator`, `--force-deploy`, `--teardown`, `--only`, `--network-wait-minutes`, `--from`, `--build`, `--sha256`, `--endpoint`, `--profile`, `--region`, `--default-repo`, `--prefix`, `--no-input`, `--dry-run`, `--verbose` and `--help`. `--acknowledge-teardown` appears inside the `--teardown` entry.
+It lists every option: `--full`, `--client-only`, `--yes`, `--acknowledge-costs`, `--preflight-only`, `--keep-runner`, `--build-on`, `--account-id`, `--stage`, `--azs`, `--invocation-logging`, `--repo-name`, `--default-model`, `--default-engine`, `--opencode-default-model`, `--controller-roles`, `--status`, `--doctor`, `--update`, `--revision`, `--allow-active-runs`, `--allow-new-runs`, `--wait-for-runs`, `--change-operator`, `--force-deploy`, `--teardown`, `--only`, `--network-wait-minutes`, `--from`, `--build`, `--sha256`, `--endpoint`, `--profile`, `--region`, `--default-repo`, `--prefix`, `--no-input`, `--dry-run`, `--verbose` and `--help`. `--acknowledge-teardown` appears inside the `--teardown` entry.
 
 #### Step 3. Preview what setup will do
 
@@ -459,8 +466,8 @@ Setup then performs these steps in order:
 2. Upload the git archive and the generated account file as separate objects to your runner bucket.
 3. If the account has no CDK bootstrap stack, have the runner print the pinned bootstrap template. Setup checks its SHA-256 against the pin in your clone and creates `CDKToolkit` with your credentials.
 4. Start the build in your account. Follow its nine phases: `inputs`, `fetch`, `toolchain`, `account-file`, `deploy`, `gomod`, `scanner-rules`, `client` and `outputs`.
-5. Download your platform's client from your bucket. Check its SHA-256 and install it to `~/.local/bin/ham`. `--prefix DIR` installs it to `DIR/bin/ham`. Setup creates the relative link `cah` to `ham` beside the installed binary.
-6. Write the endpoint, AWS profile and Region settings with `ham config set`. Setup runs `ham config migrate` when `~/.config/cah` holds settings and `~/.config/ham` holds none.
+5. Download your platform's client from your bucket. Check its SHA-256 and install it to `~/.local/bin/ham`. `--prefix DIR` installs it to `DIR/bin/ham`.
+6. Write the endpoint, AWS profile and Region settings with `ham config set`.
 7. Run `ham models`, `ham rules init` and `ham doctor`.
 8. Remove the runner unless you use `--keep-runner`. The CDK bootstrap stack stays.
 
@@ -629,7 +636,7 @@ The commands accept both spellings, such as `api_endpoint` and `apiEndpoint`.
 The [Your settings](docs/user-guide.md#your-settings) chapter of the user guide has the details.
 
 Cline has its own optional file, `engines/cline.toml`, beside `config.toml`.
-It accepts `context.window_tokens` alongside five other settings: `reasoning.effort`, `commands.timeout_seconds`, `context.compaction`, `context.compaction_trigger` and `tools.disable`.
+It accepts `context.window_tokens` and `harness_tools.enabled` alongside five other settings: `reasoning.effort`, `commands.timeout_seconds`, `context.compaction`, `context.compaction_trigger` and `tools.disable`.
 `ham engine cline init` writes a template with every setting commented out.
 `ham engine cline show` and `ham engine cline check` show and check what a run would send.
 The Settings screen has a group `Cline engine` for the same settings.
@@ -652,8 +659,6 @@ goal = false
 ### Where ham keeps its files
 
 - The config file is `~/.config/ham/config.toml`. A nonempty `XDG_CONFIG_HOME` moves it to `$XDG_CONFIG_HOME/ham/config.toml`.
-- `ham` reads the folder `~/.config/cah` read-only when it holds your content and `~/.config/ham` holds none of your files. This fallback ends with version 6.00. You copy your content with `ham config migrate`.
-- You preview the copy with `ham config migrate --dry-run`. The preview changes nothing. Nothing writes to or changes the folder `~/.config/cah`.
 - The optional engine file is `~/.config/ham/engines/cline.toml`, under `$XDG_CONFIG_HOME` when that is set. `ham engine cline init` writes it. A run sends its values and never its comments.
 - The flat `rules/` folder beside the config holds `.md` files. Each run takes at most 100 files, of any size.
 - ham sends rules with every new run. They steer Cline and enforce nothing.
@@ -666,10 +671,10 @@ goal = false
 - The skills folder, `~/.config/ham/skills`, sits beside the config file. `ham rules init` fills it with the eight lifecycle skills. `ham rules init --skills` does the same.
 - Each run sends the skills it finds there. Rules changes apply from the next run.
 - Started runs keep their original rule text. Downloaded zips go to the download directory in the table.
-- The file has 74 keys: `apiEndpoint`, `region`, `awsProfile`, `defaultRepo`, `downloadDir`, `defaultModel`, `inputWaitMinutes`, `mouse`, `reportTests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib`, `run.container_signals`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.content_filter_lower_effort`, `run.content_filter_other_vendor`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `run.secret_repair`, `ui.signed_links`, `run.runway_ask_hours`, `run.same_ticket`, `run.watch_session`, `run.allowed_models`, `run.delivery_workflow_files`, `run.silence_minutes`, `engine.preview`, `ui.keyboard_enhancement`, `defaultEngine`, `defaultBackend`, `customerContent` and `updateSource`. The first nine and the last four are top-level keys in camelCase. The sixty-one between them sit in the `[run]`, `[research]`, `[ui]` and `[engine]` tables. Their names include the table name and a dot. A file holding any of these sixty-one, or any of the last four, also holds `configVersion = 1`. ham writes that line itself. `ham config` prints and takes the thirteen top-level keys in snake_case, like `api_endpoint` and `default_backend`. It prints and takes the sixty-one table keys with their dots. The next section lists all 74 keys.
+- The file has 81 keys: `apiEndpoint`, `region`, `awsProfile`, `defaultRepo`, `downloadDir`, `defaultModel`, `inputWaitMinutes`, `mouse`, `reportTests`, `run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`, `ui.mascot`, `run.report_command_minutes`, `run.stall_calls`, `run.stall_window_minutes`, `run.stall_min_calls`, `run.command_grace_minutes`, `run.final_message`, `run.lifecycle_flow`, `run.review_round`, `run.compute`, `run.stall_new_calls`, `run.cargo_no_debug_info`, `run.cargo_no_incremental`, `run.exclude_target_dir`, `run.outside_checkout_note`, `ui.deprecation_notices`, `ui.mascot_motion`, `run.max_run_hours`, `run.provider_sharing`, `ui.copy_limit_kib`, `run.max_interrupts`, `run.max_questions`, `run.max_fresh_sessions`, `research.max_file_mib`, `research.max_unpacked_mib`, `research.max_run_mib`, `run.container_signals`, `run.copy_every_minutes`, `run.copy_every_seconds`, `run.delivery_note`, `run.recover_after_stop`, `ui.update_notice`, `run.remove_earlier_records`, `run.prompt_as_goal`, `run.prompt_help`, `run.memory_guard`, `run.memory_guard_floor_mib`, `run.memory_guard_every_ms`, `run.idle_timeout_retries`, `run.content_filter_switch`, `run.content_filter_lower_effort`, `run.content_filter_other_vendor`, `run.pr_into_base`, `run.wait_for_stage_update`, `run.keep_uploads`, `run.secret_repair`, `ui.signed_links`, `run.runway_ask_hours`, `run.same_ticket`, `run.watch_session`, `run.allowed_models`, `run.delivery_workflow_files`, `run.silence_minutes`, `run.check_wait_minutes`, `engine.preview`, `risk.gate_min_cases`, `risk.gate_min_agreement_percent`, `ui.keyboard_enhancement`, `run.command_window_minutes`, `run.test_account`, `run.watch_no_progress_after_minutes`, `run.dox`, `defaultEngine`, `defaultBackend`, `customerContent` and `updateSource`. The first nine and the last four are top-level keys in camelCase. The sixty-eight between them sit in the `[run]`, `[research]`, `[ui]`, `[engine]` and `[risk]` tables. Their names include the table name and a dot. A file holding any of these sixty-eight, or any of the last four, also holds `configVersion = 1`. ham writes that line itself. `ham config` prints and takes the thirteen top-level keys in snake_case, like `api_endpoint` and `default_backend`. It prints and takes the sixty-eight table keys with their dots. The next section lists all 81 keys.
 - A change rewrites only the line it names. Comments, key order and every other byte stay. Setting a key to its current value writes nothing. ham writes through a temporary file and a rename. A new file is private, with mode 0600. If the file changed on disk after ham read it, ham stops and writes nothing. If two writers race, the last rename wins.
 - An unknown key or a wrong value is an error that names its line. A file that is not valid TOML is never overwritten. `ham config get`, `show`, `check`, `edit`, `docs` and `ham doctor` still run on a file with a bad key, so you can repair it. `ham models`, `ham runs` and a new run refuse such a file and name the line.
-- Setting one of the sixty-one table keys adds a table and `configVersion = 1` to the file. Older builds of ham refuse a file that holds a table. `ham config unset <key>` takes the key out again, and the table with it when the table is empty. The user guide explains this.
+- Setting one of the sixty-eight table keys adds a table and `configVersion = 1` to the file. Older builds of ham refuse a file that holds a table. `ham config unset <key>` takes the key out again, and the table with it when the table is empty. The user guide explains this.
 
 ### Which value wins
 
@@ -729,8 +734,9 @@ It wins over `download_dir`, followed by the current directory.
 | `run.command_grace_minutes` | `ham config set run.command_grace_minutes 180`; `--command-grace-minutes <minutes>` for one run | 120 | Minutes a running command may hold a run with no changed file, counted from the later of the last changed file and the start of the newest command; twice this from the last changed file ends the run whatever runs. `0` does not look for running commands. 0 to 1440. |
 | `run.final_message` | `ham config set run.final_message on` (or `off`) | On | Gives Cline one last turn to write its final message before a stall ends the run. Off ends the run at once. |
 | `run.lifecycle_flow` | `ham config set run.lifecycle_flow auto` (or `full`, or `quick`), then `ham rules init` | `auto` | Which text of the lifecycle rules file `ham rules init` installs as `10-lifecycle.md`. `auto` holds the quick path for a small change in an existing repository and the eight steps for anything else, and Cline chooses; `full` holds the eight steps; `quick` holds the quick path. An edited rules file is kept. |
+| `run.dox` | `ham config set run.dox hard` (or `on`, or `off`), then `ham rules init` | `on` | Which DOX starter `ham rules init` installs in the skill `lifecycle-delivery`, the text the harness writes as the root `AGENTS.md` of a run's repository before the first prompt. `on` is the DOX framework with a tree of `AGENTS.md` files the engine keeps, as before. `off` installs a starter whose first line is `DOX off`: the run writes no root file, no child docs and no notice. `hard` is `on` plus a `## Verification` section that names `scripts/dox_lint.py`: the engine copies the shipped lint (`lifecycle/pack/.agents/skills/lifecycle-delivery/references/dox_lint.py` in the pack, standard library Python) into the repository and runs it as the project's docs gate, and the self-check prints its result on a `DOX-LINT` line. The harness adds no check for any value. A starter you edited is kept. |
 | `run.review_round` | `ham config set run.review_round off` (or `auto`) | `auto` | After Cline reports done with a changed file, the harness asks it once to review its own delivery, with the prompt in `review.md`. `off` never asks and sends no review file. The change applies from the next run. |
-| `run.compute` | `ham config set run.compute instances` (or `microvm`, `auto`), or `--compute <word>` for one run | `auto` | Which machine the session runs on. `microvm` is the normal session with 2 vCPU. `instances` is one EC2 machine per session with many CPUs and a large disk, where the stage has them. `auto` lets the stage decide. The first call of an `instances` session takes about a minute and a half longer. The change applies from the next run. |
+| `run.compute` | `ham config set run.compute instances` (or `microvm`, `auto`), or `--compute <word>` for one run | `auto` | Which machine the session runs on. `microvm` is the normal session with 2 vCPU, up to 8 on a stage that runs `V2` with a size. `instances` is one EC2 machine per session with many CPUs and a large disk, where the stage has them. `auto` lets the stage decide. The first call of an `instances` session takes about a minute and a half longer. The change applies from the next run. |
 | `run.stall_new_calls` | `ham config set run.stall_new_calls 150` | 100 | Between two changed files, this many tool calls that bring something new (an input no earlier call had, at least 3 lines in its answer that no earlier answer had, and the call succeeded) do not count toward `run.stall_calls` and `run.stall_min_calls`, so a run that reads a large codebase before it edits is not ended as a stall. `0` counts every call. 0 to 1000. The change applies from the next run. |
 | `run.cargo_no_debug_info` | `ham config set run.cargo_no_debug_info off` (or `on`) | On | On, the session builds cargo's dev and test profiles without debug information (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`), which keeps `target/` small on a small machine. Off leaves the setting to cargo and the repository. The change applies from the next run. |
 | `run.cargo_no_incremental` | `ham config set run.cargo_no_incremental off` (or `on`) | On | On, the session builds without incremental state (`CARGO_INCREMENTAL=0`). Off leaves the setting to cargo and the repository. The change applies from the next run. |
@@ -768,6 +774,8 @@ It wins over `download_dir`, followed by the current directory.
 | `ui.deprecation_notices` | `ham config set ui.deprecation_notices off` (or `on`); environment variable `HAMH_NO_DEPRECATION_NOTICES=1` | On | Turning it off silences every compatibility notice. `HAMH_NO_DEPRECATION_NOTICES=1` wins over the file. The change applies at the next start of `ham`. |
 | `ui.update_notice` | `ham config set ui.update_notice off` (or `on`); environment variable `HAMH_NO_UPDATE_NOTICE=1` | On | The terminal app looks for a newer release when it starts and once a day while it stays open, and again an hour after a look that failed. It shows a notice beside the version tag when `ham update` has something to install. The look is one git call that asks `update_source` for the names of its branches and tags. `ham` writes no file for it and sends nothing of its own. `HAMH_NO_UPDATE_NOTICE=1` wins over the file, and `update_source = off` turns the look off too. A change made on the Settings screen applies at once. A change made any other way, such as `ham config set` in another shell or an editor, applies with the next look or the next start of the terminal app. |
 | `ui.signed_links` | `ham config set ui.signed_links off` (or `on`); environment variable `HAMH_NO_SIGNED_LINKS=1` | On | On, `ham pull`, `ham pull --json` and `ham watch` without a terminal print the zip's whole download link. Off, they print it without its signed query, so a script or a log that keeps the output holds no working link; the zip is still downloaded and checked, and one line on standard error names `ham link <runId>`, which prints the whole link either way. `HAMH_NO_SIGNED_LINKS=1` wins over the file. |
+| `risk.gate_min_cases` | `ham config set risk.gate_min_cases 20`; `ham config unset risk.gate_min_cases` | Not set | The fewest runs with a recorded risk decision that the activation gate of `ham risk calibration` asks for, 1 to 1,000 (the most runs the report counts). The gate is one line of the report and enforces nothing; it says `not set` until this key and `risk.gate_min_agreement_percent` are both set. |
+| `risk.gate_min_agreement_percent` | `ham config set risk.gate_min_agreement_percent 90`; `ham config unset risk.gate_min_agreement_percent` | Not set | The least share, in whole percent from 0 to 100, of runs whose newest risk decision accepts the report that the activation gate of `ham risk calibration` asks for. Agreement is not a claim that the report was right, and the gate changes no run. |
 | `ui.keyboard_enhancement` | `ham config set ui.keyboard_enhancement off` (or `on`) | On | At start the terminal app asks the terminal whether it supports the keyboard enhancement flags, and turns on the first of them where it does: Shift-Enter then adds a line and Alt-Enter sends the whole box as typed, with no terminal setting. The flag is turned off again on every exit ham handles. Off, the terminal is not asked. The change applies at the next start. |
 | `run.runway_ask_hours` | `ham config set run.runway_ask_hours 12`, or `0` for no ask | 24 | When the runway that `ham runs` shows is below this many hours, `ham runs` prints one more line on standard error that asks for more work and names what to type: `ham "<prompt>" <target> --direct --after <runId>` to start behind the run that ends last, or `ham "<prompt>" <target> --direct` when nothing is queued. `ham runs --json` carries it as `runwayAsk`. 0 to 720; `ham runs --no-runway` leaves out the runway and the ask. |
 | `run.same_ticket` | `ham config set run.same_ticket refuse` (or `warn`, `allow`) | `warn` | What a start that names a ticket (`--ref <tracker>:<key>`) does while one of your runs of the same ticket is active: `warn` starts and prints one line on standard error that names the active run, `refuse` starts nothing and ends with the exit code of a usage error, `allow` starts and says nothing. A start without `--ref` is never checked. |
@@ -775,7 +783,11 @@ It wins over `download_dir`, followed by the current directory.
 | `run.allowed_models` | `ham config set run.allowed_models opus,sonnet` | none | The models your runs may use (ids or aliases separated by commas, stored as full ids). A start on a model off the list is refused, a run never moves to a model off the list when one fails, and `ham say --model` refuses a model off the list, each in one sentence that names the model and the list. Nothing set allows every model. |
 | `run.delivery_workflow_files` | `ham config set run.delivery_workflow_files true` (or `false`) | Off | On, the pull request of your next runs takes files under `.github/workflows/`, and its description and `EVIDENCE.md` name each one; off, such a change ends the run blocked. A root `buildspec.yml` stays refused either way. The stage setting `HAMH_DELIVERY_WORKFLOW_FILES=on` turns the same thing on for every run of a backend. A run that `ham resume` or `/retry` starts keeps the setting of the run it comes from. |
 | `run.silence_minutes` | `ham config set run.silence_minutes 60`; `--silence-minutes <minutes>` for one run | The stage's value (900 seconds unless the stage sets `HAMH_PROVIDER_SILENCE_S`) | Minutes the engine may go without any output before the harness cancels the prompt; the engine's own limit on one silent model request is this less 120 seconds, never below 60 seconds. 1 to 60. Unset, the run keeps the stage's value. A stage that predates the key refuses a start with it set, and ham names the key. The change applies from the next run. |
+| `run.check_wait_minutes` | `ham config set run.check_wait_minutes 30`; `--check-wait <minutes>` for one run | Not set: no hold | Minutes a run waits at its last seal for one check result from you or your own checker before it delivers: the run saves a copy of the head it would deliver, names the head, and waits; `ham say <runId> "<text>" --check-result <file>` sends the result. ham runs no check itself. 0 turns it off; 1 to 43200. The flag wins over the key. The change applies from the next run. |
+| `run.watch_no_progress_after_minutes` | `ham config set run.watch_no_progress_after_minutes 20`; `--no-progress-after <minutes>` on one watch wins | Not set | The minutes from which `ham watch --session` reports a run whose session recorded no event for that long as `no_progress`, a blocker; quiet is no loss, and a long command records nothing, so the key has no default. Unset, no such transition is made. |
 | `engine.preview` | `ham config set engine.preview codex`; `ham config unset engine.preview` | Not set | The engines on their way you may choose before they are generally available (today only `codex`). With it, `--engine codex`, `default_engine`, `/engine codex` and the Engine box choose Codex, a start sends a model of Codex's own rows, and every start on it prints one line that the engine is a preview. Any other word is refused and the file is left as it was. |
+| `run.command_window_minutes` | `ham config set run.command_window_minutes 10` | The stage's value (by default the longer of the stall window and 30 minutes) | Minutes back that the stall rule looks for a command using CPU: a job whose CPU comes in bursts, such as a test run that waits for a timeout, still holds the rule when it used the rate over this time. 0 to 1,440; 0 judges each sample interval alone. A stage that predates the key refuses a start with it set. |
+| `run.test_account` | `ham config set run.test_account on`; `--test-account` or `--no-test-account` for one run | Off | On, every run you start asks for the stage's test-account access; the stage gives it only to an operator principal of a stage set up with it, and refuses another start that asks. Off, a run asks for nothing. `ham resume` and `/retry` start a run that does not ask. |
 | `HAMH_NOTIFY` | Environment variable | Off | Set to `1`, `true` or `on` for a terminal notification when a run waits for you and the window is not in front. When it is set it wins over the config key `ui.notify`; when it is unset, `ui.notify` decides. |
 | `HAMH_NO_DEPRECATION_NOTICES` | Environment variable | Notices on | You set `HAMH_NO_DEPRECATION_NOTICES=1` to silence every compatibility notice. The variable wins over the file. The change applies at the next start of `ham`. |
 | `HAMH_OPEN_COMMAND` | Environment variable | `open` on macOS, `xdg-open` on Linux | The program the `o` key runs to open a link. It gets the link as its one argument. No shell reads it. |
@@ -823,8 +835,8 @@ The service refuses every other id.
 
 `./setup.sh --help` lists every option.
 
-- It installs `ham` at `PREFIX/bin/ham`. The default `$HOME/.local` prefix gives `~/.local/bin/ham`; `--prefix DIR` requires an absolute path. The full setup builds the client in your account, downloads it from your own bucket, and installs it after a SHA-256 check. It builds, checks and installs the operator tool `ham-admin` the same way, in the same folder. Setup creates the relative link `cah` to `ham` beside the installed binary.
-- It uses `ham config set` for your options and typed answers. `--endpoint` sets `api_endpoint`. `--profile` sets `aws_profile`. `--region` sets `region`. `--default-repo` sets `default_repo`. Setup runs `ham config migrate` when `~/.config/cah` holds settings and `~/.config/ham` holds none.
+- It installs `ham` at `PREFIX/bin/ham`. The default `$HOME/.local` prefix gives `~/.local/bin/ham`; `--prefix DIR` requires an absolute path. The full setup builds the client in your account, downloads it from your own bucket, and installs it after a SHA-256 check. It builds, checks and installs the operator tool `ham-admin` the same way, in the same folder.
+- It uses `ham config set` for your options and typed answers. `--endpoint` sets `api_endpoint`. `--profile` sets `aws_profile`. `--region` sets `region`. `--default-repo` sets `default_repo`.
 - It never invents an endpoint. Nothing is created before you confirm the plan.
 - It writes default rules through `ham rules init`, as described above.
 - It runs `ham models` to show the binary works. With an endpoint set, it runs `ham doctor`.
@@ -832,7 +844,7 @@ The service refuses every other id.
 - It edits no shell startup file and deletes none of your files. Repeat runs leave finished steps alone.
 - It writes a receipt folder at `~/.config/ham/setup/<account>/<region>/`. A receipt records setup identifiers and state in `direct.json`. The folder contains one log per run and the checked client. It holds no credential.
 - It generates an account file from your account, Region, zones, and credential identity. Setup uploads the file to your bucket. It never writes the generated file into the clone.
-- It accepts `--full`, `--client-only`, `--yes`, `--acknowledge-costs`, `--keep-runner`, `--preflight-only`, `--build-on`, `--account-id`, `--stage`, `--azs`, `--invocation-logging`, `--repo-name`, `--default-model`, `--default-engine`, `--opencode-default-model`, `--status`, `--doctor`, `--update`, `--revision`, `--allow-active-runs`, `--allow-new-runs`, `--wait-for-runs`, `--change-operator`, `--force-deploy`, `--teardown`, `--acknowledge-teardown`, `--only`, `--network-wait-minutes`, `--build`, `--from`, `--sha256`, `--endpoint`, `--profile`, `--region`, `--default-repo`, `--prefix`, `--no-input`, `--dry-run`, `--verbose` and `--help`.
+- It accepts `--full`, `--client-only`, `--yes`, `--acknowledge-costs`, `--keep-runner`, `--preflight-only`, `--build-on`, `--account-id`, `--stage`, `--azs`, `--invocation-logging`, `--repo-name`, `--default-model`, `--default-engine`, `--opencode-default-model`, `--controller-roles`, `--status`, `--doctor`, `--update`, `--revision`, `--allow-active-runs`, `--allow-new-runs`, `--wait-for-runs`, `--change-operator`, `--force-deploy`, `--teardown`, `--acknowledge-teardown`, `--only`, `--network-wait-minutes`, `--build`, `--from`, `--sha256`, `--endpoint`, `--profile`, `--region`, `--default-repo`, `--prefix`, `--no-input`, `--dry-run`, `--verbose` and `--help`.
 - Its exit codes are: 0 done; 1 a prerequisite or step failed; 2 bad usage; 3 installed but `ham doctor` found a problem; 4 cancelled or a confirmation is missing; 5 bootstrap, deploy or initialization failed; 6 an operation is still running and safe to resume; 7 a conflicting operation or a source or configuration mismatch; 8 cleanup is incomplete. See [Setup reference](#setup-reference).
 
 ## Usage
@@ -877,7 +889,7 @@ The harness records how Cline stopped. It does not judge the work. ham exits 0 f
 #### Limits that matter before you leave a run unattended
 
 - The goal loop ends a run that makes 30 tool calls in a row with no changed file and no new text, or that changes no file for 20 minutes over at least 10 calls. With `--goal off` no such brake applies. Cancel a run you suspect with `ham cancel <runId>`.
-- One engine runs today: Cline. A run cannot choose another.
+- Two engines run: Cline, the default, and OpenCode. `--engine opencode` chooses OpenCode for one run, and `ham config set default_engine opencode` makes it your default. Codex is a preview in this release: after `ham config set engine.preview codex`, `--engine codex` chooses it, and it runs only GPT-6.2 Sol and GPT-6.2 Astra on Bedrock. A run keeps one engine from start to end.
 - A run waits 30 minutes for your answer when you use the terminal app, and scripts do not wait. A session lasts at most 8 hours. A run that is still working when its session ends continues in a new session by itself, until it has used its total time (24 hours unless you set `run.max_run_hours`). It then stops as paused with what exists, and `ham resume` continues it. A run started with files that `ham` uploaded is the exception: `ham continue <runId>` with the same `--attach` continues it and uploads the files again.
 
 The full list is under [Limits](#limits).
@@ -1015,7 +1027,7 @@ Run `ham` with no arguments in a terminal to open the terminal app. A run opens 
 
 The app has 48 key bindings. A run opens in typing mode with the message box focused. The 14 typing-mode keys work while the box has the keyboard. In typing mode a letter is text and never a command. Esc leaves typing mode and keeps your text. The 34 browse-mode keys work after you press Esc. Press `i` or Enter to start typing again. The key table in `crates/ham/src/tui/keys.rs` has 48 rows. These tables list three more chords outside that key table: `Up` on the first row of the box and `Down` on the last row walk the history in typing mode, and `/` opens the conversation search in browse mode.
 
-The app has 37 message-box commands. Start a command with a slash at the first character of the first line, for example `/cancel`. A leading space makes the line a message to Cline. `/send` sends the rest of the line exactly as typed. Typing `/` opens a list of the commands above the box. A command that only reads runs at once. A command that changes a run, sends data off your machine, changes a security setting, hands the terminal over or starts a billable run shows a preview first and waits for a second Enter. `/mouse` says whether the mouse reports are on, and `/mouse on` or `/mouse off` turns them on or off for the session. `/tag +project:billing -tech:s3 csv-export` adds and removes tags on the run on screen, after a preview and a second Enter. `t` on the Runs list opens the tag explorer. `/settings` opens the Settings screen, also available with `s` on Runs. A run that ends as `blocked` delivered nothing and takes no messages; its message box offers `/retry`, the `r` key and Enter on your text to start it again with the same request, after a preview and a second Enter.
+The app has 38 message-box commands. Start a command with a slash at the first character of the first line, for example `/cancel`. A leading space makes the line a message to Cline. `/send` sends the rest of the line exactly as typed. Typing `/` opens a list of the commands above the box. A command that only reads runs at once. A command that changes a run, sends data off your machine, changes a security setting, hands the terminal over or starts a billable run shows a preview first and waits for a second Enter. `/mouse` says whether the mouse reports are on, and `/mouse on` or `/mouse off` turns them on or off for the session. `/tag +project:billing -tech:s3 csv-export` adds and removes tags on the run on screen, after a preview and a second Enter. `t` on the Runs list opens the tag explorer. `/settings` opens the Settings screen, also available with `s` on Runs. A run that ends as `blocked` delivered nothing and takes no messages; its message box offers `/retry`, the `r` key and Enter on your text to start it again with the same request, after a preview and a second Enter.
 
 The tables below list every key and every command. The chapter "The terminal app" of [docs/user-guide.md](docs/user-guide.md) describes each one in full.
 
@@ -1075,6 +1087,7 @@ The tables below list every key and every command. The chapter "The terminal app
 |---|---|
 | `/runs` | List your runs, newest first |
 | `/decisions` | List the open decisions your runs wait on, needed-by time first |
+| `/risk` | Record a decision on a run's risk report, or count your decisions |
 | `/costs` | Show what your runs cost by model, run or day, with the prompt-cache share |
 | `/watch` | Follow a run to its end (in the app: open the run) |
 | `/cancel` | Ask Cline to stop; the work so far is kept |
@@ -1111,7 +1124,7 @@ The tables below list every key and every command. The chapter "The terminal app
 | `/mouse` | Say whether the mouse reports are on, or turn them on or off for this session (`/mouse on`, `/mouse off`) |
 | `/settings` | Open the Settings screen: every config.toml key, changed in place |
 
-## Frequently asked questions
+## More frequently asked questions
 
 These answers explain the project's value, limits, features, and differences.
 
@@ -1209,14 +1222,6 @@ Cline writes and runs its own tests under your rules.
 `ham rules init` also installs the lifecycle pack: one rules file and eight skills for research, context, tdd, build-test, loop, delivery, check and architecture decision records (adr). `ham rules init --no-skills` installs the rules file alone.
 Cline's goal loop is on by default and keeps queueing follow-up prompts until Cline calls its goal-complete tool; `--goal off` turns it off.
 
-**What happens to my existing `cah` install, settings and stage?**
-
-- `setup.sh` installs the alias `cah`. The alias prints one notice on standard error and behaves exactly as `ham`. Alias support ends with version 6.00.
-- A documented variable that starts with `CAH_` remains a fallback when the variable with the same name and the prefix `HAMH_` is unset. Different values for both spellings of an account, account-file or owner selector stop the command with exit 2. `./setup.sh` treats the earlier spelling of a stage setting as the `HAMH_` name and also stops with exit 2 when you set both spellings to different values. The variable fallback ends with version 6.00. Use the `HAMH_` spelling.
-- The folder `~/.config/cah` remains readable when it holds your content and `~/.config/ham` holds none. This fallback ends with version 6.00. You copy your settings with `ham config migrate`.
-- Repositories with names starting with `cah-e2e-` remain accepted as pull request targets through their ownership checks; on a new stage you allow each one with `ham-admin repos allow cc:<name>`. A repository uses `.cah/` when it holds state and `.ham/` does not. A run refuses to start or continue when both folders hold state. These fallbacks end with version 6.00.
-- A stage deployed under the earlier names keeps running. `ham` still talks to it. `./setup.sh --update` and `./setup.sh --full` refuse it with exit 7. You install the new client against its endpoint. You run `ham pull` for each run you want to keep. You run `./setup.sh --teardown`. You deploy a fresh stage with `./setup.sh --full`. The fresh stage starts empty. Teardown support for the earlier stage ends with version 6.00. See [Moving from the earlier command name](docs/user-guide.md#moving-from-the-earlier-command-name).
-
 ### Features
 
 **Which models can I choose?**
@@ -1239,10 +1244,10 @@ Use `ham say`, `ham new-session`, `ham try-model`, or `ham finish` during a run.
 `ham continue <runId> '<prompt>'` starts a new run from delivered code with full history.
 `ham resume <runId>` and `ham resume --all` continue paused and stalled runs from the code they delivered. A run started with files that `ham` uploaded is the exception: `ham continue <runId>` with the same `--attach` continues it and uploads the files again. `ham resume --all` leaves such a run, and says why, when the stage's run list counts those files.
 
-**Can Cline and OpenCode research the web?**
+**Can the engines research the web?**
 
-Cline and OpenCode can search the web, read a page and download public GitHub repositories.
-Both engines do it the same way: with `ham-research` in the session, which goes through the stage's research route.
+Cline, OpenCode and the Codex preview can search the web, read a page and download public GitHub repositories.
+Every engine does it the same way: with `ham-research` in the session, which goes through the stage's research route.
 The engines' own web tools cannot reach the web from the session, so the default rules send a page read to `ham-research fetch`.
 A stage chooses its provider with `HAMH_RESEARCH_PROVIDER`; the default is `auto`.
 With `auto`, the stage uses Tavily when a Tavily key is stored, and AgentCore Web Search, a search service of AWS, when none is.
@@ -1253,7 +1258,7 @@ The stage notices a stored or cleared key within 5 minutes, with no deploy and n
 An error never sends a query to the other provider.
 To return a stage to AgentCore Web Search, the operator runs `python3 scripts/research-key-put.py --stage direct --clear`.
 The script takes the stage's account, Region and AWS CLI profile from an account file, as the deploy scripts do.
-After a full setup on the default route your machine has no such file: setup uploads the generated one to the runner's bucket and removes that bucket with the runner unless you give `--keep-runner`.
+After a full setup on the default route (the runner route), your machine keeps the generated file in the receipt folder as `accounts-generated.json`, but that file names the profile `hamh-setup`, which the runner writes for its build and your machine does not have.
 Copy `accounts.json` and keep one entry for your AWS account, with `role` set to `active`, the fields described in [Accounts and Regions](#accounts-and-regions) and your AWS CLI profile as `profile`.
 Run the script with `HAMH_ACCOUNTS_FILE=<absolute path of that file>`.
 With `./setup.sh --build-on local`, the generated file stays in the receipt folder, `~/.config/ham/setup/<stage account>/<stage-region>/`, as `accounts-local.json`.
@@ -1307,7 +1312,7 @@ The firewall allows only listed hosts.
 
 **How does this differ from a multi-agent framework?**
 
-One prompt reaches one Cline session unchanged.
+One prompt reaches one engine session unchanged.
 The harness has no planner or roles.
 Cline decides whether to start helpers itself.
 Engines like Cline decide when the work is done.
@@ -1315,8 +1320,9 @@ The harness records how Cline stopped.
 
 **Can it run other coding engines?**
 
-Two engines run, Cline and OpenCode.
-See [Harnesses and engines](#harnesses-and-engines) for the engine design.
+Cline and OpenCode run, and Codex runs as a preview for the GPT models on Bedrock only (`ham config set engine.preview codex`).
+See [Harnesses and engines](#harnesses-and-engines).
+
 ## Models and accounts
 
 Amazon Bedrock is the only model provider. A stage is one deployment of the service, whose AWS account pays the bill. This section covers the eight models and the account a stage uses. [Costs](#costs) covers what the stage and its runs cost, and the limits that bound a run.
@@ -1454,7 +1460,7 @@ The idle stage costs roughly $13 per day (about $390 per 30 days) in `us-east-1`
 
 ### What runs and storage cost
 
-Watch Amazon Bedrock model tokens first. Token use grows with run count and run length. Every run is one Cline session; [Cost guardrails](#cost-guardrails) gives the longest it can last. When all routes are down, each probe requests 16 output tokens.
+Watch Amazon Bedrock model tokens first. Token use grows with run count and run length. Each session of a run is one engine session, and its prompt lasts at most 7 hours 45 minutes; a run with time left continues in new sessions until `run.max_run_hours` (24 by default). [Cost guardrails](#cost-guardrails) gives the limits. When all routes are down, each probe requests 16 output tokens.
 
 The usage field in `summary.json` shows tokens. The final card shows tokens when the stage reports usage. Bedrock invocation logging records calls when enabled. The Bedrock invocation logs are the token record of a run.
 
@@ -1623,7 +1629,7 @@ The receipt is a local cache of setup identifiers and state.
 
 **The generated account file and the operator**
 
-Setup writes one active account entry with your account ID, Region, profile and operator identity. It includes `azs` and `azIds` for `live`, `drill` and `direct`, with up to three zones for `live` and one zone each for `drill` and `direct`. Invocation logging defaults to `read-only`. Setup adds `repoNames` only when you give `--repo-name`, and an update keeps the rule the stage has. An update takes the operator and the zone from the stage settings record. The runner profile is `hamh-setup`; the local route uses your profile. Setup supplies this file through `HAMH_ACCOUNTS_FILE`. The committed `accounts.json` remains unchanged. See [Accounts and Regions](#accounts-and-regions).
+Setup writes one active account entry with your account ID, Region, profile and operator identity. It includes `azs` and `azIds` for `live`, `drill` and `direct`, with up to three zones for `live` and one zone each for `drill` and `direct`. Invocation logging defaults to `read-only`. Setup adds `repoNames` only when you give `--repo-name`, and an update keeps the rule the stage has. An update takes the operator and the zone from the stage settings record. The runner profile is `hamh-setup`; the local route uses your profile. Setup supplies this file through `HAMH_ACCOUNTS_FILE`. The committed `accounts.json` remains unchanged. On the runner route setup writes the file to the receipt folder of this machine as `accounts-generated.json` before it uploads it. To run `scripts/deploy-preflight.sh` for such a stage with your own AWS CLI profile, set `HAMH_ACCOUNTS_FILE` to that file, leave `HAMH_AWS_PROFILE` unset and pass `--profile <your profile>`; the file stays unchanged. See [Accounts and Regions](#accounts-and-regions).
 
 The optional `operator` field contains `kind` (`role` or `user`) and the IAM identity's `name`. Setup derives it from `aws sts get-caller-identity`. The stage trusts that identity for operator routes and deployment. The operator needs `sts:AssumeRole` in its own policy. An entry without `operator` uses the IAM role `Admin`. An update keeps the recorded operator, or the operator its control function trusts for a stage without a record; when you run it with another identity, it needs `--change-operator` and shows `operator: <old> -> <new>` in the plan, or exits 7 before creating anything.
 
@@ -2238,17 +2244,18 @@ See [Security](#security) for the full model.
 
 ## Limits
 
-- A session ends at the AgentCore 8-hour limit; the prompt deadline is 27,900 seconds. A run with time left continues in a new session by itself and its work is not lost. A run stops as paused when it has used its total time (24 hours by default, up to 720, which is 30 days), and as stalled when the session stops answering, Cline sends no output for the silence limit, or three sessions in a row are lost, cannot restore the work of the one before or change nothing. Both deliver the work, and `ham resume` continues them. A run started with files that `ham` uploaded is the exception: `ham continue <runId>` with the same `--attach` continues it and uploads the files again.
+- A session ends at the AgentCore 8-hour limit on V1 and V2; the prompt deadline is 27,900 seconds. A run with time left continues in a new session by itself and its work is not lost. A run stops as paused when it has used its total time (24 hours by default, up to 720, which is 30 days), and as stalled when the session stops answering, Cline sends no output for the silence limit, its last session is lost or cannot restore the work of the one before and no new session follows (no time left, the run used the most sessions a run may have, or its storage was read back nearly full), or three sessions in a row change nothing. A run starts a new session after each lost one while it has time left, up to the most sessions a run may have; no count of lost sessions ends it. Both deliver the work, and `ham resume` continues them. A run started with files that `ham` uploaded is the exception: `ham continue <runId>` with the same `--attach` continues it and uploads the files again.
 - With the goal loop on, the default, the harness ends a run that makes 30 tool calls in a row with no changed file and no new text, or that changes no file for 20 minutes over at least 10 calls. Calls that bring something new, and the time a command spends using the CPU, do not count toward them. `run.stall_calls`, `run.stall_window_minutes` and `run.stall_min_calls` change these numbers, and `--stall-window-minutes <minutes>` changes the window for one run. A command Cline waits for holds the run for at most 120 minutes with no changed file, counted from the later of the last changed file and the start of the newest such command, and never past 240 minutes from the last changed file; `run.command_grace_minutes` or `--command-grace-minutes <minutes>` for one run changes the 120 (the cap is twice it). A change of the lifecycle records alone resets neither. Only a change in the checkout counts: work under `/tmp` does not.
 - With `--goal off` those brakes are absent. The 900-second silence limit, Cline's loop guard (5 identical tool calls in a row), Cline's mistake limit (6 failed tool calls in a row) and the 27,900-second deadline still end a run.
-- The project runs two engines, Cline and OpenCode. Cline is the default engine. The default model for your own runs is Claude Sonnet 5.5.
+- Cline is the default engine, and OpenCode is the second engine that runs. Codex runs as a preview after `ham config set engine.preview codex` and serves only the GPT models on Bedrock. The default model for your own runs is Claude Sonnet 5.5.
 - GitHub and GitLab delivery are not supported. Delivery is the S3 zip, a local git clone and a CodeCommit pull request. Only CodeCommit repositories get pull requests.
 - The stack runs in one AWS account and Region.
+- A stage runs its microVM worker runtime on AgentCore platform version V1 unless you choose V2. In most Regions AgentCore creates new runtimes on V2 when no version is named, and the deploy names the stage's version in every update of the worker runtime, so a new stage still serves its sessions from a V1 version. `HAMH_RUNTIME_PLATFORM=V2 ./setup.sh --update` moves a stage to V2, and `HAMH_RUNTIME_PLATFORM=V1 ./setup.sh --update` moves it back. On V2 a new worker version takes several minutes to become ready; the deploy waits up to 900 seconds for it and stops if it is not ready by then. The deploy sets no platform version on the Instances runtime. Whether many sessions from one snapshot, the isolation probe, session storage, VPC mode and a full 8-hour session work on V2 has not yet been checked live.
 - On a stage with no Tavily key, page fetch is off and `ham-research fetch` exits with code 3.
 - The session's Docker is a Podman socket with one offline image, `postgres:16`, and no registry. A linux/arm64 image that the repository names in .ham/toolchains runs in a `microvm` session after `ham-containers import`; see "Browser and screenshot checks in a container" in [docs/user-guide.md](docs/user-guide.md#browser-and-screenshot-checks-in-a-container). Any other image fails at once, docker compose is not installed, and an Instances session has no container runtime.
-- A `microvm` session has 2 vCPU, about 8 GB of memory, a root volume of about 8.8 GB and 1 GiB of session storage for the checkout. An `instances` session has by default 16 vCPU, 64 GiB of memory, 100 GiB free on its root disk and a workspace of 150 GiB.
+- A `microvm` session has 2 vCPU and about 8 GB of memory (up to 8 vCPU and 32 GB on a stage that runs `V2` with `HAMH_RUNTIME_SIZE` set), a root volume of about 8.8 GB and 1 GiB of session storage for the checkout. An `instances` session has by default 16 vCPU, 64 GiB of memory, 100 GiB free on its root disk and a workspace of 150 GiB.
 - The worker image supplies Go, Java and Maven.
-- A session that sends no heartbeat for 600 seconds is lost: the service starts a new session, and the run goes on. The new session starts from the files the service read back from the lost session's own storage when its checks leave no doubt, and from the last saved copy of the work otherwise. A session that starts from the saved copy lacks the file changes after that copy. Files the service read back and did not use stay in the stage's bucket: `ham pull <runId> --read-back <n>` downloads them. A session that dies while Cline works can lose up to about 15 seconds of file changes (the interval of `run.copy_every_seconds` or `run.copy_every_minutes` when one of them is set) plus the time one copy takes, or more for a repository whose copies take long or while the run says that a copy is late or could not be saved. `run.copy_every_seconds` lengthens the timer of the copies, and that bound with it. A copy every 15 seconds does not save every write. The read of the lost session's storage narrows that loss. In measurements of sessions that were stopped from outside, the storage held every file that was written and closed up to about one second before the stop, where the last saved copy was 4 to 11 seconds old; a file that was held open without a sync lacked up to 32.0 seconds of its last lines, and a compute that is lost without a stop call was not measured. After 3 lost sessions in a row the run ends `stalled`, and the service delivers the files it read back when it chose them, and the last saved copy otherwise. It ends the same way after one lost session whose storage the service read back nearly full. The conversation of a lost session is not restored.
+- A session that sends no heartbeat for 600 seconds is lost: the service starts a new session, and the run goes on. The new session starts from the files the service read back from the lost session's own storage when its checks leave no doubt, and from the last saved copy of the work otherwise. A session that starts from the saved copy lacks the file changes after that copy. Files the service read back and did not use stay in the stage's bucket: `ham pull <runId> --read-back <n>` downloads them. A session that dies while Cline works can lose up to about 15 seconds of file changes (the interval of `run.copy_every_seconds` or `run.copy_every_minutes` when one of them is set) plus the time one copy takes, or more for a repository whose copies take long or while the run says that a copy is late or could not be saved. `run.copy_every_seconds` lengthens the timer of the copies, and that bound with it. A copy every 15 seconds does not save every write. The read of the lost session's storage narrows that loss. In measurements of sessions that were stopped from outside, the storage held every file that was written and closed up to about one second before the stop, where the last saved copy was 4 to 11 seconds old; a file that was held open without a sync lacked up to 32.0 seconds of its last lines, and a compute that is lost without a stop call was not measured. A lost session is followed by a new session while the run has time left, however many sessions were lost in a row. When no time is left, the run ends `stalled` after a lost session, and the service delivers the files it read back when it chose them, and the last saved copy otherwise. It ends the same way after one lost session whose storage the service read back nearly full. A start that the service refuses before the session is invoked ends the run at once with the refusal's words. Any other start that never ran, and a session that could not restore the work, is followed by a new session after a pause: 30 seconds after the first, twice as long after each one more in a row, at most 900 seconds; the pause counts against the run's time. A session that was invoked and then lost is followed by a new one at once. The conversation of a lost session is not restored.
 - The project publishes no `ham` binary; full setup builds `ham` in your AWS account and downloads it from your own bucket. Client-only setup installs a `ham` that you build with `--build` or supply with `--from`; see [Set up, step by step](#set-up-step-by-step).
 - The product states no maximum number of runs at once. AgentCore allows 5,000 active session workloads per AWS account in US East (N. Virginia) and US West (Oregon) and 25 new sessions per second per account; AWS lists both as adjustable (the AWS page *Quotas for Amazon Bedrock AgentCore*). The Amazon Bedrock model token quotas of the account bind first. Only the account owner changes a Bedrock quota.
 - The sample is not a supported production service.
@@ -2316,7 +2323,7 @@ hyperscale-agent-meta-harness/                          # repository root
 ├── engine/                                       # pinned Cline fork, engine profiles and model list
 │   ├── lock.toml                                 # pins the Cline binary in every worker image by SHA-256
 │   ├── cline/                                    # Cline fork lock, 18 patches and rebase script; no upstream source stored
-│   ├── profiles/                                 # profiles for Cline, a fake-ACP test engine and OpenCode; both engines run today
+│   ├── profiles/                                 # profiles for Cline, OpenCode, Codex (a preview) and a fake-ACP test engine
 │   ├── catalog/                                  # models.json: five supported Bedrock models with smoke records, saved live test results
 │   ├── plugins/                                  # observer plugin shipped in the worker image and the lock of both plugin folders; the goal plugin is fetched at image build
 │   ├── sources/                                  # pins, hashes and licences of every fetched engine and plugin

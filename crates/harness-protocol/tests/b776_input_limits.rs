@@ -237,7 +237,9 @@ fn b776_an_answer_or_message_takes_256_kib_and_no_character_count() {
     assert_eq!(MAX_INPUT_TEXT_BYTES, 256 * 1024);
     assert_eq!(MAX_MESSAGE_TEXT_BYTES, 256 * 1024);
     let send = |text: String| SendMessageRequest {
+        check: None,
         model: None,
+        fetch_branch: None,
         message_id: "01JABCDEFGHJKMNPQRSTVWXYZ0".to_string(),
         text,
         mode: Default::default(),

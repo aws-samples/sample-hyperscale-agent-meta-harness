@@ -786,6 +786,12 @@ impl Lambdas for World {
                 GatewayRequest::Stage(_) => Ok(staged()),
                 GatewayRequest::NewRepo(_) => Ok(json!({"repo": "hamh-e2e-new-20261103"})),
                 GatewayRequest::PushPr(_) => Ok(json!({"url": "https://example.invalid/pr/1"})),
+                // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
+                GatewayRequest::BaseExists(_)
+                | GatewayRequest::FetchBranch(_)
+                | GatewayRequest::StageMessageBranch(_) => {
+                    panic!("the run machine invokes no base-exists or fetch-branch")
+                }
             },
             "bundle-validator" => Ok(json!({"pass": true, "violations": []})),
             "packager" => Ok(
@@ -1788,7 +1794,8 @@ async fn b854_a_read_that_came_to_nothing_leaves_the_start_unknown_and_the_run_g
     assert!(attempt(&mem, 2).is_none() && result(&mem, 2).is_none());
     goes_on_from_the_files_read_back(&mem, &out);
 
-    // As the third lost session in a row the run ends, and it delivers the copy session 2 started from, not the older saved copy.
+    // As the third lost session in a row with no time left the run ends (issue 1402: no count of lost sessions ends a run, the time does),
+    // and it delivers the copy session 2 started from, not the older saved copy.
     let ending = json!({"slice": 2, "lost": 2, "empty": 0, "continue": true});
     let mem = second_session_from_the_files_read_back(&s, &r, true).await;
     call(
@@ -1797,6 +1804,7 @@ async fn b854_a_read_that_came_to_nothing_leaves_the_start_unknown_and_the_run_g
     )
     .await
     .unwrap();
+    mem.set_now_ms(mem.now_ms() + 8_000_000);
     let out = next_slice(&mem, silence(), ending.clone()).await;
     assert_eq!(
         (out["continue"].clone(), out["lost"].clone()),
@@ -1911,10 +1919,11 @@ fn evidence_of(mem: &Mem) -> Value {
     record(mem, &s3::evidence_key(RUN)).expect("evidence/direct.json")
 }
 
-/// Session 1 was lost with a usable read-back copy `r`, and it is the third lost session in a row: the run ends on it. Returns the
-/// world and the loop state the machine goes on with.
+/// Session 1 was lost with a usable read-back copy `r`, it is the third lost session in a row, and the run has no time left: the run
+/// ends on it (issue 1402: the time ends it, no count does). Returns the world and the loop state the machine goes on with.
 async fn ended_on_the_lost_session(s: &str, r: &str) -> (Mem, Value) {
     let mem = lost_with_a_usable_copy(s, r).await;
+    mem.set_now_ms(mem.now_ms() + 8_000_000);
     let out = next_slice(
         &mem,
         silence(),
@@ -1924,7 +1933,7 @@ async fn ended_on_the_lost_session(s: &str, r: &str) -> (Mem, Value) {
     assert_eq!(
         out["continue"],
         json!(false),
-        "TRIGGER PRESENT: the third lost session in a row ends the run: {out}"
+        "TRIGGER PRESENT: the lost session with no time left ends the run: {out}"
     );
     assert_eq!(end_of(&mem, 1)["recovery"]["used"], json!(true));
     (mem, out)
@@ -2001,7 +2010,7 @@ async fn b854_a_later_session_that_restored_the_files_read_back_and_left_nothing
     let ending = json!({"slice": 2, "lost": 2, "empty": 0, "continue": true});
 
     // Session 2 restored the copy read back from session 1 and went to work (the marker on its storage names it and the commit), then
-    // was lost without a copy of its own, as the third lost session in a row. The work is still the copy it started from.
+    // was lost without a copy of its own, as the third lost session in a row with no time left. The work is still the copy it started from.
     let mem = second_session_from_the_files_read_back(&s, &r, true).await;
     let again = sha('9');
     let sum = mem.put_recovery_bundle(2, &again);
@@ -2017,6 +2026,7 @@ async fn b854_a_later_session_that_restored_the_files_read_back_and_left_nothing
     )
     .await
     .unwrap();
+    mem.set_now_ms(mem.now_ms() + 8_000_000);
     let out = next_slice(&mem, silence(), ending.clone()).await;
     assert_eq!(
         out["continue"],
@@ -2073,6 +2083,8 @@ async fn b854_a_session_that_was_asked_to_end_is_named_in_the_delivery() {
     mem.recover_answers(&stored(&r, &s, &s, &sum));
     let ended = notice(&dispatcher::items::rfc3339(mem.now_ms() / 1000));
     assert_eq!(recover(&mem, ended.clone()).await["recovery"], "copied");
+    // Issue 1402: the run ends on this lost session because no time is left, not for a count of lost sessions.
+    mem.set_now_ms(mem.now_ms() + 8_000_000);
     let out = next_slice(
         &mem,
         ended.clone(),
@@ -2148,6 +2160,8 @@ async fn b854_a_run_that_ends_blocked_names_the_command_that_downloads_the_files
     let sum = mem.put_recovery_bundle(1, &r);
     mem.recover_answers(&stored(&r, &base, &base, &sum));
     assert_eq!(recover(&mem, silence()).await["recovery"], "copied");
+    // Issue 1402: the run ends on this lost session because no time is left, not for a count of lost sessions.
+    mem.set_now_ms(mem.now_ms() + 8_000_000);
     let out = next_slice(
         &mem,
         silence(),

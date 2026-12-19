@@ -116,6 +116,7 @@ fn want(files: &[(&str, &[u8])]) -> BTreeMap<String, WantedFile> {
                 WantedFile {
                     sha256: hex(b),
                     bytes: b.len() as u64,
+                    norm_sha256: None,
                 },
             )
         })

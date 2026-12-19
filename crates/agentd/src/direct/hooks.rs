@@ -16,6 +16,7 @@
 //! | [`DirectHook::on_event`] | session start and end, prompt sent and answered, the retry ladder, a cancel written, the engine stopped, the run ended | nothing |
 //! | [`DirectHook::on_controls`] | a batch of controls from the internal API | nothing |
 //! | [`DirectHook::carried_message`] | before each prompt the driver sends (issue 1281) | nothing; names the message the prompt carries, the only one whose requested model the driver applies |
+//! | [`DirectHook::prompt_mark`] | as each prompt goes out, after [`Event::PromptSent`] (issue 1410) | a text block after the prompt's text, on the wire only: the mark that names the user's message the run's input carries |
 //! | [`DirectHook::on_turn_end`] | a prompt (with its retries) ended: is the run done? (also after a module's [`DriverCtl::interrupt`]) | the next prompt, the end of the run, or a hold ([`TurnVote::Wait`], [`TurnVote::WaitIdle`]) |
 //! | [`DirectHook::on_seal`] | everything else says the run is over: the one atomic last question | the next prompt |
 //! | [`DirectHook::on_seal_before_round`] | the same question when the review round follows it unless a module ends the run there (issue 1360); the default is `on_seal` | the next prompt |
@@ -25,6 +26,7 @@
 //! | [`DirectHook::before_decision_question`] | the driver is about to record a question with the reason word `decision` (issue 1338) | nothing; a module posts its events now |
 //! | [`DirectHook::highest_run`] | a fresh session keeps the engine process (issue 1035): the highest run number of the engine's runs the module sees, which starts the count the question about an open round is put with | nothing |
 //! | [`DirectHook::usage_outside_prompts`] | the engine is reaped, before the run's usage is set | adds to the run's usage |
+//! | [`DirectHook::usage_outside_prompts_so_far`] | a plain heartbeat is built while the engine works (issue 1335) | adds to the heartbeat's figure of the open turn |
 //! | [`DirectHook::on_shutdown`] | the engine is gone, before the tree is committed and uploaded | nothing |
 //! | [`DirectHook::on_summary`] | `summary.json` is built, before it is checked and uploaded | the summary |
 //! | [`DirectHook::on_report`] | the delivered head is committed, bundled and uploaded and `summary.json` is in the bucket; the package proxy, the container runtime and the flusher (the heartbeat) still run | one refused create-only report write may signal an upload conflict; otherwise nothing |
@@ -131,6 +133,10 @@ pub struct HookEnv {
     pub controls: Arc<TurnControls>,
     /// What a module may ask of the driver while a prompt is open.
     pub ctl: DriverCtl,
+    /// Issue 1354: the check state of the run, shared by the driver, which holds the last seal when the request carries `checkWaitS`
+    /// (above 0, [`crate::direct::check_hold::CheckHold::asked`]), and the message module, which takes the results on every run of this
+    /// build (review of issue 1354, ruling 2). `None` only where a test builds the environment by hand without one.
+    pub checks: Option<Arc<crate::direct::check_hold::CheckHold>>,
 }
 
 /// The user's messages as the message module delivers them, for the modules that act on what the user said (issue 1155: the goal loop).
@@ -325,6 +331,9 @@ impl HookEnv {
             secrets: SecretSet::default(),
             controls: controls.clone(),
             ctl: DriverCtl::new(),
+            checks: Some(Arc::new(crate::direct::check_hold::CheckHold::new(
+                Duration::from_secs(u64::from(req.check_wait_s.unwrap_or(0))),
+            ))),
         }
     }
 
@@ -848,14 +857,22 @@ pub struct Report<'a> {
     pub classified: &'a Classified,
     /// The commit `turn-complete` will report as `lastCommitSha`.
     pub head_sha: &'a str,
-    /// The bundle of `refs/heads/harness/<run>/direct` as agentd wrote it, in agentd's own (root-owned) data directory.
+    /// The bundle of `refs/heads/harness/<run>/direct` as agentd wrote it: in agentd's own (root-owned) data directory, or, when the root
+    /// volume refused it there (issue 1406), in the run's own folder on the checkout's mount (`crate::direct::end_files::checkout_bundle`).
     pub bundle: &'a Path,
     /// Where the same bundle is in the run's bucket.
     pub bundle_uri: &'a str,
-    /// What is left of the run's deadline (zero when it is past).
+    /// What is left of the session's prompt deadline (`timeoutS` of the invocation, counted from the moment agentd accepted it; zero when it
+    /// is past). Issue 1339: this is the session's own time, not the run's: a session whose invocation says the run has time for a report
+    /// session after it ([`Report::more_run_time`]) and that has too little of its own time left owes the report to that session.
     pub time_left: Duration,
+    /// Issue 1339: the invocation said the run has time for one more session after this one (`slice.reportSessionOk`; review finding 2:
+    /// not `slice.last`, since the repair session after a secret-scan refusal is the run's last and may have that time). A module that
+    /// cannot make its report in `time_left` then says the report is owed ([`Report::owe`]) instead of storing one that says it was skipped.
+    pub more_run_time: bool,
     conflict: &'a std::sync::OnceLock<&'static str>,
     pin: &'a std::sync::OnceLock<harness_protocol::output_pins::OutputPin>,
+    owed: &'a std::sync::OnceLock<()>,
 }
 
 /// What the modules' report step left for the driver: the first create-only conflict a module signalled, and the record of the report object
@@ -864,6 +881,9 @@ pub struct Report<'a> {
 pub struct ReportOutcome {
     pub conflict: Option<&'static str>,
     pub pin: Option<harness_protocol::output_pins::OutputPin>,
+    /// Issue 1339: a module stored no report because the session had too little of its own time left and a report session fits after it; the
+    /// driver says so in turn-complete (`reportOwed`).
+    pub owed: bool,
 }
 
 impl Report<'_> {
@@ -871,6 +891,12 @@ impl Report<'_> {
     /// The driver sends it in `turn-complete`, so delivery reads that version of the report and no later one.
     pub(crate) fn stored(&self, pin: harness_protocol::output_pins::OutputPin) {
         let _ = self.pin.set(pin);
+    }
+
+    /// Issue 1339: the module stored no report because `time_left` is too short for it and a report session fits after it
+    /// ([`Report::more_run_time`]); the service makes the report in one more session of the run.
+    pub(crate) fn owe(&self) {
+        let _ = self.owed.set(());
     }
 
     /// Signals that this module's create-only end-object write found the key already taken. The first such object is the hard conflict;
@@ -945,6 +971,15 @@ pub trait DirectHook: Send + Sync {
         None
     }
 
+    /// Issue 1410, the identity read: the text of a second block of the prompt `text` that goes out now, sent after the prompt's own text
+    /// and on the wire only (the modules, [`Event::PromptSent`] and the record keep the text as asked); `None` (the default) sends the
+    /// prompt as it is. The message module names the user's message a prompt to a busy engine carries, so the observer's line of the run
+    /// that ran it names it. Read-only and synchronous, asked after [`Event::PromptSent`]; a panic switches the module off and counts as
+    /// `None`.
+    fn prompt_mark(&self, _text: &str) -> Option<String> {
+        None
+    }
+
     /// A prompt ended. Is the run done? See the voting rules in the module documentation.
     fn on_turn_end<'a>(&'a self, _end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
         ready(TurnVote::Done)
@@ -961,6 +996,22 @@ pub trait DirectHook: Send + Sync {
     /// module's admission) may leave it open here and close it at the seal after the round.
     fn on_seal_before_round<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
         self.on_seal(end)
+    }
+
+    /// Issue 1354: [`Self::on_seal`] while the driver holds the run's last seal for one check result (`checkWaitS`): the run holds unless a
+    /// module sends a prompt or ends it, and the seal is asked again when the hold ends. The default is [`Self::on_seal_before_round`]: a
+    /// module that keeps something open for the user (the messages module's admission) leaves it open here, as before the review round.
+    fn on_seal_before_hold<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        self.on_seal_before_round(end)
+    }
+
+    /// Protocol 1.90.0 (issue 1393): asked when the seal has voted `Done`: `Some(pause)` says this module holds something it will send once
+    /// it can (a message whose branch the repo-gateway is still staging), so the run is not over. The driver keeps the run open for `pause`
+    /// (as for a [`TurnVote::WaitIdle`]) and asks the seal again, until the module answers `None`, the user cancels or the run's deadline
+    /// passes. A seal that asked no module (an unanswered prompt, a setup error, the user's cancel, no time left) opens no hold. The default is
+    /// `None`. Read-only and synchronous; a panic switches the module off and counts as `None`.
+    fn seal_hold(&self) -> Option<Duration> {
+        None
     }
 
     /// Issue 1233: the retry ladder is about to send its resume sentence: words to send after it in the same prompt ([`resume_with`]), or
@@ -1026,6 +1077,13 @@ pub trait DirectHook: Send + Sync {
         None
     }
 
+    /// Issue 1335: what this module has seen the engine spend outside the answered prompts so far, for the figure of the open turn on a
+    /// plain heartbeat. It reads what the module already holds: no file, no request, no wait; a prompt still open counts as unanswered,
+    /// so this sum can fall when its answer comes. Synchronous; a panic switches the module off and adds nothing.
+    fn usage_outside_prompts_so_far(&self) -> Option<Usage> {
+        None
+    }
+
     /// The engine is gone, before the tree is committed and uploaded. Stop what runs for the engine (a server), flush what depends on the
     /// wire being complete.
     fn on_shutdown<'a>(&'a self, _end: &'a Shutdown<'a>) -> BoxFuture<'a, ()> {
@@ -1055,15 +1113,15 @@ pub trait DirectHook: Send + Sync {
     }
 
     /// The time this module needs in [`Self::on_report`] when it needs more than [`Limits::report`].
-    /// `None`, the default, keeps the driver's own ceiling. The driver grants it only up to what is left of the run's deadline
-    /// ([`report_ceiling`]); asking changes nothing else about the call.
+    /// `None`, the default, keeps the driver's own ceiling. The driver grants it only up to what is left of the session's deadline
+    /// ([`report_ceiling`], [`Report::time_left`]); asking changes nothing else about the call.
     fn report_time(&self) -> Option<Duration> {
         None
     }
 }
 
 /// The ceiling the driver enforces on one module's `on_report`: its own [`Limits::report`], or what the module asks for ([`DirectHook::report_time`])
-/// when that is more, and never more than `time_left`, what is left of the run's deadline. The driver's own ceiling is the floor, as it always was.
+/// when that is more, and never more than `time_left`, what is left of the session's deadline. The driver's own ceiling is the floor, as it always was.
 pub fn report_ceiling(limits: &Limits, asked: Option<Duration>, time_left: Duration) -> Duration {
     asked.map_or(limits.report, |a| limits.report.max(a.min(time_left)))
 }
@@ -1084,8 +1142,8 @@ pub struct Limits {
     /// `on_finalize`: delivery is never delayed beyond it.
     pub finalize: Duration,
     /// `on_report`: the ceiling for a module that works on the delivered head while the heartbeat runs (480 s, the protocol's
-    /// `DEFAULT_REPORT_BUDGET_S`). A module that needs more asks for it ([`DirectHook::report_time`]) and gets it up to the run's deadline; the
-    /// clean-checkout report, which has no overall time of its own (issue 1296), asks for all the run has left.
+    /// `DEFAULT_REPORT_BUDGET_S`). A module that needs more asks for it ([`DirectHook::report_time`]) and gets it up to the session's deadline; the
+    /// clean-checkout report, which has no overall time of its own (issue 1296), asks for all the session has left.
     pub report: Duration,
 }
 
@@ -1197,6 +1255,28 @@ pub struct Hooks {
     inner: Arc<Inner>,
 }
 
+/// Issue 1335: a handle on a hook set that does not keep it alive ([`Hooks::downgrade`]). The live usage source of the recorder holds
+/// this, so the recorder, which the modules hold, never keeps the modules of a finished turn.
+#[derive(Clone)]
+pub struct WeakHooks {
+    inner: std::sync::Weak<Inner>,
+}
+
+impl WeakHooks {
+    /// The hook set, while anything else still holds it; `None` once the turn has let it go.
+    pub fn upgrade(&self) -> Option<Hooks> {
+        self.inner.upgrade().map(|inner| Hooks { inner })
+    }
+}
+
+impl std::fmt::Debug for WeakHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WeakHooks")
+            .field("alive", &(self.inner.strong_count() > 0))
+            .finish()
+    }
+}
+
 impl Default for Hooks {
     fn default() -> Self {
         Self::none()
@@ -1305,6 +1385,23 @@ impl Hooks {
         self.inner.slots.is_empty()
     }
 
+    /// Issue 1335: a handle that reaches this set while something else holds it, and keeps nothing alive ([`WeakHooks`]).
+    pub fn downgrade(&self) -> WeakHooks {
+        WeakHooks {
+            inner: Arc::downgrade(&self.inner),
+        }
+    }
+
+    /// Issue 1335: the source of the modules' part of the live usage figure for the recorder ([`EventRecorder::send_live_usage`]). It holds
+    /// the set weakly, because the modules hold the recorder: once the turn has let the set go the source adds nothing and keeps nothing.
+    pub fn live_outside(&self) -> crate::events::LiveOutside {
+        let weak = self.downgrade();
+        Arc::new(move || {
+            weak.upgrade()
+                .and_then(|h| h.usage_outside_prompts_so_far())
+        })
+    }
+
     /// The feed of the user's messages of the standard set; `None` for a set built from a list of modules.
     pub fn user_messages(&self) -> Option<&Arc<UserMessages>> {
         self.inner.feed.get()
@@ -1352,6 +1449,21 @@ impl Hooks {
         sum.get()
     }
 
+    /// Issue 1335: what the modules have seen outside the answered prompts so far ([`DirectHook::usage_outside_prompts_so_far`]), added up;
+    /// `None` when no module saw any.
+    pub fn usage_outside_prompts_so_far(&self) -> Option<Usage> {
+        let sum = std::cell::Cell::new(None::<Usage>);
+        self.inner.each("usage_outside_prompts_so_far", |h| {
+            if let Some(u) = h.usage_outside_prompts_so_far() {
+                sum.set(Some(
+                    sum.get()
+                        .map_or(u, |s| crate::direct::summary::add_usage(s, u)),
+                ));
+            }
+        });
+        sum.get()
+    }
+
     /// The rule files of the modules for this run ([`DirectHook::harness_rules`]), in registration order. A module that panics adds none.
     pub fn harness_rules(&self, request: &StartDirectRunRequest) -> Vec<RuleFile> {
         let out = std::sync::Mutex::new(Vec::new());
@@ -1375,6 +1487,18 @@ impl Hooks {
             }
         });
         open.get()
+    }
+
+    /// The shortest pause any module asks the run to be kept open for after a seal that voted `Done` ([`DirectHook::seal_hold`], protocol
+    /// 1.90.0), or `None`.
+    pub fn seal_hold(&self) -> Option<Duration> {
+        let hold = std::cell::Cell::new(None::<Duration>);
+        self.inner.each("seal_hold", |h| {
+            if let Some(d) = h.seal_hold() {
+                hold.set(Some(hold.get().map_or(d, |c| c.min(d))));
+            }
+        });
+        hold.get()
     }
 
     /// Whether a module says the last prompt the engine answered was a message that ended the goal loop ([`DirectHook::answered_stop`],
@@ -1452,6 +1576,21 @@ impl Hooks {
                 if !matches!(*o, Some(Some(_))) {
                     *o = Some(c);
                 }
+            }
+        });
+        out.into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Issue 1410: the marks the modules give the prompt `text` that goes out now ([`DirectHook::prompt_mark`]), in the order of the
+    /// modules; empty when none gives one.
+    pub fn prompt_marks(&self, text: &str) -> Vec<String> {
+        let out = std::sync::Mutex::new(Vec::new());
+        self.inner.each("prompt_mark", |h| {
+            if let Some(m) = h.prompt_mark(text) {
+                out.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(m);
             }
         });
         out.into_inner()
@@ -1590,6 +1729,41 @@ impl Hooks {
         self.vote(true, true, end).await.0
     }
 
+    /// Issue 1354: the vote of the seal while the driver holds for a check result ([`DirectHook::on_seal_before_hold`]); the same rules as
+    /// [`Hooks::seal`].
+    pub async fn seal_before_hold(&self, end: &TurnEnd<'_>) -> TurnVote {
+        let i = &self.inner;
+        let mut best = TurnVote::Done;
+        let mut by: Option<&'static str> = None;
+        for slot in i.live() {
+            let told = TurnEnd {
+                engine_working: false,
+                ..*end
+            };
+            match i
+                .call("on_seal", i.limits.decision, || {
+                    slot.hook.on_seal_before_hold(&told)
+                })
+                .await
+            {
+                Ok(stop @ (TurnVote::Stop { .. } | TurnVote::StopUnlessAsked { .. })) => {
+                    *i.prompt_by.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                    return stop;
+                }
+                Ok(prompt @ TurnVote::Prompt(_)) => {
+                    best = prompt;
+                    by = Some(slot.hook.name());
+                }
+                // At the seal a wait is no opinion.
+                Ok(_) => {}
+                Err(why) => i.disable(slot, &why),
+            }
+        }
+        *i.prompt_by.lock().unwrap_or_else(|p| p.into_inner()) =
+            by.filter(|_| matches!(best, TurnVote::Prompt(_)));
+        best
+    }
+
     /// The vote of a poll, and whether a module voted in it that the engine still works by itself.
     async fn vote(&self, seal: bool, before_round: bool, end: &TurnEnd<'_>) -> (TurnVote, bool) {
         let i = &self.inner;
@@ -1717,7 +1891,9 @@ impl Hooks {
     }
 
     /// Tells every module the head is delivered and lets it work on it, each within [`Limits::report`]. Returns the first create-only
-    /// report-object conflict a module signals; the module already recorded its one event.
+    /// report-object conflict a module signals; the module already recorded its one event. `more_run_time` (issue 1339): the invocation
+    /// said the run has time for a report session after this one (`slice.reportSessionOk`).
+    #[allow(clippy::too_many_arguments)]
     pub async fn report(
         &self,
         env: &HookEnv,
@@ -1726,10 +1902,12 @@ impl Hooks {
         bundle: &Path,
         bundle_uri: &str,
         time_left: Duration,
+        more_run_time: bool,
     ) -> ReportOutcome {
         let i = &self.inner;
         let conflict = std::sync::OnceLock::new();
         let pin = std::sync::OnceLock::new();
+        let owed = std::sync::OnceLock::new();
         let report = Report {
             env,
             classified,
@@ -1737,8 +1915,10 @@ impl Hooks {
             bundle,
             bundle_uri,
             time_left,
+            more_run_time,
             conflict: &conflict,
             pin: &pin,
+            owed: &owed,
         };
         for slot in i.live() {
             if let Err(why) = i
@@ -1755,6 +1935,7 @@ impl Hooks {
         ReportOutcome {
             conflict: conflict.get().copied(),
             pin: pin.get().cloned(),
+            owed: owed.get().is_some(),
         }
     }
 

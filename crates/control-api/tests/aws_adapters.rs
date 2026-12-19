@@ -81,7 +81,12 @@ fn claim(run_id: &str) -> IdempotencyItem {
 
 fn run_item() -> RunItem {
     RunItem {
+        pause_wait: None,
+        acting_principal_arn: None,
         required_base_sha: None,
+        start_inputs: None,
+        test_account: None,
+        delivery_problem: None,
         start_tags: Vec::new(),
         schedule: None,
         scheduled_from: None,
@@ -360,6 +365,7 @@ async fn the_request_blob_is_put_as_json_and_named_by_its_s3_uri() {
         client: client!(aws_sdk_s3, r),
         bucket: "hamh-live-harness-800000000022".into(),
         credentials: None,
+        signer: None,
     };
     let uri = b
         .put("runs/R1/input/request.json", b"{\"prompt\":\"x\"}")
@@ -401,6 +407,7 @@ async fn the_run_execution_is_named_after_the_run_and_a_repeat_start_is_not_an_e
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     };
     x.start("R1", &json!({"runId": "R1"})).await.unwrap();
     x.start("R1", &json!({"runId": "R1"})).await.unwrap();
@@ -551,6 +558,7 @@ fn s3_with(creds: aws_sdk_s3::config::Credentials) -> S3Blobs {
         ),
         bucket: "hamh-live-harness-800000000022".into(),
         credentials: Some(aws_sdk_s3::config::SharedCredentialsProvider::new(creds)),
+        signer: None,
     }
 }
 
@@ -651,6 +659,7 @@ async fn i1135_the_deployment_read_also_reads_the_release_label() {
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     };
     let d = x.deployment().await.unwrap();
     assert_eq!(d.label.as_deref(), Some("5.47 eee"), "{d:?}");
@@ -685,6 +694,7 @@ async fn the_deployment_is_read_from_the_stages_two_ssm_parameters_each_read_fre
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     };
     assert_eq!(
         x.deployment().await.unwrap(),
@@ -744,6 +754,7 @@ async fn the_instances_runtime_parameter_is_read_and_each_failure_has_its_own_er
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     };
     assert!(x.instances_available().await.unwrap(), "a runtime ARN");
     assert!(
@@ -1668,6 +1679,7 @@ async fn b804_admit_the_adapter_reads_the_one_lock_parameter_with_the_time_ssm_w
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     };
     assert_eq!(
         x.deploy_lock().await.unwrap(),
@@ -1797,6 +1809,7 @@ async fn i1145_the_hold_starts_and_stops_on_the_machine_beside_the_run_machine()
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     };
     let input = json!({"runId": "R1", "hold": {"checks": 0}});
     x.start_hold("R1", &input).await.unwrap();
@@ -1837,6 +1850,7 @@ async fn i1145_the_hold_starts_and_stops_on_the_machine_beside_the_run_machine()
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     };
     let e = y.start_hold("R1", &input).await.unwrap_err();
     assert!(
@@ -1944,6 +1958,7 @@ async fn i1212_the_quota_read_is_one_get_service_quota_in_the_rows_region_and_ma
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     };
     assert_eq!(
         x.tpm_quota("us-east-1", "L-4A544964").await,
@@ -2292,4 +2307,107 @@ async fn i1361_scan_runs_scans_gsi1_a_page_at_a_time_and_binds_the_token_to_the_
             .is_ok()
     );
     assert_eq!(r.actual_requests().count(), 0);
+}
+
+/// Protocol 1.90.0 (issue 1393): the message calls of the store go through the real ledger over DynamoDB: an admission
+/// with the staged branch, an admission with the stage pending (one transaction each, after the reads of the message, the control item and
+/// the owner's counter), and the reads of a message's branch and stage from its item.
+#[tokio::test]
+async fn int_p190_566fix_the_message_calls_of_the_store_go_through_the_ledger_over_dynamodb() {
+    use control_api::handler::Store;
+    use harness_protocol::messages::{
+        FetchStageState, MessageFetchStage, MessageMode, SendMessageRequest,
+    };
+    let mid = "01M5A2R7K3C9XJ4D8E6F000001";
+    let req = SendMessageRequest {
+        message_id: mid.into(),
+        text: "merge origin/feature".into(),
+        mode: MessageMode::Next,
+        confirms: None,
+        model: None,
+        fetch_branch: Some("feature".into()),
+        check: None,
+    };
+    let key = format!("runs/{RUN}/input/fetch/m-{mid}.bundle");
+    let stage = MessageFetchStage {
+        branch: "feature".into(),
+        key: key.clone(),
+        state: FetchStageState::Pending,
+        detail: None,
+    };
+    // The admission with the stage: the message (absent), the control item (absent), the owner's counter (absent), the transaction.
+    let r = replay(vec![(200, "{}"), (200, "{}"), (200, "{}"), (200, "{}")]);
+    let a = ddb(&r)
+        .message_admit_with_stage(RUN, OWNER, &req, stage.clone())
+        .await
+        .unwrap();
+    assert_eq!(a.message.fetch_stage.as_ref(), Some(&stage));
+    let tx = bodies(&r)[3]["TransactItems"].to_string();
+    assert!(tx.contains("fetchStage") && tx.contains("pending"), "{tx}");
+    // The admission with a staged branch writes it on the item.
+    let r = replay(vec![(200, "{}"), (200, "{}"), (200, "{}"), (200, "{}")]);
+    let staged = harness_protocol::messages::StagedMessageBranch {
+        branch: "feature".into(),
+        git_ref: "refs/heads/feature".into(),
+        sha: "0123456789abcdef0123456789abcdef01234567".into(),
+        key: key.clone(),
+        size_bytes: 1,
+        sha256: "ab".repeat(32),
+    };
+    ddb(&r)
+        .message_admit_staged(RUN, OWNER, &req, Some(staged))
+        .await
+        .unwrap();
+    assert!(
+        bodies(&r)[3]["TransactItems"]
+            .to_string()
+            .contains("fetchBranch")
+    );
+    // The reads take the branch and the stage from the stored item; an item without them has neither.
+    let item = json!({"Item": {
+        "PK": {"S": format!("RUN#{RUN}")}, "SK": {"S": format!("MSG#{mid}")}, "runId": {"S": RUN}, "messageId": {"S": mid},
+        "seq": {"N": "1"}, "principalArn": {"S": OWNER}, "text": {"S": "merge"}, "mode": {"S": "next"}, "epochNo": {"N": "0"},
+        "state": {"S": "pending"}, "payloadSha256": {"S": "cd"}, "acceptedAt": {"S": "2026-12-16T10:00:00Z"},
+        "updatedAt": {"S": "2026-12-16T10:00:00Z"}, "history": {"L": []}, "version": {"N": "1"}, "attempt": {"N": "0"},
+        "fetchStage": {"M": {"branch": {"S": "feature"}, "key": {"S": key}, "state": {"S": "pending"}}}
+    }})
+    .to_string();
+    let r = replay(vec![
+        (200, item.as_str()),
+        (200, item.as_str()),
+        (200, "{}"),
+    ]);
+    let s = ddb(&r);
+    assert_eq!(s.message_stage(RUN, mid).await.unwrap(), Some(stage));
+    assert_eq!(s.message_staged_branch(RUN, mid).await.unwrap(), None);
+    assert_eq!(s.message_stage(RUN, mid).await.unwrap(), None);
+}
+
+/// Protocol 1.90.0 (issue 1393): the failure text of a message's stage is written only where no object is: the PUT carries `If-None-Match: *`
+/// and its content type, a 412 `PreconditionFailed` (an object is at the key, the gateway's bundle) is no error and writes nothing, and any
+/// other refusal is unavailable.
+#[tokio::test]
+async fn int_p190_566fixfix_put_absent_sends_if_none_match_and_keeps_an_object_that_is_there() {
+    let precondition = r#"<?xml version="1.0" encoding="UTF-8"?><Error><Code>PreconditionFailed</Code><Message>At least one of the pre-conditions you specified did not hold</Message></Error>"#;
+    let slow = r#"<?xml version="1.0" encoding="UTF-8"?><Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message></Error>"#;
+    let r = replay(vec![(200, ""), (412, precondition), (503, slow)]);
+    let b = S3Blobs {
+        client: client!(aws_sdk_s3, r),
+        bucket: "hamh-test-harness-bucket".into(),
+        credentials: None,
+        signer: None,
+    };
+    let key = "runs/01K5ZQ4T8M3N6P7R9S0V1W2X3Y/input/fetch/m-01M5A2R7K3C9XJ4D8E6F000001.bundle";
+    assert!(b.put_absent(key, b"# hamh\n", "text/plain").await.unwrap());
+    assert!(!b.put_absent(key, b"# hamh\n", "text/plain").await.unwrap());
+    assert!(matches!(
+        b.put_absent(key, b"# hamh\n", "text/plain").await,
+        Err(StoreError::Unavailable(_))
+    ));
+    let q = r.actual_requests().next().unwrap();
+    assert_eq!(q.method(), "PUT");
+    assert!(q.uri().contains(key), "{}", q.uri());
+    assert_eq!(q.headers().get("if-none-match"), Some("*"));
+    assert_eq!(q.headers().get("content-type"), Some("text/plain"));
+    assert_eq!(q.body().bytes().unwrap(), b"# hamh\n");
 }

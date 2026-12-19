@@ -6,7 +6,9 @@ Two lines of the plan said less than is true, or something that is not:
             holds: `./setup.sh --update --force-deploy` from a clone at 5.19 on a stage whose label read 5.20 lowered the label, and only the build log said so. The
             plan now has the line `label: the backend reports vA and will report vB after the deploy` whenever the two versions differ, and says that the number
             goes down when it does. The label the backend reports now is the stage's label when it names the source tree the stage's record names, else the
-            VERSION of the record. An update that deploys the version the backend already reports names no label.
+            VERSION of the record. An update that deploys the version the backend already reports names no label change; a forced deploy of the
+            commit the record names at that version names that commit on a `commit:` line and says `label: the backend reports vA and
+            keeps it after the deploy`.
 - commit    an update that only writes the label (a release that changes no file the stage runs) said "the stage already runs this commit (its record names this
             commit, ...)" while it installed another commit with the same source tree. It now says "the stage already runs this source tree" and names the commit
             of the record; the earlier sentence stays for an update of the commit the record names.
@@ -40,6 +42,9 @@ import test_setup_update_runner as ur  # noqa: E402
 RELEASE = rl.RELEASE
 SAME_COMMIT = "the stage already runs this commit (its record names this commit, the same account file and the same settings)"
 LOWER = "this clone's VERSION is older, and a deploy sets the version label of the stage to the version it deploys"
+L5_COMMIT = "(the commit of the stage's record; --force-deploy deploys it again)"
+L5_KEEPS = "and keeps it after the deploy (this clone's VERSION is the same)"
+ARROW = "-" + chr(62)  # the arrow of a commit: line, built so that no string literal of a test holds an angle bracket
 
 
 class RunnerRouteLabelCase(ur.RunnerUpdateBase):
@@ -88,11 +93,97 @@ class RunnerRouteLabelCase(ur.RunnerUpdateBase):
         self.deployed_file_commit()
         self.assertIn(f"label: the backend reports v9.90 and will report v{RELEASE} after the deploy", self.plan())
 
-    def test_b843_a_deploy_of_the_version_the_backend_reports_names_no_label(self) -> None:
-        self.stage_at(RELEASE, label=f"{RELEASE} {rl.source_tree_of(self.repo)}")
+    def test_b843_l5_a_forced_deploy_of_the_version_the_backend_reports_names_the_commit_and_the_label_it_keeps(self) -> None:
+        head = self.stage_at(RELEASE, label=f"{RELEASE} {rl.source_tree_of(self.repo)}")
         plan = self.plan("--force-deploy")
         self.assertIn("deploy: --force-deploy", plan, "TRIGGER PRESENT: the update deploys")
+        self.assertIn(f"commit: {head[:12]} {L5_COMMIT}", plan)
+        self.assertIn(f"label: the backend reports v{RELEASE} {L5_KEEPS}", plan)
+        self.assertNotIn("will report", plan, "the version stays, so no line names another one")
+
+    def test_b843_l5_the_run_of_that_forced_deploy_says_the_same_lines_as_the_dry_run(self) -> None:
+        head = self.stage_at(RELEASE, label=f"{RELEASE} {rl.source_tree_of(self.repo)}")
+        p = self.run_full(*self.UPDATE, "--force-deploy")
+        self.assertEqual(p.returncode, 0, self.out(p))
+        said = self.said(p)
+        self.assertNotEqual(self.deploy_starts()[-1].get("SETUP_CLIENT_ONLY"), "1", "TRIGGER PRESENT: the build deploys")
+        self.assertIn(f"commit: {head[:12]} {L5_COMMIT}", said)
+        self.assertIn(f"label: the backend reports v{RELEASE} {L5_KEEPS}", said)
+
+    def test_b843_l5_a_plain_update_of_the_recorded_commit_names_neither_line(self) -> None:
+        self.stage_at(RELEASE, label=f"{RELEASE} {rl.source_tree_of(self.repo)}")
+        plan = self.plan()
+        self.assertIn(SAME_COMMIT, plan, "TRIGGER PRESENT: the update deploys nothing")
+        self.assertNotIn("commit: ", plan)
         self.assertNotIn("label:", plan)
+
+    def test_b843_l5_a_forced_deploy_that_lowers_the_label_names_no_kept_label_and_no_commit_line(self) -> None:
+        head = self.stage_at(RELEASE, label=f"10.00 {rl.source_tree_of(self.repo)}")
+        plan = self.plan("--force-deploy")
+        self.assertIn(f"label: the backend reports v10.00 and will report v{RELEASE} after the deploy ({LOWER})", plan, "TRIGGER PRESENT: the label goes down")
+        self.assertNotIn(L5_KEEPS, plan)
+        self.assertNotIn(f"commit: {head[:12]}", plan)
+
+    def test_b843_l5_a_forced_deploy_whose_reported_version_cannot_be_read_names_neither_line(self) -> None:
+        # the record's VERSION is no N.NN and the stage has no label: setup does not guess the version, so the plan keeps the lines of the base
+        head = self.stage_at("unknown")
+        plan = self.plan("--force-deploy")
+        self.assertIn("deploy: --force-deploy", plan, "TRIGGER PRESENT: the update deploys")
+        self.assertNotIn(f"commit: {head[:12]}", plan)
+        self.assertNotIn("label:", plan)
+
+    def test_b843_l5_a_forced_deploy_of_another_commit_keeps_its_commit_line(self) -> None:
+        recorded = self.stage_at(RELEASE, label=f"{RELEASE} {rl.source_tree_of(self.repo)}")
+        target = self.deployed_file_commit()
+        plan = self.plan("--force-deploy")
+        change = " ".join((f"commit: {recorded[:12]} (VERSION {RELEASE})", ARROW, f"{target[:12]} (VERSION {RELEASE})"))
+        self.assertIn(change + " (the commit the stage records, then the one this update deploys)", plan)
+        self.assertNotIn(L5_COMMIT, plan)
+        self.assertNotIn(L5_KEEPS, plan)
+
+    def test_d864l5fix_a_forced_deploy_over_a_failed_record_of_the_commit_names_it_as_the_record_s_commit_only(self) -> None:
+        head = self.stage_at(RELEASE, label=f"{RELEASE} {rl.source_tree_of(self.repo)}")
+        w = self.open_world()
+        record = w.w["params"][fake.SETTINGS_PARAM]
+        self.assertIn("status=deployed", record, "TRIGGER PRESENT: the rig records a deploy")
+        w.put_param(fake.SETTINGS_PARAM, record.replace("status=deployed", "status=failed"), dict(fake.PROJECT_TAGS))
+        w.save()
+        plan = self.plan("--force-deploy")
+        self.assertIn("deploy: --force-deploy", plan, "TRIGGER PRESENT: the update deploys")
+        self.assertIn(f"commit: {head[:12]} (the commit of the stage's record; --force-deploy deploys it again)", plan)
+        self.assertNotIn("records and runs", plan, "a record whose deploy failed says nothing about what the stage runs")
+        self.assertIn(f"label: the backend reports v{RELEASE} {L5_KEEPS}", plan)
+
+    def test_d864l5fix_a_forced_deploy_over_a_record_of_a_deploy_that_did_not_finish_names_it_as_the_record_s_commit_only(self) -> None:
+        # a deploy that fails after its first stack change leaves the record at status=deploying (deploy.py write_settings_record), the state a failed
+        # deploy really leaves; the commit: line claims no more than the record there either
+        head = self.stage_at(RELEASE, label=f"{RELEASE} {rl.source_tree_of(self.repo)}")
+        w = self.open_world()
+        record = w.w["params"][fake.SETTINGS_PARAM]
+        self.assertIn("status=deployed", record, "TRIGGER PRESENT: the rig records a deploy")
+        w.put_param(fake.SETTINGS_PARAM, record.replace("status=deployed", "status=deploying"), dict(fake.PROJECT_TAGS))
+        w.save()
+        plan = self.plan("--force-deploy")
+        self.assertIn("deploy: --force-deploy", plan, "TRIGGER PRESENT: the update deploys")
+        self.assertIn(f"commit: {head[:12]} {L5_COMMIT}", plan)
+        self.assertNotIn("records and runs", plan, "a record of a deploy that did not finish says nothing about what the stage runs")
+
+    def test_d864l5fixfix_a_forced_deploy_over_a_deploying_record_of_a_new_version_and_the_label_of_the_old_tree_names_neither_line(self) -> None:
+        # the review of D864L5fix (the lead's ruling 1): a deploy of a new version writes the record as status=deploying with its own commit, tree and version
+        # before its first stack change, and writes the release label of that version only at its end, so the label still names the old version and the old
+        # source tree and the backend reports the old version. The plan takes the version the backend reports only from a label of the record's tree, so it
+        # names no kept label and no commit: line, as when that version cannot be read
+        head = self.stage_at(RELEASE, label="9.98 " + "c" * 64)
+        w = self.open_world()
+        record = w.w["params"][fake.SETTINGS_PARAM]
+        self.assertIn("status=deployed", record, "TRIGGER PRESENT: the rig records a deploy")
+        w.put_param(fake.SETTINGS_PARAM, record.replace("status=deployed", "status=deploying"), dict(fake.PROJECT_TAGS))
+        w.save()
+        plan = self.plan("--force-deploy")
+        self.assertIn("deploy: --force-deploy", plan, "TRIGGER PRESENT: the update deploys")
+        self.assertNotIn("keeps it after the deploy", plan, "the backend still reports the version of the old label, so no line says that it keeps this one")
+        self.assertNotIn(f"label: the backend reports v{RELEASE}", plan, "the backend does not report the version of the deploying record")
+        self.assertNotIn(f"commit: {head[:12]}", plan)
 
     def test_b843_the_run_says_the_same_line_as_the_dry_run(self) -> None:
         self.stage_at(RELEASE, label=f"10.00 {rl.source_tree_of(self.repo)}")
@@ -303,6 +394,38 @@ class LocalRouteCase(integration.IntBase):
         self.assertEqual(p.returncode, 0, self.out(p))
         plan = " ".join(self.out(p).split())
         self.assertIn(f"label: the backend reports v10.00 and will report v{RELEASE} after the deploy ({LOWER})", plan)
+
+    def test_b843_l5_the_local_plan_of_a_forced_deploy_of_the_recorded_commit_names_it_and_the_label_it_keeps(self) -> None:
+        self.same_tree_stage(RELEASE)
+        # the rig records the commit of the deploy and then adds a commit that changes no deployed file: go back to the recorded one
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        head = self.commit()
+        w = self.open_world()
+        w.put_param(rl.LABEL, f"{RELEASE} {rl.source_tree_of(self.repo)}", dict(fake.PROJECT_TAGS))
+        w.save()
+        p = self.run_local("--dry-run", "--force-deploy")
+        self.assertEqual(p.returncode, 0, self.out(p))
+        plan = " ".join(self.out(p).split())
+        self.assertIn("deploy: --force-deploy", plan, "TRIGGER PRESENT: the update deploys")
+        self.assertIn(f"commit: {head[:12]} {L5_COMMIT}", plan)
+        self.assertIn(f"label: the backend reports v{RELEASE} {L5_KEEPS}", plan)
+
+    def test_d864l5_a_deploying_record_over_a_label_of_another_tree_names_no_version_the_backend_will_report(self) -> None:
+        # The plan of an update to a third version C names no version the backend reports and so no line that it will report C.
+        self.same_tree_stage("9.97")
+        w = self.open_world()
+        record = w.w["params"][fake.SETTINGS_PARAM]
+        self.assertIn("status=deployed", record, "TRIGGER PRESENT: the rig records a deploy")
+        w.put_param(fake.SETTINGS_PARAM, record.replace("status=deployed", "status=deploying"), dict(fake.PROJECT_TAGS))
+        w.put_param(rl.LABEL, "9.90 " + "c" * 64, dict(fake.PROJECT_TAGS))
+        w.save()
+        self.write_commit({"infra/change.yaml": "a: 1\n"})
+        p = self.run_local("--dry-run")
+        self.assertEqual(p.returncode, 0, self.out(p))
+        plan = " ".join(self.out(p).split())
+        self.assertIn("gets the new revision", plan, "TRIGGER PRESENT: the update deploys")
+        self.assertNotIn("label: the backend reports v9.97", plan, "the backend does not report the version of the deploying record yet")
+        self.assertNotIn(f"will report v{RELEASE}", plan, "no will-report line names the version this update deploys")
 
     def test_b843_the_local_label_only_update_names_the_recorded_commit(self) -> None:
         self.same_tree_stage("9.98")

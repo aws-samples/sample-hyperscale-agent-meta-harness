@@ -171,6 +171,14 @@ class Operator:
 
 
 @dataclass(frozen=True)
+class TestAuthority:
+    """Issue 773: the `testAuthority` of a test entry, the stage's test-account authority (one level, the entry's own account and Region)."""
+    level: str
+    account: str
+    region: str
+
+
+@dataclass(frozen=True)
 class Target:
     account: str
     region: str
@@ -183,6 +191,10 @@ class Target:
     owner: Optional[str] = None
     repo_names: Optional[List[str]] = None
     runtime_platform: Optional[str] = None
+    # Issue 1396: the stage's controller roles, IAM role ARNs of the entry's account (`parse_controllers`); None when the entry names none.
+    controllers: Optional[List[str]] = None
+    test_authority: Optional[TestAuthority] = None
+
     def core(self) -> dict:
         """The four fields criteria `accounts` carries."""
         return {"account": self.account, "region": self.region, "profile": self.profile, "role": self.role}
@@ -257,6 +269,52 @@ def parse_operator(raw: object, where: str) -> Operator:
     if len(raw) != 2:
         raise TargetError(f"{where}: operator has the keys kind and name only")
     return Operator(kind=kind, name=name)
+
+
+# Issue 1396: one part of the path or the name of a role ARN: 1 to 64 characters of the IAM name set (no wildcard), without the comma, because
+# CONTROLLER_PRINCIPALS is comma separated.
+ROLE_PART = re.compile(r"[A-Za-z0-9+=.@_-]{1,64}")
+
+
+def parse_controllers(raw: object, account: str, where: str) -> List[str]:
+    """Issue 1396: the controller roles an entry whose account is `account` names: a nonempty list of IAM role ARNs of that account
+    (`arn:aws:iam::<account>:role/<name>` or `arn:aws:iam::<account>:role/<path>/<name>`), no ARN twice; else a TargetError that starts with `where`.
+    infra/lib/operator.ts `parseControllers` applies the same rules with the same words."""
+    if not isinstance(raw, list) or not raw:
+        raise TargetError(f"{where}: controllers must be a nonempty list of IAM role ARNs of the account {account}")
+    prefix = f"arn:aws:iam::{account}:role/"
+    for i, arn in enumerate(raw):
+        ok = (isinstance(arn, str) and len(arn) <= 512 and arn.startswith(prefix)
+              and all(ROLE_PART.fullmatch(part) for part in arn[len(prefix):].split("/")))
+        if not ok:
+            raise TargetError(f"{where}: controllers[{i}] {json.dumps(arn)} is not an IAM role ARN of the account {account} "
+                              f"(arn:aws:iam::{account}:role/NAME or role/PATH/NAME, with no wildcard and no comma)")
+        if arn in raw[:i]:
+            raise TargetError(f"{where}: controllers[{i}] {json.dumps(arn)} is named twice")
+    return list(raw)
+
+
+TEST_AUTHORITY_LEVEL = "builders"
+TEST_AUTHORITY_KEYS = ("level", "account", "region")
+
+
+def parse_test_authority(raw: object, where: str, role: str, account: str, region: str) -> TestAuthority:
+    """Issue 773: the `testAuthority` an entry of role `role` with `account` and `region` names, or a TargetError of one sentence that starts with `where`.
+    infra/lib/test-authority.ts `parseTestAuthority` applies the same rules to the same words (infra/test/fixtures/test-authority.json is their one table)."""
+    if not isinstance(raw, dict):
+        raise TargetError(f'{where}: testAuthority must be an object with level, account and region, like {{"level": "{TEST_AUTHORITY_LEVEL}", '
+                          '"account": the entry\'s own account, "region": the entry\'s own Region}')
+    if role != "test":
+        raise TargetError(f"{where}: testAuthority is for an entry of role test, and this entry's role is {role}")
+    if raw.get("level") != TEST_AUTHORITY_LEVEL:
+        raise TargetError(f"{where}: testAuthority.level must be {TEST_AUTHORITY_LEVEL}")
+    if raw.get("account") != account:
+        raise TargetError(f"{where}: testAuthority.account must be the entry's own account")
+    if raw.get("region") != region:
+        raise TargetError(f"{where}: testAuthority.region must be the entry's own Region")
+    if any(k not in TEST_AUTHORITY_KEYS for k in raw):
+        raise TargetError(f"{where}: testAuthority has the keys level, account and region only")
+    return TestAuthority(level=TEST_AUTHORITY_LEVEL, account=account, region=region)
 
 
 def parse_owner(raw: object, where: str) -> str:
@@ -393,12 +451,14 @@ def _entry(e: dict, i: int) -> Target:
     operator = parse_operator(e["operator"], where) if "operator" in e else None
     owner = parse_owner(e["owner"], where) if "owner" in e else None
     repo_names = parse_repo_names(e["repoNames"], where) if "repoNames" in e else None
+    controllers = parse_controllers(e["controllers"], e["account"], where) if "controllers" in e else None
     platform = e.get("runtimePlatform") if "runtimePlatform" in e else None
+    authority = parse_test_authority(e["testAuthority"], f"accounts.json {where}", e["role"], e["account"], e["region"]) if "testAuthority" in e else None
     if "runtimePlatform" in e and (not isinstance(platform, str) or platform not in RUNTIME_PLATFORMS):
         raise TargetError(f"{where}: runtimePlatform must be V1 or V2 (absent means {DEFAULT_RUNTIME_PLATFORM}), not {json.dumps(platform)}")
     return Target(account=e["account"], region=e["region"], profile=e["profile"], role=e["role"], azs=azs,
                   az_ids=ids, invocation_logging=e["invocationLogging"], operator=operator, owner=owner, repo_names=repo_names,
-                  runtime_platform=platform)
+                  runtime_platform=platform, controllers=controllers, test_authority=authority)
 
 
 def load(path: Optional[Path] = None) -> List[Target]:

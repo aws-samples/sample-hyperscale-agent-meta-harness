@@ -63,6 +63,8 @@ fn notice_texts(events: Vec<Envelope>) -> Vec<String> {
 
 fn pending(mode: MessageMode, state: MessageState) -> MessageView {
     MessageView {
+        acting_principal_arn: None,
+        check: None,
         message_id: "01M5A2R7K3C9XJ4D8E6FQ0WT1N".into(),
         seq: 2,
         mode,
@@ -78,6 +80,7 @@ fn pending(mode: MessageMode, state: MessageState) -> MessageView {
         accepted_at: "2026-10-16T14:02:11Z".into(),
         updated_at: "2026-10-16T14:02:11Z".into(),
         history: vec![],
+        fetch_stage: None,
     }
 }
 

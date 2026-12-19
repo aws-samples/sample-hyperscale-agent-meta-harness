@@ -22,7 +22,7 @@ async fn direct_fake(autopilot: bool) -> std::sync::Arc<Fake> {
 const POSTS: &str = "/v1/direct/runs";
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
     config: PathBuf,
     state: PathBuf,
     cache: PathBuf,

@@ -27,7 +27,7 @@ description: Check your own lifecycle records with the bundled script before you
    LC-6 loop: GOAL.md has the five labels and numbered checks with commands; BLOCKED: names what is missing
    LC-7 delivery: AGENTS.md, README.md and the last commit message are in order
    LC-8 order: research or context came before code; no secret-shaped string in the records
-3. Fix genuine defects in the work, commit, and run it again. Paste its last line into your closing message.
+3. Fix genuine defects in the work, commit, and run it again. Paste its last line into your closing message. A DOX-LINT line before it (a root that names scripts/dox_lint.py under Verification) is that lint's result, from the repository's own copy when there is one: it joins no check; fix what it names.
 4. Do not backfill a red record or a log line from memory, edit the script, or rewrite history to make a line pass. If a step
    was missed and cannot be repeated, leave the line failing and say so in your closing message.
 5. If the script cannot run (no python3, no git), write "Not run: <reason>" and check the list above by hand.

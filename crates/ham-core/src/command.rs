@@ -37,6 +37,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "push",
     "link",
     "tag",
+    "risk",
     "emptied",
     "doctor",
     "rules",
@@ -198,6 +199,10 @@ pub enum Command {
         add: Vec<String>,
         remove: Vec<String>,
     },
+    /// `ham risk record <runId> <accept|override|revert> [--reason <text>] [--hotfix-run <runId>]` and `ham risk calibration`: a
+    /// reviewer's decision on a run's advisory risk report, recorded on the stage, and the count of the caller's decisions with the
+    /// activation gate of the `[risk]` settings, which enforces nothing.
+    Risk(RiskCommand),
     /// `ham doctor [--catalog-max-age <hours>]`: the setup checks. With the option, a newest model smoke record older than that many whole
     /// hours (1 or more) is a warning; without it the age is only stated.
     /// The registry's usage text for `doctor` stays empty on purpose, so that `/doctor` keeps running at once
@@ -227,6 +232,12 @@ pub enum Command {
         now: bool,
         /// Issue 1281: `--model <id|alias>`: the run's next turn runs on this model (a message; `--next` unless `--now` is given).
         model: Option<String>,
+        /// Issue 1393: `--fetch-branch <branch>`: the session gets this branch of the run's own repository as `origin/<branch>` before the
+        /// message (a message; `--next` unless `--now` is given).
+        fetch_branch: Option<String>,
+        /// Issue 1354: `--check-result <file>`: the file holds the JSON of a check result (`CheckResult`), sent as the message's `check`
+        /// member (a message; `--next` unless `--now` is given).
+        check_result: Option<String>,
     },
     /// Issue 1233: `ham say <runId> --status`: the messages the user sent to the run, each with the state and the reason the control plane
     /// stored, also after the run has ended. It reads and sends nothing.
@@ -254,6 +265,72 @@ pub enum Command {
         request_id: Option<String>,
         no_wait: bool,
     },
+}
+
+/// The two forms of `ham risk`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RiskCommand {
+    /// `record <runId> <accept|override|revert> [--reason <text>] [--hotfix-run <runId>]`: an `override` and a `revert` hold a reason with
+    /// text, which the parser checked before any call.
+    Record {
+        run_id: String,
+        decision: harness_protocol::risk_decision::RiskDecisionKind,
+        reason: Option<String>,
+        hotfix_run_id: Option<String>,
+    },
+    /// `calibration`: the counts of the caller's runs with a decision and the gate line.
+    Calibration,
+}
+
+/// Issue 763: the forms of `ham risk`, the text of every refusal of its words.
+pub const RISK_USAGE: &str = "ham risk record <runId> <accept|override|revert> [--reason <text>] [--hotfix-run <runId>] records a decision on a run's risk report; ham risk calibration counts your decisions";
+
+/// Issue 763: `ham risk` read from its words after the name. A missing reason of an `override` or a `revert` is refused in the service's
+/// words ([`harness_protocol::risk_decision::REASON_REQUIRED`]) before any call; a hotfix run is a run id other than the run's own.
+fn parse_risk(s: Sub) -> Result<Command, ParseError> {
+    use harness_protocol::common::is_ulid;
+    use harness_protocol::risk_decision::{REASON_REQUIRED, RiskDecisionKind};
+    match s.positional.first().map(String::as_str) {
+        Some("calibration") => {
+            if s.positional.len() > 1 || !s.flags.is_empty() {
+                return err(RISK_USAGE);
+            }
+            Ok(Command::Risk(RiskCommand::Calibration))
+        }
+        Some("record") => {
+            let (Some(run_id), Some(word)) = (s.positional.get(1), s.positional.get(2)) else {
+                return err(RISK_USAGE);
+            };
+            if !is_ulid(run_id) {
+                return err(
+                    "ham risk record takes the run id first (the id ham runs prints), then accept, override or revert",
+                );
+            }
+            let Some(decision) = RiskDecisionKind::parse(word) else {
+                return err(RISK_USAGE);
+            };
+            let reason = s.opt("--reason");
+            if decision.needs_reason() && reason.as_deref().is_none_or(|r| r.trim().is_empty()) {
+                return err(REASON_REQUIRED);
+            }
+            let hotfix_run_id = s.opt("--hotfix-run");
+            if hotfix_run_id
+                .as_deref()
+                .is_some_and(|h| !is_ulid(h) || h == run_id)
+            {
+                return err(
+                    "--hotfix-run names a later run of yours: a run id other than this run's",
+                );
+            }
+            Ok(Command::Risk(RiskCommand::Record {
+                run_id: run_id.clone(),
+                decision,
+                reason,
+                hotfix_run_id,
+            }))
+        }
+        _ => err(RISK_USAGE),
+    }
 }
 
 /// Target flag of a new run: exactly one of `--repo`, `--new-repo`, `--s3-only`.
@@ -390,6 +467,9 @@ pub struct DirectArgs {
     /// `--allow-third-party`: a delivered copy of a stored third-party file passes with a finding instead of ending the run
     /// without a zip.
     pub allow_third_party: bool,
+    /// `--allow-attached-secrets` (issue 1400): the run goes on when the scan of the files of `--attach` finds a line the delivery's secret
+    /// scan would flag; the findings are kept as a notice. The request carries `allowAttachedSecrets: true` only when it is given.
+    pub allow_attached_secrets: bool,
     /// `--attach <file>`, repeatable: files of the user's own that Cline reads as context. The caller reads them
     /// (`crate::attachments::read_attachments`).
     pub attach: Vec<String>,
@@ -424,6 +504,12 @@ pub struct DirectArgs {
     /// `--silence-minutes <minutes>` (issue 1355): the run's own silence limit, in whole minutes within the bounds of `run.silence_minutes`
     /// (1 to 60). `None` leaves the key of the file, then the stage's value. It needs no goal loop.
     pub silence_minutes: Option<u32>,
+    /// `--check-wait <minutes>` (issue 1354): the most minutes the run waits at its last seal for one check result from its owner, 0 (no hold)
+    /// to [`MAX_INPUT_WAIT_MINUTES`]. `None` leaves `run.check_wait_minutes` of the file; unset there too, the run holds for none.
+    pub check_wait: Option<u32>,
+    /// `--context <n|max>` or `--context <model>=<n|max>` (issue 16): the context window of this run, which sets `context.window_tokens` of the
+    /// engine settings over the key of the engine file for this run only. `None` leaves the file's key.
+    pub context: Option<RunContext>,
     /// `--engine <name>`: the engine of this run, an id of `crate::engines` in lower case. `None` leaves `default_engine` of the file, then
     /// the default engine.
     pub engine: Option<String>,
@@ -455,6 +541,37 @@ pub struct DirectArgs {
     /// sends the zip-only target, the delivered head, the review round off and the contract of `crate::review` before the text. Not a member
     /// of the request.
     pub review: bool,
+    /// Issue 1399: `--no-carry` (only with `ham continue <runId>`): the new run keeps nothing of the run it continues, neither its `--read`
+    /// repositories nor its compute choice, and `ham` writes none of the sentences of `crate::continue_inputs`. Not a member of the request.
+    pub no_carry: bool,
+    /// Issue 773: `--test-account` (`Some(true)`) or `--no-test-account` (`Some(false)`): ask, for this run, for the stage's test-account
+    /// access, or do not ask whatever `run.test_account` says. `None` leaves the key of the file, then off. Only an ask sends the request's
+    /// `testAccount: true`.
+    pub test_account: Option<bool>,
+}
+
+/// `--context <n|max>` or `--context <model>=<n|max>` of one run (issue 16): the context window the run asks for and, in the second form, the
+/// model the line names, which must be the run's model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunContext {
+    /// The alias or id before `=`, as typed; `None` for the form without a model.
+    pub model: Option<String>,
+    /// The window, as the protocol's check of `context.window_tokens` read it.
+    pub window: harness_protocol::direct::ContextWindow,
+}
+
+impl RunContext {
+    /// The value as the option takes it: `200000`, `max`, `sonnet=200000`.
+    pub fn word(&self) -> String {
+        let window = match self.window {
+            harness_protocol::direct::ContextWindow::Max => "max".to_string(),
+            harness_protocol::direct::ContextWindow::Tokens(n) => n.to_string(),
+        };
+        match &self.model {
+            Some(m) => format!("{m}={window}"),
+            None => window,
+        }
+    }
 }
 
 /// The options of `ham watch --session` (issue 1245).
@@ -474,6 +591,13 @@ pub struct WatchSessionArgs {
     pub stale_after_s: Option<u32>,
     /// `--ack <runId>:<transitionId>`: record one acknowledgment on the stage and return.
     pub ack: Option<WatchAck>,
+    /// `--until <kind>[,<kind>...]` (issue 1350): read like `--oldest` over the outstanding transitions of a named kind or whose notice is a
+    /// blocker; print the oldest once it is settled and exit 0 for a named kind, 3 ([`crate::exit::TROUBLE`]) for an unnamed blocker. In
+    /// the order given, each once; empty is no `--until`. Never with `--once`, `--oldest` or `--ack`.
+    pub until: Vec<crate::session_watch::Kind>,
+    /// `--no-progress-after <minutes>` (issue 1350), in seconds: the age of a run's newest session event (`progress` of its summary) from
+    /// which the watch gives a `no_progress` transition; 1 to 1,440 minutes. `None` gives none.
+    pub no_progress_after_s: Option<u32>,
 }
 
 /// One `--ack <runId>:<transitionId>` of `ham watch --session` (issue 1245): two ULIDs.
@@ -489,12 +613,19 @@ pub const MAX_WATCH_SECONDS: u32 = 86_400;
 /// The form of the read of a run's events so far (issue 1364), for the help and the usage errors.
 pub const WATCH_EVENTS_FORM: &str = "ham watch [<runId>] --events [--tail <n>]";
 
-/// `ham `-relative form lines of the session watch (issues 1245, 1251), for the help and the usage errors.
-pub const WATCH_SESSION_FORMS: [&str; 3] = [
-    "ham watch --session <name> [--once] [--heartbeat <seconds>] [--stale-after <seconds>]",
-    "ham watch --session <name> --oldest [--heartbeat <seconds>] [--stale-after <seconds>]",
+/// `ham `-relative form lines of the session watch (issues 1245, 1251, 1350), for the help and the usage errors.
+pub const WATCH_SESSION_FORMS: [&str; 4] = [
+    "ham watch --session <name> [--once] [--heartbeat <seconds>] [--stale-after <seconds>] [--no-progress-after <minutes>]",
+    "ham watch --session <name> --oldest [--heartbeat <seconds>] [--stale-after <seconds>] [--no-progress-after <minutes>]",
+    "ham watch --session <name> --until <kind>[,<kind>...] [--no-progress-after <minutes>] [--heartbeat <seconds>] [--stale-after <seconds>]",
     "ham watch --session <name> --ack <runId>:<transitionId>",
 ];
+
+/// The most minutes of `--no-progress-after` (issue 1350): the bound of the session watch's seconds, in minutes.
+pub const MAX_NO_PROGRESS_MINUTES: u32 = MAX_WATCH_SECONDS / 60;
+
+/// The usage error of `--until no_progress` without a threshold (issue 1350): neither the switch nor `run.watch_no_progress_after_minutes`.
+pub const NO_PROGRESS_NEEDS_THRESHOLD: &str = "no_progress needs a threshold: pass --no-progress-after <minutes> or set run.watch_no_progress_after_minutes";
 
 /// `ham rules` subcommands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -803,6 +934,8 @@ struct Args {
     pos: usize,
     /// Issue 524: the engines `engine.preview` turns on, which `--engine` takes too ([`parse_with_preview`]); empty for [`parse`].
     preview: Vec<String>,
+    /// Issue 1350: `run.watch_no_progress_after_minutes` of the config file, in seconds ([`FileInputs`]); `None` for [`parse`].
+    no_progress_after_s: Option<u32>,
 }
 
 impl Args {
@@ -913,6 +1046,17 @@ fn parse_command_grace(v: &str) -> Result<u32, ParseError> {
     }
 }
 
+/// `--check-wait <minutes>` (issue 1354): a whole number from 0 (no hold) to [`MAX_INPUT_WAIT_MINUTES`], the bounds of
+/// `run.check_wait_minutes`.
+fn parse_check_wait(v: &str) -> Result<u32, ParseError> {
+    match v.parse::<u32>() {
+        Ok(m) if m <= MAX_INPUT_WAIT_MINUTES => Ok(m),
+        _ => err(format!(
+            "--check-wait takes whole minutes from 0 to {MAX_INPUT_WAIT_MINUTES}, got {v:?}"
+        )),
+    }
+}
+
 /// `--silence-minutes <minutes>` (issue 1355): a whole number of minutes within the bounds of `run.silence_minutes` (the protocol's
 /// `MIN_REQUEST_PROVIDER_SILENCE_S` to `MAX_PROVIDER_SILENCE_S` in minutes), so the flag and the key take the same numbers and the control
 /// plane's check passes for each.
@@ -925,6 +1069,53 @@ fn parse_silence_minutes(v: &str) -> Result<u32, ParseError> {
             "--silence-minutes takes whole minutes from {min} to {max}, got {v:?}"
         )),
     }
+}
+
+/// `--context <n|max>` or `--context <model>=<n|max>` (issue 16): the value is read by the protocol's own check of `context.window_tokens` (a
+/// member of that one key goes through `check_engine_config`), so the option and the key take the same values. `<model>` is an alias or id,
+/// checked against the run's model when the run's settings are resolved (`request::context_refusal`).
+fn parse_context(v: &str) -> Result<RunContext, ParseError> {
+    let rule = |why: &str| {
+        ParseError(format!(
+            "--context takes a positive whole number or max, or <model>=<n|max> for the run's model; {why}, got {v:?}"
+        ))
+    };
+    let (model, value) = match v.split_once('=') {
+        Some((m, _)) if m.trim().is_empty() => return Err(rule("the model before = is empty")),
+        Some((m, value)) => (Some(m.trim().to_string()), value),
+        None => (None, v),
+    };
+    let json = if value == "max" {
+        serde_json::Value::from("max")
+    } else {
+        match value.parse::<i64>() {
+            Ok(n) => serde_json::Value::from(n),
+            Err(_) => return Err(rule("the window is not a whole number")),
+        }
+    };
+    let member = harness_protocol::direct::EngineConfig {
+        engine: harness_protocol::direct::DIRECT_ENGINE.to_string(),
+        schema: harness_protocol::direct::ENGINE_CONFIG_SCHEMA,
+        settings: context_settings(json),
+    };
+    match harness_protocol::direct::check_engine_config(&member)
+        .ok()
+        .and_then(|()| member.context_window())
+    {
+        Some(window) => Ok(RunContext { model, window }),
+        None => Err(rule("the window is out of range")),
+    }
+}
+
+/// The engine settings that hold `context.window_tokens = value` and nothing else.
+pub(crate) fn context_settings(
+    value: serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut context = serde_json::Map::new();
+    context.insert("window_tokens".to_string(), value);
+    let mut settings = serde_json::Map::new();
+    settings.insert("context".to_string(), serde_json::Value::Object(context));
+    settings
 }
 
 /// `--engine <name>`: the id of an engine a person can choose, read in any case and stored in lower case. The table of
@@ -1056,8 +1247,11 @@ fn parse_start_mode(
     let mut research_on = false;
     let mut research_off = false;
     let mut allow_third_party = false;
+    let mut allow_attached_secrets = false;
     let mut attach: Vec<String> = Vec::new();
     let mut keep_uploads = false;
+    let mut test_account_on = false;
+    let mut test_account_off = false;
     let mut read: Vec<ReadRepo> = Vec::new();
     let mut fetch_branches: Vec<String> = Vec::new();
     let mut compute: Option<ComputeMode> = None;
@@ -1066,6 +1260,8 @@ fn parse_start_mode(
     let mut stall_window_minutes: Option<u32> = None;
     let mut command_grace_minutes: Option<u32> = None;
     let mut silence_minutes: Option<u32> = None;
+    let mut check_wait: Option<u32> = None;
+    let mut context: Option<RunContext> = None;
     let mut engine: Option<String> = None;
     let mut start_at: Option<String> = None;
     let mut after: Option<String> = None;
@@ -1077,6 +1273,7 @@ fn parse_start_mode(
     let mut watch_session: Option<String> = None;
     let mut tags: Vec<String> = Vec::new();
     let mut review = false;
+    let mut no_carry = false;
     let mut pending = first;
     while let Some(tok) = pending.take().or_else(|| a.next()) {
         if mode == StartMode::Continue && tok == "--new-repo" {
@@ -1165,6 +1362,7 @@ fn parse_start_mode(
             "--research" => research_on = true,
             "--no-research" => research_off = true,
             "--allow-third-party" => allow_third_party = true,
+            "--allow-attached-secrets" => allow_attached_secrets = true,
             "--no-follow" => no_follow = true,
             "--check" => check = true,
             // Issue 1209: a review run of the run a follow-up continues. A new run has nothing to review.
@@ -1177,8 +1375,20 @@ fn parse_start_mode(
                 }
                 review = true;
             }
+            // Issue 1399: the follow-up keeps nothing of the run it continues. A new run continues no run.
+            "--no-carry" => {
+                if mode != StartMode::Continue {
+                    return err(crate::continue_inputs::NO_CARRY_NEW_RUN_REFUSAL);
+                }
+                if no_carry {
+                    return err("--no-carry is given twice");
+                }
+                no_carry = true;
+            }
             "--attach" => attach.push(a.value("--attach")?),
             "--keep-uploads" => keep_uploads = true,
+            "--test-account" => test_account_on = true,
+            "--no-test-account" => test_account_off = true,
             "--read" => read.push(parse_read(&a.value("--read")?)?),
             "--fetch-branch" => fetch_branches.push(a.value("--fetch-branch")?),
             "--compute" => {
@@ -1220,6 +1430,19 @@ fn parse_start_mode(
                 let minutes = parse_silence_minutes(&a.value("--silence-minutes")?)?;
                 if silence_minutes.replace(minutes).is_some() {
                     return err("--silence-minutes is given twice");
+                }
+            }
+            "--check-wait" => {
+                let minutes = parse_check_wait(&a.value("--check-wait")?)?;
+                if check_wait.replace(minutes).is_some() {
+                    return err("--check-wait is given twice");
+                }
+            }
+            // Issue 16: the context window of this run; a run has one model, so the option is given once.
+            "--context" => {
+                let value = parse_context(&a.value("--context")?)?;
+                if context.replace(value).is_some() {
+                    return err("--context is given twice");
                 }
             }
             "--engine" => {
@@ -1347,7 +1570,10 @@ fn parse_start_mode(
             (research_off, "--no-research"),
             (allow_third_party, "--allow-third-party"),
             (attached, "--attach"),
+            (allow_attached_secrets, "--allow-attached-secrets"),
             (keep_uploads, "--keep-uploads"),
+            (test_account_on, "--test-account"),
+            (test_account_off, "--no-test-account"),
             (!read.is_empty(), "--read"),
             (!fetch_branches.is_empty(), "--fetch-branch"),
             (model.is_some(), "--model"),
@@ -1357,10 +1583,12 @@ fn parse_start_mode(
             (continue_file.is_some(), "--continue"),
             (test_command_file.is_some(), "--test-command"),
             (input_wait.is_some(), "--input-wait"),
+            (check_wait.is_some(), "--check-wait"),
             (compute.is_some(), "--compute"),
             (container_signals.is_some(), "--container-signals"),
             (max_run_hours.is_some(), "--max-run-hours"),
             (stall_window_minutes.is_some(), "--stall-window-minutes"),
+            (context.is_some(), "--context"),
             (engine.is_some(), "--engine"),
             (provider_sharing.is_some(), "--provider-sharing"),
             (start_at.is_some(), "--start-at"),
@@ -1385,6 +1613,9 @@ fn parse_start_mode(
     }
     if research_on && research_off {
         return err("--research and --no-research say opposite things; give one");
+    }
+    if test_account_on && test_account_off {
+        return err("--test-account and --no-test-account say opposite things; give one");
     }
     if start_at.is_some() && after.is_some() {
         return err("--start-at and --after say two different starts; give one");
@@ -1482,6 +1713,7 @@ fn parse_start_mode(
             _ => None,
         },
         allow_third_party,
+        allow_attached_secrets,
         attach,
         keep_uploads,
         read,
@@ -1492,6 +1724,8 @@ fn parse_start_mode(
         stall_window_minutes,
         command_grace_minutes,
         silence_minutes,
+        check_wait,
+        context,
         engine,
         provider_sharing,
         start_when: match (start_at, after) {
@@ -1511,6 +1745,12 @@ fn parse_start_mode(
         tags,
         ticket,
         review,
+        no_carry,
+        test_account: match (test_account_on, test_account_off) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        },
     };
     Ok(if mode == StartMode::Continue {
         Command::Continue(args, explicit_target)
@@ -1891,6 +2131,10 @@ struct Answer {
     now: bool,
     /// `--model <id|alias>`, which only `say` takes (issue 1281).
     model: Option<String>,
+    /// `--fetch-branch <branch>`, which only `say` takes (issue 1393).
+    fetch_branch: Option<String>,
+    /// `--check-result <file>`, which only `say` takes (issue 1354).
+    check_result: Option<String>,
 }
 
 fn scan_answer(
@@ -1907,6 +2151,8 @@ fn scan_answer(
         next: false,
         now: false,
         model: None,
+        fetch_branch: None,
+        check_result: None,
     };
     while let Some(tok) = a.next() {
         match tok.as_str() {
@@ -1921,6 +2167,24 @@ fn scan_answer(
             "--model" if name == "say" => {
                 if out.model.replace(a.value("--model")?).is_some() {
                     return err("--model is given twice for ham say");
+                }
+            }
+            "--fetch-branch" if name == "say" => {
+                if out
+                    .fetch_branch
+                    .replace(a.value("--fetch-branch")?)
+                    .is_some()
+                {
+                    return err("--fetch-branch is given twice for ham say");
+                }
+            }
+            "--check-result" if name == "say" => {
+                if out
+                    .check_result
+                    .replace(a.value("--check-result")?)
+                    .is_some()
+                {
+                    return err("--check-result is given twice for ham say");
                 }
             }
             "--text" if text_option => {
@@ -2017,14 +2281,29 @@ fn parse_answer(name: &str, a: Args) -> Result<Command, ParseError> {
                     "--request names a question to answer, and --model sends a message that switches the model: use one or the other",
                 );
             }
+            // Issue 1393: a branch goes with a message, never with an answer: `--next` unless `--now` is given.
+            if s.fetch_branch.is_some() && request_id.is_some() {
+                return err(
+                    "--request names a question to answer, and --fetch-branch sends a message that brings in a branch: use one or the other",
+                );
+            }
+            // Issue 1354: a check result goes with a message, never with an answer: `--next` unless `--now` is given.
+            if s.check_result.is_some() && request_id.is_some() {
+                return err(
+                    "--request names a question to answer, and --check-result sends a message that carries a check result: use one or the other",
+                );
+            }
+            let message = s.model.is_some() || s.fetch_branch.is_some() || s.check_result.is_some();
             Command::Say {
                 run_id,
                 text,
                 request_id,
                 no_wait,
-                next: s.next || (s.model.is_some() && !s.now),
+                next: s.next || (message && !s.now),
                 now: s.now,
                 model: s.model.clone(),
+                fetch_branch: s.fetch_branch.clone(),
+                check_result: s.check_result.clone(),
             }
         }
         "new-session" => Command::NewSession {
@@ -2055,9 +2334,18 @@ fn parse_answer(name: &str, a: Args) -> Result<Command, ParseError> {
 
 /// `ham watch` (issues 1068, 1079) or, with `--session`, the session watch (issue 1245). The session options without `--session` and
 /// `--session` beside what only a watch of one run takes are usage errors.
-fn watch_command(s: &Sub) -> Result<Command, ParseError> {
+/// `file_no_progress_after_s` is `run.watch_no_progress_after_minutes` of the config file in seconds ([`FileInputs`]): the threshold of a
+/// watch that gives no `--no-progress-after`, never of `--ack`.
+fn watch_command(s: &Sub, file_no_progress_after_s: Option<u32>) -> Result<Command, ParseError> {
     let Some(session) = s.opt("--session") else {
-        for f in ["--ack", "--heartbeat", "--stale-after", "--oldest"] {
+        for f in [
+            "--ack",
+            "--heartbeat",
+            "--stale-after",
+            "--oldest",
+            "--until",
+            "--no-progress-after",
+        ] {
             if s.has(f) {
                 return err(format!(
                     "{f} is an option of ham watch --session <name>; give the session"
@@ -2117,9 +2405,50 @@ fn watch_command(s: &Sub) -> Result<Command, ParseError> {
             "--oldest waits for one transition and --once reads the session once and returns; give one of them",
         );
     }
+    // Issue 1350: the threshold of `no_progress` transitions, in whole minutes; the switch wins over the file's setting.
+    let switch_no_progress_after_s = match s.opt("--no-progress-after") {
+        None => None,
+        Some(v) => match v.parse::<u32>() {
+            Ok(n) if (1..=MAX_NO_PROGRESS_MINUTES).contains(&n) => Some(n * 60),
+            _ => {
+                return err(format!(
+                    "--no-progress-after takes whole minutes from 1 to {MAX_NO_PROGRESS_MINUTES}, got {v:?}"
+                ));
+            }
+        },
+    };
+    let no_progress_after_s = switch_no_progress_after_s.or(file_no_progress_after_s);
+    let until = match s.opt("--until") {
+        None => Vec::new(),
+        Some(v) => {
+            for (f, given) in [
+                ("--once", s.has("--once")),
+                ("--oldest", oldest),
+                ("--ack", s.has("--ack")),
+            ] {
+                if given {
+                    return err(format!(
+                        "--until waits for one transition of the kinds it names; it takes no {f}"
+                    ));
+                }
+            }
+            let until = watch_until(&v)?;
+            if until.contains(&crate::session_watch::Kind::NoProgress)
+                && no_progress_after_s.is_none()
+            {
+                return err(NO_PROGRESS_NEEDS_THRESHOLD);
+            }
+            until
+        }
+    };
     let ack = match s.opt("--ack") {
         None => None,
         Some(v) => {
+            if switch_no_progress_after_s.is_some() {
+                return err(
+                    "--ack records one acknowledgment and returns; it takes no --no-progress-after",
+                );
+            }
             if s.has("--once") || oldest || heartbeat_s.is_some() || stale_after_s.is_some() {
                 return err(
                     "--ack records one acknowledgment and returns; it takes no --once, --oldest, --heartbeat or --stale-after",
@@ -2149,8 +2478,41 @@ fn watch_command(s: &Sub) -> Result<Command, ParseError> {
         oldest,
         heartbeat_s,
         stale_after_s,
+        // An acknowledgment reads no threshold, so the file's setting is not carried into it.
+        no_progress_after_s: if ack.is_some() {
+            None
+        } else {
+            no_progress_after_s
+        },
         ack,
+        until,
     }))
+}
+
+/// The kinds of `--until <kind>[,<kind>...]` (issue 1350): words of [`crate::session_watch::Kind::ALL`] separated by commas, each kept once in
+/// the order given. An empty part or an unknown word is a usage error that lists the words.
+fn watch_until(v: &str) -> Result<Vec<crate::session_watch::Kind>, ParseError> {
+    use crate::session_watch::Kind;
+    let words = || {
+        Kind::ALL
+            .iter()
+            .map(|k| k.word())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut out = Vec::new();
+    for part in v.split(',') {
+        let Some(k) = Kind::of_word(part) else {
+            return err(format!(
+                "--until takes kinds separated by commas, got {part:?}; the kinds are {}",
+                words()
+            ));
+        };
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    Ok(out)
 }
 
 /// The `n` of `--tail <n>` (issue 1364): a whole number of 1 or more, written in decimal digits. There is no upper bound: a number too
@@ -2208,6 +2570,8 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                 "--stale-after",
                 "--oldest",
                 "--tail",
+                "--until",
+                "--no-progress-after",
             ] {
                 if twice(f) {
                     return err(format!("{f} is given twice; give it once"));
@@ -2220,6 +2584,7 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                     tokens: a.tokens.clone(),
                     pos: a.pos + i + 1,
                     preview: a.preview.clone(),
+                    no_progress_after_s: a.no_progress_after_s,
                 };
                 if !probe
                     .tokens
@@ -2229,6 +2594,7 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                     probe.value_not_option("--tail")?;
                 }
             }
+            let file_no_progress_after_s = a.no_progress_after_s;
             let s = scan(
                 name,
                 a,
@@ -2238,11 +2604,13 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                     "--stale-after",
                     "--ack",
                     "--tail",
+                    "--until",
+                    "--no-progress-after",
                 ],
                 &["--no-download", "--once", "--oldest", "--events"],
                 1,
             )?;
-            watch_command(&s)?
+            watch_command(&s, file_no_progress_after_s)?
         }
         "cancel" => {
             let s = scan(name, a, &[], &["--discard"], 1)?;
@@ -2428,6 +2796,7 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                 tokens: rest,
                 pos: 0,
                 preview: a.preview.clone(),
+                no_progress_after_s: a.no_progress_after_s,
             };
             let s = scan(name, a, &[], &[], 32)?;
             let run_id = s.pos(0, name, "runId")?;
@@ -2442,6 +2811,10 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
                 );
             }
             tag_command(run_id, &s.positional[1..], &removals)?
+        }
+        "risk" => {
+            let s = scan(name, a, &["--reason", "--hotfix-run"], &[], 3)?;
+            parse_risk(s)?
         }
         "doctor" => {
             let s = scan(name, a, &["--catalog-max-age"], &[], 0)?;
@@ -2550,7 +2923,7 @@ fn update_command(s: &Sub) -> Result<Command, ParseError> {
 }
 
 /// Options of a new run that take a value (the target flags, `--prompt` and `--prompt-file` are told apart in [`mistyped_command`]).
-const START_VALUE_OPTIONS: [&str; 24] = [
+const START_VALUE_OPTIONS: [&str; 26] = [
     "--prompt-file",
     "--read",
     "--tag",
@@ -2570,6 +2943,8 @@ const START_VALUE_OPTIONS: [&str; 24] = [
     "--stall-window-minutes",
     "--command-grace-minutes",
     "--silence-minutes",
+    "--check-wait",
+    "--context",
     "--engine",
     "--provider-sharing",
     "--session",
@@ -2670,7 +3045,7 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 32] = [
+pub const VALUE_OPTIONS: [&str; 35] = [
     "--read",
     "--tag",
     "--fetch-branch",
@@ -2698,6 +3073,9 @@ pub const VALUE_OPTIONS: [&str; 32] = [
     "--stall-window-minutes",
     "--command-grace-minutes",
     "--silence-minutes",
+    "--check-wait",
+    "--check-result",
+    "--context",
     "--engine",
     "--provider-sharing",
     "--ref",
@@ -2734,6 +3112,29 @@ pub fn parse_with_preview<S: AsRef<str>>(
     args: &[S],
     preview: &[String],
 ) -> Result<Invocation, ParseError> {
+    parse_with_file(
+        args,
+        &FileInputs {
+            preview: preview.to_vec(),
+            no_progress_after_s: None,
+        },
+    )
+}
+
+/// What the config file lends the parse: the engines of `engine.preview` and the threshold of `run.watch_no_progress_after_minutes`
+/// in seconds (issue 1350), which `ham watch --session` takes when `--no-progress-after` is not given (the switch wins) and `--ack` ignores.
+/// The binary reads the file before it parses; a file that cannot be read lends nothing, and the default lends nothing ([`parse`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileInputs {
+    pub preview: Vec<String>,
+    pub no_progress_after_s: Option<u32>,
+}
+
+/// [`parse`] with what the config file lends it ([`FileInputs`]).
+pub fn parse_with_file<S: AsRef<str>>(
+    args: &[S],
+    file: &FileInputs,
+) -> Result<Invocation, ParseError> {
     let mut json = false;
     let mut tokens = Vec::with_capacity(args.len());
     // `--json` is a flag wherever it stands, except as the value of the option before it.
@@ -2755,7 +3156,8 @@ pub fn parse_with_preview<S: AsRef<str>>(
     let rest = Args {
         tokens: tokens[1..].to_vec(),
         pos: 0,
-        preview: preview.to_vec(),
+        preview: file.preview.clone(),
+        no_progress_after_s: file.no_progress_after_s,
     };
     // The registry is the list of subcommands (a test pins it equal to `SUBCOMMANDS`).
     let command = if crate::registry::subcommand(&first).is_some() {
@@ -2820,8 +3222,16 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs, by_ticket: bool)
     for f in &d.attach {
         push(&["--attach", f]);
     }
+    if d.allow_attached_secrets {
+        push(&["--allow-attached-secrets"]);
+    }
     if d.keep_uploads {
         push(&["--keep-uploads"]);
+    }
+    match d.test_account {
+        Some(true) => push(&["--test-account"]),
+        Some(false) => push(&["--no-test-account"]),
+        None => {}
     }
     for r in &d.read {
         push(&["--read", &read_word(r)]);
@@ -2849,6 +3259,12 @@ fn push_members(push: &mut impl FnMut(&[&str]), d: &DirectArgs, by_ticket: bool)
     }
     if let Some(m) = d.silence_minutes {
         push(&["--silence-minutes", &m.to_string()]);
+    }
+    if let Some(m) = d.check_wait {
+        push(&["--check-wait", &m.to_string()]);
+    }
+    if let Some(c) = &d.context {
+        push(&["--context", &c.word()]);
     }
     if let Some(e) = &d.engine {
         push(&["--engine", e]);
@@ -2966,6 +3382,9 @@ impl Invocation {
                 }
                 if d.review {
                     push(&["--review"]);
+                }
+                if d.no_carry {
+                    push(&["--no-carry"]);
                 }
                 push_prompt(&mut push, d, true);
                 if let Some(m) = &d.model {
@@ -3115,6 +3534,13 @@ impl Invocation {
                 if let Some(a) = &w.ack {
                     push(&["--ack", &format!("{}:{}", a.run_id, a.transition_id)]);
                 }
+                if !w.until.is_empty() {
+                    let words: Vec<&str> = w.until.iter().map(|k| k.word()).collect();
+                    push(&["--until", &words.join(",")]);
+                }
+                if let Some(s) = w.no_progress_after_s {
+                    push(&["--no-progress-after", &(s / 60).to_string()]);
+                }
             }
             Command::Cancel { run_id, discard } => {
                 push(&["cancel", run_id]);
@@ -3228,6 +3654,21 @@ impl Invocation {
                     push(&[&format!("-{t}")]);
                 }
             }
+            Command::Risk(RiskCommand::Calibration) => push(&["risk", "calibration"]),
+            Command::Risk(RiskCommand::Record {
+                run_id,
+                decision,
+                reason,
+                hotfix_run_id,
+            }) => {
+                push(&["risk", "record", run_id, decision.word()]);
+                if let Some(r) = reason {
+                    push(&["--reason", r]);
+                }
+                if let Some(h) = hotfix_run_id {
+                    push(&["--hotfix-run", h]);
+                }
+            }
             Command::Resume {
                 run_id,
                 all,
@@ -3281,6 +3722,8 @@ impl Invocation {
                 next,
                 now,
                 model,
+                fetch_branch,
+                check_result,
             } => {
                 push(&["say", run_id]);
                 push_text(&mut push, Some(text.as_str()));
@@ -3293,6 +3736,12 @@ impl Invocation {
                 }
                 if let Some(m) = model {
                     push(&["--model", m]);
+                }
+                if let Some(b) = fetch_branch {
+                    push(&["--fetch-branch", b]);
+                }
+                if let Some(f) = check_result {
+                    push(&["--check-result", f]);
                 }
             }
             Command::NewSession {

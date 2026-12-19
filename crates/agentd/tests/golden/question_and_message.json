@@ -99,7 +99,9 @@
         "harness": {
           "controls": [
             "message.next",
-            "message.now"
+            "message.now",
+            "message.fetch-branch",
+            "message.check"
           ],
           "features": [
             "transcript.v1"
@@ -367,7 +369,7 @@
     },
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.89.0"
+      "protocol": "1.90.0"
     }
   },
   "wire": [

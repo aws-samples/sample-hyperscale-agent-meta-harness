@@ -96,6 +96,7 @@ fn s3(r: &StaticReplayClient) -> S3Blobs {
         ),
         bucket: "hamh-direct-harness-700000000011".into(),
         credentials: None,
+        signer: None,
     }
 }
 
@@ -561,6 +562,7 @@ async fn a_presigned_url_for_a_version_names_the_version() {
         ),
         bucket: "hamh-direct-harness-700000000011".into(),
         credentials: Some(aws_sdk_s3::config::SharedCredentialsProvider::new(creds)),
+        signer: None,
     };
     let key = "runs/R/agents/direct/turns/1/snapshot.bundle";
     let pinned = b
@@ -726,6 +728,7 @@ async fn b866_r2_a_read_that_gets_no_answer_in_time_may_pass_on_a_retry() {
         ),
         bucket: s3(&replay(vec![])).bucket,
         credentials: None,
+        signer: None,
     };
     let got = tokio::time::timeout(Duration::from_secs(20), b.read_or_refused(EVIDENCE, 100))
         .await

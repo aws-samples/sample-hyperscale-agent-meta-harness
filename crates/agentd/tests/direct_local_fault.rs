@@ -279,6 +279,7 @@ async fn run(refuse_switch: bool, prompt_error: (&'static str, Value), answer: P
         audit: None,
         log: None,
         review: None,
+        check: None,
     };
     let rec2 = rec.clone();
     let handle = tokio::spawn(async move {

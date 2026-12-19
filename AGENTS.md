@@ -102,7 +102,7 @@ When the user requests a durable behavior change, record it here or in the relev
 ## Purpose
 
 A serverless AWS service on Amazon Bedrock AgentCore. One prompt in the thin TUI `ham` starts a
-remote goal loop of coding agents (two engines, Cline and OpenCode, run today and each run uses the one you choose; Pi, etc. are the harnesses the engine adapter design is meant for) on any smoke-tested
+remote goal loop of coding agents (Cline, the default, and OpenCode run, Codex runs as a preview behind `engine.preview`, and each run uses the one you choose; Pi, etc. are the harnesses the engine adapter design is meant for) on any smoke-tested
 Bedrock model. The run keeps going with the laptop closed and returns what you can use without a git host: an S3 zip of
 fully tested code (downloaded by `ham pull` or by the TUI), a local git clone of it on your machine through `ham clone` (built from the
 `repo.bundle` every zip carries), and, for the runs that target a CodeCommit repository, a CodeCommit pull request link.
@@ -185,6 +185,8 @@ editable files (invariant 5); `ham rules init` writes the defaults from `crates/
    built at run time; a gitleaks scan covers the full history of every ref.
 5. Development, builds, and tests run on a Linux machine with the tools pinned in `tools.lock`. Deploys and live E2E run only in the
    `accounts.json` entry that `HAMH_AWS_PROFILE` selects (the active entry when it is unset). An entry with role `test` serves TUI tests and live checks, and is chosen only by name.
+   The maintainers' build hosts, accounts, profiles and paths are their own and are not named in this repository: contributors and agents build and test on a Linux machine of their own,
+   deploy only into an `accounts.json` entry of their own (`HAMH_ACCOUNTS_FILE` points at a file of their own) and never connect to another person's host.
    Never touch another project's untagged resources in any of these accounts.
    Temp files and tool caches go only in the scratch directory that `TMPDIR` names.
 6. `VERSION` at the root is the one source of the tag the TUI shows on every screen, `ham vN.NN | backend vN.NN`: N is the major
@@ -224,5 +226,5 @@ Node runs only through `scripts/node.sh`. A check whose program is missing on yo
 | `lifecycle/AGENTS.md` | The lifecycle pack v1: the contract and eight skills that carry the development lifecycle into a run (`lifecycle/pack/`), their SHA-256 lock (`pack.lock.json`, `lock.py`) and the step table; the client copy of the contract is `crates/ham-core/assets/lifecycle-rules.md` |
 | `schemas/AGENTS.md` | Generated contract artifacts (JSON Schema 2020-12, OpenAPI 3.1) from harness-protocol |
 | `security/AGENTS.md` | The scanner kit's rules package pin in `security/scanner-kit.toml` and the build and publish tool `scripts/scanner_kit_rules.py`. |
-| `statemachines/AGENTS.md` | Amazon States Language definitions of this product: `direct` (one Cline session per run; a Blocked that cannot run fails in `RunMachineFailed`) and `direct-run-ended` (retries run-session until a run whose execution failed is cleared) |
+| `statemachines/AGENTS.md` | Amazon States Language definitions of this product: `direct` (one engine session per run; a Blocked that cannot run fails in `RunMachineFailed`) and `direct-run-ended` (retries run-session until a run whose execution failed is cleared) |
 | `scripts/AGENTS.md` | Repository tooling that deploys, tears down and sets up the stage: deploy and teardown with their libraries, the Node wrapper, the engine fetch, the Cline fork build, the worker image key guard, the Go module store, the research key helper and the DOX lint |

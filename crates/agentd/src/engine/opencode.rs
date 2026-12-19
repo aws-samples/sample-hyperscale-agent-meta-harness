@@ -15,6 +15,8 @@
 //!   `websearch` is `deny`: the session has no general web egress, so the engine's own search cannot reach the web; web research goes through
 //!   `ham-research` (agentd's research module and the stage's research route), as for every engine.
 //! - `instructions` and `skills.paths` name the placed rules and skills, which the engine-neutral layer puts in a folder the engine cannot write.
+//!   When the run's work tree is known and its root `AGENTS.md` is a plain file, `instructions` names that file after the rules:
+//!   the launch keeps the project configuration out, so the engine reads no project `AGENTS.md` unless the document names it.
 //! - `plugins`: one entry, the folder `plugins/hamh-shell-limit` under the harness's root by its absolute path, with
 //!   `options.timeoutMs`, the run's command time limit. The pinned engine reads no variable and no configuration key for the limit of its shell
 //!   tool (120 s for a call that names none); the plugin ([`SHELL_LIMIT_PLUGIN`]) gives such a call the run's limit and changes nothing else. An
@@ -160,6 +162,24 @@ fn reserved_tokens(ratio: f64, window: u32) -> u32 {
         .clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
+/// The instruction files of the session: the placed rules, then the root `AGENTS.md` of the run's work tree when one is known, the DOX
+/// starter the harness commits before the first prompt (`direct::dox`). The launch keeps the project configuration out
+/// (`OPENCODE_DISABLE_PROJECT_CONFIG`), so the engine looks for no project `AGENTS.md` of its own; in 2.2.6 a configured absolute path is read
+/// whatever that switch says, and a file that is not there is skipped. The tree's file is named by its path, never by a glob of the
+/// tree, and only when the path itself is a plain file (not followed when it is a link): 2.2.6 reads every named file when the session starts,
+/// so a FIFO there made `session/new` fail after 10 s and a link to an endless device filled the engine's memory. agentd looks at the path's
+/// type and reads none of the file: the engine reads it as the engine's user. The 1.18 line (`Line::V1`) gets the same entry; how that line
+/// reads it was not checked.
+fn instructions(rules: &Path, workspace: Option<&Path>) -> Vec<String> {
+    let mut list = vec![format!("{}/*.md", rules.display())];
+    if let Some(root) = workspace.map(|tree| tree.join("AGENTS.md"))
+        && std::fs::symlink_metadata(&root).is_ok_and(|m| m.file_type().is_file())
+    {
+        list.push(root.display().to_string());
+    }
+    list
+}
+
 /// The session document of a line. Pure: the model value and the rules and skills folders come from the engine-neutral layer.
 pub fn document(ctx: &EmitContext, line: Line) -> Value {
     let model = super::config::acp_model_value(ENGINE, &ctx.model);
@@ -172,7 +192,7 @@ pub fn document(ctx: &EmitContext, line: Line) -> Value {
         "enabled_providers": [PROVIDER],
         "model": model,
         "small_model": model,
-        "instructions": [format!("{}/*.md", rules.display())],
+        "instructions": instructions(&rules, ctx.workspace.as_deref()),
         "skills": { "paths": [skills.display().to_string()] },
         "permission": permission(line),
         "provider": { PROVIDER: provider(ctx) },

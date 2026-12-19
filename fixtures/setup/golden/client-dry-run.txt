@@ -3,7 +3,7 @@ exit 0
 DRY RUN: nothing is written and no ham command runs.
 
 == Checking this machine
-ok    platform Linux x86_64
+ok    platform Linux <machine>
 ok    git works
 ok    AWS profile work uses credential_process
 ok    Region us-east-1 (from --region or your answer)

@@ -428,8 +428,12 @@ pub fn uploads_stay(stored: Res<Option<Vec<u8>>>) -> (bool, Option<String>) {
 /// validator reports a workflow file and a root build specification under `findings` when the run delivers a zip alone; one sentence for
 /// each kind says that the zip holds it and when it would run. One path is named and the rest are counted. `None` without such a finding
 /// (an answer of an earlier validator has none). The words are `harness_protocol::direct::zip_holds`, which the packager uses for the
-/// same sentence in EVIDENCE.md.
-fn zip_notice(validated: &Value) -> Option<String> {
+/// same sentence in EVIDENCE.md. Issue 864: the sentence of [`held_back_sentence`] on what the head keeps under `.ham/held-back/`
+/// (the validator's `held-back` findings) follows, for a pull request and for a zip; an answer without such a finding is unchanged.
+/// Issue 864, its review: `pr_opened` says whether a pull request was opened (no `prFailure`, no `noPrReason`); the held-back sentence names
+/// the pull request's branch only then, and the zip otherwise ([`HeldBackIn`]): with no pull request the branch may not exist (a failed push, or
+/// `noPrReason`: the run left the repository unchanged and `harness/<runId>` is never pushed), while the zip is packaged on both paths.
+fn zip_notice(validated: &Value, pr_opened: bool) -> Option<String> {
     let findings = validated.get("findings").and_then(Value::as_array)?;
     let detail_has = |f: &Value, words: &str| {
         f.get("detail")
@@ -445,16 +449,95 @@ fn zip_notice(validated: &Value) -> Option<String> {
             .collect()
     };
     let paths = |rule: &str| paths_where(rule, &|_| true);
+    // Issue 864: what the head keeps under `.ham/held-back/`, last; the finding's detail says which delivery it is (the validator knows the
+    // target). Issue 864, its review: the validator names at most `MOST_NAMES` files and then gives one row without a path whose detail opens
+    // with the count of the rest, so the count here is the named rows plus that number.
+    let is_held = |f: &Value| f.get("rule").and_then(Value::as_str) == Some("held-back");
+    let held = paths("held-back");
+    let rest: usize = findings
+        .iter()
+        .filter(|f| is_held(f) && f.get("path").and_then(Value::as_str).is_none())
+        .filter_map(|f| f.get("detail").and_then(Value::as_str))
+        .filter_map(|d| d.split_whitespace().next()?.parse::<usize>().ok())
+        .sum();
+    let place = if findings
+        .iter()
+        .any(|f| is_held(f) && detail_has(f, "the delivered branch keeps"))
+    {
+        if pr_opened {
+            HeldBackIn::PullRequest
+        } else {
+            HeldBackIn::Zip
+        }
+    } else {
+        HeldBackIn::Zip
+    };
+    let held = held
+        .first()
+        .map(|first| held_back_sentence(first, held.len().saturating_add(rest), place));
+    let with_held = |notice: Option<String>| match (notice, held.clone()) {
+        (Some(n), Some(h)) => Some(format!("{n} {h}")),
+        (n, h) => n.or(h),
+    };
     // Issue 1319: a pull request that took workflow files reports them as findings too, in its own words, and (its review) one it removes.
+    // Issue 864: only a workflow-file finding is read so.
+    let workflow = |f: &Value| f.get("rule").and_then(Value::as_str) == Some("workflow-file");
     let holds = |f: &Value| detail_has(f, "the pull request holds it");
     let removes = |f: &Value| detail_has(f, "the pull request removes it");
-    if findings.iter().any(|f| holds(f) || removes(f)) {
-        return harness_protocol::direct::pull_request_workflows(
+    if findings
+        .iter()
+        .any(|f| workflow(f) && (holds(f) || removes(f)))
+    {
+        return with_held(harness_protocol::direct::pull_request_workflows(
             &paths_where("workflow-file", &holds),
             &paths_where("workflow-file", &removes),
-        );
+        ));
     }
-    harness_protocol::direct::zip_holds(&paths("workflow-file"), &paths("buildspec"))
+    with_held(harness_protocol::direct::zip_holds(
+        &paths("workflow-file"),
+        &paths("buildspec"),
+    ))
+}
+
+/// Issue 864 (points C3 and P3): the sentence of the run card on what the head keeps under `.ham/held-back/`, read from the bundle
+/// validator's `held-back` findings (`paths`, in path order). One path is named (`harness_protocol::direct::shown_path`) and the rest are
+/// counted; `pull_request` picks the words of a pull request that opened, else the zip's. `None` without a path. [`held_back_sentence`]
+/// gives the words for a count that the paths alone do not hold.
+pub fn held_back_notice(paths: &[String], pull_request: bool) -> Option<String> {
+    let place = if pull_request {
+        HeldBackIn::PullRequest
+    } else {
+        HeldBackIn::Zip
+    };
+    Some(held_back_sentence(paths.first()?, paths.len(), place))
+}
+
+/// Where the files under `.ham/held-back/` that the run card names are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldBackIn {
+    /// A delivery to a repository whose pull request opened: the pull request's branch.
+    PullRequest,
+    /// A zip: a zip run, and a delivery to a repository whose pull request did not open (`prFailure`, `noPrReason`), where the branch may not
+    /// exist and the zip holds the files.
+    Zip,
+}
+
+/// The held-back sentence for `count` files of which `first` is the first. The words say what the delivery holds, never that this run
+/// held a file back: the head can hold files an earlier run kept there. They never name the pull request
+/// description: push-pr leaves its section out when its scan flags it or it would pass CodeCommit's limit, and its answer does not say so,
+/// so a sentence that named it could be false (the same review).
+pub fn held_back_sentence(first: &str, count: usize, place: HeldBackIn) -> String {
+    let first = harness_protocol::direct::shown_path(first);
+    let folder = harness_protocol::direct::HELD_BACK_FOLDER;
+    let what = match place {
+        HeldBackIn::PullRequest => "The branch holds",
+        HeldBackIn::Zip => "The zip holds",
+    };
+    let files = match count {
+        0 | 1 => format!("a file under {folder} ({first})"),
+        n => format!("{n} files under {folder} ({first} and {} more)", n - 1),
+    };
+    format!("{what} {files}, where changes held back from a delivery are kept.")
 }
 
 /// Issue 470: the sentence of a delivery whose history the bundle validator flattened (`export` of its answer): the export is one commit,
@@ -769,7 +852,7 @@ fn detail_parts(input: &FinalizeInput<'_>, copy: Option<&str>) -> DetailParts {
         (None, None) => None,
     };
     let notice = match (
-        zip_notice(input.validated),
+        zip_notice(input.validated, pull_request.is_none()),
         flattened_notice(input.validated),
     ) {
         (Some(z), Some(f)) => Some(format!("{f} {z}")),
@@ -924,6 +1007,16 @@ where
     }
     let mut ready: DeliveryReadyPayload = serde_json::from_value(input.packaged.clone())
         .map_err(|e| RunSessionError::Invalid(format!("the packager's answer: {e}")))?;
+    // Issue 1413: why the repository part of the delivery failed, computed once from the machine's caught push-pr failure; set only then.
+    // It rides on `delivery.ready` and is written onto the Run item before the status moves. The detail of `run.completed` keeps the
+    // reason as the gateway sent it (`detail_parts`).
+    ready.delivery_problem = input.pr_failure.map(|f| {
+        harness_protocol::delivery_problem::of_failure_or(
+            run_id,
+            &failure_reason(f),
+            f.error.as_deref(),
+        )
+    });
     let pr_url = input
         .pr_link
         .get("prUrl")
@@ -940,6 +1033,11 @@ where
     deps.store
         .put_event(&events::delivery_ready(run_id, ms, &ready))
         .await?;
+    // Written before the status moves, so a run already in the status it ends in has it from the attempt that moved it: a retry writes
+    // nothing. `false`: the status moved between the read and the write (that attempt wrote the same value), which is no error.
+    if let (Some(problem), true) = (&ready.delivery_problem, run.status != to) {
+        deps.store.set_delivery_problem(&run, problem).await?;
+    }
     if run.status != to {
         let event = match &stop {
             Some(s) => events::goal_stopped(run_id, ms, s.status),
@@ -1020,10 +1118,17 @@ where
 /// follow it ([`blocked_reason`]).
 pub const CAPACITY_REASON: &str = "EC2 had no free capacity for the machine this --compute instances run asked for. Start the run again later, or start it without --compute instances to run in the standard session.";
 
-/// Whether `reason` is the answer of a start that found no EC2 capacity: AgentCore's `Insufficient EC2 capacity` or EC2's own error code.
+/// Whether `reason` is the answer of a start that found no EC2 capacity: AgentCore's `Insufficient EC2 capacity`, EC2's own error code, or the
+/// account's vCPU limit.
+/// AgentCore's generic "Failed to launch EC2 instance" counts only together with a word of
+/// capacity or vCPU: its other causes (a subnet, a parameter, a permission) are no shortage, and a later start would fail the same way.
 fn no_ec2_capacity(reason: &str) -> bool {
     let lower = reason.to_ascii_lowercase();
-    lower.contains("insufficient ec2 capacity") || lower.contains("insufficientinstancecapacity")
+    crate::slices::NO_CAPACITY_WORDS
+        .iter()
+        .any(|w| lower.contains(w))
+        || (lower.contains(crate::slices::LAUNCH_FAILED_WORDS)
+            && (lower.contains("capacity") || lower.contains("vcpu")))
 }
 
 /// The reason a run ended blocked: the failed step's own error, else the bundle validation's violations, else why
@@ -1341,18 +1446,52 @@ pub struct Blocked {
 
 /// The session whose read-back copy is the run's newest copy: the Run item names a copy the service chose, its object is in the
 /// bucket, and no session after it has saved a copy of its own. It is the copy `ham pull --snapshot` downloads then. `None` otherwise,
-/// and when the bucket cannot say: the sentences about the saved snapshot then stand as they did.
+/// and when the bucket cannot say: the sentences about the saved snapshot then stand as they did. Issue 864: when the Run item names the
+/// S3 version the service chose, the object at the key must still be that version; with no version, the object's header must still
+/// name the chosen commit. An object written over after the check is treated as a gone one.
+///
+/// Issue 864: when the chosen copy is gone or written over, the copy the run went on from is the read-back copy that the
+/// chosen session's own plan names (`runs/<run>/slices/<n>.json`, `recovery`), by the delivery's own rule (with a version named, it must
+/// still be current), while no session after it has saved a copy: `plan_delivery::went_on_from`, which the delivery takes too,
+/// also when the run ended on a later session that started from the chosen copy. The reason then names
+/// `ham pull <run> --read-back <m>` for it, which control-api answers with that object; `--snapshot` would download an older saved
+/// copy there, so the reason never names it. Only after both does the reason name the newest saved copy.
 async fn newest_copy_read_back<B: Blobs>(
     blobs: &B,
     run_id: &str,
     run: &harness_protocol::store::RunItem,
 ) -> Option<u32> {
     let chosen = run.recovered_copy.as_deref()?;
-    if !blobs.exists(&chosen.key).await.unwrap_or(false) {
-        return None;
-    }
     let newest = run.slice.unwrap_or(1).max(1);
-    for later in chosen.session.saturating_add(1)..=newest {
+    if !read_back_intact(
+        blobs,
+        &chosen.key,
+        chosen.version_id.as_deref(),
+        &chosen.head_sha,
+    )
+    .await?
+    {
+        // Issue 864: the fallback has the delivery's condition. The run's ending session took the chosen copy (its own
+        // read is that copy) or started from it (its plan's `recovery` is that key): then the copy the run went on from
+        // (`plan_delivery::went_on_from`), the same lookup the delivery makes. Otherwise the ending session started from another copy
+        // (a session between was refused, and the plan names `restore` alone), which the delivery takes, and the reason names it
+        // through the sentences of the saved copy.
+        let ending_from_chosen = chosen.session == newest
+            || crate::slices::read_plan(blobs, run_id, newest)
+                .await
+                .ok()?
+                .and_then(|plan| plan.recovery)
+                .is_some_and(|r| r.key == chosen.key);
+        if !ending_from_chosen {
+            return None;
+        }
+        return crate::plan_delivery::went_on_from(blobs, run_id, chosen.session, newest)
+            .await
+            .ok()?
+            .map(|(m, _)| m);
+    }
+    let session = chosen.session;
+    for later in session.saturating_add(1)..=newest {
         if blobs
             .exists(&harness_protocol::direct::s3::snapshot_bundle_key_t(
                 run_id, later,
@@ -1363,7 +1502,27 @@ async fn newest_copy_read_back<B: Blobs>(
             return None;
         }
     }
-    Some(chosen.session)
+    Some(session)
+}
+
+/// Issue 864: whether the read-back object at `key` is still the copy that was checked: the current version is `version_id` when one
+/// is named (`plan_delivery::copy_at_key`); with none, an object is there and its header names `head`. An object whose header names
+/// no commit is not that copy either: the read stored the copy only when its header named the chosen commit, and control-api's
+/// Issue 864: whether the read-back object at `key` is still the copy that was checked: the current version is `version_id` when one
+/// is named (`plan_delivery::copy_at_key`); with none, an object is there and its header names `head`. An object whose header names
+/// no commit is not that copy either: the read stored the copy only when its header named the chosen commit, and control-api's
+/// `?readBack=<n>` refuses such an object. `None`: the bucket could not say. The rule is `plan_delivery::copy_intact`, which the
+/// delivery applies to the same copy.
+async fn read_back_intact<B: Blobs>(
+    blobs: &B,
+    key: &str,
+    version_id: Option<&str>,
+    head: &str,
+) -> Option<bool> {
+    let at = crate::plan_delivery::copy_intact(blobs, key, version_id, head)
+        .await
+        .ok()?;
+    Some(at == crate::plan_delivery::AtKey::Checked)
 }
 
 pub async fn mark_blocked<S, T, M, R, B, P>(
@@ -1422,7 +1581,10 @@ where
         }
         _ => {}
     }
-    let mut reason = blocked_reason(state);
+    // Issue 1395 part two: the run machine ended a loop of Lambda throttles of `Prepare` by itself (`PlanningLeft`), at the deadline or
+    // when the history had no room; no step failed, so the reason comes from the wait the state carries.
+    let mut reason = crate::planning_wait::machine_end_reason(state, deps.cfg.now_ms())
+        .unwrap_or_else(|| blocked_reason(state));
     // A delivery refused for a protected path or a secret names the ways to get the work back that exist for this run. The
     // sentence about the snapshot is advice: a bucket that cannot answer does not keep the run from being recorded as blocked, and
     // the reason then says that the snapshot could not be read.

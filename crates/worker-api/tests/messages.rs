@@ -87,7 +87,9 @@ impl Fake {
                 RUN,
                 OWNER,
                 &SendMessageRequest {
+                    check: None,
                     model: Some("global.anthropic.claude-sonnet-5-5".into()),
+                    fetch_branch: None,
                     message_id: mid(n),
                     text: "go on on the other model".into(),
                     mode: MessageMode::Next,
@@ -310,7 +312,9 @@ async fn admit(d: &Deps<Fake, NoMint, NoCallbacks>, n: u32, text: &str, mode: Me
             RUN,
             OWNER,
             &SendMessageRequest {
+                check: None,
                 model: None,
+                fetch_branch: None,
                 message_id: mid(n),
                 text: text.into(),
                 mode,
@@ -659,7 +663,9 @@ async fn the_seal_returns_a_late_message_and_then_closes_admission_for_good() {
             RUN,
             OWNER,
             &SendMessageRequest {
+                check: None,
                 model: None,
+                fetch_branch: None,
                 message_id: mid(2),
                 text: "x".into(),
                 mode: MessageMode::Next,

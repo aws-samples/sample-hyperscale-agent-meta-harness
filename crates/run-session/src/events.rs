@@ -26,6 +26,8 @@ use serde_json::Value;
 
 /// Offsets of the end events from `plannedAtMs` (rows 9 to 13 of the table in section 4.1; blocked: B1 to B3).
 pub mod offset {
+    /// Issue 1350: the word that the head to be delivered is stored, before `goal.status` delivering ([`super::artifact_ready`]).
+    pub const ARTIFACT_READY: u64 = 0;
     pub const GOAL_DELIVERING: u64 = 1;
     pub const DELIVERY_PR: u64 = 2;
     pub const DELIVERY_READY: u64 = 3;
@@ -420,6 +422,27 @@ pub fn session_ended<T: Serialize>(
     e.event_id = ulid_from(
         decided_at_ms,
         format!("{run_id}/{}/{slice}", ham_core::session_end::KIND).as_bytes(),
+    );
+    e
+}
+
+/// Issue 1350: the service's word that the head the run delivers is stored, from session `slice` (`run.waiting`, harness authority; the
+/// payload is `ham_core::artifact_ready::ArtifactReady`). `plan-delivery` writes it once it has checked the head, before `goal.status`
+/// delivering, at `plannedAtMs` plus [`offset::ARTIFACT_READY`], so it sorts below every delivery event of the flow and below the blocked
+/// events of a delivery the validator then refuses (`base_ms + 1` and on, where `base_ms` is the time of `mark-blocked`). It changes no
+/// status and shows no link, and a client older than the payload accepts the event and shows nothing for it. The id is made from the run,
+/// the kind and the session (as [`session_ended`] makes its own), so a retry, which keeps `plannedAtMs`, writes the same event again.
+pub fn artifact_ready<T: Serialize>(
+    run_id: &str,
+    planned_at_ms: u64,
+    slice: u32,
+    payload: &T,
+) -> Envelope {
+    let ms = planned_at_ms + offset::ARTIFACT_READY;
+    let mut e = harness_event(run_id, ms, slice, EventType::RunWaiting, None, payload);
+    e.event_id = ulid_from(
+        ms,
+        format!("{run_id}/{}/{slice}", ham_core::artifact_ready::KIND).as_bytes(),
     );
     e
 }

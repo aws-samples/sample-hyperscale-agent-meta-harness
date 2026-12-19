@@ -457,6 +457,7 @@ async fn i1251_a_newer_settled_transition_does_not_jump_an_older_one_that_waits(
         stale_after: Duration::from_secs(60),
         settle: Duration::from_secs(20),
         max_cycles: Some(1000),
+        no_progress_after: None,
     };
     let out = Arc::new(Mutex::new(Vec::<u8>::new()));
     let task = {
@@ -531,6 +532,7 @@ async fn i1251_a_run_the_first_read_leaves_out_is_read_before_the_pick() {
         stale_after: Duration::from_secs(60),
         settle: Duration::from_secs(20),
         max_cycles: Some(50),
+        no_progress_after: None,
     };
     let out = Arc::new(Mutex::new(Vec::<u8>::new()));
     let code = tokio::time::timeout(
@@ -587,6 +589,7 @@ async fn i1251_cov_oldest_reads_again_after_a_read_that_failed() {
         stale_after: Duration::from_secs(60),
         settle: Duration::from_secs(20),
         max_cycles: Some(50),
+        no_progress_after: None,
     };
     let out = Arc::new(Mutex::new(Vec::<u8>::new()));
     let code = tokio::time::timeout(
@@ -647,6 +650,7 @@ async fn i1251_cov_oldest_after_a_read_that_failed_past_the_stale_time_ends_stal
         stale_after: Duration::ZERO,
         settle: Duration::from_secs(20),
         max_cycles: Some(1),
+        no_progress_after: None,
     };
     let out = Arc::new(Mutex::new(Vec::<u8>::new()));
     let api = Api::new(Arc::new(Refusing));

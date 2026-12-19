@@ -129,6 +129,19 @@ fn xml_field<'a>(body: &'a str, tag: &str) -> Option<&'a str> {
     Some(&body[start..start + len])
 }
 
+/// A query value as SigV4 canonical form wants it: every byte but the unreserved ones percent-encoded (`/` too).
+fn query_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// A failed request as `s3 <op> <uri> returned <status>[ <Code>: <Message>]`. Only S3's `Code`
 /// and `Message` (at most 300 characters) are kept; signature details in the error document
 /// (`StringToSign`, `CanonicalRequest`, `AWSAccessKeyId`) never reach the report.
@@ -373,18 +386,33 @@ impl S3Objects {
         retries: u32,
         pause: Duration,
     ) -> Result<GetDone, String> {
+        self.get_to_file_retrying_told(uri, creds, dest, retries, pause)
+            .await
+            .map_err(|failed| failed.error)
+    }
+
+    /// Issue 1393: [`Self::get_to_file_retrying`] that says, with the sentence of the failure, whether the last answer may be another
+    /// one a moment later ([`GetFailed::temporary`]): `true` when every GET failed that way, `false` for an answer that stays what it is.
+    pub async fn get_to_file_retrying_told(
+        &self,
+        uri: &str,
+        creds: &ProcessCredentials,
+        dest: &Path,
+        retries: u32,
+        pause: Duration,
+    ) -> Result<GetDone, GetFailed> {
         let mut wait = pause;
         let mut tries: u32 = 0;
         loop {
             tries += 1;
             match self.get_once(uri, creds, dest).await {
                 Ok(version_id) => return Ok(GetDone { version_id, tries }),
-                Err(failed) if !failed.temporary || retries == 0 => return Err(failed.error),
+                Err(failed) if !failed.temporary || retries == 0 => return Err(failed),
                 Err(failed) if tries > retries => {
-                    return Err(format!(
-                        "{} (the read was tried {tries} times)",
-                        failed.error
-                    ));
+                    return Err(GetFailed {
+                        error: format!("{} (the read was tried {tries} times)", failed.error),
+                        temporary: true,
+                    });
                 }
                 Err(_) => {
                     tokio::time::sleep(wait).await;
@@ -392,6 +420,52 @@ impl S3Objects {
                 }
             }
         }
+    }
+
+    /// Issue 1393: whether the object `key` of `bucket` is there, from one listing whose prefix is the key itself (ListObjectsV2, one
+    /// entry). A GET of a missing key answers 403 to a role whose `s3:ListBucket` has an `s3:prefix` condition, since a GET carries no
+    /// prefix; the listing tells a missing key from a refused one. Keys sort after their own prefix, so the key, when it is there, is the
+    /// first entry. An answer other than 200 is an error ([`s3_error`]), with whether it may pass a moment later.
+    pub async fn key_listed(
+        &self,
+        bucket: &str,
+        key: &str,
+        creds: &ProcessCredentials,
+    ) -> Result<bool, GetFailed> {
+        let base = match self.endpoint.as_deref() {
+            Some(e) => format!("{}/{bucket}", e.trim_end_matches('/')),
+            None => format!("https://{bucket}.s3.{}.amazonaws.com/", self.region),
+        };
+        let url = format!("{base}?list-type=2&max-keys=1&prefix={}", query_encode(key));
+        let resp = self
+            .http
+            .send(SignedRequest {
+                method: "GET",
+                url: &url,
+                service: "s3",
+                region: &self.region,
+                creds,
+                content_type: None,
+                body: vec![],
+            })
+            .await
+            .map_err(|e| GetFailed {
+                temporary: matches!(e, HttpError::Transport(_)),
+                error: e.to_string(),
+            })?;
+        if resp.status != 200 {
+            return Err(GetFailed {
+                error: s3_error(
+                    "LIST",
+                    &format!("s3://{bucket}/{key}"),
+                    resp.status,
+                    &resp.body,
+                ),
+                temporary: temporary_answer(resp.status, &resp.body),
+            });
+        }
+        let text = String::from_utf8_lossy(&resp.body);
+        Ok(text.contains(&format!("<Key>{key}</Key>")))
     }
 
     /// The first bytes of the object at `uri`, at most `max_bytes` of them: one GET with `range: bytes=0-<max_bytes - 1>`

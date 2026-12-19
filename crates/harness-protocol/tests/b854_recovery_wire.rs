@@ -78,13 +78,13 @@ fn parse_recover(v: Value) -> RecoveryInvocationRequest {
 }
 
 #[test]
-fn b854_the_protocol_is_1_89_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.89.0");
+fn b854_the_protocol_is_1_90_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.90.0");
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.89.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.89.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.90.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.90.0");
 }
 
 #[test]
@@ -231,6 +231,7 @@ fn b854_a_heartbeat_without_ending_is_the_text_it_always_was() {
         agent_id: "direct".into(),
         turn: 3,
         ending: None,
+        usage: None,
     };
     assert_eq!(
         serde_json::to_string(&plain).unwrap(),

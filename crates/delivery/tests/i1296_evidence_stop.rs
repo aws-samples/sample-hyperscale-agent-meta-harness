@@ -81,6 +81,7 @@ fn evidence_md(reason: &str, limit_s: u32) -> String {
         flow: None,
         engine: None,
         delivery_note: None,
+        placed_attachments: Vec::new(),
     };
     render_evidence(&PackageRequest {
         run_id: RUN.into(),

@@ -1,0 +1,86 @@
+{
+  "agentId": "direct",
+  "clineMessage": "Added percent_change with tests.",
+  "detail": null,
+  "engine": {
+    "binarySha256": "abababababababababababababababababababababababababababababababab",
+    "identity": "agentd",
+    "name": "cline",
+    "version": "3.0.71"
+  },
+  "error": null,
+  "faultHint": null,
+  "flow": "none",
+  "git": {
+    "baseSha": "9d2f1a7c4b8e03d56a1f7c9e2b4d6a8c0e1f3a5b",
+    "bundleBytes": 7,
+    "bundleUri": "s3://hamh-direct-harness-bucket/runs/01M4XTESTRUNDIRECT00000001/agents/direct/turns/1/bundle",
+    "committedByHarness": true,
+    "filesChanged": 2,
+    "headSha": "9d2f1a7c4b8e03d56a1f7c9e2b4d6a8c0e1f3a5b"
+  },
+  "label": "Cline reported done",
+  "model": {
+    "id": "us.anthropic.claude-opus-5-5",
+    "pinned": "us.anthropic.claude-opus-5-5",
+    "region": "us-east-1"
+  },
+  "nudge": {
+    "honored": false,
+    "requested": false
+  },
+  "outcome": "reported_done",
+  "packages": {
+    "byPrefix": {},
+    "bytes": 7,
+    "enabled": false,
+    "requests": 0,
+    "statuses": {}
+  },
+  "request": {
+    "promptBytes": 7,
+    "sha256": "abababababababababababababababababababababababababababababababab"
+  },
+  "review": {
+    "reason": "off",
+    "status": "skipped"
+  },
+  "rules": [
+    {
+      "bytes": 7,
+      "name": "00-my-rules.md",
+      "sha256": "abababababababababababababababababababababababababababababababab"
+    }
+  ],
+  "rulesPreflight": {
+    "ms": 7,
+    "ran": true
+  },
+  "runId": "01M4XTESTRUNDIRECT00000001",
+  "schemaVersion": 1,
+  "snapshots": {
+    "count": 1,
+    "lastAt": "2026-12-17T00:00:00Z"
+  },
+  "stopReason": "end_turn",
+  "timing": {
+    "endedAt": "2026-12-17T00:00:00Z",
+    "maxSilentGapS": 7,
+    "promptS": 7,
+    "startedAt": "2026-12-17T00:00:00Z",
+    "wallS": 7
+  },
+  "toolCalls": 2,
+  "turn": 1,
+  "turnOutcome": "completed",
+  "usage": {
+    "cacheReadInputTokens": 0,
+    "cacheWriteInputTokens": 0,
+    "inputTokens": 120,
+    "outputTokens": 45
+  },
+  "versions": {
+    "agentd": "0.1.0",
+    "protocol": "1.89.0"
+  }
+}

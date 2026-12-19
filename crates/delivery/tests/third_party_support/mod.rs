@@ -123,6 +123,7 @@ pub fn store_repo_of<S: AsRef<str>>(blobs: &MemBlobs, run: &str, id: &str, files
             path: (*p).to_string(),
             sha256: sha(b),
             bytes: b.len() as u64,
+            norm_sha256: None,
         })
         .collect();
     blobs.insert(&rs3::manifest_key(run, id), m.canonical_bytes());

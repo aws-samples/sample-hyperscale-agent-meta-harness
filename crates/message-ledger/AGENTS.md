@@ -197,6 +197,10 @@
   - A delivered message that holds a `detail` answers it again without a write.
   - `delivered` lists such a message as unconfirmed, so a later session keeps the user's words.
   - Tests: `tests/d1325bfix_not_read.rs`.
+  - `check-taken` (issue 1354, protocol 1.90.0 or later) marks a message that carries a check result agentd took without a prompt: `dispatching` to
+    `delivered`, with no `deliveredTurn` and no `detail`. Only the claim's holder may post it, with the claim's attempt. The item stores the
+    message's `check` and counts its bytes; a claim hands it on. `delivered` leaves such a message out of the history: no engine read it.
+  - Tests: `tests/i1354_check_taken.rs`.
 
 - Seal:
   - `normal` and `limit-reached` wait for agentd's dispatching messages.

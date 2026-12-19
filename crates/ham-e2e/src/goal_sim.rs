@@ -128,6 +128,8 @@ pub struct RoundScript {
     pub usage: Option<RunTokens>,
     /// `timeout`: a run that does not complete is answered with the engine's own request timeout, not the 503.
     pub reply: Option<String>,
+    /// Issue 1410: the ids of the harness's marks in the prompt this run came from ([`prompt_marks`]); none for a round of the loop.
+    pub marks: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -204,7 +206,51 @@ fn round_of(v: &Value) -> RoundScript {
         tool_gap_ms: n("tool_gap_ms"),
         usage: v.get("usage").and_then(RunTokens::of),
         reply: s("reply"),
+        marks: Vec::new(),
     }
+}
+
+/// Issue 1410: the ids of the harness's marks (`[harness message <id>]`, an id of letters and digits) in the text blocks of a `session/prompt`
+/// request, in order, each once: what the observer names on the lines of the run the prompt becomes.
+pub fn prompt_marks(req: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for block in req
+        .pointer("/params/prompt")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(text) = block.get("text").and_then(Value::as_str) {
+            for id in text_marks(text) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// Issue 1410: the ids of the harness's marks (`[harness message <id>]`) in one text, in order, each once ([`prompt_marks`]).
+pub fn text_marks(text: &str) -> Vec<String> {
+    const OPEN: &str = "[harness message ";
+    let mut ids: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(OPEN) {
+        rest = &rest[at + OPEN.len()..];
+        let id: String = rest
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        if !id.is_empty()
+            && id.len() <= 64
+            && rest[id.len()..].starts_with(']')
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 impl GoalScript {
@@ -256,7 +302,7 @@ impl GoalScript {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
@@ -293,6 +339,9 @@ pub struct GoalSim {
     starts: u64,
     ends: u64,
     ids: u64,
+    /// Issue 1410: the id of the run whose start line was written last, and the marks of its input; its end line names both.
+    run: String,
+    run_marks: Vec<String>,
 }
 
 impl GoalSim {
@@ -314,6 +363,8 @@ impl GoalSim {
             starts: 0,
             ends: 0,
             ids: 0,
+            run: String::new(),
+            run_marks: Vec::new(),
         }
     }
 
@@ -398,9 +449,17 @@ impl GoalSim {
         }
     }
 
-    fn start_line(&mut self) {
+    /// The observer's `beforeRun`: the start line of a run with the marks of its input (issue 1410: its run id, and the ids of the marks when
+    /// there are any, as the observer writes them).
+    fn start_line(&mut self, marks: &[String]) {
         self.starts += 1;
-        self.observer_line(&json!({"ev": "start", "n": self.starts, "t": now_ms()}));
+        self.run = format!("run-{}", self.starts);
+        self.run_marks = marks.to_vec();
+        let mut line = json!({"ev": "start", "n": self.starts, "t": now_ms(), "runId": self.run});
+        if !marks.is_empty() {
+            line["messageIds"] = json!(marks);
+        }
+        self.observer_line(&line);
     }
 
     fn end_line(
@@ -416,8 +475,12 @@ impl GoalSim {
             let chars: Vec<char> = text.chars().collect();
             chars[chars.len().saturating_sub(1500)..].iter().collect()
         };
-        let mut line = json!({"ev": "end", "n": self.ends, "t": now_ms(), "runId": format!("run-{}", self.ends), "status": status,
+        let mut line = json!({"ev": "end", "n": self.ends, "t": now_ms(), "runId": self.run, "status": status,
             "iterations": iterations, "inputTokens": 100, "outputTokens": 10, "text": tail});
+        let marks = std::mem::take(&mut self.run_marks);
+        if !marks.is_empty() {
+            line["messageIds"] = json!(marks);
+        }
         if let Some(e) = error {
             line["error"] = json!(e);
         }
@@ -447,7 +510,7 @@ impl GoalSim {
         } else {
             io.log("goal not claimed (the scenario's plugin never loads)");
         }
-        self.start_line();
+        self.start_line(&[]);
     }
 
     /// The plugin claims the pending goal for the session `sid`: at the start of a session's first run, and (`unless_active`) at the
@@ -587,7 +650,10 @@ impl GoalSim {
                         Some("session/prompt") => {
                             io.log("prompt queued during a round");
                             io.emit(json!({"jsonrpc": "2.0", "id": v["id"], "result": {"stopReason": "end_turn"}}));
-                            self.queue.push_back(self.script.queued.clone());
+                            self.queue.push_back(RoundScript {
+                                marks: prompt_marks(&v),
+                                ..self.script.queued.clone()
+                            });
                         }
                         Some("session/cancel") if self.honor_cancel => {
                             io.log("session/cancel ends the round");
@@ -621,7 +687,7 @@ impl GoalSim {
     /// Runs one follow-up round (or the run a client prompt asked for) and returns how it ended.
     fn exec_round(&mut self, sid: &str, r: &RoundScript, io: &mut dyn SimIo) -> (String, Flow) {
         self.cancelled = false;
-        self.start_line();
+        self.start_line(&r.marks);
         io.log(&format!("round {} starts", self.starts));
         if r.delay_ms > 0 && matches!(self.busy(Duration::from_millis(r.delay_ms), io), Flow::Exit)
         {
@@ -768,6 +834,18 @@ impl GoalSim {
     /// A client prompt after the first. While a round runs or is queued it is answered at once and queued; when the loop is dead it runs
     /// as a normal prompt and is answered when it ends.
     pub fn client_prompt(&mut self, sid: &str, id: &Value, io: &mut dyn SimIo) -> Flow {
+        self.client_prompt_marked(sid, id, Vec::new(), io)
+    }
+
+    /// [`Self::client_prompt`] for a prompt whose text carries the harness's marks `marks` ([`prompt_marks`], issue 1410): the run it becomes
+    /// names them on its start and its end line.
+    pub fn client_prompt_marked(
+        &mut self,
+        sid: &str,
+        id: &Value,
+        marks: Vec<String>,
+        io: &mut dyn SimIo,
+    ) -> Flow {
         if self.swallow_left > 0 {
             self.swallow_left -= 1;
             io.log("prompt dropped: the cancelled run is still unwinding");
@@ -777,14 +855,21 @@ impl GoalSim {
         if self.due.is_some() {
             io.log("prompt queued during a round");
             io.emit(json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}));
-            self.queue.push_back(self.script.queued.clone());
+            self.queue.push_back(RoundScript {
+                marks,
+                ..self.script.queued.clone()
+            });
             return Flow::Go;
         }
         io.log("prompt runs on a dead loop");
         // The plugin's `beforeRun` (`claimPendingGoal`, called at the start of every run): a session with no active goal claims the pending
         // one.
         self.claim_pending(sid, true, io);
-        let r = self.pick().unwrap_or_else(|| self.script.queued.clone());
+        // The run is this prompt's: its input holds this prompt's marks, whatever script it plays.
+        let r = RoundScript {
+            marks,
+            ..self.pick().unwrap_or_else(|| self.script.queued.clone())
+        };
         // a prompt's own run honours `session/cancel`, as the first prompt's does
         self.honor_cancel = true;
         let (status, flow) = self.exec_round(sid, &r, io);

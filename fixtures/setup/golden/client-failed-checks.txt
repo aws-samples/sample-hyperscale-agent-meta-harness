@@ -2,7 +2,7 @@ exit 1
 --- stdout
 
 == Checking this machine
-ok    platform Linux x86_64
+ok    platform Linux <machine>
 ok    git works
 warn  unzip was not found; you need it only to open the zip that ham pull downloads (ham clone does not)
 --- stderr

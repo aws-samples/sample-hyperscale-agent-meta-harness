@@ -113,6 +113,7 @@ async fn the_second_enter_posts_a_start_with_continue_from_and_the_followup_key(
             head: None,
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )
@@ -163,6 +164,7 @@ async fn an_edited_text_is_another_key_and_the_same_text_is_the_same_key() {
                 head: None,
                 engine: None,
                 stage_models: Default::default(),
+                start_inputs: None,
             },
             &env,
         )
@@ -200,6 +202,7 @@ async fn a_refusal_of_the_server_comes_back_in_its_own_words() {
             head: None,
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )
@@ -246,6 +249,7 @@ async fn missing_rules_stop_the_start_before_anything_is_sent() {
             head: None,
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )
@@ -350,6 +354,7 @@ async fn the_start_names_the_head_in_continue_from_and_in_the_key() {
             head: Some(HEAD.into()),
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )
@@ -395,6 +400,7 @@ async fn another_head_or_an_edited_text_is_another_key() {
                 head: Some(head.into()),
                 engine: None,
                 stage_models: Default::default(),
+                start_inputs: None,
             },
             &env,
         )
@@ -503,6 +509,7 @@ async fn i1304_a_follow_up_of_the_terminal_app_joins_the_session_of_the_setting(
                 head: None,
                 engine: None,
                 stage_models: Default::default(),
+                start_inputs: None,
             },
             &env,
         )

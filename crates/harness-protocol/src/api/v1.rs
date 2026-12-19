@@ -65,6 +65,14 @@ pub struct StartDirectRunRequest {
     /// [`crate::direct::DEFAULT_CLIENT_INPUT_WAIT_S`] (1,800). 1 to [`crate::direct::MAX_INPUT_WAIT_S`]; 0 is never sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_wait_s: Option<u32>,
+    /// Protocol 1.90.0 (issue 1354): the most seconds the run waits, at its last seal, for one check result from its owner (`ham ...
+    /// --check-wait <minutes>`, `run.check_wait_minutes`). The run saves a copy of its candidate head first and names it in a `turn.progress`
+    /// event of kind `check-wait`; a passed result for that head lets the run deliver it, a failed one returns the run to work. The product
+    /// submits no check itself. 1 to [`crate::direct::MAX_INPUT_WAIT_S`] ([`crate::direct::check_wait_s_ok`]); control-api answers 400 for
+    /// another value and drops 0. Absent (the default, and what every older client sends) means no hold, and the request is byte for byte one
+    /// of 1.89.0. A worker image that predates the member does not read it, and the stage waits for one that does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_wait_s: Option<u32>,
     /// Protocol 1.38.0: the skills the engine may load on demand, folders of files that agentd writes beside the rules (outside the
     /// repository). At most [`crate::direct::MAX_SKILLS`] skills, with no limit on the files of a skill or their size; [`crate::direct::check_skills`]
     /// is the one validator of `ham`, control-api and agentd. The request as a whole is held to [`crate::direct::MAX_REQUEST_BYTES`]. Empty
@@ -117,6 +125,18 @@ pub struct StartDirectRunRequest {
     /// validator of `ham`, control-api and agentd. The request as a whole is held to [`crate::direct::MAX_REQUEST_BYTES`]. Empty (the default, and what an old client sends) is left out of the stored request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::direct::Attachment>,
+    /// Protocol 1.90.0 (issue 1400): `true` lets a run go on when the scan of its attached files finds a line the delivery's secret scan would
+    /// flag (`ham ... --allow-attached-secrets`). Before the engine starts, agentd scans the files of `attachments` and `uploads` with the
+    /// delivery's scanner and rules; without the member a finding ends the run "did not start" with one sentence that names each file, line
+    /// and rule, never the matched text. With it the scan still runs and its findings are recorded as a notice. `true` is the only value that
+    /// is sent; absent (the default) is left out, so a request without it is byte for byte a request of 1.89.0. A stage that predates the
+    /// member refuses a request that holds it. The notice is one `turn.progress` event of kind `attachment-secrets`: `findings` (`file`,
+    /// `line`, `rule`) with `allowed: true`, or `notRun` with why the scan did not run, and the optional `notRead` (`file`, `why`: `binary`,
+    /// `larger than 512 MiB`, git's big-file threshold, or `a name the scanner skips`; at most 20, `notReadCount` counts them all), the files
+    /// the scanner does not read, which are never counted as scanned and never refuse the run. A clean or refused set with such files writes
+    /// the event with `notRead` alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_attached_secrets: bool,
     /// Protocol 1.44.0: the user's switch for the review round and, when the user has a review file, its body. Absent means the stage
     /// default, which is on; `ham` sends the member only when `run.review_round` is `off` or `~/.config/ham/review.md` exists.
     /// [`crate::direct::check_review`] is the one check of `ham`, control-api (400 `invalid-review`) and agentd.
@@ -174,6 +194,16 @@ pub struct StartDirectRunRequest {
     /// the stage's value. A stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_silence_s: Option<u32>,
+    /// Protocol 1.90.0: how far back the evidence that a command is running reaches for the stop rule of this run, in seconds,
+    /// from the user's `run.command_window_minutes`: a job whose CPU comes in bursts still counts as running when it used the stage's rate
+    /// over this time. 0 judges each sample interval alone. Absent (the default, and what every older client sends) means the stage's
+    /// `AGENTD_GOAL_COMMAND_WINDOW_S`, else the longer of the run's stall window and 30 minutes, and is left out of the stored request, so a
+    /// request without it is byte for byte a request of 1.89.0. [`crate::direct::command_window_s_ok`] is the one check: 0, or
+    /// [`crate::direct::MIN_COMMAND_WINDOW_S`] to [`crate::direct::MAX_COMMAND_WINDOW_S`]; control-api answers 422 outside it. It is a member of
+    /// the request, not of `goal`. A worker image that does not read the member (1.89.0) reports it unread and never runs such a run with the
+    /// stage's window: the start waits until the stage serves a worker that reads it, and a run pinned to such an image is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_window_s: Option<u32>,
     /// Protocol 1.62.0: `false` switches off the harness's block on how the run delivers, from the user's `run.delivery_note`. The
     /// worker otherwise writes the block before the first prompt of every session and of a fresh chat inside a session. With `false` the engine
     /// is told nothing about the delivery and the first words it reads are the ones of protocol 1.60.0. Absent (the default) and `true` leave
@@ -341,6 +371,15 @@ pub struct StartDirectRunRequest {
     /// request without it is byte for byte a request of 1.83.0. A stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_ref: Option<ExternalRef>,
+    /// Protocol 1.90.0: `true` asks for the stage's test-account access for this run (`ham ... --direct --test-account`, or
+    /// the user's `run.test_account`). control-api accepts it only from a caller that an `OPERATOR_PRINCIPALS` pattern covers (403
+    /// `not-an-operator` otherwise) on a stage whose account-file entry carries `testAuthority` (422 `test-account-not-served` otherwise),
+    /// and refuses it beside `schedule` (400 `invalid-request`), before anything is written; the Run item then stores `testAccount: true`.
+    /// `true` is the only value that is sent and stored: the client sends no member for false, and control-api stores none for `false` or
+    /// absent, so a request without it is byte for byte a request of 1.89.0. A resume, a retry and a follow-up never copy it: each run asks
+    /// again. A stage that predates the member refuses a request that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_account: Option<bool>,
 }
 
 /// Protocol 1.84.0: when a scheduled run first starts and how often it starts again. Times are UTC in the form of the Step Functions Wait
@@ -518,6 +557,12 @@ pub struct RunSummary {
     /// `continueFrom` object (with the head control-api resolved) stays in the stored start request. `RunDetail` carries it in its `summary`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_from: Option<String>,
+    /// Protocol 1.90.0 (issue 1396): the controller role (a role ARN the stage names in `CONTROLLER_PRINCIPALS`) that started this run from
+    /// another owner's run (a follow-up, a resume or a retry), as the Run item stores it. Such a run is that owner's (`ownerPrincipalArn`).
+    /// Absent for a run its owner started and from a service that predates the member, so the summary of such a run is the one every
+    /// earlier client read. `RunDetail` carries it in its `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_principal_arn: Option<String>,
     /// Why a `paused` or `stalled` run stopped, as the Run item stores it (`code: sentence`). Protocol 1.73.0 (issue 1107): also why
     /// a `blocked` run is blocked, with the code `blocked` and as its sentence the first 1,000 characters of the reason of the run's
     /// `goal.blocked` event. Absent for every other status, for a held run that never started (its `startWhen` says what it waited
@@ -537,12 +582,31 @@ pub struct RunSummary {
     /// for every other run and from a service that predates the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_requested_at: Option<String>,
+    /// Issue 1420 (protocol 1.90.0, the callback pause): the pause the run waits in before a new session, from the Run item's
+    /// `pauseWait`, set only while the run is `active` and no cancel is recorded. The start of a session did not run (the account's EC2
+    /// capacity or vCPU limit, a throttle) and the service waits before it starts the next one. Absent for every other run and from a
+    /// service that predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<RunPause>,
     /// Protocol 1.63.0: the time of the last heartbeat the service received from the run's session, set only when the service itself
     /// finds the session silent: the run is `active`, is not delivering and does not wait for the user's answer, its session is not ended,
     /// and that heartbeat is at least 150 seconds old by the service's clock. A session that has sent no heartbeat yet is never called
     /// silent. Absent otherwise and from a service that predates the member. The client compares nothing with its own clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_silent_since: Option<String>,
+    /// Protocol 1.90.0 (issue 1350): the newest event the run's session recorded, as the service read it, and its age in whole seconds by the
+    /// service's clock (a time in the future reads 0). Set only while the run is `active`, is no probe, is not delivering and does not wait
+    /// for the user's answer, and only when the service's read found an event of the session; set also beside `sessionSilentSince`, a separate
+    /// observation. A session records nothing while one long command runs, so an old event is no loss. A member that does not parse (or whose
+    /// `eventId` is no ULID) reads as absent. Absent otherwise and from a service that predates the member. `RunDetail` carries it in its
+    /// `summary`.
+    // Boxed (wire-identical) like `startWhen`, so every summary grows by a pointer.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_progress"
+    )]
+    pub progress: Option<Box<RunProgress>>,
     /// Protocol 1.65.0: the engine the run is on, as the Run item stores it (`engine`). Left out for a run on the default engine, so
     /// the summary of such a run is the one every earlier client read. Absent therefore means the default engine: a run on it, a run that
     /// was stored before the Run item named an engine, or the answer of a service that predates the member. `RunDetail` carries it in its
@@ -566,6 +630,12 @@ pub struct RunSummary {
     /// carries it in its `summary`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_base_sha: Option<String>,
+    /// Protocol 1.90.0 (issue 1399): the inputs the run's start request named that a follow-up keeps (its `readRepos`, the names of its
+    /// attached files and its compute choice), as the Run item stores them; `ham continue` carries them into the new run. An empty object
+    /// for a run started without any. Absent for a run stored before the member existed and from a service that predates it, so the summary
+    /// of such a run is the one every earlier client read. `RunDetail` carries it in its `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_inputs: Option<crate::start_inputs::StartInputs>,
     /// Protocol 1.76.0 (issue 1157): how many files the run's start request listed in `uploads` (the files `ham` put into the run's own
     /// input before it started), as the Run item stores it. A retry or a resume of such a run is refused (`uploads-not-carried`), so a
     /// client can leave it before it asks. Absent for a run without uploads, for a run stored before the member existed and from a service
@@ -607,6 +677,47 @@ pub struct RunSummary {
     // Boxed (wire-identical), as `schedule`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_ref: Option<Box<ExternalRef>>,
+    /// Protocol 1.90.0 (issue 1335): the tokens of the run so far, the sum over its Turn items of the usage each reported at its end, else
+    /// the newest live figure a heartbeat of its session reported (`TurnItem::counted_usage`). Set on an `active` row of the run list that
+    /// is no probe and in the summary of an active run's detail. Absent on every other row, when no Turn item has a figure, when the read
+    /// failed or did not finish, and from a service that predates the member.
+    // Boxed (wire-identical), as `needsInput` and `startWhen`, so every summary, and the `ham` TUI message that carries one, grows by a pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Box<Usage>>,
+    /// Protocol 1.90.0 (issue 1413): why the repository part of a delivered run failed, as the Run item stores it: the step (`push` or
+    /// `pull-request`), the reason and, for `pull-request`, the branch that was pushed. The run stays `complete` with its zip. Absent for a run
+    /// whose pull request opened, for a run without a pull request by design and from a stage that predates the member. `RunDetail` carries
+    /// it in its `summary`.
+    // Boxed (wire-identical) like `schedule`, so every summary grows by a pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_problem: Option<Box<crate::delivery_problem::DeliveryProblem>>,
+}
+
+/// Protocol 1.90.0 (issue 1350): the newest event of a run's session and its age, the member `progress` of [`RunSummary`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunProgress {
+    /// The ULID of the event.
+    pub event_id: String,
+    /// Its age in whole seconds by the service's clock when it answered; 0 for a time in the future.
+    pub age_s: u64,
+}
+
+/// `deserialize_with` for [`RunSummary::progress`]: a value that is no object, does not parse as [`RunProgress`], or whose `eventId` is no
+/// ULID, reads as `None`, so a malformed member never fails the whole summary.
+pub fn lenient_progress<'de, D>(d: D) -> Result<Option<Box<RunProgress>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    // Only an object: serde would also read a struct from a list of its fields.
+    if !v.is_object() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value::<RunProgress>(v)
+        .ok()
+        .filter(|p| crate::common::is_ulid(&p.event_id))
+        .map(Box::new))
 }
 
 /// The one-line form of an open question in the run list.
@@ -646,6 +757,16 @@ pub struct InputAccepted {
     pub request_id: String,
     /// `queued`, `already-queued` or `re-queued`.
     pub state: String,
+}
+
+/// Issue 1420 (protocol 1.90.0): the pause a run waits in before a new session, as the run's summary carries it ([`RunSummary::pause`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunPause {
+    /// The session the run starts after the pause.
+    pub session: u32,
+    /// When the pause ends at the latest (RFC 3339 UTC).
+    pub ends_at: String,
 }
 
 impl RunSummary {
@@ -690,6 +811,10 @@ pub struct RunDetail {
     // summary's members (issue 1245).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<Box<RunCost>>,
+    /// Protocol 1.90.0: the people's decisions on the run's risk report, newest first; left out when the read succeeded and found
+    /// none, so such a detail is byte for byte one of 1.89.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_decisions: Option<crate::risk_decision::RiskDecisionHistory>,
 }
 
 /// A run's token cost by model and engine: the engine-reported usage of its turns
@@ -784,6 +909,11 @@ pub struct CostTotal {
     /// The part of `usd` the prompt-cache reads cost, when the stage split it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_usd: Option<f64>,
+    /// Protocol 1.90.0 (issue 1335): the row holds a run that is still working: its status is `active` and one of its Turn items counts a
+    /// live figure (`TurnItem::live_open`), so its tokens and dollars rise until its session ends. Left out when false, so an answer with no
+    /// such run is the answer of 1.89.0.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
 }
 
 /// Response to pause, resume and cancel.
@@ -825,6 +955,10 @@ pub struct CancelRecorded {
     /// run ends. Absent in the other two forms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost_after: Option<String>,
+    /// Protocol 1.90.0 (issue 1396): the controller role (a role ARN the stage names in `CONTROLLER_PRINCIPALS`) whose cancel of another
+    /// owner's run was recorded. Absent for the run owner's cancel and from a service that predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_principal_arn: Option<String>,
 }
 
 /// `GET .../events?shard=&after=`: one shard, events after the cursor in ULID order.
@@ -922,6 +1056,11 @@ pub struct DownloadUrlResponse {
     pub url: String,
     /// The presigned URL's true expiry.
     pub expires_at: String,
+    /// Protocol 1.90.0 (issue 54): when the credentials the URL was signed with expire, RFC 3339 UTC; the URL stops working then, and
+    /// `expiresAt` is never later. Left out when the signing credentials report no expiry (the Lambda environment's own, a stage without
+    /// the signer role, or one of protocol 1.89.0), so such an answer is byte for byte one of 1.89.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_expires_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -981,7 +1120,22 @@ pub enum StartCheckRule {
     AllowlistTarget,
     /// A GitHub or GitLab target, which the stage does not serve.
     Scheme,
+    /// Protocol 1.90.0 (issue 1336): the `cc:` target's `baseRef` does not exist in the repository and no `--after` run creates it; the
+    /// person names an existing branch or the run that makes it. Only a client that sends the query word [`CHECK_BASE_QUERY`] gets it.
+    BaseRef,
 }
+
+/// Protocol 1.90.0 (issue 1336): the query word of `POST /v1/direct/runs/check` with which a client says it reads the rule
+/// [`StartCheckRule::BaseRef`] (`baseRef=1`, [`CHECK_BASE_QUERY_VALUE`]). The rule has no catch-all value, so an older `ham` cannot read
+/// it: a check without the word that would get a `base-ref` reason is answered 409 [`CHECK_BASE_NEEDS_UPDATE_CODE`] with
+/// [`CHECK_BASE_NEEDS_UPDATE`], and nothing is written.
+pub const CHECK_BASE_QUERY: &str = "baseRef";
+/// The one value of [`CHECK_BASE_QUERY`].
+pub const CHECK_BASE_QUERY_VALUE: &str = "1";
+/// The code of that 409; it ends in `ham_core::update::NEEDS_UPDATE_SUFFIX`.
+pub const CHECK_BASE_NEEDS_UPDATE_CODE: &str = "base-ref-needs-update";
+/// The sentence of that 409.
+pub const CHECK_BASE_NEEDS_UPDATE: &str = "the base branch of this check does not exist and only a newer ham can read that answer; run ham update and check again";
 
 /// One reason a start would be refused for (issue 1201): the rule and the sentence the start or the repo-gateway gives, which names who acts and how.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

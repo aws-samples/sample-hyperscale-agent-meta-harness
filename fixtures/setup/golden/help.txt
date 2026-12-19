@@ -49,6 +49,10 @@ Full-setup options:
   --opencode-default-model ID|ALIAS  the model a run of the stage on OpenCode uses when the user picks none (no --model, HAMH_MODEL or
                        default_model). Use an id or short name of an OpenCode row that ham models lists, or off for OpenCode's own default
                        (Claude Sonnet 5.5). An update keeps the stage's setting unless you give this option.
+  --controller-roles ARN[,ARN]  IAM roles of the stage's account (arn:aws:iam::<account>:role/<name>, a path allowed) whose sessions may list,
+                       watch, message, cancel, continue, resume, retry and tag every run of the stage, whoever started it; each such action is
+                       recorded under the role. Separate roles with commas, or give off for none (the default). An update keeps the stage's
+                       setting unless you give this option.
 
 Later life of the system (they read or change this deployment only; --profile, --region and --account-id select it):
   --status        what is deployed, which build runs, what the last setup did, whether the client fits the stage, the research provider

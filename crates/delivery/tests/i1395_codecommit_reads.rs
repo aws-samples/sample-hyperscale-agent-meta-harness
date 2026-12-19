@@ -424,6 +424,7 @@ fn info() -> PullRequestInfo {
         destination_ref: "refs/heads/main".into(),
         merge_base: "d".repeat(40),
         merged: false,
+        open: true,
         approval_rules: vec![("rule".into(), "{}".into())],
     }
 }
@@ -472,6 +473,7 @@ impl CodeCommit for Recorder {
         self.saw(format!("GetPullRequest {pull_request_id}"))?;
         Ok(PullRequestInfo {
             merged: true,
+            open: false,
             ..info()
         })
     }
@@ -488,6 +490,9 @@ impl CodeCommit for Recorder {
     }
     async fn post_comment(&self, c: &NewComment) -> Result<(), DeliveryError> {
         self.saw(format!("PostCommentForPullRequest {c:?}"))
+    }
+    async fn close_pull_request(&self, pull_request_id: &str) -> Result<(), DeliveryError> {
+        self.saw(format!("UpdatePullRequestStatus {pull_request_id} CLOSED"))
     }
 }
 
@@ -528,6 +533,40 @@ async fn i1395_every_other_codecommit_call_passes_through_once_with_its_argument
         assert_eq!(every_other_call(&api).await, want, "throttled {throttled}");
         assert_eq!(api.inner().calls(), direct.calls(), "throttled {throttled}");
         assert_eq!(api.inner().calls().len(), 7);
+        assert!(t.pauses().is_empty());
+        assert!(t.lines().is_empty());
+    }
+}
+
+/// Issue 1403 adds `close_pull_request` (UpdatePullRequestStatus) to the trait: it passes through once, unchanged, as every call but
+/// GetRepository does, with no try of its own and no log line.
+#[tokio::test]
+async fn i1395_close_pull_request_passes_through_once_with_its_argument_and_its_answer() {
+    for throttled in [false, true] {
+        let direct = Recorder {
+            throttled,
+            ..Recorder::default()
+        };
+        let want = format!("{:?}", direct.close_pull_request("7").await);
+        let t = Time::new(Duration::ZERO);
+        let api = reads(
+            Recorder {
+                throttled,
+                ..Recorder::default()
+            },
+            Tries::STANDARD,
+            &t,
+        );
+        assert_eq!(
+            format!("{:?}", api.close_pull_request("7").await),
+            want,
+            "throttled {throttled}"
+        );
+        assert_eq!(api.inner().calls(), direct.calls(), "throttled {throttled}");
+        assert_eq!(
+            api.inner().calls(),
+            vec!["UpdatePullRequestStatus 7 CLOSED".to_string()]
+        );
         assert!(t.pauses().is_empty());
         assert!(t.lines().is_empty());
     }
@@ -612,6 +651,9 @@ impl CodeCommit for FirstThrottled {
     async fn post_comment(&self, c: &NewComment) -> Result<(), DeliveryError> {
         self.inner.post_comment(c).await
     }
+    async fn close_pull_request(&self, pull_request_id: &str) -> Result<(), DeliveryError> {
+        self.inner.close_pull_request(pull_request_id).await
+    }
 }
 
 #[tokio::test]
@@ -659,6 +701,7 @@ async fn i1395_a_stage_with_8_reads_whose_first_get_repository_is_throttled_is_s
         gitleaks_bin: common_gitleaks_bin(),
         clock: || 1_790_337_600,
         repo_names: Default::default(),
+        throttle: Default::default(),
     };
     let req = StageRequest {
         required_base_sha: None,

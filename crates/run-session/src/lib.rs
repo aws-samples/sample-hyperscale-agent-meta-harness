@@ -7,6 +7,8 @@
 //! | --- | --- |
 //! | [`prepare`](ops::Op::Prepare) | reads the run and its stored request, refuses what can never run, builds the repository-gateway payloads |
 //! | [`next-slice`](ops::Op::NextSlice) | decides how the slice that ended ended and whether another follows: stops its machine, plans the next slice from the best head it left |
+//! | [`pause-wait`](ops::Op::PauseWait) | stores the task token and the pause id of the run machine's callback wait `PauseCheck` on the Run item, only while no cancel is recorded, and returns: the pause before a new session holds no Lambda (issue 1420, [`pause`]) |
+//! | [`pause-check`](ops::Op::PauseCheck) | the pause of the definition before: waits part of it in steps of at most 30 s with the run's cancel check after each, for an execution that started on that definition (issue 1420, [`pause`]) |
 //! | [`plan-delivery`](ops::Op::PlanDelivery) | picks the head (the final bundle, else the last snapshot), the outcome and its label; builds the validate, pull request and package payloads |
 //! | [`finalize`](ops::Op::Finalize) | publishes the delivery events, moves the run to `complete`, stops the session (and deletes an Instances session's provider session) |
 //! | [`plan-repair`](ops::Op::PlanRepair) | after a validation refused for secret findings alone, plans the run's one repair session, whose first prompt names the findings; otherwise answers no repair |
@@ -36,16 +38,21 @@ pub mod index;
 pub mod lambda;
 pub mod name_run;
 pub mod ops;
+pub mod pause;
 pub mod pinned;
 pub mod plan_delivery;
+pub mod planning_wait;
 pub mod ports;
 pub mod prepare;
 pub mod recover;
 pub mod repair;
+pub mod report_session;
 pub mod risk_model;
 pub mod run_ended;
 pub mod series;
 pub mod slices;
+pub mod stage_reads;
+pub mod stage_values;
 pub mod start_session;
 pub mod tag_run;
 pub mod text;

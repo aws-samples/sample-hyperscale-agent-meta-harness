@@ -83,7 +83,7 @@ async fn a_direct_run_that_reported_done_prints_the_label_on_the_card_and_the_la
     let done = watch(
         &api(&fake),
         &run,
-        &opts(Some(dir), false),
+        &opts(Some(dir.clone()), false),
         &mut out,
         &mut err,
     )
@@ -121,7 +121,7 @@ async fn the_json_watch_carries_the_label_and_the_exit_code_and_no_evidence_obje
     let done = watch(
         &api(&fake),
         &run,
-        &opts(Some(dir), true),
+        &opts(Some(dir.clone()), true),
         &mut out,
         &mut err,
     )
@@ -159,7 +159,7 @@ async fn every_stop_in_the_table_ends_complete_prints_its_own_label_and_exits_0(
         let done = watch(
             &api(&fake),
             &run,
-            &opts(Some(dir), false),
+            &opts(Some(dir.clone()), false),
             &mut out,
             &mut err,
         )
@@ -274,7 +274,7 @@ async fn the_card_the_last_status_line_and_the_json_name_the_model() {
     watch(
         &api(&fake),
         &run2,
-        &opts(Some(dir), true),
+        &opts(Some(dir.clone()), true),
         &mut out,
         &mut err,
     )
@@ -311,7 +311,7 @@ async fn the_card_the_json_and_pull_show_the_tokens_and_cost_the_stage_reported(
     watch(
         &api(&fake),
         &run,
-        &opts(Some(dir), false),
+        &opts(Some(dir.clone()), false),
         &mut out,
         &mut err,
     )
@@ -324,11 +324,12 @@ async fn the_card_the_json_and_pull_show_the_tokens_and_cost_the_stage_reported(
         "{text}"
     );
 
+    let downloads = support::scratch("direct-card-usage-json");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     watch(
         &api(&fake),
         &run,
-        &opts(Some(support::scratch("direct-card-usage-json")), true),
+        &opts(Some(downloads.clone()), true),
         &mut out,
         &mut err,
     )
@@ -364,7 +365,7 @@ async fn a_direct_run_with_no_reported_usage_prints_no_tokens_line_and_no_json_m
     watch(
         &api(&fake),
         &run,
-        &opts(Some(dir), false),
+        &opts(Some(dir.clone()), false),
         &mut out,
         &mut err,
     )
@@ -374,11 +375,12 @@ async fn a_direct_run_with_no_reported_usage_prints_no_tokens_line_and_no_json_m
     assert!(!text.contains("Tokens") && !text.contains("USD"), "{text}");
     assert!(text.contains("Outcome   Cline stopped: no output for the silence limit"));
 
+    let downloads = support::scratch("direct-card-no-usage-json");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     watch(
         &api(&fake),
         &run,
-        &opts(Some(support::scratch("direct-card-no-usage-json")), true),
+        &opts(Some(downloads.clone()), true),
         &mut out,
         &mut err,
     )
@@ -402,7 +404,7 @@ async fn a_direct_run_with_no_reported_usage_prints_no_tokens_line_and_no_json_m
 // ---- the binary -----------------------------------------------------------------------------------------------------------
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
     downloads: PathBuf,
 }
 
@@ -581,7 +583,7 @@ async fn a_run_that_switched_models_prints_where_it_ended_and_keeps_the_harness_
     watch(
         &api(&fake),
         &run2,
-        &opts(Some(dir), true),
+        &opts(Some(dir.clone()), true),
         &mut out,
         &mut err,
     )

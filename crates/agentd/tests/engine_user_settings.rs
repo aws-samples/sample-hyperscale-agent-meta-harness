@@ -869,7 +869,7 @@ fn the_typed_values_match_the_key_table_of_the_protocol() {
     // a typed value here, or a range widened on one side only, would make a member that passed the check fail at startup: this test names it first.
     assert_eq!(
         CLINE_KEYS.len(),
-        6,
+        7,
         "a new key needs a typed value in agentd"
     );
     for row in CLINE_KEYS {
@@ -919,6 +919,15 @@ fn the_typed_values_match_the_key_table_of_the_protocol() {
                     assert_eq!(s.disable_tools.len(), 1, "{tool}");
                     assert_eq!(s.disable_tools[0].name(), *tool);
                 }
+            }
+            // Issue 603: the harness tool switch is no engine setting agentd places; the tool module reads it.
+            ("harness_tools.enabled", KeyKind::FalseOnly) => {
+                let off = cfg(json!({"harness_tools": {"enabled": false}}));
+                assert!(agentd::engine::user_settings::harness_tools_off(&off));
+                assert!(UserSettings::from_checked(&off).unwrap().is_empty());
+                assert!(!agentd::engine::user_settings::harness_tools_off(&cfg(
+                    json!({})
+                )));
             }
             (path, kind) => panic!("{path} ({kind:?}) has no typed value in agentd"),
         }

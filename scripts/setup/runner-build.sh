@@ -540,9 +540,76 @@ client_file_ok() { # <key> <bytes> <sha256>: the object is in the bucket with th
   [ "$got" = "$3" ]
 }
 
+# Issue 1429: the reads of /hamh/<stage>/ parameters. Parameter Store's read throughput is shared by the account and Region, and the run sessions of a
+# busy stage can use it up while an update runs, so a read that was throttled or met a fault of the service (ssm_may_pass) is tried again after a
+# full-jitter pause from up to SSM_FIRST_PAUSE_S seconds, doubling to up to SSM_MAX_PAUSE_S; no try starts SSM_BOUND_S seconds or later after the first
+# (the pauses asked for count toward it, so the bound holds whatever `sleep` does). The bound is twice the throttled window measured during an update of
+# a stage with a few hundred active runs. Each such try prints one line on standard error that says throttled or service fault; any other failure ends
+# the read at once. The reads of the skip check (live_param: can_skip and phase_client_only) do not wait out that bound: when one fails, the build
+# deploys (or a client-only build is refused) as it did before these tries, so giving up costs one deploy. They take the same tries, ended as soon as a
+# pause would end SSM_SKIP_BOUND_S seconds or later after the first try, the backoff's own ceiling of one pause (SSM_MAX_PAUSE_S).
+SSM_FIRST_PAUSE_S=2
+SSM_MAX_PAUSE_S=60
+SSM_BOUND_S=900
+SSM_SKIP_BOUND_S=$SSM_MAX_PAUSE_S
+# The most a phase's detail holds (DETAIL_MAX of runner_state.py, which cuts it): the words of a throttled read are fitted to it.
+SSM_DETAIL_MAX=500
+
+ssm_throttled() { # <error file>: the error text of a read is a throttle
+  grep -qE 'ThrottlingException|Rate exceeded|TooManyRequestsException|RequestLimitExceeded' "$1" 2>/dev/null
+}
+
+ssm_may_pass() { # <error file>: the error text of a read is a throttle or a fault of the service (HTTP 5xx), which a later try may pass
+  ssm_throttled "$1" || grep -qE 'InternalServerError|InternalFailure|ServiceUnavailable|\(5[0-9][0-9]\)' "$1" 2>/dev/null
+}
+
+ssm_get() { # <parameter name> <error file> [bound in seconds, SSM_BOUND_S]: the parameter's JSON on standard output, tried again as above; the error text of the last try in the file
+  local name=$1 err=$2 bound_s=${3:-$SSM_BOUND_S} out try=0 ceiling_ms pause_ms pause waited_ms=0 elapsed_ms start=$SECONDS why
+  while :; do
+    try=$((try + 1))
+    if out=$(aws ssm get-parameter --name "$name" --output json 2>"$err"); then
+      printf '%s' "$out"
+      return 0
+    fi
+    ssm_may_pass "$err" || return 1
+    why="service fault"
+    ! ssm_throttled "$err" || why=throttled
+    ceiling_ms=$((SSM_FIRST_PAUSE_S * 1000 << (try < 11 ? try - 1 : 10)))
+    [ "$ceiling_ms" -le $((SSM_MAX_PAUSE_S * 1000)) ] || ceiling_ms=$((SSM_MAX_PAUSE_S * 1000))
+    pause_ms=$((ceiling_ms * RANDOM / 32767))
+    elapsed_ms=$(((SECONDS - start) * 1000))
+    [ "$waited_ms" -le "$elapsed_ms" ] || elapsed_ms=$waited_ms
+    if [ $((elapsed_ms + pause_ms)) -ge $((bound_s * 1000)) ]; then
+      printf 'setup-runner: %s: %s on try %d; no try is left within %d s of the first\n' "$name" "$why" "$try" "$bound_s" >&2
+      return 1
+    fi
+    printf -v pause '%d.%03d' "$((pause_ms / 1000))" "$((pause_ms % 1000))"
+    printf 'setup-runner: %s: %s on try %d; the next try in %s s\n' "$name" "$why" "$try" "$pause" >&2
+    sleep "$pause"
+    waited_ms=$((waited_ms + pause_ms))
+  done
+}
+
+ssm_failure() { # <error file> <characters before it>: the words of the outputs read that failed: the last line AWS wrote and, when the last try was throttled,
+  # the sentences that say the deploy has finished, when running the update again finishes it and the setting that raises the limits. The AWS line is cut so that the
+  # detail fits in SSM_DETAIL_MAX characters with the words before it, and the sentences stay whole (they leave room for the AWS line up to "Rate exceeded",
+  # also after the 5 more characters of the longest stage name).
+  local text words keep
+  text=$(last_nonblank "$1")
+  if ssm_throttled "$1"; then
+    printf -v words '. Still throttled at %d min; the deploy has finished and the stage runs the new release: running ./setup.sh --update again finishes the update once the throttling has eased, or after the high-throughput setting is on. /ssm/parameter-store/high-throughput-enabled (account, Region) raises its limits and is charged' \
+      $((SSM_BOUND_S / 60))
+    keep=$((SSM_DETAIL_MAX - ${2:-0} - ${#words}))
+    [ "${#text}" -le "$keep" ] || text="${text:0:keep-3}..."
+    printf '%s%s' "$text" "$words"
+  else
+    printf '%s' "$text"
+  fi
+}
+
 live_param() { # <name>: the value of /hamh/<stage>/<name> in the account (what is deployed there now); a failure and nothing when the account has none
   local out
-  out=$(aws ssm get-parameter --name "/hamh/$STAGE/$1" --output json 2>/dev/null) || return 1
+  out=$(ssm_get "/hamh/$STAGE/$1" "$WORK/live.err" "$SSM_SKIP_BOUND_S") || return 1
   printf '%s' "$out" | state json-get Parameter.Value 2>/dev/null
 }
 
@@ -574,7 +641,7 @@ stacks_complete() {
 }
 
 phase_outputs() {
-  local stack out f n=0 digest ssm
+  local stack out f n=0 digest ssm head
   OUT_FILES=()
   mkdir -p "$WORK/outputs" || fail "cannot make $WORK/outputs"
   stacks_complete after-deploy || fail "$STACK_PROBLEM"
@@ -589,8 +656,8 @@ phase_outputs() {
   done
   ENDPOINT=$(state json-get-key "hamh-$STAGE-control.V1ApiUrl" <"$WORK/outputs/control.json" 2>/dev/null) ||
     fail "the stack hamh-$STAGE-control has no V1ApiUrl output"
-  ssm=$(aws ssm get-parameter --name "/hamh/$STAGE/deployment-digest" --output json 2>"$WORK/ssm.err") ||
-    fail "cannot read /hamh/$STAGE/deployment-digest: $(last_nonblank "$WORK/ssm.err")"
+  head="cannot read /hamh/$STAGE/deployment-digest: "
+  ssm=$(ssm_get "/hamh/$STAGE/deployment-digest" "$WORK/ssm.err") || fail "$head$(ssm_failure "$WORK/ssm.err" "${#head}")"
   digest=$(printf '%s' "$ssm" | state json-get Parameter.Value) || fail "/hamh/$STAGE/deployment-digest holds no value"
   DEPLOY_DIGEST12=$(printf '%s' "$digest" | cut -c1-12)
   DETAIL="$n stacks, endpoint $ENDPOINT"
@@ -661,16 +728,26 @@ can_skip() { # <phase>: 0 when an earlier build finished it and the account show
 # phase_client_only: the stage already runs this commit (SETUP_CLIENT_ONLY=1, CONTRACT C7). The account must say so as the skip of a deploy needs it: this source tree, this
 # account file and every stack complete. Then the deploy is recorded as skipped and no stack changes; gomod and scanner-rules run as in every build (each leaves a store or a
 # version that is already there as it is, and finishes one that an earlier build left unfinished). Otherwise the build is refused before any change: setup.sh decided from the
-# record of the stage, and the account says something else.
+# record of the stage, and the account says something else. Issue 1429: when a read of the account gave up on a throttle (live_param, SSM_SKIP_BOUND_S) and nothing
+# else it read says the stage differs, the account said nothing either way: the refusal (reason=throttled wait=yes) names that read and says to wait or turn the
+# high-throughput setting on, because a deploy (--force-deploy) would meet the same throttle under the load that caused it.
 phase_client_only() {
-  local tree current config
+  local tree current config t_tree="" t_config="" throttled=""
   CUR_PHASE=deploy
   PHASE_START=$SECONDS
   say "phase deploy: client only"
   tree=$(source_tree) || tree=""
-  current=$(live_param deployed-source-tree) || current=""
-  config=$(live_param deployment-config-digest) || config=""
+  current=$(live_param deployed-source-tree) || { current=""; ! ssm_throttled "$WORK/live.err" || t_tree=1; }
+  config=$(live_param deployment-config-digest) || { config=""; ! ssm_throttled "$WORK/live.err" || t_config=1; }
+  [ -z "$t_tree" ] || throttled="/hamh/$STAGE/deployed-source-tree"
+  [ -z "$t_config" ] || throttled="${throttled:+$throttled and }/hamh/$STAGE/deployment-config-digest"
+  if [ -n "$throttled" ] && [ -n "$tree" ] && { [ -n "$t_tree" ] || [ "$current" = "$tree" ]; } &&
+    { [ -n "$t_config" ] || [ "$config" = "$SETUP_CONFIG_SHA256" ]; } && stacks_complete; then
+    fail_run refused "reason=throttled wait=yes stage=unchanged :: Parameter Store still throttled the read of $throttled after ${SSM_SKIP_BOUND_S} s of tries, so the account did not say whether the stage runs this source tree and account file. Wait until the throttling has eased, or turn on the high-throughput setting /ssm/parameter-store/high-throughput-enabled of this account and Region (higher limits, charged), then run ./setup.sh --update again."
+  fi
   if [ -z "$tree" ] || [ "$current" != "$tree" ] || [ "$config" != "$SETUP_CONFIG_SHA256" ] || ! stacks_complete; then
+    # Issue 1429: a tree read that gave up on a throttle says nothing about the stage's tree: it is unknown, not none.
+    [ -z "$t_tree" ] || current="unknown (throttled)"
     fail_run refused "reason=not-deployed wait=no stage=unchanged :: The stage does not run this source tree and account file (deployed-source-tree ${current:-none}, this tree ${tree:-unknown}${STACK_PROBLEM:+; $STACK_PROBLEM}), so the client alone would not match it. Run ./setup.sh --update --force-deploy to deploy it."
   fi
   # The stage runs this source tree, and a release that changes no file the stage runs still has its own VERSION. The label of the release is written alone

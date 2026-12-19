@@ -14,7 +14,7 @@
 //! - T0b, [`skills_as_rules`]: each skill body, frontmatter removed, as an always-on rule `2n-lifecycle-<step>.md` (for measuring the pack
 //!   before real skills; about 2,000 to 3,500 more tokens on every turn).
 //! - T1, [`skills`]: the skills as the `skills` member of the start request, which agentd writes beside the rules.
-//! - T2, [`files`]: the pack copied into a repository (`ham lifecycle init`).
+//! - T2, [`files`]: the pack copied into a repository (`ham lifecycle init`); [`repo_files`] adds the shipped lint for `run.dox = hard`.
 //!
 //! An install is brought up to date by `ham rules init`: a file in the user's own folders that equals an earlier text of the same pack
 //! path (`lifecycle/pack.history.json`, [`History`]) was never edited and is replaced; every other file is the user's and is kept. A
@@ -23,7 +23,7 @@
 //! and the nudge file (`continue.md`;
 //! `assets/default-continue.history.json`, [`refresh_default_continue`]; issue 1301).
 
-use crate::config::LifecycleFlow;
+use crate::config::{DoxMode, LifecycleFlow};
 use crate::rules::{self, RuleError, rule_file, validate_rule};
 use harness_protocol::api::v1::RuleFile;
 use harness_protocol::direct::{Skill, SkillFile};
@@ -44,6 +44,16 @@ pub const CONTRACT: &str = include_str!("../assets/lifecycle-rules.md");
 pub const CONTRACT_FULL: &str = include_str!("../assets/lifecycle-rules-full.md");
 /// The `quick` text of the contract: the quick path alone.
 pub const CONTRACT_QUICK: &str = include_str!("../assets/lifecycle-rules-quick.md");
+/// The skill and the file of the DOX starter: `references/dox-root.md` of `lifecycle-delivery`, the text the harness writes as the root
+/// `AGENTS.md` of a run's repository. The pack holds the `on` text; [`DOX_ROOT_OFF`] and [`DOX_ROOT_HARD`] are the other two values of `run.dox`.
+pub const DOX_SKILL: &str = "lifecycle-delivery";
+pub const DOX_ROOT_FILE: &str = "references/dox-root.md";
+/// The shipped DOX lint of `run.dox = hard` (standard library Python), in the same skill: the hard starter names its copy `scripts/dox_lint.py`.
+pub const DOX_LINT_FILE: &str = "references/dox_lint.py";
+/// The `off` starter: its first line is `DOX off`, so the harness writes no root file and the delivery skill writes no DOX docs.
+pub const DOX_ROOT_OFF: &str = include_str!("../assets/dox-root-off.md");
+/// The `hard` starter: the pack's starter with a `## Verification` section that names the shipped lint `scripts/dox_lint.py`.
+pub const DOX_ROOT_HARD: &str = include_str!("../assets/dox-root-hard.md");
 /// `lifecycle/pack.lock.json`: the pack's version and the SHA-256 of each file.
 pub const LOCK: &str = include_str!("../../../lifecycle/pack.lock.json");
 /// `lifecycle/pack.history.json`: for each pack path, the SHA-256 of every earlier text and the last pack version whose lock held it. It sits
@@ -80,22 +90,37 @@ macro_rules! pack_file {
     };
 }
 
-/// Every file of the pack, in path order.
-pub const FILES: &[PackFile] = &[
-    pack_file!(".agents/skills/lifecycle-adr/SKILL.md"),
-    pack_file!(".agents/skills/lifecycle-build-test/SKILL.md"),
-    pack_file!(".agents/skills/lifecycle-check/SKILL.md"),
-    pack_file!(".agents/skills/lifecycle-check/scripts/lifecycle_check.py"),
-    pack_file!(".agents/skills/lifecycle-check/scripts/scanner_kit.py"),
-    pack_file!(".agents/skills/lifecycle-context/SKILL.md"),
-    pack_file!(".agents/skills/lifecycle-delivery/SKILL.md"),
-    pack_file!(".agents/skills/lifecycle-delivery/references/dox-notice.md"),
-    pack_file!(".agents/skills/lifecycle-delivery/references/dox-root.md"),
-    pack_file!(".agents/skills/lifecycle-loop/SKILL.md"),
-    pack_file!(".agents/skills/lifecycle-research/SKILL.md"),
-    pack_file!(".agents/skills/lifecycle-tdd/SKILL.md"),
-    pack_file!("AGENTS.md"),
-];
+/// [`FILES`] and [`REPO_FILES`] from one list: the files before the shipped lint, the lint, and the files after it, in path order.
+macro_rules! pack_lists {
+    ([$($before:literal),* $(,)?], $lint:literal, [$($after:literal),* $(,)?]) => {
+        /// Every file of the pack, in path order: what the lock lists and [`digest`] covers.
+        pub const FILES: &[PackFile] = &[$(pack_file!($before),)* pack_file!($lint), $(pack_file!($after),)*];
+        /// The pack without the shipped lint [`DOX_LINT_FILE`], in path order: what `ham lifecycle init` copies into a repository unless
+        /// `run.dox` is `hard`, the file set of the pack before the lint.
+        pub const REPO_FILES: &[PackFile] = &[$(pack_file!($before),)* $(pack_file!($after),)*];
+    };
+}
+
+pack_lists!(
+    [
+        ".agents/skills/lifecycle-adr/SKILL.md",
+        ".agents/skills/lifecycle-build-test/SKILL.md",
+        ".agents/skills/lifecycle-check/SKILL.md",
+        ".agents/skills/lifecycle-check/scripts/lifecycle_check.py",
+        ".agents/skills/lifecycle-check/scripts/scanner_kit.py",
+        ".agents/skills/lifecycle-context/SKILL.md",
+        ".agents/skills/lifecycle-delivery/SKILL.md",
+        ".agents/skills/lifecycle-delivery/references/dox-notice.md",
+        ".agents/skills/lifecycle-delivery/references/dox-root.md",
+    ],
+    ".agents/skills/lifecycle-delivery/references/dox_lint.py",
+    [
+        ".agents/skills/lifecycle-loop/SKILL.md",
+        ".agents/skills/lifecycle-research/SKILL.md",
+        ".agents/skills/lifecycle-tdd/SKILL.md",
+        "AGENTS.md",
+    ]
+);
 
 /// The order the steps run in and the rule number each skill body gets when it is rendered as a rule (`21-lifecycle-research.md` ...). The last
 /// row is no step of the contract: `adr` is an on-call skill that an engine opens by its description, numbered after
@@ -111,9 +136,19 @@ pub const STEPS: &[(&str, u32)] = &[
     ("adr", 28),
 ];
 
-/// The pack's files in path order.
+/// The pack's files that a repository gets with the default `run.dox` (route T2), in path order: [`REPO_FILES`], every file of the pack but
+/// the shipped lint. [`FILES`] is every file.
 pub fn files() -> &'static [PackFile] {
-    FILES
+    REPO_FILES
+}
+
+/// The files `ham lifecycle init` copies into a repository for a value of `run.dox`: every file of the pack for `hard`, the
+/// pack without the shipped lint for `on` and `off`.
+pub fn repo_files(mode: DoxMode) -> &'static [PackFile] {
+    match mode {
+        DoxMode::Hard => FILES,
+        DoxMode::On | DoxMode::Off => REPO_FILES,
+    }
 }
 
 /// SHA-256 of `bytes` as lowercase hex.
@@ -158,6 +193,35 @@ pub fn contract_text(flow: LifecycleFlow) -> &'static str {
     }
 }
 
+/// The text of the DOX starter for a value of `run.dox`: a pure function of the setting (`on` is the pack's own file).
+pub fn dox_root_text(mode: DoxMode) -> &'static str {
+    match mode {
+        DoxMode::Off => DOX_ROOT_OFF,
+        DoxMode::On => pack_text(&format!("{SKILLS_DIR}/{DOX_SKILL}/{DOX_ROOT_FILE}")),
+        DoxMode::Hard => DOX_ROOT_HARD,
+    }
+}
+
+/// The bytes of the pack file `path`, empty for a path the pack does not hold.
+fn pack_text(path: &str) -> &'static str {
+    FILES
+        .iter()
+        .find(|f| f.path == path)
+        .map_or("", |f| f.content)
+}
+
+/// The skills of the pack with the DOX starter of `mode` in place of the pack's own (route T1, `run.dox`); for `hard` the delivery skill also
+/// carries the shipped lint [`DOX_LINT_FILE`], which the hard starter tells the engine to copy into the repository.
+pub fn skills_for(mode: DoxMode) -> Vec<Skill> {
+    let mut all = skills_with(mode == DoxMode::Hard);
+    for skill in all.iter_mut().filter(|s| s.name == DOX_SKILL) {
+        for file in skill.files.iter_mut().filter(|f| f.path == DOX_ROOT_FILE) {
+            *file = SkillFile::new(DOX_ROOT_FILE, dox_root_text(mode));
+        }
+    }
+    all
+}
+
 /// The contract as the user rule [`CONTRACT_RULE`] (route T0a), in its `auto` text.
 pub fn contract_rule() -> RuleFile {
     contract_rule_for(LifecycleFlow::Auto)
@@ -168,11 +232,21 @@ pub fn contract_rule_for(flow: LifecycleFlow) -> RuleFile {
     rule_file(CONTRACT_RULE, contract_text(flow))
 }
 
-/// The skills of the pack, one [`Skill`] per folder, files relative to the folder (route T1).
+/// The skills of the pack, one [`Skill`] per folder, files relative to the folder (route T1): the skills `run.dox = on` installs, so the
+/// shipped lint [`DOX_LINT_FILE`] of `hard` is not among them ([`skills_for`]).
 pub fn skills() -> Vec<Skill> {
+    skills_with(false)
+}
+
+/// The skills of the pack; with `lint`, the delivery skill also carries the shipped lint.
+fn skills_with(lint: bool) -> Vec<Skill> {
     let prefix = format!("{SKILLS_DIR}/");
+    let hard_only = format!("{SKILLS_DIR}/{DOX_SKILL}/{DOX_LINT_FILE}");
     let mut out: Vec<Skill> = Vec::new();
     for f in FILES {
+        if f.path == hard_only && !lint {
+            continue;
+        }
         let Some(rest) = f.path.strip_prefix(&prefix) else {
             continue;
         };
@@ -654,13 +728,20 @@ fn make_parents(root: &Path, rel: &Path) -> Result<(), String> {
 }
 
 /// Copies the pack into the repository folder `dir` (made if missing): `AGENTS.md` and `.agents/skills/...`, and with `kiro` the link
-/// `.kiro/skills`. A file that is already there is kept (`Same` or `KeptEdited`), never overwritten, also when it holds an earlier text of
-/// the pack: every file of a repository is the repository's. A link or a folder where a pack file belongs is an error and nothing is
-/// written through it.
+/// `.kiro/skills`. The files are those of `run.dox` in the client's `config.toml` ([`repo_files`], [`crate::config::dox_mode_in_file`]): the
+/// shipped lint only with `hard`. A file that is already there is kept (`Same` or `KeptEdited`), never overwritten, also when it holds an
+/// earlier text of the pack: every file of a repository is the repository's. A link or a folder where a pack file belongs is an error and
+/// nothing is written through it.
 pub fn install_repo(dir: &Path, kiro: bool) -> Result<RepoInstall, String> {
+    let mode = crate::config::dox_mode_in_file(&crate::envnames::os_env);
+    install_repo_for(dir, kiro, mode)
+}
+
+/// [`install_repo`] with the value of `run.dox` given; `link` asks for the link of [`install_repo`].
+pub fn install_repo_for(dir: &Path, link: bool, mode: DoxMode) -> Result<RepoInstall, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut done = Vec::new();
-    for f in files() {
+    for f in repo_files(mode) {
         let how = place_file(
             dir,
             Path::new(f.path),
@@ -670,13 +751,17 @@ pub fn install_repo(dir: &Path, kiro: bool) -> Result<RepoInstall, String> {
         )?;
         done.push((f.path.to_string(), how));
     }
-    let kiro = if kiro { Some(link_kiro(dir)?) } else { None };
-    Ok(RepoInstall { files: done, kiro })
+    let made = if link { Some(link_kiro(dir)?) } else { None };
+    Ok(RepoInstall {
+        files: done,
+        kiro: made,
+    })
 }
 
 /// Writes one file of a skill into the user's skills folder `dir` (`~/.config/ham/skills/`), as `<dir>/<skill>/<path>`. A file that is
-/// already there is kept (`Same` or `KeptEdited`) unless it holds exactly an earlier text of the same pack path ([`History::pack`]): that
-/// file was never edited and is replaced (`Updated`), atomically and with the mode it had. A missing file is written again; a link on the
+/// already there is kept (`Same` or `KeptEdited`) unless it holds exactly an earlier text of the same pack path ([`History::pack`]) or, for the
+/// DOX starter, the text of another value of `run.dox` of this pack ([`dox_root_text`]): that file was never edited and is replaced (`Updated`),
+/// atomically and with the mode it had. A missing file is written again; a link on the
 /// way (the folder `dir` itself, a skill folder, a parent) or a folder where a file belongs is an error and nothing is written through it.
 /// A file below `scripts/` is executable.
 pub fn install_skill_file(
@@ -722,6 +807,55 @@ pub fn install_skill_file_with(
     )
 }
 
+/// What [`remove_unedited_skill_file`] did with one file of the user's skills folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Removed {
+    /// There was no file.
+    Absent,
+    /// The file held exactly the pack's text of that path, or an earlier text of it ([`History::pack`]): nobody edited it, and it was removed.
+    Removed,
+    /// The file holds other bytes, or it or a folder above it inside the skills folder is a link: it is the user's and was left alone.
+    KeptEdited,
+}
+
+/// Removes the file `path` of the skill `skill` from the user's skills folder `dir` when nobody edited it: `ham rules init` with
+/// `run.dox` `on` or `off` after `hard` takes back the shipped lint [`DOX_LINT_FILE`] that only `hard` installs. A plain file whose bytes are the
+/// pack's text of that path, or an earlier text of it, is removed; any other file, a link and a file below a linked folder are kept; nothing is
+/// written and no folder is removed.
+pub fn remove_unedited_skill_file(dir: &Path, skill: &str, path: &str) -> Result<Removed, String> {
+    let pack_path = format!("{SKILLS_DIR}/{skill}/{path}");
+    let Some(pack) = FILES.iter().find(|f| f.path == pack_path) else {
+        return Err(format!("{pack_path} is no file of the pack"));
+    };
+    let rel = Path::new(skill).join(path);
+    let mut cur = dir.to_path_buf();
+    for c in std::iter::once(Component::CurDir).chain(rel.components()) {
+        if let Component::Normal(part) = c {
+            cur.push(part);
+        } else if c != Component::CurDir {
+            return Err(format!("{} is not a plain relative path", rel.display()));
+        }
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => return Ok(Removed::KeptEdited),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Removed::Absent),
+            Err(e) => return Err(format!("{}: {e}", cur.display())),
+        }
+    }
+    let meta = std::fs::symlink_metadata(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
+    if !meta.is_file() {
+        return Ok(Removed::KeptEdited);
+    }
+    let have = std::fs::read(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
+    if have != pack.content.as_bytes()
+        && History::pack().earlier_version(&pack_path, &have).is_none()
+    {
+        return Ok(Removed::KeptEdited);
+    }
+    std::fs::remove_file(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
+    Ok(Removed::Removed)
+}
+
 /// One file below `root`: its parents are made one folder at a time (a link or a file among them is an error), an existing file is compared
 /// with `content` and kept, a link or a folder where the file belongs is an error, a missing file is written. With `upgrade` (the history and
 /// the file's path in the pack) an existing file whose bytes are an earlier text of that path is replaced instead of kept.
@@ -752,6 +886,19 @@ fn place_file(
                 replace_file(&path, content)?;
                 return Ok(Installed::Updated {
                     was: was.to_string(),
+                });
+            }
+            // Issue 578: a DOX starter that holds exactly the text of another value of `run.dox` of this pack was never edited: the user
+            // changed the setting, and it is replaced as a contract rule of another flow is.
+            if let Some((_, pack_path)) = upgrade
+                && pack_path == format!("{SKILLS_DIR}/{DOX_SKILL}/{DOX_ROOT_FILE}")
+                && let Some(mode) = DoxMode::ALL
+                    .into_iter()
+                    .find(|m| dox_root_text(*m).as_bytes() == have.as_slice())
+            {
+                replace_file(&path, content)?;
+                return Ok(Installed::Updated {
+                    was: format!("{}, dox {}", version(), mode.word()),
                 });
             }
             Ok(Installed::KeptEdited)

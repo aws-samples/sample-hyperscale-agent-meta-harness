@@ -6,8 +6,8 @@
 //! changes what runs. The router decides nothing about the engine: a [`RouteOutcome::Message`] is sent as typed by the caller.
 
 use crate::command::{
-    Command, ConfigCommand, DirectArgs, EngineAction, EngineCommand, Invocation, RulesCommand,
-    TargetArg, parse_with_preview,
+    Command, ConfigCommand, DirectArgs, EngineAction, EngineCommand, FileInputs, Invocation,
+    RulesCommand, TargetArg, parse_with_file,
 };
 use crate::followup::continue_preview_tail;
 use crate::push::{default_branch, mask_userinfo};
@@ -44,7 +44,7 @@ pub struct Preview {
 pub enum RouteOutcome {
     /// Nothing to send.
     Empty,
-    /// A command the shell parser read. `argv` is what was parsed (`parse_with_preview(&argv, preview) == Ok(invocation)`).
+    /// A command the shell parser read. `argv` is what was parsed (`parse_with_file(&argv, file) == Ok(invocation)`).
     Command {
         argv: Vec<String>,
         invocation: Invocation,
@@ -245,18 +245,19 @@ pub fn route(text: &str, ctx: &RouteContext) -> RouteOutcome {
     route_with(registry::entries(), text, ctx)
 }
 
-/// [`route`] with the engines `engine.preview` of the config file turns on: a typed start line and a typed command read
-/// `--engine` as the shell does with the same list ([`parse_with_preview`]). With an empty list this is [`route`].
-pub fn route_with_preview(text: &str, ctx: &RouteContext, preview: &[String]) -> RouteOutcome {
-    route_in(registry::entries(), text, ctx, preview)
+/// [`route`] with what the config file lends the shell's parse ([`FileInputs`]): the engines of `engine.preview`, so a typed
+/// start line and a typed command read `--engine` as the shell does, and the threshold of `run.watch_no_progress_after_minutes` (issue
+/// 1350), so a typed session watch reads it as the shell does. With the default inputs this is [`route`].
+pub fn route_with_file(text: &str, ctx: &RouteContext, file: &FileInputs) -> RouteOutcome {
+    route_in(registry::entries(), text, ctx, file)
 }
 
 /// [`route`] over another table (tests use one with aliases).
 pub fn route_with(table: &[Entry], text: &str, ctx: &RouteContext) -> RouteOutcome {
-    route_in(table, text, ctx, &[])
+    route_in(table, text, ctx, &FileInputs::default())
 }
 
-fn route_in(table: &[Entry], text: &str, ctx: &RouteContext, preview: &[String]) -> RouteOutcome {
+fn route_in(table: &[Entry], text: &str, ctx: &RouteContext, preview: &FileInputs) -> RouteOutcome {
     if text.trim().is_empty() {
         return RouteOutcome::Empty;
     }
@@ -294,8 +295,8 @@ fn route_in(table: &[Entry], text: &str, ctx: &RouteContext, preview: &[String])
 }
 
 /// `ham "<prompt>" ... --direct` as the shell parses it; only a new run opens the form.
-fn start_form(words: &[String], preview: &[String]) -> RouteOutcome {
-    match parse_with_preview(words, preview) {
+fn start_form(words: &[String], preview: &FileInputs) -> RouteOutcome {
+    match parse_with_file(words, preview) {
         // Issue 1331: a prompt from a file or standard input is a shell's; the box has neither to read.
         Ok(Invocation {
             command: Command::StartDirect(args) | Command::CheckStart(args),
@@ -420,7 +421,7 @@ fn word_outcome(
     body: &str,
     slash: bool,
     ctx: &RouteContext,
-    preview: &[String],
+    preview: &FileInputs,
 ) -> RouteOutcome {
     let focus = ctx.focused_run.as_deref();
     let Some(entry) = registry::find_in(table, word) else {
@@ -572,7 +573,7 @@ fn run_option(rest: &str) -> Option<&str> {
 
 /// Issue 1315: `/tag --run <id> <words>`, the shell's `ham tag <id> <words>`: the words are split like a shell's, so a removal `-kind:value`
 /// stays a word of the edit, and the line goes through the parser with its preview.
-fn tag_on_run(entry: &Entry, after: &str, tainted: bool, preview: &[String]) -> RouteOutcome {
+fn tag_on_run(entry: &Entry, after: &str, tainted: bool, preview: &FileInputs) -> RouteOutcome {
     let line = match one_line(after) {
         Ok(line) => line,
         Err(reason) => return refuse(reason),
@@ -600,7 +601,7 @@ fn text_command(
     rest: &str,
     focus: Option<&str>,
     tainted: bool,
-    preview: &[String],
+    preview: &FileInputs,
 ) -> RouteOutcome {
     let mut s = after_separator(rest);
     let mut run: Option<String> = None;
@@ -671,7 +672,7 @@ pub fn prepare_text(
     payload: &str,
     tainted: bool,
 ) -> RouteOutcome {
-    prepare_text_in(name, run, lead, payload, tainted, &[])
+    prepare_text_in(name, run, lead, payload, tainted, &FileInputs::default())
 }
 
 fn prepare_text_in(
@@ -680,7 +681,7 @@ fn prepare_text_in(
     lead: &[String],
     payload: &str,
     tainted: bool,
-    preview: &[String],
+    preview: &FileInputs,
 ) -> RouteOutcome {
     let Some(entry) = registry::subcommand(name).filter(|e| e.text != TextArg::None) else {
         return refuse(format!("{name} takes no text"));
@@ -709,7 +710,7 @@ fn command_outcome(
     argv: Vec<String>,
     may_ask: bool,
     tainted: bool,
-    preview: &[String],
+    preview: &FileInputs,
 ) -> RouteOutcome {
     // One argument the box can ask for: `push` without its URL, when the run id is known.
     if may_ask
@@ -723,7 +724,7 @@ fn command_outcome(
             class: entry.class(),
         };
     }
-    match parse_with_preview(&argv, preview) {
+    match parse_with_file(&argv, preview) {
         Err(e) => refuse(e.to_string()),
         // Issue 1331: a follow-up whose prompt comes from a file or standard input is a shell's, as a start of one is.
         Ok(Invocation {
@@ -774,6 +775,7 @@ fn run_id_of(command: &Command) -> Option<&str> {
         | Command::Push { run_id, .. }
         | Command::Link { run_id }
         | Command::Tag { run_id, .. }
+        | Command::Risk(crate::command::RiskCommand::Record { run_id, .. })
         | Command::MessageStatus { run_id }
         | Command::Say { run_id, .. }
         | Command::NewSession { run_id, .. }
@@ -790,7 +792,9 @@ pub fn prepare_argv(argv: &[String], tainted: bool) -> RouteOutcome {
         return refuse("There is no command to run.");
     };
     match registry::subcommand(first) {
-        Some(entry) => command_outcome(entry, argv.to_vec(), false, tainted, &[]),
+        Some(entry) => {
+            command_outcome(entry, argv.to_vec(), false, tainted, &FileInputs::default())
+        }
         None => refuse(registry::no_command_text(registry::entries(), first)),
     }
 }
@@ -809,7 +813,7 @@ pub fn complete(argv: &[String], value: &str) -> RouteOutcome {
     }
     let mut full = argv.to_vec();
     full.push(value.to_string());
-    command_outcome(entry, full, false, false, &[])
+    command_outcome(entry, full, false, false, &FileInputs::default())
 }
 
 /// `text` cut to `max` characters with an ellipsis, on one line.

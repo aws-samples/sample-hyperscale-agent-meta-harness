@@ -33,7 +33,7 @@ const ARGS: &str = "configure export-credentials --profile my-sso --format proce
 const LATER: &str = "2099-01-01T00:00:00+00:00";
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
     config: PathBuf,
     state: PathBuf,
     cache: PathBuf,

@@ -34,8 +34,8 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 /// The rules of this op and of its record, named in every record; a change of the prompt, the schema or a bound raises the number.
-/// `risk-model/2`: the claim words of the evidence, the paths bound of the user turn and the cited paths in their shown form.
-/// `risk-model/3`: a cited path is judged against the change before a claim word in it is masked (review of run D762fixb).
+/// `risk-model/2`: the claim words of the evidence, the paths bound of the user turn and the cited paths in their shown form. `risk-model/3`:
+/// a cited path is judged against the change before a claim word in it is masked.
 pub const EVALUATOR: &str = "risk-model/3";
 /// `schemaVersion` of `risk-model.json`.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -313,7 +313,7 @@ fn strings(v: &Value, max: usize, chars: usize) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What the record keeps for a cited path that holds a claim word (review of run D762fixb, finding 3): the path is judged against the
+/// What the record keeps for a cited path that holds a claim word: the path is judged against the
 /// change as it is, and only then masked, so it is still counted and an unknown one still leaves its entry unsupported.
 pub const MASKED_PATH: &str = "(a path the record does not repeat)";
 
@@ -413,7 +413,7 @@ pub fn judge(text: &str, paths: &ChangedPaths) -> Judged {
             let (evidence, claimed) =
                 strings_without_claims(&e["evidence"], MAX_EVIDENCE, MAX_EVIDENCE_CHARS);
             // The cited paths are read without the claim filter and judged first; a path that holds a claim word is masked in what the
-            // record keeps only after that (review of run D762fixb, finding 3).
+            // record keeps only after that.
             let cited = strings(&e["paths"], MAX_ENTRY_PATHS, 1024);
             let unknown: Vec<&String> = cited.iter().filter(|p| !paths.holds(p)).collect();
             let why = if score.is_none() {

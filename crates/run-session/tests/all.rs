@@ -87,7 +87,29 @@ mod compute_choice;
 
 mod container_choice;
 
+mod d1395bfix_history_budget;
+
+mod d1395bfix_planning_wait;
+
+mod d1395bfixfix_planning_wait;
+
+mod d1395bfixfixfix_planning_wait;
+
+mod d1395bfixfixfix_wait_reason_drop;
+
 mod d762fix_risk_model;
+
+mod d1402fix_failed_starts;
+
+mod d1402fixfix_pause_check;
+
+mod d1402fixfixfix_pause_callback;
+
+mod d1402fixfixfixfix_review;
+
+mod d1402fixfixfixfix_run_labels;
+
+mod d1402fix5_review;
 
 mod deliver;
 
@@ -175,9 +197,21 @@ mod i1286_no_end_record;
 
 mod i1319_workflow_files_plan;
 
+mod i864c3p3_held_back_card;
+
 mod i1324_unfinished_claim_reason;
 
 mod i1339_repair_time;
+
+mod i1339b_report_session;
+
+mod d1339rfix_repair_report_session;
+
+mod d1339rfix_report_session_reason;
+
+mod i1350_artifact_ready;
+
+mod i1354_check_wait_copy;
 
 mod i1355_run_silence;
 
@@ -193,6 +227,10 @@ mod i1362_ended_on_index;
 
 mod i1384_loaded_route_delivery;
 
+mod i1395b_planning_wait;
+
+mod i1395b_wait_reason_write;
+
 mod i1365_required_base;
 
 mod i1383_older_definition;
@@ -200,6 +238,8 @@ mod i1383_older_definition;
 mod i1404_invocation_refusal;
 
 mod i1404_refusal_rule;
+
+mod i1402_lost_sessions;
 
 mod i277v_chain;
 
@@ -210,6 +250,8 @@ mod i577_tag_retry;
 mod i683b_pr_minutes;
 
 mod i762_risk_model;
+
+mod i864r1_read_back_version;
 
 mod i906_detail_words;
 
@@ -266,3 +308,15 @@ mod test_report;
 mod words;
 
 mod i1390_goal_open_stalled;
+
+mod i1413_delivery_problem;
+
+mod i1428_disk_refused_label;
+
+mod i1429_stage_reads;
+
+mod i1436_stage_values;
+
+mod i864n5_unseen_last_session;
+
+mod i616_command_window_waits;

@@ -8,6 +8,9 @@ use harness_protocol::goal::GoalStatus;
 
 pub const ERROR: i32 = 1;
 pub const USAGE: i32 = 2;
+/// Issue 1350: `ham watch --session <name> --until <kinds>` printed a blocker of a kind it was not told to wait for (a quiet session, a
+/// paused, stalled, blocked or stopped run, a question): the coordinator acts on it before it waits again.
+pub const TROUBLE: i32 = 3;
 
 pub fn exit_code(status: Option<GoalStatus>) -> i32 {
     match status {

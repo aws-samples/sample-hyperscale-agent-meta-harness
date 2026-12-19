@@ -25,6 +25,15 @@ fn samples() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
         ("runs", vec![vec![], vec!["--probes"]]),
         // Issue 1262: the list reads; `--download` writes one file.
         ("decisions", vec![vec![], vec!["--download", "open.md"]]),
+        // Issue 763: a decision recorded on the stage; the calibration reads.
+        (
+            "risk",
+            vec![
+                vec!["record", RUN, "accept"],
+                vec!["record", RUN, "override", "--reason", "a protected flow"],
+                vec!["calibration"],
+            ],
+        ),
         // Issue 21: the totals read.
         (
             "costs",

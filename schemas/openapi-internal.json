@@ -48,6 +48,57 @@
         ],
         "type": "string"
       },
+      "CheckOutcome": {
+        "description": "Protocol 1.90.0 (issue 1354): the outcome of a check round.",
+        "enum": [
+          "passed",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "CheckResult": {
+        "description": "Protocol 1.90.0 (issue 1354): the result of one check round on one head of a run, as its owner sends it in a message. The product runs\nno round: the owner (a coordinator outside the session) runs it on the head the run named and sends the result back. A reader ignores\nmembers it does not know; control-api refuses them on a send.",
+        "properties": {
+          "failingTests": {
+            "description": "The ids of the tests that failed, as the round names them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "headSha": {
+            "description": "The exact head the round checked: 40 lowercase hex characters.",
+            "type": "string"
+          },
+          "logRefs": {
+            "description": "References to the round's private logs, for the owner. They never reach a prompt or an event.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CheckOutcome"
+          },
+          "roundId": {
+            "description": "The round's own id, opaque: compared byte for byte, never parsed.",
+            "type": "string"
+          },
+          "uncoveredLines": {
+            "description": "The changed lines no test covered: a repository-relative path, then `:N` or `:A-B`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "roundId",
+          "headSha",
+          "outcome"
+        ],
+        "type": "object"
+      },
       "ClaimRefusal": {
         "description": "Why the server would not hand out a message.",
         "oneOf": [
@@ -194,10 +245,43 @@
             "minimum": 0,
             "type": "integer"
           },
+          "check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1354): the check result the message carries; absent for every other message."
+          },
           "epochNo": {
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "fetchBranch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StagedMessageBranch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1393): the branch the repo-gateway staged for the message; agentd fetches it into the session's clone as\n`origin/<branch>` before it sends the text. Left out for a message that brings in none."
+          },
+          "fetchStage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageFetchStage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1393): the stage of the message's branch; agentd reads the object at its key\n([`stage_object_of`]) and fetches a bundle into the clone, or says the failure in one sentence before the text. Left out for a message\nthat brings in none."
           },
           "messageId": {
             "type": "string"
@@ -681,6 +765,26 @@
         ],
         "type": "object"
       },
+      "FetchStageState": {
+        "description": "Protocol 1.90.0 (issue 1393): where the stage of a message's branch stands. control-api stores a message that\nbrings in a branch with its stage `pending` and answers at once; the repo-gateway stages it off the request path.",
+        "oneOf": [
+          {
+            "const": "pending",
+            "description": "The repo-gateway was asked to stage the branch and has not written the object at the key yet (as far as the store knows).",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "The bundle is at the key.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The stage failed; `detail` says why. The message's text is still delivered, with one sentence that names the error.",
+            "type": "string"
+          }
+        ]
+      },
       "HeartbeatRequest": {
         "properties": {
           "agentId": {
@@ -700,6 +804,17 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1335): the open turn's usage so far as this session counts it, the same shape as [`TurnCompleteRequest::usage`].\nA worker sends it on every plain heartbeat once the session has a figure, the same figure again when it did not change, never on the\nsession's first heartbeat and never on the notice of an end. worker-api keeps it as the Turn item's `liveUsage`. Absent is the\nheartbeat as it always was: a session with no figure yet, a worker of an earlier release and a worker with the switch off. A\nworker-api of an earlier release ignores the member."
           }
         },
         "required": [
@@ -849,7 +964,7 @@
             "type": "string"
           },
           "manifestSha256": {
-            "description": "SHA-256 of the manifest's canonical bytes ([`ItemManifest::sha256`]): the item's index hash.",
+            "description": "SHA-256 of the manifest's canonical bytes without the files' `normSha256` ([`ItemManifest::sha256`]): the item's index hash.",
             "type": "string"
           },
           "origin": {
@@ -996,6 +1111,35 @@
         ],
         "type": "object"
       },
+      "MessageFetchStage": {
+        "description": "Protocol 1.90.0 (issue 1393): the stage of the branch a message brings in ([`SendMessageRequest::fetch_branch`]),\nas control-api stores it with the message: the branch, the key the repo-gateway writes (`runs/<run>/input/fetch/m-<messageId>.bundle`)\nand the state. The repo-gateway writes at that key a git bundle (ready) or a text that starts [`MESSAGE_STAGE_FAILED_HEAD`]\n([`stage_failure_text`]); agentd reads the object when it takes the message ([`stage_object_of`]). The stored message\n([`MessageItem::fetch_stage`]), the claim ([`ClaimedMessage::fetch_stage`]), the owner's view ([`MessageView::fetch_stage`]) and the\nsend's answer ([`SendMessageResponse::fetch_stage`]) carry it, each leaving it out for a message without a branch.",
+        "properties": {
+          "branch": {
+            "description": "The branch as the user wrote it.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Why the stage failed (one sentence); left out otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "`runs/<run>/input/fetch/m-<messageId>.bundle`.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FetchStageState"
+          }
+        },
+        "required": [
+          "branch",
+          "key",
+          "state"
+        ],
+        "type": "object"
+      },
       "MessageMode": {
         "description": "When a message is delivered.",
         "oneOf": [
@@ -1133,6 +1277,42 @@
             "required": [
               "kind",
               "detail"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Protocol 1.90.0 (issue 1354): agentd took a message that carries a check result and sent no prompt (a passed result, or one for\nanother head than the run holds for): `dispatching` becomes `delivered`, with no `deliveredTurn` and no `detail`. Only the incarnation\nthat holds the claim may post it, with the claim's attempt. A worker-api built before 1.90.0 refuses the word (400).",
+            "properties": {
+              "kind": {
+                "const": "check-taken",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Protocol 1.90.0 (issue 1393): what became of the branch a message brings in ([`MessageFetchStage`]), told by the incarnation that holds the\nclaim, with the claim's attempt, while it delivers the message: `ready` when it placed the bundle in the session's clone, `failed` with the\nreason (`detail`, cut to [`MAX_DETAIL_CHARS`]) when it read the repo-gateway's failure text. The stored stage\nof that message moves from `pending` to that state, and the owner's view and the answer of `ham say` show it. `pending` is no result and\nis refused with `bad-input` (400); a message that has no stage is refused as a bad transition (409); a stage that has a result already is\nanswered without a write, the first result being the one kept. A worker-api built before 1.90.0 refuses the word (400) and the stage\nstays as it was.",
+            "properties": {
+              "detail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "fetch-staged",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/FetchStageState"
+              }
+            },
+            "required": [
+              "kind",
+              "state"
             ],
             "type": "object"
           }
@@ -2239,6 +2419,44 @@
         ],
         "type": "object"
       },
+      "StagedMessageBranch": {
+        "description": "Protocol 1.90.0 (issue 1393): the branch the repo-gateway staged for a message ([`SendMessageRequest::fetch_branch`]): the bundle\n`runs/<run>/input/fetch/m-<messageId>.bundle` names it at `refs/hamh/fetch/m-<messageId>` ([`message_fetch_ref`]). The stored message\n([`MessageItem::fetch_branch`]), the claim ([`ClaimedMessage::fetch_branch`]) and the answer of the send\n([`SendMessageResponse::fetch_branch`]) carry it.",
+        "properties": {
+          "branch": {
+            "description": "The branch as the session sees it under `refs/remotes/origin/` (the name without `refs/heads/`).",
+            "type": "string"
+          },
+          "key": {
+            "description": "`runs/<run>/input/fetch/m-<messageId>.bundle`.",
+            "type": "string"
+          },
+          "ref": {
+            "description": "The full ref that was fetched (`refs/heads/<branch>`).",
+            "type": "string"
+          },
+          "sha": {
+            "description": "The commit of that ref when it was staged.",
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "sizeBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "branch",
+          "ref",
+          "sha",
+          "key",
+          "sizeBytes",
+          "sha256"
+        ],
+        "type": "object"
+      },
       "TimeRange": {
         "description": "A search restricted to recent pages.",
         "enum": [
@@ -2366,6 +2584,13 @@
           "refusedTruncated": {
             "description": "`refused` left kinds out or shortened a field.",
             "type": "boolean"
+          },
+          "reportOwed": {
+            "description": "Protocol 1.90.0 (issue 1339): `true` when the session had too little of its own time left for the clean-checkout test report and its\ninvocation said the run has time for a report session after it (`slice.reportSessionOk`). agentd stored no report, and the service starts one more session of the\nrun whose only work is that report (`DirectSlice.reportOnly`). Absent for every other end, so an agentd that predates the member is\nread as a session that made its report or skipped it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "reverted": {
             "description": "Repository paths the engine changed outside the role's write globs, which agentd restored\nbefore the commit;\nbuild outputs of the role's own commands are not listed. At most [`MAX_REVERTED_PATHS`],\neach at most [`MAX_REVERTED_PATH_CHARS`] characters ([`cap_reverted`]); absent when none.",
@@ -2537,7 +2762,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness internal API",
-    "version": "1.89.0"
+    "version": "1.90.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

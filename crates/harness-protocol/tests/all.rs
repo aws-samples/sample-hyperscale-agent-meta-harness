@@ -101,6 +101,12 @@ mod creds_binding;
 
 mod d1293fix_review_goal_line;
 
+mod d1399fix_start_inputs_bound;
+
+mod d1399fixfix_start_inputs_words;
+
+mod d1402fixfixfix_pause_members;
+
 mod d567afix_refused_storage_writes;
 
 mod direct_label_for;
@@ -199,6 +205,18 @@ mod i1296_stop_words;
 
 mod i1319_workflow_files_member;
 
+mod i1336_base_ref_rule;
+
+mod i1339b_report_session_wire;
+
+mod d1339rfix_report_session_ok_wire;
+
+mod i1335_live_usage_wire;
+
+mod i1350_progress;
+
+mod i1354_check_result;
+
 mod i1355_run_silence_member;
 
 mod i1365_required_base_member;
@@ -207,17 +225,45 @@ mod i1404_codex_model_ids;
 
 mod i1401_unittest_dirs;
 
+mod i1378_message_before_review_doc;
+
+mod i1393_message_fetch_branch;
+
+mod i1393_message_fetch_stage;
+
+mod i1399_start_inputs_member;
+
+mod i1396_acting_principal;
+
+mod i1400_allow_attached_secrets_member;
+
+mod i1413_delivery_problem;
+
 mod i277v_other_vendor_members;
 
 mod i308_heartbeat_tail;
 
+mod i431_manifest_norm_hash;
+
+mod i439_placed_attachments;
+
 mod i524g_codex_labels;
+
+mod i54_download_credential_expiry;
 
 mod i567_week_raise;
 
 mod i602_code_search_spellings;
 
+mod i616_command_window_member;
+
+mod i603_harness_tools_key;
+
 mod i683b_guess_minutes;
+
+mod i763_risk_decision;
+
+mod i773_test_account_member;
 
 mod i775_no_stand_in;
 

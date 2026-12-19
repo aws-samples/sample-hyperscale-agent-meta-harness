@@ -317,6 +317,7 @@ async fn i1245_an_ack_survives_replays_and_a_follow_prints_each_other_transition
         stale_after: Duration::from_secs(30),
         settle: Duration::from_millis(10),
         max_cycles: Some(5),
+        no_progress_after: None,
     };
     let code = follow(&api(&fake), &opts, sink).await;
     assert_eq!(
@@ -393,6 +394,7 @@ async fn i1245_empty_unreadable_and_stale_watches_never_exit_0() {
         stale_after: Duration::from_millis(150),
         settle: Duration::from_millis(10),
         max_cycles: Some(200),
+        no_progress_after: None,
     };
     let first_read = fake.faults.v1_calls.load(Ordering::SeqCst) + 4;
     fake.faults.v1_fail_from.store(first_read, Ordering::SeqCst);
@@ -424,6 +426,7 @@ async fn i1245_empty_unreadable_and_stale_watches_never_exit_0() {
         stale_after: Duration::from_secs(30),
         settle: Duration::from_millis(10),
         max_cycles: Some(3),
+        no_progress_after: None,
     };
     assert_eq!(follow(&api(&fake), &opts, Sink(out.clone())).await, 1);
     let said = String::from_utf8(out.lock().unwrap().clone()).unwrap();
@@ -535,6 +538,7 @@ fn follow_opts(json: bool, cycles: u32) -> SessionWatchOptions {
         stale_after: Duration::from_secs(60),
         settle: Duration::from_millis(10),
         max_cycles: Some(cycles),
+        no_progress_after: None,
     }
 }
 

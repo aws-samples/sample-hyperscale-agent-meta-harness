@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034  # the variables are set here and read by setup.sh and the other helper files
 # Sourced by setup.sh (never run on its own): the generator of the account file.
 #
-# acct_generate <account> <region> <profile> <zones> <azs> <logging> [<caller arn> [<repo names> [<direct zone ids> [<default model> [<default engine> [<opencode default model>]]]]]]
+# acct_generate <account> <region> <profile> <zones> <azs> <logging> [<caller arn> [<repo names> [<direct zone ids> [<default model> [<default engine> [<opencode default model> [<controllers>]]]]]]]
 #   <zones> is what `aws ec2 describe-availability-zones` gave for the Region: one line per zone, the zone name, a tab, the zone id.
 #   <caller arn> is the Arn of `aws sts get-caller-identity`: the identity behind the credentials, who runs setup and later operates the stage. The file
 #   names it in the entry's `operator` (see acct_operator), so the stage trusts that identity and not an IAM role called Admin that a new account does not have.
@@ -16,6 +16,9 @@
 #   ACCT_DIRECT_AZ ("<name> <id>" of each zone the stage uses, separated by ", ") and ACCT_REPO_NAMES (the <repo names> the file carries, empty for the default rule).
 #   <default model>, <default engine> and <opencode default model> are written as the entry's `defaultModel`, `defaultEngine` and
 #   `opencodeDefaultModel` when they are not empty, and set ACCT_DEFAULT_MODEL, ACCT_DEFAULT_ENGINE and ACCT_OPENCODE_DEFAULT_MODEL; setup.sh has checked each.
+#   <controllers> (issue 1396) are the stage's controller roles, comma separated IAM role ARNs of <account> (setup.sh --controller-roles, or the list an update
+#   finds on the stage). A nonempty one is written as the entry's `controllers`, the last member, and sets ACCT_CONTROLLERS; a role of another account, or a
+#   character a role ARN may not hold, is a refusal, because the value goes into a JSON file.
 #   Returns 0, or 1 after one line on stderr that says why nothing was made. It makes no AWS call and writes no file.
 #
 # The file has the schema of the committed accounts.json (schemaVersion 1, one entry with the role `active`). Placeholders are refused, a Region the
@@ -141,9 +144,11 @@ ACCT_REPO_NAMES=""
 ACCT_DEFAULT_MODEL=""
 ACCT_DEFAULT_ENGINE=""
 ACCT_OPENCODE_DEFAULT_MODEL=""
+ACCT_CONTROLLERS=""
 
 acct_generate() {
-  local account=$1 region=$2 profile=$3 zones=$4 want=$5 logging=$6 caller=${7-} names=${8-} _direct_want=${9-} model=${10-} engine=${11-} opencode=${12-} named=0 tail
+  local account=$1 region=$2 profile=$3 zones=$4 want=$5 logging=$6 caller=${7-} names=${8-} _direct_want=${9-} model=${10-} engine=${11-} opencode=${12-} controllers=${13-} named=0 tail
+  local _role
   if [ "$#" -ge 7 ]; then named=1; fi
   local ids name zid line n ok_ids="" sorted live_names="" live_ids="" direct_names="" direct_ids="" count=0 direct_pairs=""
   ACCT_JSON=""
@@ -154,6 +159,7 @@ acct_generate() {
   ACCT_DEFAULT_MODEL=""
   ACCT_DEFAULT_ENGINE=""
   ACCT_OPENCODE_DEFAULT_MODEL=""
+  ACCT_CONTROLLERS=""
   if acct_placeholder "$account"; then
     err "the account id '$account' is a placeholder or is not 12 digits. Setup reads the account id from your AWS credentials and never takes one from a template."
     return 1
@@ -176,6 +182,19 @@ acct_generate() {
   case $names in
     *[!A-Za-z0-9._*,-]*) err "the repository names '$names' hold a character that a repository name, a prefix with * or a comma may not."; return 1 ;;
   esac
+  if [ -n "$controllers" ]; then
+    local -a _roles
+    IFS=, read -r -a _roles <<<"$controllers"
+    for _role in "${_roles[@]}"; do
+      case $_role in
+        "arn:aws:iam::$account:role/"?*) ;;
+        *) err "the controller role '$_role' is not an IAM role ARN of the account $account. Give roles of the account you deploy to (arn:aws:iam::$account:role/<name>), or --controller-roles off."; return 1 ;;
+      esac
+      case ${_role#arn:aws:iam::"$account":role/} in
+        *[!A-Za-z0-9+=.@_/-]*) err "the controller role '$_role' holds a character that a role ARN may not."; return 1 ;;
+      esac
+    done
+  fi
   if [ "$named" -eq 1 ]; then
     acct_operator "$caller" "$account" || return 1
   fi
@@ -285,6 +304,10 @@ EOF
   if [ -n "$opencode" ]; then
     tail="$tail,${n}      \"opencodeDefaultModel\": \"$opencode\""
     ACCT_OPENCODE_DEFAULT_MODEL=$opencode
+  fi
+  if [ -n "$controllers" ]; then
+    tail="$tail,${n}      \"controllers\": $(acct_names_list "$controllers")"
+    ACCT_CONTROLLERS=$controllers
   fi
   ACCT_JSON="$ACCT_JSON$tail${n}"
   ACCT_JSON="$ACCT_JSON    }${n}"

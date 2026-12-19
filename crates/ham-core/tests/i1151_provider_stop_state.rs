@@ -60,6 +60,7 @@ fn card() -> FinalCard {
         usage: None,
         tests: None,
         flow: None,
+        check: None,
         label_missing_after: None,
         session: None,
         outside_prompts: None,

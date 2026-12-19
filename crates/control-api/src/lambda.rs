@@ -129,6 +129,44 @@ pub fn log_lines(req: &V1Request, status: u16, diagnostics: &[String]) -> Vec<St
     out
 }
 
+/// Issue 1396: the `CONTROLLER_PRINCIPALS` setting of the stage whose account is `account`: comma-separated IAM role ARNs of that account,
+/// `arn:aws:iam::<account>:role/<name>` or `arn:aws:iam::<account>:role/<path>/<name>`; empty or unset names no controller. Any other value
+/// (another account, a user, an `sts` ARN, a wildcard, a name alone) is refused with one sentence that names it, so the function does not
+/// start.
+pub fn controllers_setting(value: &str, account: &str) -> Result<Vec<String>, String> {
+    let roles: Vec<String> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    if let Some(bad) = roles.iter().find(|r| !is_role_arn_of(r, account)) {
+        return Err(format!(
+            "CONTROLLER_PRINCIPALS: {bad:?} is not an IAM role ARN of the stage's account {account} (arn:aws:iam::{account}:role/<name> or role/<path>/<name>, with no wildcard)"
+        ));
+    }
+    Ok(roles)
+}
+
+/// Whether `arn` is `arn:aws:iam::<account>:role/[<path>/]<name>`: each part of the path and the name 1 to 64 characters of the IAM name
+/// set (letters, digits and `+ = , . @ _ -`; no `*`, no `?`), the whole within 512 characters. The setting is comma separated, so a comma
+/// never reaches this check: it splits the value.
+fn is_role_arn_of(arn: &str, account: &str) -> bool {
+    let Some(rest) = arn
+        .strip_prefix("arn:aws:iam::")
+        .and_then(|r| r.strip_prefix(account))
+        .and_then(|r| r.strip_prefix(":role/"))
+    else {
+        return false;
+    };
+    let name_char = |c: char| c.is_ascii_alphanumeric() || "+=,.@_-".contains(c);
+    arn.len() <= 512
+        && !account.is_empty()
+        && rest
+            .split('/')
+            .all(|part| (1..=64).contains(&part.len()) && part.chars().all(name_char))
+}
+
 /// The `OPERATOR_PRINCIPALS` setting: comma-separated IAM ARN patterns (`*` wildcards), at least
 /// one, each an `arn:aws:` ARN.
 pub fn operators_setting(value: &str) -> Result<Vec<String>, String> {

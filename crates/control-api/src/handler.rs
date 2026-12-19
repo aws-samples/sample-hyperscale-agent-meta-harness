@@ -6,7 +6,9 @@
 //! (`crate::chat_events`), its artifacts and their download URLs, the download of its snapshot (`crate::snapshot`),
 //! `POST /v1/runs/{runId}/cancel` and `POST /v1/runs/{runId}/input` (`crate::controls`, `crate::input`), the messages to a running Cline
 //! (`crate::messages`: send, list, read and withdraw), `GET /v1/models`, `GET /v1/repos`,
-//! `POST /v1/admin/repos` and `GET /v1/whoami`, and the edit of a run's tags (`crate::tags`: `POST /v1/tags/edit`).
+//! `POST /v1/admin/repos` and `GET /v1/whoami`, the edit of a run's tags (`crate::tags`: `POST /v1/tags/edit`), and a reviewer's decision on a
+//! run's advisory risk report with the count of the caller's decisions,
+//! which the run detail lists.
 
 use crate::body::parse_body;
 use crate::controls;
@@ -59,6 +61,24 @@ pub fn head_bytes(text: &str, max: usize) -> &str {
 pub const EVENTS_PAGE: usize = 500;
 /// Lifetime of an artifact download URL; the session credentials can end it sooner.
 pub const DOWNLOAD_URL_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// What [`Execution::end_pause`] found (issue 1420).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseEnd {
+    /// The wait of the token ended now.
+    Ended,
+    /// The wait had ended already: its pause ran out, or a retry of the task holds a newer token.
+    Closed,
+}
+
+/// What [`Store::put_risk_decision`] found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RiskDecisionWrite {
+    /// Both rows are written.
+    Recorded,
+    /// The pointer of the id was there already, with this decision; nothing was written.
+    Exists(Box<harness_protocol::risk_decision::RiskDecisionItem>),
+}
 
 /// What [`Store::record_cancel`] found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +184,47 @@ pub trait Store: Send + Sync {
     + Send {
         let _ = run_id;
         async { Ok(None) }
+    }
+    /// Issue 763: writes one risk decision as two rows of the run's partition in one transaction: the history row
+    /// (`RISKDEC#<decidedAt>#<decisionId>`) and the pointer (`RISKID#<decisionId>`, under `attribute_not_exists(PK)`). A pointer that is there
+    /// already is [`RiskDecisionWrite::Exists`] with the stored decision, and nothing is written. Defaults to `NotSetUp`: a store that keeps no
+    /// decisions records none, and the route answers 501.
+    fn put_risk_decision(
+        &self,
+        run_id: &str,
+        item: &harness_protocol::risk_decision::RiskDecisionItem,
+    ) -> impl Future<Output = Result<RiskDecisionWrite, StoreError>> + Send {
+        let _ = (run_id, item);
+        async {
+            Err(StoreError::NotSetUp(
+                "this store cannot record a risk decision".into(),
+            ))
+        }
+    }
+    /// Issue 763: the stored risk decision of one id, a consistent `GetItem` of its pointer (`RISKID#<decisionId>`); `None` when there is
+    /// none. Defaults to `None`.
+    fn risk_decision_by_id(
+        &self,
+        run_id: &str,
+        decision_id: &str,
+    ) -> impl Future<
+        Output = Result<Option<harness_protocol::risk_decision::RiskDecisionItem>, StoreError>,
+    > + Send {
+        let _ = (run_id, decision_id);
+        async { Ok(None) }
+    }
+    /// Issue 763: one Query page of the run's risk decisions newest first (`begins_with(SK, "RISKDEC#")`, `ScanIndexForward` false), at most
+    /// `limit` rows when given, and whether the page had a next key. The run detail passes `None` (DynamoDB's own 1 MB page is the bound,
+    /// then the reply's), the calibration `Some(1)`. Defaults to none.
+    fn risk_decisions(
+        &self,
+        run_id: &str,
+        limit: Option<i32>,
+    ) -> impl Future<
+        Output = Result<(Vec<harness_protocol::risk_decision::RiskDecisionItem>, bool), StoreError>,
+    > + Send {
+        let _ = (run_id, limit);
+        async { Ok((Vec::new(), false)) }
     }
     /// The owner's runs, newest first, one page at a time.
     fn list_runs(
@@ -435,6 +496,14 @@ pub trait Store: Send + Sync {
         let _ = run_id;
         async { Ok(RunUsage::default()) }
     }
+    /// Issue 1335: the run's Turn items, for the tokens of an active row of the run list. The default reads them with [`Store::run_usage`], so
+    /// the fakes need nothing; the DynamoDB store reads the Turn items alone.
+    fn list_turns(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Vec<TurnItem>, StoreError>> + Send {
+        async move { Ok(self.run_usage(run_id).await?.turns) }
+    }
     /// The run's Agent items (`ham agents`, steer, cancel, the shell target).
     fn list_agents(
         &self,
@@ -481,6 +550,62 @@ pub trait Store: Send + Sync {
         _principal: &str,
         _req: &SendMessageRequest,
     ) -> impl Future<Output = Result<Admitted, LedgerError>> + Send {
+        async { Err(no_ledger()) }
+    }
+    /// Issue 1393: [`Self::message_admit`] of a message whose branch the repo-gateway staged: the ledger stores the message with `staged`
+    /// (`message_ledger::Ledger::admit_staged`). Defaults to [`Self::message_admit`], which a store answers alike when nothing is staged.
+    fn message_admit_staged(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &SendMessageRequest,
+        staged: Option<harness_protocol::messages::StagedMessageBranch>,
+    ) -> impl Future<Output = Result<Admitted, LedgerError>> + Send {
+        let _ = staged;
+        self.message_admit(run_id, principal, req)
+    }
+    /// Issue 1393: the branch stored with a message (`MessageItem::fetch_branch`), or none. Defaults to none: a store without a ledger keeps
+    /// no branch.
+    fn message_staged_branch(
+        &self,
+        _run_id: &str,
+        _message_id: &str,
+    ) -> impl Future<
+        Output = Result<Option<harness_protocol::messages::StagedMessageBranch>, LedgerError>,
+    > + Send {
+        async { Ok(None) }
+    }
+    /// Protocol 1.90.0 (issue 1393): [`Self::message_admit`] of a message whose branch the repo-gateway stages off the
+    /// request path: the ledger stores it with `stage` (`message_ledger::Ledger::admit_with_stage`). Defaults to [`Self::message_admit`].
+    fn message_admit_with_stage(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &SendMessageRequest,
+        stage: harness_protocol::messages::MessageFetchStage,
+    ) -> impl Future<Output = Result<Admitted, LedgerError>> + Send {
+        let _ = stage;
+        self.message_admit(run_id, principal, req)
+    }
+    /// Protocol 1.90.0 (issue 1393): the stage stored with a message (`MessageItem::fetch_stage`), or none. Defaults to
+    /// none.
+    fn message_stage(
+        &self,
+        _run_id: &str,
+        _message_id: &str,
+    ) -> impl Future<
+        Output = Result<Option<harness_protocol::messages::MessageFetchStage>, LedgerError>,
+    > + Send {
+        async { Ok(None) }
+    }
+    /// Protocol 1.90.0 (issue 1393): the repo-gateway ran out of tries to stage the branch of `message_id`: moves the stored stage from pending to
+    /// failed with `reason` (`message_ledger::Ledger::fail_stage`); `Ok(true)` when it moved. Defaults to a store without a ledger.
+    fn message_fail_stage(
+        &self,
+        _run_id: &str,
+        _message_id: &str,
+        _reason: &str,
+    ) -> impl Future<Output = Result<bool, LedgerError>> + Send {
         async { Err(no_ledger()) }
     }
     /// One message of the run, as the owner sees it.
@@ -574,6 +699,21 @@ pub trait Blobs: Send + Sync {
         key: &str,
         body: &[u8],
     ) -> impl Future<Output = Result<String, StoreError>> + Send;
+    /// Protocol 1.90.0 (issue 1393): stores `body` at `key` only when no object is there (S3's `If-None-Match: *`). `Ok(true)`: written;
+    /// `Ok(false)`: an object was there and is kept. A store that cannot write so reports itself unavailable.
+    fn put_absent(
+        &self,
+        key: &str,
+        body: &[u8],
+        content_type: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let _ = (key, body, content_type);
+        async {
+            Err(StoreError::Unavailable(
+                "this blob store cannot write an object only where none is".into(),
+            ))
+        }
+    }
     /// The artifacts bucket; `put` and `presign_get` address keys in it.
     fn bucket(&self) -> &str;
     /// A presigned GET of one object and the URL's true expiry: `ttl` after signing, or the
@@ -779,7 +919,86 @@ pub struct ObjectPrefix {
     pub last_modified: Option<String>,
 }
 
+/// Issue 1336: the repo-gateway's answer to whether a base branch exists (its read-only operation `base-exists`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BaseRead {
+    /// The repository holds the branch.
+    Exists,
+    /// The repository does not hold it: the gateway's sentence (`baseRef <ref> does not exist in cc:<name>`).
+    Missing(String),
+    /// The stage names no repo-gateway for the check (`REPO_GATEWAY_FUNCTION` unset): no base is read, as before issue 1336.
+    NotAsked,
+}
+
+/// Issue 1393: the repo-gateway's answer to the stage of a branch a message brings in (its operation `fetch-branch`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchStage {
+    /// The branch was written at the message's key.
+    Staged(harness_protocol::messages::StagedMessageBranch),
+    /// The gateway refused it: the branch is not in the repository, or the target fails a check; its sentence.
+    Refused(String),
+    /// Protocol 1.90.0 (issue 1393): the branch is in the repository and its stage was handed to the repo-gateway off the
+    /// request path (an asynchronous invoke Lambda accepted); the gateway writes the object at the message's key.
+    Enqueued,
+}
+
 pub trait Execution: Send + Sync {
+    /// Issue 1393: has the repo-gateway stage `branch` of `repo` (the run's own `cc:` target) for message `message_id` of run `run_id`
+    /// (`runs/<run>/input/fetch/m-<messageId>.bundle`). `Err` is a call that did not come back with an answer. Defaults to a refusal: an
+    /// execution client without the gateway stages no branch.
+    fn fetch_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+    ) -> impl Future<Output = Result<BranchStage, StoreError>> + Send {
+        let _ = (run_id, message_id, repo, branch);
+        async {
+            Err(StoreError::NotSetUp(
+                "this stage names no repo-gateway for a message's branch".into(),
+            ))
+        }
+    }
+    /// Protocol 1.90.0 (issue 1393): the stage a message's branch gets. The Lambda's client reads the
+    /// branch's ref (a branch the repository lacks is [`BranchStage::Refused`]) and hands the stage to the repo-gateway asynchronously
+    /// ([`BranchStage::Enqueued`]), with `base`, the commit the session's clone holds, which the bundle leaves out. `Err` is a call that did
+    /// not come back with an answer. Defaults to [`Self::fetch_message_branch`] (a client that stages at once, as before).
+    fn stage_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> impl Future<Output = Result<BranchStage, StoreError>> + Send {
+        let _ = base;
+        self.fetch_message_branch(run_id, message_id, repo, branch)
+    }
+    /// Protocol 1.90.0 (issue 1393): only the asynchronous invoke of the stage of a message's branch, for a branch whose ref the caller has read
+    /// already ([`Self::base_exists`]), so the request path asks the gateway for the ref once. `Ok(BranchStage::Enqueued)` is the 202 Lambda gave
+    /// it; `Err` is an invoke that was refused or got no answer. Defaults to [`Self::stage_message_branch`] (a client that reads and stages in one
+    /// call).
+    fn enqueue_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> impl Future<Output = Result<BranchStage, StoreError>> + Send {
+        self.stage_message_branch(run_id, message_id, repo, branch, base)
+    }
+    /// Issue 1336: asks the repo-gateway whether `base_ref` exists in `repo` (a `cc:` target), for the start check. `Err` is a call that did
+    /// not come back with an answer. Defaults to [`BaseRead::NotAsked`]: an execution client without the gateway reads no base.
+    fn base_exists(
+        &self,
+        repo: &harness_protocol::target::RepoTarget,
+        base_ref: &str,
+    ) -> impl Future<Output = Result<BaseRead, StoreError>> + Send {
+        let _ = (repo, base_ref);
+        async { Ok(BaseRead::NotAsked) }
+    }
     /// Starts the `run` execution `name`; a start of a name that already has one is a success.
     fn start(
         &self,
@@ -919,6 +1138,19 @@ pub trait Execution: Send + Sync {
         let _ = (name, cause);
         async { Ok(()) }
     }
+    /// Issue 1420 (the callback pause): ends the run machine's wait of `token` (the pause of `PauseCheck`) with the error
+    /// `error` and `cause` (`SendTaskFailure`). [`PauseEnd::Closed`] is a wait that has ended already (`TaskTimedOut`, `InvalidToken`,
+    /// `TaskDoesNotExist`): done. `Err(Unavailable)` is a call that may pass on a retry. Defaults to [`PauseEnd::Closed`]: a client without
+    /// the run machine has no wait to end.
+    fn end_pause(
+        &self,
+        token: &str,
+        error: &str,
+        cause: &str,
+    ) -> impl Future<Output = Result<PauseEnd, StoreError>> + Send {
+        let _ = (token, error, cause);
+        async { Ok(PauseEnd::Closed) }
+    }
     /// Stops the `run` execution `name` with `cause`; a name with no execution is a success.
     fn stop(&self, name: &str, cause: &str) -> impl Future<Output = Result<(), StoreError>> + Send {
         let _ = (name, cause);
@@ -968,6 +1200,9 @@ pub struct Deps<S, B, E> {
     pub account: String,
     /// IAM principal ARN patterns (`*` any run of characters) allowed on `/v1/admin/*`.
     pub operators: Vec<String>,
+    /// Issue 1396: the stage's controller roles (`CONTROLLER_PRINCIPALS`, from the `controllers` of the account-file entry): IAM role ARNs
+    /// of the stage's own account, checked at load by [`crate::lambda::controllers_setting`]. Empty, the default, names none.
+    pub controllers: Vec<String>,
     /// The CodeCommit repository names the stage lets an operator allow (`HAMH_REPO_NAMES`, from the `repoNames` of the account-file entry; default `hamh-e2e-*`).
     pub repo_names: RepoNames,
     /// The stage's own default model (`HAMH_DEFAULT_MODEL`, from the `defaultModel` of the account-file entry; issue 1065): `None` serves the list's own default.
@@ -981,6 +1216,17 @@ pub struct Deps<S, B, E> {
     /// Issue 1319: the stage's setting `HAMH_DELIVERY_WORKFLOW_FILES` (`direct::workflow_files_from_lookup`): `true` lets the delivery of
     /// every repository run of the stage take files under `.github/workflows/`. `false`, the default, leaves it to the run's own member.
     pub workflow_files: bool,
+    /// Issue 773: the stage's test-account authority, `TEST_ACCOUNT_AUTHORITY=builders` (`test_account::authority_from_lookup`), set by the
+    /// CDK app only for an account-file entry with `testAuthority`. `true` lets an operator's start ask for it with `testAccount: true`;
+    /// `false`, the default, answers such a start 422 `test-account-not-served`.
+    pub test_authority: bool,
+}
+
+impl<S, B, E> Deps<S, B, E> {
+    /// Issue 1396: `arn` as the run routes judge it ([`Caller`]): a controller of this stage, or a caller of its own runs.
+    pub fn caller<'a>(&'a self, arn: &'a str) -> Caller<'a> {
+        Caller::of(arn, &self.controllers)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1156,6 +1402,13 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         (["v1", "runs", id, "watch", "ack"], "POST") => {
             crate::watch_ack::ack(&req, id, &caller, deps).await
         }
+        // Issue 763: a reviewer's decision on the run's advisory risk report, and the count of the caller's decisions.
+        (["v1", "runs", id, "decision"], "POST") => {
+            crate::risk_decision::record(&req, id, &caller, deps).await
+        }
+        (["v1", "risk", "calibration"], "GET") => {
+            crate::risk_decision::calibration(&caller, deps).await
+        }
         (["v1", "runs", id, "cancel"], "POST") => {
             let discard = req.query.get("discard").map(String::as_str) == Some("true");
             // Row R43: the client says it knows schedules (`schedule=1`); a cancel of a series run without it is the 409 of an older `ham`.
@@ -1182,7 +1435,8 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         (["v1", "models"], "GET") => models(),
         (["v1", "repos"], "GET") => list_repos(deps).await,
         (["v1", "admin", "repos"], "POST") => admin_repos(&req, &caller, deps).await,
-        // Issue 1361: the operator's read-only view of every run of the stage; every other route keeps per-caller isolation.
+        // Issue 1361: the operator's read-only view of every run of the stage; every other route keeps per-caller isolation, save for the stage's
+        // controller roles on the run routes (issue 1396, `Caller`).
         (["v1", "admin", "runs"], "GET") => admin_list_runs(&req, &caller, deps).await,
         (["v1", "admin", "runs", id], "GET") => admin_get_run(id, &caller, deps).await,
         (["v1", "whoami"], "GET") => json(
@@ -1207,6 +1461,8 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
             | ["v1", "runs", _, "artifacts", _, "download-url"]
             | ["v1", "runs", _, "snapshot", "download-url"]
             | ["v1", "runs", _, "watch", "ack"]
+            | ["v1", "runs", _, "decision"]
+            | ["v1", "risk", "calibration"]
             | ["v1", "runs", _, "messages"]
             | ["v1", "runs", _, "messages", _]
             | ["v1", "runs", _, "messages", _, "withdraw"]
@@ -1292,10 +1548,16 @@ fn allow_refusal(r: &RepoAdminRequest, names: &RepoNames) -> Option<String> {
     }
 }
 
+/// Whether an `OPERATOR_PRINCIPALS` pattern covers `caller`: the one match of the `/v1/admin/` routes ([`operator_refusal`]) and of a start
+/// that asks for the stage's test-account access.
+pub(crate) fn is_operator<S, B, E>(caller: &str, deps: &Deps<S, B, E>) -> bool {
+    deps.operators.iter().any(|p| principal_matches(p, caller))
+}
+
 /// The 403 `not-an-operator` for a caller that no `OPERATOR_PRINCIPALS` pattern covers, or `None` for an operator. `command` names the
 /// `ham-admin` command in the refusal. Every `/v1/admin/` route asks it before it reads or writes anything.
 fn operator_refusal<S, B, E>(command: &str, caller: &str, deps: &Deps<S, B, E>) -> Option<Reply> {
-    if deps.operators.iter().any(|p| principal_matches(p, caller)) {
+    if is_operator(caller, deps) {
         return None;
     }
     Some(error(
@@ -1411,6 +1673,16 @@ pub(crate) fn valid_idempotency_key(k: &str) -> bool {
 
 /// The `GET /v1/runs` summary of a Run item (the reaper's `aborted` included).
 pub fn run_summary(run: RunItem) -> RunSummary {
+    // Issue 1420: the pause the run waits in before a new session, while it is active with no cancel recorded; never the token.
+    let pause = run
+        .pause_wait
+        .as_deref()
+        .filter(|_| run.status == harness_protocol::goal::GoalStatus::Active)
+        .filter(|_| run.cancel_requested_at.is_none())
+        .map(|p| harness_protocol::api::v1::RunPause {
+            session: p.session,
+            ends_at: p.ends_at.clone(),
+        });
     // A recorded cancel is shown while the run is `active`; on a run that has ended it is history.
     let cancel_requested_at = run
         .cancel_requested_at
@@ -1424,8 +1696,11 @@ pub fn run_summary(run: RunItem) -> RunSummary {
         .start_when
         .filter(|w| w.at.is_some() || w.after_run.is_some());
     RunSummary {
+        pause,
         // Set by the routes that read the run's Agent item.
         session_silent_since: None,
+        // Issue 1350: set by the routes that read the tail of the run's session events.
+        progress: None,
         start_when,
         // Like the condition, only while the run is held; the Run item keeps the record after the launch.
         update_wait_since: run.update_wait.filter(|_| held).map(|w| w.since),
@@ -1440,6 +1715,8 @@ pub fn run_summary(run: RunItem) -> RunSummary {
         aborted: run.aborted,
         needs_input: None,
         continue_from: run.continue_from,
+        // Issue 1396: the controller that started the run from another owner's run, as the Run item stores it.
+        acting_principal_arn: run.acting_principal_arn,
         // Why a paused or stalled run stopped and how it can go on: the session (slice) the run is in or ended in.
         status_reason: run.status_reason,
         resume_mode: run.resume_mode,
@@ -1454,6 +1731,8 @@ pub fn run_summary(run: RunItem) -> RunSummary {
         base_ref: run.base_ref,
         // Issue 1365: the commit the run's request required the branch tip to be.
         required_base_sha: run.required_base_sha,
+        // Issue 1399: the inputs of the run's start that `ham continue` carries, as the Run item holds them (absent before 1.90.0).
+        start_inputs: run.start_inputs,
         // Issue 1245: the watch session the run joined and what its readers acknowledged; both left out for a run without a session.
         watch_session: run.watch_session,
         watch_acks: run.watch_acks,
@@ -1463,14 +1742,115 @@ pub fn run_summary(run: RunItem) -> RunSummary {
         schedule: run.schedule,
         scheduled_from: run.scheduled_from,
         external_ref: run.external_ref,
+        // Issue 1335: set by the routes that read the run's Turn items, for an active run.
+        usage: None,
+        // Issue 1413: why the repository part of a delivered run failed, as finalize wrote it on the Run item.
+        delivery_problem: run.delivery_problem,
     }
 }
 
-/// The run if it exists and the caller owns it; another caller's run reads as absent.
+/// Issue 1396: the caller of a request as the run routes judge it: its principal ARN (`requestContext.identity.userArn`) and, when the
+/// stage names its role in `CONTROLLER_PRINCIPALS` ([`controller_of`]), that role ARN. A controller may use every run route on any run of
+/// the stage; any other caller only on its own runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caller<'a> {
+    pub arn: &'a str,
+    pub controller: Option<&'a str>,
+}
+
+impl<'a> Caller<'a> {
+    /// The caller `arn` of the stage whose controller roles are `controllers`.
+    pub fn of(arn: &'a str, controllers: &'a [String]) -> Self {
+        Caller {
+            arn,
+            controller: controller_of(controllers, arn),
+        }
+    }
+
+    /// Whether this caller may use the run routes of a run of `owner`: its own, or any run for a controller.
+    pub fn may_use(&self, owner: &str) -> bool {
+        owner == self.arn || self.controller.is_some()
+    }
+
+    /// The `actingPrincipalArn` of what this caller writes on a run of `owner`: the caller's ARN when it is a controller acting on another
+    /// owner's run, `None` for the run owner's action.
+    pub fn acting_on(&self, owner: &str) -> Option<String> {
+        self.controller
+            .filter(|_| owner != self.arn)
+            .map(|_| self.arn.to_string())
+    }
+
+    /// The one log line of a write this caller made on `run` of another owner (issue 1396), `None` for the run owner's write: the route,
+    /// the run, its owner, the acting role and the caller's session. It names no prompt, message or tag text.
+    pub fn write_line(&self, route: &str, run: &RunItem) -> Option<String> {
+        self.line_for(route, &run.run_id, &run.owner_principal_arn)
+    }
+
+    /// [`Caller::write_line`] for the run `run_id` of `owner`.
+    pub fn line_for(&self, route: &str, run_id: &str, owner: &str) -> Option<String> {
+        let role = self.controller.filter(|_| owner != self.arn)?;
+        Some(format!(
+            "controller write: {route} on run {run_id} of {owner}, acting role {role} (caller {})",
+            self.arn
+        ))
+    }
+}
+
+/// Issue 1396: `reply` with the log line of a controller's write on `run` ([`Caller::write_line`]) when the write succeeded (a 2xx) and
+/// the run is another owner's; any other reply as it is. Each write route that a controller may use on another owner's run ends here.
+pub(crate) fn with_write_line(
+    reply: Reply,
+    caller: Caller<'_>,
+    route: &str,
+    run: &RunItem,
+) -> Reply {
+    with_write_line_of(reply, caller, route, &run.run_id, &run.owner_principal_arn)
+}
+
+/// [`with_write_line`] for the run `run_id` of `owner`.
+pub(crate) fn with_write_line_of(
+    reply: Reply,
+    caller: Caller<'_>,
+    route: &str,
+    run_id: &str,
+    owner: &str,
+) -> Reply {
+    let (resp, mut logs) = reply;
+    if (200..300).contains(&resp.status)
+        && let Some(line) = caller.line_for(route, run_id, owner)
+    {
+        logs.push(line);
+    }
+    (resp, logs)
+}
+
+/// Issue 1396: the role of `controllers` (role ARNs of the stage's account, `arn:aws:iam::<account>:role/<name>` or `.../role/<path>/<name>`)
+/// that `arn` is a session of: `arn:aws:sts::<account>:assumed-role/<name>/<session>`, the same account and the same role name (the
+/// session's ARN carries no path). A role's name is unique in its account whatever its path. Any other caller (a user, another role, another
+/// account) is none.
+pub fn controller_of<'a>(controllers: &'a [String], arn: &str) -> Option<&'a str> {
+    let rest = arn.strip_prefix("arn:aws:sts::")?;
+    let (account, rest) = rest.split_once(":assumed-role/")?;
+    let (name, session) = rest.split_once('/')?;
+    if name.is_empty() || session.is_empty() {
+        return None;
+    }
+    controllers
+        .iter()
+        .find(|c| {
+            c.strip_prefix("arn:aws:iam::")
+                .and_then(|r| r.split_once(":role/"))
+                .is_some_and(|(a, path)| a == account && path.rsplit('/').next() == Some(name))
+        })
+        .map(String::as_str)
+}
+
+/// The run if it exists and the caller may use it: its owner's, or (issue 1396) any run for a controller of the stage; another caller's run
+/// reads as absent.
 pub(crate) async fn owned<S: Store>(
     store: &S,
     run_id: &str,
-    caller: &str,
+    caller: Caller<'_>,
 ) -> Result<Option<RunItem>, StoreError> {
     if !is_ulid(run_id) {
         return Ok(None);
@@ -1478,7 +1858,7 @@ pub(crate) async fn owned<S: Store>(
     Ok(store
         .get_run(run_id)
         .await?
-        .filter(|r| r.owner_principal_arn == caller))
+        .filter(|r| caller.may_use(&r.owner_principal_arn)))
 }
 
 async fn get_run<S: Store, B: Blobs, E: Execution>(
@@ -1486,7 +1866,7 @@ async fn get_run<S: Store, B: Blobs, E: Execution>(
     caller: &str,
     deps: &Deps<S, B, E>,
 ) -> Reply {
-    let run = match owned(&deps.store, run_id, caller).await {
+    let run = match owned(&deps.store, run_id, deps.caller(caller)).await {
         Ok(Some(run)) => run,
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, "retry"),
@@ -1540,14 +1920,26 @@ async fn run_detail<S: Store, B: Blobs, E: Execution>(
         }),
         links: RunLinks::default(),
         cost: cost.map(Box::new),
+        // Issue 763: filled below, once the prompt is settled.
+        risk_decisions: None,
     };
     // Issue 1245: the open question of an active run (`needsInput`), as the run list fills it, from a tail read of the direct agent's
     // events: a watch of a session reads each run by this route. A failed read leaves it out. Whether the service finds the run's
     // session silent, by the rule of the run list; a run that waits for the user's answer is not silent.
     if detail.summary.status == harness_protocol::goal::GoalStatus::Active {
+        // Issue 1335: the run's tokens so far, from the Turn items this route already read.
+        detail.summary.usage = crate::cost::counted_sum(&usage.turns).map(Box::new);
         match crate::input::active_tail(&deps.store, run_id).await {
-            Ok((brief, _)) => {
+            Ok((brief, newest)) => {
                 detail.summary.needs_input = brief.map(Box::new);
+                // Issue 1350: the newest event of the run's session and its age, by the rule of the run list.
+                detail.summary.progress = crate::run_index::progress_of(
+                    &detail.summary,
+                    newest
+                        .as_ref()
+                        .map(|n| (n.event_id.as_str(), n.ts.as_str())),
+                    crate::input::unix_now(),
+                );
                 let direct = usage
                     .agents
                     .iter()
@@ -1583,6 +1975,10 @@ async fn run_detail<S: Store, B: Blobs, E: Execution>(
             "run {run_id}: the whole prompt does not fit one reply; the stored head is returned"
         ));
     }
+    // Issue 763: the people's decisions on the run's risk report, newest first, in the room the reply has left; a run without any keeps
+    // the detail of before.
+    detail.risk_decisions = crate::risk_decision::history_of(&deps.store, run_id, &mut logs).await;
+    crate::risk_decision::fit(&mut detail);
     let (resp, mut more) = json(200, &detail);
     more.extend(logs);
     (resp, more)
@@ -1649,7 +2045,7 @@ async fn artifacts<S: Store, B: Blobs, E: Execution>(
     caller: &str,
     deps: &Deps<S, B, E>,
 ) -> Reply {
-    match owned(&deps.store, run_id, caller).await {
+    match owned(&deps.store, run_id, deps.caller(caller)).await {
         Ok(Some(_)) => {}
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, "retry"),
@@ -1696,7 +2092,7 @@ async fn download_url<S: Store, B: Blobs, E: Execution>(
     caller: &str,
     deps: &Deps<S, B, E>,
 ) -> Reply {
-    match owned(&deps.store, run_id, caller).await {
+    match owned(&deps.store, run_id, deps.caller(caller)).await {
         Ok(Some(_)) => {}
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, "retry"),

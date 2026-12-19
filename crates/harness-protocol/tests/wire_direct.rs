@@ -58,7 +58,9 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         max_nudges: 3,
     };
     let r = StartDirectRunRequest {
+        check_wait_s: None,
         required_base_sha: None,
+        test_account: None,
         allowed_models: Vec::new(),
         pr_into_base: None,
         // Leading and trailing whitespace and newlines are the user's: the prompt travels unchanged.
@@ -79,6 +81,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         goal: None,
         third_party: None,
         attachments: vec![],
+        allow_attached_secrets: false,
         review: None,
         engine_config: None,
         compute: None,
@@ -109,6 +112,7 @@ fn the_direct_request_round_trips_with_rules_nudge_and_base_ref() {
         tags: Vec::new(),
         schedule: None,
         external_ref: None,
+        command_window_s: None,
     };
     let v = serde_json::to_value(&r).unwrap();
     assert_eq!(v["baseRef"], "main");

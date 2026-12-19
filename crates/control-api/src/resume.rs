@@ -20,7 +20,7 @@
 use crate::direct;
 use crate::handler::{
     Blobs, Deps, Execution, Reply, Store, V1Request, error, not_found, owned, unavailable,
-    valid_idempotency_key,
+    valid_idempotency_key, with_write_line,
 };
 use crate::ids::sha256_hex;
 use ham_core::attachments::{UPLOADS_NOT_CARRIED, uploads_not_carried};
@@ -88,7 +88,7 @@ pub(crate) async fn resume<S: Store, B: Blobs, E: Execution>(
             "Idempotency-Key must be 1-128 visible ASCII characters",
         );
     }
-    let source = match owned(&deps.store, run_id, caller).await {
+    let source = match owned(&deps.store, run_id, deps.caller(caller)).await {
         Ok(Some(run)) => run,
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, RETRY),
@@ -147,6 +147,8 @@ pub(crate) async fn resume<S: Store, B: Blobs, E: Execution>(
     stored.base_ref = None;
     // Issue 1365: the commit the stopped run was pinned to goes with its branch; the resume starts from the delivered head.
     stored.required_base_sha = None;
+    // Issue 773: the stage's test-account access is asked for by each run when it starts; a resume never inherits the stopped run's.
+    stored.test_account = None;
     // A resume is the same request going on, so the lifecycle records at the live paths are this request's own. The new request
     // holds no member, whatever the stopped run's request held: the worker then keeps the records, and `prepare` never asks the rule of
     // a follow-up for this route.
@@ -162,7 +164,7 @@ pub(crate) async fn resume<S: Store, B: Blobs, E: Execution>(
         Err(reply) => return reply,
     };
     let claim = claim_hash(run_id, &prepared.claim);
-    direct::start_prepared(
+    let reply = direct::start_prepared(
         &prepared,
         key,
         claim,
@@ -171,7 +173,14 @@ pub(crate) async fn resume<S: Store, B: Blobs, E: Execution>(
         deps,
         false,
     )
-    .await
+    .await;
+    // Issue 1396: a controller's resume of another owner's run is one log line under the acting role.
+    with_write_line(
+        reply,
+        deps.caller(caller),
+        "POST /v1/runs/{runId}/resume",
+        &source,
+    )
 }
 
 /// 422 for a request that is missing, too large, or not a request this build reads; the answer names the run and nothing of the content.

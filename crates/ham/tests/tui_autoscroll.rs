@@ -768,7 +768,7 @@ async fn the_event_loop_scrolls_a_held_drag_on_its_own_clock() {
         ham::tui::event_loop(
             &mut term,
             api,
-            dir,
+            dir.clone(),
             app,
             vec![],
             rx,

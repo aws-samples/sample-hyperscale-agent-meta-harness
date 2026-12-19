@@ -7,7 +7,7 @@ use crate::support;
 use harness_protocol::common::Usage;
 use harness_protocol::store::RunItem;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -62,7 +62,7 @@ fn world(fake: &Fake) {
 }
 
 /// A temp HOME with `~/.config/ham/config.toml` naming the fake, and a `credential_process` profile that prints the test stand-ins.
-fn home(fake: &Fake, label: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     std::fs::write(

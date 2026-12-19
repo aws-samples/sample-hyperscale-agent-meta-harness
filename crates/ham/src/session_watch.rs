@@ -34,7 +34,7 @@
 
 use crate::api::{Api, ApiError};
 use crate::http::ControlPlane;
-use ham_core::exit::ERROR;
+use ham_core::exit::{ERROR, TROUBLE};
 use ham_core::session_watch::{
     BackendState, Counts, Printed, Transition, ack_json_on, ack_plain_on, empty_sentence,
     heartbeat_json, heartbeat_json_of, heartbeat_plain, heartbeat_plain_of, oldest_of, outstanding,
@@ -42,6 +42,7 @@ use ham_core::session_watch::{
     stale_json_of, stale_plain, stale_plain_of, summary_json, summary_json_of, summary_plain,
     summary_plain_of, transitions,
 };
+use ham_core::session_watch::{Kind, Readiness, progress_transition};
 use harness_protocol::api::v1::RunSummary;
 use harness_protocol::goal::GoalStatus;
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +78,9 @@ pub struct SessionWatchOptions {
     /// How long a follow holds back a status transition whose records have not come ([`crate::watch::COMPLETED_SETTLE`]).
     pub settle: Duration,
     pub max_cycles: Option<u32>,
+    /// Issue 1350: the age of a run's newest session event from which a read gives a `no_progress` transition (`--no-progress-after`);
+    /// `None` gives none.
+    pub no_progress_after: Option<Duration>,
 }
 
 impl SessionWatchOptions {
@@ -94,6 +98,9 @@ impl SessionWatchOptions {
                 .map_or(DEFAULT_STALE_AFTER, |s| Duration::from_secs(u64::from(s))),
             settle: crate::watch::COMPLETED_SETTLE,
             max_cycles: None,
+            no_progress_after: a
+                .no_progress_after_s
+                .map(|s| Duration::from_secs(u64::from(s))),
         }
     }
 }
@@ -172,6 +179,7 @@ async fn read<P: ControlPlane>(
     bound: Option<usize>,
     settle: Duration,
     late_after: Duration,
+    no_progress_after: Option<Duration>,
 ) -> Result<Read, String> {
     known.reads += 1;
     let mark = bound.and(known.newest).map(|n| n - LIST_LAG_MARGIN_S);
@@ -219,8 +227,18 @@ async fn read<P: ControlPlane>(
             .events_all(&run_id, 0)
             .await
             .map_err(|e| read_error(&format!("the harness events of run {run_id}"), &e))?;
-        let all = outstanding(&summary, transitions(&summary, &events, true));
-        let waited = outstanding(&summary, transitions(&summary, &events, false));
+        // Issue 1350: the run's quiet session, when the watch has a threshold; it waits for no record, so both lists hold it. Only a
+        // list that takes it is sorted again, so a watch without a threshold keeps the order `transitions` gives.
+        let quiet = progress_transition(&summary, no_progress_after);
+        let with_quiet = |mut ts: Vec<Transition>| {
+            if let Some(q) = &quiet {
+                ts.push(q.clone());
+                ts.sort_by(|a, b| a.transition_id.cmp(&b.transition_id));
+            }
+            ts
+        };
+        let all = outstanding(&summary, with_quiet(transitions(&summary, &events, true)));
+        let waited = outstanding(&summary, with_quiet(transitions(&summary, &events, false)));
         for t in &all {
             let key = (t.run_id.clone(), t.transition_id.clone());
             let seen = *known
@@ -321,7 +339,17 @@ pub async fn once<P: ControlPlane>(
         return once_all(api, o, &aliases, out).await;
     }
     let mut known = Known::default();
-    match read(api, &o.session, &mut known, None, Duration::ZERO, o.settle).await {
+    match read(
+        api,
+        &o.session,
+        &mut known,
+        None,
+        Duration::ZERO,
+        o.settle,
+        o.no_progress_after,
+    )
+    .await
+    {
         Err(why) => {
             emit(
                 &mut out,
@@ -467,6 +495,7 @@ pub async fn follow<P: ControlPlane>(
             Some(MAX_RUN_READS),
             o.settle,
             o.settle,
+            o.no_progress_after,
         );
         let Some(got) = tend(&mut out, o, &mut beat, started, reading).await else {
             return ERROR;
@@ -545,10 +574,47 @@ fn finish(known: &mut Known, printed: &Printed, fresh: &[String], settle: Durati
 pub async fn oldest<P: ControlPlane>(
     api: &Api<P>,
     o: &SessionWatchOptions,
+    out: impl Write,
+) -> i32 {
+    waiter(api, o, None, out).await
+}
+
+/// `ham watch --session <name> --until <kind>[,<kind>...]` (issue 1350): [`oldest`] over the outstanding transitions whose kind `kinds`
+/// names or whose notice is a blocker. It prints the oldest of them once it is settled and returns 0 when its kind is named (a named
+/// blocker too) and [`TROUBLE`] when it is a blocker of a kind it was not told to wait for; a transition of neither kind (an `artifact_ready`
+/// that was not named, a held run) never ends the wait. A stale watch returns 1 as [`oldest`] does. It never acknowledges.
+pub async fn until<P: ControlPlane>(
+    api: &Api<P>,
+    o: &SessionWatchOptions,
+    kinds: &[Kind],
+    out: impl Write,
+) -> i32 {
+    waiter(api, o, Some(kinds), out).await
+}
+
+/// Whether `--until <kinds>` waits for `t`: its kind is named, or its notice (with `late`) is a blocker. Without kinds (`--oldest`), every
+/// transition.
+fn wanted(kinds: Option<&[Kind]>, t: &Transition, late: bool) -> bool {
+    kinds.is_none_or(|k| k.contains(&t.kind) || t.notice(late).readiness == Readiness::Blocker)
+}
+
+/// The code a waiter returns for the transition it printed: 0, or [`TROUBLE`] for a blocker `--until` did not name.
+fn code_of(kinds: Option<&[Kind]>, t: &Transition) -> i32 {
+    match kinds {
+        Some(k) if !k.contains(&t.kind) => TROUBLE,
+        _ => 0,
+    }
+}
+
+/// [`oldest`] and [`until`]: `kinds` is `None` for `--oldest`.
+async fn waiter<P: ControlPlane>(
+    api: &Api<P>,
+    o: &SessionWatchOptions,
+    kinds: Option<&[Kind]>,
     mut out: impl Write,
 ) -> i32 {
     if let Some(aliases) = api.multi_aliases() {
-        return oldest_all(api, o, &aliases, out).await;
+        return oldest_all(api, o, kinds, &aliases, out).await;
     }
     let mut known = Known::default();
     // The settled outstanding transitions of each run, from the run's latest read in this call.
@@ -565,6 +631,7 @@ pub async fn oldest<P: ControlPlane>(
             Some(MAX_RUN_READS),
             o.settle,
             o.settle,
+            o.no_progress_after,
         );
         let Some(got) = tend(&mut out, o, &mut beat, started, reading).await else {
             return ERROR;
@@ -582,6 +649,7 @@ pub async fn oldest<P: ControlPlane>(
                     .last
                     .values()
                     .flat_map(|(_, all)| all.iter().cloned())
+                    .filter(|t| wanted(kinds, t, is_late(&r, t)))
                     .collect();
                 let ready = oldest_of(&open).and_then(|first| {
                     settled
@@ -591,7 +659,7 @@ pub async fn oldest<P: ControlPlane>(
                 });
                 if every_run_read && let Some(t) = ready {
                     transition(&mut out, o, t, is_late(&r, t));
-                    return 0;
+                    return code_of(kinds, t);
                 }
                 beat.counts = counts(&r);
                 beat.silent = silent(&r);
@@ -631,6 +699,14 @@ async fn is_transition<P: ControlPlane>(
     transition_id: &str,
 ) -> Result<bool, ApiError> {
     let summary = api.get_run(run_id).await?.summary;
+    // Issue 1350: the id of a `no_progress` transition is the run's newest session event, whatever the threshold of the watch that showed it.
+    if summary
+        .progress
+        .as_deref()
+        .is_some_and(|p| p.event_id == transition_id)
+    {
+        return Ok(true);
+    }
     let events = api.events_all(run_id, 0).await?;
     Ok(transitions(&summary, &events, true)
         .iter()
@@ -811,6 +887,7 @@ where
                 && let Some(mut known) = e.known.take()
             {
                 let (api, session, settle) = (e.api.clone(), o.session.clone(), o.settle);
+                let quiet = o.no_progress_after;
                 set.spawn(async move {
                     let r = read(
                         &api,
@@ -819,6 +896,7 @@ where
                         Some(MAX_RUN_READS),
                         settle,
                         settle,
+                        quiet,
                     )
                     .await;
                     (i, known, r)
@@ -942,6 +1020,7 @@ async fn follow_all<P: ControlPlane>(
 async fn oldest_all<P: ControlPlane>(
     api: &Api<P>,
     o: &SessionWatchOptions,
+    kinds: Option<&[Kind]>,
     aliases: &[String],
     mut out: impl Write,
 ) -> i32 {
@@ -962,7 +1041,18 @@ async fn oldest_all<P: ControlPlane>(
             return None;
         }
         // The oldest of every outstanding transition of every backend, settled or not; printed once it is settled, in its settled form.
-        let open: Vec<Transition> = each.iter().flat_map(|e| e.open.iter().cloned()).collect();
+        let open: Vec<Transition> = each
+            .iter()
+            .flat_map(|e| {
+                e.open.iter().filter(|t| {
+                    let late = e
+                        .late
+                        .contains(&(t.run_id.clone(), t.transition_id.clone()));
+                    wanted(kinds, t, late)
+                })
+            })
+            .cloned()
+            .collect();
         let first = oldest_of(&open)?;
         let (alias, t, late) = each.iter().find_map(|e| {
             e.settled
@@ -982,7 +1072,7 @@ async fn oldest_all<P: ControlPlane>(
             t.json_at(&o.session, Some(alias), late),
             t.plain_at(&o.session, Some(alias), late),
         );
-        Some(0)
+        Some(code_of(kinds, t))
     })
     .await
 }
@@ -999,11 +1089,21 @@ async fn once_all<P: ControlPlane>(
     let mut set = tokio::task::JoinSet::new();
     for (i, alias) in aliases.iter().enumerate() {
         let (api, session, settle) = (api.on(alias), o.session.clone(), o.settle);
+        let quiet = o.no_progress_after;
         set.spawn(async move {
             let mut known = Known::default();
             (
                 i,
-                read(&api, &session, &mut known, None, Duration::ZERO, settle).await,
+                read(
+                    &api,
+                    &session,
+                    &mut known,
+                    None,
+                    Duration::ZERO,
+                    settle,
+                    quiet,
+                )
+                .await,
             )
         });
     }

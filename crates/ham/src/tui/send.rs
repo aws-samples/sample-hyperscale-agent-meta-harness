@@ -819,13 +819,13 @@ impl App {
                 run_id,
                 message_id,
                 result,
-            } if run_id == self.send.run_id => self.sent(&message_id, result),
+            } if run_id == self.send.run_id => self.sent(&message_id, *result),
             Done::Withdrawn {
                 run_id,
                 message_id,
                 result,
             } if run_id == self.send.run_id => {
-                match result {
+                match *result {
                     Ok(r) => self.upsert(r.message),
                     Err(f) => {
                         let why = match f.code.as_str() {
@@ -1131,6 +1131,25 @@ impl App {
                         epoch_no,
                     )),
                 };
+                // Protocol 1.90.0 (issue 1393): what became of the branch the message brings in follows the row's own words. The words of a
+                // stage still pending (it is being staged, the session gets it before the text) only fit a message that can still go out,
+                // one that is pending or dispatching; any other row (withdrawn, held, delivered, failed) names only a stage that has a result.
+                let can_go_out =
+                    matches!(m.state, MessageState::Pending | MessageState::Dispatching);
+                let status = match &m.fetch_stage {
+                    Some(s)
+                        if !matches!(status, PendingStatus::Failed(_))
+                            && (can_go_out
+                                || s.state
+                                    != harness_protocol::messages::FetchStageState::Pending) =>
+                    {
+                        PendingStatus::WithStage(
+                            Box::new(status),
+                            ham_core::messages::stage_words(s),
+                        )
+                    }
+                    _ => status,
+                };
                 rows.push((
                     m.seq,
                     PendingRow {
@@ -1339,10 +1358,11 @@ impl App {
             "Enter starts it \u{b7} Esc keeps editing"
         };
         let changed = self.engine_settings_line(&run);
+        let carried = self.follow_up_carry_lines(&run);
         Panel::not_run(
             "Follow-up",
             &self.engine_say(&format!(
-                "{}\n{}\n{}{waiting}{changed}\n{keys}",
+                "{}\n{}\n{}{waiting}{changed}{carried}\n{keys}",
                 followup::OFFER,
                 followup::NOTE,
                 followup::confirmation_for(
@@ -1353,6 +1373,29 @@ impl App {
                 ),
             )),
         )
+    }
+
+    /// Issue 1399: the lines of the confirmation about what the follow-up keeps of the run on screen, from the summary the app read: the
+    /// sentences of `ham_core::continue_inputs::carry_for_app` for the follow-up's start (the same carry the start makes), each on its own
+    /// line; empty while the summary has not arrived.
+    fn follow_up_carry_lines(&self, run: &str) -> String {
+        let Some(detail) = self.detail.as_ref() else {
+            return String::new();
+        };
+        let mut args = crate::tui::ext::follow_up_args(
+            run,
+            "",
+            ham_core::command::TargetArg::S3Only,
+            Some(self.follow_up_engine().id),
+        );
+        ham_core::continue_inputs::carry_for_app(
+            &mut args,
+            run,
+            detail.summary.start_inputs.as_ref(),
+        )
+        .iter()
+        .map(|line| format!("\n{line}."))
+        .collect()
     }
 
     /// The line of the confirmation about the engine settings: empty while the file's hash is not known and when it equals the hash of the run's
@@ -1416,6 +1459,11 @@ impl App {
         // the composer does.
         // With several backends the New run form's pick lays another backend's defaults over the form's (issue 1271); a follow-up keeps these.
         let stage_models = self.follow_up_stage_models();
+        // Issue 1399: the inputs the run on screen was started with, from the same summary, so the follow-up keeps them with no read of its own.
+        let start_inputs = self
+            .detail
+            .as_ref()
+            .and_then(|d| d.summary.start_inputs.clone());
         match repo {
             Some(repo) => Job::StartRepoFollowUp {
                 run_id,
@@ -1424,6 +1472,7 @@ impl App {
                 repo,
                 engine,
                 stage_models,
+                start_inputs,
             },
             None => Job::StartFollowUp {
                 run_id,
@@ -1431,6 +1480,7 @@ impl App {
                 head,
                 engine,
                 stage_models,
+                start_inputs,
             },
         }
     }

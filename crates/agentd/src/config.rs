@@ -10,6 +10,15 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Issue 864: the shortest limit of the copies the four `AGENTD_DIRECT_*_MS` settings of the copy limits give (`copy_late`,
+/// `copy_git_limit`, `copy_store_limit`, `stop_copy_budget`); a whole number below it is it. It is below the shortest value the tests
+/// set (400 ms), and it keeps the period of the question to the tree, which `copy_late` also sets, above zero (`tokio::time::interval_at`
+/// panics on a period of zero) and at no more than ten questions a second.
+pub const COPY_LIMIT_FLOOR: Duration = Duration::from_millis(100);
+/// Issue 864: the longest limit of the copies those settings give; a whole number above it is it. It is the ceiling that
+/// `AGENTD_DIRECT_UPLOAD_MAX_S` allows one upload (`http::UPLOAD_CEILING_MAX`, one day), and storing a copy is an upload.
+pub const COPY_LIMIT_CEILING: Duration = crate::http::UPLOAD_CEILING_MAX;
+
 /// Settings of the direct driver (`crate::direct`). The defaults are the contract's; the rest exist for tests and for the
 /// kill switch of a launch setting.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +30,9 @@ pub struct DirectConfig {
     pub events_every: Duration,
     /// `AGENTD_DIRECT_HEARTBEAT_EVERY_MS` (default 60000).
     pub heartbeat_every: Duration,
+    /// `AGENTD_LIVE_USAGE` (issue 1335; default on, `off` in any case switches it off): every plain heartbeat carries the open turn's usage so far once
+    /// the session has a figure. Off, no heartbeat carries the member and the stage stores no live figure.
+    pub live_usage: bool,
     /// `AGENTD_DIRECT_UPLOAD_PAUSE_MS` (default 2000): the first pause before an upload is tried again; it doubles (2, 4, 8 s).
     pub upload_retry_pause: Duration,
     /// `AGENTD_DIRECT_SNAPSHOT_EVERY_MS` (tests only): replaces the invocation's snapshot interval.
@@ -38,15 +50,21 @@ pub struct DirectConfig {
     /// bundle, `summary.json`, the test report, a recovered bundle). The limit is 120 s and one second more for each MiB of the file
     /// (`http::UploadTime`). Seconds; below 120 is 120, above 86400 is 86400, a value that is not a whole number is the default.
     pub upload_ceiling: Duration,
-    /// `AGENTD_DIRECT_COPY_LATE_MS`: replaces `snapshot::COPY_LATE_AFTER`, how long a look of the copy task may run before
-    /// the run is told that the copy is late.
+    /// `AGENTD_DIRECT_COPY_LATE_MS`: replaces `snapshot::COPY_LATE_AFTER` (default 20000), how long a look of the copy
+    /// task may run before the run is told that the copy is late, and with it `snapshot::TREE_ASK_EVERY`, the period of the question to the
+    /// tree. Milliseconds in [`COPY_LIMIT_FLOOR`] to [`COPY_LIMIT_CEILING`] (100 to 86400000): below is the floor, above is the ceiling;
+    /// unset, 0 or a value that is not a whole number is `None`, the constant.
     pub copy_late: Option<Duration>,
-    /// `AGENTD_DIRECT_COPY_GIT_LIMIT_MS`: replaces the longest the git work of one look may take before it is given up.
+    /// `AGENTD_DIRECT_COPY_GIT_LIMIT_MS`: one fixed time for the git work of every look in place of `snapshot::git_limit`
+    /// (default: from `snapshot::COPY_GIT_FLOOR`, 300000, up to `snapshot::COPY_GIT_LIMIT`, 3600000, after the last stored copy).
+    /// Milliseconds, the same range and the same reading as `copy_late`.
     pub copy_git_limit: Option<Duration>,
-    /// `AGENTD_DIRECT_COPY_STORE_LIMIT_MS`: replaces the longest storing one copy may take before it is given up.
+    /// `AGENTD_DIRECT_COPY_STORE_LIMIT_MS`: one fixed time for storing one copy in place of `snapshot::store_limit`
+    /// (default: `snapshot::COPY_STORE_LIMIT`, 30000, and one second for each `snapshot::COPY_STORE_BYTES_PER_S` of the bundle).
+    /// Milliseconds, the same range and the same reading as `copy_late`.
     pub copy_store_limit: Option<Duration>,
-    /// `AGENTD_DIRECT_STOP_COPY_BUDGET_MS`: replaces `snapshot::STOP_COPY_BUDGET`, how long the copy has that agentd saves
-    /// when it is asked to end.
+    /// `AGENTD_DIRECT_STOP_COPY_BUDGET_MS`: replaces `snapshot::STOP_COPY_BUDGET` (default 30000), how long the copy has
+    /// that agentd saves when it is asked to end. Milliseconds, the same range and the same reading as `copy_late`.
     pub stop_copy_budget: Option<Duration>,
     /// `AGENTD_DIRECT_COPY_FORM`: what the bundle of a copy of the work holds. `whole` is the whole history the copy
     /// reaches; `base` leaves out what the bundle the run started from holds. Unset, and any other word, is the form of the release
@@ -222,12 +240,13 @@ impl DirectConfig {
                 .and_then(|v| v.trim().parse::<u32>().ok())
                 .map_or(default, |n| n.min(max))
         };
-        // Milliseconds that only a test sets (more than 0); the product leaves the variable unset and keeps the constant it replaces.
-        let test_ms = |key: &str| {
+        // A limit of the copies in milliseconds: a whole number above 0 is clamped into `COPY_LIMIT_FLOOR..=COPY_LIMIT_CEILING`;
+        // unset, 0 or a value that is not a whole number is `None`, which keeps the constant of `direct::snapshot` it replaces.
+        let copy_ms = |key: &str| {
             get(key)
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .filter(|v| *v > 0)
-                .map(Duration::from_millis)
+                .map(|v| Duration::from_millis(v).clamp(COPY_LIMIT_FLOOR, COPY_LIMIT_CEILING))
         };
         // A switch that is on unless it says otherwise.
         let on = |key: &str| {
@@ -252,6 +271,8 @@ impl DirectConfig {
                 .collect(),
             events_every: ms("AGENTD_DIRECT_EVENTS_EVERY_MS", 2_000),
             heartbeat_every: ms("AGENTD_DIRECT_HEARTBEAT_EVERY_MS", 60_000),
+            live_usage: get("AGENTD_LIVE_USAGE")
+                .is_none_or(|v| !v.trim().eq_ignore_ascii_case("off")),
             upload_retry_pause: ms("AGENTD_DIRECT_UPLOAD_PAUSE_MS", 2_000),
             snapshot_interval: get("AGENTD_DIRECT_SNAPSHOT_EVERY_MS")
                 .and_then(|v| v.parse::<u64>().ok())
@@ -271,10 +292,10 @@ impl DirectConfig {
                     Duration::from_secs(n)
                         .clamp(crate::http::UPLOAD_FLOOR, crate::http::UPLOAD_CEILING_MAX)
                 }),
-            copy_late: test_ms("AGENTD_DIRECT_COPY_LATE_MS"),
-            copy_git_limit: test_ms("AGENTD_DIRECT_COPY_GIT_LIMIT_MS"),
-            copy_store_limit: test_ms("AGENTD_DIRECT_COPY_STORE_LIMIT_MS"),
-            stop_copy_budget: test_ms("AGENTD_DIRECT_STOP_COPY_BUDGET_MS"),
+            copy_late: copy_ms("AGENTD_DIRECT_COPY_LATE_MS"),
+            copy_git_limit: copy_ms("AGENTD_DIRECT_COPY_GIT_LIMIT_MS"),
+            copy_store_limit: copy_ms("AGENTD_DIRECT_COPY_STORE_LIMIT_MS"),
+            stop_copy_budget: copy_ms("AGENTD_DIRECT_STOP_COPY_BUDGET_MS"),
             copy_form: crate::direct::snapshot::BundleForm::from_word(
                 get("AGENTD_DIRECT_COPY_FORM").as_deref(),
             ),

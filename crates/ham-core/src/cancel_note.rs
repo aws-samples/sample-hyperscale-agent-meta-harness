@@ -54,10 +54,13 @@ pub struct CancelNote {
     pub last_heartbeat_at: Option<String>,
     /// The latest time at which the service calls a session that stays silent lost.
     pub lost_after: Option<String>,
+    /// Issue 1396: the controller role that made the cancel on another owner's run; `None` for the run owner's cancel.
+    pub acting_principal_arn: Option<String>,
 }
 
 /// What a row of the run list says after the phase of a run that is `active`, from the service's own members: `cancel
-/// recorded` when the user's cancel is recorded, else `session silent since 07:05 UTC` when the service finds the session silent (the
+/// recorded` when the user's cancel is recorded, else (issue 1420) `paused before session 2 until 08:35 UTC` while the run waits a pause
+/// after a start that did not run, else `session silent since 07:05 UTC` when the service finds the session silent (the
 /// time of its last heartbeat). `None` for every other row, for a run that has ended, and for a time that is no UTC time. The client's
 /// clock is not asked: the service decides what is silent.
 pub fn row_trailer(r: &RunSummary) -> Option<String> {
@@ -67,6 +70,13 @@ pub fn row_trailer(r: &RunSummary) -> Option<String> {
     let utc = |t: &Option<String>| t.clone().filter(|t| is_utc_timestamp(t));
     if utc(&r.cancel_requested_at).is_some() {
         return Some(RECORDED_WORDS.to_string());
+    }
+    if let Some(p) = r.pause.as_ref().filter(|p| is_utc_timestamp(&p.ends_at)) {
+        return Some(format!(
+            "paused before session {} until {} UTC",
+            p.session,
+            p.ends_at.get(11..16)?
+        ));
     }
     let since = utc(&r.session_silent_since)?;
     Some(format!("session silent since {} UTC", since.get(11..16)?))
@@ -102,6 +112,7 @@ impl CancelNote {
             delivering: c.delivering,
             last_heartbeat_at: utc(&c.last_heartbeat_at),
             lost_after: utc(&c.lost_after),
+            acting_principal_arn: c.acting_principal_arn.clone(),
         })
     }
 
@@ -186,6 +197,13 @@ impl CancelNote {
             "ham pull {} --snapshot downloads the newest saved copy of the work at any time, if the run saved one.",
             sanitize_line(run_id)
         )
+    }
+
+    /// Issue 1396: `cancelled by the role <arn>` for a cancel a controller of the stage made on another owner's run ([`crate::acting`]);
+    /// `None` for the run owner's cancel.
+    pub fn acting_line(&self) -> Option<String> {
+        let who = self.acting_principal_arn.as_deref()?;
+        Some(crate::acting::line(crate::acting::Acted::Cancel, who))
     }
 
     /// The one line of `ham watch`, the conversation's notice on the run screen and the notice row of the terminal app after a

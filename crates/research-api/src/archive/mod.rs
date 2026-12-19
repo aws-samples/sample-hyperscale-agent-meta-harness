@@ -35,6 +35,7 @@ use harness_protocol::common::is_lower_hex;
 use harness_protocol::research::{
     DroppedEntry, LicenceEvidence, MAX_PATH_CHARS, ManifestFile, ResearchErrorCode, ResearchLimits,
 };
+use harness_protocol::research_copy::normalised_sha256_hex;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -555,6 +556,8 @@ pub fn filter_archive(
             path: path.clone(),
             sha256: sha256_hex(data),
             bytes: data.len() as u64,
+            // Issue 431: the copy rule reads the normalised hash from the manifest instead of unpacking the archive again.
+            norm_sha256: Some(normalised_sha256_hex(data)),
         })
         .collect();
     let mut licence_files: Vec<LicenceFile<'_>> = st

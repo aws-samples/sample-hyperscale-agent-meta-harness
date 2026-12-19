@@ -139,6 +139,9 @@ fn lost(session: u32, decided: i64, heartbeat: Option<i64>, saved: Option<i64>) 
     SessionLost {
         cancelled_at: None,
         storage_full: None,
+        end_reason: None,
+        pause_s: None,
+        start_failure: None,
         kind: KIND.to_string(),
         session,
         decided_at: at(decided),
@@ -146,7 +149,7 @@ fn lost(session: u32, decided: i64, heartbeat: Option<i64>, saved: Option<i64>) 
         cause: CAUSE_NO_HEARTBEAT.to_string(),
         silence_s: SESSION_LOST_AFTER_S,
         lost_in_a_row: 1,
-        limit: MAX_LOST_SLICES,
+        limit: Some(MAX_LOST_SLICES),
         then: THEN_RESTART.to_string(),
         next_session: Some(session + 1),
         from: Some(if saved.is_some() { FROM_COPY } else { "start" }.to_string()),
@@ -424,7 +427,8 @@ fn b846_a_request_to_end_while_a_question_is_open_says_whose_question_it_is() {
 #[test]
 fn b846_the_sentence_about_the_open_question_promises_a_new_session_only_when_the_service_starts_one()
  {
-    // Sessions 1 and 2 were lost in a row; session 3 asks a question and is then asked to end.
+    // Sessions 1 and 2 were lost in a row; session 3 asks a question and is then asked to end. Issue 1402: no count of lost sessions ends
+    // a run, so a new session follows it while the run has time left, and asks again.
     let mut events = begun();
     events.push(lost_event(5, &lost(1, 900, Some(300), None), 900));
     events.push(started(6, 905, 2));
@@ -436,9 +440,8 @@ fn b846_the_sentence_about_the_open_question_promises_a_new_session_only_when_th
     events.push(copy_notice(10, 1_790, STOP));
     let v = state_of(events).view();
     assert_eq!(
-        v.lost_in_a_row,
-        MAX_LOST_SLICES - 1,
-        "TRIGGER PRESENT: one more lost session in a row ends the run"
+        v.lost_in_a_row, 2,
+        "TRIGGER PRESENT: session 3 would be the third lost in a row"
     );
     assert!(
         v.input.waiting().is_some(),
@@ -447,12 +450,12 @@ fn b846_the_sentence_about_the_open_question_promises_a_new_session_only_when_th
     let note = v.end_request_note().unwrap();
     assert!(
         note.ends_with(
-            "The open question was asked by that session: once it has ended, no answer reaches it. It would be lost session 3 in \
-             a row, so the run would end and no new session would ask again."
+            "The open question was asked by that session: once it has ended, no answer reaches it. When the run has time left, a new \
+             session starts and asks again when it needs your answer."
         ),
         "{note}"
     );
-    assert!(!note.contains("a new session starts"), "{note}");
+    assert!(!note.contains("would end"), "{note}");
     assert!(!note.contains("a new session asks again"), "{note}");
 }
 

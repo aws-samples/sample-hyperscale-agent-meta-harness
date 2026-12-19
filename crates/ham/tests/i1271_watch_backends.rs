@@ -181,6 +181,7 @@ fn opts(heartbeat_ms: u64, stale_ms: u64, cycles: u32) -> SessionWatchOptions {
         stale_after: Duration::from_millis(stale_ms),
         settle: Duration::from_millis(10),
         max_cycles: Some(cycles),
+        no_progress_after: None,
     }
 }
 

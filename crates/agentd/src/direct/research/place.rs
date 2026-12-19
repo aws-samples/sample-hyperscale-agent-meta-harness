@@ -604,6 +604,7 @@ impl Placer {
                     WantedFile {
                         sha256: f.sha256.clone(),
                         bytes: f.bytes,
+                        norm_sha256: f.norm_sha256.clone(),
                     },
                 )
             })

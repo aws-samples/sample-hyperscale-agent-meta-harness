@@ -50,6 +50,18 @@ pub const CLINE_MESSAGE_POINTER: &str = "/summary/clineMessage";
 /// `quick`, `full` or `none`. The envelope has no `flow` of its own.
 pub const FLOW_POINTER: &str = "/summary/flow";
 
+/// Issue 1354: where `runs/<run>/evidence/direct.json` records the check of the delivered head: agentd's `summary.json` is under `summary`,
+/// and its `check` is there only for a run started with `checkWaitS`. The envelope has no `check` of its own.
+pub const CHECK_POINTER: &str = "/summary/check";
+
+/// Issue 1354: the check a parsed `evidence/direct.json` records, when it records one this build can read; `None` for a run started
+/// without the hold, an older harness or a member of another form. The one reader of that place.
+pub fn check_in_evidence(
+    evidence: &serde_json::Value,
+) -> Option<harness_protocol::direct::DirectCheck> {
+    serde_json::from_value(evidence.pointer(CHECK_POINTER)?.clone()).ok()
+}
+
 /// The flow a parsed `evidence/direct.json` records, when it records one this build knows. The one reader of that place: the client reads the
 /// delivered zip's copy with it, and run-session's test of what `plan-delivery` writes uses it too, so a drift of the writer or of a reader fails
 /// a test.

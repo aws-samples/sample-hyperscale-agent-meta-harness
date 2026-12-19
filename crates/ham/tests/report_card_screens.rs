@@ -175,6 +175,7 @@ fn downloaded(path: PathBuf) -> Msg {
                 url: "https://b.s3.us-west-2.amazonaws.com/runs/R1/calc.zip?X-Amz-Expires=900"
                     .into(),
                 expires_at: "2026-10-22T20:15:00Z".into(),
+                credential_expires_at: None,
             },
             ranges: vec![(0, 2047)],
             resumed_from: 0,
@@ -182,7 +183,7 @@ fn downloaded(path: PathBuf) -> Msg {
     }
 }
 
-fn delivered_app(zip: &[u8], label: &str) -> App {
+fn delivered_app(zip: &[u8], label: &str) -> (App, support::Scratch) {
     let dir = support::scratch(label);
     let path = dir.join("calc.zip");
     std::fs::write(&path, zip).unwrap();
@@ -190,12 +191,12 @@ fn delivered_app(zip: &[u8], label: &str) -> App {
     app.open_run(RUN);
     app.update(pages(finished()));
     app.update(downloaded(path));
-    app
+    (app, dir)
 }
 
 #[test]
 fn the_delivery_card_of_the_terminal_app_has_the_tests_line_of_the_zip() {
-    let app = delivered_app(&t3_zip(), "report-card-tui");
+    let (app, _zip_home) = delivered_app(&t3_zip(), "report-card-tui");
     let text = words(&screen(&app, 160, 50));
     assert!(
         text.contains(&format!("Tests `{SLOW}` {SENTENCE}")),
@@ -209,7 +210,7 @@ fn the_delivery_card_of_the_terminal_app_has_the_tests_line_of_the_zip() {
 
 #[test]
 fn the_card_says_how_to_allow_more_time_when_a_command_was_stopped() {
-    let app = delivered_app(&t3_zip(), "report-card-hint");
+    let (app, _zip_home) = delivered_app(&t3_zip(), "report-card-hint");
     let text = words(&screen(&app, 160, 50));
     assert!(
         text.contains("ham config set run.report_command_minutes 10"),
@@ -219,7 +220,7 @@ fn the_card_says_how_to_allow_more_time_when_a_command_was_stopped() {
 
 #[test]
 fn a_zip_without_a_report_has_no_tests_line_and_nothing_moves() {
-    let app = delivered_app(
+    let (app, _zip_home) = delivered_app(
         &zip_with(&[("src/a.py", b"x".to_vec())]),
         "report-card-none",
     );
@@ -321,7 +322,7 @@ async fn the_final_card_of_ham_watch_has_the_tests_line_of_the_zip_it_downloaded
     let opts = WatchOptions {
         interval: Duration::from_millis(20),
         json: false,
-        download_dir: Some(dir),
+        download_dir: Some(dir.clone()),
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     watch(&api(&fake), &run, &opts, &mut out, &mut err)
@@ -346,10 +347,11 @@ async fn ham_watch_without_a_report_in_the_zip_prints_what_it_printed_before() {
     fake.mem.inner.lock().unwrap().deliverable = Some(zip_with(&[("src/a.py", b"x".to_vec())]));
     fake.mem
         .complete_direct_run(&run, DirectOutcome::ReportedDone, None);
+    let downloads = support::scratch("report-card-watch-none");
     let opts = WatchOptions {
         interval: Duration::from_millis(20),
         json: false,
-        download_dir: Some(support::scratch("report-card-watch-none")),
+        download_dir: Some(downloads.clone()),
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     watch(&api(&fake), &run, &opts, &mut out, &mut err)

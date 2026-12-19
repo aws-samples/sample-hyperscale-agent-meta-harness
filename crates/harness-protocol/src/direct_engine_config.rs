@@ -19,15 +19,17 @@
 //!    the range or the set), `duplicate_value` and `string_too_long` (a text over [`MAX_ENGINE_CONFIG_STRING_BYTES`] bytes; a closed set refuses a long
 //!    text as out of range first, so the word is for a key that would take text).
 //!
-//! Rules that hold in all of them. The table is an allow-list: a key that is not in it is refused. Every value is a number in a range or a member of a closed set,
-//! so free text, and with it a secret, cannot ride in a value. A value is NEVER echoed in a message. A key
+//! Rules that hold in all of them. The table is an allow-list: a key that is not in it is refused. Every value is a number in a range, a member of a closed set or
+//! the one `false` of a [`KeyKind::FalseOnly`] key, so free text, and with it a secret, cannot ride in a value. A value is NEVER echoed in a message. A key
 //! is named only when it is plain lowercase text of at most [`MAX_ENGINE_CONFIG_KEY_ECHO_BYTES`] bytes (`[a-z0-9_-]` parts joined by dots); any other
 //! name is reported as "a key with unusual characters", so no escape sequence or control character reaches a terminal, a log or a card. Ranges are
 //! tested with `(min..=max).contains(&x)`, so NaN fails. Nothing is clamped. An empty settings object, and an empty table of the engine
 //! (`{"tools": {}}`), are accepted and set nothing. Check a member before it is serialized, hashed or forwarded: the check is bounded by the size
 //! limit, the other functions are not.
 //!
-//! The key table ([`CLINE_KEYS`]) holds the settings a probe on the pinned engine binary admitted and the harness's context-window ceiling; the table of the second engine
+//! The key table ([`CLINE_KEYS`]) holds the settings a probe on the pinned engine binary admitted, the harness's context-window ceiling and the
+//! harness tool switch.
+//! The table of the second engine
 //! ([`OPENCODE_KEYS`]) holds one of them, the shell command time limit. Adding a key or widening a range keeps
 //! `schema`; removing a key, narrowing a range or changing a type or a meaning bumps it. The levels of `reasoning.effort` are the single constant
 //! `EFFORT_LEVELS` below: the probe package decides that list, and [`key_table_sha256`] is pinned by a test so that an edit is a conscious one.
@@ -71,7 +73,8 @@ pub struct EngineConfig {
     /// The key-table version; [`ENGINE_CONFIG_SCHEMA`].
     pub schema: u64,
     /// A JSON object of tables and keys, for example `{"reasoning": {"effort": "high"}}`; the key table of the engine decides which are allowed.
-    /// It is written with every object's keys in sorted order, whatever order it was read in.
+    /// It is written with every object's keys in sorted order, whatever order it was read in. Since protocol 1.90.0 the Cline table also has
+    /// `harness_tools.enabled`, which takes `false` only and leaves the harness's tool server out of the run.
     #[serde(serialize_with = "serialize_sorted")]
     pub settings: Map<String, Value>,
 }
@@ -241,6 +244,9 @@ pub enum KeyKind {
     Float { min: f64, max: f64 },
     /// A list of distinct members of the closed set.
     Set(&'static [&'static str]),
+    /// A TOML or JSON boolean of which only `false` is admitted: a switch the user may turn off and only the stage turns on. Its row's
+    /// default is the word `stage` (absent: the stage's setting decides), which is metadata and never a value.
+    FalseOnly,
 }
 
 impl KeyKind {
@@ -268,6 +274,8 @@ impl KeyKind {
             KeyKind::PositiveIntOrMax => "a positive whole number or max",
             KeyKind::Float { .. } => "a number",
             KeyKind::Set(_) => "a list of text",
+            // The words `ham-core` uses for a TOML boolean, so both ends say the same thing.
+            KeyKind::FalseOnly => "true or false",
         }
     }
 
@@ -283,6 +291,9 @@ impl KeyKind {
             KeyKind::Set(members) => {
                 format!("a list of: {} (each at most once)", members.join(", "))
             }
+            KeyKind::FalseOnly => {
+                "false only (leave the key out to keep the stage's setting)".to_string()
+            }
         }
     }
 
@@ -293,6 +304,7 @@ impl KeyKind {
             KeyKind::PositiveIntOrMax => "positive-int-or-max|1..=i64::MAX,max".to_string(),
             KeyKind::Float { min, max } => format!("float|{min}..={max}"),
             KeyKind::Set(members) => format!("set|{}", members.join(",")),
+            KeyKind::FalseOnly => "false-only|false".to_string(),
         }
     }
 }
@@ -390,6 +402,14 @@ pub const CLINE_KEYS: &[KeyRow] = &[
         default: "[]",
         required_by: &[],
     },
+    // Issue 603: the harness tool switch, applied by agentd's tool module (`direct::tools::ToolsHook`) and never placed in an engine file. The last
+    // row, so no other row and no template line moves.
+    KeyRow {
+        path: "harness_tools.enabled",
+        kind: KeyKind::FalseOnly,
+        default: "stage",
+        required_by: &[],
+    },
 ];
 
 /// The keys of the OpenCode engine: one, the shell command time limit. A key enters this table with a probe record on the
@@ -476,6 +496,8 @@ pub fn table_problems(rows: &[KeyRow]) -> Vec<String> {
                 .parse::<f64>()
                 .is_ok_and(|x| row.kind.admits_f64(x)),
             KeyKind::Set(_) => row.default == "[]",
+            // Metadata, never a value: the words for "absent: the stage's `HAMH_TOOLS_MODE` decides".
+            KeyKind::FalseOnly => row.default == "stage",
         };
         if !default_ok {
             out.push(format!("{path}: the default is not a value of the key"));
@@ -1114,6 +1136,12 @@ fn check_value(row: &KeyRow, path: &[String], value: &Value) -> Result<(), Engin
             }
             Ok(())
         }
+        // The type first (a boolean), then the range (only `false`).
+        KeyKind::FalseOnly => match value {
+            Value::Bool(false) => Ok(()),
+            Value::Bool(true) => Err(out_of_range(key)),
+            _ => Err(bad_type(key)),
+        },
     }
 }
 

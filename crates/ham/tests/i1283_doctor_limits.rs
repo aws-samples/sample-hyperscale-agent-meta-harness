@@ -12,7 +12,6 @@
 use crate::support;
 
 use serde_json::{Value, json};
-use std::path::PathBuf;
 use std::process::{Output, Stdio};
 use std::sync::atomic::Ordering;
 use support::{AKID, Fake, REGION, SECRET, TOKEN};
@@ -22,7 +21,7 @@ const OPUS: &str = "us.anthropic.claude-opus-5-5";
 const OPUS_CODE: &str = "L-A4430697";
 const RUN: &str = "01M9HJ4MXA2C2HD88HD7G2MC0K";
 
-fn home(fake: &Fake, label: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     std::fs::write(

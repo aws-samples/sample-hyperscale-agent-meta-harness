@@ -73,6 +73,7 @@ fn s3(r: &StaticReplayClient) -> S3Blobs {
         client: client!(aws_sdk_s3, r),
         bucket: BUCKET.into(),
         credentials: None,
+        signer: None,
     }
 }
 

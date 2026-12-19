@@ -82,6 +82,7 @@ def vpc_setting(environment: Mapping[str, str]) -> str:
 class Context:
     stage: str
     region: str
+    # The AWS CLI profile of every AWS read (AWS_PROFILE): the selected entry's, or the value of `--profile` (issue 1425), which changes nothing else.
     profile: str
     expected_account: str
     expected_azs: tuple[tuple[str, str], ...]
@@ -316,6 +317,8 @@ def _vpc_check(context: Context, reads: Mapping[str, ReadResult]) -> CheckResult
 
 
 # ---- Issue 551: the readiness checks after the common ones ------------------------------------------------------------------------------------------------
+# Issue 1424: the Regions the CDK app deploys a stage in, a copy of DEPLOYABLE_REGIONS of infra/lib/stacks/network.ts.
+DEPLOYABLE_REGIONS = ("us-east-1", "us-west-2")
 # The role a stage trusts when its entry names no operator (infra/lib/config.ts OPERATOR_PRINCIPALS: the sessions of the IAM role Admin).
 ADMIN_ROLE = "Admin"
 # The SSM parameter of the CDK bootstrap version and the minimum the deploy needs (scripts/lib/deploy.py BOOTSTRAP_PARAM and read_min_bootstrap, which this
@@ -408,6 +411,13 @@ def _model_read(context: Context) -> tuple[str, tuple[str, ...]] | None:
     if model.startswith(PROFILE_PREFIXES):
         return "get-inference-profile", ("--inference-profile-identifier", model)
     return "get-foundation-model", ("--model-identifier", model)
+
+
+def _region_check(context: Context, _reads: Mapping[str, ReadResult]) -> CheckResult:
+    """Issue 1424: the stage Region against DEPLOYABLE_REGIONS, with no read; the CDK app refuses any other Region at synth."""
+    if context.region in DEPLOYABLE_REGIONS:
+        return CheckResult("DEPLOY_REGION", "PASS", "REGION_DEPLOYABLE", _facts())
+    return CheckResult("DEPLOY_REGION", "FAIL", "REGION_NOT_DEPLOYABLE", _facts())
 
 
 def _admin_check(context: Context, reads: Mapping[str, ReadResult]) -> CheckResult:
@@ -535,7 +545,9 @@ SAFE_LOCAL = frozenset({("docker", ("info",))})
 
 # Issue 551: the readiness checks after the common ones, independent of the engine. Each declares the reads it may use; readiness_checks drops a read the
 # context does not make (the role read of an entry with an operator, the model read of a model without one), and the evaluator then makes no use of it.
+# Issue 1424: DEPLOY_REGION comes first and declares no read; it does not halt, so the later checks still run and report.
 READINESS_CHECKS = (
+    CheckSpec("DEPLOY_REGION", (), _region_check),
     CheckSpec("ADMIN_ROLE", ("admin-role",), _admin_check),
     CheckSpec("CDK_BOOTSTRAP", ("cdk-bootstrap",), _bootstrap_check),
     CheckSpec("DEFAULT_MODEL", ("default-model",), _model_check),
@@ -772,6 +784,8 @@ def _masked_account(value: object) -> str:
 # Issue 551: what to do about a check that did not pass, one line on standard error per such check (its reason code first). The lines hold no value read from
 # AWS or from Docker.
 ACTIONS = MappingProxyType({
+    "REGION_NOT_DEPLOYABLE": "the CDK app deploys a stage only in " + " and ".join(DEPLOYABLE_REGIONS) + " and refuses any other Region at synth: set "
+                             "\"region\" of the account entry to one of them (or choose one with setup.sh --region), then run the preflight again.",
     "ADMIN_ROLE_MISSING": "the account has no IAM role Admin, which the stage trusts when the account entry names no operator: name an operator in the "
                           "account entry (\"operator\": {\"kind\": \"role\", \"name\": \"<role>\"}) or create the role Admin, then run the preflight again.",
     "BOOTSTRAP_OUTDATED": "the CDK bootstrap of the account and Region is older than the deploy needs (scripts/lib/bootstrap-min-version.txt), and the deploy "
@@ -806,17 +820,41 @@ def _print_results(context: Context, results: Sequence[CheckResult], *, expected
     return 1
 
 
+# Issue 1425: the value of `--profile`, the AWS CLI profile of every AWS read: 1 to 128 letters, digits or . _ - + = @, never starting with `-`.
+_READ_PROFILE_FORM = re.compile(r"[A-Za-z0-9._+=@][A-Za-z0-9._+=@-]{0,127}")
+# Issue 1425: the one line on standard error after `USAGE target-config`. It is fixed text: it names no path, no profile and no reason of the TargetError.
+TARGET_CONFIG_HINT = ("deploy-preflight: HAMH_AWS_PROFILE names an account entry by its profile; to read with another AWS CLI profile "
+                      "(a file setup's runner generated names hamh-setup), leave it unset and pass --profile <your profile>")
+
+
+def parse_arguments(argv: Sequence[str]) -> tuple[str, str | None] | None:
+    """(stage, read profile or None) of `--stage <name> [--profile <AWS CLI profile>]`, the two in either order and each at most once; None for any other
+    argument list. Issue 1168: any stage name aws_target.stage_name takes. Issue 1425: `--profile` names only the profile of the AWS reads."""
+    if len(argv) % 2:
+        return None
+    options: dict[str, str] = {}
+    for name, value in zip(argv[0::2], argv[1::2]):
+        if name not in ("--stage", "--profile") or name in options:
+            return None
+        options[name] = value
+    if "--stage" not in options:
+        return None
+    profile = options.get("--profile")
+    if profile is not None and not _READ_PROFILE_FORM.fullmatch(profile):
+        return None
+    try:
+        return aws_target.stage_name(options["--stage"], {}), profile
+    except aws_target.TargetError:
+        return None
+
+
 def main(argv: Sequence[str], *, environ: Mapping[str, str] | None = None, aws_bin: str | None = None) -> int:
     environment = os.environ if environ is None else environ
-    # Issue 1168: `--stage <name>` with any stage name aws_target.stage_name takes (direct unless the deploy names another).
-    if len(argv) != 2 or argv[0] != "--stage":
+    parsed = parse_arguments(argv)
+    if parsed is None:
         print("DEPLOY-PREFLIGHT USAGE arguments")
         return 2
-    try:
-        stage = aws_target.stage_name(argv[1], {})
-    except aws_target.TargetError:
-        print("DEPLOY-PREFLIGHT USAGE arguments")
-        return 2
+    stage, read_profile = parsed
     try:
         target = aws_target.select(environment)
         azs, az_ids = aws_target.stage_azs(target, stage)
@@ -824,12 +862,15 @@ def main(argv: Sequence[str], *, environ: Mapping[str, str] | None = None, aws_b
         # Issue 551: the stage's default model, that of its default engine: the entry's defaultModel or the catalog's default, or for an entry whose
         # defaultEngine is opencode its opencodeDefaultModel or OpenCode's catalog default.
         model, problem = _stage_default_model(_entry_of(environment, target))
+        # Issue 1425: `--profile` replaces the entry's profile for the reads alone; the entry, its account and its operator stay those of the selection.
         context = Context(
-            stage=stage, region=target.region, profile=target.profile, expected_account=target.account,
+            stage=stage, region=target.region, profile=read_profile or target.profile, expected_account=target.account,
             expected_azs=expected, wanted_cidr=VPC_CIDR,
             owned_tags=(("project", PROJECT), ("stage", stage)), operator=target.operator, vpc_setting=vpc_setting(environment),
             default_model=model, model_problem=problem,
         )
+        # The common checks, then the readiness checks, then no
+        # engine checks yet.
         registration = register(context, (*COMMON_READS, *readiness_reads(context)), (*COMMON_CHECKS, *readiness_checks(context)),
                                 engine=(), local=LOCAL_COMMANDS)
         aws = AwsReader(context, registration, aws_bin=aws_bin or environment.get("DEPLOY_AWS_BIN", "aws"),
@@ -840,6 +881,7 @@ def main(argv: Sequence[str], *, environ: Mapping[str, str] | None = None, aws_b
         return _print_results(context, results, expected_count=len(registration.checks))
     except aws_target.TargetError:
         print("DEPLOY-PREFLIGHT USAGE target-config")
+        print(TARGET_CONFIG_HINT, file=sys.stderr)
         return 2
     except Exception:
         result = CheckResult("PREFLIGHT", "UNKNOWN", "INTERNAL_ERROR", _facts())

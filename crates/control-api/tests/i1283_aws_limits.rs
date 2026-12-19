@@ -116,6 +116,7 @@ fn execution(
         metrics: metrics.map(|m| client!(aws_sdk_cloudwatch, m)),
         deployment_prefix: "/hamh/direct".into(),
         helper: None,
+        gateway: None,
     }
 }
 

@@ -51,6 +51,6 @@ fn i1235_the_orchestration_schema_names_the_member() {
 }
 
 #[test]
-fn i1235_the_protocol_is_1_89_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.89.0");
+fn i1235_the_protocol_is_1_90_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.90.0");
 }

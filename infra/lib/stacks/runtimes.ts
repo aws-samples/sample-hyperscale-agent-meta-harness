@@ -2,11 +2,12 @@
 // Phase 1 (no image yet): the python worker's ECR repository and the image-build project (scripts/codebuild-run.sh builds the stage's
 // images there). Phase 2 (a digest-pinned image): the runtime, a custom resource that re-applies requireMMDSV2 and the stage's platform version
 // through
-// UpdateAgentRuntime on every configuration change (CloudFormation has neither property and UpdateAgentRuntime replaces the whole
+// UpdateAgentRuntime on every configuration change (aws-cdk-lib's CfnRuntime types neither property and UpdateAgentRuntime replaces the whole
 // configuration), and the `live` endpoint on that version. The stage deploys the python worker alone, unless `HAMH_COMPUTE_INSTANCES=on`:
 // then the stack also holds an Instances capacity provider (EC2 machines in the stage's VPC) in both phases and, in phase 2, a second worker runtime on the same image that
-// runs on it, with its own `live` endpoint and runtime ARN parameter.
-import { CfnOutput, Stack, type StackProps } from "aws-cdk-lib";
+// runs on it, with its own `live` endpoint and runtime ARN parameter. Issue 1421: the microVM runtime is created on AgentCore's default platform and its custom resource then
+// sets the stage's; the Instances runtime has no custom resource, so the template pins it to V1 (the CloudFormation property PlatformVersion, INSTANCES_PLATFORM).
+import { CfnOutput, Stack, type StackProps, Validations } from "aws-cdk-lib";
 import * as agentcore from "aws-cdk-lib/aws-bedrockagentcore";
 import * as ecr from "aws-cdk-lib/aws-ecr";
 import * as iam from "aws-cdk-lib/aws-iam";
@@ -14,7 +15,8 @@ import * as ssm from "aws-cdk-lib/aws-ssm";
 import * as cr from "aws-cdk-lib/custom-resources";
 import { createHash } from "node:crypto";
 import type { Construct } from "constructs";
-import { ACCOUNT, instancesProviderShape, names, RUNTIME_PLATFORM, type StageConfig, TEST_STORAGE_REFUSAL_VAR, type ToolsMode } from "../config.ts";
+import { ACCOUNT, instancesProviderShape, names, RUNTIME_PLATFORM, RUNTIME_SIZE, RUNTIME_SIZE_PEAK_VCPUS, type RuntimePlatform, type RuntimeSize, type StageConfig,
+  TEST_STORAGE_REFUSAL_VAR, type ToolsMode } from "../config.ts";
 import { DIRECT_IMAGE_REPOSITORIES, addImageBuild } from "./image-build.ts";
 import type { NetworkStack } from "./network.ts";
 import type { SecurityStack } from "./security.ts";
@@ -22,6 +24,12 @@ import type { SecurityStack } from "./security.ts";
 const IDLE_TIMEOUT_S = 900;
 const MAX_LIFETIME_S = 28_800; // AgentCore's 8-hour session limit
 const SESSION_STORAGE = "/mnt/workspace";
+/**
+ * Issue 1421: the platform version of the Instances runtime, whatever platform the stage chooses (RUNTIME_PLATFORM is the microVM runtime's). A runtime created without a
+ * platform version is V2 since 2026-11-12, and V2 on Instances is not proved, so the template pins V1 until it is. aws-cdk-lib 2.270.0's CfnRuntime has no typed field for it,
+ * so the runtime sets the CloudFormation property PlatformVersion (update requires no interruption) through a property override.
+ */
+const INSTANCES_PLATFORM = "V1";
 
 const KEEP_IMAGES = JSON.stringify({
   rules: [{ rulePriority: 1, description: "keep the newest 30 images", selection: { tagStatus: "any", countType: "imageCountMoreThan", countNumber: 30 }, action: { type: "expire" } }],
@@ -80,6 +88,14 @@ function pinned(image: string, what: string): void {
   }
 }
 
+/**
+ * Issue 1418: what the physical id of the microVM runtime's custom resource is a hash of. On V1 without a size it is the image alone, as before the size existed, so a V1
+ * stage keeps its id; otherwise it is the image, the platform and the size, so a change of the platform or the size gives a new id and the update runs again.
+ */
+export function mmdsKey(image: string, platform: RuntimePlatform = RUNTIME_PLATFORM, size: RuntimeSize | "none" = RUNTIME_SIZE): string {
+  return platform === "V1" && size === "none" ? image : `${image}|${platform}|${size}`;
+}
+
 export class RuntimesStack extends Stack {
   readonly workerRepositoryName: string;
   readonly workerRuntimeArn?: string;
@@ -127,6 +143,9 @@ export class RuntimesStack extends Stack {
         // The switch of the live test row of the storage notice, only when the deploy of a test stage asked for it. A worker built for an entry with the
         // role history ignores the variable; a change is a change of the runtime's environment, so a new runtime version.
         ...(props.testStorageRefusal === true ? { [TEST_STORAGE_REFUSAL_VAR]: "1" } : {}),
+        // Issue 1418: a V2 session with a resource configuration bursts to the size's peak vCPU (1, 2, 4 or 8), so cargo gets one job per peak vCPU. Without a size the
+        // variable is absent and agentd keeps its default of 2, the vCPU of a session without one. The Instances runtime sets its own below.
+        ...(RUNTIME_SIZE === "none" ? {} : { AGENTD_DIRECT_CARGO_JOBS: String(RUNTIME_SIZE_PEAK_VCPUS[RUNTIME_SIZE]) }),
       };
       this.workerRuntimeArn = this.runtime(props, {
         id: "WorkerPython", slug: "worker-python",
@@ -217,11 +236,14 @@ export class RuntimesStack extends Stack {
   }
 
   /**
-   * A runtime on its image, its `live` endpoint, outputs and the runtime ARN parameter. A microVM runtime also gets the requireMMDSV2 custom resource (CloudFormation has neither
+   * A runtime on its image, its `live` endpoint, outputs and the runtime ARN parameter. A microVM runtime also gets the requireMMDSV2 custom resource (aws-cdk-lib's CfnRuntime types neither
    * the flag nor the platform version, and UpdateAgentRuntime replaces the whole configuration), which also sends the stage's platform version, and its `live` endpoint serves the version that resource creates. An Instances
    * runtime has no network configuration and no session storage (the machine's network comes from the capacity provider and its workspace volume is mounted by the runtime),
-   * names the provider, and needs no custom resource: AgentCore sets `requireMMDSV2` to true and the platform version to V1 on it by default,
-   * so its `live` endpoint serves the runtime's own version. Issue 774 leaves it on that default: V2 on Instances is not settled.
+   * names the provider, and needs no custom resource: AgentCore sets `requireMMDSV2` to true on it by default, so its
+   * `live` endpoint serves the runtime's own version. Issue 1421: its platform version is no longer left to AgentCore's default, which is V2 for a runtime created since
+   * 2026-11-12; the template pins it to V1 (PlatformVersion, INSTANCES_PLATFORM) until V2 on Instances is proved. The microVM runtime carries no PlatformVersion: it is created on
+   * AgentCore's default and its custom resource sets the stage's platform (on a V1 stage that is inferred to cost one V2 snapshot build first), because a new property would make
+   * CloudFormation's own version, which lacks the flag, the newest one on an existing stage (the trap of the `description` comment below).
    */
   private runtime(props: RuntimesStackProps, s: RuntimeSpec): agentcore.CfnRuntime {
     const { network } = props;
@@ -249,6 +271,17 @@ export class RuntimesStack extends Stack {
       lifecycleConfiguration,
       environmentVariables: s.environmentVariables,
     });
+    // Issue 1421: the Instances runtime only. On an existing stage this is a configuration change, inferred to make one new Instances runtime version, which the deploy moves `live` to.
+    if (!micro) {
+      runtime.addPropertyOverride("PlatformVersion", INSTANCES_PLATFORM);
+      // The synth's template check (CloudFormation Validate, cdk.json validateAgainstDefaultRules) bundles a schema of this resource that predates PlatformVersion.
+      // The CDK matches an acknowledgement by rule id across the whole app, not by the construct it is recorded on: while the Instances part is on, an F3002
+      // finding on any resource is excused too. test/i1421-instances-platform.test.ts pins that the stage app's report excuses this one finding and no other.
+      Validations.of(runtime).acknowledge({
+        id: "CloudFormation-Validate::F3002",
+        reason: "PlatformVersion is a property of AWS::BedrockAgentCore::Runtime in the CloudFormation reference (update requires no interruption); the check's bundled schema predates it.",
+      });
+    }
     new CfnOutput(this, `${s.id}RuntimeArn`, { value: runtime.attrAgentRuntimeArn, description: "InvokeAgentRuntime target" });
     new CfnOutput(this, `${s.id}RuntimeId`, { value: runtime.attrAgentRuntimeId });
     // run-session reads it when a session starts: no cross-stack reference to a phase-2 resource.
@@ -279,12 +312,16 @@ export class RuntimesStack extends Stack {
           // snapshot taken after the first healthy /ping. Issue 1343: the version this call makes is UPDATING for minutes, so `live` does not follow it in
           // the same pass: scripts/lib/deploy.py holds `live` (liveVersions), waits for this version READY, then moves `live` in a second pass.
           platformVersion: RUNTIME_PLATFORM,
+          // Issue 1418: the stage's V2 resource configuration (lib/config.ts RUNTIME_SIZE). AgentCore returns a runtime to the default size (2 vCPU, 8 GB) on an update
+          // without the field, so every update sends it again. V1, and `none` on V2, send no such field.
+          ...(RUNTIME_SIZE === "none" ? {} : { resourceConfigurations: [{ minimumMemoryInMiB: RUNTIME_SIZE }] }),
         },
         // The endpoint below pins the version this call creates; nothing else is read back.
         outputPaths: ["agentRuntimeVersion"],
-        // Keyed on the image, so every new image (every new runtime version) re-applies the flag.
+        // Keyed on the image, so every new image (every new runtime version) re-applies the flag. Issue 1418: on V2 the key also holds the platform and the size,
+        // so a change of either re-runs the update; a V1 stage keeps the key it had.
         physicalResourceId: cr.PhysicalResourceId.of(
-          `${p}-${s.slug}-mmdsv2-${createHash("sha256").update(s.image).digest("hex").slice(0, 16)}`),
+          `${p}-${s.slug}-mmdsv2-${createHash("sha256").update(mmdsKey(s.image)).digest("hex").slice(0, 16)}`),
       };
       mmds = new cr.AwsCustomResource(this, `${s.id}MmdsV2`, {
         onCreate: update,

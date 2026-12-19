@@ -13,9 +13,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-/// A fresh folder under TMPDIR with every link resolved, so that the links of `/proc/self/fd` compare equal to its paths.
-fn folder(label: &str) -> PathBuf {
-    std::fs::canonicalize(support::scratch(label)).unwrap()
+/// A fresh folder under TMPDIR with every link resolved, so that the links of `/proc/self/fd` compare equal to its paths, and the guard
+/// of its scratch home, which the test keeps until it ends.
+fn folder(label: &str) -> (PathBuf, support::Scratch) {
+    let home = support::scratch(label);
+    (std::fs::canonicalize(&home).unwrap(), home)
 }
 
 /// What a fork of another test thread copies at this moment: every handle this process holds on `path`, opened again with
@@ -71,7 +73,7 @@ fn text(b: &[u8]) -> String {
 /// command line of the shell form reads the same file and runs it.
 #[test]
 fn i778_a_script_held_open_for_writing_cannot_start_by_path_and_the_shell_form_runs_it() {
-    let dir = folder("i778-held");
+    let (dir, _home) = folder("i778-held");
     let path = dir.join("held.sh");
     let mut held = std::fs::File::create(&path).unwrap();
     held.write_all(b"#!/bin/sh\necho held ran\n").unwrap();
@@ -101,7 +103,7 @@ fn i778_a_script_held_open_for_writing_cannot_start_by_path_and_the_shell_form_r
 /// what it copied, and the program must still start by path, because the test process holds no handle on it to copy.
 #[test]
 fn i778_a_fork_while_the_program_is_written_leaves_no_handle_that_blocks_its_start() {
-    let dir = folder("i778-race");
+    let (dir, _home) = folder("i778-race");
     // The model copies a write handle and holds it: the file stays busy after this process closed its own handle.
     let probe = dir.join("probe.sh");
     let mut held = std::fs::File::create(&probe).unwrap();
@@ -146,7 +148,7 @@ fn i778_a_fork_while_the_program_is_written_leaves_no_handle_that_blocks_its_sta
 /// fail at once instead of racing now and then. Its line runs as aws-config runs `credential_process` and ham runs `$EDITOR`.
 #[test]
 fn i778_the_shell_form_writes_a_script_without_an_execute_mode_and_runs_it_through_sh() {
-    let dir = folder("i778-shell");
+    let (dir, _home) = folder("i778-shell");
     let path = dir.join("creds.sh");
     let line = script::shell_command(&path, "#!/bin/sh\necho \"$# $1\"\n");
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;

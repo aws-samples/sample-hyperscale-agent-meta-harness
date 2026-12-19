@@ -46,6 +46,7 @@ fn evidence(engine: Option<Engine>) -> DirectEvidence {
         flow: None,
         engine,
         delivery_note: None,
+        placed_attachments: Vec::new(),
     }
 }
 

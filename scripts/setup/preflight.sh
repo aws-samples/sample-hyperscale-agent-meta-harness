@@ -103,7 +103,7 @@ COMMIT_ORDER_NOTE=""
 # The settings whose values the deploy writes in one form (NUMBER_SETTINGS, LOWER_SETTINGS and LIST_SETTINGS of the deploy engine, scripts/lib/deploy.py;
 # scripts/tests/test_setup_update_scenarios.py keeps these three lists equal to them): whole numbers without leading zeros, case-free words in lower case, comma lists without
 # the spaces around their commas and without empty items. pf_canonical gives that form, so setup shows, sends and compares the value the stage's record holds (A4.8).
-PF_NUMBER_SETTINGS="HAMH_INSTANCES_ROOT_FREE_GIB HAMH_INSTANCES_WORKSPACE_GIB HAMH_INSTANCES_LIFETIME_S HAMH_INSTANCES_IDLE_S HAMH_TAVILY_KEY_MAX_AGE_DAYS HAMH_LOG_RETENTION_DAYS HAMH_PR_CHECK_MINUTES HAMH_PROVIDER_SILENCE_S HAMH_SLICE_DEADLINE_S HAMH_RELEASE_LABEL_READ_MS"
+PF_NUMBER_SETTINGS="HAMH_INSTANCES_ROOT_FREE_GIB HAMH_INSTANCES_WORKSPACE_GIB HAMH_INSTANCES_LIFETIME_S HAMH_INSTANCES_IDLE_S HAMH_TAVILY_KEY_MAX_AGE_DAYS HAMH_LOG_RETENTION_DAYS HAMH_PR_CHECK_MINUTES HAMH_PROVIDER_SILENCE_S HAMH_SLICE_DEADLINE_S HAMH_RELEASE_LABEL_READ_MS HAMH_DELIVERY_THROTTLE_WAIT_S"
 PF_LOWER_SETTINGS="HAMH_COMPUTE_INSTANCES HAMH_TOOLS_MODE HAMH_TAVILY_ALARMS HAMH_PR_CHECK_COMPUTE HAMH_UTILITY_MODEL HAMH_UTILITY_PURPOSES HAMH_KEEP_TAG HAMH_STAGE_KIND HAMH_TEST_STORAGE_REFUSAL HAMH_DELIVERY_WORKFLOW_FILES"
 PF_LIST_SETTINGS="HAMH_INSTANCES_TYPES HAMH_UTILITY_PURPOSES HAMH_AGENTCORE_STORAGE_ACCOUNTS"
 # Issue 1317: the words the deploy writes in upper case (UPPER_SETTINGS of the deploy engine): the platform versions V1 and V2 of the worker runtime.
@@ -1299,10 +1299,16 @@ pf_zones() {
         "Give --opencode-default-model with one of: ${FULL_MODEL_CHOICES:-the OpenCode models $HAMH_CLIENT_BIN models lists}, or --opencode-default-model off for OpenCode's own default. Nothing was changed."
     fi
   fi
+  PF_CONTROLLERS=$CONTROLLER_ROLES
+  if [ "$CONTROLLER_ROLES_SET" != 1 ] && [ "${FULL_ACTION:-}" = update ]; then
+    # an update keeps the controller roles the stage has unless --controller-roles names others (issue 1396)
+    pf_stage_controllers
+    PF_CONTROLLERS=$STAGE_CONTROLLERS
+  fi
   pf_record_identity "$zones"
   # the zone of a stage without a record is kept also when the Region does not list it as available now (pf_live_zone)
   [ -z "$PF_ZONE_EXTRA" ] || zones="$zones$NL$PF_ZONE_EXTRA"
-  acct_generate "$ACCOUNT" "$REGION" "$file_profile" "$zones" "$AZS" "$INV_LOGGING" "$CALLER_ARN" "$names" "$PF_WANT_ZONES" "$PF_MODEL" "$PF_ENGINE" "$PF_OPENCODE_MODEL" || exit 1
+  acct_generate "$ACCOUNT" "$REGION" "$file_profile" "$zones" "$AZS" "$INV_LOGGING" "$CALLER_ARN" "$names" "$PF_WANT_ZONES" "$PF_MODEL" "$PF_ENGINE" "$PF_OPENCODE_MODEL" "$PF_CONTROLLERS" || exit 1
   ok "zone $(printf '%s' "$ACCT_DIRECT_AZ" | cut -d, -f1) (${ZONE_FROM:-the AgentCore zone id decides; the zone name differs between accounts})"
 }
 
@@ -1537,6 +1543,21 @@ pf_stage_default_engine() {
     case $AWS_OUT in
       ''|None) ;;
       *) STAGE_DEFAULT_ENGINE=$AWS_OUT ;;
+    esac
+  elif ! aws_missing; then
+    setup_exit 1 "could not read the outputs of the stack hamh-$STAGE-control: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks. Nothing was changed."
+  fi
+}
+
+# pf_stage_controllers: STAGE_CONTROLLERS, the stage's controller roles (the output ControllerPrincipals of the control stack, comma separated role ARNs), empty when
+# the stage, the output or the setting is not there (issue 1396).
+STAGE_CONTROLLERS=""
+pf_stage_controllers() {
+  STAGE_CONTROLLERS=""
+  if aws_run cloudformation describe-stacks --stack-name "hamh-$STAGE-control" --query "Stacks[0].Outputs[?OutputKey=='ControllerPrincipals'].OutputValue" --output text; then
+    case $AWS_OUT in
+      ''|None) ;;
+      *) STAGE_CONTROLLERS=$AWS_OUT ;;
     esac
   elif ! aws_missing; then
     setup_exit 1 "could not read the outputs of the stack hamh-$STAGE-control: ${AWS_ERR:-no answer}" "Check that your credentials may call cloudformation:DescribeStacks. Nothing was changed."

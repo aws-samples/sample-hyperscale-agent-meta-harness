@@ -11,7 +11,7 @@ use crate::support;
 use harness_protocol::common::Usage;
 use harness_protocol::store::RunItem;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -44,7 +44,7 @@ fn sonnet(input: u64) -> Usage {
 
 /// A temp HOME whose config names `backends` (the first is the top-level `default`, the others `[[backend]]` tables by alias), each with the
 /// test credential profile.
-fn home(label: &str, backends: &[(&str, &str)]) -> PathBuf {
+fn home(label: &str, backends: &[(&str, &str)]) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     let mut config = format!(

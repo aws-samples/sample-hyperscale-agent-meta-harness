@@ -158,6 +158,7 @@ fn an_archive_with_more_members_than_the_cap_is_refused_even_when_they_are_direc
         WantedFile {
             sha256: sha(&body),
             bytes: body.len() as u64,
+            norm_sha256: None,
         },
     );
     let parent = scratch("rv-members");
@@ -198,6 +199,7 @@ fn wanted_one(body: &[u8]) -> BTreeMap<String, WantedFile> {
         WantedFile {
             sha256: sha(body),
             bytes: body.len() as u64,
+            norm_sha256: None,
         },
     );
     wanted

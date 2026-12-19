@@ -4043,6 +4043,266 @@ async fn b823_a_stop_copy_that_fails_tells_the_run_that_the_session_was_asked_to
     assert_eq!(records(&d).len(), before, "no copy could be made");
 }
 
+/// Issue 864, point N3: the reason word of the worker's notice that the work as it was at a request to end is kept.
+const STOP_SAVED_REASON: &str = "stop_work_saved";
+/// Issue 864, point N3: the worker's sentence of that notice (`agentd::direct::STOP_WORK_SAVED`).
+const STOP_SAVED: &str = "The session was asked to end, and the work as it was then is kept in the newest saved copy or the files it started from.";
+
+/// Issue 864, point N3: the run's notices that the work at a request to end is kept, in order.
+fn stop_saved_notices(d: &Direct) -> Vec<serde_json::Value> {
+    d.aws
+        .progress("notify")
+        .into_iter()
+        .map(|(_, v)| v)
+        .filter(|v| v["reason"] == STOP_SAVED_REASON)
+        .collect()
+}
+
+/// Issue 864, point N3: what one notice that the work at a request to end is kept holds: the worker's sentence and the time of the
+/// request (`askedAt`, RFC 3339 UTC).
+fn assert_stop_saved_notice(notice: &serde_json::Value, log: &str) {
+    assert_eq!(notice["kind"], "notify", "{notice}");
+    assert_eq!(notice["detail"], STOP_SAVED, "{notice}; log:\n{log}");
+    let asked_at = notice["askedAt"].as_str().unwrap_or_default().to_string();
+    assert!(
+        harness_protocol::common::is_utc_timestamp(&asked_at),
+        "the notice names the time of the request: {notice}"
+    );
+}
+
+/// Issue 864, point N3: a termination signal after a file change stores a copy, and the run is told in one notice of its own that the
+/// session was asked to end and that the work as it was then is kept. Before, the worker said nothing about a request to end whose copy
+/// was stored: the client learned of a request to end only from the notice of a copy that failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn i864n3_a_stop_whose_copy_was_stored_tells_the_run_that_the_work_is_kept() {
+    let mut d = working_process("3600000", "40", Vec::new()).await;
+    let mut came = Arrivals::after_now(&d);
+    std::fs::write(
+        d.worktree().join("late.txt"),
+        "written after the last copy and before the signal\n",
+    )
+    .unwrap();
+    let asked = Instant::now();
+    d.process.as_ref().unwrap().signal("TERM");
+    let copy = came
+        .copy_with(&d, "late.txt", asked, Duration::from_secs(20))
+        .await;
+    assert!(
+        copy.is_some(),
+        "the copy of the stop holds the file written before the signal; log:\n{}",
+        d.process.as_ref().unwrap().log_text()
+    );
+    let told = wait_for(Duration::from_secs(12), || {
+        !stop_saved_notices(&d).is_empty()
+    })
+    .await;
+    let code = ended_within(&mut d, Duration::from_secs(20)).await;
+    let log = d.process.as_ref().unwrap().log_text();
+    assert!(
+        told,
+        "TRIGGER PRESENT: the copy of a stop was stored and the run was not told that the session was asked to end; log:\n{log}"
+    );
+    let notices = stop_saved_notices(&d);
+    assert_eq!(notices.len(), 1, "one notice for the request: {notices:?}");
+    assert_stop_saved_notice(&notices[0], &log);
+    assert!(
+        copy_notices(&d).is_empty(),
+        "no notice that a copy could not be saved: {:?}",
+        copy_notices(&d)
+    );
+    // The copy's own event comes first: a client that reads the notice holds the copy it names.
+    let count = records(&d).pop().unwrap()["count"].as_u64().unwrap();
+    let events = d.aws.events();
+    let copy_at = events
+        .iter()
+        .position(|(_, v)| v["savedCopy"]["count"].as_u64() == Some(count))
+        .unwrap();
+    let notice_at = events
+        .iter()
+        .position(|(_, v)| v["kind"] == "notify" && v["reason"] == STOP_SAVED_REASON)
+        .unwrap();
+    assert!(
+        copy_at < notice_at,
+        "the event of the copy of the stop ({copy_at}) comes before the notice ({notice_at})"
+    );
+    assert!(
+        log.contains("direct turn session ending: a copy of the work was stored"),
+        "{log}"
+    );
+    assert_eq!(code, Some(Some(143)), "log:\n{log}");
+}
+
+/// Issue 864, point N3: a termination signal when nothing changed since the last copy stores none, and the run is told the same: the
+/// session was asked to end and the work as it was then is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn i864n3_a_stop_with_no_change_since_the_last_copy_tells_the_run_that_the_work_is_kept() {
+    let mut d = working_process("3600000", "40", Vec::new()).await;
+    let before = records(&d).len();
+    d.process.as_ref().unwrap().signal("TERM");
+    let told = wait_for(Duration::from_secs(12), || {
+        !stop_saved_notices(&d).is_empty()
+    })
+    .await;
+    let code = ended_within(&mut d, Duration::from_secs(20)).await;
+    let log = d.process.as_ref().unwrap().log_text();
+    assert!(
+        told,
+        "TRIGGER PRESENT: the work had not changed at a request to end and the run was not told that the session was asked to end; log:\n{log}"
+    );
+    let notices = stop_saved_notices(&d);
+    assert_eq!(notices.len(), 1, "one notice for the request: {notices:?}");
+    assert_stop_saved_notice(&notices[0], &log);
+    assert!(
+        copy_notices(&d).is_empty(),
+        "no notice that a copy could not be saved: {:?}",
+        copy_notices(&d)
+    );
+    assert!(
+        log.contains("direct turn session ending: the work had not changed since its last copy"),
+        "{log}"
+    );
+    assert_eq!(code, Some(Some(143)), "log:\n{log}");
+    assert_eq!(records(&d).len(), before, "no copy was needed");
+}
+
+/// A stand-in `git` whose `rev-parse HEAD` in the engine's repository (no `GIT_DIR`) writes the file `held` and waits while the file
+/// `mark` exists, for a minute at the most; every other call, and every call once the mark is gone, is the real git. A look reads the
+/// tree before it reads the engine's head, so a look held here has read the tree already. Returns the folder that must lead the search
+/// path, the mark and the file `held`.
+fn head_read_held_git(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let real = program("git");
+    let sleep = program("sleep");
+    let bin = dir.join("head-held-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let mark = dir.join("the-head-read-waits");
+    let held = dir.join("a-head-read-waited");
+    let script = format!(
+        "#!/bin/sh\nif [ -e '{mark}' ] && [ -z \"${{GIT_DIR:-}}\" ]; then\nprev=''; last=''; for a in \"$@\"; do prev=\"$last\"; last=\"$a\"; done\nif [ \"$prev\" = rev-parse ] && [ \"$last\" = HEAD ]; then\n: > '{held}'; n=0; while [ -e '{mark}' ] && [ $n -lt 600 ]; do '{sleep}' 0.1; n=$((n+1)); done\nfi\nfi\nexec '{real}' \"$@\"\n",
+        mark = mark.display(),
+        held = held.display()
+    );
+    program_file(&bin.join("git"), &script);
+    (bin, mark, held)
+}
+
+/// That look read the tree before the request, and a file written between its reading and the request is in no copy, so the run must
+/// not be told that the work as it was at the request is kept. Here the look's read of the engine's head waits past the stop budget
+/// and is given up, which leaves the look with the tree of the last copy (`Looked::Same`); the file was written after the look read
+/// the tree and before the signal. Before, the worker told the run `stop_work_saved`.
+#[tokio::test(flavor = "multi_thread")]
+async fn d864n3fix_a_look_from_before_the_request_that_ends_after_the_stop_budget_does_not_say_the_work_is_kept()
+ {
+    let scratch = common::scratch("head-read-held");
+    let (bin, mark, held) = head_read_held_git(&scratch);
+    let mut d = working_process(
+        "300",
+        "60",
+        vec![
+            ("PATH", format!("{}:/usr/bin:/bin", bin.display())),
+            ("AGENTD_DIRECT_STOP_COPY_BUDGET_MS", "1500".into()),
+        ],
+    )
+    .await;
+    let before = records(&d).len();
+    std::fs::write(&mark, "set\n").unwrap();
+    let waits = wait_for(Duration::from_secs(15), || held.exists()).await;
+    assert!(
+        waits,
+        "TRIGGER PRESENT: no look of the timer read the engine's head while the mark stood; log:\n{}",
+        d.process.as_ref().unwrap().log_text()
+    );
+    // The look has read the tree: this file is in no copy.
+    std::fs::write(
+        d.worktree().join("late.txt"),
+        "written after the look read the tree and before the signal\n",
+    )
+    .unwrap();
+    d.process.as_ref().unwrap().signal("TERM");
+    let code = ended_within(&mut d, Duration::from_secs(30)).await;
+    let _ = std::fs::remove_file(&mark);
+    let log = d.process.as_ref().unwrap().log_text();
+    assert_eq!(code, Some(Some(143)), "log:\n{log}");
+    assert!(
+        log.contains("direct turn session ending: the work had not changed since its last copy"),
+        "TRIGGER PRESENT: the look in flight ended with the tree of the last copy after the stop budget; log:\n{log}"
+    );
+    assert_eq!(
+        records(&d).len(),
+        before,
+        "no copy holds the file written before the signal"
+    );
+    assert!(
+        stop_saved_notices(&d).is_empty(),
+        "TRIGGER PRESENT: the run was told that the work at the request is kept, from a look that read the tree before the request: \
+         {:?}; log:\n{log}",
+        stop_saved_notices(&d)
+    );
+    assert_eq!(
+        copy_notices(&d),
+        vec![STOP_NOT_SAVED.to_string()],
+        "the run is told that the copy of the request could not be saved; log:\n{log}"
+    );
+    // The log says what is known: the look began before the request (it may have read the tree before it or after it), and no look
+    // began after it.
+    assert!(
+        log.contains("direct turn session ending: that look began before the request, and no look began after it"),
+        "the log says why the run was told that no copy was saved; log:\n{log}"
+    );
+}
+
+/// A look is in flight (its upload is answered after 3 s) when the signal comes, well within the stop budget; the look after it stores
+/// the file written before the signal.
+#[tokio::test(flavor = "multi_thread")]
+async fn d864n3fix_the_look_after_a_look_in_flight_says_the_work_is_kept() {
+    let mut d = working_process("300", "40", Vec::new()).await;
+    let mut came = Arrivals::after_now(&d);
+    d.aws
+        .delay_next_puts("snapshot.bundle", Duration::from_secs(3), 1);
+    std::fs::write(d.worktree().join("mid.txt"), "read by the look in flight\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    std::fs::write(
+        d.worktree().join("late.txt"),
+        "written while that look stored its copy\n",
+    )
+    .unwrap();
+    // The trigger: the look in flight has sent its bundle, and the store holds the answer when the signal comes.
+    let held_at_signal = d.aws.put_in_pause("snapshot.bundle");
+    d.process.as_ref().unwrap().signal("TERM");
+    assert!(
+        held_at_signal,
+        "TRIGGER PRESENT: no upload of a copy's bundle was held by the store when the signal was sent, so no look was in flight; \
+         log:\n{}",
+        d.process.as_ref().unwrap().log_text()
+    );
+    let stored = came
+        .copy_with(&d, "late.txt", Instant::now(), Duration::from_secs(25))
+        .await
+        .is_some();
+    let code = ended_within(&mut d, Duration::from_secs(20)).await;
+    let log = d.process.as_ref().unwrap().log_text();
+    assert!(
+        stored,
+        "TRIGGER PRESENT: the look after the look in flight stored the file written before the signal; log:\n{log}"
+    );
+    assert_eq!(code, Some(Some(143)), "log:\n{log}");
+    assert!(
+        !log.contains("direct turn session ending: that look began before the request"),
+        "TRIGGER PRESENT: a look began after the request; log:\n{log}"
+    );
+    let notices = stop_saved_notices(&d);
+    assert_eq!(
+        notices.len(),
+        1,
+        "the run is told once that the work at the request is kept: {notices:?}; log:\n{log}"
+    );
+    assert_stop_saved_notice(&notices[0], &log);
+    assert!(
+        copy_notices(&d).is_empty(),
+        "no notice that a copy could not be saved: {:?}; log:\n{log}",
+        copy_notices(&d)
+    );
+}
+
 /// A `git` that writes where it was started, the private repository it was given and its arguments to `calls`, and then is the real git.
 fn recording_git(dir: &Path) -> (PathBuf, PathBuf) {
     let found = std::process::Command::new("sh")

@@ -60,7 +60,7 @@ impl Artifacts for NoArtifacts {
 
 /// What the packager delivered.
 pub struct Delivered {
-    pub dir: PathBuf,
+    pub dir: support::Scratch,
     /// The source repository (a work tree on branch `harness/<RUN>`).
     pub repo: PathBuf,
     /// The zip the packager wrote, saved to disk.

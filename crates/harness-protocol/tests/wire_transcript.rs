@@ -55,7 +55,7 @@ fn entry(
 
 #[test]
 fn the_protocol_is_1_38_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.89.0");
+    assert_eq!(PROTOCOL_VERSION, "1.90.0");
 }
 
 #[test]
@@ -268,13 +268,19 @@ fn the_product_declares_its_features_and_controls() {
     let h = HarnessCapabilities::this_build();
     assert_eq!(TRANSCRIPT_FEATURE, "transcript.v1");
     assert_eq!(h.features, vec!["transcript.v1".to_string()]);
+    // Issue 1393: the branch a message fetches is the third control; issue 1354 (protocol 1.90.0): `message.check` the fourth.
     assert_eq!(
         h.controls,
-        vec!["message.next".to_string(), "message.now".to_string()]
+        vec![
+            "message.next".to_string(),
+            "message.now".to_string(),
+            "message.fetch-branch".to_string(),
+            "message.check".to_string()
+        ]
     );
     assert_eq!(
         serde_json::to_value(&h).unwrap(),
-        json!({"controls": ["message.next", "message.now"], "features": ["transcript.v1"]})
+        json!({"controls": ["message.next", "message.now", "message.fetch-branch", "message.check"], "features": ["transcript.v1"]})
     );
 }
 

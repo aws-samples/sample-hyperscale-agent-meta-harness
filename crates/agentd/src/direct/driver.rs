@@ -812,6 +812,7 @@ where
                     &hooks,
                     false,
                     false,
+                    false,
                     &raw,
                     &classified,
                     files,
@@ -1044,23 +1045,63 @@ where
                         .is_none()
                 });
             let classified = classify_stage(&raw, files, collector, &inner.failover.stage);
-            match consult(
-                &hooks,
-                true,
-                round_next,
-                &raw,
-                &classified,
-                files,
-                stops,
-                &inner,
-                collector,
-                activity,
-                plan,
-                deadline,
-            )
-            .await
-            .0
-            {
+            // Issue 1354: with the check hold this last seal is the seal of the hold, which leaves admission open; the real seal follows
+            // the hold.
+            let check = machine.as_ref().and_then(|m| m.w.check.clone());
+            let holds = check.is_some() && !round_next;
+            // Protocol 1.90.0 (issue 1393): a module that still holds a message it will send (its branch is being staged) says so with
+            // `seal_hold` after a seal that voted `Done`. The run is kept open for its pause, as for a wait that is not work, and the seal
+            // is asked again, until the module has nothing to wait for, the user cancels or the deadline passes. As for the check hold
+            // below, only that vote opens the hold: `None` (no module was asked: an unanswered prompt, a setup error, the user's cancel,
+            // no time left) ends as on the base, and the close names the message not delivered.
+            let sealed_vote = loop {
+                let voted = consult(
+                    &hooks,
+                    true,
+                    round_next,
+                    holds,
+                    &raw,
+                    &classified,
+                    files,
+                    stops,
+                    &inner,
+                    collector,
+                    activity,
+                    plan,
+                    deadline,
+                )
+                .await
+                .0;
+                let open =
+                    !plan.cancel.as_ref().is_some_and(|c| *c.borrow()) && deadline > Instant::now();
+                if matches!(voted, Some(TurnVote::Done))
+                    && open
+                    && let Some(until) = hooks.seal_hold()
+                {
+                    match hold(
+                        client,
+                        collector,
+                        activity,
+                        plan,
+                        inner.session_id.as_deref(),
+                        deadline,
+                        until,
+                        false,
+                    )
+                    .await
+                    {
+                        Hold::Again => continue,
+                        Hold::Ended(watched) => {
+                            raw.watched = watched;
+                            raw.cancel_sent = activity.cancel_sent();
+                            raw.message = collector.final_message();
+                            break None;
+                        }
+                    }
+                }
+                break voted;
+            };
+            match sealed_vote {
                 Some(TurnVote::Prompt(text)) => {
                     collector.set_prompt_origin(hooks.prompt_origin());
                     stage = Stage::Prompt(text);
@@ -1078,6 +1119,87 @@ where
                         )
                     {
                         m.note = None;
+                    }
+                }
+                // Issue 1354: every module voted at the run's last seal that the run is over (the seal after the review round when one
+                // runs, else the only seal). With `checkWaitS` the run holds here for one check result from its owner. The review round's
+                // own seal comes first: a round still due is asked before the hold. Ruling 1 of the review: only that vote opens the hold;
+                // `None` (no module was asked: an unanswered prompt, a setup error, the user's cancel, no time left) ends as on the base.
+                Some(TurnVote::Done) if holds => {
+                    if let Some(c) = check {
+                        let rec = machine.as_ref().map(|m| m.w.rec.clone());
+                        match check_hold(
+                            client,
+                            collector,
+                            activity,
+                            plan,
+                            &inner,
+                            &raw,
+                            files,
+                            stops,
+                            deadline,
+                            &c,
+                            rec.as_deref(),
+                        )
+                        .await
+                        {
+                            CheckHeld::Prompt(text) => {
+                                collector.set_prompt_origin(hooks.prompt_origin());
+                                stage = Stage::Prompt(text);
+                                continue;
+                            }
+                            CheckHeld::Stop(detail) => hook_stop = Some(detail),
+                            CheckHeld::Cancelled => {
+                                activity.cancel_written();
+                                raw.watched = Watched::Done(Ok(PromptDone {
+                                    stop_reason: "cancelled".into(),
+                                    usage: None,
+                                }));
+                                raw.cancel_sent = true;
+                                raw.message = collector.final_message();
+                                break raw;
+                            }
+                            CheckHeld::Ended(watched) => {
+                                raw.watched = watched;
+                                raw.cancel_sent = activity.cancel_sent();
+                                raw.message = collector.final_message();
+                                break raw;
+                            }
+                            CheckHeld::Done => {
+                                // The real seal: as at any seal, a message that is pending goes out and only a seal closes admission.
+                                let classified =
+                                    classify_stage(&raw, files, collector, &inner.failover.stage);
+                                match consult(
+                                    &hooks,
+                                    true,
+                                    false,
+                                    false,
+                                    &raw,
+                                    &classified,
+                                    files,
+                                    stops,
+                                    &inner,
+                                    collector,
+                                    activity,
+                                    plan,
+                                    deadline,
+                                )
+                                .await
+                                .0
+                                {
+                                    Some(TurnVote::Prompt(text)) => {
+                                        collector.set_prompt_origin(hooks.prompt_origin());
+                                        stage = Stage::Prompt(text);
+                                        continue;
+                                    }
+                                    Some(
+                                        TurnVote::Stop { detail }
+                                        | TurnVote::StopUnlessAsked { detail },
+                                    ) => hook_stop = Some(detail),
+                                    _ => {}
+                                }
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -1484,6 +1606,162 @@ where
     }
 }
 
+/// Issue 1354: how the check hold at the last seal ended.
+enum CheckHeld {
+    /// A module voted a prompt (a failed result, an ordinary message): the run goes back to work.
+    Prompt(String),
+    /// A module ended the run.
+    Stop(String),
+    /// The user's cancel: final, the run ends as the user's stop.
+    Cancelled,
+    /// The engine's pipe closed while the run held.
+    Ended(Watched<Result<PromptDone, AcpError>>),
+    /// A pass for the candidate, the deadline or no candidate: the driver asks the real seal.
+    Done,
+}
+
+/// How long one slice of the check hold reads the pipe before the modules are asked again for a message that arrived.
+const CHECK_SLICE: Duration = Duration::from_millis(500);
+
+/// Issue 1354: the hold at the run's last seal for one check result from its owner. The candidate is made first (the end preparation,
+/// whose copy of the end holds the head: invariant 9), then the hold is named in a `turn.progress` event of kind `check-wait`, and the run
+/// is held as the answer window holds it: the idle form of the driver's [`hold`] (`working` false), so no silence, tool-idle, stall-window
+/// or command-grace rule counts its time, and only the deadline, the user's cancel and the session's end leave it. Each slice, the modules
+/// are asked the seal of the hold ([`Hooks::seal_before_hold`]), which claims a message that arrived and keeps admission open. The deadline
+/// is fixed at entry: the smaller of `checkWaitS` and the session's time left less the reserve; a result for another head does not move it.
+/// At the deadline, at a seal that closed admission (a spent allowance, too little time left) and at the session's end, with no pass for
+/// the candidate, the hold records `check-result` with `taken: "no-result"`.
+#[allow(clippy::too_many_arguments)]
+async fn check_hold<R, W>(
+    client: &mut AcpClient<R, W>,
+    collector: &mut DirectCollector,
+    activity: &Activity,
+    plan: &PromptPlan,
+    inner: &Inner,
+    raw: &RawEnd,
+    files: Option<u32>,
+    stops: u32,
+    deadline: Instant,
+    c: &CheckWiring,
+    rec: Option<&EventRecorder>,
+) -> CheckHeld
+where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    let hooks = collector.hooks().clone();
+    let cancelled = || plan.cancel.as_ref().is_some_and(|c| *c.borrow());
+    let left = deadline.saturating_duration_since(Instant::now());
+    let window = c.hold.window(left, c.margin);
+    // Finding 4 of the review: a last seal that closed admission (a spent allowance, too little time left) admits no result.
+    if window.is_zero() || cancelled() || c.hold.is_sealed() {
+        return CheckHeld::Done;
+    }
+    let cand = match c.port.prepare().await {
+        Ok(cand) => cand,
+        Err(why) => {
+            if let Some(rec) = rec {
+                rec.record(
+                    EventType::TurnProgress,
+                    json!({"turn": DIRECT_TURN, "kind": "notify", "reason": "check-wait-not-held", "detail": scrub_detail(&why)}),
+                );
+            }
+            return CheckHeld::Done;
+        }
+    };
+    let number = c.hold.open(&cand.head);
+    let opened = Instant::now();
+    let until = crate::direct::check_hold::deadline_after(window);
+    if let Some(rec) = rec {
+        let mut v = json!({
+            "turn": DIRECT_TURN,
+            "kind": harness_protocol::direct::PROGRESS_CHECK_WAIT,
+            "headSha": cand.head,
+            "hold": number,
+            "copy": cand.copy,
+            "waitS": window.as_secs(),
+            "until": format_rfc3339(now_unix().saturating_add(i64::try_from(window.as_secs()).unwrap_or(i64::MAX))),
+        });
+        if cand.left_out > 0 {
+            v["leftOut"] = json!(cand.left_out);
+        }
+        rec.record(EventType::TurnProgress, v);
+    }
+    let outcome = loop {
+        if cancelled() {
+            break CheckHeld::Cancelled;
+        }
+        let now = Instant::now();
+        if now >= until || now >= deadline {
+            break CheckHeld::Done;
+        }
+        // The seal of the hold: a message that arrived is claimed here, as at any seal, and admission stays open.
+        let classified = classify_stage(raw, files, collector, &inner.failover.stage);
+        let end = TurnEnd {
+            n: stops,
+            session_id: inner.session_id.as_deref(),
+            session: inner.sessions,
+            raw,
+            classified: &classified,
+            files_changed: files,
+            interrupted: false,
+            engine_working: false,
+            time_left: deadline.saturating_duration_since(Instant::now()),
+            tool_calls: collector.tool_calls(),
+        };
+        match hooks.seal_before_hold(&end).await {
+            TurnVote::Prompt(text) => break CheckHeld::Prompt(text),
+            TurnVote::Stop { detail } | TurnVote::StopUnlessAsked { detail } => {
+                break CheckHeld::Stop(detail);
+            }
+            _ => {}
+        }
+        // A pass for the candidate, or a seal of the hold that closed admission (finding 4 of the review): nothing more can come.
+        if c.hold.released() || c.hold.is_sealed() {
+            break CheckHeld::Done;
+        }
+        let slice = until
+            .saturating_duration_since(Instant::now())
+            .min(CHECK_SLICE);
+        let holding = activity.holding(HeldFor::of_hold(false));
+        let ended = hold(
+            client,
+            collector,
+            activity,
+            plan,
+            inner.session_id.as_deref(),
+            deadline,
+            slice,
+            false,
+        )
+        .await;
+        drop(holding);
+        if let Hold::Ended(watched) = ended {
+            break CheckHeld::Ended(watched);
+        }
+    };
+    // The deadline, a closed admission or the session's end (the engine's pipe closed) with no pass for the candidate: `no-result`. Its
+    // `waitS` is how long the hold waited: the bound at the deadline, the time it held when it ended before (review of issue 1354), so the
+    // watch's "No check result arrived within N min" names the wait there was.
+    if matches!(outcome, CheckHeld::Done | CheckHeld::Ended(_))
+        && !c.hold.released()
+        && let Some(rec) = rec
+    {
+        let waited = if Instant::now() >= until {
+            window
+        } else {
+            opened.elapsed()
+        };
+        rec.record(
+            EventType::TurnProgress,
+            json!({"turn": DIRECT_TURN, "kind": harness_protocol::direct::PROGRESS_CHECK_RESULT, "headSha": cand.head,
+                   "hold": number, "taken": "no-result", "waitS": waited.as_secs()}),
+        );
+    }
+    c.hold.close();
+    outcome
+}
+
 /// Puts the end of a stage to the modules: the vote of the turn end (`seal` false) or the seal. `None` when the stage is not one a module
 /// may continue: nothing was asked of the model, the prompt was not answered, the user's cancel is up or no time is left. A vote that comes back
 /// after the user's cancel or the deadline is dropped, except a `Wait` of the turn end: the caller's hold then ends the run for that cancel or
@@ -1503,6 +1781,7 @@ async fn consult(
     hooks: &Hooks,
     seal: bool,
     before_round: bool,
+    before_hold: bool,
     raw: &RawEnd,
     classified: &Classified,
     files: Option<u32>,
@@ -1536,6 +1815,8 @@ async fn consult(
     };
     let (vote, working) = if seal && before_round {
         (hooks.seal_before_round(&end).await, false)
+    } else if seal && before_hold {
+        (hooks.seal_before_hold(&end).await, false)
     } else if seal {
         (hooks.seal(&end).await, false)
     } else {
@@ -1677,10 +1958,21 @@ where
         Some(n) => format!("{wire}\n\n{n}"),
         None => wire,
     };
+    // Issue 1410: a module's mark of the prompt (the message module names the user's message a busy engine takes into a later run) is a text
+    // block of its own after the text, so the first block is the text as before and the engine's run input ends with the mark.
+    let mut blocks = vec![json!({ "type": "text", "text": wire })];
+    if !hooks.is_empty() {
+        blocks.extend(
+            hooks
+                .prompt_marks(text)
+                .into_iter()
+                .map(|m| json!({ "type": "text", "text": m })),
+        );
+    }
     let reply = client
         .request(
             "session/prompt",
-            json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": wire }] }),
+            json!({ "sessionId": session_id, "prompt": blocks }),
             collector,
         )
         .await;
@@ -1766,6 +2058,27 @@ pub struct InputWiring {
     /// The review round: one extra prompt in the same session after a delivery the engine called done. `None` sends none and records
     /// nothing.
     pub review: Option<ReviewPlan>,
+    /// Issue 1354: the check hold at the run's last seal, when the request carries `checkWaitS`: the shared state and the port that makes
+    /// the candidate. `None` holds for nothing, as before.
+    pub check: Option<CheckWiring>,
+}
+
+/// Issue 1354: what the driver needs to hold the run's last seal for one check result.
+#[derive(Clone)]
+pub struct CheckWiring {
+    pub hold: Arc<crate::direct::check_hold::CheckHold>,
+    pub port: Arc<dyn crate::direct::check_hold::CheckPort>,
+    /// The reserve the hold keeps before the session's end, as the answer window keeps it.
+    pub margin: Duration,
+}
+
+impl std::fmt::Debug for CheckWiring {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckWiring")
+            .field("wait", &self.hold.wait())
+            .field("margin", &self.margin)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for InputWiring {
@@ -3117,6 +3430,7 @@ where
     .await
     .map_err(fail)?;
     inner.usage.after_prompt(reported, collector.usage());
+    collector.note_tally(inner.usage.total());
     let Some(nudge) = &plan.nudge else {
         done.usage = inner.usage.total();
         return Ok(done);
@@ -3145,6 +3459,7 @@ where
         )
         .map_err(fail)?;
         inner.usage.after_prompt(reported, collector.usage());
+        collector.note_tally(inner.usage.total());
         done = next;
     }
     done.usage = inner.usage.total();

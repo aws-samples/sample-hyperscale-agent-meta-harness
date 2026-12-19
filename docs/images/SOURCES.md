@@ -50,7 +50,7 @@ Official names on the labels: Amazon API Gateway, AWS Lambda, AWS Step Functions
 - Slide 18: numbered callouts are black circles with bold white digits, numbered left to right and top to bottom, no letters, one size.
 - Slide 16: arrows are the open-arrow style with straight lines and right angles.
 
-Deviations from the deck: label text is 13 to 14 px (bold for service names) where the deck gives 12 pt Arial regular, so it stays readable when the picture is shown 700 px wide; the picture is one SVG whose units are not points. The boxes for agentd, "Cline or OpenCode", "Other harnesses", the package proxy, the Lambda function chips and "Your Mac", and the heading note, are plain generic shapes, not AWS icons.
+Deviations from the deck: label text is 13 to 14 px (bold for service names) where the deck gives 12 pt Arial regular, so it stays readable when the picture is shown 700 px wide; the picture is one SVG whose units are not points. The boxes for agentd, "Cline, OpenCode or Codex", "Other harnesses", the package proxy, the Lambda function chips and "Your Mac", and the heading note, are plain generic shapes, not AWS icons.
 
 ## What the picture shows, and where each fact comes from
 
@@ -58,17 +58,25 @@ The facts come from these files: `infra/lib/stacks/{network,security,data,packag
 
 - API Gateway: regional REST API `hamh-direct-v1`, one `ANY /v1/{proxy+}` route, `AWS_IAM` authorization, resource policy limited to the stage account. A second, private REST API (`/internal`, reachable only through the VPC execute-api endpoint) serves worker-api.
 - Lambda functions drawn (6): control-api, worker-api (control stack), run-session (orchestration), repo-gateway, bundle-validator, packager (delivery, one container image). The stage has eight Lambda functions of the product: research-api and research-job, the functions of the research route, are not drawn. CDK custom resources add helper functions that carry no name of the product (a synthesized stage holds one in the network stack and one in the runtimes stack).
-- Step Functions: `hamh-direct-run` (29 states) and `hamh-direct-run-ended` (started by an EventBridge rule when a run ends ABORTED, FAILED or TIMED_OUT).
+- Step Functions: `hamh-direct-run` (35 states) and `hamh-direct-run-ended` (started by an EventBridge rule when a run ends ABORTED, FAILED or TIMED_OUT).
 - AgentCore: one runtime in VPC mode on the private subnets, session storage mounted at /mnt/workspace, images from ECR.
 - Network: VPC 10.50.0.0/16, private, public and firewall subnets, NAT, AWS Network Firewall with a strict-order domain allowlist (Bedrock endpoints of the other Regions, Mantle endpoints, api.osv.dev), interface endpoints for Bedrock, ECR, CodeArtifact, logs and execute-api, and an S3 gateway endpoint.
 - The picture leaves out the four CloudWatch alarms on the stored Tavily key of a stage that uses Tavily, KMS keys, EventBridge and SSM, to save icons.
-- Cline and OpenCode are the engines that run; the box "Cline or OpenCode" stands for the engine of the run. The dashed box "Other harnesses (Pi, etc.)" and the legend entry "design only" mark the engine adapter, which is a design and not a running component.
+- Cline and OpenCode are the engines a person can choose, and Codex runs as a preview; the box "Cline, OpenCode or Codex" stands for the engine of the run. The dashed box "Other harnesses (Pi, etc.)" and the legend entry "design only" mark the engine adapter, which is a design and not a running component.
 
 ## Files
 
+`architecture.png` is rendered from `architecture.svg` at 1600 px width with resvg-js-cli 2.6.2-beta.1 (`@resvg/resvg-js` 2.6.2) and the Arimo font of `@expo-google-fonts/arimo` 0.4.3 (the metrics of Arial and Liberation Sans), all from npm:
+
+```
+npm install @resvg/resvg-js@2.6.2 @resvg/resvg-js-cli@2.6.2-beta.1 @expo-google-fonts/arimo@0.4.3
+F=node_modules/@expo-google-fonts/arimo
+node node_modules/@resvg/resvg-js-cli/bin/resvg-js-cli.mjs --no-system-font --font-file $F/400Regular/Arimo_400Regular.ttf --font-file $F/700Bold/Arimo_700Bold.ttf --font-default-family Arimo --font-sans-serif-family Arimo --fit-width 1600 --background white architecture.svg architecture.png
+```
+
 | File | Bytes | sha256 |
 | --- | --- | --- |
-| `architecture.svg` (1100 x 864 viewBox, `<title>` and `<desc>` inside) | 95140 | `86ba8cccdc1eef26bd6ac81aa31ec9df5d18f063e8fc243fa7ce67276d0f2f3d` |
-| `architecture.png` (1600 x 1257) | 387644 | `3fae6857b23ffe97b24275290113c78551a64973bc579b400632246215e4e867` |
+| `architecture.svg` (1100 x 864 viewBox, `<title>` and `<desc>` inside) | 95174 | `3caff93ea5d5c84ebc55f5b91ce968b6c3f19509b01b4ea6ca86d24706b32ad1` |
+| `architecture.png` (1600 x 1257) | 306946 | `14b757f73adf918582f2b043b1dc8d198466699066c78a09b02f93b3c384d969` |
 
 The SVG uses only plain shapes, text, `<image>` data URIs and markers, with no external file. The PNG is the fallback for viewers that do not draw the SVG.

@@ -27,7 +27,7 @@
 use crate::direct;
 use crate::handler::{
     Blobs, Deps, Execution, Reply, Store, V1Request, error, not_found, owned, unavailable,
-    valid_idempotency_key,
+    valid_idempotency_key, with_write_line,
 };
 use crate::ids::sha256_hex;
 use ham_core::attachments::{UPLOADS_NOT_CARRIED, uploads_not_carried};
@@ -93,8 +93,8 @@ pub(crate) async fn retry<S: Store, B: Blobs, E: Execution>(
             "Idempotency-Key must be 1-128 visible ASCII characters",
         );
     }
-    // The caller's own run, or "no such run": another caller's run and a missing one answer alike, and nothing is read before this is known.
-    let source = match owned(&deps.store, run_id, caller).await {
+    // The caller's own run (any run for a controller of the stage, issue 1396), or "no such run": another caller's run and a missing one answer alike, and nothing is read before this is known.
+    let source = match owned(&deps.store, run_id, deps.caller(caller)).await {
         Ok(Some(run)) => run,
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, RETRY),
@@ -139,7 +139,7 @@ pub(crate) async fn retry<S: Store, B: Blobs, E: Execution>(
     if object.size > object.bytes.len() as u64 {
         return unreadable(run_id, "the object is larger than the route reads");
     }
-    let stored: StartDirectRunRequest = match serde_json::from_slice(&object.bytes) {
+    let mut stored: StartDirectRunRequest = match serde_json::from_slice(&object.bytes) {
         Ok(r) => r,
         Err(e) => {
             return unreadable(
@@ -153,6 +153,9 @@ pub(crate) async fn retry<S: Store, B: Blobs, E: Execution>(
             );
         }
     };
+    // Issue 773: the stage's test-account access is asked for by each run when it starts; a retry never inherits the blocked run's, so the
+    // new run, its stored request and the claim hold none.
+    stored.test_account = None;
     // Issue 1146: the files of `uploads` sit under the blocked run's own input, and the new run would wait for them under its own id for
     // ever. Refused before the claim, so the key stays free.
     if !stored.uploads.is_empty() {
@@ -164,12 +167,15 @@ pub(crate) async fn retry<S: Store, B: Blobs, E: Execution>(
     }
     // Held to what a fresh start is held to: a model the stage no longer lists, a rule that no longer passes, or a base run that lost its
     // delivered head refuses the retry with the words of a fresh start.
-    let prepared = match direct::prepare(stored, direct::Route::Start, caller, deps).await {
+    let mut prepared = match direct::prepare(stored, direct::Route::Start, caller, deps).await {
         Ok(p) => p,
         Err(reply) => return reply,
     };
+    // Issue 1396: the retry of a blocked run is the blocked run's owner's, whoever asks for it (a controller of the stage may); a request
+    // that continued another run named that run's owner already, who owns the blocked run too.
+    prepared.owner = Some(source.owner_principal_arn.clone());
     let claim = claim_hash(run_id, &prepared.claim);
-    direct::start_prepared(
+    let reply = direct::start_prepared(
         &prepared,
         key,
         claim,
@@ -178,5 +184,12 @@ pub(crate) async fn retry<S: Store, B: Blobs, E: Execution>(
         deps,
         false,
     )
-    .await
+    .await;
+    // Issue 1396: a controller's retry of another owner's run is one log line under the acting role.
+    with_write_line(
+        reply,
+        deps.caller(caller),
+        "POST /v1/runs/{runId}/retry",
+        &source,
+    )
 }

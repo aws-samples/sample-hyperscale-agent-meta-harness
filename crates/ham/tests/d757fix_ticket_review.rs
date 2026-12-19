@@ -26,7 +26,7 @@ use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::store::s3;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -59,7 +59,7 @@ fn profile(root: &Path) {
 }
 
 /// A temp HOME whose `config.toml` is `config`, with the stand-in profile.
-fn home_with(label: &str, config: &str) -> PathBuf {
+fn home_with(label: &str, config: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     std::fs::write(root.join(".config/ham/config.toml"), config).unwrap();
@@ -68,7 +68,7 @@ fn home_with(label: &str, config: &str) -> PathBuf {
 }
 
 /// A temp HOME with one backend, the fake.
-fn home(fake: &Fake, label: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str) -> support::Scratch {
     home_with(
         label,
         &format!(
@@ -91,7 +91,7 @@ async fn closed_port() -> String {
 
 /// A temp HOME with two backends: `default`, the fake, which takes a start that names none, and `spare`, an address that refuses every
 /// connection. `run` goes into the `[run]` table.
-async fn two_backends(fake: &Fake, label: &str, run: &str) -> PathBuf {
+async fn two_backends(fake: &Fake, label: &str, run: &str) -> support::Scratch {
     let down = closed_port().await;
     home_with(
         label,
@@ -491,6 +491,7 @@ async fn d757fix_the_terminal_app_follow_up_carries_the_ticket() {
             head: None,
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )
@@ -851,7 +852,7 @@ fn d757fixfix_the_help_of_continue_ref_says_it_passes_over_review_runs() {
 }
 
 /// A temp HOME with two backends that both answer: `default`, `first`, which takes a start that names none, and `spare`, `second`.
-fn int_d_564fix_two_stages(first: &Fake, second: &Fake, label: &str) -> PathBuf {
+fn int_d_564fix_two_stages(first: &Fake, second: &Fake, label: &str) -> support::Scratch {
     home_with(
         label,
         &format!(

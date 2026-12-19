@@ -68,7 +68,10 @@ pub const DEFAULT_MAX_RUN_S: u32 = 24 * 3600;
 pub const MIN_MAX_RUN_S: u32 = SLICE_RESERVE_S + MIN_SLICE_ENGINE_S;
 /// The most total a request may name (30 days). Step Functions keeps an execution for a year; the limit is the product's.
 pub const MAX_MAX_RUN_S: u32 = 30 * 24 * 3600;
-/// Sessions in a row that were lost (no result, no heartbeat, a start that failed) before the run is called stalled.
+/// Issue 1402: the lost sessions in a row (no result, no heartbeat, a start that failed) at which a run of a release before issue 1402
+/// ended `stalled`; their `session-lost` events carry it as `limit`. It is no stop rule any more: a lost session, or a session whose restore
+/// failed, is always followed by a new session while the run has time left, and no count of lost sessions ends a run. It stays only so that
+/// those older events can be read and tested; no stop rule and no client prediction reads it.
 pub const MAX_LOST_SLICES: u32 = 3;
 /// The seconds without a heartbeat after which a session is lost: `HeartbeatSeconds` of the `StartSession` task of the run machine
 /// (`statemachines/direct.asl.json`; `run-session` holds its own constant to that file). The worker sends a heartbeat every 60 s.
@@ -170,6 +173,19 @@ pub const MIN_REQUEST_PROVIDER_SILENCE_S: u32 = 60;
 /// run-session checks the stored value again before it writes it into the invocation, and the stage's own variable has the same range.
 pub fn request_provider_silence_s_ok(s: u32) -> bool {
     (MIN_REQUEST_PROVIDER_SILENCE_S..=MAX_PROVIDER_SILENCE_S).contains(&s)
+}
+/// Issue 616 (protocol 1.90.0): the shortest non-zero command window a start request may name (`StartDirectRunRequest.commandWindowS`), the
+/// least of the stage's own `AGENTD_GOAL_COMMAND_WINDOW_S`.
+pub const MIN_COMMAND_WINDOW_S: u32 = 5;
+/// Issue 616: the longest command window a start request may name, the most of the stage's `AGENTD_GOAL_COMMAND_WINDOW_S`: the longest a
+/// command may run under the stop rule ([`GOAL_COMMAND_GRACE_S`]`.max`, 86,400 s), so a window never ends a command the grace still allows.
+pub const MAX_COMMAND_WINDOW_S: u32 = GOAL_COMMAND_GRACE_S.max;
+/// Issue 616: whether `s` is a command window a start request may name: 0 (each sample interval is judged alone), or
+/// [`MIN_COMMAND_WINDOW_S`] to [`MAX_COMMAND_WINDOW_S`]. `ham` takes the bounds of `run.command_window_minutes` from the two constants,
+/// control-api answers 422 outside them, and agentd cuts a value that reaches it anyway to the stage's range. A worker image that does not read
+/// the member (1.89.0) never runs such a run with the stage's window: run-session's start waits until the stage serves one that reads it.
+pub fn command_window_s_ok(s: u32) -> bool {
+    s == 0 || (MIN_COMMAND_WINDOW_S..=MAX_COMMAND_WINDOW_S).contains(&s)
 }
 /// The shortest non-zero snapshot interval.
 pub const MIN_SNAPSHOT_EVERY_S: u32 = 15;
@@ -330,6 +346,10 @@ pub struct DirectInvocationRequest {
     /// [`MAX_INPUT_WAIT_S`]; run-session copies the request's value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_wait_s: Option<u32>,
+    /// Protocol 1.90.0 (issue 1354): the request's `checkWaitS`, the most seconds agentd holds the run at its last seal for one check result
+    /// from its owner. Absent means no hold, as before. 1 to [`MAX_INPUT_WAIT_S`]; run-session copies the request's value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_wait_s: Option<u32>,
     /// What a slice of a run that renews its session needs to know. Absent for a run of one session,
     /// so an agentd image that predates the member parses what it always parsed. Required from turn 2 on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -379,6 +399,22 @@ pub struct DirectSlice {
     /// `secretFindings` lists; the prompt names the count. Zero (the default, left off the wire) for every other slice.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub secret_findings_left_out: u32,
+    /// Protocol 1.90.0 (issue 1339): the session's only work is the clean-checkout test report of the head it restores (`restoreHead`), which
+    /// the session before it had too little of its own time left to make (`reportOwed` in that session's turn-complete). agentd restores and
+    /// checks the head as for any later session, starts no engine and no review round, makes the report with the session's own time and
+    /// ends the session; the run's label and summary stay those of the session before. `false` (the default, left off the wire) for every
+    /// other slice, so the invocation of such a slice is byte for byte the invocation of protocol 1.89.0. run-session sends it only to an
+    /// image whose row reads it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_only: bool,
+    /// Protocol 1.90.0 (issue 1339 review): the run still has time for one more session after this session's planned seconds, so a
+    /// clean-checkout test report that this session's own time is too short for is owed to a report session (`reportOwed` in
+    /// turn-complete), not skipped. run-session sets it for every slice it plans with that time after it, an engine session and the repair
+    /// session after a secret-scan refusal alike; the repair session keeps `last: true`, since no engine session follows it, so this signal
+    /// is separate from `last` and agentd reads it alone. `false` (the default, left off the wire) means the report is skipped for time, as
+    /// in protocol 1.89.0. run-session sends it only to an image whose row reads it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_session_ok: bool,
 }
 
 /// One finding of the delivery gate's secret scan as the harness may show and store it: the rule id, the path, the start
@@ -454,6 +490,7 @@ impl fmt::Debug for DirectInvocationRequest {
             .field("packages_token", &self.packages_token)
             .field("packages_token_expires_at", &self.packages_token_expires_at)
             .field("input_wait_s", &self.input_wait_s)
+            .field("check_wait_s", &self.check_wait_s)
             .field("delivery", &self.delivery)
             .finish()
     }
@@ -480,6 +517,8 @@ pub enum DirectInvocationError {
     BadSnapshotInterval,
     /// `inputWaitS` is 0 or above [`MAX_INPUT_WAIT_S`] (1.37.0).
     BadInputWait,
+    /// `checkWaitS` is 0 or above [`MAX_INPUT_WAIT_S`] (1.90.0).
+    BadCheckWait,
     BadModelId,
     BadModelRegion,
     BadModelWindow,
@@ -536,6 +575,7 @@ impl fmt::Display for DirectInvocationError {
                 "snapshotEveryS must be 0 or {MIN_SNAPSHOT_EVERY_S} to {MAX_SNAPSHOT_EVERY_S}"
             ),
             Self::BadInputWait => write!(f, "inputWaitS must be 1 to {MAX_INPUT_WAIT_S}"),
+            Self::BadCheckWait => write!(f, "checkWaitS must be 1 to {MAX_INPUT_WAIT_S}"),
             Self::BadModelId => write!(f, "model.id must be [A-Za-z0-9._:-]+"),
             Self::BadModelRegion => write!(f, "model.region must be an AWS Region name"),
             Self::BadModelWindow => {
@@ -670,6 +710,9 @@ pub fn validate_direct_invocation(
         .is_some_and(|s| s == 0 || s > MAX_INPUT_WAIT_S)
     {
         return Err(E::BadInputWait);
+    }
+    if req.check_wait_s.is_some_and(|s| !check_wait_s_ok(s)) {
+        return Err(E::BadCheckWait);
     }
     // 7. the model
     let m = &req.model;
@@ -1756,6 +1799,11 @@ pub struct DirectSummary {
     /// the module did not decide anything (a stage without the research route). Counts only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub research: Option<DirectResearchNote>,
+    /// Protocol 1.90.0: the files of the request's `attachments` and `uploads` that agentd placed for the engine, in the order it
+    /// placed them, each by name and size, never its text, written by agentd's attachments module through the `on_summary` hook. Left out when
+    /// none was placed, so the summary of a run without attachments is byte for byte one of 1.89.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placed_attachments: Vec<PlacedAttachment>,
     /// Protocol 1.40.0 (wire B of the tool layer): what the harness's tool server did in this run, written by agentd's tools module through the
     /// `on_summary` hook; left out when the module decided nothing (a stage without the layer, or a profile with no `[mcp]` table). Words and
     /// counts only (see [`DirectToolsNote`]).
@@ -1814,7 +1862,8 @@ pub struct DirectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_note: Option<String>,
     /// Protocol 1.69.0: the engine's last message of the turn before the review round, when the round ran and the run did not fall back to
-    /// that turn (the round's `result` is `completed` or `cancelled`); `clineMessage` is then the last message of a later turn. Its last
+    /// that turn (the round's `result` is completed or cancelled, or failed after the round changed files (issue 1378)); `clineMessage` is
+    /// then the last message of a later turn. Its last
     /// [`MAX_CLINE_MESSAGE_CHARS`] characters, as for `clineMessage`. Left out when there was no such turn or its message was blank, so the
     /// summary of a run without a round that ran is byte for byte what it was. The engine's own words as it wrote them: nothing reads them to
     /// decide an outcome.
@@ -1844,6 +1893,46 @@ pub struct DirectSummary {
     /// 1.81.0 ignores the member. A fact the harness recorded, never a claim about the work: nothing reads it to decide an outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_check_not_run: Option<DirectSelfCheckNotRun>,
+    /// Protocol 1.90.0 (issue 1354): what the run's check holds came to for the delivered head ([`DirectCheck`]). Present only when the
+    /// request carried `checkWaitS` and the image read it, so the summary of every other run is byte for byte what it was. It cites the
+    /// result; the lists stay on the message item. A fact the harness recorded, never an outcome label: the label stays the engine's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<DirectCheck>,
+}
+
+/// Protocol 1.90.0 (issue 1354): what the owner's check results came to for the delivered head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DirectCheckState {
+    /// The last result for the delivered head passed.
+    Passed,
+    /// The last result for the delivered head failed: its prompt could not be sent (for example `continuation-limit`), or the work it
+    /// asked for left the head as it was.
+    Failed,
+    /// No result for the delivered head arrived: no result is not a failure.
+    None,
+}
+
+/// Protocol 1.90.0 (issue 1354): the check of the delivered head, as agentd recorded it at the end of the run. A reader ignores members it does
+/// not know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectCheck {
+    /// The delivered head.
+    pub head_sha: String,
+    pub state: DirectCheckState,
+    /// The round of the last result for the delivered head; absent with `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+    /// The message that carried that result; absent with `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// How many holds the run opened.
+    pub holds: u32,
+    /// Issue 1354 (the maintainers' decision): the run refused the last result for the delivered head, in the reason's word
+    /// (`continuation-limit`: the message limit a stage set was spent); the state is then `failed`. Absent when nothing was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<crate::messages::RejectReason>,
 }
 
 /// Protocol 1.82.0 (issue 1240): the run reached its time limit before the engine ran the lifecycle self-check, and what the self-check would
@@ -2176,11 +2265,22 @@ impl DirectSummary {
             copies: (self.snapshots.failures > 0).then(|| self.snapshots.clone()),
             // Issue 938: the summary does not count refusals yet; the run that makes the worker count them fills this.
             refused_storage_writes: 0,
+            // Issue 439: the files the run placed, by name and size.
+            placed_attachments: self.placed_attachments.clone(),
         }
     }
 }
 
 // ---- evidence for the packager ------------------------------------------------------------
+
+/// Protocol 1.90.0: one file the attachments module placed for the engine: its name and its size in bytes, what the run's
+/// `attachments` progress event already says. A user's file content never goes into a summary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacedAttachment {
+    pub name: String,
+    pub bytes: u64,
+}
 
 /// `PackageRequest.direct`: what EVIDENCE.md says about a direct run. Built from `summary.json` when it exists, from
 /// the Step Functions failure when it does not.
@@ -2252,6 +2352,9 @@ pub struct DirectEvidence {
     /// that predates the member, is byte for byte what it was. The end event's detail stays as it is. A later run makes the worker count it.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub refused_storage_writes: u32,
+    /// Protocol 1.90.0: the summary's `placedAttachments`, copied by [`DirectSummary::to_evidence`]. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placed_attachments: Vec<PlacedAttachment>,
 }
 
 impl DirectEvidence {

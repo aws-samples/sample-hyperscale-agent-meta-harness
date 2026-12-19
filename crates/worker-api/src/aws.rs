@@ -502,6 +502,49 @@ impl Store for DynamoStore {
         }
     }
 
+    /// Issue 1335: one conditional UpdateItem. All four counts must be no lower than the stored figure's: a per-count maximum would store a
+    /// figure nobody reported. A failed condition (a lower figure, a turn with `usage`, an ended or lost turn, no item) is `Ok(())`.
+    async fn record_live_usage(
+        &self,
+        run: &str,
+        agent: &str,
+        turn: u32,
+        usage: &Usage,
+    ) -> Result<(), StoreError> {
+        let l = serde_dynamo::to_attribute_value(usage)
+            .map_err(|e| StoreError::Unavailable(e.to_string()))?;
+        let n = |v: u64| AttributeValue::N(v.to_string());
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run)))
+            .key("SK", s(keys::turn_sk(agent, turn)))
+            .update_expression("SET #l = :l")
+            .condition_expression(
+                "attribute_exists(PK) AND attribute_not_exists(#u) AND attribute_not_exists(endedAt) AND attribute_not_exists(lostAt) AND (attribute_not_exists(#l) OR (#l.inputTokens <= :i AND #l.outputTokens <= :o AND #l.cacheReadInputTokens <= :r AND #l.cacheWriteInputTokens <= :w))",
+            )
+            .expression_attribute_names("#l", "liveUsage")
+            .expression_attribute_names("#u", "usage")
+            .expression_attribute_values(":l", l)
+            .expression_attribute_values(":i", n(usage.input_tokens))
+            .expression_attribute_values(":o", n(usage.output_tokens))
+            .expression_attribute_values(":r", n(usage.cache_read_input_tokens))
+            .expression_attribute_values(":w", n(usage.cache_write_input_tokens))
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|x| x.is_conditional_check_failed_exception()) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
     async fn record_turn_transcript(
         &self,
         run: &str,

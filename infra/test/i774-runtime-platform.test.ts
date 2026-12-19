@@ -1,7 +1,7 @@
 // Issue 774: the platform version of the worker runtimes is a stage setting, the optional `runtimePlatform` of the accounts.json entry (lib/config.ts
 // `parseRuntimePlatform`; scripts/lib/aws_target.py holds the same rule). The microVM runtime's custom resource sends it in UpdateAgentRuntime: V2 when the entry asks
 // for it, V1 otherwise. An entry without the field, or with `V1`, synthesizes every stack byte for byte as the committed accounts file does, so a stage goes back to V1
-// by removing the field (or writing V1) and deploying. The Instances runtime has no custom resource and stays on AgentCore's default (V2 there is the issue's open point).
+// by removing the field (or writing V1) and deploying. The Instances runtime has no custom resource; issue 1421 pins it to V1 in the template (PlatformVersion), whatever the stage chooses.
 import { describe, expect, test, vi } from "vitest";
 import { withCdkJsonContext } from "./helpers.ts";
 import { THREE_ACCOUNTS as DOC, withEnv, writeAccountsFile } from "./accounts-three.ts";
@@ -54,11 +54,13 @@ describe("issue 774: the platform version of the worker runtimes follows the sta
     for (const [name, t] of Object.entries(before)) if (name !== "hamh-direct-runtimes") expect(v2[name], name).toEqual(t);
   });
 
-  test("i774_the Instances runtime has no custom resource and keeps AgentCore's default on a V2 stage", async () => {
+  test("i774_the Instances runtime has no custom resource and carries PlatformVersion V1 (issue 1421), the microVM runtime none, on a V2 stage", async () => {
     const t = (await templates(fileWith({ runtimePlatform: "V2" }), true))["hamh-direct-runtimes"];
     const runtimes = Object.entries(t.Resources).filter(([, r]: any) => r.Type === "AWS::BedrockAgentCore::Runtime");
     expect(runtimes.map(([id]) => id).sort()).toEqual(["WorkerPython", "WorkerPythonInstances"]);
-    for (const [, r] of runtimes as any[]) expect(r.Properties).not.toHaveProperty("PlatformVersion");
+    const props = Object.fromEntries(runtimes.map(([id, r]: any) => [id, r.Properties]));
+    expect(props.WorkerPython).not.toHaveProperty("PlatformVersion");
+    expect(props.WorkerPythonInstances.PlatformVersion).toBe("V1");
     const crs = Object.values(t.Resources).filter((r: any) => r.Type === "Custom::AWS") as any[];
     expect(crs).toHaveLength(1);
     expect(JSON.stringify(crs[0].Properties.Create)).toContain("WorkerPython\"");

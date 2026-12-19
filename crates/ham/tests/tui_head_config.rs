@@ -214,10 +214,10 @@ fn a_write_from_the_settings_screen_takes_effect_on_the_running_app_at_once() {
 fn the_settings_screen_lists_the_row_with_its_words() {
     let w = World::new("region = \"us-east-1\"\n");
     let app = settings_app(&w);
-    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 50)).unwrap();
     t.draw(|f| app.draw(f)).unwrap();
     let buf = t.backend().buffer().clone();
-    let text: String = (0..40u16)
+    let text: String = (0..50u16)
         .map(|y| {
             (0..120u16)
                 .map(|x| buf[(x, y)].symbol())

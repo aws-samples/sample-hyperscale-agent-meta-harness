@@ -39,7 +39,15 @@ pub struct Restored {
     pub secret_findings: Vec<harness_protocol::direct::SecretFinding>,
     /// Issue 470 review: the findings past those `secret_findings` lists (`DirectSlice.secretFindingsLeftOut`); the prompt names the count.
     pub secret_findings_left_out: u32,
+    /// Issue 1339: the session is the report session (`DirectSlice.reportOnly`): it restores and checks the head as every later session
+    /// does, starts no engine and no review round, and makes the clean-checkout test report of that head ([`REPORT_SESSION_DETAIL`]).
+    pub report_only: bool,
 }
+
+/// Issue 1339: the detail of the report session's own end: the harness ended it after the modules' startup, with no engine, and the report
+/// step makes the report of the head it restored. The run's label and summary stay those of the session before; this one is that session's
+/// record alone.
+pub const REPORT_SESSION_DETAIL: &str = "The harness ended the run: this session made only the clean-checkout test report of the head the session before it left, which that session had too little time for.";
 
 impl Restored {
     /// `Some` for an invocation that restores an earlier slice (turn 2 and later, with the shas the protocol check already required).
@@ -67,6 +75,7 @@ impl Restored {
             read_back_from,
             secret_findings: s.secret_findings.clone(),
             secret_findings_left_out: s.secret_findings_left_out,
+            report_only: s.report_only,
         })
     }
 }
@@ -123,7 +132,8 @@ pub async fn first_prompt(
         task: task.to_string(),
         secrets,
         last_message: r.brief.clone(),
-        stop_outcome: Some(DirectOutcome::StoppedTimeout.as_str().to_string()),
+        // Issue 864: the invocation does not say how the earlier session ended, so the notes carry no stop word for it.
+        stop_outcome: None,
         ..DigestSources::default()
     };
     // The facts are the harness's own reading of the work tree. A tree that cannot be read leaves the section out; the prompt still names the task.
@@ -163,14 +173,17 @@ pub async fn first_prompt(
                 .to_string(),
         ),
     };
+    // Issue 864: nor does it give the earlier session's stop word, attempts or tool calls, so the prompt names none of them and says that
+    // this session was not told them. The count of changed files is the worker's own reading of the tree; a list cut to its first files
+    // says how many it leaves out.
     let why = StopWhy {
         reason: None,
         session,
         title,
         explain,
-        stop_outcome: Some(DirectOutcome::StoppedTimeout.as_str().to_string()),
-        attempts: 0,
-        tool_calls: 0,
+        stop_outcome: None,
+        attempts: None,
+        tool_calls: None,
         files_changed: d.files_total(),
         first_files: d
             .files()

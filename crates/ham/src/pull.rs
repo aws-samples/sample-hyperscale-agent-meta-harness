@@ -850,6 +850,19 @@ pub fn insert_usage_json(o: &mut serde_json::Map<String, serde_json::Value>, u: 
     }
 }
 
+/// Issue 864: `outsidePrompts`, the number of the card's `Outside` row (`outside` is the card's `FinalCard.outside_prompts`), written
+/// after the members of [`insert_usage_json`] by both callers of that function. It is written exactly when the card shows the row, by the
+/// card's own rule: above zero and below `tokens`. Otherwise it is absent, never 0 or null.
+pub fn insert_outside_json(
+    o: &mut serde_json::Map<String, serde_json::Value>,
+    u: &CardUsage,
+    outside: Option<u64>,
+) {
+    if let Some(n) = outside.filter(|n| *n > 0 && *n < u.tokens) {
+        o.insert("outsidePrompts".into(), serde_json::json!(n));
+    }
+}
+
 /// Issues 21 and 845: the cache dollars and the long-context range of a run's cost lines, for the card. The cache sums are given only
 /// when every line split them out (a stage before the members gives none, and the card then has no cache row); a line at the
 /// `long-context` tier makes the run's USD a range.
@@ -918,6 +931,7 @@ pub fn card(detail: Option<&RunDetail>, pulled: Option<&Pulled>) -> FinalCard {
         label_missing_after: None,
         tests: None,
         flow: None,
+        check: None,
         session: detail.and_then(|d| d.summary.session),
         outside_prompts: detail.and_then(outside_prompts),
     }
@@ -949,6 +963,33 @@ mod tests {
             .write(true)
             .open(path)
             .unwrap()
+    }
+
+    /// Issue 864: the rule of `outsidePrompts` on the function both commands call: absent with no number, at 0, at the total and above it,
+    /// and the number itself between them. `outside_prompts` already drops 0, so only this call shows that the card's filter drops it too.
+    #[test]
+    fn i864n7_insert_outside_json_keeps_only_a_number_the_card_shows() {
+        let usage = CardUsage {
+            tokens: 1_941_678,
+            ..Default::default()
+        };
+        let member = |outside: Option<u64>| {
+            let mut o = serde_json::Map::new();
+            insert_outside_json(&mut o, &usage, outside);
+            o.get("outsidePrompts").cloned()
+        };
+        assert_eq!(member(Some(213_787)), Some(serde_json::json!(213_787)));
+        assert_eq!(member(Some(1)), Some(serde_json::json!(1)));
+        assert_eq!(member(Some(1_941_677)), Some(serde_json::json!(1_941_677)));
+        for absent in [
+            None,
+            Some(0),
+            Some(1_941_678),
+            Some(1_941_679),
+            Some(u64::MAX),
+        ] {
+            assert_eq!(member(absent), None, "{absent:?}");
+        }
     }
 
     #[test]

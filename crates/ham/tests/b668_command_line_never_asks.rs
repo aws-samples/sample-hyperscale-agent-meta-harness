@@ -6,7 +6,7 @@
 #[allow(unused_imports)]
 use crate::support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use support::{AKID, Fake, HelpScript, REGION, SECRET, TOKEN};
 
@@ -18,7 +18,7 @@ const ROUTE: &str = "/v1/prompt-help";
 const START: &str = "/v1/direct/runs";
 
 /// A temp HOME with `~/.config/ham/config.toml` naming the fake, and a `credential_process` profile that prints the test stand-ins.
-fn home(fake: &Fake, label: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     std::fs::write(

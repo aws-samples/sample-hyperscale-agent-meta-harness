@@ -14,7 +14,9 @@
 //!
 //! The hook ([`ToolsHook`], registered by `Hooks::standard` right after `research`):
 //!
-//! - `on_startup`: with no `[mcp]` table in the engine's profile (or `via = "none"`) it does nothing at all. Otherwise it takes the backends
+//! - `on_startup`: with no `[mcp]` table in the engine's profile (or `via = "none"`) it does nothing at all. With the table and the request's
+//!   engine file holding `harness_tools.enabled = false` it starts nothing: one log line (`not started: user-off`), the note
+//!   `{enabled: false, reason: "user-off"}` and one `turn.progress` notice (kind `notify`, reason `tools_off`). Otherwise it takes the backends
 //!   ([`backends::all`], minus the tools `AGENTD_TOOLS_DISABLE` names; none left means no server), binds the port (3130, else a free port the engine may connect to: [`crate::direct::loopback::bind`]),
 //!   starts the server, asks it a `ping` (so that the file never names a port another process serves), renders the profile's template and writes
 //!   the registration file, and puts `HAMH_TOOLS_URL` in the engine's environment. Any failure leaves the run as it was: one log line, a summary note
@@ -49,9 +51,13 @@ use crate::direct::tools::register::Target;
 use crate::direct::tools::server::{ServerHandle, ServerState, Shared};
 use crate::direct::tools::settings::{Mode, Settings};
 use crate::direct::tools::stats::{Counters, Stats};
+use crate::engine::user_settings::harness_tools_off;
 use crate::logging::LogSink;
+use harness_protocol::direct::DIRECT_TURN;
 use harness_protocol::engine_profile::{EngineMcp, McpVia};
+use harness_protocol::envelope::EventType;
 use harness_protocol::tools::{DirectToolsNote, SERVER_NAME};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
@@ -63,6 +69,15 @@ use tokio::time::Instant;
 /// The tools of a run: `(hook environment, startup context) -> backends`. The product's is [`backends::all`]; a test gives its own.
 pub type BackendFactory =
     Arc<dyn Fn(&HookEnv, &StartupCtx<'_>) -> Vec<Box<dyn ToolBackend>> + Send + Sync>;
+
+/// The reason in the summary's note when the user's engine file switched the layer off.
+pub const USER_OFF: &str = "user-off";
+/// The reason word of the one `turn.progress` notice (kind `notify`) a run shows when the user's engine file switched the layer off; the client
+/// holds the same word (`ham_core::notice::TOOLS_OFF`).
+pub const TOOLS_OFF_REASON: &str = "tools_off";
+/// The worker's own sentence of that notice: no path and no value of the user's file.
+pub const USER_OFF_DETAIL: &str =
+    "Harness tools off: your engine file switched them off for this run.";
 
 /// The module, or `None` when `AGENTD_TOOLS_MODE` switches it off. `Hooks::standard` calls it once per run.
 pub fn hook(env: &HookEnv) -> Option<Arc<dyn DirectHook>> {
@@ -550,6 +565,32 @@ impl DirectHook for ToolsHook {
         ctx: &'a mut StartupCtx<'b>,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            // Issue 603: the user's engine file switched the layer off for this run. Only with the stage's switch on (the module exists) and a
+            // profile that takes a server (the condition under which `start_with` goes past its step 1): a profile without the table keeps the
+            // run as it was, with no line, no note and no event. Nothing is bound, written or put in the engine's environment.
+            if self.settings.enabled
+                && ctx.mcp().is_some_and(|m| m.via != McpVia::None)
+                && ctx
+                    .request
+                    .engine_config
+                    .as_ref()
+                    .is_some_and(harness_tools_off)
+            {
+                *self.inner.log.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(ctx.env.log.clone());
+                self.decide_off(USER_OFF);
+                ctx.env.rec.record(
+                    EventType::TurnProgress,
+                    json!({
+                        "turn": DIRECT_TURN,
+                        "kind": "notify",
+                        "reason": TOOLS_OFF_REASON,
+                        "outageMinutes": null,
+                        "detail": USER_OFF_DETAIL,
+                    }),
+                );
+                return Ok(());
+            }
             let backends =
                 if self.settings.enabled && ctx.mcp().is_some_and(|m| m.via == McpVia::File) {
                     (self.factory)(ctx.env, &*ctx)

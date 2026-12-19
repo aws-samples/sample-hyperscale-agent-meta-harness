@@ -252,7 +252,7 @@ describe("repo-gateway role", () => {
     const pr = sid(st, "PullRequests");
     expect(list(pr.Action).sort()).toEqual([
       "codecommit:CreatePullRequest", "codecommit:CreatePullRequestApprovalRule", "codecommit:GetPullRequest",
-      "codecommit:PostCommentForPullRequest",
+      "codecommit:PostCommentForPullRequest", "codecommit:UpdatePullRequestStatus",
     ]);
     expect(pr.Resource).toEqual(E2E);
     const deny = sid(st, "NeverApproveMergeOrBuild");
@@ -309,6 +309,8 @@ describe("repo-gateway role", () => {
     // Issue 1193: the bundle of a branch of the run's own repository goes there too; nothing else under fetch/ is opened.
     expect(puts("runs/01K6A0000000000000000000S7/input/fetch/0.bundle")).toBe(true);
     expect(puts("runs/01K6A0000000000000000000S7/input/fetch/0.json")).toBe(false);
+    // Issue 1393: the bundle of a branch a message brings in, keyed by the message id, is under the same grant.
+    expect(puts("runs/01K6A0000000000000000000S7/input/fetch/m-01M5A2R7K3C9XJ4D8E6F000001.bundle")).toBe(true);
     expect(puts("runs/01K6A0000000000000000000S7/input/request.json")).toBe(false);
     const get = sid(st, "ReadVerifiedBundle");
     expect(get.Action).toBe("s3:GetObject");
@@ -330,6 +332,17 @@ describe("repo-gateway role", () => {
     const i = sid(st, "AllowlistIndex");
     expect(i.Action).toBe("dynamodb:UpdateItem");
     expect(i.Condition).toEqual({ "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["REPOALLOW#INDEX"] } });
+  });
+
+  test("i1403_: closes the parent pull request of a follow-up with UpdatePullRequestStatus on the e2e repositories only", () => {
+    // Issue 1403: after the follow-up's pull request links to its parent, the gateway closes the parent (status CLOSED).
+    const pr = sid(st, "PullRequests");
+    expect(pr.Effect).toBe("Allow");
+    expect(list(pr.Action)).toContain("codecommit:UpdatePullRequestStatus");
+    expect(pr.Resource).toEqual(E2E);
+    const grants = st.filter((x) => x.Effect === "Allow" && list(x.Action).includes("codecommit:UpdatePullRequestStatus"));
+    expect(grants.map((x) => x.Sid)).toEqual(["PullRequests"]);
+    expect(list(sid(st, "NeverApproveMergeOrBuild").Action)).not.toContain("codecommit:UpdatePullRequestStatus");
   });
 
   test("i455: reads and writes the follow-up intent record of a run and no other item", () => {
@@ -358,7 +371,9 @@ describe("repo-gateway role", () => {
       expect(policy.Properties.Roles).toEqual([{ Ref: roleId }]);
       expect(policy.Properties.Users).toBeUndefined();
       expect(policy.Properties.Groups).toBeUndefined();
-      expect(policy.Properties.PolicyDocument.Statement.map((s: Stmt) => s.Sid)).toEqual(["FollowUpIntents"]);
+      // Issue 1393: the stage of a message's branch is started with an asynchronous invoke whose on-failure destination is control-api, and the
+      // one grant for that sits here too (the inline policies are at their margin): the follow-up record and that one invoke.
+      expect(policy.Properties.PolicyDocument.Statement.map((s: Stmt) => s.Sid)).toEqual(["FollowUpIntents", "FailedStageToControlApi"]);
       expect(JSON.stringify(policy.Properties.PolicyDocument).replace(/\s/g, "").length).toBeLessThan(6_144);
       // No inline copy: the role's own policies do not name the record's key family.
       expect(JSON.stringify(json.Resources[roleId].Properties.Policies)).not.toContain("FOLLOWUP#");

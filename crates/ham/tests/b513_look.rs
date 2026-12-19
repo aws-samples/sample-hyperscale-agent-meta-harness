@@ -65,12 +65,13 @@ fn commit(repo: &Path, file: &str, text: &str) {
 }
 
 /// A source repository with one commit on `branch`.
-fn source(label: &str, branch: &str) -> PathBuf {
-    let repo = support::scratch(label).join("source");
+fn source(label: &str, branch: &str) -> support::Held {
+    let home = support::scratch(label);
+    let repo = home.join("source");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", branch]);
     commit(&repo, "VERSION", "1\n");
-    repo
+    home.hold(repo)
 }
 
 fn annotated(repo: &Path, tag: &str) {
@@ -167,7 +168,8 @@ fn b513_look_finds_nothing_without_a_tag_or_without_main() {
         LookOutcome::NoRelease
     );
     // A source that does not exist is a look that failed, not "no release".
-    let gone = support::scratch("b513-look-gone").join("no-such-repository");
+    let gone_home = support::scratch("b513-look-gone");
+    let gone = gone_home.join("no-such-repository");
     assert_eq!(
         Git::system().look(&url(&gone), LOOK_LIMIT),
         LookOutcome::Failed
@@ -336,7 +338,9 @@ fn env_with(
         root.join("config").display().to_string(),
     )];
     pairs.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    // The closure owns the guard: the folder stays while the environment is read.
     move |name| {
+        let _ = &root;
         pairs
             .iter()
             .find(|(k, _)| k == name)
@@ -1001,7 +1005,8 @@ fn b513_the_look_reads_no_configuration_of_the_folder_it_is_started_in() {
         "{listed}"
     );
     // The look of an app that was started in that folder reads the source it was given, with the git of the machine.
-    let out = support::scratch("b513-look-rewrite-out").join("outcome.txt");
+    let out_home = support::scratch("b513-look-rewrite-out");
+    let out = out_home.join("outcome.txt");
     let status = child_look(
         "b513_the_look_reads_no_configuration_of_the_folder_it_is_started_in",
         Path::new("git"),

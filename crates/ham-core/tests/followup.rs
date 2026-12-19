@@ -413,6 +413,45 @@ fn the_confirmation_does_not_invent_a_commit_or_a_source_target() {
 }
 
 #[test]
+fn i1403_the_confirmation_says_the_pull_request_replaces_the_earlier_one() {
+    // Issue 1403: a follow-up's pull request targets the branch the earlier pull request was aimed at, and the earlier pull request is
+    // closed once the new one links to it; a moved branch still opens none.
+    let t = confirmation(RUN, Some(SHA), Some("cc:calc"));
+    for want in [
+        "targets the branch the earlier pull request was aimed at",
+        "the earlier pull request is closed once the new one links to it",
+        &format!("if branch harness/{RUN} was moved, no pull request is opened"),
+    ] {
+        assert!(t.contains(want), "{want}\n{t}");
+    }
+    assert!(!t.contains("while that branch still holds"), "{t}");
+}
+
+#[test]
+fn d1403fix_the_confirmation_closes_only_an_open_earlier_pull_request() {
+    // Review of run D1403, finding 5: a merged earlier pull request is not closed by the harness, so the confirmation says that an open
+    // one is closed, and claims no close in every case.
+    let t = confirmation(RUN, Some(SHA), Some("cc:calc"));
+    assert!(
+        t.contains(
+            "While it is open, the earlier pull request is closed once the new one links to it"
+        ),
+        "{t}"
+    );
+    assert!(
+        !t.contains("and the earlier pull request is closed once"),
+        "{t}"
+    );
+    // A line an older release stacked targets a branch further back, and a destination that is gone targets the earlier run's branch.
+    assert!(
+        t.contains(
+            "for a line an older release stacked, the first branch further back that is no run's"
+        ),
+        "{t}"
+    );
+}
+
+#[test]
 fn the_confirmation_of_a_repository_run_promises_a_pull_request_in_the_same_repository_and_names_the_three_cases()
  {
     for source in ["cc:calc", "new cc:calc"] {

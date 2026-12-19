@@ -185,7 +185,8 @@ describe("run-ended", () => {
   test("prompt help: control-api may invoke run-session and no other function, and only run-session's role names a model action", () => {
     const api = rolePolicy(control, "hamh-direct-control-api");
     const lambdaGrants = api.filter((x) => actions(x).some((a: string) => a.toLowerCase().startsWith("lambda:")));
-    expect(sids(lambdaGrants)).toEqual(["HelpPromptThroughRunSession"]);
+    // Issue 1336: the start check's read of a base branch through the repo-gateway is the role's one other Lambda grant.
+    expect(sids(lambdaGrants)).toEqual(["HelpPromptThroughRunSession", "BaseRefThroughRepoGateway"]);
     const grant = byId(api, "HelpPromptThroughRunSession");
     expect(actions(grant)).toEqual(["lambda:InvokeFunction"]);
     expect(resources(grant)).toHaveLength(1);
@@ -598,6 +599,50 @@ describe("the callers around it", () => {
     expect(resources(cb)).toEqual([`arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run`]);
   });
 
+  test("d1402fix5_control-api ends a pause on the run machine's ARN alone, the scoped form of worker-api's TurnCallbacks", () => {
+    // Issue 1420: the cancel's SendTaskFailure is granted as worker-api's SendTaskSuccess and SendTaskHeartbeat are, on the run machine's ARN,
+    // which every live session's heartbeat already uses; no statement of the role names `*` for a task-callback action.
+    const s = rolePolicy(control, "hamh-direct-control-api");
+    const end = byId(s, "EndPause");
+    const run = `arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run`;
+    expect(end).toEqual({ Sid: "EndPause", Effect: "Allow", Action: ["states:SendTaskFailure"], Resource: run });
+    expect(resources(end)).toEqual(resources(byId(rolePolicy(control, "hamh-direct-worker-api"), "TurnCallbacks")));
+    expect(resources(end)).not.toContain("*");
+    expect(end.Condition).toBeUndefined();
+  });
+
+  test("d1402fix5_infra/AGENTS.md names no wildcard for EndPause while the statement names none", () => {
+    // The bullet of `EndPause` in infra/AGENTS.md states the statement's resource; it says `Resource: "*"` only when the stack grants it.
+    const end = byId(rolePolicy(control, "hamh-direct-control-api"), "EndPause");
+    const doc = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    const bullet = doc.split(" - ").find((b) => b.includes("the statement `EndPause`"));
+    expect(bullet, "infra/AGENTS.md has a bullet on the statement `EndPause`").toBeDefined();
+    expect(bullet!.includes('`Resource: "*"`')).toBe(resources(end).includes("*"));
+  });
+
+  test("d1402fixfixfixfix_control-api's SendTaskFailure is granted on the run machine's ARN, the resource TurnCallbacks names", () => {
+    // Issue 1420: the statement is the scoped form of worker-api's TurnCallbacks (the d1402fix5_ test above), and it is the role's only
+    // task-callback grant.
+    const s = rolePolicy(control, "hamh-direct-control-api");
+    const end = byId(s, "EndPause");
+    expect(end).toEqual({ Sid: "EndPause", Effect: "Allow", Action: ["states:SendTaskFailure"],
+      Resource: `arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run` });
+    expect(end.Condition).toBeUndefined();
+    // No other statement of the role names a task-callback action, and run-session holds none.
+    expect(flat(s.filter((x) => x.Sid !== "EndPause"))).not.toMatch(/states:SendTask/);
+    expect(flat(runSession)).not.toMatch(/states:SendTask/);
+  });
+
+  test("d1402fixfixfix_control-api may end only the wait of the run machine's tasks, with SendTaskFailure, and run-session may end none", () => {
+    // Issue 1420: a cancel ends the pause a run waits in (the callback task `PauseCheck`) with the named error `RunSessionCancelled`.
+    const s = rolePolicy(control, "hamh-direct-control-api");
+    const end = byId(s, "EndPause");
+    expect(actions(end)).toEqual(["states:SendTaskFailure"]);
+    expect(resources(end)).toEqual([`arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run`]);
+    expect(flat(s.filter((x) => x.Sid !== "EndPause"))).not.toMatch(/states:SendTask/);
+    expect(flat(runSession)).not.toMatch(/states:SendTask/);
+  });
+
   test("control-api starts and stops the run machine's executions and lists no goal-loop machine", () => {
     const s = rolePolicy(control, "hamh-direct-control-api");
     expect(resources(byId(s, "StartRun"))).toEqual([
@@ -628,5 +673,23 @@ describe("runs that outlive one microVM session", () => {
     for (const bad of ["59", "28801", "ten minutes", "6e2", "-600", "600.5"]) {
       expect(() => cfg.sliceDeadlineS({ HAMH_SLICE_DEADLINE_S: bad }), bad).toThrow(/HAMH_SLICE_DEADLINE_S/);
     }
+  });
+});
+
+// Issue 1336: control-api's start check asks the repo-gateway whether a base branch exists (its operation base-exists). The grant is one
+// statement, an invoke of the repo-gateway function the delivery stack creates and of no other function, beside the prompt-help grant;
+// control-api gets no CodeCommit permission, and the gateway reads the repository under its own GitPull grant.
+describe("the start check's read of a base branch", () => {
+  test("control-api may invoke the repo-gateway function and nothing else of the delivery stack, and holds no CodeCommit action", () => {
+    const api = rolePolicy(control, "hamh-direct-control-api");
+    const grant = byId(api, "BaseRefThroughRepoGateway");
+    expect(grant.Effect).toBe("Allow");
+    expect(actions(grant)).toEqual(["lambda:InvokeFunction"]);
+    expect(resources(grant)).toEqual([`arn:aws:lambda:${REGION}:${ACCOUNT}:function:hamh-direct-repo-gateway`]);
+    for (const x of api) for (const a of actions(x)) expect(a, `${x.Sid}: ${a}`).not.toMatch(/^codecommit:/i);
+    const delivery = templates.get("hamh-direct-delivery")!;
+    const functions = Object.values((delivery.toJSON().Resources ?? {}) as Record<string, any>)
+      .filter((r) => r.Type === "AWS::Lambda::Function").map((r) => r.Properties.FunctionName);
+    expect(functions).toContain("hamh-direct-repo-gateway");
   });
 });

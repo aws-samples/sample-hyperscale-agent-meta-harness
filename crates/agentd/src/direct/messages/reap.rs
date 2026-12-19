@@ -92,18 +92,50 @@ pub struct Proc {
 /// What one reap did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Every pid a kill was sent to, in the order it was sent.
+    /// The pid of every process a kill was sent to: each process once, in the order of its first kill (issue 1412). A process is its pid
+    /// and its start time, so a kill sent again to a process that has not exited yet adds nothing, and a pid the kernel gave to a new
+    /// process is another process. A process killed and still there when the bound passed is in `remaining` too; [`Self::ended`] leaves it out.
     pub killed: Vec<u32>,
-    /// `<pid> <name>` of each of them, in the same order: what a log line says was stopped.
+    /// `<pid> <name>` of each of them, each process once, in the order of its first kill: what a log line says was stopped.
     pub killed_names: Vec<String>,
+    /// The start time of each of them, in the same order: with the pid, which process it was.
+    pub killed_starts: Vec<u64>,
     pub rounds: u32,
-    /// Pids of the family still running when the bound passed. Empty is the goal.
+    /// Pids of the family still running when the bound passed, each process once. Empty is the goal.
     pub remaining: Vec<u32>,
+    /// `<pid> <name>` of each of them, in the same order: what a log line says remains.
+    pub remaining_names: Vec<String>,
+    /// The start time of each of them, in the same order.
+    pub remaining_starts: Vec<u64>,
     /// `/proc` could not be read: an empty `remaining` then does not mean the family is gone.
     pub unverified: bool,
     /// Behind the identity helper the engine could not be named in a scan: the helper had no child or more than one. The reap then
     /// stops nothing more, and `unverified` is set too.
     pub unnamed: bool,
+}
+
+impl Report {
+    /// The place in `killed` of each process that ended: a kill was sent to it, and it is not in `remaining` with the same pid and start
+    /// time.
+    fn ended_at(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.killed.len()).filter(|&i| {
+            let id = (self.killed[i], self.killed_starts.get(i));
+            !(0..self.remaining.len())
+                .any(|j| (self.remaining[j], self.remaining_starts.get(j)) == id)
+        })
+    }
+
+    /// How many processes the reap stopped and that ended, each process once (issue 1412): what a log line counts as reaped.
+    pub fn ended(&self) -> usize {
+        self.ended_at().count()
+    }
+
+    /// `<pid> <name>` of each process that ended, in the order of its first kill.
+    pub fn ended_names(&self) -> Vec<String> {
+        self.ended_at()
+            .filter_map(|i| self.killed_names.get(i).cloned())
+            .collect()
+    }
 }
 
 /// `name` as a log line may carry it: a plain printable ASCII character stays, every other (a newline, a tab, a control character, a character
@@ -142,13 +174,15 @@ pub fn killed_list(names: &[String]) -> String {
     }
 }
 
-/// The log line of a reap at the end of an engine: how many processes it stopped, which, and how many remain.
+/// The log line of a reap at the end of an engine: how many processes it stopped that ended, which, and how many remain and which, each
+/// process once (issue 1412).
 pub fn reaped_line(report: &Report) -> String {
     format!(
-        "reaped {} process(es) the engine left{}, {} remain",
-        report.killed.len(),
-        killed_list(&report.killed_names),
-        report.remaining.len()
+        "reaped {} process(es) the engine left{}, {} remain{}",
+        report.ended(),
+        killed_list(&report.ended_names()),
+        report.remaining.len(),
+        killed_list(&report.remaining_names)
     )
 }
 
@@ -552,7 +586,13 @@ impl Reaper {
             }
             empty_scans = 0;
             if Instant::now() >= end {
+                // A process killed and still there is in `remaining` too: the log line counts it there only (`Report::ended`).
                 report.remaining = family.iter().map(|p| p.pid).collect();
+                report.remaining_names = family
+                    .iter()
+                    .map(|p| format!("{} {}", p.pid, p.name))
+                    .collect();
+                report.remaining_starts = family.iter().map(|p| p.start).collect();
                 return report;
             }
             // The pid is checked against its start time again just before the kill, so a pid the kernel reused is not hit.
@@ -560,10 +600,20 @@ impl Reaper {
             if !victims.is_empty() {
                 let pids: Vec<u32> = victims.iter().map(|p| p.pid).collect();
                 kill(&pids);
-                report
-                    .killed_names
-                    .extend(victims.iter().map(|p| format!("{} {}", p.pid, p.name)));
-                report.killed.extend(pids);
+                // A process that has not exited since an earlier round gets the signal again and is recorded once, by its pid and start
+                // time (issue 1412); a pid the kernel gave to a new process is another process.
+                for p in victims {
+                    let known = report
+                        .killed
+                        .iter()
+                        .zip(&report.killed_starts)
+                        .any(|(pid, start)| (*pid, *start) == (p.pid, p.start));
+                    if !known {
+                        report.killed.push(p.pid);
+                        report.killed_names.push(format!("{} {}", p.pid, p.name));
+                        report.killed_starts.push(p.start);
+                    }
+                }
             }
             report.rounds += 1;
             std::thread::sleep(Duration::from_millis(15));

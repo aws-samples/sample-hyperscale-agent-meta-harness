@@ -270,6 +270,56 @@ impl<I: Execution, L: LockItem> StageReads<StageValues<I, L>> {
 }
 
 impl<E: Execution> Execution for StageReads<E> {
+    async fn fetch_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+    ) -> Result<crate::handler::BranchStage, StoreError> {
+        // Issue 1393: one call, no keep and no try again; only a message that brings in a branch asks.
+        self.inner
+            .fetch_message_branch(run_id, message_id, repo, branch)
+            .await
+    }
+
+    async fn stage_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<crate::handler::BranchStage, StoreError> {
+        // Protocol 1.90.0 (issue 1393): one call, no keep and no try again, as for the stage at once.
+        self.inner
+            .stage_message_branch(run_id, message_id, repo, branch, base)
+            .await
+    }
+
+    async fn enqueue_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<crate::handler::BranchStage, StoreError> {
+        // Protocol 1.90.0 (issue 1393): one call, no keep and no try again.
+        self.inner
+            .enqueue_message_branch(run_id, message_id, repo, branch, base)
+            .await
+    }
+
+    async fn base_exists(
+        &self,
+        repo: &harness_protocol::target::RepoTarget,
+        base_ref: &str,
+    ) -> Result<crate::handler::BaseRead, StoreError> {
+        // Issue 1336: one call, no keep and no try again; only a check of a cc: target that names a base asks.
+        self.inner.base_exists(repo, base_ref).await
+    }
+
     async fn start(&self, name: &str, input: &Value) -> Result<(), StoreError> {
         self.inner.start(name, input).await
     }
@@ -383,6 +433,16 @@ impl<E: Execution> Execution for StageReads<E> {
 
     async fn stop(&self, name: &str, cause: &str) -> Result<(), StoreError> {
         self.inner.stop(name, cause).await
+    }
+
+    // Issue 1420: the end of a run's pause is no value of the deploy; every call goes through.
+    async fn end_pause(
+        &self,
+        token: &str,
+        error: &str,
+        cause: &str,
+    ) -> Result<crate::handler::PauseEnd, StoreError> {
+        self.inner.end_pause(token, error, cause).await
     }
 
     async fn version_image_protocol(

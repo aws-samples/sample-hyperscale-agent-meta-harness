@@ -566,7 +566,8 @@ pub fn contract_schema() -> Value {
 #[serde(rename_all = "camelCase")]
 pub struct DirectToolsNote {
     pub enabled: bool,
-    /// Why the module is off, or why its server stopped for good: one kebab word of at most 40 characters, the writer's own set.
+    /// Why the module is off, or why its server stopped for good: one kebab word of at most 40 characters, the writer's own set. Since protocol
+    /// 1.90.0 that set holds `user-off`: the engine file's `harness_tools.enabled = false` switched the layer off for this run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

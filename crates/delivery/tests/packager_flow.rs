@@ -49,6 +49,7 @@ fn md(flow: Option<DirectFlow>) -> String {
             flow,
             engine: None,
             delivery_note: None,
+            placed_attachments: Vec::new(),
         },
     })
 }

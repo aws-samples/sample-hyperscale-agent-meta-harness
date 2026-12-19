@@ -32,6 +32,8 @@ fn transition() -> Transition {
             size_bytes: 3000,
         }),
         pr_url: None,
+        artifact: None,
+        progress: None,
         missing: Vec::new(),
         next: format!("ham pull {RUN}"),
     }

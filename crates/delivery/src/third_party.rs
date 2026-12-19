@@ -143,7 +143,6 @@ fn repo_files(
     licence: &str,
 ) -> Result<Vec<StoredFile>, &'static str> {
     let unreadable = "its archive cannot be read";
-    let file = std::fs::File::open(body_file).map_err(|_| "its body could not be read")?;
     let listed: BTreeMap<&str, (&str, u64)> = m
         .files
         .iter()
@@ -152,6 +151,12 @@ fn repo_files(
     if listed.len() != m.files.len() {
         return Err("its manifest lists a path twice");
     }
+    // Issue 431: a manifest that names the normalised hash of every file is read as it is; the body was checked against the manifest's
+    // own hash and size before. A manifest of an item stored before 1.90.0, or one in which any file lacks the member, is unpacked.
+    if let Some(files) = manifest_files(m, id, licence)? {
+        return Ok(files);
+    }
+    let file = std::fs::File::open(body_file).map_err(|_| "its body could not be read")?;
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let mut archive = tar::Archive::new(GzDecoder::new(file).take(MAX_DECODED_BYTES));
@@ -202,6 +207,38 @@ fn repo_files(
         return Err("its archive lacks a file its manifest lists");
     }
     Ok(out)
+}
+
+/// The files the rule indexes, from the manifest alone, when every file it lists carries `normSha256`; `None` when any file
+/// lacks it, and the archive is then unpacked. A listed file over the size the unpack refuses is refused here too. The stored-side floor
+/// of the normalised form needs no length: [`CopyIndex::find`] refuses a delivered file whose normalised form is under the floor, so a
+/// match on the normalised hash is a match of equal normalised bytes of at least that length.
+fn manifest_files(
+    m: &ItemManifest,
+    id: &str,
+    licence: &str,
+) -> Result<Option<Vec<StoredFile>>, &'static str> {
+    if m.files.is_empty() || m.files.iter().any(|f| f.norm_sha256.is_none()) {
+        return Ok(None);
+    }
+    if m.files.iter().any(|f| f.bytes > MAX_STORED_FILE) {
+        return Err("a file of its archive is not what its manifest says");
+    }
+    Ok(Some(
+        m.files
+            .iter()
+            .filter(|f| f.bytes >= COPY_FLOOR_BYTES && !is_exempt_path(&f.path))
+            .map(|f| StoredFile {
+                item_id: id.to_string(),
+                origin: m.origin.clone(),
+                licence: licence.to_string(),
+                path: f.path.clone(),
+                bytes: f.bytes,
+                sha256: f.sha256.clone(),
+                norm_sha256: f.norm_sha256.clone(),
+            })
+            .collect(),
+    ))
 }
 
 /// The violations of the rule for the range `base..head` of the bare repository `repo`. `tree` is the head's tree (path to entry), for

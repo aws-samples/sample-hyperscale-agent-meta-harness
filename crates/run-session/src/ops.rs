@@ -157,6 +157,14 @@ impl SessionState {
 pub enum Op {
     Prepare {
         run_id: String,
+        /// Issue 1395: the machine's state (`$`). After StageRepo or CreateRepo caught `Throttled` or Lambda's throttle it holds the error
+        /// at `throttled`, and `prepare` answers the pause that the machine's Wait state `PlanningWait` sleeps; after that wait it holds the
+        /// pause at `prep.result.wait` ([`crate::planning_wait`]). Absent from a machine of an earlier release.
+        #[serde(default)]
+        state: Option<Value>,
+        /// Issue 1395: the execution's start (`$$.Execution.StartTime`), from which the run's time limit counts.
+        #[serde(default)]
+        started_at: Option<String>,
     },
     StartSession {
         run_id: String,
@@ -172,6 +180,22 @@ pub enum Op {
         session: SessionState,
         #[serde(rename = "loop", default)]
         loop_state: LoopState,
+    },
+    /// Issue 1420: the run waits the pause `next-slice` planned before its next start; wait part of it in steps with the run's cancel
+    /// check between them, and answer the loop with the seconds still to wait ([`crate::pause`]). The wait of the definition before the
+    /// callback pause, kept for an execution that started on it; the current definition calls `pause-wait`.
+    PauseCheck {
+        run_id: String,
+        #[serde(rename = "loop")]
+        loop_answer: crate::slices::SliceAnswer,
+    },
+    /// Issue 1420 (the callback pause): the run machine's callback task `PauseCheck` waits the pause `next-slice` planned with
+    /// no Lambda held; this op stores its task token and the pause id on the Run item and returns ([`crate::pause::pause_wait`]).
+    PauseWait {
+        run_id: String,
+        task_token: String,
+        #[serde(rename = "loop")]
+        loop_answer: crate::slices::SliceAnswer,
     },
     /// The session that just ended left no result: read what its storage still holds into one copy, within a hard limit, before
     /// `next-slice` decides. The machine drops the answer and goes on to `next-slice` whatever this op does.
@@ -219,14 +243,10 @@ pub enum Op {
         loop_state: LoopState,
     },
     /// Names the run. The machine's first state sends it as an asynchronous call and never waits for it.
-    NameRun {
-        run_id: String,
-    },
+    NameRun { run_id: String },
     /// Asks the utility model for a clearer wording of a prompt before a run starts. The op has no run: control-api invokes it
     /// and waits for the answer.
-    HelpPrompt {
-        prompt: String,
-    },
+    HelpPrompt { prompt: String },
     /// Issue 762: the model-scored part of the risk report ([`crate::risk_model`]): one bounded utility-model call on the fixed report of the
     /// delivered head. `headSha` is the head the machine delivers; absent takes the fixed report's.
     ScoreRisk {
@@ -248,6 +268,8 @@ impl Op {
             Op::Prepare { .. } => "prepare",
             Op::StartSession { .. } => "start-session",
             Op::NextSlice { .. } => "next-slice",
+            Op::PauseCheck { .. } => "pause-check",
+            Op::PauseWait { .. } => "pause-wait",
             Op::Recover { .. } => "recover",
             Op::PlanDelivery { .. } => "plan-delivery",
             Op::Finalize { .. } => "finalize",
@@ -263,9 +285,11 @@ impl Op {
     /// The run of the op; empty for `help-prompt`, which has none.
     pub fn run_id(&self) -> &str {
         match self {
-            Op::Prepare { run_id }
+            Op::Prepare { run_id, .. }
             | Op::StartSession { run_id, .. }
             | Op::NextSlice { run_id, .. }
+            | Op::PauseCheck { run_id, .. }
+            | Op::PauseWait { run_id, .. }
             | Op::Recover { run_id, .. }
             | Op::PlanDelivery { run_id, .. }
             | Op::Finalize { run_id, .. }
@@ -297,7 +321,13 @@ where
         )));
     }
     match op {
-        Op::Prepare { run_id } => to_value(prepare::prepare(deps, run_id).await?),
+        Op::Prepare {
+            run_id,
+            state,
+            started_at,
+        } => to_value(
+            prepare::prepare_after(deps, run_id, state.as_ref(), started_at.as_deref()).await?,
+        ),
         Op::StartSession {
             run_id,
             task_token,
@@ -313,6 +343,30 @@ where
             session,
             loop_state,
         } => to_value(slices::next_slice(deps, run_id, staged, session, loop_state).await?),
+        Op::PauseCheck {
+            run_id,
+            loop_answer,
+        } => {
+            let left = crate::pause::pause_check(deps, run_id, loop_answer.pause_s).await?;
+            to_value(crate::slices::SliceAnswer {
+                state: loop_answer.state.clone(),
+                pause_s: left.pause_s,
+            })
+        }
+        Op::PauseWait {
+            run_id,
+            task_token,
+            loop_answer,
+        } => to_value(
+            crate::pause::pause_wait(
+                deps,
+                run_id,
+                task_token,
+                loop_answer.state.slice,
+                loop_answer.pause_s,
+            )
+            .await?,
+        ),
         Op::Recover {
             run_id,
             session,

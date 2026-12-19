@@ -92,6 +92,9 @@
 //! The row `ui.keyboard_enhancement` is the switch of the question the terminal app asks the terminal at start: on,
 //! a terminal that reports support for the keyboard enhancement flags gets flag 1 pushed for the session (`tui::session`); `false` asks
 //! nothing. It is on unless the file says `false`, applies at the next start and rides in no request.
+//! The row `run.dox` picks the DOX starter `ham rules init` installs in the skill `lifecycle-delivery`: `off`, `on` (the
+//! default) or `hard`; it is read by `ham rules init` and by `ham lifecycle init` (which copies the shipped lint into a repository only with `hard`)
+//! and rides in no request.
 //!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
@@ -100,14 +103,34 @@
 //! exists only together with a reader that consumes it (rule R-consumer): every row here is read by a start of a run, by the terminal
 //! app or, for `run.lifecycle_flow`, by `ham rules init`. The keys of the engine file and the keys that wait for a backend are added with their readers.
 //!
+//! The row `run.check_wait_minutes` (issue 1354, the 73rd, after `run.silence_minutes`) is the minutes a run waits at its last seal for one
+//! check result from its owner, sent as `checkWaitS` in seconds; unset and 0 hold for none and send no member, and `--check-wait` wins over
+//! it for one run.
+//!
 //! The row `engine.preview` lists the engines on their way that a person may choose
 //! before they are generally available; unset turns none on. It adds no member to a request: the client decides with it which engines it offers
 //! (`crate::engines::available_with`).
 //!
+//! The rows `risk.gate_min_cases` and `risk.gate_min_agreement_percent`
+//! are the activation gate of `ham risk calibration`: a stated minimum of runs with a recorded risk decision (1 to
+//! `harness_protocol::risk_decision::MAX_CALIBRATION_RUNS`) and of agreement in whole percent (0 to 100). Neither has a default; the gate
+//! is one line of the report, `not set` until both are set, and it enforces nothing. They add no member to a request; `crate::risk_decision`
+//! is their one reader.
+//!
+//! The row `run.command_window_minutes` follows the keyboard flags, the 78th: the run's own command window of the stall rule, sent as
+//! `commandWindowS` in seconds; unset sends no member.
+//!
+//! The row `run.test_account` asks, for every run the client starts, for the stage's test-account access; only `true`
+//! reaches a request (the `testAccount` member, protocol 1.90.0), and `--test-account` or `--no-test-account` wins over it for one run.
+//!
+//! The row `run.watch_no_progress_after_minutes` (issue 1350, the 80th) is the threshold of the `no_progress` transitions of a session
+//! watch; it rides in no request.
+//!
 //! The module names no engine: the rows of an engine's settings are not client keys.
 
 use crate::config::{
-    Config, EngineTable, LifecycleFlow, MascotMode, MouseMode, ResearchTable, RunTable, UiTable,
+    Config, DoxMode, EngineTable, LifecycleFlow, MascotMode, MouseMode, ResearchTable, RiskTable,
+    RunTable, UiTable,
 };
 use crate::ticket::SameTicket;
 use harness_protocol::direct::ComputeMode;
@@ -207,13 +230,20 @@ pub enum Key {
     RunAllowedModels,
     RunDeliveryWorkflowFiles,
     RunSilenceMinutes,
+    RunCheckWaitMinutes,
     EnginePreview,
+    RiskGateMinCases,
+    RiskGateMinAgreementPercent,
     UiKeyboardEnhancement,
+    RunCommandWindowMinutes,
+    RunTestAccount,
+    RunWatchNoProgressAfterMinutes,
+    RunDox,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 74] = [
+    pub const ALL: [Key; 81] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -286,8 +316,15 @@ impl Key {
         Key::RunAllowedModels,
         Key::RunDeliveryWorkflowFiles,
         Key::RunSilenceMinutes,
+        Key::RunCheckWaitMinutes,
         Key::EnginePreview,
+        Key::RiskGateMinCases,
+        Key::RiskGateMinAgreementPercent,
         Key::UiKeyboardEnhancement,
+        Key::RunCommandWindowMinutes,
+        Key::RunTestAccount,
+        Key::RunWatchNoProgressAfterMinutes,
+        Key::RunDox,
     ];
 
     /// The row of this key.
@@ -359,6 +396,7 @@ impl Key {
             Key::RunLifecycleFlow => {
                 Slot::Flow(&mut cfg.run.get_or_insert_with(RunTable::default).lifecycle_flow)
             }
+            Key::RunDox => Slot::Dox(&mut cfg.run.get_or_insert_with(RunTable::default).dox),
             Key::RunReviewRound => {
                 Slot::Review(&mut cfg.run.get_or_insert_with(RunTable::default).review_round)
             }
@@ -567,6 +605,12 @@ impl Key {
             Key::RunWatchSession => {
                 Slot::Text(&mut cfg.run.get_or_insert_with(RunTable::default).watch_session)
             }
+            Key::RunWatchNoProgressAfterMinutes => Slot::Number(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .watch_no_progress_after_minutes,
+            ),
             Key::RunAllowedModels => {
                 Slot::Text(&mut cfg.run.get_or_insert_with(RunTable::default).allowed_models)
             }
@@ -582,8 +626,35 @@ impl Key {
                     .get_or_insert_with(RunTable::default)
                     .silence_minutes,
             ),
+            Key::RunCheckWaitMinutes => Slot::Minutes(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .check_wait_minutes,
+            ),
             Key::EnginePreview => {
                 Slot::List(&mut cfg.engine.get_or_insert_with(EngineTable::default).preview)
+            }
+            Key::RiskGateMinCases => Slot::Number(
+                &mut cfg
+                    .risk
+                    .get_or_insert_with(RiskTable::default)
+                    .gate_min_cases,
+            ),
+            Key::RiskGateMinAgreementPercent => Slot::Number(
+                &mut cfg
+                    .risk
+                    .get_or_insert_with(RiskTable::default)
+                    .gate_min_agreement_percent,
+            ),
+            Key::RunCommandWindowMinutes => Slot::Number(
+                &mut cfg
+                    .run
+                    .get_or_insert_with(RunTable::default)
+                    .command_window_minutes,
+            ),
+            Key::RunTestAccount => {
+                Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).test_account)
             }
         }
     }
@@ -599,6 +670,7 @@ pub(crate) enum Slot<'a> {
     Mouse(&'a mut Option<MouseMode>),
     Mascot(&'a mut Option<MascotMode>),
     Flow(&'a mut Option<LifecycleFlow>),
+    Dox(&'a mut Option<DoxMode>),
     Review(&'a mut Option<ReviewMode>),
     Compute(&'a mut Option<ComputeMode>),
     SameTicket(&'a mut Option<SameTicket>),
@@ -615,6 +687,7 @@ impl Slot<'_> {
             Slot::Mouse(s) => s.is_some(),
             Slot::Mascot(s) => s.is_some(),
             Slot::Flow(s) => s.is_some(),
+            Slot::Dox(s) => s.is_some(),
             Slot::Review(s) => s.is_some(),
             Slot::Compute(s) => s.is_some(),
             Slot::SameTicket(s) => s.is_some(),
@@ -630,6 +703,7 @@ impl Slot<'_> {
             Slot::Mouse(s) => *s = None,
             Slot::Mascot(s) => *s = None,
             Slot::Flow(s) => *s = None,
+            Slot::Dox(s) => *s = None,
             Slot::Review(s) => *s = None,
             Slot::Compute(s) => *s = None,
             Slot::SameTicket(s) => *s = None,
@@ -646,6 +720,7 @@ impl Slot<'_> {
             Slot::Mouse(s) => s.map(|m| m.word().to_string()),
             Slot::Mascot(s) => s.map(|m| m.word().to_string()),
             Slot::Flow(s) => s.map(|m| m.word().to_string()),
+            Slot::Dox(s) => s.map(|m| m.word().to_string()),
             Slot::Review(s) => s.map(|m| m.word().to_string()),
             Slot::Compute(s) => s.map(|m| m.word().to_string()),
             Slot::SameTicket(s) => s.map(|m| m.word().to_string()),
@@ -678,6 +753,8 @@ pub enum Kind {
     Mascot,
     /// One of the words `auto`, `full` and `quick`: the text of the lifecycle contract that `ham rules init` installs.
     Flow,
+    /// One of the words `off`, `on` and `hard`: the DOX starter that `ham rules init` installs in the skill `lifecycle-delivery`.
+    Dox,
     /// One of the words `auto` and `off`: whether the harness asks the engine to review its own delivery once.
     Review,
     /// One of the words `auto`, `microvm` and `instances`: the kind of machine the session runs on.
@@ -708,6 +785,7 @@ impl Kind {
             Kind::Mouse => "mouse",
             Kind::Mascot => "mascot",
             Kind::Flow => "flow",
+            Kind::Dox => "dox",
             Kind::Review => "review",
             Kind::Compute => "compute",
             Kind::SameTicket => "same-ticket",
@@ -753,6 +831,7 @@ impl Kind {
             Kind::Mouse => "true, false or \"auto\"".into(),
             Kind::Mascot => "auto, ascii or off".into(),
             Kind::Flow => "auto, full or quick".into(),
+            Kind::Dox => "off, on or hard".into(),
             Kind::Review => "auto or off".into(),
             Kind::Compute => "auto, microvm or instances".into(),
             Kind::SameTicket => "allow, warn or refuse".into(),
@@ -885,6 +964,8 @@ impl Row {
     pub fn zero_means(&self) -> &'static str {
         if self.key == Key::InputWaitMinutes {
             "do not wait"
+        } else if self.key == Key::RunCheckWaitMinutes {
+            "hold for no check result"
         } else {
             "use the stage default"
         }
@@ -929,7 +1010,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 74] = [
+pub static ROWS: [Row; 81] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1329,7 +1410,7 @@ pub static ROWS: [Row; 74] = [
             "run.compute",
             Kind::Compute,
             "Machine",
-            "Which machine the session runs on: microvm (the normal 2 vCPU session), instances (one EC2 machine per session with many CPUs and a large disk, where the stage has them) or auto (the stage decides). The first call of an instances session takes about a minute and a half longer.",
+            "Which machine the session runs on: microvm (the normal session: 2 vCPU, up to 8 where the stage sets a V2 runtime size), instances (one EC2 machine per session with many CPUs and a large disk, where the stage has them) or auto (the stage decides). The first call of an instances session takes about a minute and a half longer.",
         )
     },
     Row {
@@ -2122,6 +2203,26 @@ pub static ROWS: [Row; 74] = [
         )
     },
     Row {
+        // Issue 1354: unset (the default) and 0 send no member, and the run holds for no check result.
+        default: DefaultValue::Absent,
+        default_text: "no hold",
+        flag: "--check-wait <minutes>",
+        order: Order::FlagFile,
+        wire: Some("checkWaitS"),
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunCheckWaitMinutes,
+            ("run", "check_wait_minutes"),
+            "run.check_wait_minutes",
+            Kind::Minutes {
+                max: crate::command::MAX_INPUT_WAIT_MINUTES,
+            },
+            "Check wait",
+            "Minutes a run waits, when it is about to deliver, for one check result from you on the head it names: it saves a copy of that head first, and ham watch names the head and the copy. Download it with ham pull <runId> --snapshot, run your own checks on it, and send the result with ham say <runId> \"<text>\" --check-result <file>: a passed result for that head lets the run deliver it, a failed one sends your text and the failures to the engine and the run goes back to work. ham runs no check itself. With no result in time the run delivers without one. 0 or unset holds for none. --check-wait sets it for one run. A stage that predates the key waits for a worker that reads it.",
+        )
+    },
+    Row {
         // Issue 524: unset (the default) turns no engine on; the value adds no member to a request.
         default_text: "none",
         since: 1,
@@ -2133,6 +2234,43 @@ pub static ROWS: [Row; 74] = [
             Kind::Engines,
             "Preview engines",
             "Engines on their way that you may choose before they are generally available: the ids of the engines the /engines panel says are not available yet, separated by commas. A listed engine can be chosen with --engine, default_engine, /engine and the Engine box of the New run screen, and every start on it says it is a preview. Unset, such an engine is refused. The setting never turns on an engine that is not on its way, and the stage's default engine never turns one on.",
+        )
+    },
+    Row {
+        // Issue 763: no default (the gate is off until both keys are set); no request member. The most is the most runs the report counts
+        // (`MAX_CALIBRATION_RUNS`): a higher minimum could never be met.
+        since: 1,
+        group: Group::Interface,
+        applies: Applies::Now,
+        ..row(
+            Key::RiskGateMinCases,
+            ("risk", "gate_min_cases"),
+            "risk.gate_min_cases",
+            Kind::Number {
+                min: 1,
+                max: harness_protocol::risk_decision::MAX_CALIBRATION_RUNS,
+                unit: "cases",
+            },
+            "Gate cases",
+            "The fewest runs with a recorded risk decision that the activation gate of ham risk calibration asks for. The gate is one line of the report: met or not met, with the two minimums and the two values; it enforces nothing and changes no run. Unset, or with risk.gate_min_agreement_percent unset, the line says the gate is not set.",
+        )
+    },
+    Row {
+        // Issue 763: no default; no request member.
+        since: 1,
+        group: Group::Interface,
+        applies: Applies::Now,
+        ..row(
+            Key::RiskGateMinAgreementPercent,
+            ("risk", "gate_min_agreement_percent"),
+            "risk.gate_min_agreement_percent",
+            Kind::Number {
+                min: 0,
+                max: 100,
+                unit: "percent",
+            },
+            "Gate agreement",
+            "The least share, in whole percent, of runs whose newest risk decision accepts the report that the activation gate of ham risk calibration asks for. Agreement is not a claim that the report was right. The gate enforces nothing and changes no run. Unset, or with risk.gate_min_cases unset, the line says the gate is not set.",
         )
     },
     Row {
@@ -2150,10 +2288,85 @@ pub static ROWS: [Row; 74] = [
             "Ask the terminal at start whether it supports the keyboard enhancement flags, and turn on the first of them where it does: Shift-Enter then adds a line and Alt-Enter sends the whole box as typed, with no setting in the terminal. The flag is turned off again on every exit ham handles. A terminal that answers neither question delays the start by up to 2 seconds. Elsewhere Ctrl-J adds a line, as before. false asks nothing.",
         )
     },
+    Row {
+        // Issue 616: unset sends no member, and the run keeps the stage's window, so the key has no default of its own.
+        default: DefaultValue::Absent,
+        default_text: "the stage's value",
+        wire: Some("commandWindowS"),
+        since: 1,
+        group: Group::Limits,
+        ..row(
+            Key::RunCommandWindowMinutes,
+            ("run", "command_window_minutes"),
+            "run.command_window_minutes",
+            Kind::Number {
+                min: 0,
+                max: harness_protocol::direct::MAX_COMMAND_WINDOW_S / 60,
+                unit: "minutes",
+            },
+            "Command window",
+            "Minutes back that the stall rule looks for a command using CPU: a job whose CPU comes in bursts, such as a test run that waits for a timeout, still holds the rule when it used the rate over this time. 0 judges each sample interval alone. Unset, a run gets the stage's value, by default the longer of the stall window and 30 minutes. A stage that predates the key refuses a start with it set.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(false),
+        default_text: "off",
+        flag: "--test-account, --no-test-account",
+        order: Order::FlagFile,
+        wire: Some("testAccount"),
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunTestAccount,
+            ("run", "test_account"),
+            "run.test_account",
+            Kind::Bool,
+            "Test account",
+            "On, every run you start, ham continue and a follow-up of the terminal app included, asks for the stage's test-account access, which a later release uses to start test machines and builders for the run in the stage's own account. The stage gives it only to an operator principal of a stage set up with it: another caller's start is refused, and so is a start on a stage without it, each in one sentence. Off, a run asks for nothing. --test-account asks for one run and --no-test-account asks for nothing whatever this key says. A series (--every) cannot ask, and ham resume and /retry start a run that does not ask: each run asks when it starts. A stage that predates the key refuses a start that asks, and ham names --test-account and ham update.",
+        )
+    },
+    Row {
+        // Issue 1350: no default; unset, a session watch makes no no_progress transition. It rides in no request: the next `ham watch`
+        // reads it, and the chat box at once.
+        default: DefaultValue::Absent,
+        default_text: "not set",
+        applies: Applies::Now,
+        flag: "--no-progress-after <minutes>",
+        order: Order::FlagFile,
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunWatchNoProgressAfterMinutes,
+            ("run", "watch_no_progress_after_minutes"),
+            "run.watch_no_progress_after_minutes",
+            Kind::Number {
+                min: 1,
+                max: crate::command::MAX_NO_PROGRESS_MINUTES,
+                unit: "minutes",
+            },
+            "Watch quiet minutes",
+            "The minutes from which ham watch --session reports a run whose session recorded no event for that long as a no_progress transition, a blocker, beside the stage's word that the session is silent; quiet is no loss, and a long command records nothing while it runs, so no value fits every run and the key has none. --no-progress-after <minutes> sets it for one watch and wins over the key. Unset, no no_progress transition is made, and ham watch --session --until no_progress is refused. It rides in no request.",
+        )
+    },
+    Row {
+        // Issue 578: the client holds the default (`config::dox_mode`, `on`); the value is read by `ham rules init` and `ham lifecycle init` and adds
+        // no member to a request.
+        default_text: "on",
+        since: 1,
+        group: Group::Run,
+        ..row(
+            Key::RunDox,
+            ("run", "dox"),
+            "run.dox",
+            Kind::Dox,
+            "DOX starter",
+            "Which DOX starter `ham rules init` installs in the skill lifecycle-delivery, the text the harness writes as the root AGENTS.md of a run's repository before the first prompt: on (the DOX framework and the tree of AGENTS.md files the engine keeps, as before), off (a starter whose first line is DOX off: no root file, no child docs) or hard (on, and the root names the shipped lint scripts/dox_lint.py under Verification, which the engine copies into the repository and runs as its docs gate; the self-check reports its result). The harness adds no check. Run `ham rules init` after you change it; a starter you edited is kept.",
+        )
+    },
 ];
 
 /// The tables of the file, in registry order.
-pub const TABLES: [&str; 4] = ["run", "research", "ui", "engine"];
+pub const TABLES: [&str; 5] = ["run", "research", "ui", "engine", "risk"];
 
 /// The table of a key name used by the reader's hints: `Some("run")` for `goal`.
 pub fn table_of_key(name: &str) -> Option<&'static str> {
@@ -2354,13 +2567,29 @@ fn env_cell(row: &Row) -> String {
     format!("`{}`{note}", row.env)
 }
 
+/// How the Default cell of an engine-owned entry is written: a value of the file in code, or words for what decides while the key is absent.
+#[derive(Clone, Copy)]
+enum DefaultCell {
+    Value(&'static str),
+    Words(&'static str),
+}
+
 /// Engine-owned entries in the settings reference. They are read and edited through the engine file, not through [`Key`] or `config.toml`.
-const ENGINE_REFERENCE: &[(&str, &str, &str, &str)] = &[(
-    harness_protocol::direct::DIRECT_ENGINE,
-    "context.window_tokens",
-    "positive whole number or `max`",
-    crate::engines::CONTEXT_WINDOW_DEFAULT,
-)];
+const ENGINE_REFERENCE: &[(&str, &str, &str, DefaultCell)] = &[
+    (
+        harness_protocol::direct::DIRECT_ENGINE,
+        "context.window_tokens",
+        "positive whole number or `max`",
+        DefaultCell::Value(crate::engines::CONTEXT_WINDOW_DEFAULT),
+    ),
+    // Issue 603: the harness tool switch takes `false` only; while it is absent the stage's setting decides.
+    (
+        harness_protocol::direct::DIRECT_ENGINE,
+        "harness_tools.enabled",
+        "`false` only",
+        DefaultCell::Words("the stage's setting"),
+    ),
+];
 
 /// The reference table of the settings, generated from [`ROWS`] and the engine-owned entries: key, type, default, flag, environment variable
 /// and when a change takes effect. `ham config docs` prints it and the user guide holds the same text between two markers.
@@ -2380,10 +2609,13 @@ pub fn reference_markdown() -> String {
         ));
     }
     for (engine, path, kind, default) in ENGINE_REFERENCE {
+        let default = match default {
+            DefaultCell::Value(v) => code_cell(v),
+            DefaultCell::Words(w) => cell(w),
+        };
         out.push_str(&format!(
-            "| `{path}` | {} (in `engines/{engine}.toml`) | {} | none | none | next run |\n",
+            "| `{path}` | {} (in `engines/{engine}.toml`) | {default} | none | none | next run |\n",
             cell(kind),
-            code_cell(default)
         ));
     }
     out

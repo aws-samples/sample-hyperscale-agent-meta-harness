@@ -1271,9 +1271,15 @@ fn main() -> ExitCode {
                 workspace: &workspace,
             };
             if s.engaged_for(&current_sid) {
-                // a prompt after the first of the session that holds the goal, with the goal loop alive
+                // a prompt after the first of the session that holds the goal, with the goal loop alive; the run it becomes names the
+                // harness's marks of its text on the observer's lines (issue 1410)
                 if matches!(
-                    s.client_prompt(&current_sid, &req["id"], &mut io),
+                    s.client_prompt_marked(
+                        &current_sid,
+                        &req["id"],
+                        ham_e2e::goal_sim::prompt_marks(&req),
+                        &mut io
+                    ),
                     Flow::Exit
                 ) {
                     break;

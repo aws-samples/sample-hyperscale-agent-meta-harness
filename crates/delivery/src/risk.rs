@@ -269,8 +269,8 @@ impl Policy {
         for pat in &p.hard_stops.patterns {
             pattern(pat)?;
         }
-        // Review of run D761 (finding 3): a glob is text of the repository. One that is too long or does not compile makes the policy
-        // unreadable (a hard stop of the report) and never reaches a constructor that panics.
+        // One that is too long or does not compile makes the policy unreadable (a hard stop of the report) and never reaches a
+        // constructor that panics.
         let total: usize = p
             .generated
             .iter()
@@ -542,8 +542,6 @@ pub async fn read_facts(
         let base_entry = base_tree
             .get(from)
             .filter(|e| e.kind == "blob" && e.size.unwrap_or(0) <= MAX_SCAN_BYTES as u64);
-        // Review of run D761 (finding 2): the base file is read too, so its bytes count against the same budget; a pair past it is
-        // not read, and the memory of a report stays bounded by the budget.
         let base_size = base_entry.map_or(0, |e| e.size.unwrap_or(0));
         let both = size.saturating_add(base_size);
         if both > budget {
@@ -1690,9 +1688,8 @@ async fn compute_facts(
     verification: &Verification,
     secret_findings: Option<usize>,
 ) -> Result<Option<(Report, Facts)>, DeliveryError> {
-    // Review of run D761 (finding 1): a base the bundle does not hold (the root commit of a flattened zip export) cannot be diffed and
-    // its policy cannot be read. No report is made then, so none raises a hard stop over a policy it could not read or counts the whole
-    // tree as added: the caller writes the files of a report that could not be computed ([`unavailable`]), with this reason.
+    // No report is made then, so none raises a hard stop over a policy it could not read or counts the whole tree as added: the caller
+    // writes the files of a report that could not be computed ([`unavailable`]), with this reason.
     if let Some(b) = base.filter(|b| *b != EMPTY_TREE)
         && git.rev_parse(repo, b).await?.is_none()
     {

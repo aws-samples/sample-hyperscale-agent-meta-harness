@@ -51,6 +51,22 @@ pub fn now_rfc3339() -> String {
     )
 }
 
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` for Unix milliseconds: fixed width UTC to the millisecond, so such times sort as text.
+pub fn rfc3339_millis(ms: u64) -> String {
+    let secs = rfc3339(ms / 1000);
+    format!("{}.{:03}Z", &secs[..secs.len() - 1], ms % 1000)
+}
+
+/// The clock now as [`rfc3339_millis`].
+pub fn now_rfc3339_millis() -> String {
+    rfc3339_millis(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0),
+    )
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()

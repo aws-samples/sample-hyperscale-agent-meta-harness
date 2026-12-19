@@ -8,7 +8,7 @@
 use crate::support;
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Output, Stdio};
 use support::{AKID, Fake, REGION, SECRET, TOKEN};
 
@@ -20,7 +20,7 @@ const LIMIT: &str = "6,225,920 bytes";
 const MAX: usize = harness_protocol::direct::MAX_REQUEST_BYTES;
 
 /// A temp HOME with `~/.config/ham/config.toml` naming the fake, and a `credential_process` profile that prints the test stand-ins.
-fn home(fake: &Fake, label: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     std::fs::write(

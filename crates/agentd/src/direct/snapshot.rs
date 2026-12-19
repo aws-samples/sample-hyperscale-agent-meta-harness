@@ -282,6 +282,7 @@ pub const THIN_HEADER_MAX: usize = 4_096;
 type TreeFiles = std::collections::BTreeMap<Vec<u8>, (String, u64)>;
 
 /// A look that has run this long without storing its copy is said to the run, once per streak of trouble ([`late_after`]).
+/// `AGENTD_DIRECT_COPY_LATE_MS` replaces it, and [`TREE_ASK_EVERY`] with it.
 pub const COPY_LATE_AFTER: Duration = Duration::from_secs(20);
 /// A look is late only when it has also run this many times as long as the last look that stored a copy, so a repository whose
 /// copies always take long is told once, not after every copy.
@@ -293,12 +294,14 @@ pub const COPY_GIT_FLOOR: Duration = Duration::from_secs(300);
 /// [`COPY_GIT_FLOOR`]: a repository whose copies take minutes keeps its copies.
 pub const COPY_GIT_FACTOR: u32 = 10;
 /// The git work of one look never has longer than this. A look that its own limit gave up has twice the time at the next try, up to
-/// this ([`git_limit`]).
+/// this ([`git_limit`]). `AGENTD_DIRECT_COPY_GIT_LIMIT_MS` replaces the whole of [`git_limit`] with one fixed time.
 pub const COPY_GIT_LIMIT: Duration = Duration::from_secs(3_600);
 /// While the git of a look works, the file system of the work tree is asked this often whether it still answers ([`TreeAlive`]).
+/// `AGENTD_DIRECT_COPY_LATE_MS` replaces it with the late limit.
 pub const TREE_ASK_EVERY: Duration = Duration::from_secs(20);
 /// Storing one copy (the credentials, both uploads and their tries) has this long, and one second more for each
-/// [`COPY_STORE_BYTES_PER_S`] bytes of its bundle ([`store_limit`]).
+/// [`COPY_STORE_BYTES_PER_S`] bytes of its bundle ([`store_limit`]). `AGENTD_DIRECT_COPY_STORE_LIMIT_MS` replaces the whole of
+/// [`store_limit`] with one fixed time.
 pub const COPY_STORE_LIMIT: Duration = Duration::from_secs(30);
 /// The slowest upload a copy is given time for (1 MiB a second).
 pub const COPY_STORE_BYTES_PER_S: u64 = 1024 * 1024;
@@ -306,7 +309,7 @@ pub const COPY_STORE_BYTES_PER_S: u64 = 1024 * 1024;
 pub const TREE_ANSWER_LIMIT: Duration = Duration::from_secs(5);
 /// When agentd is asked to end, who asked waits this long for the copy of the work as it is. In a process that ends after the copy,
 /// a look in flight and the look that follows it end within it; the first process of its machine runs on, and its looks keep their own
-/// limits.
+/// limits. `AGENTD_DIRECT_STOP_COPY_BUDGET_MS` replaces it.
 pub const STOP_COPY_BUDGET: Duration = Duration::from_secs(30);
 /// When the copy that a request to end asked for could not be saved and the process runs on, the copy task looks again this long
 /// after the look that failed, until a copy is stored ([`CopyTimer::try_again`]).

@@ -185,6 +185,7 @@ fn the_plain_card_keeps_the_whole_url_and_names_the_push_command() {
         label_missing_after: None,
         tests: None,
         flow: None,
+        check: None,
         session: None,
         outside_prompts: None,
     };

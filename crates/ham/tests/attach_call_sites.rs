@@ -22,7 +22,7 @@ use ham_core::command::{Command, parse};
 use harness_protocol::direct::MAX_UPLOAD_BYTES;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,7 +42,7 @@ fn sha(b: &[u8]) -> String {
 }
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
 }
 
 /// A temp HOME with `~/.config/ham/config.toml` naming the fake, and a `credential_process` profile.

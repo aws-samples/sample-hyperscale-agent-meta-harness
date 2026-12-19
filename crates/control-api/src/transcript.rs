@@ -1,6 +1,6 @@
 //! `GET /v1/runs/{runId}/transcript?after=&before=&limit=`: the stored conversation of a run, read from its chunk objects.
 //!
-//! The chunks sit in a prefix the engine can write, so the route trusts nothing inside them. It answers for the owner only (another
+//! The chunks sit in a prefix the engine can write, so the route trusts nothing inside them. It answers for the owner only, or a controller of the stage (issue 1396) (another
 //! caller's run is a 404 before any parameter is read or any object is touched), lists the transcript prefix, reads whole chunks
 //! within hard limits (listing cap, chunks per request, object and inflated size, records, nesting, a response budget, a time budget)
 //! and returns every record as engine origin with its strings redacted again. Whatever it cannot show is named in `gaps`; it never
@@ -593,7 +593,7 @@ pub async fn transcript_with<S: Store, B: Blobs, E: Execution>(
     let soft = Instant::now() + limits.time;
     let hard = soft + HARD_EXTRA;
     // The owner check comes first: a run that is not the caller's is a 404 whatever else the request holds.
-    let run = match within(hard, owned(&deps.store, run_id, caller)).await {
+    let run = match within(hard, owned(&deps.store, run_id, deps.caller(caller))).await {
         Ok(Ok(Some(run))) => run,
         Ok(Ok(None)) => return not_found(&format!("no run {run_id} for this caller")),
         Ok(Err(e)) | Err(e) => return unavailable(&e, "retry"),

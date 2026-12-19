@@ -429,6 +429,7 @@ async fn run(s: Setup) -> Ran {
             BASE,
             Repo::new(&s.heads),
         )),
+        check: None,
     };
     let mut collector = DirectCollector::new(rec.clone()).with_hooks(hooks);
     let probe = Probe(Mutex::new(

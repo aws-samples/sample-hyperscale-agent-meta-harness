@@ -170,9 +170,12 @@ def statement_covers(statement: Dict[str, Any], action: str, resource: str) -> b
             and any(pattern_matches(p, resource) for p in as_list(statement.get("Resource"))))
 
 
-def is_allowed_on(statements: Iterable[Dict[str, Any]], action: str, resource: str, context: Dict[str, Any]) -> bool:
+def is_allowed_on(statements: Iterable[Dict[str, Any]], action: str, resource: Any, context: Dict[str, Any]) -> bool:
     """`action` on `resource` for a request with the condition keys `context`: an Allow whose Condition holds, and no Deny on the action and the resource
-    (a Deny counts whatever its condition, the stricter reading)."""
+    (a Deny counts whatever its condition, the stricter reading). A list of resources (a statement's `Resource` of several ARNs, issue 1436) is allowed only
+    when each of them is."""
+    if isinstance(resource, list):
+        return bool(resource) and all(is_allowed_on(statements, action, r, context) for r in resource)
     sts = list(statements)
     allowed = any(s.get("Effect") == "Allow" and statement_covers(s, action, resource) and condition_holds(s.get("Condition"), context) for s in sts)
     return allowed and not any(s.get("Effect") == "Deny" and statement_covers(s, action, resource) for s in sts)

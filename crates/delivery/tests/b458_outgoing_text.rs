@@ -85,6 +85,7 @@ impl World {
             gitleaks_bin: common_gitleaks_bin(),
             clock: || 1_790_337_600,
             repo_names: Default::default(),
+            throttle: Default::default(),
         };
         gw.blobs
             .insert(&verified_bundle_key(RUN), self.bundle.clone());

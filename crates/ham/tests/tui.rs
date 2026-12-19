@@ -92,13 +92,19 @@ fn snapshot_sizes(app: &App, name: &str) {
 
 fn summary(id: &str, status: GoalStatus, phase: GoalPhase, target: RunTarget) -> RunSummary {
     RunSummary {
+        pause: None,
+        acting_principal_arn: None,
         required_base_sha: None,
+        start_inputs: None,
+        delivery_problem: None,
         start_tags: Vec::new(),
         schedule: None,
         scheduled_from: None,
         external_ref: None,
+        usage: None,
         base_ref: None,
         session_silent_since: None,
+        progress: None,
         start_when: None,
         update_wait_since: None,
         engine: None,
@@ -285,6 +291,7 @@ fn downloaded() -> Msg {
         url: DownloadUrlResponse {
             url: "https://b.s3.us-west-2.amazonaws.com/runs/R1/deliverable/python-calc-R1-abc1234.zip?X-Amz-Expires=900".into(),
             expires_at: "2026-09-25T20:15:00Z".into(),
+            credential_expires_at: None,
         },
         ranges: vec![(0, 2047)],
         resumed_from: 0,
@@ -678,7 +685,7 @@ async fn the_clone_effect_fetches_the_zip_and_clones_it_into_the_working_directo
         &downloads,
         Effect::Clone {
             run_id: run.clone(),
-            cwd: Some(here),
+            cwd: Some(here.clone()),
         },
     )
     .await;
@@ -1059,10 +1066,18 @@ async fn the_event_loop_draws_runs_effects_and_quits() {
             tx
         }
     });
-    let view = ham::tui::event_loop(&mut term, a, dir, app, first, rx, Duration::from_millis(20))
-        .await
-        .unwrap()
-        .unwrap();
+    let view = ham::tui::event_loop(
+        &mut term,
+        a,
+        dir.clone(),
+        app,
+        first,
+        rx,
+        Duration::from_millis(20),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let _tx = quitter.await.unwrap();
     assert_eq!(view.status, Some(GoalStatus::Complete));
     assert!(zip.exists());
@@ -1083,7 +1098,15 @@ async fn the_event_loop_ends_when_nobody_can_type_any_more() {
     let first = app.start();
     let ended = tokio::time::timeout(
         Duration::from_secs(10),
-        ham::tui::event_loop(&mut term, a, dir, app, first, rx, Duration::from_millis(20)),
+        ham::tui::event_loop(
+            &mut term,
+            a,
+            dir.clone(),
+            app,
+            first,
+            rx,
+            Duration::from_millis(20),
+        ),
     )
     .await;
     let view = ended

@@ -371,6 +371,10 @@ if (svc, op) == ("bedrock-agentcore-control", "get-agent-runtime"):
             else {"networkConfiguration": {"networkMode": os.environ.get("FAKE_NETWORK_MODE", "VPC")}}),
          "platformVersion": "V1" if state.get("capacityProviderArn") else platform,
          "metadataConfiguration": {"requireMMDSV2": os.environ.get("FAKE_MMDS", "true") == "true"},
+         # Issue 1418: the resource configuration the runtime runs: the one the fake CDK applied, unless FAKE_RUNTIME_SIZE names another (a number, or none).
+         **({} if state.get("capacityProviderArn") else (
+             ({} if os.environ["FAKE_RUNTIME_SIZE"] == "none" else {"resourceConfigurations": [{"minimumMemoryInMiB": int(os.environ["FAKE_RUNTIME_SIZE"])}]})
+             if os.environ.get("FAKE_RUNTIME_SIZE") else ({"resourceConfigurations": state["resourceConfigurations"]} if state.get("resourceConfigurations") else {}))),
          **({"environmentVariables": env} if env else {})})
 def ssm_edit(change):
     # One change of the parameter store at a time, and the file is replaced whole, so a reader never sees half of it: the deploy renews its lock from a
@@ -506,21 +510,33 @@ if (svc, op) in (("dynamodb", "put-item"), ("dynamodb", "delete-item")):
 def function_exists():
     mode = os.environ.get("FAKE_FUNCTION", "present")
     return mode == "present" or (mode == "after-control" and any(n.startswith("stack-hamh-") and n.endswith("-control") for n in os.listdir(st)))
+# Issue 1436: the run-session function, whose variable HAMH_STAGE_DEPLOYED the deploy writes too. It keeps a state of its own (lambda-env-run-session.json,
+# lambda-writes-run-session.log with the time of each write) and its own knobs: FAKE_SESSION_FUNCTION absent (the default, so a case that does not name it sees
+# a function that does not exist yet), present or after-orchestration; FAKE_SESSION_LAMBDA_PRECONDITION, FAKE_SESSION_LAMBDA_FAILS and FAKE_SESSION_LAMBDA_PAD as
+# the FAKE_LAMBDA_ ones of the control-api function.
+def session_function_exists():
+    mode = os.environ.get("FAKE_SESSION_FUNCTION", "absent")
+    return mode == "present" or (mode == "after-orchestration" and any(n.startswith("stack-hamh-") and n.endswith("-orchestration") for n in os.listdir(st)))
+def session_variables():
+    return {"TABLE_NAME": "hamh-direct-harness", "RUNTIME_ARN_PARAMETER": "/hamh/direct/worker-python-runtime-arn", "DEPLOY_LOCK_PARAMETER": "/hamh/direct/deploy-lock"}
+SESSION = bool(arg("--function-name")) and arg("--function-name").endswith("-run-session")
+SUFFIX = "-run-session" if SESSION else ""
+KNOB = "FAKE_SESSION_LAMBDA_" if SESSION else "FAKE_LAMBDA_"
 def function_state():
-    p = os.path.join(st, "lambda-env.json")
+    p = os.path.join(st, "lambda-env" + SUFFIX + ".json")
     if os.path.exists(p):
         return json.load(open(p))
-    variables = {"TABLE_NAME": "hamh-direct-harness", "DEPLOYMENT_PARAMETER_PREFIX": "/hamh/direct"}
-    if os.environ.get("FAKE_LAMBDA_PAD"):
-        variables["PAD"] = "x" * int(os.environ["FAKE_LAMBDA_PAD"])
+    variables = session_variables() if SESSION else {"TABLE_NAME": "hamh-direct-harness", "DEPLOYMENT_PARAMETER_PREFIX": "/hamh/direct"}
+    if os.environ.get(KNOB + "PAD"):
+        variables["PAD"] = "x" * int(os.environ[KNOB + "PAD"])
     return {"Variables": variables, "RevisionId": 1}
 if svc == "lambda" and op in ("get-function-configuration", "update-function-configuration", "wait"):
     name = arg("--function-name")
-    if not name or not name.endswith("-control-api"):
+    if not name or not (name.endswith("-control-api") or SESSION):
         fail("fake aws: a Lambda call of another function", 3)
     if op == "wait" and args[2:3] != ["function-updated"]:
         fail("fake aws: lambda wait " + " ".join(args[2:3]), 3)
-    if not function_exists():
+    if not (session_function_exists() if SESSION else function_exists()):
         if op == "wait":
             fail("Waiter FunctionUpdated failed: An error occurred (ResourceNotFoundException): Function not found: " + name, 255)
         fail("An error occurred (ResourceNotFoundException) when calling the GetFunctionConfiguration operation: Function not found: " + name)
@@ -529,21 +545,25 @@ if svc == "lambda" and op in ("get-function-configuration", "update-function-con
         sys.exit(0)
     if op == "get-function-configuration":
         out({"FunctionName": name, "Environment": {"Variables": state["Variables"]}, "RevisionId": str(state["RevisionId"])})
-    if os.environ.get("FAKE_LAMBDA_FAILS") == "1":
+    if os.environ.get(KNOB + "FAILS") == "1":
         fail("An error occurred (AccessDeniedException) when calling the UpdateFunctionConfiguration operation: not authorized")
-    moved = int(os.environ.get("FAKE_LAMBDA_PRECONDITION", "0"))
-    seen = int(read("lambda-preconditions")) if has("lambda-preconditions") else 0
+    moved = int(os.environ.get(KNOB + "PRECONDITION", "0"))
+    seen = int(read("lambda-preconditions" + SUFFIX)) if has("lambda-preconditions" + SUFFIX) else 0
     if seen < moved:
-        open(os.path.join(st, "lambda-preconditions"), "w").write(str(seen + 1))
+        open(os.path.join(st, "lambda-preconditions" + SUFFIX), "w").write(str(seen + 1))
         state["Variables"]["OTHER_WRITER"] = str(seen + 1)
         state["RevisionId"] += 1
-        json.dump(state, open(os.path.join(st, "lambda-env.json"), "w"))
+        json.dump(state, open(os.path.join(st, "lambda-env" + SUFFIX + ".json"), "w"))
         fail("An error occurred (PreconditionFailedException) when calling the UpdateFunctionConfiguration operation: The Revision Id provided does not match")
     if arg("--revision-id") != str(state["RevisionId"]):
         fail("An error occurred (PreconditionFailedException) when calling the UpdateFunctionConfiguration operation: The Revision Id provided does not match")
     state = {"Variables": json.loads(arg("--environment"))["Variables"], "RevisionId": state["RevisionId"] + 1}
-    json.dump(state, open(os.path.join(st, "lambda-env.json"), "w"))
-    open(os.path.join(st, "lambda-writes.log"), "a").write(json.dumps(state) + "\n")
+    json.dump(state, open(os.path.join(st, "lambda-env" + SUFFIX + ".json"), "w"))
+    # The review of issue 1436: an update of the run-session function without the variable (the removal before the runtimes stack) is logged apart from
+    # the writes of the variable, in lambda-removals-run-session.log with its time.
+    removal = SESSION and "HAMH_STAGE_DEPLOYED" not in state["Variables"]
+    log = ("lambda-removals" if removal else "lambda-writes") + SUFFIX + ".log"
+    open(os.path.join(st, log), "a").write(json.dumps(dict(state, n=time.time_ns()) if SESSION else state) + "\n")
     out({"FunctionName": name, "Environment": {"Variables": state["Variables"]}, "RevisionId": str(state["RevisionId"])})
 fail("fake aws: unexpected " + " ".join(args), 3)
 '''
@@ -649,6 +669,24 @@ if args[:2] == ["cdk", "deploy"]:
         fn["Variables"].pop("HAMH_STAGE_DEPLOYED", None)
         fn["RevisionId"] += 1
         json.dump(fn, open(os.path.join(st, "lambda-env.json"), "w"))
+    if name == f"{p}-orchestration" and os.path.exists(os.path.join(st, "lambda-env-run-session.json")):
+        # Issue 1436: the same for the run-session function of the orchestration stack
+        fn = json.load(open(os.path.join(st, "lambda-env-run-session.json")))
+        fn["Variables"].pop("HAMH_STAGE_DEPLOYED", None)
+        fn["RevisionId"] += 1
+        json.dump(fn, open(os.path.join(st, "lambda-env-run-session.json"), "w"))
+    if name == f"{p}-runtimes" and image and os.environ.get("FAKE_RUNTIME_PARAMETER"):
+        # Issue 1436: the runtimes stack writes the worker runtime's ARN parameter; FAKE_RUNTIME_PARAMETER is the id suffix of the runtime it names. One change
+        # of the parameter store at a time, under the fake aws's guard, so a renewal of the deploy lock meanwhile is not lost.
+        import fcntl
+        sp = os.path.join(st, "ssm.json")
+        arn = "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/" + p.replace("-", "_") + "_harness_worker_python-" + os.environ["FAKE_RUNTIME_PARAMETER"]
+        with open(os.path.join(st, "ssm-guard.lock"), "w") as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            d = json.load(open(sp)) if os.path.exists(sp) else {}
+            d["/hamh/" + stage + "/worker-python-runtime-arn"] = arn
+            json.dump(d, open(sp + ".node.tmp", "w"))
+            os.replace(sp + ".node.tmp", sp)
     if name == f"{p}-runtimes":
         # Phase 1 creates the repository; the runtime exists only with its image.
         open(os.path.join(st, f"repo-{p}-worker-python"), "w").write("1")
@@ -679,7 +717,11 @@ if args[:2] == ["cdk", "deploy"]:
                     return e.get("runtimePlatform") or "V1"
                 except (OSError, KeyError, StopIteration, ValueError):
                     return "V1"
+            # Issue 1418: the size the app's custom resource sends (config.ts resolveRuntimeSize): only a named size, and only on V2 (the deploy refuses one on V1).
+            size_word = (os.environ.get("HAMH_RUNTIME_SIZE") or "").strip(" \t\n\r\f\v")
             state = {"image": image, "environmentVariables": env, "platformVersion": entry_platform(), "revision": rev}
+            if size_word in ("1024", "2048", "4096", "8192") and state["platformVersion"] == "V2":
+                state["resourceConfigurations"] = [{"minimumMemoryInMiB": int(size_word)}]
             # Issue 1343: with versions.json a pass that makes no new version leaves the runtime as it was (no operation, so no UPDATING reads); the
             # pending reads and the end status apply to the pass that makes a version. Without versions.json, the pass after one that held a new runtime
             # without `live` (liveVersions `none`) with the same configuration is the deploy's second pass, which changes only the endpoint: the runtime keeps
@@ -691,7 +733,7 @@ if args[:2] == ["cdk", "deploy"]:
             rp = os.path.join(st, "runtime-" + rid)
             prior = json.load(open(rp)) if os.path.exists(rp) else {}
             second = (prior.get("heldWithoutLive") and held_now not in (None, "none")
-                      and all(prior.get(k) == state[k] for k in ("image", "environmentVariables", "platformVersion", "revision")))
+                      and all(prior.get(k) == state.get(k) for k in ("image", "environmentVariables", "platformVersion", "revision", "resourceConfigurations")))
             if second:
                 state = {k: v for k, v in prior.items() if k != "heldWithoutLive"}
             if held_now == "none":
@@ -3126,6 +3168,8 @@ class DeployCase(unittest.TestCase):
                     "guard": None,
                     # issue 1329, part c: the write of the control-api variable is a step of its own, held by test_d1329c_deploy.py
                     "control_environment": "written",
+                    # issue 1436: so is the write of the run-session variable, held by test_d1436_session_environment.py
+                    "session_environment": "written",
                 }
                 for name, value in replacements.items():
                     stack.enter_context(mock.patch.object(deployer, name, return_value=value))

@@ -344,6 +344,7 @@ fn evidence() -> DirectEvidence {
         flow: None,
         engine: None,
         delivery_note: None,
+        placed_attachments: Vec::new(),
     }
 }
 
@@ -502,6 +503,7 @@ fn gw_world(files: &[(&str, Option<&str>)]) -> GwWorld {
         gitleaks_bin: common_gitleaks_bin(),
         clock: || 1_796_842_800,
         repo_names: Default::default(),
+        throttle: Default::default(),
     };
     gw.blobs
         .insert(&verified_bundle_key(RUN), std::fs::read(&f).unwrap());

@@ -360,6 +360,16 @@ pub const ENTRIES: &[Entry] = &[
             2,
         )
     },
+    // Issue 763: a reviewer's decision on a run's risk report (`record`, which writes the stage) and the count of the caller's decisions
+    // (`calibration`, a read). The run id stands after `record`, so the box fills in no focused run.
+    sub(
+        "risk",
+        "record <runId> <accept|override|revert> [--reason <text>] [--hotfix-run <id>] | calibration",
+        "Record a decision on a run's risk report, or count your decisions",
+        Fx::REMOTE_MUTATION,
+        NoRun,
+        0,
+    ),
     sub(
         "emptied",
         "<older copy> <newer copy> [--base <file>]",
@@ -872,6 +882,9 @@ pub fn effects_of(command: &Command) -> Effects {
         Command::WatchSession(_) => Effects::NONE,
         // Issue 1315: one edit of the person's tags on one run.
         Command::Tag { .. } => Effects::REMOTE_MUTATION,
+        // Issue 763: a decision is recorded on the stage; the calibration reads.
+        Command::Risk(crate::command::RiskCommand::Record { .. }) => Effects::REMOTE_MUTATION,
+        Command::Risk(crate::command::RiskCommand::Calibration) => Effects::NONE,
         Command::Cancel { .. }
         | Command::Say { .. }
         | Command::NewSession { .. }

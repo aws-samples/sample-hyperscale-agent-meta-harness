@@ -162,7 +162,7 @@ fn dl(size: u64, head: &str) -> Value {
     })
 }
 
-fn tmp(label: &str) -> std::path::PathBuf {
+fn tmp(label: &str) -> support::Scratch {
     support::scratch(label)
 }
 

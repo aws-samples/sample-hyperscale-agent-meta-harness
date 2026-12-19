@@ -149,6 +149,7 @@ fn b981_a_start_refuses_a_rules_file_named_agents_md_in_the_words_of_the_engine_
             goal: None,
             research: None,
             allow_third_party: false,
+            allow_attached_secrets: false,
             attach: Vec::new(),
             compute: None,
             container_signals: None,
@@ -156,12 +157,16 @@ fn b981_a_start_refuses_a_rules_file_named_agents_md_in_the_words_of_the_engine_
             stall_window_minutes: None,
             command_grace_minutes: None,
             silence_minutes: None,
+            check_wait: None,
+            context: None,
             engine: engine.map(str::to_string),
             provider_sharing: None,
             start_when: None,
             schedule: None,
             no_follow: false,
             review: false,
+            no_carry: false,
+            test_account: None,
             test_command_file: None,
             read: Vec::new(),
             fetch_branches: Vec::new(),
@@ -185,7 +190,8 @@ fn b981_a_start_refuses_a_rules_file_named_agents_md_in_the_words_of_the_engine_
         let named = support::scratch("b981-start-named");
         std::fs::create_dir_all(&named).unwrap();
         std::fs::write(named.join("AGENTS.md"), "# my rules\n").unwrap();
-        let config = support::scratch("b981-start-bare").display().to_string();
+        let bare_home = support::scratch("b981-start-bare");
+        let config = bare_home.display().to_string();
         let env = move |k: &str| (k == "XDG_CONFIG_HOME").then(|| config.clone());
         let with_folder = ham_core::command::DirectArgs {
             rules: Some(named.display().to_string()),

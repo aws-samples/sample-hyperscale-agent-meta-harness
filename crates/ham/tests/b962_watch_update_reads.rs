@@ -259,7 +259,7 @@ fn page_from(rows: &[Value], start: usize) -> Value {
 // ---- the compiled client ----------------------------------------------------------------------------------------------------------------
 
 /// Fresh folders for one client, a config that names `endpoint` as the stage and a `credential_process` profile.
-fn home(endpoint: &str, label: &str) -> PathBuf {
+fn home(endpoint: &str, label: &str) -> support::Scratch {
     let root = support::scratch(label);
     for d in ["config/ham", "state", "cache", "downloads"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
@@ -515,6 +515,8 @@ struct Update {
     bin: PathBuf,
     source: String,
     newest: String,
+    /// The scratch home of the source, the download folder and the client, removed when the update is done with (issue 1415).
+    _root: support::Scratch,
 }
 
 impl Update {
@@ -568,6 +570,7 @@ impl Update {
             downloads,
             bin,
             newest,
+            _root: root,
         }
     }
 

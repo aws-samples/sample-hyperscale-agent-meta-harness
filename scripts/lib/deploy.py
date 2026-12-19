@@ -86,6 +86,8 @@ Flow (every step prints `deploy: ...`; failures end with `DEPLOY-FAIL <step> <de
    one exists, a pass carries the image the runtime serves.
 6. The runtime's `live` endpoint version (runtimes stack outputs `<Name>RuntimeId`) must be READY,
    VPC mode, the stage's platform version,
+   the stage's size (issue 1418: the resourceConfigurations of the microVM runtime equal HAMH_RUNTIME_SIZE, none
+   unless a size is set; a mismatch is `DEPLOY-FAIL runtime-flags` with one sentence that names both values),
    requireMMDSV2 true and run the deployed image. Before the runtimes stack the deploy waits while an operation on each runtime or its `live` endpoint is in
    progress (a FAILED status does not stop it: a stack update that changes the runtime's configuration repairs or rolls back), and after it for each to be READY
    (a V2 create or update takes minutes: RUNTIME_READY_TIMEOUT_S, `DEPLOY-FAIL runtime-ready`), and a ConflictException of its own AgentCore writes waits for
@@ -212,6 +214,8 @@ record decides: the live value is read only to show a change and to ask for cons
 - HAMH_RELEASE_LABEL_READ_MS: RELEASE_LABEL_READ_MS of the function hamh-<stage>-control-api in the control template;
 - HAMH_DELIVERY_WORKFLOW_FILES: HAMH_DELIVERY_WORKFLOW_FILES of the function hamh-<stage>-control-api in the control template (issue 1319; off when the function has
   no such variable, none when the template has no such function);
+- HAMH_DELIVERY_THROTTLE_WAIT_S: HAMH_DELIVERY_THROTTLE_WAIT_S of the function hamh-<stage>-repo-gateway in the delivery template (issue 1413; 480 when the
+  function has no such variable, none when the template has no such function);
 - HAMH_AGENTCORE_STORAGE_ACCOUNTS: the statement AgentCoreSessionStorage of the S3 gateway endpoint policy of the network template (aws:ResourceAccount);
 - HAMH_KEEP_TAG: the stack tags of every stack of the stage but hamh-<stage>-network, which never carries it (KEEP_TAG_EXCEPTION_STACKS; DescribeStacks): on when
   they carry auto-delete=no, off when they do not (stacks that differ are ambiguous);
@@ -222,6 +226,10 @@ record decides: the live value is read only to show a change and to ask for cons
 - HAMH_RUNTIME_PLATFORM (issue 1317): platformVersion of the microVM worker runtime version the live endpoint serves (GetAgentRuntime, the read `platform_state`
   makes), none when the stage has no runtime. The resolved value is the platform the CDK app builds (infra/lib/config.ts `resolveRuntimePlatform` takes the
   setting, then the entry, then V1) and the one `check_runtimes` wants.
+- HAMH_RUNTIME_SIZE (issue 1418): the minimumMemoryInMiB of the resourceConfigurations of the microVM worker runtime version the live endpoint serves
+  (`runtime_size_of`), `none` when that version has none, none when the stage has no runtime. Unset and `default` are none: a size is sent only when the
+  setting names one. A size on V1 is refused right after the settings are resolved (`runtime-size`, `refuse_size_on_v1`); a change of the size makes a new
+  runtime version, so a `deploy: runtime size` line names it and the deploy guard is asked before the Lambda build (`size_state`, `inputs.runtimeSize`).
 The test switch of the storage notice. HAMH_TEST_STORAGE_REFUSAL=on is taken only when this deploy states the kind test for the stage: the exported
 HAMH_STAGE_KIND, else the kind the settings record keeps (`stated_kind`). The live read of a stage without a record, the role of the account entry and the word
 `default` state no kind, and on is then refused (`test-switch`) right after the settings are resolved. off, default and no word are never refused by it. The row
@@ -306,7 +314,7 @@ holds by then is left alone, and a `deploy:` line says so.
 
 Refusals: a Fail of a step in REFUSALS raised before the first stack change prints exactly one line, `DEPLOY-REFUSED reason=<step> wait=<yes|no>
 stage=unchanged :: <detail and action>`, and exits 3: guard and lock (wait=yes), instances-off, owner, caller, account, azs, vpc-cidr, bootstrap,
-fork-pointer, settings-read, record-downgrade, consent, new-runs, test-switch (wait=no). Every other failure, and any failure after the first stack change, keeps
+fork-pointer, settings-read, record-downgrade, consent, new-runs, test-switch, runtime-size (wait=no). Every other failure, and any failure after the first stack change, keeps
 `DEPLOY-FAIL <step> <detail>` and exit 1; a failure before the first stack change prints `DEPLOY-STAGE unchanged` on the line before its DEPLOY-FAIL line.
 
 `--print-settings` runs the settings resolution alone and writes nothing (`print_settings` names its read calls): the DEPLOY-SETTING lines and exit 0,
@@ -563,6 +571,11 @@ LOCK_ITEM_TIMEOUT_S = 60
 STAGE_DEPLOYED_VARIABLE = "HAMH_STAGE_DEPLOYED"
 LAMBDA_ENVIRONMENT_LIMIT = 4096
 CONTROL_ENVIRONMENT_TRIES = 4
+# Issue 1436: the run-session function has a variable of the same name (crates/run-session/src/stage_values.rs): the values of the parameters these variables
+# of the function name, and the protocols of the versions `live` serves (`session_environment`).
+SESSION_PARAMETER_VARIABLES = ("RUNTIME_ARN_PARAMETER", "INSTANCES_RUNTIME_ARN_PARAMETER", "CAPACITY_PROVIDER_ID_PARAMETER")
+# A runtime version run-session names a protocol parameter for (dispatcher::endpoints::version_endpoint: digits, no leading zero, at most 19).
+VERSION_NUMBER = re.compile(r"[1-9][0-9]{0,18}")
 INSTANCES_RUNTIME_PARAM = "/hamh/{stage}/worker-python-instances-runtime-arn"
 LOCK_ITEM_TIME = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?(Z|[+-][0-9]{2}:?[0-9]{2})?")
 
@@ -676,12 +689,15 @@ HELD_COST = {"replace": "replaces the machines of the Instances part", "decrease
              "remove": "removes what the setting holds now"}
 INSTANCES_SETTINGS = ("HAMH_INSTANCES_TYPES", "HAMH_INSTANCES_ROOT_FREE_GIB", "HAMH_INSTANCES_WORKSPACE_GIB", "HAMH_INSTANCES_LIFETIME_S", "HAMH_INSTANCES_IDLE_S")
 NUMBER_SETTINGS = (*INSTANCES_SETTINGS[1:], "HAMH_TAVILY_KEY_MAX_AGE_DAYS", "HAMH_LOG_RETENTION_DAYS", "HAMH_PR_CHECK_MINUTES", "HAMH_PROVIDER_SILENCE_S",
-                   "HAMH_SLICE_DEADLINE_S", "HAMH_RELEASE_LABEL_READ_MS")
+                   "HAMH_SLICE_DEADLINE_S", "HAMH_RELEASE_LABEL_READ_MS", "HAMH_DELIVERY_THROTTLE_WAIT_S")
 LOWER_SETTINGS = ("HAMH_COMPUTE_INSTANCES", "HAMH_TOOLS_MODE", "HAMH_TAVILY_ALARMS", "HAMH_PR_CHECK_COMPUTE", "HAMH_UTILITY_MODEL", "HAMH_UTILITY_PURPOSES",
                   "HAMH_KEEP_TAG", "HAMH_STAGE_KIND", "HAMH_TEST_STORAGE_REFUSAL", "HAMH_DELIVERY_WORKFLOW_FILES")
 # Issue 1317: the platform version of the stage's microVM worker runtime (V1 or V2, the words of AgentCore and of infra/lib/config.ts RUNTIME_PLATFORMS), written in upper case.
 PLATFORM_SETTING = "HAMH_RUNTIME_PLATFORM"
 UPPER_SETTINGS = (PLATFORM_SETTING,)
+# Issue 1418: the V2 resource configuration of the stage's microVM worker runtime: minimumMemoryInMiB 1024, 2048, 4096 or 8192, or none (infra/lib/config.ts
+# RUNTIME_SIZE_PEAK_VCPUS and resolveRuntimeSize). A size is sent only when the setting names one; unset, `default` and none send no resource configuration.
+SIZE_SETTING = "HAMH_RUNTIME_SIZE"
 # Addendum 3 (A3.1): the keep tag and the stage kind default to what the role of the selected account entry gives (infra/lib/config.ts KEEP_TAG_OF_ROLE and
 # STAGE_KIND_OF_ROLE; scripts/tests/test_setup_deploy_settings.py pins both tables to it), so a stage keeps the words it was deployed with when the account file of
 # an update gives its entry another role. The keep tag is infra/lib/keep-tag.ts KEEP_TAG; the network stack never carries it (config.ts KEEP_TAG_EXCEPTIONS).
@@ -702,7 +718,8 @@ TAVILY_PROVIDERS = ("tavily", "auto")
 # The steps whose failure before the first stack change is a refusal (DEPLOY-REFUSED, exit 3), with whether waiting cures it.
 # Waiting cures the first two (wait=yes); the others need an action (wait=no).
 REFUSAL_STEPS = ("guard", "lock", "instances-off", "owner", "caller", "account", "azs", "vpc-cidr", "bootstrap", "fork-pointer", "settings-read",
-                 "record-downgrade", "consent", "not-deployed", "new-runs", "test-switch", "pin-unknown")
+                 "record-downgrade", "consent", "not-deployed", "new-runs", "test-switch", "pin-unknown",
+                 "runtime-size")
 WAIT_CURES = ("guard", "lock")
 REFUSALS = {step: "yes" if step in WAIT_CURES else "no" for step in REFUSAL_STEPS}
 
@@ -745,6 +762,13 @@ def canonical(name: str, value: str) -> str:
     if name in LIST_SETTINGS:
         value = ",".join(p for p in (part.strip(TOOLS_SPACE) for part in value.split(",")) if p)
     return value
+
+
+def runtime_size_of(runtime: dict) -> str:
+    """Issue 1418: the size a GetAgentRuntime answer runs: the minimumMemoryInMiB of its one resource configuration, `none` without one (V1, or V2 without a
+    size), and the values joined by commas when the answer holds more than one (AgentCore takes at most one, so that never equals a stage's size)."""
+    configs = runtime.get("resourceConfigurations") or []
+    return ",".join(str(c.get("minimumMemoryInMiB")) for c in configs if isinstance(c, dict)) or "none"
 
 
 def shown(value: str) -> str:
@@ -919,6 +943,8 @@ class Deployer:
         # Issue 774: the platform version of the stage's microVM worker runtime. Issue 1317: until `settle_settings` resolves HAMH_RUNTIME_PLATFORM it is the
         # entry's `runtimePlatform`, else V1; then it is the resolved setting (infra/lib/config.ts RUNTIME_PLATFORM gives the CDK app the same answer).
         self.platform = aws_target.runtime_platform_of(self.target)
+        # Issue 1418: none until `settle_settings` resolves HAMH_RUNTIME_SIZE.
+        self.size = "none"
         self.entries = aws_target.accounts(env)
         # `committed`, or the SHA-256 of the account file HAMH_ACCOUNTS_FILE names. Read from the caller's environment, not from `env`
         # above, which holds the tree's own accounts.json by default.
@@ -1604,8 +1630,15 @@ class Deployer:
         runtimes = name == f"{self.prefix}-runtimes"
         if runtimes:
             self.wait_runtimes_settled()
+            # Issue 1436 review: the runtimes stack may replace a runtime or the capacity provider, so run-session reads their parameters while it
+            # deploys: the variable is removed first, and a removal that fails stops the deploy before the stack changes (DEPLOY-FAIL control-environment).
+            self.session_environment(remove=True)
         if self.cdk("deploy", name, "--exclusively", "--require-approval", "never", "--progress", "events", image=image) != 0:
             raise Fail("stack", name)
+        # Issue 1436: the run-session variable is written again after the stacks that change what it copies: the runtimes stack (the runtime ARN, provider
+        # id and protocol parameters) and the orchestration stack, whose update of the function replaces its environment with the template's
+        if runtimes or name == f"{self.prefix}-orchestration":
+            self.session_environment()
         if name == f"{self.prefix}-data" and (self.lock_owned or self.lock_caller):
             # Issue 1329, part c: the harness table exists from here on, so the lock is copied into its item before the control stack deploys
             self.copy_lock_soft()
@@ -1771,6 +1804,30 @@ class Deployer:
             after = f"the live worker runtime runs {st['previous']}"
             after += ", so this deploy CHANGES it and makes a new runtime version" if st["change"] else ", so this deploy does not change it"
         say(f"runtime platform {st['platform']} ({how}); {after}")
+
+    def refuse_size_on_v1(self) -> None:
+        """Issue 1418: a resource configuration applies to platform V2 only, so a size (not none, not unset) with the platform V1 is refused (`runtime-size`), right
+        after the settings are resolved: before the guard, before anything is built and before the record is written. infra/lib/config.ts resolveRuntimeSize
+        refuses the same at synth."""
+        if self.size != "none" and self.platform != "V2":
+            raise Fail("runtime-size", f"{SIZE_SETTING}={self.size} needs the runtime platform V2: the stage runs {self.platform}.",
+                       action=f"Set {PLATFORM_SETTING}=V2, or {SIZE_SETTING}=none for no size, then deploy again.")
+
+    def size_state(self) -> dict:
+        """Issue 1418: the stage's size against the live microVM worker runtime, before anything is built. `change`: the live version runs another size, so the custom
+        resource's update makes a new runtime version (and meets the deploy guard). The deploy record keeps it as `inputs.runtimeSize`."""
+        runtime = self.current_runtimes.get(WORKER_IMAGE.runtime)
+        previous = None if runtime is None else runtime_size_of(runtime)
+        return {"size": self.size, "previous": previous, "change": previous is not None and previous != self.size}
+
+    def say_size(self, st: dict) -> None:
+        how = self.setting_how(SIZE_SETTING, self.explicit.get(SIZE_SETTING))
+        if st["previous"] is None:
+            after = "the stage has no live worker runtime yet"
+        else:
+            after = f"the live worker runtime runs {st['previous']}"
+            after += ", so this deploy CHANGES it and makes a new runtime version" if st["change"] else ", so this deploy does not change it"
+        say(f"runtime size {st['size']} ({how}); {after}")
 
     def stage_kind(self) -> str:
         """The kind of the stage as the CDK app gets it: the resolved HAMH_STAGE_KIND (explicit, kept, live or the role's word)."""
@@ -2085,7 +2142,7 @@ class Deployer:
     def check_runtimes(self, images: dict[str, str | None]) -> list[dict]:
         """Every runtime's live version against its own deployed image; `images` maps each runtime
         output name (`WorkerPython`) to the image it must serve."""
-        checks, bad = [], []
+        checks, bad, sizes = [], [], []
         versions = self.live_versions()
         seen = {v["name"] for v in versions}
         bad += [f"{name}:no-runtime" for name, image in sorted(images.items()) if image and name not in seen]
@@ -2101,7 +2158,7 @@ class Deployer:
             on_instances = v["name"] == INSTANCES_RUNTIME
             c = {"runtime": v["name"], "runtimeId": rid, "liveVersion": ep["liveVersion"], "endpointStatus": ep.get("status"),
                  "status": rt.get("status"), "networkMode": rt.get("networkConfiguration", {}).get("networkMode"),
-                 "platformVersion": rt.get("platformVersion"),
+                 "platformVersion": rt.get("platformVersion"), "size": runtime_size_of(rt),
                  "requireMMDSV2": rt.get("metadataConfiguration", {}).get("requireMMDSV2"),
                  "image": rt.get("agentRuntimeArtifact", {}).get("containerConfiguration", {}).get("containerUri"),
                  # Where the runtime runs and which isolation word its environment carries (agentd refuses to start the engine without the right one).
@@ -2118,6 +2175,10 @@ class Deployer:
             if ENGINE_USER_VAR in RUNTIME_WORDS.get(v["name"], {}):
                 want["engineUser"] = RUNTIME_WORDS[v["name"]][ENGINE_USER_VAR]
             bad += [f"{rid}:{k}={c[k]}" for k, w in want.items() if c[k] != w]
+            # Issue 1418: the microVM runtime runs the stage's size (the resolved HAMH_RUNTIME_SIZE, none unless a size is set); the Instances runtime has none.
+            want_size = "none" if on_instances else self.size
+            if c["size"] != want_size:
+                sizes.append(f"{rid} runs the size {c['size']}, but the stage's {SIZE_SETTING} is {want_size}.")
             if on_instances and not c["capacityProvider"]:
                 bad.append(f"{rid}:capacityProvider=None")
             if not on_instances and c["capacityProvider"]:
@@ -2126,10 +2187,14 @@ class Deployer:
             bad.append("no-runtimes")
         if bad:
             raise Fail("runtime-flags", " ".join(bad))
+        if sizes:
+            # Issue 1418: the size mismatch is a runtime flag, as the platform is; `runtime-size` is the refusal of a size on V1 before any stack change.
+            raise Fail("runtime-flags", " ".join(sizes))
         for c in checks:
             where = "capacity-provider" if c["capacityProvider"] else "vpc"
             user = f" {ENGINE_USER_VAR}={c['engineUser']!r}" if ENGINE_USER_VAR in RUNTIME_WORDS.get(c["runtime"], {}) else ""
-            say(f"runtime {c['runtimeId']} live={c['liveVersion']} {where}=ok platform={c['platformVersion']} requireMMDSV2=true {SANDBOX_VAR}={c['sandbox']}{user}")
+            say(f"runtime {c['runtimeId']} live={c['liveVersion']} {where}=ok platform={c['platformVersion']} requireMMDSV2=true {SANDBOX_VAR}={c['sandbox']}{user}"
+                + ("" if c["capacityProvider"] else f" size={c['size']}"))
         return checks
 
     def endpoint_state(self, rid: str, name: str) -> dict | None:
@@ -2738,11 +2803,13 @@ class Deployer:
     def print_settings(self) -> None:
         """--print-settings: the resolution of the stage settings alone, read-only. It checks the caller's account, then resolves every setting from
         the record, or from the live stage when it has no record, and prints the DEPLOY-SETTING lines; a reader that fails, the Instances refusal and a change
-        that needs consent raise their refusal as a deploy would. It writes nothing: no record, no lock, no stack call, no build, no deploy record. Its AWS calls
+        that needs consent, and a runtime size on V1, raise their refusal as a deploy would. It writes nothing: no record, no lock, no stack call, no build, no deploy record. Its AWS calls
         are reads: sts get-caller-identity, ssm get-parameter (the record), cloudformation get-template (each stack) and describe-stacks (the runtimes
         stack, and every stack but the network stack for the keep tag), and bedrock-agentcore-control get-agent-runtime-endpoint and get-agent-runtime (the live worker runtime, for the tool layer)."""
         self.check_account(operator=False)
         consent = self.settle_settings()
+        # Issue 1418: a size on V1 is refused here as the deploy refuses it.
+        self.refuse_size_on_v1()
         self.refuse_test_switch()
         self.refuse_instances_off(self.compute_instances_state())
         self.require_consent(consent)
@@ -3052,6 +3119,13 @@ class Deployer:
                 return None
             value = env.get("HAMH_DELIVERY_WORKFLOW_FILES")
             return "off" if value in (None, "") else self.scalar(value)
+        if name == "HAMH_DELIVERY_THROTTLE_WAIT_S":
+            # Issue 1413: the CDK app gives the repo-gateway function the variable only when the value differs from the gateway's own 480.
+            env = self.function_env("delivery", f"{p}-repo-gateway")
+            if env is None:
+                return None
+            value = env.get("HAMH_DELIVERY_THROTTLE_WAIT_S")
+            return "480" if value in (None, "") else self.scalar(value)
         if name == VPC_SETTING:
             vpcs = self.resources("network", "AWS::EC2::VPC")
             if len(vpcs) > 1:
@@ -3068,6 +3142,11 @@ class Deployer:
             runtime = self.current_runtimes.get(WORKER_IMAGE.runtime)
             value = (runtime or {}).get("platformVersion")
             return None if value in (None, "") else self.scalar(value)
+        if name == SIZE_SETTING:
+            # Issue 1418: the resource configuration of the microVM worker runtime version the live endpoint serves (the read `platform_state` makes); a runtime
+            # without one (V1, or V2 without a size) runs none.
+            runtime = self.current_runtimes.get(WORKER_IMAGE.runtime)
+            return None if runtime is None else runtime_size_of(runtime)
         raise ValueError(f"no live reader for {name}")
 
     def utility_catalog(self) -> dict:
@@ -3273,6 +3352,8 @@ class Deployer:
         self.compute_instances = state["HAMH_COMPUTE_INSTANCES"]["new"] == "on"
         # Issue 1317: the platform the CDK app builds: the resolved setting, else the entry's `runtimePlatform`, else V1 (`default_of`).
         self.platform = state[PLATFORM_SETTING]["new"]
+        # Issue 1418: the size the CDK app sends (config.ts resolveRuntimeSize): the resolved setting, none when it is unset or `default`.
+        self.size = state[SIZE_SETTING]["new"] or "none"
         self.env["HAMH_TOOLS_MODE"] = self.tools_mode
         self.env["HAMH_COMPUTE_INSTANCES"] = "on" if self.compute_instances else "off"
         return consent
@@ -3474,6 +3555,8 @@ class Deployer:
                     line = f"DEPLOY-LABEL stage={self.stage} version={current} kept: this commit's VERSION is {version}, older than the label."
             # Issue 1329, part c: the control-api variable follows the label, also when the label was already right (an earlier write may have failed)
             self.control_environment()
+            # Issue 1436: the run-session variable is repaired the same way
+            self.session_environment()
             return line
 
     def stage_deployed_value(self) -> str:
@@ -3492,12 +3575,14 @@ class Deployer:
                            "instances": bool(instances and instances.startswith("arn:aws:bedrock-agentcore:"))}, separators=(",", ":"))
 
     def lambda_call(self, *args: str, missing: bool = False) -> dict | None:
-        """One Lambda call of `control_environment` (`args` start with the service and the operation). None for a function that does not exist when `missing`
-        allows it; any other failure is `DEPLOY-FAIL control-environment <detail>`, and PreconditionFailedException is raised as `ControlEnvironmentMoved`."""
+        """One Lambda call of `function_environment` (`args` start with the service and the operation). None for a function that does not exist when `missing`
+        allows it; any other failure is `DEPLOY-FAIL control-environment <detail>`, whose detail names the function, and PreconditionFailedException is raised
+        as `ControlEnvironmentMoved`."""
+        what = " ".join(args[:2]) + " " + args[args.index("--function-name") + 1]
         try:
             proc = self.run([self.aws_bin, *args, "--region", self.region, "--output", "json"], timeout=600)
         except subprocess.TimeoutExpired:
-            raise Fail("control-environment", f"{' '.join(args[:2])} got no answer in time") from None
+            raise Fail("control-environment", f"{what} got no answer in time") from None
         if proc.returncode == 0:
             return json.loads(proc.stdout) if proc.stdout.strip() else {}
         err = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else f"exit {proc.returncode}"
@@ -3505,7 +3590,59 @@ class Deployer:
             return None
         if "PreconditionFailedException" in proc.stderr:
             raise ControlEnvironmentMoved(err)
-        raise Fail("control-environment", f"{' '.join(args[:2])}: {err}")
+        raise Fail("control-environment", f"{what}: {err}")
+
+    def session_deployed_value(self, variables: dict) -> str:
+        """Issue 1436: the value of STAGE_DEPLOYED_VARIABLE of the run-session function (crates/run-session/src/stage_values.rs) from the function's own
+        `variables`: the value of each parameter that RUNTIME_ARN_PARAMETER, INSTANCES_RUNTIME_ARN_PARAMETER and CAPACITY_PROVIDER_ID_PARAMETER name (null for a
+        parameter that does not exist or a variable the function does not have), and `protocols`: for each runtime whose ARN parameter the function names, the
+        protocol parameter of the version its `live` endpoint serves (`live_versions`) with its value; a parameter that does not exist is left out. The
+        protocol parameter's name is run-session's `protocol_parameter`: the runtime ARN parameter without `-runtime-arn`, then `-protocol/v<N>`
+        (PROTOCOL_PARAM). Compact JSON, members in this order. A read that fails is `DEPLOY-FAIL control-environment` naming the parameter, and a failure
+        of `live_versions` (a refused or failed AWS call, or a stack answer that `outputs` cannot read) is too, naming the function."""
+        def read(name: str | None) -> str | None:
+            if not name:
+                return None
+            try:
+                return self.read_param(name)
+            except Fail as e:
+                raise Fail("control-environment", f"the parameter {name} cannot be read ({e.detail})") from None
+        named = {key: variables.get(key) or None for key in SESSION_PARAMETER_VARIABLES}
+        protocols: dict[str, str] = {}
+        fn = f"{self.prefix}-run-session"
+        try:
+            live = self.live_versions()
+        except Fail as e:
+            raise Fail("control-environment", f"the live versions for {fn} cannot be read ({e.detail})") from None
+        except ValueError as e:
+            raise Fail("control-environment", f"the live versions for {fn} cannot be read ({e})") from None
+        for v in live:
+            slug = RUNTIME_SLUGS.get(v["name"])
+            version = str((v.get("endpoint") or {}).get("liveVersion") or "")
+            arn_parameter = f"/hamh/{self.stage}/{slug}-runtime-arn"
+            if slug is None or not VERSION_NUMBER.fullmatch(version) or arn_parameter not in named.values():
+                continue
+            name = PROTOCOL_PARAM.format(stage=self.stage, slug=slug, version=version)
+            held = read(name)
+            if held is not None:
+                protocols[name] = held
+        return json.dumps({"v": 1, "runtimeArn": read(named["RUNTIME_ARN_PARAMETER"]), "instancesRuntimeArn": read(named["INSTANCES_RUNTIME_ARN_PARAMETER"]),
+                           "capacityProvider": read(named["CAPACITY_PROVIDER_ID_PARAMETER"]), "protocols": protocols}, separators=(",", ":"))
+
+    def session_environment(self, *, remove: bool = False) -> str:
+        """Issue 1436: keeps the run-session function's variable STAGE_DEPLOYED_VARIABLE equal to the parameters its own variables name (`session_deployed_value`),
+        so a session start and the hold's look read the runtime ARNs, the capacity provider's id and the live versions' protocols from the environment, and the
+        deploy lock from the harness table item, with no Parameter Store call. The review of issue 1436: `deploy_stack` calls it with `remove` right before the
+        runtimes stack, which removes the variable (`removed`, or `unchanged` when the function has none), so run-session reads the parameters while that stack
+        may replace a runtime or the capacity provider; a removal that fails stops the deploy before the stack changes. It writes the value right after the
+        runtimes stack and after the orchestration stack, whose update replaces the function's environment with the template's, and wherever
+        `control_environment` runs (step 7, the end of `--relabel`, the label lowering). A write that fails after the runtimes stack ends the deploy with no
+        variable, so the function keeps reading the parameters until a later deploy writes it. The write is `function_environment`'s: a value that is
+        unchanged writes nothing, a function that does not exist yet is skipped with one line, any other failure is `DEPLOY-FAIL control-environment` naming
+        the function or the parameter."""
+        def no_value(_variables: dict) -> None:
+            return None
+        return self.function_environment(f"{self.prefix}-run-session", no_value if remove else self.session_deployed_value, "session environment")
 
     def control_environment(self) -> str:
         """Issue 1329, part c: keeps the control-api function's variable STAGE_DEPLOYED_VARIABLE equal to the parameters it copies (`stage_deployed_value`), so a
@@ -3518,20 +3655,41 @@ class Deployer:
         CONTROL_ENVIRONMENT_TRIES times. A function that does not exist yet (a fresh stage before its control stack) is skipped with one line: nothing reads it. Any
         other failure is `DEPLOY-FAIL control-environment <detail>`, so a failed write never ends in a recorded deploy."""
         value = self.stage_deployed_value()
-        fn = f"{self.prefix}-control-api"
+
+        def stage_value(_variables: dict) -> str:
+            return value
+        return self.function_environment(f"{self.prefix}-control-api", stage_value, "control environment")
+
+    def function_environment(self, fn: str, value_of, words: str) -> str:
+        """The write of STAGE_DEPLOYED_VARIABLE of `control_environment` (control-api) and of `session_environment` (run-session, issue 1436) for the function
+        `fn`: the value is `value_of(<the variables the function has now>)`, the lines start with `words`, and everything else is as `control_environment`
+        says: the wait, the read, the merge of this one variable, the size check, the revision id, the tries after PreconditionFailedException, the line of a
+        function that does not exist yet and `DEPLOY-FAIL control-environment` (whose detail names `fn`). A `value_of` that answers None removes the variable
+        and keeps every other (issue 1436 review; `session_environment` with `remove`)."""
+        values: dict[str, str | None] = {}
         for _ in range(CONTROL_ENVIRONMENT_TRIES):
             if self.lambda_call("lambda", "wait", "function-updated", "--function-name", fn, missing=True) is None:
-                say(f"control environment: the function {fn} does not exist yet, so {STAGE_DEPLOYED_VARIABLE} is not written; nothing reads it")
+                say(f"{words}: the function {fn} does not exist yet, so {STAGE_DEPLOYED_VARIABLE} is not written; nothing reads it")
                 return "no-function"
             conf = self.lambda_call("lambda", "get-function-configuration", "--function-name", fn, missing=True)
             if conf is None:
-                say(f"control environment: the function {fn} does not exist yet, so {STAGE_DEPLOYED_VARIABLE} is not written; nothing reads it")
+                say(f"{words}: the function {fn} does not exist yet, so {STAGE_DEPLOYED_VARIABLE} is not written; nothing reads it")
                 return "no-function"
             current = dict(((conf.get("Environment") or {}).get("Variables")) or {})
-            if current.get(STAGE_DEPLOYED_VARIABLE) == value:
-                say(f"control environment: {STAGE_DEPLOYED_VARIABLE} of {fn} already holds the stage's parameters")
+            if "value" not in values:
+                values["value"] = value_of(current)
+            value = values["value"]
+            if value is None:
+                # Issue 1436 review: no value removes the variable (the run-session function reads its parameters until it is written again)
+                if STAGE_DEPLOYED_VARIABLE not in current:
+                    say(f"{words}: {fn} has no {STAGE_DEPLOYED_VARIABLE}, so it reads the stage's parameters")
+                    return "unchanged"
+                merged = {k: v for k, v in current.items() if k != STAGE_DEPLOYED_VARIABLE}
+            elif current.get(STAGE_DEPLOYED_VARIABLE) == value:
+                say(f"{words}: {STAGE_DEPLOYED_VARIABLE} of {fn} already holds the stage's parameters")
                 return "unchanged"
-            merged = dict(current, **{STAGE_DEPLOYED_VARIABLE: value})
+            else:
+                merged = dict(current, **{STAGE_DEPLOYED_VARIABLE: value})
             size = len(json.dumps(merged, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
             if size > LAMBDA_ENVIRONMENT_LIMIT:
                 raise Fail("control-environment", f"the variables of {fn} with {STAGE_DEPLOYED_VARIABLE} would take {size} bytes, more than Lambda's "
@@ -3543,7 +3701,10 @@ class Deployer:
             except ControlEnvironmentMoved:
                 continue
             self.lambda_call("lambda", "wait", "function-updated", "--function-name", fn)
-            say(f"control environment: {STAGE_DEPLOYED_VARIABLE} of {fn} written from the stage's parameters")
+            if value is None:
+                say(f"{words}: {STAGE_DEPLOYED_VARIABLE} of {fn} removed, so it reads the stage's parameters until it is written again")
+                return "removed"
+            say(f"{words}: {STAGE_DEPLOYED_VARIABLE} of {fn} written from the stage's parameters")
             return "written"
         raise Fail("control-environment", f"the configuration of {fn} changed under each of {CONTROL_ENVIRONMENT_TRIES} writes of {STAGE_DEPLOYED_VARIABLE}")
 
@@ -3570,6 +3731,8 @@ class Deployer:
         say(f"release label {m.group(1)} lowered to {version} {name}: this deploy builds that version")
         # Issue 1329, part c: the header of the stage's API service reads the label from the control-api variable
         self.control_environment()
+        # Issue 1436: and the run-session variable where the control-api one is written
+        self.session_environment()
 
     def begin_changes(self) -> None:
         """Right before the first stack change (the bootstrap of an account that has none, else the first cdk deploy): the label is brought down to this deploy's VERSION when
@@ -3960,6 +4123,8 @@ class Deployer:
             say(f"worker revision {self.revision}{' (bumped from %d)' % current if self.bump else ''}")
             # Every stage setting resolved (explicit, kept, live, default) and handed to the cdk calls, before anything is built.
             consent = self.settle_settings()
+            # Issue 1418: a size on V1 is refused here, before the guard and before anything is built.
+            self.refuse_size_on_v1()
             # The test switch of the storage notice is for a test stage; on at any other stage is refused here, before the guard and before anything is built.
             self.refuse_test_switch()
             # Issue 781: the session limit of every session of the stage, said once with the live function's value; the record keeps it.
@@ -3984,6 +4149,12 @@ class Deployer:
             self.platform_st = self.platform_state()
             self.say_platform(self.platform_st)
             if self.platform_st["change"] and not guarded:
+                self.guard(report=True)
+                guarded = True
+            # Issue 1418: the V2 size is part of what the runtime runs too: a change makes a new runtime version and meets the same guard.
+            self.size_st = self.size_state()
+            self.say_size(self.size_st)
+            if self.size_st["change"] and not guarded:
                 self.guard(report=True)
                 guarded = True
             # The isolation words are part of each runtime's environment. A live runtime that lacks one or carries another gets a new runtime version from this deploy
@@ -4083,6 +4254,8 @@ class Deployer:
             self.write_release_label()
             # Issue 1329, part c: the control-api variable of the parameters just written, before the deploy record and the settings record say the deploy is done
             self.control_environment()
+            # Issue 1436: and the run-session variable
+            self.session_environment()
             gomod = self.report_gomod_store()
             crit = Path(os.environ.get("DEPLOY_CRITERIA", ""))
             self.write_record({
@@ -4093,6 +4266,7 @@ class Deployer:
                 "result": "pass", "inputs": {"target": self.target.core(), "stacks": order, "imageTag": tag, "image": image,
                                              "workerRevision": self.revision, "toolsMode": self.tools_state, "computeInstances": self.instances_state, "isolationWords": self.isolation,
                                              "testStorageRefusal": self.test_switch, "runtimePlatform": self.platform_st,
+                                             "runtimeSize": self.size_st,
                                              "sliceDeadlineS": {k: v for k, v in self.slice_deadline.items() if k != "known"},
                                              "stageSettings": {n: {k: v for k, v in st.items() if k != "live"} for n, st in self.settings_state.items()},
                                              "deliveryImageTag": delivery_tag, "deliveryImage": self.delivery_image},

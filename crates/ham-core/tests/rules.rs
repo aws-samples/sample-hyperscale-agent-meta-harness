@@ -527,7 +527,9 @@ fn the_default_rules_say_the_session_has_rust_and_how_to_work_with_it() {
     let bullet = *named[0];
     for needle in [
         "Rust crates come through the package proxy",
-        "2 vCPU",
+        // Issue 1418: a V2 session can have up to 8 vCPU, so the bullet names the session's own CPU count, not 2. "The small session" is the
+        // `id -u` 901 session of the bullet on checks, so the CPU condition is written out in its own words.
+        "On a session with 2 CPUs or fewer (`nproc`)",
         "the crate you changed",
         "`cargo nextest run -p <crate>`",
         "`cargo clippy -p <crate> --all-targets`",
@@ -544,6 +546,14 @@ fn the_default_rules_say_the_session_has_rust_and_how_to_work_with_it() {
     }
     assert!(bullet.is_ascii(), "plain ASCII");
     assert!(bullet.len() < 600, "short: {} bytes", bullet.len());
+    assert!(
+        !bullet.contains("On 2 vCPU"),
+        "issue 1418: the session's CPU count, not a fixed 2: {bullet}"
+    );
+    assert!(
+        !bullet.contains("small session"),
+        "issue 1418: `small session` means the `id -u` 901 session, not a CPU count: {bullet}"
+    );
     // Whether the harness lists `target/` as excluded is a setting of the user (`run.exclude_target_dir`), so the rule does not promise it.
     assert!(
         !bullet.contains("the harness leaves it out"),
@@ -576,12 +586,13 @@ fn the_default_rules_give_the_session_its_budget_for_build_output() {
     assert_eq!(named.len(), 1, "one bullet:\n{bullets:#?}");
     let bullet = *named[0];
     for needle in [
-        "a few GiB",
+        // Issue 1418: the budget stays "a few GiB" until a live check shows the root volume grows with a V2 size.
+        "The session has a few GiB for build output",
         "`du -sh \"$CARGO_TARGET_DIR\"`",
         "`cargo test -p <crate> --test <name>`",
         "one test binary at a time",
         "tens of minutes",
-        "2 CPUs",
+        "tens of minutes on a session with 2 CPUs or fewer (`nproc`)",
         "in the background",
         "output in a log",
         "read the log when you need the result",
@@ -598,6 +609,16 @@ fn the_default_rules_give_the_session_its_budget_for_build_output() {
     }
     assert!(bullet.is_ascii(), "plain ASCII");
     assert!(bullet.len() < 700, "short: {} bytes", bullet.len());
+    assert!(
+        !bullet.contains("on 2 CPUs"),
+        "issue 1418: the session's CPU count, not a fixed 2: {bullet}"
+    );
+    for unverified in ["small session", "more on a larger one"] {
+        assert!(
+            !bullet.contains(unverified),
+            "issue 1418: one meaning per term and no unverified room on a larger size: {unverified:?} in {bullet}"
+        );
+    }
     // The numbers are not those of one repository: no measured size of a workspace and no run time of one build.
     for measured in [
         "about 5 GiB",

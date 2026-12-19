@@ -1205,6 +1205,7 @@ fn the_artifacts_screen_lists_and_downloads_the_runs_artifacts() {
         url: DownloadUrlResponse {
             url: "https://b.s3.amazonaws.com/x?X-Amz-Signature=s".into(),
             expires_at: "2026-09-27T09:15:00Z".into(),
+            credential_expires_at: None,
         },
         ranges: vec![(0, 9119)],
         resumed_from: 0,
@@ -1247,6 +1248,7 @@ fn b853_a_recorded_cancel_names_the_command_of_the_newest_copy_on_the_run_screen
     use ham_core::cancel_note::CancelNote;
     use harness_protocol::api::v1::CancelRecorded;
     let recorded = CancelRecorded {
+        acting_principal_arn: None,
         requested_at: "2026-09-27T09:05:22Z".into(),
         session: Some(1),
         session_live: false,

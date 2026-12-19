@@ -304,6 +304,8 @@ async fn second_slice(d2: &mut Direct, bundle: Vec<u8>, base: &str, head: &str) 
         brief: Some("The first slice wrote work.txt.".to_string()),
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     d2.invoke().await;
 }
@@ -533,6 +535,7 @@ async fn run_session(answers: Vec<Value>, module: Option<Arc<OneFollowUp>>) -> R
         audit: None,
         log: None,
         review: None,
+        check: None,
     };
     let mut collector = DirectCollector::new(rec).with_engine("cline");
     if let Some(m) = &module {

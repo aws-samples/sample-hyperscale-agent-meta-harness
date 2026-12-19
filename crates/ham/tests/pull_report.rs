@@ -63,11 +63,11 @@ fn zip_with(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
     w.finish().unwrap().into_inner()
 }
 
-fn write_zip(label: &str, entries: &[(&str, Vec<u8>)]) -> PathBuf {
+fn write_zip(label: &str, entries: &[(&str, Vec<u8>)]) -> support::Held {
     let dir = support::scratch(label);
     let path = dir.join("delivered.zip");
     std::fs::write(&path, zip_with(entries)).unwrap();
-    path
+    dir.hold(path)
 }
 
 fn report_bytes(r: &TestReport) -> Vec<u8> {
@@ -147,7 +147,7 @@ fn the_card_line_is_the_one_sentence_after_a_fixed_label() {
 // ---- the binary ---------------------------------------------------------------------------------------------------------------
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
     downloads: PathBuf,
 }
 

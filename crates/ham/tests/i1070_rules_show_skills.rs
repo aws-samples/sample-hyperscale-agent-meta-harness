@@ -35,10 +35,8 @@ fn json_of(o: &std::process::Output) -> Value {
 #[tokio::test]
 async fn i1070_rules_show_lists_the_skills_of_the_folder_named_with_skills() {
     let fake = Fake::start().await;
-    let named = home_with_skills(&fake, "i1070-pack")
-        .await
-        .config
-        .join("ham/skills");
+    let named_home = home_with_skills(&fake, "i1070-pack").await;
+    let named = named_home.config.join("ham/skills");
     // Another home with rules and no skills folder of its own.
     let h = home(&fake, "i1070-show");
     let o = ham(&h, &["rules", "init", "--pack", "none"]).await;

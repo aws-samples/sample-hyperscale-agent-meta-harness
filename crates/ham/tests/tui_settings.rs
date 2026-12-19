@@ -193,11 +193,11 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
     panic!("the mark never reached {label}:\n{}", screen(app));
 }
 
-/// The height of the window that holds the whole list of the Settings screen: the registry rows, the 6 of the Cline engine, six group
-/// headings and the locked line, and the title, a blank line and the key line (it was 47 with 32 rows, 51 with 36, 56 with 41, 57 with 42 and 58 with 43, 59 with 44, 60 with 45, 61 with 46, 62 with 47, 82 with 67 and 83 with 68 and the 5 of the engine; 85 with 69 and the 6 of the engine; 86 with 70 and the 6 of the engine; 87 with 71 and the 6 of the engine; 88 with 72 and the 6 of the engine; 89 with 73 and the 6 of the engine; 90 with 74 and the 6 of the engine: each
+/// The height of the window that holds the whole list of the Settings screen: the registry rows, the 7 of the Cline engine, six group
+/// headings and the locked line, and the title, a blank line and the key line (it was 47 with 32 rows, 51 with 36, 56 with 41, 57 with 42 and 58 with 43, 59 with 44, 60 with 45, 61 with 46, 62 with 47, 82 with 67 and 83 with 68 and the 5 of the engine; 85 with 69 and the 6 of the engine; 86 with 70 and the 6 of the engine; 87 with 71 and the 6 of the engine; 88 with 72 and the 6 of the engine; 89 with 73 and the 6 of the engine; 90 with 74 and the 6 of the engine; 91 with 75 and the 6 of the engine, or with 74 and the 7 of the engine; 92 with 75 and the 7 of the engine, or with 76 and the 6 of the engine; 94 with 77 and the 7 of the engine; 95 with 78 and the 7 of the engine; 96 with 79 and the 7 of the engine; 97 with 80 and the 7 of the engine; 98 with 81 and the 7 of the engine: each
 /// setting adds one line).
 // Added one row, the delivery note one, reading a stopped session's storage back one, the update notice. Added one row, the earlier records. Added one row, the prompt as the goal, and one more, prompt help.
-const WHOLE_LIST_ROWS: u16 = 90;
+const WHOLE_LIST_ROWS: u16 = 98;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -254,7 +254,7 @@ fn rows_are_generated_from_the_registry_and_the_locked_line_names_the_seven_clas
         .iter()
         .filter(|l| !ROWS.iter().any(|r| r.label == l.as_str()))
         .collect();
-    // The only other rows are the six of the selected engine's settings and the locked line.
+    // The only other rows are the seven of the selected engine's settings and the locked line.
     assert_eq!(
         others,
         [
@@ -264,11 +264,12 @@ fn rows_are_generated_from_the_registry_and_the_locked_line_names_the_seven_clas
             "Compaction trigger",
             "Context window",
             "Tools switched off",
+            "Harness tools",
             "Locked by the harness"
         ],
         "{text}"
     );
-    assert_eq!(ROWS.len(), 74);
+    assert_eq!(ROWS.len(), 81);
     // The groups of the registry head the rows.
     for g in ["Run", "Interface", "Paths", "Run limits", "Connection"] {
         assert!(
@@ -315,7 +316,7 @@ fn settings_snapshots_at_80x24_and_120x47() {
     for (label, content) in [("configured", Some(configured.as_str())), ("none", None)] {
         let w = World::new(&format!("snap-{label}"), content);
         let (mut app, mut clock) = open(&w);
-        for (cols, rows) in [(80u16, 24u16), (120, 82), (120, WHOLE_LIST_ROWS)] {
+        for (cols, rows) in [(80u16, 24u16), (120, 82), (120, 90), (120, WHOLE_LIST_ROWS)] {
             insta::assert_snapshot!(
                 format!("settings_{label}_{cols}x{rows}"),
                 screen_text(&app, cols, rows)
@@ -399,13 +400,14 @@ fn the_locked_line_is_one_row_at_every_width_and_counts_the_classes_it_does_not_
 }
 
 /// The rows of the Cline engine's settings in the order of the engine's table (`engines::setting_texts`).
-const ENGINE_LABELS: [&str; 6] = [
+const ENGINE_LABELS: [&str; 7] = [
     "Reasoning effort",
     "Command time limit",
     "Compaction",
     "Compaction trigger",
     "Context window",
     "Tools switched off",
+    "Harness tools",
 ];
 
 /// The last line of `text` that is not blank: the key line of the screen.
@@ -425,7 +427,7 @@ fn the_80x24_window_scrolls_and_brings_every_row_and_the_whole_locked_line_into_
     for (label, content) in [("configured", Some(OWNER)), ("none", None)] {
         let w = World::new(&format!("window-{label}"), content);
         let (mut app, mut clock) = open(&w);
-        // The list the screen draws them, read from a window tall enough for all of it: those of the registry, the six of the
+        // The list the screen draws them, read from a window tall enough for all of it: those of the registry, the seven of the
         // engine and the locked line, each once and nothing else.
         let tall = screen_text(&app, 120, WHOLE_LIST_ROWS);
         let order: Vec<String> = tall.lines().filter_map(row_label).collect();

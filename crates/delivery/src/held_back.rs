@@ -9,7 +9,9 @@
 //!
 //! The delivery names what the folder holds, so nobody has to know to look: EVIDENCE.md (the packager) and the pull request description
 //! (`push-pr`) carry the section [`HEADING`] with the count of the files, the first [`MOST_NAMES`] paths and where they are. The section is an
-//! aid to the reader and changes no delivery: a read that fails says nothing, and a head without the folder adds nothing.
+//! aid to the reader and changes no delivery: a read that fails says nothing, and a head without the folder adds nothing. Issue 864: the
+//! bundle validator reports the same files under `findings` (rule `held-back`, from the head tree it judges), and the run card names the
+//! first of them and counts the rest.
 
 use crate::error::DeliveryError;
 use crate::git::Git;
@@ -22,7 +24,8 @@ pub const FOLDER: &str = harness_protocol::direct::HELD_BACK_FOLDER;
 /// The heading of the section in EVIDENCE.md and in the pull request description.
 pub const HEADING: &str = "## What the run held back";
 
-/// The most paths the section names; the count is exact whatever this is.
+/// The most paths the section names, and the most held-back rows with a path in the bundle validator's answer;
+/// the count is exact whatever this is.
 pub const MOST_NAMES: usize = 20;
 
 /// The files under [`FOLDER`] that a head holds, in path order.

@@ -6,7 +6,6 @@
 //! payload with its size rule. The chunk body (header and records) is the reader's contract and lives in `ham_core::transcript`; its
 //! writer is agentd, which does not depend on `ham-core`.
 
-use crate::messages::{MESSAGE_NEXT_CONTROL, MESSAGE_NOW_CONTROL};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -115,10 +114,15 @@ pub struct HarnessCapabilities {
 }
 
 impl HarnessCapabilities {
-    /// What this build of the worker image offers.
+    /// What this build of the worker image offers: the controls of this build's image row (issue 1354: `message.check` since 1.90.0), the
+    /// list the Agent item registers too.
     pub fn this_build() -> Self {
         Self {
-            controls: vec![MESSAGE_NEXT_CONTROL.into(), MESSAGE_NOW_CONTROL.into()],
+            controls: crate::image_rows::this_build()
+                .controls
+                .iter()
+                .map(|c| (*c).to_string())
+                .collect(),
             features: vec![TRANSCRIPT_FEATURE.into()],
         }
     }

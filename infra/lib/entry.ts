@@ -84,7 +84,7 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
     ["logRetentionDays", "LOG_RETENTION_DAYS"], ["providerSilenceS", "PROVIDER_SILENCE_S"], ["prCheckMinutes", "PR_CHECK_MINUTES"], ["prCheckCompute", "PR_CHECK_COMPUTE"], ["instancesTypes", "INSTANCES_TYPES"],
     ["instancesRootFreeGiB", "INSTANCES_ROOT_FREE_GIB"], ["instancesWorkspaceGiB", "INSTANCES_WORKSPACE_GIB"], ["instancesLifetimeS", "INSTANCES_LIFETIME_S"],
     ["instancesIdleS", "INSTANCES_IDLE_S"], ["vpcCidr", "VPC_CIDR"], ["releaseLabelReadMs", "RELEASE_LABEL_READ_MS"],
-    ["deliveryWorkflowFiles", "DELIVERY_WORKFLOW_FILES"],
+    ["deliveryWorkflowFiles", "DELIVERY_WORKFLOW_FILES"], ["deliveryThrottleWaitS", "DELIVERY_THROTTLE_WAIT_S"],
   ] as const) {
     const word = trimSetting(lookupEnv(env, suffix) ?? "");
     if (word !== "") words[member] = word;

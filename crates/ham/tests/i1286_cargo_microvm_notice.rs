@@ -10,12 +10,12 @@
 use crate::support;
 
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use support::{AKID, Fake, REGION, SECRET, TOKEN};
 
 /// A home for the real `ham` program: a config that names the stand-in stage, a `credential_process` profile and `extra` lines.
-fn home(fake: &Fake, label: &str, extra: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str, extra: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     std::fs::create_dir_all(root.join("downloads")).unwrap();

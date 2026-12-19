@@ -130,6 +130,8 @@ async fn second_slice(bundle: Vec<u8>, head: &str, base: &str) -> Direct {
         brief: Some(BRIEF.to_string()),
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     validate_direct_invocation(&d2.req).expect("the invocation of slice 2 is valid");
     d2

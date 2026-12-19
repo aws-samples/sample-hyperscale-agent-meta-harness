@@ -226,11 +226,19 @@ async fn b854_a_later_sessions_copy_is_served_once_it_exists() {
 
 #[tokio::test]
 async fn b854_a_recovery_object_that_names_another_commit_is_unreadable() {
-    // The object under the chosen key names another commit than the one the service chose: nothing is signed, nothing is removed.
+    // The object under the chosen key names another commit than the one the service chose, and the Run item stores no version.
+    // Issue 864 (decision `plain-route-commit-mismatch`): the plain route treats it as gone and answers with the saved copy.
     let w = world("active", 2, true);
     let other = "7777777777777777777777777777777777777777";
     w.put_object(&read_back_key(1), bundle(other));
-    let (status, body, logs) = post(&w, ME, &path(), &[], "").await;
+    let (status, body, _) = post(&w, ME, &path(), &[], "").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["headSha"], SAVED, "{body}");
+    assert!(body.get("recovered").is_none(), "{body}");
+    // `?readBack=1` names that object explicitly and expects the chosen commit: nothing is signed, nothing is removed.
+    let w = world("active", 2, true);
+    w.put_object(&read_back_key(1), bundle(other));
+    let (status, body, logs) = post(&w, ME, &path(), &[("readBack", "1")], "").await;
     assert_eq!(status, 422, "{body}");
     assert_eq!(body["code"], "snapshot-unreadable");
     assert!(w.presigned.lock().unwrap().is_empty());

@@ -25,6 +25,8 @@ type EnvFn = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 struct Side {
     config: PathBuf,
+    /// The scratch home the config folder is in, removed when the side drops (issue 1415).
+    _home: support::Scratch,
 }
 
 impl Side {
@@ -32,7 +34,10 @@ impl Side {
         let root = support::scratch(label);
         let config = root.join("config");
         std::fs::create_dir_all(config.join("ham")).unwrap();
-        let s = Side { config };
+        let s = Side {
+            config,
+            _home: root,
+        };
         if let Some(c) = content {
             std::fs::write(s.file(), c).unwrap();
         }

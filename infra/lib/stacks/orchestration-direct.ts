@@ -1,5 +1,5 @@
 // Orchestration stack of stage `direct`: the `run-session` Lambda, the Standard state
-// machine `hamh-direct-run` (statemachines/direct.asl.json, 29 states), and what clears a run whose execution ended ABORTED, FAILED or
+// machine `hamh-direct-run` (statemachines/direct.asl.json, 35 states), and what clears a run whose execution ended ABORTED, FAILED or
 // TIMED_OUT: the EventBridge rule `hamh-direct-run-ended` starts the small Standard machine `hamh-direct-run-ended`
 // (statemachines/direct-run-ended.asl.json), which calls run-session every five minutes until it answers. An asynchronous Lambda target
 // gives up after two retries in three minutes, so a run whose execution failed while the function could not start would stay `active`.

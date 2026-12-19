@@ -4,11 +4,15 @@
 //! environment variables of that one child, so it is never in a URL, a file or an argument.
 
 use crate::checks::{HARNESS_REF_PREFIX, HarnessRef};
+use crate::codecommit_reads::{PauseFuture, jittered};
 use crate::credential::GitCredential;
 use crate::error::DeliveryError;
+use crate::git_tries::{GitTries, Policy, endpoint_busy, line, operation_start};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 
 /// The empty tree's object id (SHA-1 repositories).
@@ -101,6 +105,8 @@ pub struct AddedBlob {
 pub struct Git {
     bin: PathBuf,
     home: PathBuf,
+    /// How the calls that reach a remote are tried again (issue 1430, `git_tries`).
+    tries: Arc<Policy>,
 }
 
 fn tail(bytes: &[u8]) -> String {
@@ -160,11 +166,40 @@ pub fn parse_blobs(data: &[u8], count: usize) -> Result<Vec<Vec<u8>>, DeliveryEr
 }
 
 impl Git {
+    /// The git of the Lambda: [`GitTries::STANDARD`], the system clock, `tokio::time::sleep` and the log line on standard output.
     pub fn new(bin: impl Into<PathBuf>, home: impl Into<PathBuf>) -> Self {
         Git {
             bin: bin.into(),
             home: home.into(),
+            tries: Arc::new(Policy::standard()),
         }
+    }
+
+    /// The git with the tries, the clock, the pause and the writer of the log line the caller gives (the tests move the clock by hand
+    /// and record the pauses).
+    pub fn with(
+        bin: impl Into<PathBuf>,
+        home: impl Into<PathBuf>,
+        tries: GitTries,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+        pause: impl Fn(Duration) -> PauseFuture + Send + Sync + 'static,
+        log: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        Git {
+            bin: bin.into(),
+            home: home.into(),
+            tries: Arc::new(Policy {
+                tries,
+                clock: Box::new(clock),
+                pause: Box::new(pause),
+                log: Box::new(log),
+            }),
+        }
+    }
+
+    /// The instant of the clock the calls that reach a remote read (`Gateway::handle_by` stamps the start of an operation with it).
+    pub(crate) fn now(&self) -> Instant {
+        (self.tries.clock)()
     }
 
     fn command(&self, dir: &Path, remote: Option<&Remote>) -> Command {
@@ -228,6 +263,61 @@ impl Git {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// `run` of a call that reaches `remote` (`call` is `fetch`, `ls-remote` or `push`), tried again while git's error text shows a busy
+    /// endpoint and the bound of [`GitTries`] allows another try (issue 1430, `git_tries`). Any other answer is answered after its try.
+    async fn run_remote(
+        &self,
+        call: &str,
+        dir: &Path,
+        remote: &Remote,
+        args: &[&str],
+    ) -> Result<String, DeliveryError> {
+        let policy = &self.tries;
+        let first = operation_start().unwrap_or_else(|| (policy.clock)());
+        let mut tries = 0u32;
+        loop {
+            tries += 1;
+            let (res, busy, started) = match self.output(dir, Some(remote), args, &[]).await {
+                // git did not start: no answer to try again, but a call tried before still writes its line.
+                Err(e) => (Err(e), false, false),
+                Ok(out) if out.status.success() => {
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    (Ok(stdout), false, true)
+                }
+                Ok(out) => {
+                    let busy = endpoint_busy(&String::from_utf8_lossy(&out.stderr));
+                    let e =
+                        DeliveryError::unavailable(format!("git {call}: {}", tail(&out.stderr)));
+                    (Err(e), busy, true)
+                }
+            };
+            let pause = busy
+                .then(|| {
+                    let pause = jittered(policy.tries.ceiling(tries));
+                    let since = (policy.clock)().saturating_duration_since(first);
+                    // A pause too long to add to the time the operation already spent ends the tries too.
+                    since
+                        .checked_add(pause)
+                        .is_some_and(|end| end < policy.tries.bound)
+                        .then_some(pause)
+                })
+                .flatten();
+            let Some(pause) = pause else {
+                if tries > 1 {
+                    // `refused`: git answered with a failure no try changes; `unavailable`: still busy at the bound, or git did not start.
+                    let outcome = match (&res, busy || !started) {
+                        (Ok(_), _) => "answered",
+                        (Err(_), true) => "unavailable",
+                        (Err(_), false) => "refused",
+                    };
+                    (policy.log)(&line(call, &remote.url, tries, outcome));
+                }
+                return res;
+            };
+            (policy.pause)(pause).await;
+        }
+    }
+
     /// `run` with extra environment variables (no remote).
     async fn run_env(
         &self,
@@ -272,7 +362,9 @@ impl Git {
             remote.url.as_str(),
         ];
         args.extend_from_slice(refspecs);
-        self.run(repo, Some(remote), &args).await.map(|_| ())
+        self.run_remote("fetch", repo, remote, &args)
+            .await
+            .map(|_| ())
     }
 
     /// The object id a remote advertises for exactly `name`.
@@ -283,9 +375,10 @@ impl Git {
         name: &str,
     ) -> Result<Option<String>, DeliveryError> {
         let out = self
-            .run(
+            .run_remote(
+                "ls-remote",
                 repo,
-                Some(remote),
+                remote,
                 &["ls-remote", remote.url.as_str(), name],
             )
             .await?;
@@ -310,9 +403,10 @@ impl Git {
             )));
         }
         let refspec = format!("{sha}:{}", dst.as_str());
-        self.run(
+        self.run_remote(
+            "push",
             repo,
-            Some(remote),
+            remote,
             &[
                 "push",
                 "-q",

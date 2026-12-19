@@ -5,7 +5,10 @@
 //! commit and the new work on top of it. Its pull request must show only the new work. Where it points depends on what became of the old run's
 //! branch `harness/<oldRunId>`, which the user may have merged, deleted or pushed to since:
 //!
-//! - the branch still points at the commit the old run delivered: the pull request targets that branch (a stacked pull request);
+//! - the branch still points at the commit the old run delivered and the work is not merged: the pull request targets the destination of
+//!   the old run's pull request (issue 1403: one open pull request per line of work; a `harness/` destination an older gateway stacked on
+//!   is walked to the first other branch), lists the whole line since that branch, and the old pull request is closed after the link; when
+//!   that destination is gone it targets the old branch (a stacked pull request) and the old one stays open;
 //! - the old work was merged, or the branch was deleted: it targets the destination branch of the old run's pull request (`main` when the old
 //!   run opened none);
 //! - the branch is alive and points somewhere else: a delivery conflict. No pull request is opened, because any list of changes against a
@@ -30,7 +33,8 @@ pub struct FollowUp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Aim {
-    /// The old run's branch still holds the commit it delivered.
+    /// The old run's branch still holds the commit it delivered and its work is not merged (issue 1403: the pull request then targets the
+    /// destination of the old pull request, or the old branch itself when that destination is gone).
     OldBranch,
     /// The old run's work is merged.
     Merged,
@@ -75,7 +79,8 @@ fn short(sha: &str) -> &str {
 /// Merged work goes first: once the old run's pull request is merged, a pull request stacked on its branch could only merge into that
 /// branch, never into the destination the user chose. A branch that is gone (deleted, or never pushed because no pull request was
 /// opened) and merged work both aim at the destination of the old run's pull request, which must still exist. A branch that is alive and
-/// holds exactly the delivered commit is stacked on. Any other tip is a conflict.
+/// holds exactly the delivered commit also aims at that destination (issue 1403), or stacks on the branch when the destination is gone.
+/// Any other tip is a conflict.
 pub fn decide(f: &Facts<'_>) -> Plan {
     let retarget = |aim: Aim| match f.destination_tip {
         Some(_) => Plan::Open {
@@ -93,8 +98,14 @@ pub fn decide(f: &Facts<'_>) -> Plan {
     }
     match f.old_branch_tip {
         None => retarget(Aim::Deleted),
+        // Issue 1403: the work is not merged and the branch holds it, so the new pull request replaces the old run's: it targets the
+        // destination of the old pull request (the gateway walks a `harness/` destination further) and lists the whole line since that
+        // branch. When that destination is gone it stacks on the old run's branch, as before, and the old pull request stays open.
         Some(tip) if tip == f.recorded_head => Plan::Open {
-            destination_ref: format!("refs/heads/harness/{}", f.old_run),
+            destination_ref: match f.destination_tip {
+                Some(_) => f.destination_ref.to_string(),
+                None => format!("refs/heads/harness/{}", f.old_run),
+            },
             aim: Aim::OldBranch,
         },
         Some(tip) => Plan::Conflict(format!(
@@ -173,8 +184,12 @@ pub fn target_note(
         None => format!("Follow-up of run {old_run}, which opened no pull request."),
     };
     let why = match aim {
+        Aim::OldBranch if destination_ref == format!("refs/heads/harness/{old_run}") => format!(
+            "This pull request targets {branch} because that branch still holds {}, the commit run {old_run} delivered, so the changes listed start at that commit. The pull request of run {old_run} stays open.",
+            short(recorded_head)
+        ),
         Aim::OldBranch => format!(
-            "This pull request targets {branch} because that branch still holds {}, the commit run {old_run} delivered, so the changes listed start at that commit.",
+            "Branch harness/{old_run} still holds {}, the commit run {old_run} delivered, and that work is not merged, so this pull request targets {branch}, where the line of work is aimed, and lists the changes of run {old_run} with this run's. It replaces the pull request of run {old_run}, which is closed after the link to this one is posted while it is still open and branch harness/{old_run} still holds that commit.",
             short(recorded_head)
         ),
         Aim::Merged => match (landed.pr_merged, landed.in_history) {
@@ -200,6 +215,24 @@ pub fn link_note(new_run: &str, new_url: &str) -> String {
     format!("Run {new_run} continues the work of this pull request. Its pull request: {new_url}")
 }
 
+/// Review of issue 1403: the link comment when this pull request, the old run's, reports `source` as its source commit and not
+/// `recorded_head`, the commit that run delivered: someone pushed to branch `harness/<old run>` (which may be gone since). It stays open,
+/// because the new pull request does not list those commits and CodeCommit cannot reopen a closed pull request.
+pub fn link_note_moved(
+    new_run: &str,
+    new_url: &str,
+    old_run: &str,
+    recorded_head: &str,
+    source: &str,
+) -> String {
+    format!(
+        "{} Run {old_run} delivered {}, and this pull request now reports {} as its source commit: commits were pushed to branch harness/{old_run} after that run. So this pull request stays open: the pull request of run {new_run} does not list those commits.",
+        link_note(new_run, new_url),
+        short(recorded_head),
+        short(source)
+    )
+}
+
 /// What `push-pr` answers for a follow-up run, beside the usual members.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,6 +245,8 @@ pub struct FollowUpOpened {
     pub old_pull_request_id: Option<String>,
     /// The old pull request carries a comment that links to the new one.
     pub old_pull_request_linked: bool,
+    /// Issue 1403: this delivery closed the old pull request (`UpdatePullRequestStatus`, `CLOSED`) after it linked it.
+    pub old_pull_request_closed: bool,
 }
 
 /// The partition key of a run's follow-up intent record: `FOLLOWUP#<runId>`, with the sort key `META`. A family of its own, so
@@ -293,8 +328,8 @@ pub fn intent_mismatch(run_id: &str, member: &str, recorded: &str, requested: &s
     )
 }
 
-/// The refusal of a retry whose record aims at the earlier run's branch when that branch no longer holds the recorded commit (review of
-/// run D457). The words of the moved-branch conflict of [`decide`], except the claim that no pull request was opened: an earlier
+/// The refusal of a retry whose record aims at the earlier run's branch when that branch no longer holds the recorded commit.
+/// The words of the moved-branch conflict of [`decide`], except the claim that no pull request was opened: an earlier
 /// attempt of this delivery may have opened it before it failed, and that pull request stays open.
 pub fn retry_moved_branch_conflict(old_run: &str, recorded_head: &str, tip: &str) -> String {
     format!(

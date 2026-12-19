@@ -126,6 +126,16 @@ export const I478_ACKNOWLEDGEMENTS: readonly I478Ack[] = [
     reason: "Statement CancelRun allows states:StopExecution on the executions of the stage's own run or hold machine only; an execution's name is made per run, so the name segment is a wildcard.",
   },
   {
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/*]",
+    path: "hamh-direct-control/DownloadSigner",
+    reason: "Statement PresignArtifacts of the download signer (issue 54) allows only s3:GetObject under a run's deliverable/ or evidence/ folder: the role only signs the download links of a run's deliverables and evidence, which control-api serves after it checked the run's owner. The run segment is a wildcard because one role signs for every run of the stage, as for ControlApiRole's SnapshotDownload; the rest of the key is one fixed shape.",
+  },
+  {
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/evidence/*]",
+    path: "hamh-direct-control/DownloadSigner",
+    reason: "Statement PresignArtifacts of the download signer (issue 54) allows only s3:GetObject under a run's deliverable/ or evidence/ folder: the role only signs the download links of a run's deliverables and evidence, which control-api serves after it checked the run's owner. The run segment is a wildcard because one role signs for every run of the stage, as for ControlApiRole's SnapshotDownload; the rest of the key is one fixed shape.",
+  },
+  {
     id: "AwsSolutions-APIG2",
     path: "hamh-direct-control/InternalApi",
     reason: "The /internal routes are AWS_PROXY integrations whose bodies are JSON documents of many kinds; worker-api and research-api parse each body against its own type and answer 400 for one that does not fit, so an API Gateway request model would repeat that check.",

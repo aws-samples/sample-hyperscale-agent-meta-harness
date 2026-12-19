@@ -3,9 +3,9 @@
 //! engine is told where they are in its own way (Cline: its `--config` folder; OpenCode: `skills.paths` of its inline configuration; Codex:
 //! the link `$CODEX_HOME/skills`). The DOX starter is the root `AGENTS.md` the harness commits before the first prompt (`direct::dox`):
 //! Cline loads the root `AGENTS.md` of its session directory, the git top level (`direct::skills::cwd`); Codex reads it through
-//! `$CODEX_HOME/AGENTS.md`, where agentd copies it after the user's rules (`engine::codex::launch`); OpenCode 2.2.6 reads no project
-//! `AGENTS.md` while `OPENCODE_DISABLE_PROJECT_CONFIG` is set, which its launch sets to keep a repository's own configuration out, so its
-//! half of the starter row is a named exception that a test below pins.
+//! `$CODEX_HOME/AGENTS.md`, where agentd copies it after the user's rules (`engine::codex::launch`); OpenCode reads it as the second entry of
+//! `instructions` in its inline configuration, after the placed rules, by its absolute path (`engine::opencode`): its launch sets
+//! `OPENCODE_DISABLE_PROJECT_CONFIG` to keep a repository's own configuration out, so the engine looks for no project `AGENTS.md` by itself.
 //!
 //! An engine of the table that has no place named here fails, so a new engine's profile needs its entry (and its column of
 //! `engine/PARITY.md`) before it ships. The rows `skills reach the engine` and `DOX starter reaches the engine` of `engine_parity.rs` run
@@ -373,15 +373,44 @@ pub(crate) fn starter_reaches(engine: &str) -> Result<(), String> {
             }
             has_bits(&file, 0o004, "read")
         }
-        "opencode" => Err(OPENCODE_NO_STARTER.into()),
+        // OpenCode reads the instruction files its inline configuration names: the placed rules, then the work tree's root AGENTS.md by its
+        // absolute path (the launch keeps the project configuration out, so this entry is the one way the starter reaches it). The engine
+        // reads the file in the work tree, which the worker gives to the engine's user, as Cline reads it.
+        "opencode" => {
+            let (layout, env, _) = launched(engine, &base, &repo)?;
+            let want = serde_json::json!([
+                format!("{}/*.md", layout.rules.display()),
+                root.display().to_string()
+            ]);
+            let inline: Value = serde_json::from_str(
+                env.get("OPENCODE_CONFIG_CONTENT")
+                    .ok_or("the launch of opencode has no inline configuration")?,
+            )
+            .map_err(|e| e.to_string())?;
+            let file = layout.root.join("opencode.json");
+            let written: Value = serde_json::from_str(
+                &std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?,
+            )
+            .map_err(|e| e.to_string())?;
+            for (what, doc) in [
+                ("OPENCODE_CONFIG_CONTENT", &inline),
+                ("opencode.json", &written),
+            ] {
+                if doc["instructions"] != want {
+                    return Err(format!(
+                        "the instructions of {what} are {}, not the rules and then {}",
+                        doc["instructions"],
+                        root.display()
+                    ));
+                }
+            }
+            has_bits(&root, 0o400, "read")
+        }
         other => Err(format!(
             "no place where {other} reads the DOX starter is named in i524h_codex_skills_dox.rs"
         )),
     }
 }
-
-/// The OpenCode half of the starter row, which `engine_parity.rs` carries as its exception.
-pub(crate) const OPENCODE_NO_STARTER: &str = "OpenCode 2.2.6 reads no project AGENTS.md while OPENCODE_DISABLE_PROJECT_CONFIG is set (read in its source and seen in a local run of the pinned binary), and its launch sets it to keep a repository's own configuration out, so the starter reaches OpenCode when the delivery skill is opened at the end of the run, not at its first request; the change belongs to the OpenCode arm.";
 
 // ---- the tests ------------------------------------------------------------------------------------------------------------------
 
@@ -457,11 +486,11 @@ fn d524hfix_the_codex_agents_md_keeps_its_read_bit_under_a_umask_of_077() {
     );
 }
 
-/// The exception of OpenCode is a fact of its launch: the switch that keeps the starter out is set, and the instructions name the placed
-/// rules only. A launch that reads the starter fails this test, and the row of the table then becomes an assertion.
+/// OpenCode gets the starter from its first request: the switch that keeps a repository's own configuration out stays set, and
+/// the instructions name the placed rules and then the work tree's root AGENTS.md, which holds the user's starter.
 #[test]
-fn i524h_opencode_starts_without_the_starter_for_the_reason_its_row_names() {
-    let (base, repo, _) = seeded("i524h-starter-oc").unwrap();
+fn i524h_opencode_starts_with_the_starter_and_keeps_the_project_config_out() {
+    let (base, repo, starter) = seeded("i524h-starter-oc").unwrap();
     let (layout, env, _) = launched("opencode", &base, &repo).unwrap();
     assert_eq!(
         env.get("OPENCODE_DISABLE_PROJECT_CONFIG")
@@ -471,24 +500,33 @@ fn i524h_opencode_starts_without_the_starter_for_the_reason_its_row_names() {
     let doc: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
     assert_eq!(
         doc["instructions"],
-        serde_json::json!([format!("{}/*.md", layout.rules.display())]),
-        "the instructions name the placed rules only"
+        serde_json::json!([
+            format!("{}/*.md", layout.rules.display()),
+            repo.join("AGENTS.md").display().to_string()
+        ]),
+        "the instructions name the placed rules and then the work tree's root AGENTS.md"
     );
-    assert!(OPENCODE_NO_STARTER.contains("OPENCODE_DISABLE_PROJECT_CONFIG"));
+    // The file the engine finds as its configuration says the same as the inline layer.
+    let written: Value =
+        serde_json::from_str(&std::fs::read_to_string(layout.root.join("opencode.json")).unwrap())
+            .unwrap();
+    assert_eq!(written["instructions"], doc["instructions"]);
+    // The file the second entry names is the user's starter.
+    let named = doc["instructions"][1].as_str().unwrap();
     assert_eq!(
-        starter_reaches("opencode").unwrap_err(),
-        OPENCODE_NO_STARTER
+        std::fs::read_to_string(named).unwrap().trim(),
+        starter.trim()
     );
+    starter_reaches("opencode").unwrap_or_else(|e| panic!("opencode: {e}"));
 }
 
-/// The two are rows of the parity table, none owed: asserted for Cline and Codex, and for OpenCode the skills asserted and the starter its
-/// named exception.
+/// The two are rows of the parity table, none owed and none an exception: asserted for every engine.
 #[test]
 fn i524h_the_parity_table_holds_the_skills_and_the_starter_for_every_engine() {
     let table = std::fs::read_to_string(common::repo_root().join("engine/PARITY.md")).unwrap();
     for (row, opencode) in [
         ("skills reach the engine", "asserted"),
-        ("DOX starter reaches the engine", "exception"),
+        ("DOX starter reaches the engine", "asserted"),
     ] {
         let line = table
             .lines()

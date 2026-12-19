@@ -147,6 +147,8 @@ pub struct Snapshot {
     pub default_engine: Option<String>,
     /// The engines `engine.preview` of the file turns on, which the Engine box, `/engine` and the composer read.
     pub preview_engines: Vec<String>,
+    /// Issue 1350: `run.watch_no_progress_after_minutes` of the file in seconds, which a typed session watch reads.
+    pub watch_no_progress_after_s: Option<u32>,
     /// The selected engine's settings file (`None` until [`snapshot`] has read it).
     pub engine: Option<EngineSnapshot>,
 }
@@ -304,6 +306,7 @@ impl Snapshot {
             default_repo: cfg.default_repo.clone(),
             default_engine: cfg.default_engine.clone(),
             preview_engines: ham_core::config::preview_engines(cfg),
+            watch_no_progress_after_s: ham_core::config::watch_no_progress_after_s(cfg),
             engine: None,
         }
     }
@@ -387,6 +390,7 @@ fn shown_value(row: &Row, e: &Effective, models: &Models) -> String {
             Kind::Text
             | Kind::Mascot
             | Kind::Flow
+            | Kind::Dox
             | Kind::Review
             | Kind::Compute
             | Kind::SameTicket
@@ -968,6 +972,15 @@ impl SettingsState {
                 };
                 self.propose_now(key, Op::Set(next.to_string()), cx)
             }
+            Kind::Dox => {
+                // on, then hard, then off, then on again.
+                let next = match view.in_file.as_deref() {
+                    None | Some("on") => "hard",
+                    Some("hard") => "off",
+                    Some(_) => "on",
+                };
+                self.propose_now(key, Op::Set(next.to_string()), cx)
+            }
             Kind::Review => {
                 // auto, then off, then auto again.
                 let next = match view.in_file.as_deref() {
@@ -1096,7 +1109,8 @@ impl SettingsState {
         self.snap()?.engine.as_ref()?.rows.get(j)
     }
 
-    /// Enter on a row of the engine's settings: a choice goes to its next level, a list to its next subset, and a number or window opens the box.
+    /// Enter on a row of the engine's settings: a choice goes to its next level, a list to its next subset, a number or window opens the box, and
+    /// the harness tool switch goes between unset and `false`.
     fn enter_engine(&mut self, j: usize, _cx: &Cx) -> (Vec<Effect>, Exit) {
         if self.locked_open {
             return stay();
@@ -1156,6 +1170,15 @@ impl SettingsState {
                     error: None,
                 });
                 stay()
+            }
+            // Issue 603: the switch takes `false` only, so Enter goes between unset (the stage's setting) and `false`.
+            KeyKind::FalseOnly => {
+                let op = if row.set {
+                    Op::Unset
+                } else {
+                    Op::Set("false".to_string())
+                };
+                self.propose_engine_now(row.path, op)
             }
         }
     }

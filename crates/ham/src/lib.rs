@@ -38,6 +38,8 @@ pub mod output;
 pub mod pull;
 pub mod push;
 pub mod report;
+/// Issue 763: `ham risk record` and `ham risk calibration`.
+pub mod risk_cmd;
 pub mod rules_cmd;
 pub mod session_watch;
 pub mod sharing;

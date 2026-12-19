@@ -212,6 +212,8 @@ fn b857_the_slice_member_of_the_invocation_is_unchanged() {
             "baseSha",
             "brief",
             "last",
+            "reportOnly",
+            "reportSessionOk",
             "restoreHead",
             "secretFindings",
             "secretFindingsLeftOut",

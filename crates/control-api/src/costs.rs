@@ -12,8 +12,9 @@
 //! Review of issue 21: the answer is a [`CostsAnswer`], the 1.84.0 `CostsResponse` with members beside it that an older client skips. A
 //! line at the `long-context` tier counts at the tier in `usd` (the most it can cost), and `ranges` names the low end of every row that
 //! holds such a line ([`crate::cost::line_low_usd`], the base rate: no record holds the size of one request); `ranges` is sent, possibly
-//! empty, so a client knows the other rows are exact. `sessionsWithoutUsage` counts the Turn items of the runs in the range that reported
-//! no usage and `runsWithoutUsage` the runs in the range that are in no row (no usage yet, or none at all).
+//! empty, so a client knows the other rows are exact. `sessionsWithoutUsage` counts the Turn items of the runs in the range that have
+//! no figure (no usage, and since issue 1335 no live figure either) and `runsWithoutUsage` the runs in the range that are in no row (no
+//! figure yet, or none at all). Issue 1335: a row that holds an active run whose live turn is still open says `active`.
 
 use crate::cost::{add_usage, line_low_usd, pinned, round_usd, run_cost};
 use crate::handler::{
@@ -24,6 +25,7 @@ use ham_core::costs::{CostRanges, CostsAnswer};
 use ham_core::run_index::FILTER_MAX_PAGES;
 use harness_protocol::api::v1::{CostTotal, CostsResponse, RunCost};
 use harness_protocol::common::{Usage, parse_utc_unix, rfc3339_of_unix};
+use harness_protocol::goal::GoalStatus;
 use harness_protocol::store::RunItem;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -57,6 +59,8 @@ struct Sum {
     range: bool,
     cache_write_usd: f64,
     cache_read_usd: f64,
+    /// Issue 1335: the row holds an active run whose live turn is still open.
+    active: bool,
 }
 
 impl Sum {
@@ -80,14 +84,31 @@ impl Sum {
             usd: round_usd(self.usd),
             cache_write_usd: Some(round_usd(self.cache_write_usd)),
             cache_read_usd: Some(round_usd(self.cache_read_usd)),
+            active: self.active,
         }
     }
 }
 
 /// The totals of `runs`, each with its cost, in the order given (newest first): one row per run, one per model (in model order) and one
 /// per UTC day of creation (oldest first), with the low end of every row that is a range in `ranges` and the sessions without usage of
-/// these runs counted. `partial` is set when a model has no price.
+/// these runs counted. `partial` is set when a model has no price. Issue 1335: every row that holds a run whose `active` flag is set is
+/// marked `active` ([`active_run`]).
 pub fn totals(runs: &[(RunItem, RunCost)], prices_version: &str) -> CostsAnswer {
+    let marked: Vec<(RunItem, RunCost, bool)> = runs
+        .iter()
+        .map(|(r, c)| (r.clone(), c.clone(), false))
+        .collect();
+    totals_marked(&marked, prices_version)
+}
+
+/// Issue 1335: the run is still working and its tokens are a live figure: its status is `active` and one of its Turn items is open with a
+/// live figure ([`crate::cost::live_open`]).
+pub fn active_run(run: &RunItem, turns: &[harness_protocol::store::TurnItem]) -> bool {
+    crate::cost::live_open(turns) && run.status == GoalStatus::Active
+}
+
+/// [`totals`] with each run's `active` flag ([`active_run`]).
+pub fn totals_marked(runs: &[(RunItem, RunCost, bool)], prices_version: &str) -> CostsAnswer {
     let prices = pinned();
     let mut out = CostsAnswer {
         totals: CostsResponse {
@@ -100,7 +121,7 @@ pub fn totals(runs: &[(RunItem, RunCost)], prices_version: &str) -> CostsAnswer 
     let mut ranges = CostRanges::default();
     let mut by_model: BTreeMap<String, Sum> = BTreeMap::new();
     let mut by_day: BTreeMap<String, Sum> = BTreeMap::new();
-    for (run, cost) in runs {
+    for (run, cost, active) in runs {
         if !cost.unpriced_models.is_empty() {
             out.totals.partial = true;
         }
@@ -108,13 +129,20 @@ pub fn totals(runs: &[(RunItem, RunCost)], prices_version: &str) -> CostsAnswer 
             .sessions_without_usage
             .saturating_add(cost.turns_without_usage);
         let day = day_of_run(run);
-        let mut sum = Sum::default();
+        let mut sum = Sum {
+            active: *active,
+            ..Sum::default()
+        };
         for l in &cost.lines {
             let low = line_low_usd(l, prices);
             sum.add(l, low);
-            by_model.entry(l.model_id.clone()).or_default().add(l, low);
+            let model = by_model.entry(l.model_id.clone()).or_default();
+            model.add(l, low);
+            model.active |= *active;
             if let Some(day) = &day {
-                by_day.entry(day.clone()).or_default().add(l, low);
+                let d = by_day.entry(day.clone()).or_default();
+                d.add(l, low);
+                d.active |= *active;
             }
         }
         out.totals
@@ -231,16 +259,23 @@ pub(crate) async fn list<S: Store, B: Blobs, E: Execution>(
         ));
     }
     let prices = pinned();
-    let mut priced: Vec<(RunItem, RunCost)> = Vec::new();
+    let mut priced: Vec<(RunItem, RunCost, bool)> = Vec::new();
     let mut without_usage = 0u32;
     for (run, read) in chosen.into_iter().zip(reads) {
         match read {
             Some(Ok(u)) => match run_cost(&u.agents, &u.turns, &u.answered, prices) {
-                Some(cost) => priced.push((run, cost)),
+                Some(cost) => {
+                    let active = active_run(&run, &u.turns);
+                    priced.push((run, cost, active));
+                }
                 // No turn reported usage: the run is in no row, and its sessions without usage are counted.
                 None => {
                     without_usage += 1;
-                    let sessions = u.turns.iter().filter(|t| t.usage.is_none()).count();
+                    let sessions = u
+                        .turns
+                        .iter()
+                        .filter(|t| t.counted_usage().is_none())
+                        .count();
                     without_sessions = without_sessions
                         .saturating_add(u32::try_from(sessions).unwrap_or(u32::MAX));
                 }
@@ -252,7 +287,7 @@ pub(crate) async fn list<S: Store, B: Blobs, E: Execution>(
             None => {}
         }
     }
-    let mut out = totals(&priced, &prices.version);
+    let mut out = totals_marked(&priced, &prices.version);
     out.totals.partial |= partial;
     out.runs_without_usage = without_usage;
     out.sessions_without_usage = out.sessions_without_usage.saturating_add(without_sessions);

@@ -232,6 +232,7 @@ fn downloaded() -> Msg {
         url: DownloadUrlResponse {
             url: "https://b.s3.us-west-2.amazonaws.com/runs/R1/deliverable/python-calc-R1-abc1234.zip?X-Amz-Expires=900".into(),
             expires_at: "2026-10-14T20:15:00Z".into(),
+            credential_expires_at: None,
         },
         ranges: vec![(0, 2047)],
         resumed_from: 0,

@@ -134,12 +134,14 @@ fn i1365_the_image_row_of_1_89_0_reads_the_member_and_the_row_of_1_88_0_does_not
     let stored =
         serde_json::to_value(start(json!({"baseRef": "main", "requiredBaseSha": SHA})).unwrap())
             .unwrap();
-    assert_eq!(this_build().protocol, "1.89.0");
+    // 1.90.0 (issues 1336, 1393, 1378, 439, 616, 431, 54, 1399, 1402, 1420, 1396, 1339, 1400, 1335, 603, 763, 773, 1350, 1354, 1430 and 1413) followed it; the image of this build is the newest and reads the member too.
+    assert_eq!(this_build().protocol, "1.90.0");
     assert!(
         unread_request(&stored, this_build()).is_empty(),
         "{:?}",
         unread_request(&stored, this_build())
     );
+    assert!(unread_request(&stored, row_of("1.89.0").unwrap()).is_empty());
     let older = row_of("1.88.0").unwrap();
     assert!(
         unread_request(&stored, older)
@@ -184,7 +186,7 @@ fn i1365_the_contract_files_name_the_member() {
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.89.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.90.0");
     let start = &docs["openapi-v1.json"]["components"]["schemas"]["StartDirectRunRequest"];
     let text = start["properties"]["requiredBaseSha"]["description"]
         .as_str()

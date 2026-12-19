@@ -376,6 +376,7 @@ async fn events_and_heartbeats_are_signed_posts_to_the_internal_api() {
         agent_id: "a1".into(),
         turn: 1,
         ending: None,
+        usage: None,
     })
     .await
     .unwrap();

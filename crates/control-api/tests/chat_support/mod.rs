@@ -290,6 +290,29 @@ pub struct World {
     /// Review of issue 1325: the messages of a run as the ledger lists them (`message_list`), by run id. A run not named here has no
     /// ledger, as before.
     pub message_pages: Mutex<BTreeMap<String, harness_protocol::messages::MessagesPage>>,
+    /// Issue 1336: the branches of each `cc:` repository, by name, that `Execution::base_exists` answers for (the repo-gateway's read);
+    /// a repository not named here holds `main` only. Every call is logged as `base_exists <name> <baseRef>`.
+    pub branches: Mutex<BTreeMap<String, Vec<String>>>,
+    /// Issue 1336: the read of the base fails like a gateway that could not be invoked.
+    pub base_read_down: AtomicBool,
+    /// Issue 1396: the stage's controller roles (`Deps::controllers`); none by default.
+    pub controllers: Mutex<Vec<String>>,
+    /// Issue 1396: the message ledger of the world, the real ledger over the in-memory table, for the message routes of a run. Off (the
+    /// default), `message_list` answers from `message_pages` as before and the other message calls report no ledger.
+    pub ledger_on: AtomicBool,
+    pub msgs: message_ledger::mem::MemTable,
+    /// Issue 1396: the scans of GSI1 (`Store::scan_runs`) the world answered.
+    pub scans: AtomicUsize,
+    /// Issue 763: the rows of the risk decisions by (run, sort key): the history rows `RISKDEC#...` and the pointers `RISKID#...`, as the
+    /// table holds them.
+    pub risk_rows:
+        Mutex<BTreeMap<(String, String), harness_protocol::risk_decision::RiskDecisionItem>>,
+    /// Issue 763: the risk decision reads of this run fail like a throttled table.
+    pub risk_down_for: Mutex<Option<String>>,
+    /// Issue 763: the store keeps no risk decisions (the trait's defaults: the record answers 501).
+    pub risk_not_set_up: AtomicBool,
+    /// Issue 763: a Query page of the risk decisions holds at most this many rows and then has a next key (0: no bound).
+    pub risk_page: AtomicUsize,
 }
 
 impl World {
@@ -363,11 +386,13 @@ pub fn deps(w: &World) -> Deps<&World, &World, &World> {
         execution: w,
         account: "700000000011".into(),
         operators: vec![],
+        controllers: w.controllers.lock().unwrap().clone(),
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
         workflow_files: false,
+        test_authority: false,
     }
 }
 
@@ -525,10 +550,88 @@ impl Store for &World {
         }
         Ok(self.decisions.lock().unwrap().get(run_id).cloned())
     }
+    /// Issue 763: the transaction of `DynamoStore::put_risk_decision`: the history row and the pointer, the pointer under
+    /// `attribute_not_exists(PK)`; a pointer that is there writes nothing and answers the stored decision.
+    async fn put_risk_decision(
+        &self,
+        run_id: &str,
+        item: &harness_protocol::risk_decision::RiskDecisionItem,
+    ) -> Result<control_api::handler::RiskDecisionWrite, StoreError> {
+        use control_api::handler::RiskDecisionWrite;
+        use harness_protocol::store::Keyed;
+        self.log(format!("put_risk_decision {run_id} {}", item.decision_id));
+        if self.risk_not_set_up.load(Ordering::SeqCst) {
+            return Err(StoreError::NotSetUp("AccessDeniedException".into()));
+        }
+        let mut rows = self.risk_rows.lock().unwrap();
+        let pointer = (run_id.to_string(), item.pointer_key().sk);
+        if let Some(stored) = rows.get(&pointer) {
+            return Ok(RiskDecisionWrite::Exists(Box::new(stored.clone())));
+        }
+        rows.insert(pointer, item.clone());
+        rows.insert((run_id.to_string(), item.key().sk), item.clone());
+        Ok(RiskDecisionWrite::Recorded)
+    }
+    /// Issue 763: the consistent read of the pointer `RISKID#<decisionId>`.
+    async fn risk_decision_by_id(
+        &self,
+        run_id: &str,
+        decision_id: &str,
+    ) -> Result<Option<harness_protocol::risk_decision::RiskDecisionItem>, StoreError> {
+        self.log(format!("risk_decision_by_id {run_id} {decision_id}"));
+        if self.risk_down_for.lock().unwrap().as_deref() == Some(run_id) {
+            return Err(unavailable("risk decision read"));
+        }
+        let sk = harness_protocol::store::keys::risk_decision_id_sk(decision_id);
+        Ok(self
+            .risk_rows
+            .lock()
+            .unwrap()
+            .get(&(run_id.to_string(), sk))
+            .cloned())
+    }
+    /// Issue 763: the Query of `begins_with(SK, "RISKDEC#")` newest first, at most `limit` rows (DynamoDB refuses a `Limit` below 1) and
+    /// at most `risk_page` rows to a page.
+    async fn risk_decisions(
+        &self,
+        run_id: &str,
+        limit: Option<i32>,
+    ) -> Result<(Vec<harness_protocol::risk_decision::RiskDecisionItem>, bool), StoreError> {
+        self.log(format!("risk_decisions {run_id} {limit:?}"));
+        assert!(
+            limit.is_none_or(|l| l >= 1),
+            "a Query needs a Limit of at least 1"
+        );
+        if self.risk_down_for.lock().unwrap().as_deref() == Some(run_id) {
+            return Err(unavailable("risk decision read"));
+        }
+        let prefix = harness_protocol::store::keys::RISK_DECISION_PREFIX;
+        let all: Vec<_> = self
+            .risk_rows
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter(|((r, sk), _)| r == run_id && sk.starts_with(prefix))
+            .map(|(_, i)| i.clone())
+            .collect();
+        let page = self.risk_page.load(Ordering::SeqCst);
+        let cap = limit
+            .map(|l| usize::try_from(l).unwrap_or(usize::MAX))
+            .unwrap_or(usize::MAX)
+            .min(if page == 0 { usize::MAX } else { page });
+        let more = all.len() > cap;
+        Ok((all.into_iter().take(cap).collect(), more))
+    }
     async fn message_list(
         &self,
         run_id: &str,
     ) -> Result<harness_protocol::messages::MessagesPage, message_ledger::LedgerError> {
+        if self.ledger_on.load(Ordering::SeqCst) {
+            return message_ledger::Ledger::new(self.msgs.clone())
+                .list(run_id)
+                .await;
+        }
         match self.message_pages.lock().unwrap().get(run_id) {
             Some(p) => Ok(p.clone()),
             None => Err(message_ledger::LedgerError::Unavailable(
@@ -567,6 +670,106 @@ impl Store for &World {
         let end = start + page.len();
         let token = (end < rows.len()).then(|| format!("{owner}|{end}"));
         Ok((page, token))
+    }
+    /// Issue 1396 (as issue 1361): one Scan of GSI1, `PAGE` Run items of every owner in the index's own order (by owner, not by time),
+    /// with a token bound to the caller it was issued to.
+    async fn scan_runs(
+        &self,
+        caller: &str,
+        next: Option<&str>,
+    ) -> Result<(Vec<RunItem>, Option<String>), StoreError> {
+        self.log("scan_runs");
+        self.scans.fetch_add(1, Ordering::SeqCst);
+        let mut all: Vec<RunItem> = self.runs.lock().unwrap().values().cloned().collect();
+        all.sort_by(|a, b| {
+            (&a.owner_principal_arn, &a.run_id).cmp(&(&b.owner_principal_arn, &b.run_id))
+        });
+        let start = match next {
+            None => 0,
+            Some(t) => {
+                let (who, at) = t.rsplit_once('|').ok_or(StoreError::BadCursor)?;
+                if who != caller {
+                    return Err(StoreError::BadCursor);
+                }
+                at.parse::<usize>().map_err(|_| StoreError::BadCursor)?
+            }
+        };
+        let page: Vec<RunItem> = all.iter().skip(start).take(PAGE).cloned().collect();
+        let end = start + page.len();
+        Ok((page, (end < all.len()).then(|| format!("{caller}|{end}"))))
+    }
+    /// As the table records it: `cancelRequestedAt` and the event in one write, only while the run is `active` and has no record.
+    async fn record_cancel(
+        &self,
+        run_id: &str,
+        at: &str,
+        event: &Envelope,
+    ) -> Result<control_api::handler::CancelWrite, StoreError> {
+        use control_api::handler::CancelWrite;
+        self.log(format!("record_cancel {run_id}"));
+        let mut runs = self.runs.lock().unwrap();
+        let Some(run) = runs.get_mut(run_id) else {
+            return Ok(CancelWrite::NotActive);
+        };
+        if run.status != harness_protocol::goal::GoalStatus::Active {
+            return Ok(CancelWrite::NotActive);
+        }
+        if let Some(first) = &run.cancel_requested_at {
+            return Ok(CancelWrite::Already(first.clone()));
+        }
+        run.cancel_requested_at = Some(at.to_string());
+        self.events.lock().unwrap().push(event.clone());
+        Ok(CancelWrite::Recorded)
+    }
+    async fn message_admit(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &harness_protocol::messages::SendMessageRequest,
+    ) -> Result<message_ledger::Admitted, message_ledger::LedgerError> {
+        self.log(format!("message_admit {run_id}"));
+        if !self.ledger_on.load(Ordering::SeqCst) {
+            return Err(message_ledger::LedgerError::Unavailable("no ledger".into()));
+        }
+        message_ledger::Ledger::new(self.msgs.clone())
+            .admit(run_id, principal, req)
+            .await
+    }
+    async fn message_get(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<Option<harness_protocol::messages::MessageView>, message_ledger::LedgerError> {
+        if !self.ledger_on.load(Ordering::SeqCst) {
+            return Err(message_ledger::LedgerError::Unavailable("no ledger".into()));
+        }
+        message_ledger::Ledger::new(self.msgs.clone())
+            .get_message(run_id, message_id)
+            .await
+    }
+    async fn message_withdraw(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<harness_protocol::messages::MessageView, message_ledger::LedgerError> {
+        if !self.ledger_on.load(Ordering::SeqCst) {
+            return Err(message_ledger::LedgerError::Unavailable("no ledger".into()));
+        }
+        message_ledger::Ledger::new(self.msgs.clone())
+            .withdraw(run_id, message_id)
+            .await
+    }
+    async fn message_close(
+        &self,
+        run_id: &str,
+        reason: message_ledger::CloseReason,
+    ) -> Result<message_ledger::Closed, message_ledger::LedgerError> {
+        if !self.ledger_on.load(Ordering::SeqCst) {
+            return Ok(message_ledger::Closed::default());
+        }
+        message_ledger::Ledger::new(self.msgs.clone())
+            .close(run_id, reason)
+            .await
     }
     async fn events(
         &self,
@@ -1125,6 +1328,7 @@ impl Blobs for &World {
                 "https://{BUCKET}.s3.us-east-1.amazonaws.com/{key}?X-Amz-Signature=0123456789abcdef&X-Amz-Security-Token=SESSIONTOKENVALUE"
             ),
             expires_at: "2026-10-15T13:25:00Z".into(),
+            credential_expires_at: None,
         })
     }
     async fn presign_put(
@@ -1376,6 +1580,38 @@ pub fn etag_of(bytes: &[u8]) -> String {
 }
 
 impl Execution for &World {
+    /// Issue 1336: the repo-gateway's `base-exists`, answered from `branches`, with the gateway's sentence for a missing branch.
+    async fn base_exists(
+        &self,
+        repo: &harness_protocol::target::RepoTarget,
+        base_ref: &str,
+    ) -> Result<control_api::handler::BaseRead, StoreError> {
+        let name = match repo {
+            harness_protocol::target::RepoTarget::CodeCommit { name } => name.clone(),
+            other => other.to_string(),
+        };
+        self.log(format!("base_exists {name} {base_ref}"));
+        if self.base_read_down.load(Ordering::SeqCst) {
+            return Err(StoreError::Unavailable(
+                "the repo-gateway could not be invoked".into(),
+            ));
+        }
+        let branch = base_ref.strip_prefix("refs/heads/").unwrap_or(base_ref);
+        let held = self
+            .branches
+            .lock()
+            .unwrap()
+            .get(&name)
+            .cloned()
+            .unwrap_or_else(|| vec!["main".to_string()]);
+        Ok(if held.iter().any(|b| b == branch) {
+            control_api::handler::BaseRead::Exists
+        } else {
+            control_api::handler::BaseRead::Missing(format!(
+                "baseRef refs/heads/{branch} does not exist in cc:{name}"
+            ))
+        })
+    }
     async fn start(&self, name: &str, _: &Value) -> Result<(), StoreError> {
         self.log(format!("start {name}"));
         if let Some(e) = self.start_fails.lock().unwrap().clone() {

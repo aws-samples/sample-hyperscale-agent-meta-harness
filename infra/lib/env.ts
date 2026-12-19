@@ -34,7 +34,7 @@ const setting: VariableRule = { emptyIsUnset: true, selector: false, earlier: tr
 const selector: VariableRule = { emptyIsUnset: true, selector: true, earlier: true };
 const deployInput: VariableRule = { emptyIsUnset: true, selector: false, earlier: false };
 
-/** Every variable the app reads, by the part after the prefix. lib/entry.ts reads twenty-five, lib/config.ts six, lib/repo-names.ts one, lib/stacks/network.ts one. */
+/** Every variable the app reads, by the part after the prefix. lib/entry.ts reads twenty-six, lib/config.ts seven, lib/repo-names.ts one, lib/stacks/network.ts one. */
 export const VARIABLES: Readonly<Record<string, VariableRule>> = {
   // Where the app builds: the account, the accounts file and the owner tag.
   AWS_PROFILE: selector,
@@ -64,6 +64,8 @@ export const VARIABLES: Readonly<Record<string, VariableRule>> = {
   RELEASE_LABEL_READ_MS: setting,
   // Issue 1319: whether the delivery of every repository run of the stage takes files under `.github/workflows/` (lib/config.ts `resolveStageSettings`).
   DELIVERY_WORKFLOW_FILES: setting,
+  // Issue 1413: the seconds a push-pr call of the repo-gateway may pause for a throttled push or CreatePullRequest (lib/config.ts `resolveStageSettings`).
+  DELIVERY_THROTTLE_WAIT_S: setting,
   PR_CHECK_MINUTES: setting,
   PR_CHECK_COMPUTE: setting,
   INSTANCES_TYPES: setting,
@@ -83,6 +85,8 @@ export const VARIABLES: Readonly<Record<string, VariableRule>> = {
   TEST_STORAGE_REFUSAL: setting,
   // Issue 1317: the platform version of the microVM worker runtime (lib/config.ts `resolveRuntimePlatform`), over the entry's `runtimePlatform`; a settings record keeps it.
   RUNTIME_PLATFORM: setting,
+  // Issue 1418: the V2 resource configuration of the microVM worker runtime (lib/config.ts `resolveRuntimeSize`); a settings record keeps it.
+  RUNTIME_SIZE: setting,
 };
 
 /** What a read answers: the value (absent when no name is set) and the name of the variable that answered (the current name when none is set). */

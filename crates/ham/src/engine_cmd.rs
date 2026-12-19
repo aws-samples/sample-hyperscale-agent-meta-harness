@@ -161,6 +161,9 @@ fn edit_value(row: &KeyRow, value: &str) -> Result<EditValue, String> {
                 .map(str::to_string)
                 .collect(),
         )),
+        // Issue 603: `false` only; `true` (only the stage turns the layer on) and any other text write nothing.
+        KeyKind::FalseOnly if value.trim() == "false" => Ok(EditValue::Bool(false)),
+        KeyKind::FalseOnly => Err(bad()),
     }
 }
 

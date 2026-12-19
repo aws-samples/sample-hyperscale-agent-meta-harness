@@ -14,7 +14,7 @@ Owned by the root contract. `engines/<name>/` is owned with the matching `engine
 
 ## Local Contracts
 
-- `setup/golden/` holds the golden transcripts of `setup.sh` with the default names (`help.txt`, `client-dry-run.txt`, `client-install.txt`, `client-failed-checks.txt`), each with the exit code, standard output and standard error and the temporary folder written `<TMP>`; `scripts/tests/test_setup_messages.py` compares them byte for byte, and `HAMH_WRITE_GOLDEN=1` rewrites them.
+- `setup/golden/` holds the golden transcripts of `setup.sh` with the default names (`help.txt`, `client-dry-run.txt`, `client-install.txt`, `client-failed-checks.txt`), each with the exit code, standard output and standard error, the temporary folder written `<TMP>` and the host's machine (`uname -m`) written `<machine>` in the platform line only, so one file holds on aarch64 and x86_64 (issue 1434); `scripts/tests/test_setup_messages.py` compares them byte for byte, and `HAMH_WRITE_GOLDEN=1` rewrites them.
 - `setup/runner-failed-build.txt` contains the end of the CodeBuild log for a runner build that fails in its `deploy` phase because the CDK app cannot open the account file.
   It includes the CDK step's output, the runner's `DEPLOY-FAIL` and `SETUP-FAIL` lines, and CodeBuild's closing `[Container]` lines, with one log line per line.
   It contains no account id, build id, or host name. `scripts/tests/test_setup_failure_excerpt.py` reads it.

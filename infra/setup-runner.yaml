@@ -25,8 +25,8 @@
 #     stage bucket and through DynamoDB (decrypt, data keys and describe) for the harness table;
 #   - write the deploy lock item STAGE#deploy-lock of the harness table (PutItem only, held to that partition key; no DeleteItem: setup deletes the item with
 #     the caller's own credentials);
-#   - read and update the configuration of the stage's control-api function hamh-direct-control-api (its variable HAMH_STAGE_DEPLOYED), only before
-#     AuthorityExpires;
+#   - read and update the configuration of the stage's control-api function hamh-direct-control-api and of its run-session function hamh-direct-run-session
+#     (the variable HAMH_STAGE_DEPLOYED of each), only before AuthorityExpires;
 #   - assume the four roles of the CDK bootstrap stack (deploy, file publishing, image publishing, lookup) and the Go module store filler role of the stage;
 #   - start and read the builds of the stage's own image-build project, and publish the scanner rules package to the stage's CodeArtifact repository.
 #   It has no IAM permission, no organizations or account permission, and no S3 delete; iam:*, organizations:* and account:* are denied in its policy and in its
@@ -345,7 +345,9 @@ Resources:
             Action:
               - 'lambda:GetFunctionConfiguration'
               - 'lambda:UpdateFunctionConfiguration'
-            Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:hamh-direct-control-api'
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:hamh-direct-control-api'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:hamh-direct-run-session'
           - Sid: BoundaryImageBuilds
             Effect: Allow
             Action:
@@ -582,7 +584,9 @@ Resources:
                 Action:
                   - 'lambda:GetFunctionConfiguration'
                   - 'lambda:UpdateFunctionConfiguration'
-                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:hamh-direct-control-api'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:hamh-direct-control-api'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:hamh-direct-run-session'
                 Condition:
                   DateLessThan:
                     aws:CurrentTime: !Ref AuthorityExpires

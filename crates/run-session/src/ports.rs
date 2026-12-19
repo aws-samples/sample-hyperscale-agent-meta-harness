@@ -68,6 +68,27 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = Res<()>> + Send;
     /// Records the run's last slice on the Run item. Only raises the number; a repeat is harmless.
     fn set_run_slice(&self, run_id: &str, slice: u32) -> impl Future<Output = Res<()>> + Send;
+    /// Issue 1420: stores `pause` on the Run item (`pauseWait`), only while the run is `active` and no cancel is recorded; it replaces a
+    /// pause stored before (a retry of the task, with a new token). `false`: the condition failed and nothing was written. A store that
+    /// cannot write it reports itself unavailable, and the machine waits the pause in its Wait state.
+    fn set_pause_wait(
+        &self,
+        run_id: &str,
+        pause: &harness_protocol::store::PauseWait,
+    ) -> impl Future<Output = Res<bool>> + Send {
+        let _ = (run_id, pause);
+        async {
+            Err(RunSessionError::Unavailable(
+                "this store cannot record a pause".into(),
+            ))
+        }
+    }
+    /// Issue 1420: removes the Run item's `pauseWait` when it names the pause before session `session`; a pause of another session (the
+    /// one that follows) stays. A store without pauses has nothing to remove.
+    fn clear_pause_wait(&self, run_id: &str, session: u32) -> impl Future<Output = Res<()>> + Send {
+        let _ = (run_id, session);
+        async { Ok(()) }
+    }
     /// Claims one of the stage's Instances slots for `run_id`: `true` when the run holds one now (it had one, or there was room under
     /// `max`), `false` when `max` runs hold theirs. A repeat for the same run is `true` and counts once. A store with no count claims nothing and
     /// always answers yes.
@@ -161,6 +182,17 @@ pub trait Store: Send + Sync {
         run_id: &str,
         phase: GoalPhase,
     ) -> impl Future<Output = Res<bool>> + Send;
+    /// Issue 1395: the reason of a run that waits at planning for CodeCommit (`Some`: `statusReason` is set) or that no longer waits
+    /// (`None`: it is taken off), only while the run is `active`; no version moves. `false` when the run is not active.
+    fn set_planning_wait(
+        &self,
+        run_id: &str,
+        reason: Option<&str>,
+    ) -> impl Future<Output = Res<bool>> + Send;
+    /// Issue 1395 part two: takes a wait's reason off a run whose execution ended, whatever its status (a cancel or a discard writes
+    /// `cleared` and leaves the reason): `statusReason` is removed only while it still starts with `throttled: `, so a reason another
+    /// writer put there stays; no version moves. `false` when the item holds no such reason.
+    fn drop_wait_reason(&self, run_id: &str) -> impl Future<Output = Res<bool>> + Send;
     /// Moves the Run item and the root Goal from `run.status` to `to` and publishes `event`, together; `false` when
     /// the run no longer shows `run.status` or the event id exists.
     fn set_run_status(
@@ -180,6 +212,17 @@ pub trait Store: Send + Sync {
         since: &str,
     ) -> impl Future<Output = Res<bool>> + Send {
         let _ = (run, since);
+        async { Ok(false) }
+    }
+    /// Issue 1413: writes why the repository part of the run's delivery failed (`deliveryProblem`) onto the Run item while the run is still
+    /// in `run.status`, the status it was read in; the version moves. `false` when the status had moved already (a retry of a finalize whose
+    /// first attempt wrote the same value), which is no error. Defaults to `false`: a store that cannot write it leaves the item as it was.
+    fn set_delivery_problem(
+        &self,
+        run: &RunItem,
+        problem: &harness_protocol::delivery_problem::DeliveryProblem,
+    ) -> impl Future<Output = Res<bool>> + Send {
+        let _ = (run, problem);
         async { Ok(false) }
     }
     fn launch_held(&self, run: &RunItem) -> impl Future<Output = Res<bool>> + Send {
@@ -483,8 +526,11 @@ pub trait Sessions: Send + Sync {
     /// The worker runtime's ARN, looked up now (the SSM parameter the runtimes stack writes). `None` for an adapter with no lookup:
     /// a test, or a deployment whose `Config.runtime_arn` is fixed. The real adapter reads on every call, so the function does not
     /// have to be able to read the parameter to start (a half-deployed stage once killed it at init, and with it every op, the
-    /// Blocked state and the reaper), and a warm function sees a parameter that was written after it started. `Invalid` means the
-    /// stage has no runtime (no retry can help this run); `Unavailable` means the read failed for a reason that can pass.
+    /// Blocked state and the reaper). The Lambda reads it through [`crate::stage_reads::StageReads`] (issue 1429), which keeps an ARN
+    /// for at most 30 s and drops it when its look at the deploy lock finds a deploy at work, so a warm function sees a parameter that was
+    /// written after it started at most 30 s late. `Invalid` means the stage has no runtime (no retry can help this run); `Unavailable` means the read
+    /// failed for a reason that can pass, after the tries of `StageReads`. Issue 1436: on a stage whose deploy wrote the function's variable
+    /// `HAMH_STAGE_DEPLOYED` ([`crate::stage_values`]), the Lambda answers from that value with no call and keeps nothing.
     fn runtime_arn(&self) -> impl Future<Output = Res<Option<String>>> + Send {
         async { Ok(None) }
     }
@@ -496,9 +542,12 @@ pub trait Sessions: Send + Sync {
     /// The id of the capacity provider the Instances runtime runs on, looked up now like [`Sessions::instances_runtime_arn`]: the stack that
     /// creates the provider publishes the id as an SSM parameter, and the function holds only the parameter's name. `None` is an adapter with no
     /// parameter named; `Invalid` is a stage whose parameter is absent or holds no provider id; `Unavailable` is a read that may pass on a retry.
-    /// The stage's deploy lock, read now (the SSM parameter setup and deploy hold while they change the stage). [`StageLock::Absent`]
+    /// The stage's deploy lock, read now (the SSM parameter setup and deploy hold while they change the stage); the Lambda keeps an
+    /// answer for at most 2 s ([`crate::stage_reads::StageReads`], issue 1429), so a look may answer what SSM held up to 2 s before. [`StageLock::Absent`]
     /// when it does not exist or the adapter names no parameter; [`StageLock::Unreadable`] when the stage's own setup refuses the read (a role
     /// without the grant), which leaves the stage open as control-api's admission does; `Unavailable` for a read that may pass on a retry.
+    /// Issue 1436: on a stage whose deploy wrote the function's variable `HAMH_STAGE_DEPLOYED`, the Lambda reads the harness table item
+    /// `STAGE#deploy-lock` in place of the parameter, with the same keep and tries; a table that does not exist is [`StageLock::Unreadable`].
     fn deploy_lock(&self) -> impl Future<Output = Res<StageLock>> + Send {
         async { Ok(StageLock::Absent) }
     }
@@ -539,6 +588,8 @@ pub trait Sessions: Send + Sync {
     }
     /// Issue 1247: the protocol version of the image of `version` of the worker runtime (`instances`: the Instances one), the SSM parameter the deploy writes for each
     /// worker runtime version it makes. `None`: no parameter (a version made before the parameter existed) or an adapter with no lookup.
+    /// The deploy writes each such parameter once, before `live` moves to the version, so the Lambda keeps a protocol it found for the life of the
+    /// container ([`crate::stage_reads::StageReads`], issue 1429) and keeps no answer of `None`.
     fn image_protocol(
         &self,
         instances: bool,
@@ -597,6 +648,8 @@ pub struct ObjectPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectFacts {
     pub sha256_base64: Option<String>,
+    /// Issue 864: the version id S3 answered for the object (`x-amz-version-id`), when it answered one.
+    pub version_id: Option<String>,
 }
 
 /// Objects of the harness bucket, by key.

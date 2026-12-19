@@ -455,6 +455,8 @@ async fn i1247_no_repair_slice_goes_to_an_image_of_1_80_0_and_the_run_records_th
             commit: HEAD.into(),
         }],
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
         planned_at_ms: T0,
     };
     mem.put_blob(
@@ -512,6 +514,8 @@ async fn i1247_the_repair_slice_goes_to_an_image_whose_protocol_is_not_recorded(
             commit: HEAD.into(),
         }],
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
         planned_at_ms: T0,
     };
     mem.put_blob(

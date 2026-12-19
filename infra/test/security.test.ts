@@ -91,6 +91,11 @@ describe("security stack", () => {
       `${bucket}/runs/\${aws:PrincipalTag/run}/agents/recovery/*`,
       `${bucket}/runs/\${aws:PrincipalTag/run}/input/*`,
     ]);
+    // Issue 1393: the bundle of a branch a message brings in (runs/<run>/input/fetch/m-<messageId>.bundle) is under the run's input, which
+    // the read covers: its only wildcard is the tail after input/.
+    const input = reads.find((r) => r.endsWith("/input/*"))!;
+    expect(input.slice(0, -1).endsWith("/runs/${aws:PrincipalTag/run}/input/")).toBe(true);
+    expect("input/fetch/m-01M5A2R7K3C9XJ4D8E6F000001.bundle".startsWith("input/")).toBe(true);
   });
 
   // The copy read back from a stopped session's storage sits under agents/recovery/. A working session reads it and can never write it: the

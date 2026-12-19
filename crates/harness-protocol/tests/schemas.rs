@@ -1068,6 +1068,97 @@ const FROZEN: &[(&str, &str)] = &[
         "1.89.0",
         "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82",
     ),
+    // 1.90.0 (issues 1336, 1393, 1378, 439, 616, 431, 54, 1399, 1402, 1420, 1396, 1339, 1400, 1335, 603, 763, 773, 1350, 1354, 1430 and 1413), one version for
+    // release 5.75, after release 5.72 published 1.89.0 and release 5.74 was published without it. `StartCheckRule` gains `base-ref`
+    // and the route `POST /v1/direct/runs/check` the query word `baseRef` (openapi-v1.json): the `cc:` target's `baseRef` does not exist
+    // and no `--after` run creates it; a check without the word that would get that reason is answered 409 `base-ref-needs-update`.
+    // `SendMessageRequest` gains `fetchBranch` and `SendMessageResponse` the staged branch (openapi-v1.json); `ClaimedMessage` gains it
+    // (openapi-internal.json) and `MessageItem` (items.schema.json); the control `message.fetch-branch` is in the 1.90.0 image row.
+    // `MessageItem` (items.schema.json), `ClaimedMessage` (openapi-internal.json), `MessageView` and `SendMessageResponse` (openapi-v1.json)
+    // gain `fetchStage`, the stage of the branch a message brings in (`MessageFetchStage` with `FetchStageState`: pending, ready, failed); the
+    // outcome `fetch-staged` (`MessageOutcome::FetchStaged`, openapi-internal.json) tells the ledger what became of it. The
+    // description of `DirectSummary.messageBeforeReview` names a failed round that changed files (runtime.schema.json, issue 1378).
+    // `DirectSummary` and `DirectEvidence` gain `placedAttachments` with `PlacedAttachment`.
+    // `StartDirectRunRequest` gains `commandWindowS`, a run's own command window.
+    // `ManifestFile` gains `normSha256`, each research file's normalised hash.
+    // `DownloadUrlResponse` gains `credentialExpiresAt`, when the credentials that signed a link expire (openapi-v1.json, issue 54).
+    // Issue 1399: `RunSummary` (openapi-v1.json) and `RunItem` (items.schema.json) gain
+    // `startInputs`, the inputs of a run's start that a follow-up keeps (its `readRepos`, the names of its attached files and its compute
+    // choice, bounded, with an `omitted` count, in types of its own that take an unknown member): control-api writes it on every Run item
+    // it creates and the summary names it, and `ham continue` carries it. It is left out
+    // when absent, so a summary and an item of 1.89.0 read as before; no start, invocation or slice member changes. Both OpenAPI documents
+    // change their info.version.
+    // Issue 1402: the crate's version: a lost session, or a session whose restore failed,
+    // is always followed by a new session while the run has time left, and `direct::MAX_LOST_SLICES` is no stop rule any more (it stays
+    // as the count at which runs of earlier releases ended). No wire member of this crate changes; the ham-core event member `limit` of a
+    // lost session becomes optional and is left out of every new event. Both OpenAPI documents change their info.version. Issue 1420 (the callback pause) adds, in the same unreleased line, the pause a run waits in: `RunItem` gains
+    // `pauseWait` (items.schema.json: the session the pause comes before, its end and the task token of the run machine's wait) and
+    // `RunSummary` gains `pause` (openapi-v1.json, without the token); both are left out when absent.
+    // Issue 1396: a stage may name controller roles (`CONTROLLER_PRINCIPALS`) that use every
+    // run route on any run; what a controller does on another owner's run is recorded under the acting role in one optional member,
+    // `actingPrincipalArn`: `RunSummary` (openapi-v1.json) and `RunItem` (items.schema.json) gain it for a run a controller started from
+    // another owner's run (a follow-up, a resume or a retry), `CancelRecorded` (openapi-v1.json) for the controller whose cancel was
+    // recorded, and `MessageView` (openapi-v1.json) for the sender of a message that is not the run's owner. It is left out when absent, so
+    // every body of a run owner's action is byte for byte one of 1.89.0. No invocation, slice or start member changes. Both OpenAPI
+    // documents change their info.version.
+    // Issue 1339: `DirectSlice` gains `reportOnly` (runtime.schema.json): the report session,
+    // whose only work is the clean-checkout test report of the head it restores, and `reportSessionOk` (runtime.schema.json): the run has
+    // time for such a session after this one; `TurnCompleteRequest` gains `reportOwed` (openapi-internal.json): the session had too little
+    // of its own time left for that report and a report session fits after it. All three are left out
+    // when absent, so an invocation and a turn-complete without them are byte for byte ones of 1.89.0. Both OpenAPI documents change their
+    // info.version.
+    // Issue 1400: `StartDirectRunRequest` gains `allowAttachedSecrets` (openapi-v1.json),
+    // `ham ... --allow-attached-secrets`: agentd scans the files of `attachments` and `uploads` with the delivery's scanner and rules before
+    // the engine starts, and a finding ends the run before any model call unless the member is true, which records the findings as a
+    // notice. Only `true` is sent, so a request without it is byte for byte one of 1.89.0. The notice's `notRead` (the attached files the
+    // scanner does not read, named with their reason; untyped progress JSON) is named in the member's doc comment. No invocation or slice
+    // member changes. Both OpenAPI documents change their info.version.
+    // Issue 1335: the tokens of a turn that is still open: `HeartbeatRequest` gains `usage`
+    // (openapi-internal.json), the open turn's usage so far as the worker's session counts it; `TurnItem` gains `liveUsage`
+    // (items.schema.json), the newest such figure, never lower and never once the turn has `usage`; `RunSummary` gains `usage`
+    // (openapi-v1.json), the sum over the run's Turn items of `usage`, else `liveUsage`, on an active run; `CostTotal` gains `active`
+    // (openapi-v1.json), a row that holds a run still working. Each is left out when absent (`active` when false), so a body without
+    // them is byte for byte one of 1.89.0. No invocation, slice or start request member changes. Both OpenAPI documents change their
+    // info.version.
+    // Issue 603: the Cline key table gains `harness_tools.enabled` of the new kind `FalseOnly`
+    // (`false` only: the user's engine file switches the harness's tool server off for the user's runs, and only the stage turns it on). The
+    // key rides in the existing `engineConfig` member, so the contract moves only through two doc comments: `EngineConfig.settings`
+    // (openapi-v1.json and every schema that embeds it) names the key, and `DirectToolsNote.reason` (runtime.schema.json and wherever the
+    // generator puts it) names the word `user-off`. No member of `StartDirectRunRequest`, `DirectInvocationRequest` or `DirectSlice` changes,
+    // so a request or summary without the key is byte for byte one of 1.89.0. Both OpenAPI documents change their info.version.
+    // Issue 763: a person's decision on a run's advisory risk report: `RunDetail` gains
+    // `riskDecisions` (`RiskDecisionHistory` of `RiskDecisionView`s with `RiskDecisionKind`, openapi-v1.json), left out when the run has
+    // none, so a detail without the member is byte for byte one of 1.89.0; the routes `POST /v1/runs/{runId}/decision`
+    // (`recordRiskDecision`: `RiskDecisionRequest` in, `RiskDecisionResponse` out) and `GET /v1/risk/calibration` (`getRiskCalibration`:
+    // `RiskCalibrationResponse`) are new (openapi-v1.json), and `RiskDecisionItem` is the store's row of a decision (items.schema.json).
+    // No invocation, slice or start member changes. Both OpenAPI documents change their info.version.
+    // Issue 773: `StartDirectRunRequest` gains `testAccount` (openapi-v1.json), a run's
+    // ask for the stage's test-account access, from `ham ... --direct --test-account` or the user's `run.test_account`; `RunItem`
+    // (items.schema.json) gains `testAccount` too. control-api accepts it only from an operator principal on a stage whose account-file
+    // entry carries `testAuthority`, and stores it on the Run item; only `true` is ever sent or stored. It is left out when absent, so a
+    // request and an item without it are byte for byte ones of 1.89.0. `RunSummary` does not gain it. No invocation or slice member
+    // changes. Both OpenAPI documents change their info.version.
+    // Issue 1350: `RunSummary` gains `progress` (openapi-v1.json) with its schema `RunProgress`
+    // (`eventId`, `ageS`): the newest event the run's session recorded, as control-api read it, and its age in whole seconds by the service's
+    // clock. A member that does not parse reads as absent. It is left out when absent, so a summary without it is byte for byte one of 1.89.0.
+    // No start-request, invocation or slice member changes. Both OpenAPI documents change their info.version.
+    // Issue 1354: `StartDirectRunRequest` gains `checkWaitS` (openapi-v1.json) and
+    // `DirectInvocationRequest` gains `checkWaitS` (runtime.schema.json): the most seconds a run waits at its last seal for one check result
+    // from its owner. `SendMessageRequest` and `MessageView` (openapi-v1.json), `ClaimedMessage` (openapi-internal.json) and `MessageItem`
+    // (items.schema.json) gain `check`, a `CheckResult`; `MessageOutcome` (openapi-internal.json) gains the outcome `check-taken`; and
+    // `DirectSummary` (runtime.schema.json) gains `check`, a `DirectCheck`, whose optional `refused` (a `RejectReason`, runtime.schema.json) names a
+    // result the run refused with `continuation-limit`. Each is left out when absent, so a body without it is byte for
+    // byte one of 1.89.0. Both OpenAPI documents change their info.version.
+    // Issue 1413 (with issue 1430, which adds no member): `RunSummary` (openapi-v1.json, which `RunDetail`
+    // carries in its `summary`), `RunItem` (items.schema.json) and `DeliveryReadyPayload`, the `delivery.ready` event (orchestration.schema.json),
+    // gain the optional `deliveryProblem` (`DeliveryProblem` with `step`, `reason` and `pushedBranch`, and `DeliveryStep`): why the repository
+    // part of a delivered run failed. finalize writes it only for a run whose push-pr failed, so every other body is byte for byte one of
+    // 1.89.0. No request, invocation or slice member changes. Both OpenAPI documents change their info.version.
+    // The line is unreleased.
+    (
+        "1.90.0",
+        "2f481dd764edcf03e2e32c463f95577c4968476091f3176daee7e33c7bc275f5",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -2527,7 +2618,7 @@ fn i1201_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move()
     assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
     assert_eq!(next_line_after("1.82.0"), Some("1.83.0"));
     // The line is the one of the crate's own version: a table that gained the line without the raise fails here.
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.89.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
 }
 
 /// 1.82.0 (issue 1245: the watch session of a run, `StartDirectRunRequest.watchSession`, the summary's `watchSession` and `watchAcks`, and the
@@ -2569,7 +2660,7 @@ fn i1233_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move()
     assert_ne!(v181[0].1, v182[0].1);
     assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
     assert_eq!(next_line_after("1.82.0"), Some("1.83.0"));
-    assert_eq!(env!("CARGO_PKG_VERSION"), "1.89.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "1.90.0");
 }
 
 /// 1.83.0 (issue 1262: the route `GET /v1/decisions` with `DecisionsResponse`, the agent event `decision.records` with
@@ -2592,7 +2683,7 @@ fn i1262_frozen_1_83_0_is_a_new_line_and_the_1_82_0_line_did_not_move() {
     // 1.84.0 followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.83.0"), Some("1.84.0"));
     assert_eq!(next_line_after("1.84.0"), Some("1.85.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.89.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
 }
 
 /// 1.84.0
@@ -2614,7 +2705,7 @@ fn i567_frozen_1_84_0_is_a_new_line_and_the_1_83_0_line_did_not_move() {
     assert_eq!(next_line_after("1.83.0"), Some("1.84.0"));
     // 1.85.0 followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.84.0"), Some("1.85.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.89.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
 }
 
 /// 1.85.0
@@ -2636,7 +2727,7 @@ fn i277_i1283_frozen_1_85_0_is_a_new_line_and_the_1_84_0_line_did_not_move() {
     assert_eq!(next_line_after("1.84.0"), Some("1.85.0"));
     // 1.86.0 (issue 1281) followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.85.0"), Some("1.86.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.89.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
 }
 
 /// 1.86.0 (issue 1281: `StartDirectRunRequest.allowedModels`, `SendMessageRequest.model` and the `switchModel` control of `PendingControl`)
@@ -2658,7 +2749,7 @@ fn i1281_frozen_1_86_0_is_a_new_line_and_the_1_85_0_line_did_not_move() {
     assert_eq!(next_line_after("1.85.0"), Some("1.86.0"));
     // 1.87.0 (issue 1325) followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.86.0"), Some("1.87.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.89.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
 }
 
 /// 1.87.0 (issue 1325: the outcome `not-read` of `MessageOutcome` with `detail`, and the description of `MessageView.detail`) follows the
@@ -2680,7 +2771,7 @@ fn i1325_frozen_1_87_0_is_a_new_line_and_the_1_86_0_line_did_not_move() {
     assert_eq!(next_line_after("1.86.0"), Some("1.87.0"));
     // 1.88.0 (issue 1355) followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.87.0"), Some("1.88.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.89.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
 }
 
 /// 1.88.0 (issue 1355: the start member `providerSilenceS`, a run's own silence limit) follows the 1.87.0 line, which release 5.68
@@ -2702,11 +2793,12 @@ fn i1355_frozen_1_88_0_is_a_new_line_and_the_1_87_0_line_did_not_move() {
     assert_eq!(next_line_after("1.87.0"), Some("1.88.0"));
     // 1.89.0 (issue 1365) followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.88.0"), Some("1.89.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.89.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
 }
 
 /// 1.89.0 (issue 1365: the start member `requiredBaseSha`, the commit a run must start from, with the Run item and the summary
-/// naming it) follows the 1.88.0 line, which keeps its hash, and is the newest.
+/// naming it) follows the 1.88.0 line, which keeps its hash; release 5.72 published 1.89.0, and 1.90.0 (issues 1336, 1393, 1378, 439,
+/// 616, 431, 54, 1399, 1402, 1420, 1396, 1339, 1400, 1335, 603, 763, 773, 1350, 1354, 1430 and 1413) follows it.
 #[test]
 fn i1365_frozen_1_89_0_is_a_new_line_and_the_1_88_0_line_did_not_move() {
     let v188: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.88.0").collect();
@@ -2722,8 +2814,290 @@ fn i1365_frozen_1_89_0_is_a_new_line_and_the_1_88_0_line_did_not_move() {
     );
     assert_ne!(v188[0].1, v189[0].1);
     assert_eq!(next_line_after("1.88.0"), Some("1.89.0"));
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.89.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.89.0");
+    // 1.90.0 (issues 1336, 1393, 1378, 439, 616, 431, 54, 1399, 1402, 1420, 1396, 1339, 1400, 1335, 603, 763, 773, 1350, 1354, 1430 and 1413) followed it: the line after it
+    // is that one's, it is the last line, and the crate's version is the newest line's.
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0 (issues 1336, 1393, 1378, 439, 616, 431 and 54: the start-check rule `base-ref` and its query word, the branch a message
+/// fetches with its control, the reworded doc of `messageBeforeReview`, the placed attachments of the summary and the evidence, a run's own
+/// command window, the normalised hash of a research file and the expiry of a link's signing credentials) follows the 1.89.0 line, which
+/// release 5.72 published and which keeps its hash, and is the newest.
+#[test]
+fn i1336_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0 (issue 1399: `startInputs` of `RunSummary` and `RunItem`, the inputs of a run's start that a follow-up keeps) follows the 1.89.0
+/// line, which release 5.72 published and which keeps its hash, and is the newest.
+#[test]
+fn i1399_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0 (issue 1402: a lost session is always followed by a new session while the run has time left; `direct::MAX_LOST_SLICES` is no
+/// stop rule, only the count at which runs of earlier releases ended) follows the 1.89.0 line, which release 5.72 published and which keeps
+/// its hash, and is the newest.
+#[test]
+fn i1402_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0 (issue 1396: the optional member `actingPrincipalArn` of `RunSummary`, `RunItem`, `CancelRecorded` and `MessageView`, the controller
+/// role that acted on another owner's run) follows the 1.89.0 line, which keeps its hash, and is the newest.
+#[test]
+fn i1396_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0 (issue 1339: the slice member `reportOnly`, a session whose only work is the clean-checkout test report of the head it restores,
+/// and the turn-complete member `reportOwed`, a session that had too little of its own time left for that report) follows the 1.89.0 line,
+/// which release 5.72 published and which keeps its hash, and is the newest.
+#[test]
+fn i1339b_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0 (issue 1400: the start member `allowAttachedSecrets`, a run that goes on when the scan of its attached files finds a secret
+/// shape) follows the 1.89.0 line, which release 5.72 published and which keeps its hash, and is the newest.
+#[test]
+fn i1400_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0 (issue 1335: the live token use of an open turn, `HeartbeatRequest.usage`, `TurnItem.liveUsage`, `RunSummary.usage` and
+/// `CostTotal.active`) follows the 1.89.0 line, which keeps its hash, and is the newest.
+#[test]
+fn i1335_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0
+/// follows the 1.89.0 line, which release 5.72 published and which keeps its hash,
+/// and is the newest.
+#[test]
+fn i603_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0
+/// follows the 1.89.0 line, which release 5.72
+/// published and which keeps its hash, and is the newest.
+#[test]
+fn i763_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0
+/// follows the 1.89.0 line, which release 5.72 published and which keeps its hash, and is the newest.
+#[test]
+fn i773_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0 (issue 1350: the summary member `progress`, `RunProgress` with `eventId` and `ageS`, the newest event of the run's session and
+/// its age) follows the 1.89.0 line, which release 5.72 published and which keeps its hash, and is the newest.
+#[test]
+fn i1350_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0 (issue 1354: the start member `checkWaitS`, the check member of a message, the outcome `check-taken` and `DirectSummary.check`)
+/// follows the 1.89.0 line, which keeps its hash, and is the newest.
+#[test]
+fn i1354_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
+}
+
+/// 1.90.0 (issue 1413: `deliveryProblem`, why the repository part of a delivered run failed, on the Run item, the run summary and the
+/// `delivery.ready` event) follows the 1.89.0 line, which keeps its hash, and is the newest.
+#[test]
+fn i1413_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
+    let v189: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.89.0").collect();
+    let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
+    assert_eq!(
+        (v189.len(), v190.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v189[0].1,
+        "a37b4feb37ec476ba078a74dead1508299fc57d9d6f4b08b5bdc1e4899427c82"
+    );
+    assert_ne!(v189[0].1, v190[0].1);
+    assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.90.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.90.0");
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.
@@ -3011,13 +3385,33 @@ fn i1247_the_newest_fixture_is_the_reader_types_of_the_fresh_export() {
 }
 
 /// The controls and features each row's agentd takes: message controls and the transcript from 1.38.0, so every row lists them; the
-/// version records of the end-of-run objects from 1.57.0.
+/// version records of the end-of-run objects from 1.57.0. Issue 1393: the row of 1.90.0 also takes the branch a message fetches.
 #[test]
 fn i1247_each_row_names_the_controls_and_features_its_agentd_takes() {
     use harness_protocol::image_rows::ROWS;
-    use harness_protocol::messages::{MESSAGE_NEXT_CONTROL, MESSAGE_NOW_CONTROL};
+    use harness_protocol::messages::{
+        MESSAGE_CHECK_CONTROL, MESSAGE_FETCH_BRANCH_CONTROL, MESSAGE_NEXT_CONTROL,
+        MESSAGE_NOW_CONTROL,
+    };
     use harness_protocol::transcript::TRANSCRIPT_FEATURE;
     for row in ROWS {
+        if row.protocol == "1.90.0" {
+            // Issue 1393's `message.fetch-branch` and issue 1354's `message.check`.
+            assert_eq!(
+                row.controls,
+                [
+                    MESSAGE_NEXT_CONTROL,
+                    MESSAGE_NOW_CONTROL,
+                    MESSAGE_FETCH_BRANCH_CONTROL,
+                    MESSAGE_CHECK_CONTROL
+                ],
+                "{}",
+                row.protocol
+            );
+            assert_eq!(row.features, [TRANSCRIPT_FEATURE], "{}", row.protocol);
+            assert!(row.output_pins, "{}", row.protocol);
+            continue;
+        }
         assert_eq!(
             row.controls,
             [MESSAGE_NEXT_CONTROL, MESSAGE_NOW_CONTROL],

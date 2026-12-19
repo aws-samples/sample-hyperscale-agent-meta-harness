@@ -141,6 +141,14 @@ fn operation_types(g: &mut SchemaGenerator, operation_id: &str) -> (Option<Schem
             Some(g.subschema_for::<crate::session_watch::WatchAckRequest>()),
             g.subschema_for::<crate::session_watch::WatchAckResponse>(),
         ),
+        "recordRiskDecision" => (
+            Some(g.subschema_for::<crate::risk_decision::RiskDecisionRequest>()),
+            g.subschema_for::<crate::risk_decision::RiskDecisionResponse>(),
+        ),
+        "getRiskCalibration" => (
+            None,
+            g.subschema_for::<crate::risk_decision::RiskCalibrationResponse>(),
+        ),
         "getEvents" => (None, g.subschema_for::<EventsPage>()),
         "listArtifacts" => (None, g.subschema_for::<ListArtifactsResponse>()),
         "createDownloadUrl" => (None, g.subschema_for::<DownloadUrlResponse>()),
@@ -234,6 +242,14 @@ fn parameters(route: &Route) -> Vec<Value> {
                 "name": crate::direct::DURING_UPDATE_QUERY, "in": "query", "required": false,
                 "description": "wait: a start that arrives while the stage is being updated waits in the stage's queue and starts after the update, in the order it arrived, in place of the 409 stage-updating.",
                 "schema": {"type": "string", "enum": [crate::direct::DURING_UPDATE_WAIT]}
+            }));
+        }
+        // Protocol 1.90.0 (issue 1336): the client reads the rule `base-ref`.
+        "checkDirectRun" => {
+            params.push(json!({
+                "name": crate::api::v1::CHECK_BASE_QUERY, "in": "query", "required": false,
+                "description": "1: the client reads the start-check rule base-ref. A check without it that would get a base-ref reason is answered 409 base-ref-needs-update (protocol 1.90.0 or later).",
+                "schema": {"type": "string", "enum": [crate::api::v1::CHECK_BASE_QUERY_VALUE]}
             }));
         }
         "listRuns" => {

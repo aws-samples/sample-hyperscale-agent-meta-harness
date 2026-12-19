@@ -330,11 +330,49 @@ pub fn predates_required_base_words() -> String {
     "this stage predates a pinned start commit, so it cannot start a run with --base <branch>@<commit>; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run with --base <branch> alone".to_string()
 }
 
+/// What `ham` says when the stage predates the scan of attached files (`--allow-attached-secrets`, the `allowAttachedSecrets` member, protocol
+/// 1.90.0, issue 1400): one sentence that names the option and `ham update`. Such a stage has no scan of the files of `--attach` to allow, so
+/// the request is not sent again without the member.
+pub fn predates_allow_attached_secrets_words() -> String {
+    "this stage predates the scan of attached files, so it cannot start a run with --allow-attached-secrets; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run without it".to_string()
+}
+
+/// What `ham` says when the stage predates test-account access:
+/// one sentence that names the option and `ham update`. Such a stage would start the run without the access it
+/// asked for, so the request is not sent again without the member.
+pub fn predates_test_account_words() -> String {
+    "this stage predates test-account access, so it cannot start a run with --test-account; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run without --test-account".to_string()
+}
+
 /// What `ham` says when the stage predates session watches (issue 1245, protocol 1.82.0): a start with `--session` (the `watchSession` member)
 /// and the ack route of `ham watch --session <name> --ack`. A stage that predates the member would start a run nobody watches, so the request
 /// is not sent again without the member.
 pub fn predates_session_watch_words() -> String {
     "this stage predates session watches, so it cannot register a run with --session or record an acknowledgment; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run without --session".to_string()
+}
+
+/// What `ham` says when the stage predates risk decisions: `ham risk record` and `ham risk calibration` on a stage
+/// that answers their routes with 404 `no such route`. One sentence that names the update of the stage; nothing was recorded.
+pub fn predates_risk_decisions_words() -> String {
+    "this stage predates risk decisions, so it cannot record a decision or count them; update the stage with setup.sh --update (or ham update; ask the person who runs the stage if that is not you); nothing was recorded".to_string()
+}
+
+/// The 404 of a stage that predates the routes of `ham risk` as the code `stage-predates-risk-decisions` with
+/// [`predates_risk_decisions_words`]; any other answer (another caller's run is a 404 with other words) stays as it is.
+fn risk_route_missing<T>(r: Result<T, ApiError>) -> Result<T, ApiError> {
+    match r {
+        Err(ApiError::Http { status: 404, error }) if error.message == "no such route" => {
+            Err(ApiError::Http {
+                status: 404,
+                error: WireError {
+                    code: "stage-predates-risk-decisions".into(),
+                    message: predates_risk_decisions_words(),
+                    request_id: error.request_id,
+                },
+            })
+        }
+        other => other,
+    }
 }
 
 /// What `ham` says when the stage does not serve ticket keys: a start with `--ref` (the `externalRef` member) on a stage that
@@ -888,6 +926,11 @@ impl<P: ControlPlane> Api<P> {
     ///
     /// And for a pinned start commit (issue 1365, the `requiredBaseSha` member of `--base <branch>@<commit>`): the code
     /// `stage-predates-required-base` and the words of [`predates_required_base_words`].
+    ///
+    /// And for the switch of the scan of attached files (issue 1400, the `allowAttachedSecrets` member of `--allow-attached-secrets`): the
+    /// code `stage-predates-allow-attached-secrets` and the words of [`predates_allow_attached_secrets_words`].
+    /// And for the ask for the stage's test-account access:
+    /// the code `stage-predates-test-account` and the words of [`predates_test_account_words`].
     pub async fn start_direct_run(
         &self,
         req: &StartDirectRunRequest,
@@ -1428,6 +1471,40 @@ impl<P: ControlPlane> Api<P> {
             }
             (other, _) => other,
         };
+        // Issue 1400: the switch of the scan of attached files, the `allowAttachedSecrets` member of `--allow-attached-secrets` (protocol
+        // 1.90.0). The request is not sent again without the member: a stage that predates it has no scan to allow.
+        let result = match (result, req.allow_attached_secrets) {
+            (Err(ApiError::Http { status: 400, error }), true)
+                if names_member(&error, &body, "allowAttachedSecrets") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-allow-attached-secrets".into(),
+                        message: predates_allow_attached_secrets_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issue 773: the ask for the stage's test-account access, the `testAccount` member (protocol 1.90.0). The request is not sent again
+        // without the member: a stage that predates it would start the run without the access it asked for.
+        let result = match (result, req.test_account == Some(true)) {
+            (Err(ApiError::Http { status: 400, error }), true)
+                if names_member(&error, &body, "testAccount") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-test-account".into(),
+                        message: predates_test_account_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
         // Issue 1245: the watch session of the run, the `watchSession` member (protocol 1.82.0). The request is not sent again without the
         // member: a stage that predates it would start a run that no watch of the session reports.
         let result = match (result, req.watch_session.is_some()) {
@@ -1936,6 +2013,47 @@ impl<P: ControlPlane> Api<P> {
         }
     }
 
+    /// `POST /v1/runs/{runId}/decision`: one reviewer's decision on the run's risk report. The `decisionId` of
+    /// `request` is the idempotency key: the same id with the same request is recorded once, so the call is retried like a read and every
+    /// retry sends the same body. A stage that predates the route is the code `stage-predates-risk-decisions`.
+    pub async fn record_risk_decision(
+        &self,
+        run_id: &str,
+        request: &harness_protocol::risk_decision::RiskDecisionRequest,
+    ) -> Result<harness_protocol::risk_decision::RiskDecisionResponse, ApiError> {
+        let body = serde_json::to_vec(request).map_err(|e| ApiError::Decode {
+            what: "RiskDecisionRequest".into(),
+            msg: e.to_string(),
+        })?;
+        risk_route_missing(
+            self.retried(
+                "RiskDecisionResponse",
+                "POST",
+                &format!("/v1/runs/{run_id}/decision"),
+                &json_headers(None),
+                &body,
+            )
+            .await,
+        )
+    }
+
+    /// `GET /v1/risk/calibration`: the counts of the caller's runs with a risk decision. A read, retried
+    /// like the others; a stage that predates the route is the code `stage-predates-risk-decisions`.
+    pub async fn risk_calibration(
+        &self,
+    ) -> Result<harness_protocol::risk_decision::RiskCalibrationResponse, ApiError> {
+        risk_route_missing(
+            self.retried(
+                "RiskCalibrationResponse",
+                "GET",
+                "/v1/risk/calibration",
+                &[],
+                &[],
+            )
+            .await,
+        )
+    }
+
     /// One page of one shard after the cursor (a single attempt). An event of a type this client has
     /// no name for (a newer harness wrote it) is left out and the cursor moves past it; see
     /// [`RawEventsPage::into_page`].
@@ -2239,7 +2357,8 @@ impl<P: ControlPlane> Api<P> {
 
     /// `POST /v1/direct/runs/check` (issue 1201): the body a start would send, and the stage's answer of every repository refusal that start would get.
     /// The stage writes nothing for it, so a retry is safe and no Idempotency-Key is sent. A stage of a release before the route answers 404
-    /// `not-found` "no such route" ([`check_route_missing`]).
+    /// `not-found` "no such route" ([`check_route_missing`]). Issue 1336: the query word `baseRef=1` (`api::v1::CHECK_BASE_QUERY`) says this
+    /// client reads the rule `base-ref` of a missing base branch.
     pub async fn check_direct_run(
         &self,
         req: &StartDirectRunRequest,
@@ -2251,7 +2370,11 @@ impl<P: ControlPlane> Api<P> {
         self.retried(
             "StartCheckResponse",
             "POST",
-            "/v1/direct/runs/check",
+            &format!(
+                "/v1/direct/runs/check?{}={}",
+                harness_protocol::api::v1::CHECK_BASE_QUERY,
+                harness_protocol::api::v1::CHECK_BASE_QUERY_VALUE
+            ),
             &json_headers(None),
             &body,
         )

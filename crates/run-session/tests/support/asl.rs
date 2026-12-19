@@ -1,8 +1,11 @@
 //! A small Amazon States Language walker for `statemachines/direct.asl.json`: Task (Lambda invoke, the asynchronous
-//! `InvocationType: Event` call and `waitForTaskToken`), Choice, Pass, Succeed and Fail, `Parameters`, `ResultSelector`,
+//! `InvocationType: Event` call and `waitForTaskToken`, whose timeout may be a `TimeoutSecondsPath`), Choice, Pass, Wait (`SecondsPath` only: the clock moves by the seconds
+//! through [`Lambdas::sleep`], whose default moves the fakes' clock, and each wait is recorded), Succeed and Fail, the Choice rules `IsPresent`, `BooleanEquals`,
+//! `NumericLessThanEquals` and `And`, `Parameters`, `ResultSelector`,
 //! `ResultPath` (a `null` one in a Task or in a Catch leaves the state as it was), `Retry` with attempt
-//! counting (no sleeping), `Catch`, `$$.Task.Token` and the one intrinsic function the definition uses,
-//! `States.JsonMerge`. It runs the real definition against in-process fakes of the four Lambdas, so a wrong path, a
+//! counting (no sleeping), `Catch`, `$$.Task.Token`, `$$.Execution.StartTime` ([`EXECUTION_START`]), the two intrinsic functions the definition uses,
+//! `States.JsonMerge` and `States.MathAdd`, and the Choice rules `IsPresent`, `BooleanEquals`, `NumericLessThan`, `And` and
+//! `TimestampGreaterThanEqualsPath` (with `$$.State.EnteredTime`, the fakes' clock). It runs the real definition against in-process fakes of the four Lambdas, so a wrong path, a
 //! missing key or a mistyped error name fails a test instead of a deployed run.
 //!
 //! Not a general interpreter: a state type or field it does not know is a panic, so the definition cannot grow past
@@ -19,6 +22,16 @@ pub const FUNCTIONS: [(&str, &str); 4] = [
     ("${BundleValidatorArn}", "bundle-validator"),
     ("${PackagerArn}", "packager"),
 ];
+
+/// The start time of every walked execution (`$$.Execution.StartTime`): the fakes' clock `T0`, 2026-09-21T14:13:20Z.
+pub const EXECUTION_START: &str = "2026-09-21T14:13:20.000Z";
+
+/// Issue 1395: the history events a Standard execution writes, as `crates/run-session/src/hold.rs` counts them: the execution's start
+/// and end (1 each); a Task state entered and exited (2) plus 3 for each attempt (scheduled, started, and succeeded or failed), and one
+/// more for each attempt of a `waitForTaskToken` state (its token was submitted); a Choice, Pass, Wait, Succeed or Fail state 2.
+pub const TASK_EVENTS: u64 = 2;
+pub const ATTEMPT_EVENTS: u64 = 3;
+pub const OTHER_STATE_EVENTS: u64 = 2;
 
 /// How a `waitForTaskToken` state ends after its Lambda returned.
 #[derive(Clone, Debug)]
@@ -41,6 +54,20 @@ pub trait Lambdas {
     }
     /// What happens to the task after `invoke` of a `waitForTaskToken` state returned (`token` is this attempt's).
     fn wait(&mut self, function: &str, token: &str) -> Wait;
+    /// Issue 1420: what ends a `waitForTaskToken` task whose timeout is the state's `TimeoutSecondsPath` (`seconds`, read from the state's
+    /// input), after its Lambda returned. The default is that no one sends the callback: the task waits its whole timeout, the clock
+    /// moves by it ([`Lambdas::sleep`]), and the task fails with `States.Timeout`.
+    fn wait_timed(&mut self, function: &str, token: &str, seconds: u64) -> Wait {
+        let _ = (function, token);
+        self.sleep(seconds);
+        Wait::Timeout
+    }
+    /// A Wait state of the machine (`Pause` of issue 1402, `PlanningWait` of issue 1395) sleeps `seconds`. The default moves the fakes'
+    /// clock by it and records it ([`super::fakes::sleep_in_machine`]); no Lambda runs and no time passes. A fake with a clock of its own
+    /// moves that one instead.
+    fn sleep(&mut self, seconds: u64) {
+        super::fakes::sleep_in_machine(seconds * 1000);
+    }
 }
 
 #[derive(Debug)]
@@ -54,9 +81,24 @@ pub struct Walked {
     pub retries: Vec<(String, u32)>,
     /// `(state, error name)` of every Catch that fired.
     pub caught: Vec<(String, String)>,
+    /// `(state, seconds)` of every Wait state entered, in order.
+    pub waits: Vec<(String, u64)>,
+    /// Issue 1420: the pause each decision of `NextSlice` to go on asked for (`$.loop.pauseS` as `SliceChoice` is entered from
+    /// `NextSlice`), in order, 0 for none. The machine waits a pause through `PauseCheck` (inside its Lambda) and the Wait state
+    /// `Pause`, so one pause is no longer one entry of [`Walked::waits`].
+    pub pauses: Vec<u64>,
     /// `(Error, Cause)` of the Fail state the execution ended in; `None` for an execution that ended in a Succeed state or at
     /// a state with `End`.
     pub failed: Option<(String, String)>,
+    /// Issue 1395: the history events the walk wrote, counted as [`TASK_EVENTS`], [`ATTEMPT_EVENTS`] and [`OTHER_STATE_EVENTS`] say.
+    pub events: u64,
+}
+
+impl Walked {
+    /// Issue 1395: the seconds each Wait state slept, in order, without the state names of [`Walked::waits`].
+    pub fn wait_seconds(&self) -> Vec<u64> {
+        self.waits.iter().map(|(_, s)| *s).collect()
+    }
 }
 
 pub fn definition(path: &str) -> Value {
@@ -121,6 +163,9 @@ struct Ctx<'a> {
 }
 
 fn resolve(path: &str, cx: &Ctx<'_>) -> Value {
+    if path == "$$.Execution.StartTime" {
+        return json!(EXECUTION_START);
+    }
     if path == "$$.Task.Token" {
         return json!(
             cx.token
@@ -133,6 +178,22 @@ fn resolve(path: &str, cx: &Ctx<'_>) -> Value {
 }
 
 fn intrinsic(expr: &str, cx: &Ctx<'_>) -> Value {
+    // Issue 1395 part two: `States.MathAdd(<path>, <integer>)`, whose path must select an integer (Step Functions fails the execution
+    // otherwise, so the walker panics).
+    if let Some(inner) = expr
+        .strip_prefix("States.MathAdd(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let args: Vec<&str> = inner.split(',').map(str::trim).collect();
+        assert_eq!(args.len(), 2, "{expr}");
+        let a = resolve(args[0], cx)
+            .as_i64()
+            .unwrap_or_else(|| panic!("{expr}: {} selects no integer", args[0]));
+        let b: i64 = args[1]
+            .parse()
+            .unwrap_or_else(|_| panic!("{expr}: {}", args[1]));
+        return json!(a + b);
+    }
     let inner = expr
         .strip_prefix("States.JsonMerge(")
         .and_then(|s| s.strip_suffix(')'))
@@ -178,14 +239,63 @@ fn evaluate(template: &Value, cx: &Ctx<'_>) -> Value {
     }
 }
 
+/// `$$.State.EnteredTime` of the state the walk is in: the fakes' clock, as Step Functions writes it (milliseconds, `Z`).
+fn entered_time() -> String {
+    let ms = super::fakes::clock_ms();
+    let secs = i64::try_from(ms / 1000).unwrap();
+    let whole = harness_protocol::common::rfc3339_of_unix(secs);
+    format!("{}.{:03}Z", whole.trim_end_matches('Z'), ms % 1000)
+}
+
+/// A timestamp of a Choice rule as Unix milliseconds (`YYYY-MM-DDTHH:MM:SS[.fff]Z`); a value that is none compares false.
+fn timestamp_ms(v: &Value) -> Option<u64> {
+    let t = v.as_str()?;
+    let secs = harness_protocol::common::parse_utc_unix(&format!("{}Z", t.get(..19)?))?;
+    let frac = t
+        .get(19..)
+        .and_then(|f| f.strip_prefix('.'))
+        .map_or(0, |f| {
+            let digits: String = f.chars().take_while(char::is_ascii_digit).take(3).collect();
+            format!("{digits:0<3}").parse::<u64>().unwrap_or(0)
+        });
+    Some(u64::try_from(secs).ok()? * 1000 + frac)
+}
+
 fn choice(rule: &Value, state: &Value) -> bool {
+    // Issue 1395 part two: `And` of rules, evaluated in order (a later rule is not evaluated once one is false, as Step Functions does,
+    // so an `IsPresent` first keeps a missing path from failing the execution).
+    if let Some(all) = rule.get("And").and_then(Value::as_array) {
+        return all.iter().all(|r| choice(r, state));
+    }
     let var = rule["Variable"].as_str().unwrap();
-    let found = get(state, var);
+    let entered;
+    let found = if var == "$$.State.EnteredTime" {
+        entered = json!(entered_time());
+        Some(&entered)
+    } else {
+        get(state, var)
+    };
+    if let Some(bound) = rule.get("NumericLessThanEquals").and_then(Value::as_f64) {
+        return found.and_then(Value::as_f64).is_some_and(|v| v <= bound);
+    }
     if let Some(want) = rule.get("IsPresent").and_then(Value::as_bool) {
         return found.is_some() == want;
     }
     if let Some(want) = rule.get("BooleanEquals").and_then(Value::as_bool) {
         return found.and_then(Value::as_bool) == Some(want);
+    }
+    // A comparison over a path that is not there fails the execution in Step Functions (States.Runtime): the walker panics.
+    let value = || found.unwrap_or_else(|| panic!("the path {var} does not exist in {state}"));
+    if let Some(bound) = rule.get("NumericLessThan").and_then(Value::as_f64) {
+        return value().as_f64().is_some_and(|v| v < bound);
+    }
+    if let Some(path) = rule
+        .get("TimestampGreaterThanEqualsPath")
+        .and_then(Value::as_str)
+    {
+        let other =
+            get(state, path).unwrap_or_else(|| panic!("the path {path} does not exist in {state}"));
+        return matches!((timestamp_ms(value()), timestamp_ms(other)), (Some(a), Some(b)) if a >= b);
     }
     panic!("unsupported Choice rule {rule}");
 }
@@ -208,10 +318,29 @@ pub fn walk(def: &Value, input: Value, lambdas: &mut dyn Lambdas) -> Walked {
     let mut entered = Vec::new();
     let mut retries: BTreeMap<String, u32> = BTreeMap::new();
     let mut caught = Vec::new();
+    let mut waits = Vec::new();
+    let mut pauses = Vec::new();
     let mut failed = None;
     let mut token_n = 0u32;
+    // The execution's start; its end is added after the walk.
+    let mut events = 1u64;
     for _ in 0..4_000 {
         let st = &states[&name];
+        if name == "SliceChoice"
+            && trace.last().map(String::as_str) == Some("NextSlice")
+            && get(&state, "$.loop.continue").and_then(Value::as_bool) == Some(true)
+        {
+            pauses.push(
+                get(&state, "$.loop.pauseS")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
+        }
+        events += if st["Type"] == "Task" {
+            TASK_EVENTS
+        } else {
+            OTHER_STATE_EVENTS
+        };
         trace.push(name.clone());
         entered.push((name.clone(), state.clone()));
         match st["Type"].as_str().unwrap() {
@@ -248,6 +377,21 @@ pub fn walk(def: &Value, input: Value, lambdas: &mut dyn Lambdas) -> Walked {
                     None => break,
                 }
             }
+            // A Wait state with `SecondsPath` (the one form the definition uses: `Pause` of issue 1402, `PlanningWait` of issue 1395), which
+            // must select a non-negative integer; the state passes its input on unchanged.
+            "Wait" => {
+                let path = st["SecondsPath"].as_str().unwrap_or_else(|| {
+                    panic!("{name}: this walker reads a Wait state's SecondsPath only")
+                });
+                let seconds = get(&state, path)
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| {
+                        panic!("{name}: {path} is no whole number of seconds in {state}")
+                    });
+                waits.push((name.clone(), seconds));
+                lambdas.sleep(seconds);
+                name = st["Next"].as_str().unwrap().to_string();
+            }
             "Succeed" => break,
             "Fail" => {
                 // `Error` and `Cause` are text, or `ErrorPath` and `CausePath` name where the state holds them.
@@ -271,6 +415,7 @@ pub fn walk(def: &Value, input: Value, lambdas: &mut dyn Lambdas) -> Walked {
                     .ends_with("invoke.waitForTaskToken");
                 let mut attempts: BTreeMap<usize, u32> = BTreeMap::new();
                 let outcome: Result<Value, (String, String)> = loop {
+                    events += ATTEMPT_EVENTS + u64::from(wait_for_token);
                     token_n += 1;
                     let token = format!("token-{token_n}");
                     let cx = Ctx {
@@ -296,7 +441,17 @@ pub fn walk(def: &Value, input: Value, lambdas: &mut dyn Lambdas) -> Walked {
                             .map(|p| json!({"Payload": p, "StatusCode": 200}))
                     };
                     if wait_for_token && result.is_ok() {
-                        result = match lambdas.wait(&function, &token) {
+                        // Issue 1420: a callback task whose timeout the state's input names (the pause of `PauseCheck`).
+                        let timed = st.get("TimeoutSecondsPath").and_then(Value::as_str).map(|p| {
+                            get(&state, p).and_then(Value::as_u64).unwrap_or_else(|| {
+                                panic!("{name}: TimeoutSecondsPath {p} is no whole number of seconds in {state}")
+                            })
+                        });
+                        let ended = match timed {
+                            Some(seconds) => lambdas.wait_timed(&function, &token, seconds),
+                            None => lambdas.wait(&function, &token),
+                        };
+                        result = match ended {
                             Wait::Success(v) => Ok(v),
                             Wait::HeartbeatTimeout => {
                                 Err(("States.HeartbeatTimeout".into(), "heartbeat".into()))
@@ -384,6 +539,9 @@ pub fn walk(def: &Value, input: Value, lambdas: &mut dyn Lambdas) -> Walked {
         entered,
         retries: retries.into_iter().collect(),
         caught,
+        waits,
+        pauses,
         failed,
+        events: events + 1,
     }
 }

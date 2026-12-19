@@ -303,10 +303,9 @@ async fn d1325bfix_a_message_of_session_1_is_neither_settled_nor_named_at_a_clos
     r.hook.close().await;
     assert!(not_read(&r).is_empty(), "{:?}", r.log.lines());
     assert!(
-        !r.log
-            .lines()
-            .iter()
-            .any(|l| l.contains("message m1: the engine began a run after it took the message")),
+        !r.log.lines().iter().any(|l| l.contains(
+            "message m1: a run of the engine that carried this message by its id ended completed"
+        )),
         "{:?}",
         r.log.lines()
     );

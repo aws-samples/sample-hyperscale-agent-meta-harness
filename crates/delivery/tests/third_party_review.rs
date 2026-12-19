@@ -46,6 +46,7 @@ async fn a_stored_archive_that_lacks_a_file_its_manifest_lists_cannot_be_checked
             path: (*p).to_string(),
             sha256: sha(body.as_bytes()),
             bytes: body.len() as u64,
+            norm_sha256: None,
         })
         .collect();
     w.v.blobs
@@ -84,6 +85,7 @@ async fn a_stored_archive_with_a_file_its_manifest_does_not_list_cannot_be_check
         path: "a.js".to_string(),
         sha256: sha(a.as_bytes()),
         bytes: a.len() as u64,
+        norm_sha256: None,
     }];
     w.v.blobs
         .insert(&rs3::manifest_key(RUN, "i-0002"), m.canonical_bytes());
@@ -113,6 +115,7 @@ async fn a_stored_archive_that_holds_one_file_twice_cannot_be_checked() {
         path: "a.js".to_string(),
         sha256: sha(a.as_bytes()),
         bytes: a.len() as u64,
+        norm_sha256: None,
     }];
     w.v.blobs
         .insert(&rs3::manifest_key(RUN, "i-0002"), m.canonical_bytes());

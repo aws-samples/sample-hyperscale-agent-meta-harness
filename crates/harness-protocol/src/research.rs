@@ -660,7 +660,7 @@ pub struct ItemRef {
     pub kind: ItemKind,
     pub origin: String,
     pub manifest_key: String,
-    /// SHA-256 of the manifest's canonical bytes ([`ItemManifest::sha256`]): the item's index hash.
+    /// SHA-256 of the manifest's canonical bytes without the files' `normSha256` ([`ItemManifest::sha256`]): the item's index hash.
     pub manifest_sha256: String,
     pub body_key: String,
     pub body_sha256: String,
@@ -830,6 +830,11 @@ pub struct ManifestFile {
     pub path: String,
     pub sha256: String,
     pub bytes: u64,
+    /// Protocol 1.90.0: SHA-256 of the file's normalised bytes (`research_copy::normalised_sha256_hex`), lower-case hex, for
+    /// every kept file; the copy rule reads it instead of unpacking the stored archive, and agentd checks it against the bytes it unpacks.
+    /// Absent in a manifest written before 1.90.0, and left out then. It is no part of the item's index hash ([`ItemManifest::sha256`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub norm_sha256: Option<String>,
 }
 
 /// One entry of a repository archive that was not kept, with the rule that dropped it.
@@ -849,7 +854,8 @@ pub struct ItemCaps {
 }
 
 /// The immutable manifest the route writes last for each stored item (`items/<id>/manifest.json`); its presence is the commit. The
-/// SHA-256 of its canonical bytes is the item's index hash, so an index row can be checked against the route's own record.
+/// SHA-256 of its canonical bytes without the files' `normSha256` is the item's index hash, so an index row can be checked against the
+/// route's own record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemManifest {
@@ -895,9 +901,15 @@ impl ItemManifest {
         serde_json::to_vec(&crate::export::canonical(&value)).unwrap_or_default()
     }
 
-    /// Lower-case hex SHA-256 of [`Self::canonical_bytes`].
+    /// Lower-case hex SHA-256 of [`Self::canonical_bytes`] of the manifest with no file's `normSha256`: a manifest written
+    /// before 1.90.0 hashes as it did, and a worker of 1.89.0, which reads a manifest without the member it does not know, computes the
+    /// hash the route wrote in its answer.
     pub fn sha256(&self) -> String {
-        Sha256::digest(self.canonical_bytes())
+        let mut bare = self.clone();
+        for f in &mut bare.files {
+            f.norm_sha256 = None;
+        }
+        Sha256::digest(bare.canonical_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
@@ -966,6 +978,11 @@ impl ItemManifest {
             }
             if !is_lower_hex(&f.sha256, 64) {
                 return bad("a file sha256 is not 64 lower-case hex characters");
+            }
+            if let Some(n) = &f.norm_sha256
+                && !is_lower_hex(n, 64)
+            {
+                return bad("a file normSha256 is not 64 lower-case hex characters");
             }
         }
         if self

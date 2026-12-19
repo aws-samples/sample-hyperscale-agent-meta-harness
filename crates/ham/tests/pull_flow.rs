@@ -29,11 +29,11 @@ fn zip_with(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
     w.finish().unwrap().into_inner()
 }
 
-fn write_zip(label: &str, entries: &[(&str, Vec<u8>)]) -> PathBuf {
+fn write_zip(label: &str, entries: &[(&str, Vec<u8>)]) -> support::Held {
     let dir = support::scratch(label);
     let path = dir.join("delivered.zip");
     std::fs::write(&path, zip_with(entries)).unwrap();
-    path
+    dir.hold(path)
 }
 
 /// `evidence/direct.json` as run-session writes it: its own members and agentd's summary under `summary`.
@@ -108,7 +108,7 @@ fn a_record_that_is_not_json_is_too_large_or_holds_another_word_gives_nothing() 
 // ---- the binary ---------------------------------------------------------------------------------------------------------------
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
     downloads: PathBuf,
 }
 

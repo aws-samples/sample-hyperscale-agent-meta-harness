@@ -15,6 +15,7 @@
 //! | `context.compaction`, `context.compaction_trigger` | `settings.compaction` of `providers.json` | `config::emit` through [`CompactionBlock`] |
 //! | `context.window_tokens` | `settings.contextWindow` of `providers.json`, capped at the smallest route window | `config::emit` through [`CompactionBlock`] |
 //! | `tools.disable` | the union with the stage's list in the locked `global-settings.json` | [`UserSettings::disabled_tools`], `direct::lock_global_settings` |
+//! | `harness_tools.enabled` | the tool server is left out of the run | `direct::tools::ToolsHook` |
 //!
 //! [`read_back`] proves, before the first model call, that the argument, the variable and the two files hold what the settings call for. It proves
 //! that agentd wrote them. That the engine accepted them is proven by the probe records of the key table (the admission rule), and the engine's own
@@ -243,6 +244,13 @@ impl CompactionBlock {
 }
 
 // ---- the settings -----------------------------------------------------------------------------------------------------------------------
+
+/// Whether the user's engine file switched the harness's tool server off for the run. The key takes
+/// `false` only, so only the stage turns the layer on. Call it on a member that passed `check_engine_config`; the tool module
+/// (`direct::tools::ToolsHook`) reads it, and nothing of it is placed in an engine file.
+pub fn harness_tools_off(cfg: &EngineConfig) -> bool {
+    cfg.get("harness_tools.enabled") == Some(&Value::Bool(false))
+}
 
 /// The user's settings for one run. `Default` is a run with none: nothing is placed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -139,6 +139,8 @@ async fn i1240_a_slice_that_hands_over_records_nothing() {
         brief: None,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     let s = run_with(&d, |wt| write(wt, ".ham/lifecycle/LOG.md", GREEN_LOG)).await;
     // TRIGGER PRESENT: the slice ended on its deadline and hands the run over.

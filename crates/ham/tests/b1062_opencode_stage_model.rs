@@ -213,6 +213,7 @@ async fn follow_up_model(engine: Option<&str>, models: StageModels, label: &str)
         head: None,
         engine: engine.map(str::to_string),
         stage_models: models,
+        start_inputs: None,
     };
     match perform_with_env(&Api::new(plane.clone()), job, &env).await {
         Done::FollowUpStarted { result, .. } => assert_eq!(result, Ok(NEW.to_string())),

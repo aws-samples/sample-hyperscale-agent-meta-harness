@@ -12,7 +12,7 @@ use crate::support;
 use delivery::gateway::GatewayRequest;
 use delivery::packager::PackageRequest;
 use delivery::validator::ValidateRequest;
-use harness_protocol::direct::{DirectOutcome, banned_claim_word};
+use harness_protocol::direct::{DirectOutcome, SESSION_LOST_AFTER_S, banned_claim_word};
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::target::RunTarget;
 use run_session::lambda::serve_event;
@@ -149,6 +149,12 @@ impl Lambdas for World {
                         self.pr_refusal.clone().unwrap_or_default(),
                     )),
                     GatewayRequest::PushPr(_) => Ok(json!({"url": PR})),
+                    // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
+                    GatewayRequest::BaseExists(_)
+                    | GatewayRequest::FetchBranch(_)
+                    | GatewayRequest::StageMessageBranch(_) => {
+                        panic!("the run machine invokes no base-exists or fetch-branch")
+                    }
                 }
             }
             "bundle-validator" => {
@@ -225,6 +231,9 @@ impl Lambdas for World {
                 Wait::Success(turn_output(true))
             }
             Ending::Lost(snapshot) => {
+                // The state machine reports a lost session once its heartbeat has been missing for the silence of the rule, and a minute.
+                self.mem
+                    .set_now_ms(self.mem.now_ms() + (SESSION_LOST_AFTER_S + 60) * 1000);
                 if snapshot {
                     self.mem
                         .put_snapshot_t(n, "3333333333333333333333333333333333333333");
@@ -244,6 +253,8 @@ impl Lambdas for World {
                 Wait::Timeout
             }
             Ending::MissedHeartbeat(snapshot) => {
+                self.mem
+                    .set_now_ms(self.mem.now_ms() + (SESSION_LOST_AFTER_S + 60) * 1000);
                 if snapshot {
                     self.mem
                         .put_snapshot_t(n, "3333333333333333333333333333333333333333");
@@ -261,6 +272,19 @@ fn input() -> Value {
 fn seeded(target: RunTarget) -> Mem {
     let mem = Mem::default();
     mem.seed(target, "Add percent_change(a, b) with tests", MODEL);
+    mem
+}
+
+/// Issue 1402: a run of 3,600 s, which has time for a new session after its first and its second lost session and none after the third.
+/// No count of lost sessions ends a run, so the tests of the end of a run that lost its sessions give it this total time.
+fn seeded_for_three_sessions(target: RunTarget) -> Mem {
+    let mem = Mem::default();
+    mem.seed_with_members(
+        target,
+        "Add percent_change(a, b) with tests",
+        MODEL,
+        json!({"maxRunS": 3_600}),
+    );
     mem
 }
 
@@ -302,10 +326,12 @@ async fn a_reported_done_run_with_a_pull_request_completes_with_the_label() {
     assert_eq!(mem.run().status, GoalStatus::Complete);
     // Issue 1368: the service's word that session 1 ended (`run.waiting`, kind `session-ended`, reason `engine-stop`). The clock of this
     // walk does not move, so the event shares the millisecond of the start's two events and its id sorts between them by its hash.
+    // Issue 1350: so does the word that the delivered head is stored (`run.waiting`, kind `artifact-ready`) at the plan's millisecond.
     assert_eq!(
         mem.event_types(),
         [
             "goal.status",
+            "run.waiting",
             "run.waiting",
             "session.started",
             "goal.status",
@@ -318,7 +344,7 @@ async fn a_reported_done_run_with_a_pull_request_completes_with_the_label() {
     let ended = mem
         .events()
         .into_iter()
-        .find(|(t, _)| t == "run.waiting")
+        .find(|(t, v)| t == "run.waiting" && v["kind"] != "artifact-ready")
         .unwrap()
         .1;
     assert_eq!(ended["kind"], "session-ended", "{ended}");
@@ -389,8 +415,9 @@ async fn a_new_repository_is_created_before_it_is_staged() {
 }
 
 /// The states a run walks to the end of its third lost session in a row: each lost session is replayed (`NextSlice` decides, `SliceChoice` sends the run
-/// through `ResetSession` to `StartSession` again) until the third, and then the run goes on to `Plan`. A session that left no
-/// result passes `HasResult` and `Recover` on its way to `NextSlice`.
+/// through `Pause`, which waits nothing after an invoked session (issue 1402), and `ResetSession` to `StartSession` again) while the run has time left, and the run of [`seeded_for_three_sessions`] has none after the
+/// third (issue 1402: no count ends a run), so it goes on to `Plan`. A session that left no result passes `HasResult` and `Recover` on
+/// its way to `NextSlice`.
 fn three_lost_sessions() -> Vec<&'static str> {
     let mut want = vec!["Name", "Prepare", "NeedsRepo", "StageRepo", "Init"];
     for _ in 0..2 {
@@ -400,6 +427,7 @@ fn three_lost_sessions() -> Vec<&'static str> {
             "Recover",
             "NextSlice",
             "SliceChoice",
+            "Pause",
             "ResetSession",
         ]);
     }
@@ -416,7 +444,7 @@ fn three_lost_sessions() -> Vec<&'static str> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_session_with_a_snapshot_still_delivers() {
-    let mem = seeded(repo_target());
+    let mem = seeded_for_three_sessions(repo_target());
     let mut w = World::new(&mem, Ending::Lost(true));
     let out = walk(&direct_definition(), input(), &mut w);
     // Each of the three sessions is lost; the third ends the run, and the snapshot it saved is what is delivered.
@@ -462,7 +490,7 @@ async fn a_timed_out_session_delivers_what_it_saved_with_the_timeout_label() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missed_heartbeat_named_states_timeout_delivers_the_snapshot_as_a_lost_session() {
-    let mem = seeded(repo_target());
+    let mem = seeded_for_three_sessions(repo_target());
     let mut w = World::new(&mem, Ending::MissedHeartbeat(true));
     let out = walk(&direct_definition(), input(), &mut w);
     assert_eq!(out.caught[0].1, "States.Timeout");
@@ -500,7 +528,7 @@ async fn a_missed_heartbeat_named_states_timeout_delivers_the_snapshot_as_a_lost
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missed_heartbeat_with_nothing_saved_ends_blocked_as_a_lost_session() {
-    let mem = seeded(repo_target());
+    let mem = seeded_for_three_sessions(repo_target());
     let mut w = World::new(&mem, Ending::MissedHeartbeat(false));
     let out = walk(&direct_definition(), input(), &mut w);
     assert_eq!(out.trace.last().unwrap(), "Blocked");
@@ -521,7 +549,7 @@ async fn a_missed_heartbeat_with_nothing_saved_ends_blocked_as_a_lost_session() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_session_with_nothing_saved_ends_blocked() {
-    let mem = seeded(repo_target());
+    let mem = seeded_for_three_sessions(repo_target());
     let mut w = World::new(&mem, Ending::Lost(false));
     let out = walk(&direct_definition(), input(), &mut w);
     let mut want = three_lost_sessions();

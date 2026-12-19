@@ -324,9 +324,11 @@ async fn decide_at(slice: u32, error: &str, message: &str, invoked: bool) -> (Me
     (mem, out)
 }
 
-/// Only the invocation check's own refusal of a start that was never invoked is a refused start. The same words on a session that was
-/// invoked, another error name with those words, and other words of the same error name keep the path of a lost session: one session is
-/// counted as lost and the run goes on. A later slice keeps that path too.
+/// Only the invocation check's own refusal of a start that was never invoked is a refused start by the rule of issue 1404. The same words on a
+/// session that was invoked and another error name with those words keep the path of a lost session: one session is counted as lost and the
+/// run goes on. Since issue 1402 every other `RunSessionInvalid` start that was never invoked is a refused start too
+/// (`slices::never_invoked_refusal`, after the check of issue 1404): other words of that error name, the words without their prefix and a
+/// later slice end the run at once.
 #[tokio::test]
 async fn i1404_every_other_failure_of_the_first_start_keeps_the_lost_session_path() {
     for (what, error, message, invoked) in [
@@ -342,18 +344,6 @@ async fn i1404_every_other_failure_of_the_first_start_keeps_the_lost_session_pat
             MODEL_ID_REFUSAL,
             false,
         ),
-        (
-            "other words",
-            "RunSessionInvalid",
-            "no worker runtime is deployed",
-            false,
-        ),
-        (
-            "the words without their prefix",
-            "RunSessionInvalid",
-            "model.id must be [A-Za-z0-9._:-]+",
-            false,
-        ),
     ] {
         let (mem, out) = decide(error, message, invoked).await;
         assert_eq!(out["lost"], json!(1), "{what}: {out}");
@@ -363,18 +353,26 @@ async fn i1404_every_other_failure_of_the_first_start_keeps_the_lost_session_pat
             "{what}: {end}"
         );
     }
-    // A later slice whose start the invocation check refused keeps the path of a lost session: its invocation is built from its own plan.
-    let (mem, out) = decide_at(2, "RunSessionInvalid", MODEL_ID_REFUSAL, false).await;
-    assert_eq!(out["lost"], json!(1), "a later slice: {out}");
-    let end: Value = serde_json::from_slice(
-        &mem.blob(&format!("runs/{RUN}/slices/2-end.json"))
-            .expect("the end record of slice 2"),
-    )
-    .unwrap();
-    assert!(
-        end.get("refusedStart").is_none_or(|v| v == &json!(false)),
-        "a later slice: {end}"
-    );
+    // Issue 1402: other words of the error name, the words without their prefix and a later slice, each never invoked, are refused starts
+    // by the rule of issue 1402, which follows the check of issue 1404: no session is counted as lost and the end record says so.
+    for (what, message, slice) in [
+        ("other words", "no worker runtime is deployed", 1),
+        (
+            "the words without their prefix",
+            "model.id must be [A-Za-z0-9._:-]+",
+            1,
+        ),
+        ("a later slice", MODEL_ID_REFUSAL, 2),
+    ] {
+        let (mem, out) = decide_at(slice, "RunSessionInvalid", message, false).await;
+        assert_eq!(out["lost"], json!(0), "{what}: {out}");
+        let end: Value = serde_json::from_slice(
+            &mem.blob(&format!("runs/{RUN}/slices/{slice}-end.json"))
+                .expect("the end record of the slice"),
+        )
+        .unwrap();
+        assert_eq!(end["refusedStart"], json!(true), "{what}: {end}");
+    }
     // The control: the same start with the refusal's own words is a refused start.
     let (mem, out) = decide("RunSessionInvalid", MODEL_ID_REFUSAL, false).await;
     assert_eq!(out["lost"], json!(0), "{out}");

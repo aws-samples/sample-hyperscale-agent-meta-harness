@@ -7,7 +7,7 @@
 //! large or not JSON, a record with no flow or with a word this build does not know, or a zip that cannot be read gives nothing.
 
 use crate::pull::Pulled;
-use ham_core::head::flow_in_evidence;
+use ham_core::head::{check_in_evidence, flow_in_evidence};
 use ham_core::render::{FLOW_LABEL, FinalCard};
 use harness_protocol::direct::DirectFlow;
 use harness_protocol::store::ArtifactKind;
@@ -26,6 +26,18 @@ fn is_evidence_entry(name: &str) -> bool {
 /// The flow `evidence/direct.json` of the delivered zip at `path` records; `None` when the zip has no such entry, it cannot be read, or it
 /// records no flow.
 pub fn flow_of_zip(path: &Path) -> Option<DirectFlow> {
+    flow_in_evidence(&evidence_of_zip(path)?)
+}
+
+/// Issue 1354: the line of the check `evidence/direct.json` of the delivered zip at `path` records ([`ham_core::notice::check_summary_line`]);
+/// `None` when the zip has no such entry, it cannot be read, or the run was started without `--check-wait`.
+pub fn check_line_of_zip(path: &Path) -> Option<String> {
+    check_in_evidence(&evidence_of_zip(path)?).map(|c| ham_core::notice::check_summary_line(&c))
+}
+
+/// `evidence/direct.json` of the delivered zip at `path`, parsed; `None` when the zip has no such entry, it is too large or not JSON, or the
+/// zip cannot be read.
+fn evidence_of_zip(path: &Path) -> Option<serde_json::Value> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
     let name = (0..zip.len()).find_map(|i| {
@@ -45,8 +57,7 @@ pub fn flow_of_zip(path: &Path) -> Option<DirectFlow> {
     if u64::try_from(body.len()).ok()? > MAX_EVIDENCE_BYTES {
         return None;
     }
-    let evidence: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    flow_in_evidence(&evidence)
+    serde_json::from_slice(&body).ok()
 }
 
 /// The `Flow` row of the card: a fixed label and the word.
@@ -70,10 +81,20 @@ pub fn with_flow_of(card: FinalCard, flow: Option<DirectFlow>) -> FinalCard {
     }
 }
 
-/// `card` with the `Flow` row of the zip `pulled` names, when it is the delivered zip and records one. Reads the zip once: a caller that
-/// draws the card again and again keeps the row instead (the terminal app).
+/// Issue 1354: the line of the check of the zip `pulled` names, when it is the delivered zip and records one.
+pub fn check_line_of_pulled(pulled: &Pulled) -> Option<String> {
+    (pulled.artifact.kind == ArtifactKind::Zip)
+        .then(|| check_line_of_zip(&pulled.path))
+        .flatten()
+}
+
+/// `card` with the `Flow` row of the zip `pulled` names, when it is the delivered zip and records one, and (issue 1354) its `Check` row. A
+/// caller that draws the card again and again keeps the rows instead (the terminal app).
 pub fn with_flow(card: FinalCard, pulled: Option<&Pulled>) -> FinalCard {
-    with_flow_of(card, pulled.and_then(flow_of_pulled))
+    FinalCard {
+        check: pulled.and_then(check_line_of_pulled),
+        ..with_flow_of(card, pulled.and_then(flow_of_pulled))
+    }
 }
 
 /// The word of the `Flow` row of the zip at `path`, for a caller that keeps it (the terminal app).

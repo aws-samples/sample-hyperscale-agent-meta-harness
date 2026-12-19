@@ -11,7 +11,8 @@ and the repository question present and absent. A typed `--client-only` does not
 
 Golden transcripts: `--help`, a client-only dry run, a client-only install and a failed check are run with the default names and compared byte for byte with the files in
 `fixtures/setup/golden/`. A change to a message is then a change to one of those files, made on purpose. Set `HAMH_WRITE_GOLDEN=1` to write the files instead of comparing.
-The temporary folder of the run is written as `<TMP>` and the earlier command name as `<earlier command>`.
+The temporary folder of the run is written as `<TMP>` and the earlier command name as `<earlier command>`. The machine of the host (`uname -m`, read as `os.uname().machine`)
+is written as `<machine>` in the platform line only (`ok    platform Linux <machine>`), so one golden file holds on aarch64 and x86_64.
 
 Run with:
   $HAMH_PYTHON -m unittest discover -s scripts/tests -p test_setup_messages.py
@@ -34,12 +35,25 @@ ENDPOINT = "https://abc123.execute-api.us-east-1.amazonaws.com/direct"
 
 
 EARLIER_COMMAND = "cah"  # COMPAT-CAH: the earlier command name, which the install transcripts print (the golden files carry a placeholder instead)
+PLATFORM_PREFIX = "ok    platform "  # the line `setup.sh` prints with `uname -s` and `uname -m`
+MACHINE_PLACEHOLDER = "<machine>"  # the host's `uname -m` in that line (issue 1434: aarch64 and x86_64 hosts give one golden text)
+
+
+def machine_placeholder(text: str, machine: str) -> str:
+    """`text` with `machine` written as the placeholder in the platform line (`ok    platform <os> <machine>`) only; every other line is kept as it is."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        words = line[len(PLATFORM_PREFIX):].split(" ") if line.startswith(PLATFORM_PREFIX) else []
+        if len(words) == 2 and words[1] == machine:
+            lines[i] = PLATFORM_PREFIX + words[0] + " " + MACHINE_PLACEHOLDER
+    return "\n".join(lines)
 
 
 class GoldenBase(SetupBase):
     def normalized(self, p) -> str:
         text = f"exit {p.returncode}\n--- stdout\n{p.stdout}--- stderr\n{p.stderr}"
-        return text.replace(str(self.tmp), "<TMP>").replace(EARLIER_COMMAND, "<earlier command>")
+        text = text.replace(str(self.tmp), "<TMP>").replace(EARLIER_COMMAND, "<earlier command>")
+        return machine_placeholder(text, os.uname().machine)
 
     def assert_golden(self, name: str, text: str) -> None:
         path = GOLDEN / name

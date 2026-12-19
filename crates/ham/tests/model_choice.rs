@@ -19,7 +19,7 @@ const SOL: &str = "us.openai.gpt-6.1-sol";
 const ASTRA: &str = "us.openai.gpt-6-astra";
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
 }
 
 impl Home {

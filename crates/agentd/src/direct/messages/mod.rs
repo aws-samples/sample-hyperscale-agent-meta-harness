@@ -40,13 +40,17 @@
 //!   the reap cannot vouch that the engine's processes are gone the run stops instead of sending a prompt beside them. One answer of
 //!   that shape is expected and trips nothing: the answer to a message this module voted while another module said the engine
 //!   works by itself (`TurnEnd.engine_working`: the goal plugin's follow-up rounds). The engine takes that message behind the round it
-//!   is working on, and the engine is kept. The module remembers such a message until the engine has begun a run after it took the
-//!   message (the observer's log of the engine's runs counts them). When no module says the engine works any more and no run began
-//!   since, the round the message arrived in was the engine's last and the engine cannot have read the message: it goes out once
-//!   more, as an ordinary prompt to the idle engine, and is the same delivery for the control plane and for the record of the run.
-//!   The engine's runs are counted when such a message's prompt goes out (issue 1325), so a run the engine began for it before it
-//!   answered counts as the message's own. When the run ends with such a message still remembered (another module's stop, such as the
-//!   goal loop's brake, can end it before a turn end or the seal sends the message again), the close names each to the user, once.
+//!   is working on, and the engine is kept. The module remembers such a message until the engine has read it, which it judges by
+//!   identity (issue 1410 and its reviews): the prompt carries the message's mark after its text (`[harness message <id>]`, a text block
+//!   of its own, on the wire only), the observer copies the ids of the marks in a run's input to that run's start and end lines
+//!   (`engine/plugins/harness-rounds/index.js`), and the message is read exactly when an end line names it with the status `completed`
+//!   and a model call. No count of start or end lines decides anything. When no module says the engine works any more and no such
+//!   end line names the message, the engine cannot be shown to have read it: it goes out once more, as an ordinary prompt to the idle
+//!   engine, and is the same delivery for the control plane and for the record of the run. Where the log says nothing it errs toward
+//!   sending again: a message read twice costs a turn, and a message never read is lost. When the run ends with such a message still
+//!   remembered (another module's stop, such as the goal loop's brake, can end it before a turn end or the seal sends the message
+//!   again, or the time is spent), each is named to the user, once: "may not have been read" when a run that carried it began and did
+//!   not complete, or when nothing could name it, and "not read" otherwise.
 //! - Continuation: after the first done-looking stop 300 s of the run's time must remain for another message turn; a message that finds
 //!   less ends rejected (`run-sealed`) and the run is sealed. No count of turns and no limit on extra work apply by default. A stage may
 //!   still set `AGENTD_MESSAGES_MAX_TURNS` and `AGENTD_MESSAGES_MAX_EXEC_S`: a message beyond them ends rejected (`continuation-limit`) and the
@@ -81,7 +85,7 @@ pub use types::{
 
 use crate::BoxFuture;
 use crate::acp::{Dir, Watched};
-use crate::direct::goal::rounds::{RoundLine, RoundsReader};
+use crate::direct::goal::rounds::{RoundsReader, RunNamed};
 use crate::direct::hooks::{
     DirectHook, DriverCtl, EngineStop, Event, Finalize, FirstPromptAsk, HookEnv, ResumeAsk,
     Shutdown, StartupCtx, SummaryCtx, TurnEnd, TurnVote, Wire, first_prompt_with, resume_with,
@@ -215,8 +219,9 @@ pub struct Wiring {
     /// The record of the messages that were delivered to an engine of this run: each delivery joins it, and the first
     /// prompt of a session that follows carries it.
     pub said: Option<Arc<earlier::Log>>,
-    /// The observer's log of the engine's own runs: one start line for each run the engine begins, also the runs of a loop it
-    /// drives by itself (the goal plugin's follow-up rounds). `None` when the engine has no such log. The engine's user writes the
+    /// The observer's log of the engine's own runs: one start line when a run begins and one end line when it ends, also the runs
+    /// of a loop the engine drives by itself (the goal plugin's follow-up rounds); both lines name the run and the user's messages its
+    /// input carried (issue 1410). `None` when the engine has no such log: no prompt then carries a mark. The engine's user writes the
     /// file, so it vouches for nothing: here it only decides whether a message the engine took behind a round is sent again.
     pub rounds: Option<PathBuf>,
 }
@@ -257,7 +262,7 @@ impl Wiring {
         self
     }
 
-    /// The file the engine's observer writes a start line to for each run the engine begins ([`Wiring::rounds`]).
+    /// The file the engine's observer writes a start line to when a run begins and an end line to when it ends ([`Wiring::rounds`]).
     pub fn with_rounds(mut self, rounds: PathBuf) -> Self {
         self.rounds = Some(rounds);
         self
@@ -286,28 +291,151 @@ struct Sent {
     /// The vote was made while another module said the engine works by itself: the engine takes the
     /// prompt behind the round it is working on and answers the request at once.
     working: bool,
-    /// Issue 1325: how many runs the engine had begun when the prompt of such a vote went out ([`Inner::runs_begun`]). An engine that
-    /// ran the prompt at once answers after that run began, so a count taken at the answer would hold the message's own run.
-    runs: Option<u64>,
+    /// Issue 1410, the identity read: the mark that names the message in the input of the run the engine runs it in
+    /// ([`mark_of`]), when the engine has an observer's log (`Wiring::rounds`); it goes out after the prompt's text only while `working`
+    /// holds ([`DirectHook::prompt_mark`]). The observer writes the id on the lines of that run. `None` when no
+    /// mark went out: nothing can name the message then.
+    taken: Option<String>,
 }
 
-/// How many pieces of the observer's log one count of the engine's runs reads ([`Inner::runs_begun`]): 8 pieces of 256 KiB.
+/// How many pieces of the observer's log one look at the engine's runs reads ([`Inner::rounds_seen`]): 8 pieces of 256 KiB.
 const RUNS_READS: usize = 8;
+
+/// Issue 1410: the log line for a message the engine took behind a round and read, by the identity rule: a run of the engine that
+/// carried this message by its id ended completed; no count of rounds decides it.
+const READ_LINE: &str = "a run of the engine that carried this message by its id ended completed; no count of rounds decides it, and nothing is sent again";
+
+/// The notice of a message whose round had begun and had not finished as a completed round when the run ended (the close): the engine
+/// may have read part of it. "Round" is the engine's run; "the run" is the run of the harness.
+const MAYBE_AT_END: &str = "may not have been read; the run ended before the engine finished the round that carried this message";
+
+/// The same notice when the message cannot go out again before the run ends ([`Inner::unread`]): too little of the run's time is left.
+const MAYBE_TIME: &str =
+    "may not have been read; time ran out before the round that carried this message completed";
+
+/// The same notice when the run's allowance of message turns is spent ([`Inner::unread`]; a stage that sets one).
+const MAYBE_ALLOWANCE: &str = "may not have been read; the run's allowance of message turns was spent before the round that carried this message completed";
+
+/// What stopped a message whose round began and did not complete from going out again: the words of its notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stopped {
+    /// The run ended (the close).
+    RunEnded,
+    /// Too little of the run's time is left for another message turn.
+    Time,
+    /// The run's allowance of message turns is spent.
+    Allowance,
+}
+
+impl Stopped {
+    /// What the budget's verdict says stopped the message: `None` for [`Verdict::Allowed`], which stops nothing (the caller sends the
+    /// message again then), so no verdict maps to a word it does not mean.
+    fn of(v: Verdict) -> Option<Self> {
+        match v {
+            Verdict::Allowed => None,
+            Verdict::ContinuationLimit => Some(Self::Allowance),
+            Verdict::TooLate => Some(Self::Time),
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::RunEnded => MAYBE_AT_END,
+            Self::Time => MAYBE_TIME,
+            Self::Allowance => MAYBE_ALLOWANCE,
+        }
+    }
+}
+
+/// The most message ids [`Named`] keeps of each kind. Past it an id is not recorded, which can only send a message again.
+const MAX_NAMED: usize = 4096;
+
+/// Issue 1410, the identity read: the mark that names the message `id` in the input of a run (`[harness message <id>]`), which the
+/// observer copies to the lines of that run (`engine/plugins/harness-rounds/index.js`). `None` for an id the observer would not read (not
+/// letters and digits, or longer than 64): no mark goes out, and the message cannot be named.
+fn mark_of(id: &str) -> Option<String> {
+    (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| format!("[harness message {id}]"))
+}
+
+/// Issue 1410 and its reviews, the identity read: what the observer's log names of the user's messages. The observer writes the ids of
+/// the marks in a run's input on that run's start line and end line ([`crate::direct::goal::rounds::RunNamed`]). A message is read
+/// exactly when an end line names it with the status `completed` and at least one model call; a run the engine cancelled (`aborted`), one
+/// that `failed` and one that made no model call read nothing. `completed` is the only status that reads: a run that failed after its
+/// model acted on part of the message sends it again, because a turn spent twice costs less than a message lost. Start lines decide
+/// nothing: a run that carried the message began, and it may still be under way. Line numbers and counts of lines play no part, so a
+/// queued run that never runs, an end line the observer did not write and a later engine process cannot make a message read or unread.
+/// Where the log says nothing it errs toward sending again: a message read twice costs a turn, and a message never read is lost.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Named {
+    /// The messages a line of a run that carried them named: the run began.
+    begun: HashSet<String>,
+    /// The messages the end line of a completed run with a model call named.
+    read: HashSet<String>,
+}
+
+impl Named {
+    /// Reads one line that names messages.
+    fn note(&mut self, line: &RunNamed) {
+        let done = line.end && line.status == "completed" && line.iterations >= 1;
+        for id in &line.ids {
+            if self.begun.len() < MAX_NAMED || self.begun.contains(id) {
+                self.begun.insert(id.clone());
+            }
+            if done && (self.read.len() < MAX_NAMED || self.read.contains(id)) {
+                self.read.insert(id.clone());
+            }
+        }
+    }
+
+    fn read(&self, id: &str) -> bool {
+        self.read.contains(id)
+    }
+
+    /// A run that carried the message began and none of its runs ended completed.
+    fn in_run(&self, id: &str) -> bool {
+        self.begun.contains(id) && !self.read.contains(id)
+    }
+}
 
 /// A message that went out while the engine worked by itself and that the engine took behind the round it was working on.
 struct Behind {
     id: String,
     text: String,
     session: String,
-    /// How many runs the engine had begun when it answered the prompt ([`Inner::runs_begun`]); `None` when nothing counts them, and for
-    /// a message that waits behind one that had to go out again.
-    runs: Option<u64>,
+    /// Issue 1410, the identity read: the mark its prompt carried ([`Sent::taken`]), so a line of the observer's log can name it; `None`
+    /// when no mark went out, and then nothing can say that the engine read the message.
+    taken: Option<String>,
     /// The message was voted again and its prompt has not been seen yet.
     again: bool,
-    /// Review of issue 1325: a count of the engine's runs showed that the engine had not reached the message ([`Inner::unread`] found it
-    /// unread, as the front voted again or as one behind it). The close names such a message "not read" although `runs` and `again`
-    /// no longer give a count.
+    /// Review of issue 1325: the observer's log showed that the engine had not read the message ([`Inner::unread`] found it unread while
+    /// the log could be read). The close names such a message "not read" although the log may say nothing at the close.
     known_unread: bool,
+}
+
+/// Issue 1410, the identity read: whether the engine read the message `b` by what the observer's log names (`now`, [`Named`]): its
+/// prompt carried a mark and an end line named it as the input of a run that completed with a model call. A vote again that was not
+/// sent (`Behind::again`) changes nothing: the second send carries no mark, so a line that names the message is of its first send's run.
+fn read_by(now: Option<&Named>, b: &Behind) -> bool {
+    b.taken.is_some() && now.is_some_and(|n| n.read(&b.id))
+}
+
+/// Whether a run of the engine that carried the message `b` began and none of its runs ended completed, by what the observer's log
+/// names (`now`, [`Named::in_run`]): the engine may have read part of it. As in [`read_by`], a vote again that was not sent changes
+/// nothing.
+fn in_run(now: Option<&Named>, b: &Behind) -> bool {
+    b.taken.is_some() && now.is_some_and(|n| n.in_run(&b.id))
+}
+
+/// How the close names a message the engine did not read ([`Inner::name_unread_at_end`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unread {
+    /// The log showed it unread: "not read", and its record is marked not read.
+    NotRead,
+    /// A run that carried it began and did not complete: "may not have been read".
+    InRun,
+    /// Nothing could name it: "may not have been read".
+    Unknown,
 }
 
 /// An outcome the control plane has not been told yet. It stays owned by the module until a call succeeds or the server refuses it for
@@ -320,6 +448,8 @@ enum Owed {
     Reject(String, RejectReason),
     /// Review of issue 1325: the mark of a delivered message the engine never reached (`MessageStore::not_read`).
     NotRead(String),
+    /// Review of issue 1354 (finding 5): a message taken as a check result with no prompt (`MessageStore::check_taken`).
+    CheckTaken(String),
 }
 
 /// Issue 1325: the owed outcomes with each not-read moved after the last owed acknowledgement (`Submitted`) of the same message, the rest
@@ -361,7 +491,8 @@ impl Owed {
             | Self::Failed(id, _)
             | Self::Release(id)
             | Self::Reject(id, _)
-            | Self::NotRead(id) => id,
+            | Self::NotRead(id)
+            | Self::CheckTaken(id) => id,
         }
     }
 }
@@ -396,8 +527,11 @@ struct Run {
     user_cancel: bool,
     /// The close has started: no interrupt starts, and a claim that comes back is left for the close to settle.
     closing: bool,
-    /// Issue 1360: the next seal is the one the review round follows ([`DirectHook::on_seal_before_round`]); the seal reads it once.
+    /// Issue 1360: the next seal is the one the review round follows ([`DirectHook::on_seal_before_round`]); the seal reads it once. Issue
+    /// 1354: also the seal while the driver holds for a check result ([`DirectHook::on_seal_before_hold`]): admission stays open.
     before_round: bool,
+    /// Issue 1354: the seal that reads `before_round` is one of the check hold: with nothing to send it marks no review round as due.
+    before_hold: bool,
     /// Issue 1360: the seal before the review round left admission open and the round is due: the next prompt is the round's when it
     /// is one of the harness's own (`PromptSent::origin` is `None`), and no round when a module voted it (a goal continue). Cleared
     /// at the next prompt and at the next turn end, so a round that does not follow (a cancel, the time guard) leaves nothing set.
@@ -414,6 +548,20 @@ struct Run {
     claim_unsure: bool,
     /// Messages that were voted as a prompt (or taken over), so a repeated claim of one is never sent a second time.
     handled: HashSet<String>,
+    /// Protocol 1.90.0 (issue 1393): the messages whose branch the repo-gateway stages and whose object is not at its key yet, oldest first.
+    /// Their claim is given back; the module looks at the key again at each decision and claims the head when the object is there, so a
+    /// message is never sent without its branch while the stage is on the way. A message behind them waits for them (the order is kept).
+    staging: VecDeque<Notice>,
+    /// The pause of the next look at the key of the head of `staging`: it starts at `retry_pause` and doubles up to `store_timeout`.
+    stage_pause: Duration,
+    /// When the head of `staging` is looked at next, and the message `stage_pause` is counted for.
+    stage_look_at: Instant,
+    stage_for: Option<String>,
+    /// The message `staging_step` last took from the head of `staging` back to the queue: when `dispatch` keeps it back again it goes back
+    /// to the FRONT of `staging`, so the messages that wait for their branches keep the order they were sent in.
+    stage_head: Option<String>,
+    /// The run's deadline as the last decision saw it, for the hold at the seal ([`DirectHook::holds_seal`]).
+    deadline: Option<Instant>,
     /// Issue 1281: the messages a `switchModel` control names. Such a message never rides the resume of the
     /// retry ladder ([`DirectHook::on_resume`]), whose prompt runs on the ladder's model: it goes out as a prompt of its own, before which
     /// the driver switches the session.
@@ -424,8 +572,8 @@ struct Run {
     /// Messages whose user was told "could not interrupt; delivered after this turn": one notice for a message, whichever path writes it
     /// first.
     told: HashSet<String>,
-    /// Messages the engine took behind a round it was working on, oldest first. One leaves the list when the engine began a
-    /// run after it took the message, when the message went out again, or when the session ended.
+    /// Messages the engine took behind a round it was working on, oldest first. One leaves the list when a round the engine ran
+    /// after it took the message has ended (issue 1410), when the message went out again, or when the session ended.
     behind: VecDeque<Behind>,
     /// Issue 1233: the messages the run's terminal seal rejected before they went out, named by the close ([`Inner::name_sealed`]); the
     /// summary's observations list them ([`DirectHook::on_summary`]).
@@ -438,6 +586,16 @@ enum Job {
     Submitted(String, u32),
     Release(String),
     Barrier(oneshot::Sender<()>),
+}
+
+/// Issue 1354: what a claimed message is, for the check path of [`Inner::dispatch`].
+enum CheckPath {
+    /// No check result, or a run that holds none: the message as it is.
+    NotACheck,
+    /// Taken as the result with no prompt (`check-taken` posted).
+    Taken,
+    /// A failed result: this prompt goes out.
+    Prompt(String),
 }
 
 struct Inner {
@@ -465,11 +623,84 @@ struct Inner {
     pretend_open: AtomicBool,
     /// Who hears of each delivery (issue 1155: the goal module), set by [`MessagesHook::tell`].
     heard: OnceLock<Arc<crate::direct::hooks::UserMessages>>,
-    /// The reader of the observer's log ([`Wiring::rounds`]) and the start lines it has read so far.
-    runs: Mutex<Option<(RoundsReader, u64)>>,
+    /// The reader of the observer's log ([`Wiring::rounds`]) and what it has read so far.
+    runs: Mutex<Option<(RoundsReader, Named)>>,
     /// Issue 1257: the machine is the run's first (`HookEnv.turn` 1, set at the startup): its first prompt may carry a message the user
     /// sent before the run started ([`DirectHook::on_first_prompt`]). Taken by that one question.
     first_turn: AtomicBool,
+    /// Issue 1393: where a message's branch comes from and goes to, set at the startup ([`BranchFetch`]).
+    branch_fetch: OnceLock<BranchFetch>,
+    /// Issue 1354: the run's check state ([`MessagesHook::hold_checks`]), set on every run of this build (review of issue 1354, ruling 2):
+    /// a claimed message that carries a check result is decided by it, whether or not the request asked for a hold. `None` (a module no
+    /// run started): such a message is an ordinary message.
+    checks: OnceLock<Arc<crate::direct::check_hold::CheckHold>>,
+}
+
+/// Issue 1393: what the module needs to bring the branch of a message into the session's clone: the run's bucket and credentials, agentd's
+/// private folder for the bundle, the clone, and the engine's user, who owns the clone.
+struct BranchFetch {
+    run_id: String,
+    bucket: String,
+    region: String,
+    s3_endpoint: Option<String>,
+    creds: Arc<crate::creds::CredStore>,
+    agent_data: PathBuf,
+    repo: PathBuf,
+    owner: Option<(u32, u32)>,
+    upload_retry_pause: Duration,
+}
+
+use harness_protocol::messages::FetchStageState;
+
+/// What one read of a stage's object found ([`Inner::read_stage`]).
+enum StageRead {
+    /// The object is there: the tip fetched into the clone, or why the branch cannot be fetched (also a key that is there and whose read
+    /// is refused for good).
+    Landed(Result<String, String>),
+    /// The object is not there yet, or its read may be answered a moment later ([`stage_wait`]): the reason.
+    NotYet(String),
+}
+
+/// Issue 1393: whether a failed read of a stage's key leaves the message waiting, and in what words: `Some` for a key that is not there yet
+/// (the bucket's 404 `NoSuchKey`, or a 403 for which a listing of the exact key finds nothing: S3 answers a missing key with 403 to a role
+/// whose `s3:ListBucket` has an `s3:prefix` condition, as the worker's has, since a GET carries no prefix) and for an answer that may be
+/// another one a moment later (a 5xx, a throttle, no whole answer, also from the listing). `None`: a lasting failure, the key there and its
+/// read refused, or a listing that is refused too; the text then goes out with the reason.
+async fn stage_wait<F, Fut>(failed: &crate::s3::GetFailed, listed: F) -> Option<&'static str>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<bool, crate::s3::GetFailed>>,
+{
+    if failed.error.contains(" returned 404") || failed.error.contains("NoSuchKey") {
+        return Some("the key is not there yet");
+    }
+    if failed.temporary {
+        return Some("the read may be answered a moment later");
+    }
+    if !failed.error.contains(" returned 403") {
+        return None;
+    }
+    match listed().await {
+        Ok(false) => Some("a listing finds no object at the key yet"),
+        Ok(true) => None,
+        Err(e) if e.temporary => Some("the listing may be answered a moment later"),
+        Err(_) => None,
+    }
+}
+
+/// Issue 1393: the harness line before the text of a message whose branch was fetched into the clone.
+pub fn fetched_line(branch: &str, sha: &str) -> String {
+    format!(
+        "The harness fetched branch {branch} of the run's own repository into this session as origin/{branch}, at commit {sha}, before this message."
+    )
+}
+
+/// Issue 1393: the start of the harness line before the text of a message whose branch could not be fetched; the reason follows in the same
+/// sentence.
+pub fn unfetched_head(branch: &str) -> String {
+    format!(
+        "The harness could not fetch branch {branch} of the run's own repository into this session, so origin/{branch} is not there:"
+    )
 }
 
 /// The module.
@@ -544,6 +775,7 @@ impl MessagesHook {
         let budget = Budget::new(settings.max_turns, settings.max_exec, settings.min_left);
         let queue = Queue::new(settings.queue_cap);
         let interrupt_cap = AtomicU32::new(settings.interrupts);
+        let retry_pause = settings.retry_pause;
         Arc::new(Self {
             inner: Arc::new(Inner {
                 store,
@@ -572,12 +804,19 @@ impl MessagesHook {
                     user_cancel: false,
                     closing: false,
                     before_round: false,
+                    before_hold: false,
                     round_due: false,
                     in_round: false,
                     owed: Vec::new(),
                     acking: HashSet::new(),
                     claim_unsure: false,
                     handled: HashSet::new(),
+                    staging: VecDeque::new(),
+                    stage_pause: retry_pause,
+                    stage_look_at: Instant::now(),
+                    stage_for: None,
+                    stage_head: None,
+                    deadline: None,
                     switching: HashSet::new(),
                     demoted: HashSet::new(),
                     told: HashSet::new(),
@@ -596,11 +835,18 @@ impl MessagesHook {
                 claim_done: Notify::new(),
                 gate: tokio::sync::Mutex::new(()),
                 pretend_open: AtomicBool::new(false),
+                branch_fetch: OnceLock::new(),
                 heard: OnceLock::new(),
                 runs: Mutex::new(None),
                 first_turn: AtomicBool::new(false),
+                checks: OnceLock::new(),
             }),
         })
+    }
+
+    /// Issue 1354: the run's check hold. A claimed message that carries a check result is then decided by it ([`Inner::dispatch`]). Once.
+    pub fn hold_checks(&self, hold: Arc<crate::direct::check_hold::CheckHold>) {
+        let _ = self.inner.checks.set(hold);
     }
 
     /// Tells `feed` of every message this module delivers (issue 1155): once per delivery, with the message's text, at the moment the
@@ -622,7 +868,7 @@ impl MessagesHook {
                 .unwrap_or_else(|p| p.into_inner())
                 .take();
             if let Some(rx) = rx {
-                tokio::spawn(worker(self.inner.clone(), rx));
+                tokio::spawn(worker(Arc::downgrade(&self.inner), rx));
             }
         }
     }
@@ -917,7 +1163,34 @@ impl Inner {
         }
     }
 
+    /// [`Self::reject_for_limit`] of a message no claim has brought in yet (the allowance was spent before its turn end or its interrupt).
+    /// The check result of a message is known only from its claim (the production store reads it from the claim's answer), so a run that
+    /// asked for a check hold (issue 1354) claims the message first, gives the claim back and then rejects it: the result is then kept as
+    /// refused, and `summary.check` reads failed with the reason, not as if no result had come. The module cannot know before it claims which
+    /// message carries a result, so while the run holds for a check every message the spent allowance refuses takes that step, not only one
+    /// with a result (this costs one claim and release): its history in `ham say --status` shows `dispatching` and `released` before
+    /// `rejected`. A run with no hold keeps the refusal with no claim, as before.
+    async fn reject_unclaimed_for_limit(&self, n: &Notice) {
+        if self.checks.get().is_some_and(|h| h.asked())
+            && let Some(epoch) = self.sync_epoch().await
+            && let Ok(Some(m)) = self.claim(n, &epoch).await
+        {
+            self.give_back(&m.id).await;
+        }
+        self.reject_for_limit(&n.id).await;
+    }
+
     async fn reject_for_limit(&self, id: &str) {
+        // Issue 1354 (the maintainers' decision): a message that carries a check result and is refused for the limit is that head's newest
+        // result, failed with the refusal named (`DirectCheck.refused`), not a result that never came. The store knows the result of a
+        // message it handed out (`MessageStore::check_of`).
+        if let (Some(hold), Some(check)) = (self.checks.get(), self.store.check_of(id)) {
+            hold.refused(
+                id,
+                &check,
+                harness_protocol::messages::RejectReason::ContinuationLimit,
+            );
+        }
         match self
             .call("reject", || {
                 self.store.reject(id, RejectReason::ContinuationLimit)
@@ -977,6 +1250,10 @@ impl Inner {
                     self.attempt(quick, "not-read", || self.store.not_read(id))
                         .await
                 }
+                Owed::CheckTaken(id) => {
+                    self.attempt(quick, "check-taken", || self.store.check_taken(id))
+                        .await
+                }
             };
             match r {
                 Ok(()) => {
@@ -985,7 +1262,7 @@ impl Inner {
                         Owed::Submitted(..) => st.stats.delivered += 1,
                         Owed::Release(_) => st.stats.released += 1,
                         Owed::Reject(..) => st.stats.rejected += 1,
-                        Owed::Failed(..) | Owed::NotRead(_) => {}
+                        Owed::Failed(..) | Owed::NotRead(_) | Owed::CheckTaken(_) => {}
                     }
                 }
                 Err(e) if e.retryable && !self.store.unavailable() => {
@@ -1089,19 +1366,382 @@ impl Inner {
             self.log(&format!("message {} not sent: {verdict:?}", m.id));
             return None;
         }
-        let text = m.text.clone();
+        // Issue 1354: the one place a claimed message that carries a check result is decided, whichever path claimed it (a turn end, the
+        // seal, a resume, the first prompt, a held message). A pass, or a result for another head, sends no prompt and is taken as the
+        // result; a fail is the maintainers' feedback and goes to the engine with its block.
+        // A fail's prompt is not the message's own text: the prompt that delivers it is the one this module made (`voted_prompt`).
+        let (body, made) = match self.check_path(&m).await {
+            CheckPath::NotACheck => (m.text.clone(), false),
+            CheckPath::Taken => return None,
+            CheckPath::Prompt(text) => (text, true),
+        };
+        // Issue 1393: a message that brings in a branch has it fetched into the clone first, and its text goes out after one line that says
+        // so; a fetch that fails is said in that line, and the text still goes out. Protocol 1.90.0 (issue 1393): a branch staged off the
+        // request path comes as a stage; its object is read at its key (a bundle, or the repo-gateway's failure text). A message with a
+        // check result that is taken sends no prompt, so its branch is not fetched; a fail's prompt follows the line as a text does.
+        let line = match (
+            self.store.staged_branch(&m.id),
+            self.store.fetch_stage(&m.id),
+        ) {
+            (Some(b), _) => Some(self.fetch_branch(&m.id, &b).await),
+            (None, Some(s)) => match self.fetch_stage(&m.id, &s).await {
+                Some((line, result)) => {
+                    // Protocol 1.90.0 (issue 1393): the ledger is told what became of the stage while this module holds the claim, so the
+                    // owner's view stops saying pending. A stage stored failed has its result already.
+                    if s.state == harness_protocol::messages::FetchStageState::Pending {
+                        let (state, detail) = result;
+                        if let Err(e) = self
+                            .call("fetch-staged", || {
+                                self.store.fetch_staged(&m.id, state, detail.clone())
+                            })
+                            .await
+                        {
+                            self.failed(&format!("telling the stage of message {}", m.id), &e);
+                        }
+                    }
+                    Some(line)
+                }
+                None => {
+                    // The stage is on the way and its object is not at the key yet: the message is not sent without its branch. The claim
+                    // goes back and the message waits in `staging`, looked at again at the next decision, for as long as the run lasts.
+                    self.give_back(&m.id).await;
+                    self.keep_for_stage(&m);
+                    return None;
+                }
+            },
+            (None, None) => None,
+        };
+        let text = match &line {
+            Some(l) => format!("{l}\n\n{body}"),
+            None => body,
+        };
         self.lock().handled.insert(m.id.clone());
         // A vote the driver never sent is given back before this one replaces it.
         let older = {
             let mut st = self.lock();
             st.voted_working = working;
-            st.voted_prompt = None;
+            st.voted_prompt = (line.is_some() || made).then(|| text.clone());
             st.voted.replace(m)
         };
         if let Some(old) = older {
             self.give_back(&old.id).await;
         }
         Some(TurnVote::Prompt(text))
+    }
+
+    /// Issue 1393: downloads the bundle of message `id`'s branch with the run's credentials into agentd's private folder and fetches it into
+    /// the clone as `refs/remotes/origin/<branch>` (`fetch_branches::place_one`), then gives the clone's git folder back to the engine's user.
+    /// The line before the message's text: [`fetched_line`], or [`unfetched_head`] and the reason in one sentence.
+    async fn fetch_branch(
+        &self,
+        id: &str,
+        b: &harness_protocol::messages::StagedMessageBranch,
+    ) -> String {
+        let done = match self.branch_fetch.get() {
+            None => Err("the session has no clone to fetch into".to_string()),
+            Some(f) => self.fetch_into(f, id, b).await,
+        };
+        match done {
+            Ok(()) => {
+                self.log(&format!(
+                    "message {id}: branch {} fetched into the clone as origin/{}",
+                    b.branch, b.branch
+                ));
+                fetched_line(&b.branch, &b.sha)
+            }
+            Err(why) => {
+                let why = crate::direct::classify::scrub_detail(&why)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.log(&format!(
+                    "message {id}: branch {} not fetched: {why}",
+                    b.branch
+                ));
+                format!("{} {why}.", unfetched_head(&b.branch))
+            }
+        }
+    }
+
+    async fn fetch_into(
+        &self,
+        f: &BranchFetch,
+        id: &str,
+        b: &harness_protocol::messages::StagedMessageBranch,
+    ) -> Result<(), String> {
+        let expected = harness_protocol::store::s3::message_fetch_bundle_key(&f.run_id, id);
+        if b.key != expected {
+            return Err(format!("the staged bundle is not at {expected}"));
+        }
+        let dest = self.download(f, id, &b.key).await?;
+        self.place_downloaded(f, id, &b.branch, &dest).await
+    }
+
+    /// The bundle of message `id` downloaded with the run's credentials into agentd's private folder.
+    async fn download(&self, f: &BranchFetch, id: &str, key: &str) -> Result<PathBuf, String> {
+        let creds = f
+            .creds
+            .current()
+            .await
+            .map_err(|e| format!("no credentials ({e})"))?;
+        let dir = f.agent_data.join(crate::direct::fetch_branches::DIR);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("the bundle folder: {e}"))?;
+        let dest = crate::direct::fetch_branches::message_bundle_path(&f.agent_data, id);
+        let objects = crate::s3::S3Objects::new(f.region.clone(), f.s3_endpoint.clone());
+        let uri = harness_protocol::direct::s3::uri(&f.bucket, key);
+        objects
+            .get_to_file_retrying(&uri, &creds, &dest, 2, f.upload_retry_pause)
+            .await
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&dest);
+                format!("the bundle could not be read ({e})")
+            })?;
+        Ok(dest)
+    }
+
+    /// Fetches the downloaded bundle into the clone and gives the clone's git folder back to the engine's user.
+    async fn place_downloaded(
+        &self,
+        f: &BranchFetch,
+        id: &str,
+        branch: &str,
+        dest: &std::path::Path,
+    ) -> Result<(), String> {
+        let placed = crate::direct::fetch_branches::place_one(&f.repo, dest, id, branch).await;
+        if let Some(owner) = f.owner {
+            crate::engine::chown_tree(&[f.repo.join(".git").as_path()], owner).await;
+        }
+        placed
+    }
+
+    /// Protocol 1.90.0 (issue 1393): the line before the text of a message whose branch the repo-gateway stages off the request path. A stage
+    /// stored failed is said with its sentence and nothing is read. Otherwise the object at the stage's key is read once: a bundle is fetched
+    /// into the clone ([`fetched_line`] with the tip the clone now names), the gateway's failure text is said with its reason
+    /// ([`unfetched_head`]), and so is a read that failed for any other reason than a missing key (a refused access: the bucket's 403).
+    /// `None`: the object is not there yet (404), and the message is not sent (the caller keeps it back).
+    async fn fetch_stage(
+        &self,
+        id: &str,
+        s: &harness_protocol::messages::MessageFetchStage,
+    ) -> Option<(String, (FetchStageState, Option<String>))> {
+        use harness_protocol::messages::FetchStageState;
+        let done = match (s.state, self.branch_fetch.get()) {
+            (FetchStageState::Failed, _) => Err(s
+                .detail
+                .clone()
+                .unwrap_or_else(|| "the repo-gateway could not stage it".to_string())),
+            (_, None) => Err("the session has no clone to fetch into".to_string()),
+            (_, Some(f)) => match self.read_stage(f, id, s).await {
+                StageRead::Landed(r) => r,
+                StageRead::NotYet(why) => {
+                    self.log(&format!(
+                        "message {id}: the branch {} is not staged yet ({why}); the message waits for it",
+                        s.branch
+                    ));
+                    return None;
+                }
+            },
+        };
+        Some(match done {
+            Ok(sha) => {
+                self.log(&format!(
+                    "message {id}: branch {} fetched into the clone as origin/{}",
+                    s.branch, s.branch
+                ));
+                (
+                    fetched_line(&s.branch, &sha),
+                    (FetchStageState::Ready, None),
+                )
+            }
+            Err(why) => {
+                let why = crate::direct::classify::scrub_detail(&why)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.log(&format!(
+                    "message {id}: branch {} not fetched: {why}",
+                    s.branch
+                ));
+                (
+                    format!("{} {why}.", unfetched_head(&s.branch)),
+                    (FetchStageState::Failed, Some(why)),
+                )
+            }
+        })
+    }
+
+    /// One read of the object at a stage's key: `Landed(Ok)` is the tip fetched into the clone, `Landed(Err)` the reason the branch cannot be
+    /// fetched (the gateway's failure text, a bundle git refuses, a key that is not the message's, a key that is there and whose read is
+    /// refused), `NotYet` an object that is not there yet or a read that may be answered a moment later ([`stage_wait`]).
+    async fn read_stage(
+        &self,
+        f: &BranchFetch,
+        id: &str,
+        s: &harness_protocol::messages::MessageFetchStage,
+    ) -> StageRead {
+        let expected = harness_protocol::store::s3::message_fetch_bundle_key(&f.run_id, id);
+        if s.key != expected {
+            return StageRead::Landed(Err(format!("the staged bundle is not at {expected}")));
+        }
+        let dest = crate::direct::fetch_branches::message_bundle_path(&f.agent_data, id);
+        let creds = match f.creds.current().await {
+            Ok(c) => c,
+            // No credentials now may be credentials at the next look: the message waits.
+            Err(e) => return StageRead::NotYet(format!("no credentials ({e})")),
+        };
+        let dir = f.agent_data.join(crate::direct::fetch_branches::DIR);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return StageRead::Landed(Err(format!("the bundle folder: {e}")));
+        }
+        let objects = crate::s3::S3Objects::new(f.region.clone(), f.s3_endpoint.clone());
+        let uri = harness_protocol::direct::s3::uri(&f.bucket, &s.key);
+        let got = objects
+            .get_to_file_retrying_told(&uri, &creds, &dest, 2, f.upload_retry_pause)
+            .await;
+        match got {
+            Ok(_) => {
+                let landed = async {
+                    let bytes = std::fs::read(&dest).map_err(|e| format!("the bundle: {e}"))?;
+                    if let Err(why) = harness_protocol::messages::stage_object_of(&bytes) {
+                        let _ = std::fs::remove_file(&dest);
+                        return Err(why);
+                    }
+                    self.place_downloaded(f, id, &s.branch, &dest).await?;
+                    let at = format!("refs/remotes/origin/{}", s.branch);
+                    crate::workspace::git_with_env(&f.repo, &["rev-parse", &at], &[])
+                        .await
+                        .map(|out| out.trim().to_string())
+                        .map_err(|e| e.to_string())
+                };
+                StageRead::Landed(landed.await)
+            }
+            Err(failed) => {
+                let _ = std::fs::remove_file(&dest);
+                let why = format!("the bundle could not be read ({})", failed.error);
+                match stage_wait(&failed, || objects.key_listed(&f.bucket, &s.key, &creds)).await {
+                    Some(how) => StageRead::NotYet(format!("{why}; {how}")),
+                    // Issue 1393: a lasting failure (the key is there and its read is refused, a bucket or key policy) is no stage that has
+                    // not landed: the text goes out with the reason, and the run is not held for it.
+                    None => StageRead::Landed(Err(why)),
+                }
+            }
+        }
+    }
+
+    /// Issue 1354: what a claimed message does when the claim brought a check result, on every run that has the check state
+    /// ([`MessagesHook::hold_checks`], every run of this build): a pass for the candidate releases the hold, any other pass is stale, and both post `check-taken` and send no prompt;
+    /// a fail goes out as the prompt [`crate::direct::check_hold::failed_prompt`] makes. Each records one `check-result` event, which
+    /// names no log reference.
+    async fn check_path(&self, m: &Message) -> CheckPath {
+        let (Some(hold), Some(check)) = (self.checks.get(), self.store.check_of(&m.id)) else {
+            return CheckPath::NotACheck;
+        };
+        let (taken, number) = hold.take(&m.id, &check);
+        if let Some(rec) = self.wiring.get().and_then(|w| w.events.as_ref()) {
+            rec.record(
+                EventType::TurnProgress,
+                serde_json::json!({
+                    "turn": DIRECT_TURN,
+                    "kind": harness_protocol::direct::PROGRESS_CHECK_RESULT,
+                    "messageId": m.id,
+                    "roundId": check.round_id,
+                    "headSha": check.head_sha,
+                    "outcome": check.outcome.word(),
+                    "hold": number,
+                    "taken": taken.word(),
+                }),
+            );
+        }
+        self.log(&format!(
+            "message {} is the check result of round {} on {}: {}",
+            m.id,
+            check.round_id,
+            check.head_sha,
+            taken.word()
+        ));
+        if taken.prompts() {
+            return CheckPath::Prompt(crate::direct::check_hold::failed_prompt(&m.text, &check));
+        }
+        self.lock().handled.insert(m.id.clone());
+        if let Err(e) = self
+            .call("check-taken", || self.store.check_taken(&m.id))
+            .await
+        {
+            self.owe_or_log(
+                Owed::CheckTaken(m.id.clone()),
+                &format!("taking message {} as a check result", m.id),
+                &e,
+            );
+        }
+        CheckPath::Taken
+    }
+
+    /// Keeps message `m` back in `staging` while its branch is being staged (its claim was given back): a message already there keeps its
+    /// place, the head `staging_step` just took back goes back to the front, and any other message to the back. The pause before the next
+    /// look doubles for the same message, up to `store_timeout`.
+    fn keep_for_stage(&self, m: &Message) {
+        let mut st = self.lock();
+        if st.staging.iter().any(|n| n.id == m.id) {
+            return;
+        }
+        st.stage_pause = if st.stage_for.as_deref() == Some(m.id.as_str()) {
+            (st.stage_pause * 2).min(self.settings.store_timeout)
+        } else {
+            self.settings.retry_pause
+        };
+        st.stage_for = Some(m.id.clone());
+        st.stage_look_at = Instant::now() + st.stage_pause;
+        let n = Notice {
+            id: m.id.clone(),
+            seq: m.seq,
+            mode: Mode::Next,
+            epoch: m.epoch.clone(),
+            bytes: m.text.len(),
+        };
+        // The head that `staging_step` just took back goes back to the front, ahead of the messages sent after it.
+        if st.stage_head.as_deref() == Some(m.id.as_str()) {
+            st.stage_head = None;
+            st.staging.push_front(n);
+        } else {
+            st.staging.push_back(n);
+        }
+    }
+
+    /// The look at the message kept back for its stage: `true` while it is not yet time to look (no message goes out before it: the order of the
+    /// messages is kept), `false` when nothing is kept back or the pause is over, in which case the message goes back to the head of the queue
+    /// and the next claim takes it. The claim carries the stage as the ledger holds it now, so a stage the control plane marked failed (the
+    /// repo-gateway died on every try) is seen at the look, and the message is read again at its key; `dispatch` keeps it back once more when
+    /// the object is still not there.
+    async fn staging_step(&self) -> bool {
+        let mut st = self.lock();
+        if st.staging.is_empty() {
+            return false;
+        }
+        if st.stage_look_at > Instant::now() {
+            return true;
+        }
+        if let Some(head) = st.staging.pop_front() {
+            st.stage_head = Some(head.id.clone());
+            st.queue.requeue(head);
+        }
+        false
+    }
+
+    /// The pause before the module looks again at a message it keeps back for its stage, while the run can still use the message: `None`
+    /// when nothing is kept back, the user cancelled, the run is closing or sealed, or the allowance or the time left no longer lets a
+    /// message go out (the seal then rejects it and names it).
+    fn staging_hold(&self) -> Option<Duration> {
+        if !self.usable() || self.cancelled() {
+            return None;
+        }
+        let st = self.lock();
+        if st.staging.is_empty() || st.sealed || st.terminal || st.closing {
+            return None;
+        }
+        let left = st.deadline.map_or(Duration::MAX, |d| {
+            d.saturating_duration_since(Instant::now())
+        });
+        (st.budget.verdict(left) == Verdict::Allowed).then_some(st.stage_pause)
     }
 
     /// The next message to send, claimed: the interrupt's message first, then the queue. `until` is the run's deadline; `working` is what
@@ -1120,6 +1760,10 @@ impl Inner {
                     return Some(v);
                 }
                 continue;
+            }
+            // Protocol 1.90.0 (issue 1393): a message whose branch is still being staged goes first and waits for it; none goes before it.
+            if self.staging_step().await {
+                return None;
             }
             let left = until.saturating_duration_since(Instant::now());
             // Out of time: what waits is dealt with by the seal, which says why.
@@ -1143,8 +1787,9 @@ impl Inner {
                 return None;
             }
             if self.lock().budget.verdict(left) == Verdict::ContinuationLimit {
-                // The allowance is spent: the message is refused for it without a claim.
-                self.reject_for_limit(&n.id).await;
+                // The allowance is spent: the message is refused for it without a claim; while the run holds for a check it is claimed, given
+                // back and rejected (`reject_unclaimed_for_limit`), so its history shows `dispatching` and `released` before `rejected`.
+                self.reject_unclaimed_for_limit(&n).await;
                 self.log(&format!(
                     "message {} not sent: the continuation allowance is spent",
                     n.id
@@ -1301,8 +1946,9 @@ impl Inner {
             return;
         };
         // The allowance decides first. When it is spent the message is refused whatever the interrupt does, so cutting the turn that is
-        // running would lose its work for nothing: the message is refused at once, without a claim, and the turn goes on. The user is not
-        // told it will be delivered. (The time left is not known here; the turn end still refuses a message that comes too late.)
+        // running would lose its work for nothing: the message is refused at once and the turn goes on, without a claim on a run with no
+        // check hold; while the run holds for a check it is claimed, given back and rejected (`reject_unclaimed_for_limit`), so its history in
+        // `ham say --status` shows `dispatching` and `released` steps before `rejected`. The user is not told it will be delivered. (The time left is not known here; the turn end still refuses a message that comes too late.)
         let refused = {
             let mut st = self.lock();
             if st.sealed || st.terminal || st.user_cancel || st.closing || *w.cancel.borrow() {
@@ -1326,7 +1972,7 @@ impl Inner {
                     "message {} cannot interrupt (the continuation allowance is spent); it is refused and the turn goes on",
                     n.id
                 ));
-                self.reject_for_limit(&n.id).await;
+                self.reject_unclaimed_for_limit(&n).await;
                 self.claiming.fetch_sub(1, Ordering::SeqCst);
                 self.claim_done.notify_waiters();
             }
@@ -1375,37 +2021,72 @@ impl Inner {
         match claimed {
             Ok(Some(m)) => {
                 let id = m.id.clone();
-                let mut st = self.lock();
-                if st.terminal || st.sealed || st.user_cancel || st.closing {
-                    // The run ended while the claim was out: the close fails it as not sent.
-                    st.ready.push_back(m);
-                } else if st.prompt_no != aimed {
-                    // The prompt the user saw has ended and another has started: a cancel now would hit the other one.
-                    st.ready.push_front(m);
-                    drop(st);
-                    self.log(&format!(
-                        "message {id} claimed; a later prompt is open than the one it was aimed at, so it goes out at the turn end"
-                    ));
-                    // Nothing was cancelled for it, and the user is told so.
-                    self.notice("could not interrupt; delivered after this turn", &id);
-                } else {
-                    st.ready.push_front(m);
-                    // The check and the call are one step under the lock, so a prompt that opens in between is not the one cancelled
-                    // and the message cannot be taken by a turn end that is running at the same moment.
-                    let interrupted = st.interrupting.is_none() && w.ctl.interrupt();
-                    if interrupted {
-                        st.interrupting = Some(id.clone());
-                    }
-                    drop(st);
-                    if interrupted {
-                        self.log(&format!("interrupt for message {id}"));
-                    } else {
+                // Protocol 1.90.0 (issue 1393): the branch the message brings in is still being staged (its stage is pending and no bundle
+                // is staged at once), read before the lock: the stores answer it from the claim.
+                let stage_pending = self.store.staged_branch(&id).is_none()
+                    && self.store.fetch_stage(&id).is_some_and(|s| {
+                        s.state == harness_protocol::messages::FetchStageState::Pending
+                    });
+                let mut held_for_stage = false;
+                {
+                    let mut st = self.lock();
+                    if st.terminal || st.sealed || st.user_cancel || st.closing {
+                        // The run ended while the claim was out: the close fails it as not sent.
+                        st.ready.push_back(m);
+                    } else if st.prompt_no != aimed {
+                        // The prompt the user saw has ended and another has started: a cancel now would hit the other one.
+                        st.ready.push_front(m);
+                        drop(st);
                         self.log(&format!(
-                            "message {id} claimed; no prompt was open, it goes out at the turn end"
+                            "message {id} claimed; a later prompt is open than the one it was aimed at, so it goes out at the turn end"
                         ));
-                        // The prompt the user saw ended while the claim was out; nothing was cancelled, and the user is told so.
+                        // Nothing was cancelled for it, and the user is told so.
                         self.notice("could not interrupt; delivered after this turn", &id);
+                    } else if self.store.check_of(&id).is_some_and(|c| {
+                        c.outcome == harness_protocol::messages::CheckOutcome::Passed
+                    }) {
+                        // Issue 1354: a pass sends no prompt, so cutting the running turn (its shell killed, an interrupt spent) would take it
+                        // for nothing: it waits in ready for the turn end, where the check path takes it.
+                        st.ready.push_front(m);
+                        drop(st);
+                        self.log(&format!(
+                            "message {id} claimed; it is a passed check result, which sends no prompt, so it waits for the turn end"
+                        ));
+                    } else if stage_pending {
+                        // The message cannot go out before its bundle lands, so cutting the running turn would lose its work for nothing. The
+                        // claim goes back (below, outside the lock) and the message waits for the turn end as a next message, where `dispatch`
+                        // keeps it back in `staging` until its bundle lands. A message whose bundle has landed interrupts as before.
+                        drop(st);
+                        held_for_stage = true;
+                    } else {
+                        st.ready.push_front(m);
+                        // The check and the call are one step under the lock, so a prompt that opens in between is not the one cancelled
+                        // and the message cannot be taken by a turn end that is running at the same moment.
+                        let interrupted = st.interrupting.is_none() && w.ctl.interrupt();
+                        if interrupted {
+                            st.interrupting = Some(id.clone());
+                        }
+                        drop(st);
+                        if interrupted {
+                            self.log(&format!("interrupt for message {id}"));
+                        } else {
+                            self.log(&format!(
+                                "message {id} claimed; no prompt was open, it goes out at the turn end"
+                            ));
+                            // The prompt the user saw ended while the claim was out; nothing was cancelled, and the user is told so.
+                            self.notice("could not interrupt; delivered after this turn", &id);
+                        }
                     }
+                }
+                if held_for_stage {
+                    self.give_back(&id).await;
+                    let mut n = notice.clone();
+                    n.mode = Mode::Next;
+                    self.lock().queue.requeue(n);
+                    self.log(&format!(
+                        "message {id} claimed; its branch is being staged, so it waits for the turn end and interrupts nothing"
+                    ));
+                    self.notice("its branch is being staged; delivered after this turn", &id);
                 }
             }
             Ok(None) => {}
@@ -1491,26 +2172,24 @@ impl Inner {
         }
     }
 
-    /// How many runs the engine has begun, by the observer's log: its start lines. `None` when the engine has no such log, the
-    /// file is not there, or it shrank or was replaced. One call reads at most [`RUNS_READS`] pieces (2 MiB). When that does not reach
-    /// the end of the file the answer is `None` as well: a count of part of the file is no count, because the lines a later call reads
-    /// would look like runs begun since. The next call reads on from where this one stopped.
-    fn runs_begun(&self) -> Option<u64> {
+    /// What the observer's log names of the user's messages. `None` when the engine has
+    /// no such log, the file is not there, or it shrank or was replaced. One call reads at most [`RUNS_READS`] pieces (2 MiB), and the
+    /// next call reads on from where this one stopped; what a call read is kept, so a log longer than one call reads is read across calls.
+    /// A call that did not reach the end of the file answers `None` too: the lines a later call reads may name the message.
+    fn rounds_seen(&self) -> Option<Named> {
         let path = self.wiring.get()?.rounds.clone()?;
         let mut guard = self.runs.lock().unwrap_or_else(|p| p.into_inner());
-        let (reader, starts) = guard.get_or_insert_with(|| (RoundsReader::new(path), 0));
+        let (reader, named) =
+            guard.get_or_insert_with(|| (RoundsReader::new(path), Named::default()));
         let mut present = false;
         let mut whole = false;
         for _ in 0..RUNS_READS {
             let before = reader.offset();
             let polled = reader.poll();
             present |= polled.present;
-            let begun = polled
-                .lines
-                .iter()
-                .filter(|l| matches!(l, RoundLine::Start { .. }))
-                .count();
-            *starts = starts.saturating_add(u64::try_from(begun).unwrap_or(u64::MAX));
+            for line in &polled.named {
+                named.note(line);
+            }
             if polled.damaged {
                 return None;
             }
@@ -1520,87 +2199,96 @@ impl Inner {
                 break;
             }
         }
-        (present && whole).then_some(*starts)
+        if !(present && whole) {
+            return None;
+        }
+        Some(named.clone())
     }
 
     /// The first message the engine took behind a round and cannot have read, voted again; `None` when there is none. Asked
-    /// when no module says the engine works by itself (a turn end, the seal). A message is settled when the engine began a run after
-    /// it took the message: the engine goes through its own queue, one run for each message it took. A message that saw no run begin
-    /// since arrived in the round that ended the engine's loop, and so did every message behind it; a message nothing counts runs for
-    /// is treated the same way, because a message read twice costs a turn and a message never read is lost. Such a message goes out
-    /// once more, as an ordinary prompt to the idle engine. A message that cannot go out any more (the run's time, the allowance) is
-    /// named to the user as not read. `until` is the run's deadline.
+    /// when no module says the engine works by itself (a turn end, the seal). Issue 1410 and its reviews, the identity read: a message is
+    /// read exactly when an end line of the observer's log names it as the input of a run that completed with a model call ([`Named`]);
+    /// each such message is settled, wherever it stands in the list. A start line, a count of lines and the end of any other run prove
+    /// nothing. The first message left goes out once more, as an ordinary prompt to the idle engine, and the rest wait behind it; a
+    /// message nothing could name (no log, one that cannot be read to its end, no mark on its prompt) is treated the same way, because a
+    /// message read twice costs a turn and a message never read is lost. A message that cannot go out any more (the run's time, the
+    /// allowance) is named to the user: "may not have been read", with what stopped it ([`Stopped`]), when a round that carried it began
+    /// and did not complete, "not read" otherwise. `until` is the run's deadline.
     fn unread(&self, until: Instant) -> Option<TurnVote> {
+        let now = self.rounds_seen();
         if self.lock().behind.is_empty() {
             return None;
         }
-        let now = self.runs_begun();
         let mut settled: Vec<String> = Vec::new();
-        let mut dropped: Vec<String> = Vec::new();
+        // The messages that cannot go out any more, each with whether a run that carried it began, and what stopped them.
+        let mut dropped: Vec<(String, bool)> = Vec::new();
+        let mut stopped = Stopped::Time;
         let mut vote: Option<(String, String)> = None;
-        // The first message left behind was shown unread by a count (or was before).
-        let mut known = false;
         {
             let mut st = self.lock();
             let epoch = st.epoch.clone();
-            // The run each message needs: one after the engine took it, and one more for each message in front of it.
-            let mut need = 0u64;
-            while let Some(b) = st.behind.front() {
+            let mut keep = VecDeque::new();
+            for b in st.behind.drain(..) {
                 if epoch.as_deref() != Some(b.session.as_str()) {
-                    st.behind.pop_front();
                     continue;
                 }
-                let read = match (now, b.runs) {
-                    (Some(now), Some(then)) if !b.again => {
-                        need = then.max(need).saturating_add(1);
-                        now >= need
-                    }
-                    _ => false,
-                };
-                if !read {
-                    // Review of issue 1325: a count shows the engine has not reached this message (it began no run for it since it took
-                    // it), as opposed to nothing counting the runs; the messages behind it wait behind it in the engine's queue.
-                    known = b.known_unread || (now.is_some() && b.runs.is_some() && !b.again);
-                    break;
+                if read_by(now.as_ref(), &b) {
+                    settled.push(b.id);
+                } else {
+                    keep.push_back(b);
                 }
-                settled.extend(st.behind.pop_front().map(|b| b.id));
             }
-            if !st.behind.is_empty() {
-                let left = until.saturating_duration_since(Instant::now());
+            st.behind = keep;
+            if let Some(front) = st.behind.front() {
+                // Review of issue 1325: the log shows the engine has not read the first message left (it carried a mark and the log was
+                // read), as opposed to nothing being able to say; the messages behind it wait behind it.
+                let known =
+                    front.known_unread || (now.is_some() && front.taken.is_some() && !front.again);
                 if known {
                     for b in st.behind.iter_mut() {
                         b.known_unread = true;
                     }
                 }
-                if st.budget.verdict(left) == Verdict::Allowed {
-                    // What waits behind it was not read either, and the run of this send is not a run of theirs.
-                    for b in st.behind.iter_mut().skip(1) {
-                        b.runs = None;
+                let left = until.saturating_duration_since(Instant::now());
+                match Stopped::of(st.budget.verdict(left)) {
+                    None => {
+                        if let Some(b) = st.behind.front_mut() {
+                            b.again = true;
+                            vote = Some((b.id.clone(), b.text.clone()));
+                        }
                     }
-                    if let Some(b) = st.behind.front_mut() {
-                        b.again = true;
-                        vote = Some((b.id.clone(), b.text.clone()));
+                    Some(why) => {
+                        stopped = why;
+                        dropped = st
+                            .behind
+                            .drain(..)
+                            .map(|b| {
+                                let begun = in_run(now.as_ref(), &b);
+                                (b.id, begun)
+                            })
+                            .collect();
                     }
-                } else {
-                    dropped = st.behind.drain(..).map(|b| b.id).collect();
                 }
             }
         }
         for id in settled {
-            self.log(&format!(
-                "message {id}: the engine began a run after it took the message; nothing is sent again"
-            ));
+            self.log(&format!("message {id}: {READ_LINE}"));
         }
-        for id in dropped {
-            self.notice_unread(&id);
-            // Review of issue 1325: the record says so too (the outcome `not-read`), posted with what the module still owes.
-            self.owe_not_read(&id);
+        for (id, begun) in dropped {
+            if begun {
+                self.notice_unread_in_run(&id, stopped);
+            } else {
+                self.notice_unread(&id);
+                // Review of issue 1325: the record says so too (the outcome `not-read`), posted with what the module still owes.
+                self.owe_not_read(&id);
+            }
         }
         let (id, text) = vote?;
+        // The identity rule: rounds of the engine may well have ended; none that completed named this message.
         self.log(&format!(
-            "message {id}: the engine is idle and began no run after it took the message{}; the message goes out again",
+            "message {id}: the engine is idle and no completed round named the message{}; the message goes out again",
             if now.is_none() {
-                " (nothing counts the engine's runs)"
+                " (the observer's log could not be read)"
             } else {
                 ""
             }
@@ -1608,60 +2296,52 @@ impl Inner {
         Some(TurnVote::Prompt(text))
     }
 
-    /// Issue 1325: the run ends. A message the engine took behind a round and did not reach by then (no run began for it) can no longer go
-    /// out; the turn end and the seal that would send it again are not asked when another module's stop ends the run (the goal loop's
-    /// brake). Each such message is named to the user once, oldest first, and the list is emptied. The runs are counted as in
-    /// [`Inner::unread`]; a message nothing counts runs for is named too, because nothing shows that the engine reached it. A message a count
-    /// showed unread (`Behind::known_unread`, or a count now) is named "not read" and its record is taken to never sent (the outcome
-    /// `not-read`, owed and posted by the close after the acknowledgements in flight); one nothing counted "may not have been read", and
-    /// its record stays delivered.
+    /// Issue 1325: the run ends. A message the engine took behind a round and did not read by then (issue 1410: no end line names it as a
+    /// completed run's input, [`Inner::unread`]) can no longer go out; the turn end and the seal that would send it again are not asked
+    /// when another module's stop ends the run (the goal loop's brake). Each such message is named to the user once, oldest first, and
+    /// the list is emptied. A message whose run began and did not complete "may not have been read" (its record stays delivered); one the
+    /// log showed unread (`Behind::known_unread`, or the log now) is named "not read" and its record is taken to never sent (the outcome
+    /// `not-read`, owed and posted by the close after the acknowledgements in flight); one nothing could name "may not have been read".
     fn name_unread_at_end(&self) {
+        let now = self.rounds_seen();
         if self.lock().behind.is_empty() {
             return;
         }
-        let now = self.runs_begun();
-        let (settled, unread): (Vec<String>, Vec<(String, bool)>) = {
+        let mut settled = Vec::new();
+        // Each message not read, with how it is named.
+        let mut unread: Vec<(String, Unread)> = Vec::new();
+        {
             let mut st = self.lock();
             let epoch = st.epoch.clone();
-            let mut need = 0u64;
-            let mut settled = Vec::new();
-            let mut unread = Vec::new();
-            let mut reached = true;
             for b in st.behind.drain(..) {
                 if epoch.as_deref() != Some(b.session.as_str()) {
                     continue;
                 }
-                // Issue 1325: a message that has no count of the engine's runs (no log, a damaged one, one too long to read) cannot be judged: it
-                // may have been read. Review of issue 1325: a message an earlier count showed unread (the front voted again, or one that
-                // waited behind it) keeps that count.
-                let counted = b.known_unread || (now.is_some() && b.runs.is_some() && !b.again);
-                reached = reached
-                    && match (now, b.runs) {
-                        (Some(now), Some(then)) if !b.again => {
-                            need = then.max(need).saturating_add(1);
-                            now >= need
-                        }
-                        _ => false,
-                    };
-                if reached {
+                if read_by(now.as_ref(), &b) {
                     settled.push(b.id);
-                } else {
-                    unread.push((b.id, counted));
+                    continue;
                 }
+                let how = if in_run(now.as_ref(), &b) {
+                    Unread::InRun
+                } else if b.known_unread || (now.is_some() && b.taken.is_some() && !b.again) {
+                    Unread::NotRead
+                } else {
+                    Unread::Unknown
+                };
+                unread.push((b.id, how));
             }
-            (settled, unread)
-        };
-        for id in settled {
-            self.log(&format!(
-                "message {id}: the engine began a run after it took the message; nothing is sent again"
-            ));
         }
-        for (id, counted) in unread {
-            if counted {
-                self.notice_unread(&id);
-                self.owe_not_read(&id);
-            } else {
-                self.notice_unread_unknown(&id);
+        for id in settled {
+            self.log(&format!("message {id}: {READ_LINE}"));
+        }
+        for (id, how) in unread {
+            match how {
+                Unread::NotRead => {
+                    self.notice_unread(&id);
+                    self.owe_not_read(&id);
+                }
+                Unread::InRun => self.notice_unread_in_run(&id, Stopped::RunEnded),
+                Unread::Unknown => self.notice_unread_unknown(&id),
             }
         }
     }
@@ -1678,11 +2358,34 @@ impl Inner {
         }
     }
 
-    /// Issue 1325: [`Inner::notice_unread`] for a message nothing counts the engine's runs for: the user is told it may not have been read, with
-    /// the mark `read: unknown`, because no count shows whether the engine reached it. The words name no engine (the module serves every
-    /// engine).
+    /// Issue 1325: [`Inner::notice_unread`] for a message nothing could name: the user is told it may not have been read, with the mark
+    /// `read: unknown`. Issue 1410, the identity rule: a message is read only when a run of the engine that carried this message by its
+    /// id ended completed; no count of rounds decides it. With no log that could name it (no log, a log that is damaged or too long to
+    /// read, no mark on its prompt) nothing shows whether such a run ended, so it is not called not read. The words name no engine (the
+    /// module serves every engine).
     fn notice_unread_unknown(&self, message_id: &str) {
         let detail = "may not have been read; the run ended and nothing counted whether this message was reached";
+        self.log(&format!("message {message_id}: {detail}"));
+        if let Some(rec) = self.wiring.get().and_then(|w| w.events.as_ref()) {
+            rec.record(
+                EventType::TurnProgress,
+                serde_json::json!({
+                    "turn": DIRECT_TURN,
+                    "kind": "notify",
+                    "reason": "message-not-read",
+                    "detail": detail,
+                    "messageId": message_id,
+                    "read": "unknown",
+                }),
+            );
+        }
+    }
+
+    /// The review of the identity read: [`Inner::notice_unread`] for a message whose round began and did not complete when the message
+    /// could no longer go out: the user is told it may not have been read and what stopped it (`why`: the run ended, its time ran out,
+    /// its allowance was spent), with the mark `read: unknown`; its record stays delivered.
+    fn notice_unread_in_run(&self, message_id: &str, why: Stopped) {
+        let detail = why.words();
         self.log(&format!("message {message_id}: {detail}"));
         if let Some(rec) = self.wiring.get().and_then(|w| w.events.as_ref()) {
             rec.record(
@@ -1726,7 +2429,7 @@ impl Inner {
         let report = self.reap(false, self.settings.quiesce).await;
         self.log(&format!(
             "engine and tools killed: {} processes, {} left{}",
-            report.killed.len(),
+            report.ended(),
             report.remaining.len(),
             if report.unverified {
                 ", the process list could not be read"
@@ -1846,7 +2549,10 @@ impl Inner {
         if self.cancelled() {
             return Vec::new();
         }
-        self.lock().queue.ids()
+        let st = self.lock();
+        let mut ids: Vec<String> = st.staging.iter().map(|n| n.id.clone()).collect();
+        ids.extend(st.queue.ids());
+        ids
     }
 
     /// Issue 1233: called by the close and by the seal of a turn end that closes admission. A terminal seal rejects every pending message of
@@ -1902,9 +2608,11 @@ impl Inner {
     }
 }
 
-/// The background calls to the store, in order.
-async fn worker(inner: Arc<Inner>, mut rx: mpsc::UnboundedReceiver<Job>) {
+/// The background calls to the store, in order. The worker holds the module weakly (issue 1335): the module's state holds the channel's
+/// sender, so a strong hold would keep the channel open, and the worker and the store with it, after the turn let the module go.
+async fn worker(inner: std::sync::Weak<Inner>, mut rx: mpsc::UnboundedReceiver<Job>) {
     while let Some(job) = rx.recv().await {
+        let Some(inner) = inner.upgrade() else { return };
         match job {
             Job::Epoch(epoch, n) => {
                 match inner
@@ -1999,6 +2707,11 @@ impl DirectHook for MessagesHook {
             if let Some(l) = &ctx.request.limits {
                 self.apply_limits(l);
             }
+            // Issue 1354: the run's check state, on every run of this build (ruling 2 of the review): only the driver's hold depends on
+            // `checkWaitS`.
+            if let Some(hold) = &ctx.env.checks {
+                self.hold_checks(hold.clone());
+            }
             let wiring = Wiring::new(
                 ctx.env.ctl.clone(),
                 ctx.env.controls.subscribe(),
@@ -2026,6 +2739,18 @@ impl DirectHook for MessagesHook {
                 None => wiring,
             };
             self.bind(wiring);
+            // Issue 1393: where a message's branch comes from and goes to.
+            let _ = self.inner.branch_fetch.set(BranchFetch {
+                run_id: ctx.env.run_id.clone(),
+                bucket: ctx.env.bucket.clone(),
+                region: ctx.env.region.clone(),
+                s3_endpoint: ctx.env.s3_endpoint.clone(),
+                creds: ctx.env.creds.clone(),
+                agent_data: ctx.env.agent_data.clone(),
+                repo: ctx.repo.to_path_buf(),
+                owner: ctx.engine_uid,
+                upload_retry_pause: ctx.env.cfg.direct.upload_retry_pause,
+            });
             // Issue 1257: only the run's first machine may add a message to its first prompt.
             self.inner
                 .first_turn
@@ -2091,7 +2816,12 @@ impl DirectHook for MessagesHook {
                         st.budget.turn_ended(now.duration_since(sent.at));
                     }
                     // What was written against another session is held by the control plane; it leaves the queue here.
-                    let dropped = st.queue.retain_epoch(s.session_id);
+                    let mut dropped = st.queue.retain_epoch(s.session_id);
+                    // A message that waited for its branch in the earlier session is held by the control plane too.
+                    let (keep, held): (VecDeque<Notice>, VecDeque<Notice>) =
+                        st.staging.drain(..).partition(|n| n.epoch == s.session_id);
+                    st.staging = keep;
+                    dropped.extend(held);
                     // A demoted interrupt message keeps its claim into the new session and goes out first there.
                     let demoted = st.demoted.clone();
                     for m in st.ready.iter_mut().filter(|m| demoted.contains(&m.id)) {
@@ -2147,19 +2877,18 @@ impl DirectHook for MessagesHook {
                         session: p.session_id.to_string(),
                         at: now,
                         working: st.voted_working,
-                        runs: None,
+                        taken: None,
                     });
                     st.budget.turn_started();
                     let session = st.epoch_no;
-                    let working = st.voted_working;
                     drop(st);
-                    // Issue 1325: the runs the engine has begun are counted as the prompt goes out, before the engine can begin the
-                    // prompt's own run: a run it begins from here on is one it began with the message in its queue.
-                    if working {
-                        let runs = i.runs_begun();
-                        if let Some(s) = i.lock().sent.as_mut().filter(|s| s.id == m.id) {
-                            s.runs = runs;
-                        }
+                    // Issue 1410, the identity read: the message's mark, when the engine has an observer's log that can name it. It goes
+                    // out only with a prompt to an engine that works by itself ([`DirectHook::prompt_mark`] reads `Sent::working`, asked
+                    // right after this event); only such a message is remembered behind a round, and only an end line of the run the
+                    // engine runs it in can then say that the engine read it.
+                    let observed = i.wiring.get().is_some_and(|w| w.rounds.is_some());
+                    if observed && let Some(s) = i.lock().sent.as_mut().filter(|s| s.id == m.id) {
+                        s.taken = mark_of(&m.id);
                     }
                     // The delivered message is kept for the sessions that follow: a session that starts without this
                     // conversation is told what the user said. It is written here, in the event of the send (a lock and one small
@@ -2190,7 +2919,7 @@ impl DirectHook for MessagesHook {
                         session: p.session_id.to_string(),
                         at: now,
                         working: false,
-                        runs: None,
+                        taken: None,
                     });
                     st.budget.turn_started();
                 } else if st
@@ -2257,15 +2986,14 @@ impl DirectHook for MessagesHook {
                         "message {} went out while the engine worked by itself; the engine took it behind its round and is kept",
                         s.id
                     ));
-                    // The runs the engine had begun when the prompt went out (issue 1325), or, when nothing counted them then, the runs
-                    // it has begun so far: a run it begins from there on is one it began with the message in its queue. Until one is
-                    // seen the message is not known to be read ([`Inner::unread`]).
-                    let runs = s.runs.or_else(|| i.runs_begun());
+                    // Issue 1410, the identity read: until an end line names the mark its prompt carried, the message is not known to be
+                    // read ([`Inner::unread`]).
+                    let taken = s.taken;
                     i.lock().behind.push_back(Behind {
                         id: s.id,
                         text: s.text,
                         session: s.session,
-                        runs,
+                        taken,
                         again: false,
                         known_unread: false,
                     });
@@ -2288,6 +3016,16 @@ impl DirectHook for MessagesHook {
     /// the first prompt) and whose prompt has not gone out yet; the driver switches to the model that message asked for, and to no other.
     fn carried_message(&self) -> Option<Option<String>> {
         Some(self.inner.lock().voted.as_ref().map(|m| m.id.clone()))
+    }
+
+    /// Issue 1410, the identity read: the mark of the message the prompt `text` carries to an engine that works by itself ([`Sent::taken`],
+    /// set by its [`Event::PromptSent`]); `None` for every other prompt, which then goes out as it was.
+    fn prompt_mark(&self, text: &str) -> Option<String> {
+        let st = self.inner.lock();
+        st.sent
+            .as_ref()
+            .filter(|s| s.working && s.text == text)
+            .and_then(|s| s.taken.clone())
     }
 
     fn on_controls(&self, controls: &[PendingControl]) {
@@ -2357,15 +3095,22 @@ impl DirectHook for MessagesHook {
             {
                 return v;
             }
-            i.next_message(until, end.engine_working)
-                .await
-                .unwrap_or(TurnVote::Done)
+            i.lock().deadline = Some(until);
+            if let Some(v) = i.next_message(until, end.engine_working).await {
+                return v;
+            }
+            // A message waits for its branch: the run is kept open and the modules are asked again after the pause.
+            match i.staging_hold() {
+                Some(until) => TurnVote::WaitIdle { until },
+                None => TurnVote::Done,
+            }
         })
     }
 
     fn on_seal<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
-        // Issue 1360: whether the review round follows this seal, read once.
+        // Issue 1360: whether the review round follows this seal, read once. Issue 1354: or the driver's check hold.
         let before_round = std::mem::take(&mut self.inner.lock().before_round);
+        let before_hold = std::mem::take(&mut self.inner.lock().before_hold);
         Box::pin(async move {
             let i = &self.inner;
             if !i.usable() || i.cancelled() {
@@ -2388,10 +3133,23 @@ impl DirectHook for MessagesHook {
                 return v;
             }
             // A message claimed after the last turn end (an interrupt that lost the race) is sent before anything is sealed.
+            i.lock().deadline = Some(until);
             if !i.lock().ready.is_empty()
                 && let Some(v) = i.next_message(until, false).await
             {
                 return v;
+            }
+            // Protocol 1.90.0 (issue 1393): a message whose branch is still being staged is not given up and the run is not sealed over it:
+            // the vote is `Done`, nothing is sealed, and the driver keeps the run open ([`DirectHook::seal_hold`]) until the object is there,
+            // the user cancels or the run's own deadline passes (the close then rejects the message and names it).
+            if i.lock().staging.front().is_some() {
+                if i.staging_step().await {
+                    return TurnVote::Done;
+                }
+                if let Some(v) = i.next_message(until, false).await {
+                    return v;
+                }
+                return TurnVote::Done;
             }
             let mut unsendable = 0;
             for _ in 0..8 {
@@ -2416,6 +3174,9 @@ impl DirectHook for MessagesHook {
                     if let Some(v) = i.next_message(until, false).await {
                         return v;
                     }
+                    if before_hold {
+                        return TurnVote::Done;
+                    }
                     i.lock().round_due = true;
                     i.log("nothing is pending before the review round; admission stays open until the seal after it");
                     return TurnVote::Done;
@@ -2431,6 +3192,10 @@ impl DirectHook for MessagesHook {
                             st.sealed = true;
                             st.terminal = true;
                         }
+                        // Review of issue 1354 (finding 4): no result can be admitted now, so the driver's check hold ends.
+                        if let Some(hold) = i.checks.get() {
+                            hold.sealed();
+                        }
                         let why = if mode == SealMode::LimitReached {
                             RejectReason::ContinuationLimit
                         } else {
@@ -2443,6 +3208,10 @@ impl DirectHook for MessagesHook {
                         i.lock().queue.offer(notices);
                         if let Some(v) = i.next_message(until, false).await {
                             return v;
+                        }
+                        // One of them waits for its branch: nothing is sealed, the driver keeps the run open (`seal_hold`).
+                        if i.lock().staging.front().is_some() {
+                            return TurnVote::Done;
                         }
                         // None of them could be sent (withdrawn meanwhile, or the claims failed): ask again, a limited number of times.
                         unsendable += 1;
@@ -2459,10 +3228,25 @@ impl DirectHook for MessagesHook {
         })
     }
 
+    fn seal_hold(&self) -> Option<Duration> {
+        self.inner.staging_hold()
+    }
+
     /// Issue 1360: the seal the review round follows: [`DirectHook::on_seal`], except that with nothing to send admission stays open for the
     /// round, and the seal after the round closes it.
     fn on_seal_before_round<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
         self.inner.lock().before_round = true;
+        self.on_seal(end)
+    }
+
+    /// Issue 1354: the seal while the driver holds for a check result: [`DirectHook::on_seal`], except that with nothing to send admission
+    /// stays open (as before the review round) and no review round is marked due; the driver asks the real seal when the hold ends.
+    fn on_seal_before_hold<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        {
+            let mut st = self.inner.lock();
+            st.before_round = true;
+            st.before_hold = true;
+        }
         self.on_seal(end)
     }
 
@@ -2642,5 +3426,100 @@ impl DirectHook for MessagesHook {
                 said.flush(Duration::from_secs(5)).await;
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod stage_wait_rule {
+    use super::*;
+    use crate::s3::GetFailed;
+
+    fn failed(error: &str, temporary: bool) -> GetFailed {
+        GetFailed {
+            error: error.to_string(),
+            temporary,
+        }
+    }
+
+    fn wait(f: &GetFailed, listed: Result<bool, GetFailed>) -> Option<&'static str> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(stage_wait(f, || async { listed }))
+    }
+
+    const DENIED: &str = "s3 GET s3://b/k returned 403 AccessDenied: Access Denied";
+
+    /// Issue 1393: which failed reads of a stage key keep the message waiting. A 404 and an answer that may pass wait; a 403 waits only
+    /// when a listing of the key finds nothing there, or when the listing itself may pass; a 403 of a key that is listed, a listing that is
+    /// refused, and any other lasting answer send the text with the reason.
+    #[test]
+    fn int_mqi_566fix_a_stage_read_waits_only_for_a_missing_key_or_an_answer_that_may_pass() {
+        let gone = || Ok(false);
+        assert!(
+            wait(
+                &failed("s3 GET s3://b/k returned 404 NoSuchKey: x", false),
+                gone()
+            )
+            .is_some()
+        );
+        assert!(
+            wait(
+                &failed("s3 GET s3://b/k returned 500 InternalError: x", true),
+                gone()
+            )
+            .is_some()
+        );
+        assert!(wait(&failed(DENIED, false), Ok(false)).is_some());
+        assert!(wait(&failed(DENIED, false), Ok(true)).is_none());
+        assert!(wait(&failed(DENIED, false), Err(failed("LIST 503", true))).is_some());
+        assert!(wait(&failed(DENIED, false), Err(failed("LIST 403", false))).is_none());
+        assert!(
+            wait(
+                &failed("s3 GET s3://b/k returned 400 InvalidRequest: x", false),
+                gone()
+            )
+            .is_none()
+        );
+    }
+}
+
+#[cfg(test)]
+mod staging_order {
+    use super::*;
+
+    fn message(id: &str, seq: u64) -> Message {
+        Message {
+            id: id.into(),
+            text: "text".into(),
+            mode: Mode::Next,
+            epoch: "s1".into(),
+            seq,
+        }
+    }
+
+    /// Issue 1393: two messages wait in `staging` for their branches. `staging_step` takes the
+    /// head (the first one sent) back to the queue; its object is still not there, so `dispatch` keeps it back again. It goes back to the
+    /// FRONT of `staging`, so the first message sent stays ahead of the second and is delivered first.
+    #[test]
+    fn the_head_kept_back_again_keeps_its_place_ahead_of_the_second() {
+        let hook = MessagesHook::new(store::MemoryStore::new(), Settings::for_tests());
+        let i = &hook.inner;
+        i.keep_for_stage(&message("m1", 1));
+        i.keep_for_stage(&message("m2", 2));
+        i.lock().stage_look_at = Instant::now();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert!(
+            !rt.block_on(i.staging_step()),
+            "the pause is over: the head goes back to the queue"
+        );
+        let taken = i.lock().queue.take_next().expect("the head was requeued");
+        assert_eq!(taken.id, "m1");
+        // The object of m1 is still not at its key: dispatch keeps it back again.
+        i.keep_for_stage(&message("m1", 1));
+        let order: Vec<String> = i.lock().staging.iter().map(|n| n.id.clone()).collect();
+        assert_eq!(order, ["m1", "m2"], "the order the messages were sent in");
     }
 }

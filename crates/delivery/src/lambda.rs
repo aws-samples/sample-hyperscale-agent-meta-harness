@@ -31,6 +31,9 @@ pub struct Config {
     pub owner: String,
     /// The stage's repository-name rule (`HAMH_REPO_NAMES`, optional, comma separated; default `hamh-e2e-*`).
     pub repo_names: RepoNames,
+    /// Issue 1413: the seconds a `push-pr` call may pause for a throttled CreatePullRequest (`HAMH_DELIVERY_THROTTLE_WAIT_S`,
+    /// optional, 0 to 899; default 480); the push is tried again by `git_tries` alone (issue 1430).
+    pub throttle: crate::throttle::ThrottleWait,
     pub git_bin: PathBuf,
     pub gitleaks_bin: PathBuf,
     /// Parent of the per-invocation scratch directories (Lambda: `/tmp`).
@@ -68,12 +71,14 @@ impl Config {
             ));
         }
         let repo_names = RepoNames::from_lookup(&get)?;
+        let throttle = crate::throttle::ThrottleWait::from_lookup(&get)?;
         Ok(Config {
             bucket: need("BUCKET_NAME")?,
             table: need("TABLE_NAME")?,
             stage,
             owner,
             repo_names,
+            throttle,
             git_bin: get("GIT_BIN").map_or_else(|| PathBuf::from("git"), PathBuf::from),
             gitleaks_bin: get("GITLEAKS_BIN")
                 .map_or_else(|| PathBuf::from("gitleaks"), PathBuf::from),
@@ -143,6 +148,26 @@ where
     .await
 }
 
+/// [`serve`] for a handler that also takes the invocation's deadline (the Lambda context's `deadline`, Unix milliseconds); the repo-gateway
+/// uses it so a throttled `push-pr` step is never tried past the function's timeout (issue 1413).
+pub async fn serve_with_deadline<F, Fut>(
+    function: &'static str,
+    handler: F,
+) -> Result<(), lambda_runtime::Error>
+where
+    F: Fn(Value, u64) -> Fut,
+    Fut: Future<Output = Result<Value, DeliveryError>>,
+{
+    let handler = &handler;
+    lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| async move {
+        let input = event.payload;
+        let result = handler(input.clone(), event.context.deadline).await;
+        println!("{}", invocation_line(function, &input, &result));
+        result.map_err(|e| diagnostic(&e))
+    }))
+    .await
+}
+
 /// Unix seconds now.
 pub fn now_unix() -> u64 {
     std::time::SystemTime::now()
@@ -198,6 +223,7 @@ pub fn gateway(cfg: &Config, aws: &SdkConfig) -> Result<AwsGateway, DeliveryErro
         stage: cfg.stage.clone(),
         owner: cfg.owner.clone(),
         repo_names: cfg.repo_names.clone(),
+        throttle: cfg.throttle.clone(),
         bucket: cfg.bucket.clone(),
         work_root: cfg.work_root.clone(),
         gitleaks_bin: cfg.gitleaks_bin.clone(),
@@ -241,6 +267,22 @@ pub async fn gateway_event<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blo
 ) -> Result<Value, DeliveryError> {
     let req: GatewayRequest = parse(input)?;
     gw.handle(req).await
+}
+
+/// [`gateway_event`] for an invocation that ends at `deadline_ms` (Unix milliseconds): `push-pr` makes no try of a throttled
+/// CreatePullRequest that would end past it (issue 1413).
+pub async fn gateway_event_by<
+    C: CodeCommit,
+    A: Allowlist + FollowUpIntents,
+    B: Blobs,
+    R: Remotes,
+>(
+    gw: &Gateway<C, A, B, R>,
+    input: Value,
+    deadline_ms: u64,
+) -> Result<Value, DeliveryError> {
+    let req: GatewayRequest = parse(input)?;
+    gw.handle_by(req, deadline_ms).await
 }
 
 /// One `bundle-validator` event: a `ValidateRequest`, answered with the `ValidateOutput`.

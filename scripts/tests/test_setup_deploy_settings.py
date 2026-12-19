@@ -86,8 +86,12 @@ CONTRACT_ROWS = {
     "HAMH_RELEASE_LABEL_READ_MS": ("yes", "free"),
     # Issue 1317: the platform version of the microVM worker runtime.
     "HAMH_RUNTIME_PLATFORM": ("yes", "free"),
+    # Issue 1418: the V2 resource configuration of the microVM worker runtime.
+    "HAMH_RUNTIME_SIZE": ("yes", "free"),
     # Issue 1319: whether the pull request of every run of the stage takes files under .github/workflows/.
     "HAMH_DELIVERY_WORKFLOW_FILES": ("yes", "free"),
+    # Issue 1413: the seconds a push-pr call of the repo-gateway may pause for a throttled push or CreatePullRequest.
+    "HAMH_DELIVERY_THROTTLE_WAIT_S": ("yes", "free"),
 }
 
 
@@ -219,6 +223,10 @@ if short == "orchestration":
 if short == "delivery":
     res["PrCheck"] = {"Type": "AWS::CodeBuild::Project", "Properties": {"Name": "hamh-direct-prcheck", "TimeoutInMinutes": num("HAMH_PR_CHECK_MINUTES", 60),
                       "Environment": {"Type": "ARM_CONTAINER", "ComputeType": "BUILD_GENERAL1_" + word("HAMH_PR_CHECK_COMPUTE", "small").upper()}}}
+    # Issue 1413: the pauses of a throttled push-pr call, only when the deploy gives a value other than 480.
+    wait = num("HAMH_DELIVERY_THROTTLE_WAIT_S", 480)
+    res["RepoGateway"] = {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "hamh-direct-repo-gateway", "Environment": {"Variables": (
+        {"HAMH_DELIVERY_THROTTLE_WAIT_S": str(wait)} if wait != 480 else {})}}}
 if short == "runtimes" and word("HAMH_COMPUTE_INSTANCES").lower() == "on":
     res["InstancesCapacityProvider"] = {"Type": "AWS::BedrockAgentCore::CapacityProvider", "Properties": {"Name": env["FAKE_PROVIDER_NAME"], "ComputeConfiguration": {
         "Ec2Configuration": {"LaunchTemplateSource": {"LaunchParameters": {"InstanceRequirements": {"AllowedInstanceTypes": shape["types"]}}},
@@ -506,6 +514,7 @@ class CodeModel:
         self.silence = (ts_ints(m.group(1))[0], ts_ints(m.group(2))[0])
         self.label_read = (ts_ints(ts_const("MIN_RELEASE_LABEL_READ_MS", cfg))[0], ts_ints(ts_const("MAX_RELEASE_LABEL_READ_MS", cfg))[0])
         self.workflow_words = ts_words(ts_const("DELIVERY_WORKFLOW_FILES_WORDS", cfg))
+        self.throttle_wait = (0, ts_ints(ts_const("DELIVERY_TIMEOUT_S", cfg))[0] - 1)
         m = re.search(r"n < ([0-9_]+) \|\| n > ([0-9_]+)", cfg)
         self.slice = (ts_ints(m.group(1))[0], ts_ints(m.group(2))[0])
         m = re.search(r"count >= ([0-9]+) && count <= ([0-9]+)", cfg)
@@ -520,6 +529,7 @@ class CodeModel:
         self.kinds = ts_words(ts_const("STAGE_KINDS", cfg))
         self.switch_words = ts_words(ts_const("TEST_STORAGE_REFUSAL_WORDS", cfg))
         self.platforms = ts_words(ts_const("RUNTIME_PLATFORMS", cfg).split("]")[0])
+        self.runtime_sizes = [str(n) for n in ts_ints(ts_const("RUNTIME_SIZE_PEAK_VCPUS", cfg).split("}")[0])[0::2]]
         doc = json.loads(CATALOG.read_text())
         self.model_ids = [m["id"] for m in doc["models"]]
         self.model_aliases = [m["alias"] for m in doc["models"]]
@@ -578,6 +588,9 @@ class CodeModel:
             return self.number(v, *self.silence)
         if name == "HAMH_RELEASE_LABEL_READ_MS":
             return self.number(v, *self.label_read)
+        if name == "HAMH_DELIVERY_THROTTLE_WAIT_S":
+            # config.ts resolveStageSettings: a whole number of seconds with no leading zero, below the function's timeout; 0 is a value.
+            return self.number(v, *self.throttle_wait, shape=r"0|[1-9][0-9]{0,9}")
         if name == "HAMH_SLICE_DEADLINE_S":
             return self.number(v, *self.slice, shape=r"[0-9]+")
         if name == "HAMH_TEST_STORAGE_REFUSAL":
@@ -589,6 +602,9 @@ class CodeModel:
         if name == "HAMH_RUNTIME_PLATFORM":
             # config.ts resolveRuntimePlatform: the trimmed word in upper case is one of RUNTIME_PLATFORMS.
             return v.upper() in self.platforms
+        if name == "HAMH_RUNTIME_SIZE":
+            # config.ts resolveRuntimeSize: one of the sizes of RUNTIME_SIZE_PEAK_VCPUS or none, exactly (no case folding, no leading zero).
+            return v == "none" or v in self.runtime_sizes
         raise AssertionError(name)
 
     def samples(self, name: str) -> list[str]:
@@ -652,6 +668,8 @@ class CodeModel:
             return bad + nums(*self.label_read)
         if name == "HAMH_DELIVERY_WORKFLOW_FILES":
             return bad + ["on", "off", "ON", "Off", "oN", "of", "onn", "o n", "1", "true", "yes", "no", "0n"]
+        if name == "HAMH_DELIVERY_THROTTLE_WAIT_S":
+            return bad + nums(*self.throttle_wait) + ["00", "0480", "480 ", "900", "901", "3600", "480s"]
         if name == "HAMH_SLICE_DEADLINE_S":
             return bad + nums(*self.slice) + ["0060", "000000300", "028800", "028801"]
         if name == "HAMH_TEST_STORAGE_REFUSAL":
@@ -662,6 +680,9 @@ class CodeModel:
             return bad + ["official", "test", "OFFICIAL", "Test", "tEsT", "officia", "tests", "prod", "staging", "active", "history", "official test", "off"]
         if name == "HAMH_RUNTIME_PLATFORM":
             return bad + ["V1", "V2", "v1", "v2", "V3", "V0", "V12", "VV1", "1", "2", "V", "V1,V2", "V 1", "W1"]
+        if name == "HAMH_RUNTIME_SIZE":
+            return bad + ["1024", "2048", "4096", "8192", "none", "NONE", "None", "nonee", "512", "1023", "3000", "16384", "08192", "81920", "8192 ",
+                          "8 GB", "8192MiB", "4096,8192", "off", "V2"]
         raise AssertionError(name)
 
 
@@ -772,7 +793,9 @@ class RegistryCase(unittest.TestCase):
             "HAMH_AGENTCORE_STORAGE_ACCOUNTS": "", "HAMH_PROVIDER_SILENCE_S": "", "HAMH_SLICE_DEADLINE_S": "", "HAMH_RELEASE_LABEL_READ_MS": "",
             "HAMH_TEST_STORAGE_REFUSAL": ts_words(ts_const("TEST_STORAGE_REFUSAL_WORDS", cfg))[0],
             "HAMH_RUNTIME_PLATFORM": ts_words(ts_const("DEFAULT_RUNTIME_PLATFORM", cfg))[0],
+            "HAMH_RUNTIME_SIZE": ts_words(ts_const("DEFAULT_RUNTIME_SIZE", cfg))[0],
             "HAMH_DELIVERY_WORKFLOW_FILES": ts_words(ts_const("DEFAULT_DELIVERY_WORKFLOW_FILES", cfg))[0],
+            "HAMH_DELIVERY_THROTTLE_WAIT_S": ts_const("DEFAULT_DELIVERY_THROTTLE_WAIT_S", cfg),
         }
         inst = re.search(r"instances: \{\s*instanceTypes: \[\.\.\.DEFAULT_INSTANCE_TYPES\], vcpus: [0-9]+, rootFreeGiB: ([0-9_]+), workspaceGiB: ([0-9_]+),[^}]*?"
                          r"maxLifetimeS: ([0-9_]+), idleInstanceTimeoutS: ([0-9_]+)", cfg)
@@ -1142,6 +1165,24 @@ class KeepCase(SettingsBase):
         self.assertEqual(self.settings(back)["HAMH_DELIVERY_WORKFLOW_FILES"], {"value": "default", "source": "explicit", "old": "on", "new": "off", "class": "free"})
         self.assertTrue(all("HAMH_DELIVERY_WORKFLOW_FILES" not in c for c in self.cdk_calls(mark)))
         self.assertNotIn("HAMH_DELIVERY_WORKFLOW_FILES", self.resource("control", "ControlApi")["Properties"]["Environment"]["Variables"])
+
+    def test_i1413_update_keeps_the_throttle_wait_setting_and_default_takes_it_off(self) -> None:
+        # Issue 1413: a value reaches the repo-gateway function as HAMH_DELIVERY_THROTTLE_WAIT_S; an update without it keeps the stage's value,
+        # read from the record or, on a stage without one, from the function's environment; `default` takes the variable off (480).
+        self.ok(HAMH_DELIVERY_THROTTLE_WAIT_S="120")
+        self.assertEqual(self.resource("delivery", "RepoGateway")["Properties"]["Environment"]["Variables"], {"HAMH_DELIVERY_THROTTLE_WAIT_S": "120"})
+        for with_record in (True, False):
+            with self.subTest(record=with_record):
+                if not with_record:
+                    self.drop_record()
+                mark = self.mark()
+                again = self.ok()
+                self.assert_kept(again, {"HAMH_DELIVERY_THROTTLE_WAIT_S": "120"}, "kept" if with_record else "live", mark)
+        mark = self.mark()
+        back = self.ok(HAMH_DELIVERY_THROTTLE_WAIT_S="default")
+        self.assertEqual(self.settings(back)["HAMH_DELIVERY_THROTTLE_WAIT_S"], {"value": "default", "source": "explicit", "old": "120", "new": "480", "class": "free"})
+        self.assertTrue(all("HAMH_DELIVERY_THROTTLE_WAIT_S" not in c for c in self.cdk_calls(mark)))
+        self.assertNotIn("HAMH_DELIVERY_THROTTLE_WAIT_S", self.resource("delivery", "RepoGateway")["Properties"]["Environment"]["Variables"])
 
     def test_b812_a_release_that_replaces_the_capacity_provider_stops_for_consent(self) -> None:
         self.ok(HAMH_COMPUTE_INSTANCES="on")

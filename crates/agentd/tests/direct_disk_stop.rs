@@ -444,6 +444,7 @@ fn start(s: Setup) -> Live {
         audit: None,
         log: None,
         review: None,
+        check: None,
     };
     let rec2 = rec.clone();
     let hooks = s.hooks;
@@ -602,7 +603,7 @@ async fn a_32603_with_the_disk_full_stops_at_once_no_second_prompt_and_no_route_
         "Cline stopped: the harness ended the run (the session disk is full, workspace 975 MiB against a stop mark of 960 MiB, root 2400 MiB free)"
     );
     // One notice names it and says what the user can do; no retry, no wait, no switch was announced.
-    let notes = notices(&events, "disk_full");
+    let notes = notices(&events, "disk_stop");
     assert_eq!(notes.len(), 1, "{events:?}");
     let detail = notes[0]["detail"].as_str().unwrap();
     assert!(detail.starts_with("The session disk is full"), "{detail}");
@@ -695,7 +696,7 @@ async fn b979_a_run_stops_on_numbers_that_say_full_though_the_test_writes_gave_n
         ),
         "{label}"
     );
-    let notes = notices(&events, "disk_full");
+    let notes = notices(&events, "disk_stop");
     assert_eq!(notes.len(), 1, "{events:?}");
     let detail = notes[0]["detail"].as_str().unwrap();
     assert!(detail.starts_with("The session disk is full"), "{detail}");
@@ -800,7 +801,7 @@ async fn an_error_that_names_its_own_cause_is_not_measured_as_the_disk() {
     );
     let (end, events, _) = start(s).finish().await;
     assert!(end.disk_full.is_none());
-    assert!(notices(&events, "disk_full").is_empty());
+    assert!(notices(&events, "disk_stop").is_empty() && notices(&events, "disk_full").is_empty());
     assert_eq!(
         classify(&end.raw).outcome,
         DirectOutcome::StoppedProviderError
@@ -977,7 +978,7 @@ async fn b885_a_full_disk_asks_a_run_of_another_engine_about_that_engine() {
     let id = q["requestId"].as_str().unwrap().to_string();
     live.answer(&id, InstructAction::Finish, None).await;
     let (_end, events, _received) = live.finish().await;
-    let notes = notices(&events, "disk_full");
+    let notes = notices(&events, "disk_stop");
     assert_eq!(notes.len(), 1, "{events:?}");
     let detail = notes[0]["detail"].as_str().unwrap();
     assert!(detail.ends_with(&question), "{detail}");
@@ -1122,7 +1123,7 @@ async fn a_run_with_room_raises_no_notice_and_a_run_without_a_check_measures_not
     );
     let (_, events, _) = start(s).finish().await;
     assert!(notices(&events, "disk_low").is_empty());
-    assert!(notices(&events, "disk_full").is_empty());
+    assert!(notices(&events, "disk_stop").is_empty() && notices(&events, "disk_full").is_empty());
     let s = Setup::new(
         vec![provider_503(), end_turn("Done.")],
         RetryPolicy::new(3, Duration::from_secs(1)),
@@ -1457,7 +1458,7 @@ async fn i1375_a_driven_run_with_no_root_room_ends_at_once_without_a_question() 
 #[tokio::test(start_paused = true)]
 async fn i1375_the_notice_of_a_stop_with_no_root_room_names_ham_continue_and_not_ham_say() {
     let (_, events, _) = i1375_root_full_run().await;
-    let notes = notices(&events, "disk_full");
+    let notes = notices(&events, "disk_stop");
     assert_eq!(notes.len(), 1, "{events:?}");
     let detail = notes[0]["detail"].as_str().unwrap();
     assert!(
@@ -1534,7 +1535,7 @@ async fn the_text_stops_the_call(
         );
     }
     // One notice names the cause and what the person can do.
-    let notes = notices(&events, "disk_full");
+    let notes = notices(&events, "disk_stop");
     assert_eq!(notes.len(), 1, "{events:?}");
     let detail = notes[0]["detail"].as_str().unwrap();
     assert!(detail.starts_with(title), "{detail}");
@@ -1650,7 +1651,7 @@ async fn the_text_of_an_error_that_is_not_a_32603_is_not_read() {
     s.failover = Some(three_routes());
     let (end, events, _) = start(s).finish().await;
     assert!(end.disk_full.is_none());
-    assert!(notices(&events, "disk_full").is_empty());
+    assert!(notices(&events, "disk_stop").is_empty() && notices(&events, "disk_full").is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1760,7 +1761,7 @@ async fn a_32603_with_a_refused_test_write_stops_at_once_though_the_free_space_i
         "Cline stopped: the harness ended the run (the session disk is read-only or full, workspace 59 MiB against a stop mark of 960 MiB, root 744 MiB free)"
     );
     // The one notice says that a test write failed, and the question is the disk's.
-    let notes = notices(&events, "disk_full");
+    let notes = notices(&events, "disk_stop");
     assert_eq!(notes.len(), 1, "{events:?}");
     let detail = notes[0]["detail"].as_str().unwrap();
     assert!(detail.contains("A test write"), "{detail}");
@@ -1957,7 +1958,11 @@ async fn b881_prompt_boundaries_inside_a_refusal_announce_it() {
         );
     }
     // No disk notice: the numbers show room.
-    assert!(notices(&events, "disk_full").is_empty() && notices(&events, "disk_low").is_empty());
+    assert!(
+        notices(&events, "disk_stop").is_empty()
+            && notices(&events, "disk_full").is_empty()
+            && notices(&events, "disk_low").is_empty()
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1993,7 +1998,7 @@ async fn b881_a_32603_that_says_no_space_with_room_stops_with_the_new_words() {
             DirectOutcome::StoppedOther.label_for(named.detail.as_deref()),
             format!("Cline stopped: the harness ended the run ({line})")
         );
-        let notes = notices(&events, "disk_full");
+        let notes = notices(&events, "disk_stop");
         assert_eq!(notes.len(), 1, "{events:?}");
         let own = if own_write_refused {
             "ham's own write to the session's storage was refused too. "
@@ -2050,7 +2055,7 @@ async fn b881_a_bare_32603_during_a_refusal_stops_with_the_refusal_words_and_one
     for wrong in ["read-only or full", "until space is freed", "disk is full"] {
         assert!(!detail.contains(wrong), "{detail}");
     }
-    let stop = notices(&events, "disk_full");
+    let stop = notices(&events, "disk_stop");
     assert_eq!(stop.len(), 1, "{events:?}");
     let text = stop[0]["detail"].as_str().unwrap();
     assert!(
@@ -2086,7 +2091,7 @@ async fn b881_a_bare_32603_with_room_and_working_writes_is_a_provider_fault_as_b
     assert_eq!(count(&received, "session/prompt"), 2);
     assert!(end.disk_full.is_none());
     assert!(notices(&events, "storage_refused").is_empty());
-    assert!(notices(&events, "disk_full").is_empty());
+    assert!(notices(&events, "disk_stop").is_empty() && notices(&events, "disk_full").is_empty());
 }
 
 #[tokio::test]

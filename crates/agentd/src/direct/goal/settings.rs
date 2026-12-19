@@ -167,7 +167,7 @@ pub struct GoalSettings {
     /// `AGENTD_GOAL_COMMAND_CPU_PCT` (5, 1 to 100): the share of one CPU, in percent, that processes outside the session's baseline must use over
     /// the time between two samples for a command to count as running.
     pub command_cpu_pct: u32,
-    /// `AGENTD_GOAL_COMMAND_WINDOW_S` (5 to 14400, or 0): how far back the evidence that a command is running reaches: the sessions that are
+    /// `AGENTD_GOAL_COMMAND_WINDOW_S` (5 to 86400, or 0): how far back the evidence that a command is running reaches: the sessions that are
     /// still there count as a command when they used the rate (`command_cpu_pct`) over this time, not only in the last sample interval. 0 judges
     /// every interval alone. Not set: the longer of the stall window of the run and [`COMMAND_WINDOW_FLOOR`] ([`GoalSettings::command_window`]).
     /// Read through `command_window()`.
@@ -259,7 +259,8 @@ fn helper_limit(get: &dyn Fn(&str) -> Option<String>, key: &str, default: u64) -
     Duration::from_secs(n)
 }
 
-/// `AGENTD_GOAL_COMMAND_WINDOW_S`: 0 (no window) or seconds cut to 5 to 14,400; not set, or a value that does not parse, leaves the default: the
+/// `AGENTD_GOAL_COMMAND_WINDOW_S`: 0 (no window) or seconds cut to [`harness_protocol::direct::MIN_COMMAND_WINDOW_S`] to
+/// [`harness_protocol::direct::MAX_COMMAND_WINDOW_S`] (5 to 86,400); not set, or a value that does not parse, leaves the default: the
 /// longer of the run's stall window and 30 minutes ([`GoalSettings::command_window`]).
 fn command_window(get: &dyn Fn(&str) -> Option<String>) -> Option<Duration> {
     let n = get("AGENTD_GOAL_COMMAND_WINDOW_S")?
@@ -269,7 +270,10 @@ fn command_window(get: &dyn Fn(&str) -> Option<String>) -> Option<Duration> {
     Some(Duration::from_secs(if n == 0 {
         0
     } else {
-        n.clamp(5, 14_400)
+        n.clamp(
+            u64::from(harness_protocol::direct::MIN_COMMAND_WINDOW_S),
+            u64::from(harness_protocol::direct::MAX_COMMAND_WINDOW_S),
+        )
     }))
 }
 
@@ -453,11 +457,30 @@ impl GoalSettings {
         crate::direct::goal::kick_prompt(self.outside_note)
     }
 
-    /// How far back the evidence that a command is running reaches: the stage's `AGENTD_GOAL_COMMAND_WINDOW_S` when it names one, else the longer
-    /// of the stall window of the run (a request's `roundWindowS` moves it) and [`COMMAND_WINDOW_FLOOR`]. Zero means every interval alone.
+    /// How far back the evidence that a command is running reaches: the run's own `commandWindowS` ([`GoalSettings::with_run_command_window`]),
+    /// else the stage's `AGENTD_GOAL_COMMAND_WINDOW_S` when it names one, else the longer of the stall window of the run (a request's
+    /// `roundWindowS` moves it) and [`COMMAND_WINDOW_FLOOR`]. Zero means every interval alone.
     pub fn command_window(&self) -> Duration {
         self.command_window
             .unwrap_or_else(|| self.round_window.max(COMMAND_WINDOW_FLOOR))
+    }
+
+    /// These settings with the run's own command window over the stage's
+    /// `AGENTD_GOAL_COMMAND_WINDOW_S`: 0 judges each interval alone, any other value is cut to 5 to 86,400 seconds as the stage's is.
+    /// `None` leaves the stage's window, else the default of [`GoalSettings::command_window`].
+    pub fn with_run_command_window(&self, s: Option<u32>) -> Self {
+        let mut out = self.clone();
+        if let Some(n) = s {
+            out.command_window = Some(Duration::from_secs(if n == 0 {
+                0
+            } else {
+                u64::from(n.clamp(
+                    harness_protocol::direct::MIN_COMMAND_WINDOW_S,
+                    harness_protocol::direct::MAX_COMMAND_WINDOW_S,
+                ))
+            }));
+        }
+        out
     }
 
     /// Whether the module looks at the engine user's processes for a running command: the stage switch is on and the grace is not 0.

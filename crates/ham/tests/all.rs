@@ -237,6 +237,10 @@ mod d1325bfix_not_read_record;
 
 mod d1331fix_composer_prompt_sources;
 
+mod d1350pfix_box_threshold;
+
+mod d1350pfix_watch_cov;
+
 mod d1355fix_composer_silence;
 
 mod d1367fix_json_review;
@@ -245,11 +249,17 @@ mod d1367fixfix_error_arms;
 
 mod d1367fixfix_shell_arms;
 
+mod d1399fix_tui_follow_up_carry;
+
+mod d1402fixfixfix_paused_rows;
+
 mod d21fix_costs_cli;
 
 mod d21fixfix_cost_json;
 
 mod d524pfix_preview_review;
+
+mod d578fix_dox_install;
 
 mod d757fix_ticket_review;
 
@@ -443,6 +453,12 @@ mod i1331_prompt_file_start;
 
 mod i1332_doctor_rows;
 
+mod i1350_watch_until;
+
+mod i1354_check_result_say;
+
+mod i1354_composer_check_wait;
+
 mod i1355_silence_start;
 
 mod i135_models_routes;
@@ -459,6 +475,8 @@ mod i1364_watch_events;
 
 mod i1365_required_base_start;
 
+mod i1400_allow_attached_secrets_start;
+
 mod i1366_watch_final_message;
 
 mod i1367_json_errors;
@@ -474,6 +492,28 @@ mod i1384_loaded_route_watch;
 mod i1385_final_message_list_follow;
 
 mod i1387_ham_accept_retry;
+mod i1393_say_fetch_branch;
+
+mod i1393_stage_result;
+mod i54_link_credential_expiry;
+
+mod i1399_continue_carry_cli;
+
+mod i1402_lost_sessions;
+
+mod i1396_watch_acting;
+
+mod i1413_delivery_line;
+
+mod i16c_composer_context;
+
+mod i1415_scratch_cleanup;
+
+mod i1422_check_compute;
+
+mod i1423_watch_card_resume;
+
+mod i1437_review_start_commit;
 
 mod i21_costs_cli;
 
@@ -491,11 +531,21 @@ mod i540_story_cmd;
 
 mod i567b_tag_at_start;
 
+mod i578_rules_dox;
+
+mod i603_harness_tools_edit;
+
 mod i683b_tests_line;
 
 mod i757_ticket_cli;
 
+mod i763_risk_watch;
+
+mod i773_test_account_start;
+
 mod i778_script_race;
+
+mod i845_poll_rates;
 
 mod i864_copy_late_screen;
 
@@ -504,6 +554,10 @@ mod i864_runs_gap;
 mod i864_runs_screen_gap;
 
 mod i864_update_revision;
+
+mod i864n7_outside_json;
+
+mod i864n3_stop_saved_watch;
 
 mod i883_old_client_cancel;
 
@@ -820,3 +874,5 @@ mod watch_label_bound;
 mod watch_skills;
 
 mod ws;
+
+mod i1335_runs_json_usage;

@@ -1641,7 +1641,7 @@ async fn run_loop(
     ham::tui::event_loop_timed(
         &mut term,
         a,
-        dir,
+        dir.clone(),
         app,
         vec![],
         rx,
@@ -2229,4 +2229,29 @@ fn i1157_a_start_line_with_keep_uploads_fills_the_options_box_and_the_form_sends
     };
     assert!(args.keep_uploads, "the form sends the switch");
     assert_eq!(args.attach, ["data.bin"]);
+}
+
+// Issue 1400: a start line with --allow-attached-secrets fills the Options box with it, and the form sends it.
+#[test]
+fn i1400_a_start_line_with_allow_attached_secrets_fills_the_options_box_and_the_form_sends_it() {
+    let mut app = ready(false);
+    let mut clock = Clock::new();
+    let effects = send(
+        &mut app,
+        &mut clock,
+        "ham \"build x\" --s3-only --direct --attach notes.md --allow-attached-secrets",
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(app.screen(), Screen::Composer);
+    let text = screen(&app, 160, 40);
+    assert!(
+        text.contains("--allow-attached-secrets"),
+        "TRIGGER: the box shows the flag:\n{text}"
+    );
+    let effects = app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    let [Effect::SubmitDirect { args, .. }] = effects.as_slice() else {
+        panic!("expected a submit from the form, got {effects:?}");
+    };
+    assert!(args.allow_attached_secrets, "the form sends the switch");
+    assert_eq!(args.attach, ["notes.md"]);
 }

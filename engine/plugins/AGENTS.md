@@ -29,6 +29,13 @@ fetches, bundles and verifies it. The code that places the plugins and supervise
 - `harness-rounds/` is the harness's own observer: `beforeRun` and `afterRun` append one JSON line each to
   `<data dir>/plugins/harness-rounds/rounds.jsonl` (`ev` start or end, `n`, `t`, and for an end `status`, `iterations`, the run's own token counts as the engine keeps them (`inputTokens` with both
   cache counts in it, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`; absent when the run reports none), `error` and the last 1,500 characters of the final text).
+  Both lines carry the run's `runId`, and `messageIds` when the run's input held the marks agentd writes after a user message it sends while the engine
+  works by itself (`[harness message <id>]`, issue 1410): the input is the user messages at the end of the conversation when the run starts (the snapshot
+  both hooks receive) that came after the end of the same agent's run before it (a message a failed run left behind is no input of the resume), and marks are read from their text blocks only, never from the model's reply, a tool result or the output text (at most 32 ids).
+  A sub-agent's run passes the same hooks (the engine hands its hooks to every agent it spawns, several at once), and its input is the task the model wrote, a user message: the model can copy into it only a mark it already read in a run's input, so a sub-agent's line that names a message never names one the engine did not take.
+  The ids of a begun run are kept from its start to its end for at most `MAX_RUNS` = 64 runs open at once; when the map is full, the oldest entry without ids is dropped first, and an entry with ids only when every entry has ids. A dropped entry with ids makes its run's end line name nothing, so agentd sends that message again: a duplicate, never a loss.
+  The length of the conversation at the end of each agent's last run is kept for at most 64 agents (the oldest is dropped). A hook that cannot read what it was
+  handed writes `ev`, `n` and `t` alone and never throws. agentd's `messages` module reads a user message as read only from an end line that names it.
   agentd adds the runs that no answered prompt reported (a prompt that ended in an error, the goal plugin's own rounds) to the run's usage. Every write is inside try/catch and it calls nothing else. The goal plugin queues its follow-up prompts itself, so
   these runs have no `session/prompt` response and this file is the only place that shows where each begins and ends. The file steers and measures the
   loop; the done claim rests on the ACP stream, which the model cannot write.
@@ -50,7 +57,7 @@ fetches, bundles and verifies it. The code that places the plugins and supervise
   upstream commit run `scripts/engine-fetch update goal-plugin --to-head` (or `--to-tag`, `--to-commit`; `--dry-run` writes nothing) on a host with
   network access, review the diff of the source file and the lock, and run the 15 checks on the result. After a change of a recipe file run
   `scripts/engine-fetch update goal-plugin` (no reference) to refresh the lock.
-- The observer changes only by a decision: agentd's supervisor reads exactly the fields listed above.
+- The observer changes only by a decision: agentd's supervisor and `messages` module read exactly the fields listed above.
 
 ## Verification
 

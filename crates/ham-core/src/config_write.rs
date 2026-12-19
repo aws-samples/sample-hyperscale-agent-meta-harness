@@ -111,6 +111,7 @@ fn value_of(key: Key, cfg: &Config) -> Option<EditValue> {
         Slot::Minutes(s) | Slot::Number(s) => s.map(|m| EditValue::Int(i64::from(m))),
         Slot::Mascot(s) => s.map(|m| EditValue::Str(m.word().to_string())),
         Slot::Flow(s) => s.map(|m| EditValue::Str(m.word().to_string())),
+        Slot::Dox(s) => s.map(|m| EditValue::Str(m.word().to_string())),
         Slot::Review(s) => s.map(|m| EditValue::Str(m.word().to_string())),
         Slot::Compute(s) => s.map(|m| EditValue::Str(m.word().to_string())),
         Slot::SameTicket(s) => s.map(|m| EditValue::Str(m.word().to_string())),

@@ -135,6 +135,9 @@ fn lost(saved: bool) -> SessionLost {
     SessionLost {
         cancelled_at: None,
         storage_full: None,
+        end_reason: None,
+        pause_s: None,
+        start_failure: None,
         kind: KIND.to_string(),
         session: 1,
         decided_at: "2026-10-16T08:26:10Z".into(),
@@ -142,7 +145,7 @@ fn lost(saved: bool) -> SessionLost {
         cause: CAUSE_NO_HEARTBEAT.to_string(),
         silence_s: SESSION_LOST_AFTER_S,
         lost_in_a_row: 1,
-        limit: MAX_LOST_SLICES,
+        limit: Some(MAX_LOST_SLICES),
         then: THEN_RESTART.to_string(),
         next_session: Some(2),
         from: Some(if saved { FROM_COPY } else { "start" }.to_string()),
@@ -623,10 +626,11 @@ fn b846_a_request_to_end_while_the_run_waits_for_an_answer_says_that_no_copy_exi
 }
 
 /// The sentence about the open question promises a new session only where the service starts one. Sessions 1 and 2 were lost in a
-/// row; session 3 asks a question and is asked to end. One more lost session ends the run, and line mode says so.
+/// row; session 3 asks a question and is asked to end. Issue 1402: no count of lost sessions ends a run, so a new session follows it
+/// while the run has time left, and line mode says so.
 #[test]
-fn b846_line_mode_says_that_the_run_would_end_when_the_ending_session_would_be_the_third_lost_in_a_row()
- {
+fn b846_line_mode_promises_a_new_session_when_the_ending_session_would_be_the_third_lost_in_a_row()
+{
     let mut events = base_events();
     events.push(started(10, "2026-10-16T08:15:10Z", 1));
     events.push(lost_event(false));
@@ -651,23 +655,19 @@ fn b846_line_mode_says_that_the_run_would_end_when_the_ending_session_would_be_t
     events.push(copy_notice(52, "2026-10-16T08:42:00Z", STOP));
     let v = view_at(events, "2026-10-16T08:42:05Z");
     assert_eq!(
-        v.lost_in_a_row,
-        MAX_LOST_SLICES - 1,
-        "TRIGGER PRESENT: one more lost session in a row ends the run"
+        v.lost_in_a_row, 2,
+        "TRIGGER PRESENT: session 3 would be the third lost in a row"
     );
     let told = memo.lines(&v, 60);
     assert_eq!(
         told.last().map(String::as_str),
         Some(
-            "The open question was asked by that session: once it has ended, no answer reaches it. It would be lost session 3 in \
-             a row, so the run would end and no new session would ask again."
+            "The open question was asked by that session: once it has ended, no answer reaches it. When the run has time left, a new \
+             session starts and asks again when it needs your answer."
         ),
         "{told:?}"
     );
-    assert!(
-        !told.iter().any(|l| l.contains("a new session starts")),
-        "{told:?}"
-    );
+    assert!(!told.iter().any(|l| l.contains("would end")), "{told:?}");
 }
 
 /// The guide quotes both sentences about the open question of a session that was asked to end, and promises a new session only
@@ -683,11 +683,16 @@ fn b846_the_guide_quotes_the_sentences_about_the_open_question_of_an_ending_sess
     for words in [
         "The open question was asked by that session: once it has ended, no answer reaches it. When the run has time left, a new \
          session starts and asks again when it needs your answer.",
-        "The open question was asked by that session: once it has ended, no answer reaches it. It would be lost session 3 in a row, \
-         so the run would end and no new session would ask again.",
+        "The open question was asked by that session: once it has ended, no answer reaches it. You stopped the run, so no new \
+         session starts and nobody asks again.",
     ] {
         assert!(all.contains(words), "{words:?} is missing from the guide");
     }
+    // Issue 1402: no count of lost sessions ends a run, so the client no longer says that an ending session would end it.
+    assert!(
+        !all.contains("It would be lost session 3 in a row, so the run would end"),
+        "the guide still quotes the sentence that predicted an end from a count"
+    );
     assert!(
         !all.contains(
             "no answer reaches it, and a new session asks again when it needs your answer"
@@ -956,6 +961,7 @@ fn downloaded(path: std::path::PathBuf) -> Msg {
                 url: "https://b.s3.us-west-2.amazonaws.com/runs/R1/calc.zip?X-Amz-Expires=900"
                     .into(),
                 expires_at: "2026-10-16T09:15:00Z".into(),
+                credential_expires_at: None,
             },
             ranges: vec![(0, 1233)],
             resumed_from: 0,

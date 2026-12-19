@@ -39,7 +39,7 @@ fn summary_1_62() -> Value {
 
 #[test]
 fn b853_wire_cancel_and_session_members() {
-    assert_eq!(PROTOCOL_VERSION, "1.89.0");
+    assert_eq!(PROTOCOL_VERSION, "1.90.0");
 
     // The Run item: absent reads as no cancel and is left out again; present round-trips under the name `cancelRequestedAt`.
     let old: RunItem = serde_json::from_value(run_item_1_62()).unwrap();
@@ -70,6 +70,7 @@ fn b853_wire_cancel_and_session_members() {
     assert_eq!(
         cancel,
         CancelRecorded {
+            acting_principal_arn: None,
             requested_at: AT.into(),
             session: Some(1),
             session_live: true,
@@ -82,6 +83,7 @@ fn b853_wire_cancel_and_session_members() {
     // `delivering` is left out when false; the options are left out when absent.
     assert_eq!(serde_json::to_value(&cancel).unwrap(), live);
     let none = CancelRecorded {
+        acting_principal_arn: None,
         requested_at: AT.into(),
         session: None,
         session_live: false,

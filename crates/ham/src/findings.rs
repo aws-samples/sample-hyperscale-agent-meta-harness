@@ -4,21 +4,25 @@
 //! `ham_core::review`, which names the reviewed run `R`, its base `B` and its delivered head `P`, and `RunSummary.continueFrom` is `R`. The
 //! pull reads three things and writes two files into the download directory, beside the zip:
 //! - the run (`GET /v1/runs/{runId}`): the header and `continueFrom`;
-//! - its head route (`GET /v1/runs/{runId}/head`): the head the review run delivered and its change record, which compares from the head the
-//!   review run started on (`P`, or the harness's own commit on it that took `R`'s records out) to the head it delivered; every changed path
-//!   outside `review/` and `.ham/` is named;
-//! - its zip, else its partial zip: `src/review/FINDINGS.md`, `evidence/direct.json` (the engine, the model and the request's SHA-256 of the
-//!   summary) and the test report when there is one.
+//! - its head route (`GET /v1/runs/{runId}/head`): the head the review run delivered and its change record, which compares from the review
+//!   run's staged base `P` to the head it delivered (a start on the harness's commit shows there as `R`'s records taken out); every changed
+//!   path outside `review/` and `.ham/` is named;
+//! - its zip, else its partial zip: `src/review/FINDINGS.md`, `evidence/direct.json` (the engine, the model, the request's SHA-256 and the
+//!   commit the review run started on, `git.baseSha`, of the summary) and the test report when there is one.
+//!
+//! Issue 1437: the record's `startedOnSha` is that commit: `P`, or the one commit the harness made on `P` that took `R`'s records out of
+//! the work tree (agentd's `continue_from` tripwire lets a fresh review start on no other; a later slice descends from it). Without `--json` the first line names it and
+//! says why, and that the review is bound to `git diff B P`; a summary that names none is a gap.
 //!
 //! The record (`<runId>-findings.json`, schema `ham-review-findings` version 1) and the report (`<runId>-FINDINGS.md`) carry no download link
 //! and no signed query. `--json` prints the record. The record is evidence for the coordinator's own review and is no approval
 //! ([`ham_core::review::NOT_APPROVAL`]); nothing here calls a change accepted.
 //!
 //! Exit codes: 0 when the report exists, holds the four headings and nothing outside the report and the records changed; 1 (`ERROR`) when the
-//! report is missing, lacks a heading, the run changed another path, the change record cannot be read, or a read failed; 2 (`USAGE`) when the
-//! run is no review run (its prompt has no header, or names another run than the one it continues), and for a run id that is not one
-//! (26 letters and digits, as `ham runs` prints it; the id names the local files). Once the header is read the record is written, with a
-//! null member for what could not be read; a run that cannot be read or has no header gets no record.
+//! report is missing, lacks a heading, the run changed another path, the change record or the start commit cannot be read, or a read failed;
+//! 2 (`USAGE`) when the run is no review run (its prompt has no header, or names another run than the one it continues), and for a run id
+//! that is not one (26 letters and digits, as `ham runs` prints it; the id names the local files). Once the header is read the record is
+//! written, with a null member for what could not be read; a run that cannot be read or has no header gets no record.
 
 use crate::api::Api;
 use crate::http::ControlPlane;
@@ -50,6 +54,8 @@ pub enum Gap {
     NoChanges(String),
     /// The zip could not be read or downloaded.
     NoZip(String),
+    /// Issue 1437: the summary in the zip names no commit the review run started on (`git.baseSha`).
+    NoStart,
 }
 
 impl Gap {
@@ -79,6 +85,9 @@ impl Gap {
                 "the change record of run {run_id} cannot be read ({why}), so whether it changed anything outside its report is not known"
             ),
             Gap::NoZip(why) => format!("the zip of run {run_id} cannot be read: {why}"),
+            Gap::NoStart => format!(
+                "the commit review run {run_id} started on is not known: its summary names no git.baseSha"
+            ),
         }
     }
 
@@ -232,6 +241,11 @@ pub async fn pull_findings<P: ControlPlane>(
     if json_out {
         out.out_line(record.to_string());
     } else {
+        out.out_line(started_line(
+            run_id,
+            &header,
+            record["startedOnSha"].as_str(),
+        ));
         out.out_line(format!("findings record: {}", path.display()));
         if let Some(f) = record["findingsFile"].as_str() {
             out.out_line(format!("findings: {f}"));
@@ -246,6 +260,25 @@ pub async fn pull_findings<P: ControlPlane>(
             }
             first.code()
         }
+    }
+}
+
+/// Issue 1437: the first line of the pull without `--json`, from the record's values: the commit the review run started on and why, and
+/// the diff the review is bound to. A review run starts only on the proposed head or on the one commit the harness makes on it that takes
+/// the reviewed run's records out (agentd's `continue_from` tripwire refuses any other), so another commit is that one.
+fn started_line(run_id: &str, header: &ReviewHeader, started_on: Option<&str>) -> String {
+    let (reviewed, base, head) = (&header.run_id, &header.base, &header.head);
+    let bound = format!("the review is bound to git diff {base} {head}");
+    match started_on {
+        Some(s) if s == head => {
+            format!(
+                "review run {run_id} started on {s}, the proposed head of run {reviewed}; {bound}"
+            )
+        }
+        Some(s) => format!(
+            "review run {run_id} started on {s}, not on the proposed head {head}: it is the harness's commit on {head} that took run {reviewed}'s records out of the work tree; {bound}"
+        ),
+        None => format!("review run {run_id}: the commit it started on is not known; {bound}"),
     }
 }
 
@@ -283,6 +316,14 @@ fn build_record(
             MAX_FINDINGS_BYTES,
         )
     });
+    // Issue 1437: the commit the review run started on is the summary's `git.baseSha`, the commit agentd measured the run's work from: the
+    // proposed head, or the harness's commit on it that took the reviewed run's records out. The base of the review run's own change
+    // record is no such source: the validator writes it from the staged base, which is the proposed head in both cases.
+    let started_on =
+        summary_str("/summary/git/baseSha").filter(|s| ham_core::snapshot::is_object_id(s));
+    if zip.is_some() && started_on.is_none() {
+        gaps.push(Gap::NoStart);
+    }
     let mut findings_file: Option<PathBuf> = None;
     let (present, missing) = match &report {
         Some(bytes) => {
@@ -324,6 +365,7 @@ fn build_record(
         "reviewedRunId": header.run_id,
         "baseSha": header.base,
         "proposedHeadSha": header.head,
+        "startedOnSha": started_on,
         "reviewHeadSha": review_head,
         "digests": {
             "requestSha256": summary_str("/summary/request/sha256"),

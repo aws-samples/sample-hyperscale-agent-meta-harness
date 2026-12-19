@@ -11,7 +11,7 @@ use crate::support;
 
 use harness_protocol::store::s3;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
 use support::{AKID, Fake, MODEL, REGION, SECRET, TOKEN};
@@ -19,7 +19,7 @@ use support::{AKID, Fake, MODEL, REGION, SECRET, TOKEN};
 const HEAD: &str = "9d2f1a7c4b8e03d56a1f7c9e2b4d6a8c0e1f3a5b";
 
 /// A temp HOME with `config.toml` naming the fake (and `extra` after it), and a `credential_process` profile that prints the stand-ins.
-fn home(fake: &Fake, label: &str, extra: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str, extra: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     std::fs::write(

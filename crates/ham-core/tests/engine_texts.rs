@@ -107,6 +107,9 @@ fn the_template_comments_out_every_key_with_its_range() {
             KeyKind::PositiveIntOrMax => {
                 assert!(line.contains("positive whole number or max"), "{line}")
             }
+            KeyKind::FalseOnly => {
+                assert!(line.contains("false only"), "{line}")
+            }
             KeyKind::Float { min, max } => {
                 assert!(
                     line.contains(&format!("{min:.2}")) && line.contains(&format!("{max:.2}")),

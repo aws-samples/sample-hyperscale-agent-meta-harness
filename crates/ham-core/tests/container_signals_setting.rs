@@ -43,8 +43,9 @@ fn b632_the_registry_has_the_row_as_its_last_key_with_the_default_list_and_the_c
     // and the row that keeps uploads (issue 1176); the row of the try at high after a content filter (issue 1198) is among them, and the
     // row of the repair attempt follows them, the row of the signed links (issue 1236) after it, then the row of the runway ask (issue 1264), the row of the same ticket, the row of the watch session (issue 1304), the
     // row of the approved model list (issue 1281), the row of the workflow files (issue 1319), the silence limit (issue 1355), the row of
-    // the preview engines, and the row of the keyboard flags is the newest.
-    let last = Key::ALL.len() - 31;
+    // the check hold (issue 1354), the preview engines, the two rows of the risk gate, the row of the keyboard flags, the row of the
+    // command window, the row of the test account, the row of the no-progress watch (issue 1350), and the row of the DOX starter is the newest.
+    let last = Key::ALL.len() - 38;
     assert_eq!(Key::ALL[last], Key::RunContainerSignals);
     assert_eq!(ROWS.len(), Key::ALL.len());
     assert_eq!(KEYS.len(), Key::ALL.len());

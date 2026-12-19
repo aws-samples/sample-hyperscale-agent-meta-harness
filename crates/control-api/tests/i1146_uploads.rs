@@ -243,6 +243,7 @@ fn s3_with(creds: aws_sdk_s3::config::Credentials) -> S3Blobs {
         ),
         bucket: "hamh-test-harness-bucket".into(),
         credentials: Some(aws_sdk_s3::config::SharedCredentialsProvider::new(creds)),
+        signer: None,
     }
 }
 

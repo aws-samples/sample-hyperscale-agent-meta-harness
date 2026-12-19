@@ -340,6 +340,7 @@ async fn b458_push_pr_and_the_packager_deliver_the_export_with_the_base_as_its_o
         gitleaks_bin: common_gitleaks_bin(),
         clock: || 1_790_337_600,
         repo_names: Default::default(),
+        throttle: Default::default(),
     };
     // The gateway's role reads the verified bundle and no record beside it (infra/lib/stacks/delivery.ts): the export is found from the
     // bundle alone.

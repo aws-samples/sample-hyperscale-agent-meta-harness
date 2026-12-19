@@ -64,6 +64,13 @@ pub struct HeartbeatRequest {
     /// earlier release ignores the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ending: Option<bool>,
+    /// Protocol 1.90.0 (issue 1335): the open turn's usage so far as this session counts it, the same shape as [`TurnCompleteRequest::usage`].
+    /// A worker sends it on every plain heartbeat once the session has a figure, the same figure again when it did not change, never on the
+    /// session's first heartbeat and never on the notice of an end. worker-api keeps it as the Turn item's `liveUsage`. Absent is the
+    /// heartbeat as it always was: a session with no figure yet, a worker of an earlier release and a worker with the switch off. A
+    /// worker-api of an earlier release ignores the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -158,6 +165,12 @@ pub struct TurnCompleteRequest {
     /// from an agentd that predates the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_pins: Option<crate::output_pins::OutputPins>,
+    /// Protocol 1.90.0 (issue 1339): `true` when the session had too little of its own time left for the clean-checkout test report and its
+    /// invocation said the run has time for a report session after it (`slice.reportSessionOk`). agentd stored no report, and the service starts one more session of the
+    /// run whose only work is that report (`DirectSlice.reportOnly`). Absent for every other end, so an agentd that predates the member is
+    /// read as a session that made its report or skipped it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_owed: Option<bool>,
 }
 
 /// Where in agentd the engine failure was seen: only failures on the engine transport can be

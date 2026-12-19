@@ -9,7 +9,7 @@
 //!
 //! [`Deps`]: crate::handler::Deps
 
-use crate::aws::{RunSessionHelper, SfnExecution, SsmReleaseLabel};
+use crate::aws::{RepoGatewayReader, RunSessionHelper, SfnExecution, SsmReleaseLabel};
 use crate::stage_reads::StageReads;
 use crate::stage_values::{DynamoLockItem, StageDeployed, StageLabel, StageValues};
 
@@ -35,7 +35,7 @@ pub fn required(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> Result<
 }
 
 /// The reads of the stage from the shared configuration `config` and the function's environment `lookup`: `RUN_STATE_MACHINE_ARN`,
-/// `DEPLOYMENT_PARAMETER_PREFIX`, `TABLE_NAME` (each required), `HAMH_STAGE_DEPLOYED` and `RUN_SESSION_FUNCTION` (optional). The one start line
+/// `DEPLOYMENT_PARAMETER_PREFIX`, `TABLE_NAME` (each required), `HAMH_STAGE_DEPLOYED`, `RUN_SESSION_FUNCTION` and `REPO_GATEWAY_FUNCTION` (optional). The one start line
 /// (`StageDeployed::from_lookup`) goes to `log`; the lines of the reads themselves go to standard output, as the Lambda writes them.
 pub fn start_reads(
     config: &aws_config::SdkConfig,
@@ -59,6 +59,8 @@ pub fn start_reads(
         metrics: Some(aws_sdk_cloudwatch::Client::new(config)),
         deployment_prefix: prefix.clone(),
         helper: RunSessionHelper::from_lookup(config, &lookup),
+        // Issue 1336: the repo-gateway of the start check's base read, when REPO_GATEWAY_FUNCTION names it.
+        gateway: RepoGatewayReader::from_lookup(config, &lookup),
     };
     let item = DynamoLockItem {
         // One attempt per call, as the SSM client of the reads above.

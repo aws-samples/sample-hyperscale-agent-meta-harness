@@ -1,9 +1,10 @@
 import { App, Stack, Tags } from "aws-cdk-lib";
 import {
-  ACCOUNT, checkResearchProvider, DEFAULT_RESEARCH_PROVIDER, KEEP_TAG_EXCEPTIONS, KEEP_TAGS, OWNER, PROJECT, REGION, type ResearchProvider, resolveComputeInstances, resolveTestStorageRefusal, resolveToolsMode, resolveUtilityModel,
+  ACCOUNT, TARGET, checkResearchProvider, DEFAULT_RESEARCH_PROVIDER, KEEP_TAG_EXCEPTIONS, KEEP_TAGS, OWNER, PROJECT, REGION, type ResearchProvider, resolveComputeInstances, resolveTestStorageRefusal, resolveToolsMode, resolveUtilityModel,
   resolveResearchAlarms, resolveStageSettings, resolveUtilityPurposes, STAGE_KIND, statedStageKind, type Stage, type StageSettingsRaw, stageConfig,
 } from "./config.ts";
 import { ControlStack } from "./stacks/control.ts";
+import { resolveTestAuthority } from "./test-authority.ts";
 import { DataStack } from "./stacks/data.ts";
 import { DeliveryStack } from "./stacks/delivery.ts";
 import { NetworkStack } from "./stacks/network.ts";
@@ -94,6 +95,9 @@ export function buildApp(opts: BuildOptions): App {
   const computeInstances = resolveComputeInstances(opts.computeInstances) === "on";
   // The switch of the live test row, resolved before any stack exists: `on` stops the synth unless the kind test is stated for the stage (HAMH_STAGE_KIND).
   const testStorageRefusal = resolveTestStorageRefusal(opts.testStorageRefusal, statedStageKind());
+  // Issue 773: the stage's test-account authority from the entry's `testAuthority`, resolved before any stack exists by the same rule: the key stops the synth
+  // unless the kind test is stated for the stage (HAMH_STAGE_KIND). Without the key it is false and every template is what it was.
+  const testAuthority = resolveTestAuthority(TARGET, statedStageKind());
   const app = new App(opts.outdir ? { outdir: opts.outdir } : {});
   const env = { account: ACCOUNT, region: REGION };
   const stack = (name: string) => ({ env, stackName: `${cfg.prefix}-${name}`, cfg });
@@ -102,7 +106,7 @@ export function buildApp(opts: BuildOptions): App {
   const data = new DataStack(app, `${cfg.prefix}-data`, { ...stack("data"), security });
   const packages = new PackagesStack(app, `${cfg.prefix}-packages`, { ...stack("packages"), security, network });
   const control = new ControlStack(app, `${cfg.prefix}-control`, {
-    ...stack("control"), network, security, data, lambdaDir: opts.lambdaDir ?? FIXTURE_LAMBDA_DIR, researchProvider, researchAlarms,
+    ...stack("control"), network, security, data, lambdaDir: opts.lambdaDir ?? FIXTURE_LAMBDA_DIR, researchProvider, researchAlarms, testAuthority,
   });
   const runtimes = new RuntimesStack(app, `${cfg.prefix}-runtimes`, {
     ...stack("runtimes"), network, security, workerImage: opts.workerImage, workerRevision: opts.workerRevision ?? 0, packages, toolsMode, computeInstances, testStorageRefusal,
@@ -116,7 +120,10 @@ export function buildApp(opts: BuildOptions): App {
     ...stack("orchestration"), security, data, packages, internalApiUrl: control.internalApiUrl, lambdaDir: opts.lambdaDir ?? FIXTURE_LAMBDA_DIR,
     runtimes: { workers: runtimes.workerRuntimeArns, computeInstances }, researchProvider, utilityModel, utilityPurposes,
   });
-  new DeliveryStack(app, `${cfg.prefix}-delivery`, { ...stack("delivery"), security, data, deliveryImage: opts.deliveryImage });
+  // Protocol 1.90.0 (issue 1393): the repo-gateway's event config names control-api as its on-failure destination by the control stack's naming
+  // convention, with no CloudFormation reference, so the assembly needs the edge itself: the delivery stack deploys after the control stack.
+  new DeliveryStack(app, `${cfg.prefix}-delivery`, { ...stack("delivery"), security, data, deliveryImage: opts.deliveryImage })
+    .addStackDependency(control, "the control-api function the repo-gateway's event config names as its on-failure destination");
   new ObservabilityStack(app, `${cfg.prefix}-observability`, stack("observability"))
     .addStackDependency(data, "the harness bucket its trail records and the invocation log group it reads");
   // The four tags go on every taggable resource and on each stack itself. cdk.json sets the feature flag

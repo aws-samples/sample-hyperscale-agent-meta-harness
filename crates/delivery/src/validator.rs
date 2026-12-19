@@ -16,6 +16,8 @@
 //!    match the allowed globs, the last matching glob deciding and `!` negating (`path-glob`).
 //!    A workflow file and the root build specification are protected for a repository; with the request's `target` set to `zip`
 //!    such a change is held to the globs like any other path and, when the head holds the file, reported under `findings`.
+//!    Issue 864: then the files the head holds under `.ham/held-back/` are reported under `findings` (`held-back`), never as a violation:
+//!    at most `held_back::MOST_NAMES` with their paths, then one row without a path that counts the rest.
 //! 4. `bundle-size`, `file-size`: the bundle and each added or modified blob within the limits.
 //! 5. `secret`: gitleaks over the commits of `base..head` with the harness's rules file (`harness_protocol::secret_scan`: the default
 //!    rules plus allowlists for API operation names and pagination cursors, for the generic rule only; issue 1342), `gitleaks:allow`
@@ -38,7 +40,11 @@
 //! `workflowFiles` (issue 1319): `true` lets a delivery to a repository take a change under `.github/workflows/`, reported under `findings`
 //! as a zip reports it; the root `buildspec.yml` stays refused. Without it the refusal of a workflow file names the setting
 //! ([`WORKFLOW_SETTING_WORDS`]) before its last words, which still end with the kind of change. The rules match `.github/workflows/` at the root of the tree only, so a copy the engine keeps under
-//! `.ham/held-back/` is an ordinary path.
+//! `.ham/held-back/` is an ordinary path. Issue 864: the files the head holds below that folder are reported under `findings` with the rule
+//! `held-back`, in path order after the findings of the changes, as information: it never fails a validation, and its detail says where
+//! the delivery keeps them (the delivered branch, or the zip). At most `held_back::MOST_NAMES` rows name a path; one more row without a path
+//! opens its detail with the exact count of the rest, so the answer stays small in the run machine's state. A head without the folder adds
+//! nothing.
 
 use crate::bundle::load_verified;
 use crate::checks::{check_head_sha, harness_ref, run_object_key};
@@ -195,6 +201,9 @@ pub enum Rule {
     FileSize,
     Secret,
     ThirdPartyCopy,
+    /// Issue 864: a file the head holds under `.ham/held-back/` (`crate::held_back::FOLDER`), reported under `findings` as information;
+    /// never a violation. A row without a path counts the files past `crate::held_back::MOST_NAMES`.
+    HeldBack,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,7 +225,9 @@ pub struct ValidateOutput {
     pub changed_files: u64,
     pub violations: Vec<Violation>,
     /// What the validator found and let through because the request allowed it: a workflow file or the root build specification that a
-    /// zip holds, then the third-party copies of `thirdParty: allow`; empty and off the wire otherwise.
+    /// zip holds, then the files the head holds under `.ham/held-back/`,
+    /// then the third-party copies
+    /// of `thirdParty: allow`; empty and off the wire otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<Violation>,
     /// Issue 470: each finding of the `secret` rule, typed (rule id, path, start line, full commit id), in the scanner's order; the
@@ -469,6 +480,50 @@ pub fn evaluate_with(
                 ),
             ));
         }
+    }
+    // Issue 864: each file the head keeps under `.ham/held-back/`, in path order (the tree is a sorted map), after the findings of the
+    // changes. Information only: it never fails a validation. A head without the folder adds nothing. The answer sits in the run machine's
+    // state (`$.validated`), whose payload quota a row per file would pass for a large folder, and a catch of `States.ALL` does not catch
+    // that error. The words say where the delivery keeps a file, never that this run held it back: the head can hold files an earlier run
+    // kept there.
+    let held: Vec<&String> = tree
+        .iter()
+        .filter(|(p, e)| e.kind == "blob" && p.starts_with(crate::held_back::FOLDER))
+        .map(|(p, _)| p)
+        .collect();
+    let folder = crate::held_back::FOLDER;
+    let (it, them) = if target.is_pull_request() {
+        (
+            "the delivered branch keeps it as an ordinary file",
+            "the delivered branch keeps them as ordinary files",
+        )
+    } else {
+        (
+            "the zip holds it as an ordinary file",
+            "the zip holds them as ordinary files",
+        )
+    };
+    for p in held.iter().take(crate::held_back::MOST_NAMES) {
+        // The engine chose the name: the detail names it as the harness shows a path (cut at 120 characters), so a row stays small
+        // whatever its length; `path` keeps the whole name.
+        let shown = harness_protocol::direct::shown_path(p);
+        let detail = format!(
+            "{shown} is under {folder}, where changes held back from a delivery are kept; {it}"
+        );
+        found
+            .findings
+            .push(violation(Rule::HeldBack, Some(p.as_str()), detail));
+    }
+    let rest = held.len().saturating_sub(crate::held_back::MOST_NAMES);
+    if rest > 0 {
+        let files = if rest == 1 { "file" } else { "files" };
+        found.findings.push(violation(
+            Rule::HeldBack,
+            None,
+            format!(
+                "{rest} more {files} under {folder}, where changes held back from a delivery are kept; {them}"
+            ),
+        ));
     }
     found
 }
@@ -1009,7 +1064,8 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             r.limits.max_file_bytes,
         )
         .await?;
-        // What was found and let through: the files a zip target takes, then the third-party copies the user allowed.
+        // What was found and let through: the files a zip target takes and the files under `.ham/held-back/`, then
+        // the third-party copies the user allowed.
         let mut findings = judged.findings;
         match r.third_party {
             ThirdPartyMode::Block => violations.extend(copies),

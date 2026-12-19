@@ -106,6 +106,19 @@ pub trait Store: Send + Sync {
         turn: u32,
         usage: &Usage,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// Issue 1335: keeps `usage` as `liveUsage` on `TURN#<agent>#<turn>`, the open turn's usage so far that a plain heartbeat carried. Only
+    /// a figure that is no lower in any of its four counts replaces the stored one, and none is written once the turn has `usage`, has
+    /// ended or was lost; a refused condition is no failure. A store without live figures (the test fakes) keeps none.
+    fn record_live_usage(
+        &self,
+        run: &str,
+        agent: &str,
+        turn: u32,
+        usage: &Usage,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let _ = (run, agent, turn, usage);
+        async { Ok(()) }
+    }
     /// Sets the transcript writer's summary on `TURN#<agent>#<n>`.
     /// A turn without an item is left alone.
     fn record_turn_transcript(
@@ -599,7 +612,26 @@ async fn heartbeat<S: Store, M: Minter, C: Callbacks>(
     // Issue 308: the newest stored event id of the caller's own shard. The run and the agent are the caller's (`same_caller` held above), so
     // no request names another shard. A failed read is a diagnostic and leaves the member out.
     let shard = event_shard(Authority::Agent, Some(&caller.agent_id));
-    let shard_tail = match deps.store.shard_tail(&caller.run_id, shard).await {
+    // Issue 1335: the open turn's usage so far, kept beside the tail read, so it adds no step in series to the answer. A failed write is
+    // a diagnostic; the answer is the one it would have been.
+    let live = async {
+        match &req.usage {
+            Some(u) => deps
+                .store
+                .record_live_usage(&req.run_id, &req.agent_id, req.turn, u)
+                .await
+                .err(),
+            None => None,
+        }
+    };
+    let (tail, live) = tokio::join!(deps.store.shard_tail(&caller.run_id, shard), live);
+    if let Some(e) = live {
+        log.push(format!(
+            "heartbeat turn {}: live usage not stored: {e}",
+            req.turn
+        ));
+    }
+    let shard_tail = match tail {
         Ok(tail) => tail,
         Err(e) => {
             log.push(format!(

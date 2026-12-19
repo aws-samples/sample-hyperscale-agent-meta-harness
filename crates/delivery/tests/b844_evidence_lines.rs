@@ -92,6 +92,7 @@ fn md_with(steps: Vec<TestStep>, note: Option<&str>) -> String {
             flow: None,
             engine: None,
             delivery_note: note.map(str::to_string),
+            placed_attachments: Vec::new(),
         },
     })
 }

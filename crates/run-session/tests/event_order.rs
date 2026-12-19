@@ -175,9 +175,11 @@ async fn the_delivery_events_are_written_in_id_order() {
         .skip(skip)
         .map(|(_, t)| t)
         .collect();
+    // Issue 1350: the word that the delivered head is stored comes first, below `goal.status` delivering.
     assert_eq!(
         types,
         [
+            "run.waiting",
             "goal.status",
             "delivery.pr",
             "delivery.ready",

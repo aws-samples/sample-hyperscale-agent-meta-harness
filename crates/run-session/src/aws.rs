@@ -649,6 +649,63 @@ impl Store for DynamoStore {
         }
     }
 
+    /// Issue 1420: one conditional `UpdateItem` of the Run item's `pauseWait`: the run is `active` and no cancel is recorded. The
+    /// write replaces a pause stored before (a retry of the task). A failed condition writes nothing.
+    async fn set_pause_wait(
+        &self,
+        run_id: &str,
+        pause: &harness_protocol::store::PauseWait,
+    ) -> Res<bool> {
+        let value =
+            serde_dynamo::to_attribute_value(pause).map_err(|e| unavailable(e.to_string()))?;
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("SET #pw = :pause")
+            .condition_expression(
+                "attribute_exists(PK) AND #status = :active AND attribute_not_exists(#cancel)",
+            )
+            .expression_attribute_names("#pw", "pauseWait")
+            .expression_attribute_names("#status", "status")
+            .expression_attribute_names("#cancel", "cancelRequestedAt")
+            .expression_attribute_values(":pause", value)
+            .expression_attribute_values(":active", s("active"))
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(true),
+            Err(e) if conditional_failed(&e) => Ok(false),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
+    /// Issue 1420: removes `pauseWait` only when it names the pause before session `session` (the pause id), so the start after an
+    /// expired pause never erases the pause that follows it.
+    async fn clear_pause_wait(&self, run_id: &str, session: u32) -> Res<()> {
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("REMOVE #pw")
+            .condition_expression("#pw.#s = :n")
+            .expression_attribute_names("#pw", "pauseWait")
+            .expression_attribute_names("#s", "session")
+            .expression_attribute_values(":n", AttributeValue::N(session.to_string()))
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            // No pause, or the pause of another session: nothing to remove.
+            Err(e) if conditional_failed(&e) => Ok(()),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
     async fn set_run_slice(&self, run_id: &str, slice: u32) -> Res<()> {
         let res = self
             .client
@@ -943,6 +1000,54 @@ impl Store for DynamoStore {
         }
     }
 
+    async fn set_planning_wait(&self, run_id: &str, reason: Option<&str>) -> Res<bool> {
+        // Issue 1395: the reason beside the status, only while the run is `active`. No version moves, so a write of control-api from an
+        // earlier read (a cancel) does not lose to it.
+        let mut req = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .condition_expression("#status = :active")
+            .expression_attribute_names("#status", "status")
+            .expression_attribute_values(":active", status_word(GoalStatus::Active));
+        req = match reason {
+            Some(r) => req
+                .update_expression("SET statusReason = :reason")
+                .expression_attribute_values(":reason", s(r)),
+            None => req.update_expression("REMOVE statusReason"),
+        };
+        match req.send().await {
+            Ok(_) => Ok(true),
+            Err(e) if conditional_failed(&e) => Ok(false),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
+    async fn drop_wait_reason(&self, run_id: &str) -> Res<bool> {
+        // Issue 1395 part two: whatever the status; only a reason that is a wait's, so a later writer's reason stays. No version moves.
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("REMOVE statusReason")
+            .condition_expression("begins_with(statusReason, :wait)")
+            .expression_attribute_values(
+                ":wait",
+                s(format!("{}: ", crate::planning_wait::WAIT_CODE)),
+            )
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(true),
+            Err(e) if conditional_failed(&e) => Ok(false),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
     async fn set_run_status(&self, run: &RunItem, to: GoalStatus, event: &Envelope) -> Res<bool> {
         self.move_run_status(run, to, event, None).await
     }
@@ -972,6 +1077,37 @@ impl Store for DynamoStore {
             .expression_attribute_values(":active", status_word(GoalStatus::Active))
             .expression_attribute_values(":one", AttributeValue::N("1".into()))
             .expression_attribute_values(":w", wait)
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(true),
+            Err(e) if conditional_failed(&e) => Ok(false),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
+    async fn set_delivery_problem(
+        &self,
+        run: &RunItem,
+        problem: &harness_protocol::delivery_problem::DeliveryProblem,
+    ) -> Res<bool> {
+        // Issue 1413: written only while the run is in the status it was read in, before finalize moves it; the version moves, so a
+        // control-api write from an older read conflicts. A failed condition is a retry whose first attempt wrote the same value.
+        let value = serde_dynamo::to_attribute_value::<_, AttributeValue>(problem)
+            .map_err(|e| unavailable(e.to_string()))?;
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(&run.run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("SET deliveryProblem = :p, #v = #v + :one")
+            .condition_expression("#status = :from")
+            .expression_attribute_names("#status", "status")
+            .expression_attribute_names("#v", "version")
+            .expression_attribute_values(":from", status_word(run.status))
+            .expression_attribute_values(":one", AttributeValue::N("1".into()))
+            .expression_attribute_values(":p", value)
             .send()
             .await;
         match res {
@@ -1972,6 +2108,7 @@ impl Blobs for S3Blobs {
         {
             Ok(out) => Ok(Some(crate::ports::ObjectFacts {
                 sha256_base64: out.checksum_sha256().map(str::to_string),
+                version_id: out.version_id().map(str::to_string),
             })),
             Err(e) if e.as_service_error().is_some_and(|se| se.is_not_found()) => Ok(None),
             Err(e) => Err(unavailable(context(e))),
@@ -2004,6 +2141,23 @@ pub struct AgentCoreSessions {
     /// Issue 1205: the Step Functions client `Sessions::start_run` starts the run machine with; `None` starts nothing (the hold's look
     /// starts the run).
     pub run_machine: Option<aws_sdk_sfn::Client>,
+}
+
+impl AgentCoreSessions {
+    /// Issue 1247: where the protocol of the image of `version` is read: the parameter beside the runtime ARN parameter of the runtime the
+    /// run is on (the microVM or the Instances one), and its name. `None` without that parameter or for a version that is no number.
+    pub(crate) fn protocol_source(
+        &self,
+        instances: bool,
+        version: &str,
+    ) -> Option<(&RuntimeParameter, String)> {
+        let p = if instances {
+            self.instances_parameter.as_ref()
+        } else {
+            self.runtime_parameter.as_ref()
+        }?;
+        protocol_parameter(&p.name, version).map(|name| (p, name))
+    }
 }
 
 /// The runtime ID of a runtime ARN (`...:runtime/<id>`).
@@ -2079,31 +2233,10 @@ impl Sessions for AgentCoreSessions {
     }
 
     async fn deploy_lock(&self) -> Res<crate::ports::StageLock> {
-        use aws_sdk_ssm::error::ProvideErrorMetadata as _;
         let Some(p) = &self.deploy_lock_parameter else {
             return Ok(crate::ports::StageLock::Absent);
         };
-        match p.client.get_parameter().name(&p.name).send().await {
-            Ok(out) => Ok(out
-                .parameter()
-                .map_or(crate::ports::StageLock::Absent, |q| {
-                    crate::ports::StageLock::Held(control_api::handler::DeployLock {
-                        value: q.value().unwrap_or_default().to_string(),
-                        written_epoch_s: q.last_modified_date().map(|at| at.secs()),
-                    })
-                })),
-            Err(e)
-                if e.as_service_error()
-                    .is_some_and(|s| s.is_parameter_not_found()) =>
-            {
-                Ok(crate::ports::StageLock::Absent)
-            }
-            // A role without the grant is the stage's own setup, and a retry cannot help: the stage counts as open, as for control-api.
-            Err(e) if e.code() == Some("AccessDeniedException") => {
-                Ok(crate::ports::StageLock::Unreadable(context(e)))
-            }
-            Err(e) => Err(unavailable(context(e))),
-        }
+        lock_of(get_parameter(&p.client, &p.name).await)
     }
 
     async fn runtime_arn(&self) -> Res<Option<String>> {
@@ -2123,31 +2256,10 @@ impl Sessions for AgentCoreSessions {
     }
 
     async fn image_protocol(&self, instances: bool, version: &str) -> Res<Option<String>> {
-        // Issue 1247: the parameter beside the runtime ARN parameter of the runtime the run is on (the microVM or the Instances one).
-        let parameter = if instances {
-            &self.instances_parameter
-        } else {
-            &self.runtime_parameter
-        };
-        let Some(p) = parameter else {
+        let Some((p, name)) = self.protocol_source(instances, version) else {
             return Ok(None);
         };
-        let Some(name) = protocol_parameter(&p.name, version) else {
-            return Ok(None);
-        };
-        match p.client.get_parameter().name(&name).send().await {
-            Ok(out) => Ok(out
-                .parameter
-                .and_then(|x| x.value)
-                .filter(|v| harness_protocol::image_rows::is_protocol(v))),
-            Err(e)
-                if e.as_service_error()
-                    .is_some_and(|se| se.is_parameter_not_found()) =>
-            {
-                Ok(None)
-            }
-            Err(e) => Err(unavailable(context(e))),
-        }
+        protocol_of(get_parameter(&p.client, &name).await)
     }
 
     async fn capacity_provider_id(&self) -> Res<Option<String>> {
@@ -2251,7 +2363,7 @@ pub fn protocol_parameter(arn_parameter: &str, version: &str) -> Option<String> 
 /// `Invalid`: the stage has no worker runtime, so this run can never start and the machine does not retry it. Any other failure
 /// (throttling, a service fault, a missing grant) is `Unavailable` and is retried.
 pub async fn resolve_runtime_arn(client: &aws_sdk_ssm::Client, parameter: &str) -> Res<String> {
-    resolve_runtime_arn_of(client, parameter, "the worker runtime is not deployed").await
+    resolve_runtime_arn_of(client, parameter, RUNTIME_NOT_DEPLOYED).await
 }
 
 /// [`resolve_runtime_arn`] for the Instances worker runtime: the same reading, the words name the Instances runtime.
@@ -2259,12 +2371,7 @@ pub async fn resolve_instances_runtime_arn(
     client: &aws_sdk_ssm::Client,
     parameter: &str,
 ) -> Res<String> {
-    resolve_runtime_arn_of(
-        client,
-        parameter,
-        "the Instances worker runtime is not deployed",
-    )
-    .await
+    resolve_runtime_arn_of(client, parameter, INSTANCES_NOT_DEPLOYED).await
 }
 
 /// The capacity provider's id the stack published as an SSM parameter. Read when an Instances session starts, never cached, so a warm
@@ -2275,29 +2382,119 @@ pub async fn resolve_capacity_provider_id(
     client: &aws_sdk_ssm::Client,
     parameter: &str,
 ) -> Res<String> {
-    let not_set_up = |why: String| {
-        RunSessionError::Invalid(format!(
-            "the Instances capacity provider is not set up: {why}"
-        ))
-    };
-    let out = match client.get_parameter().name(parameter).send().await {
+    capacity_provider_of(get_parameter(client, parameter).await, parameter)
+}
+
+/// Issue 1429: one GetParameter of `name`, its answer or its error as the SDK gave it, so a caller can decide on a try again before the
+/// answer is judged ([`crate::stage_reads`]).
+pub(crate) type SsmRead =
+    Result<aws_sdk_ssm::operation::get_parameter::GetParameterOutput, Box<SsmError>>;
+
+/// The error of one GetParameter, as the SDK gives it (boxed in [`SsmRead`]: it is several hundred bytes).
+pub(crate) type SsmError = aws_sdk_ssm::error::SdkError<
+    aws_sdk_ssm::operation::get_parameter::GetParameterError,
+    aws_sdk_ssm::config::http::HttpResponse,
+>;
+
+pub(crate) async fn get_parameter(client: &aws_sdk_ssm::Client, name: &str) -> SsmRead {
+    client
+        .get_parameter()
+        .name(name)
+        .send()
+        .await
+        .map_err(Box::new)
+}
+
+fn is_not_found(e: &SsmError) -> bool {
+    e.as_service_error()
+        .is_some_and(|s| s.is_parameter_not_found())
+}
+
+/// What a read of the deploy lock found: not found is [`crate::ports::StageLock::Absent`], AccessDeniedException is
+/// [`crate::ports::StageLock::Unreadable`] (the stage's own setup, which leaves the stage open, as for control-api), anything else `Unavailable`.
+pub(crate) fn lock_of(read: SsmRead) -> Res<crate::ports::StageLock> {
+    use aws_sdk_ssm::error::ProvideErrorMetadata as _;
+    match read {
+        Ok(out) => Ok(out
+            .parameter()
+            .map_or(crate::ports::StageLock::Absent, |q| {
+                crate::ports::StageLock::Held(control_api::handler::DeployLock {
+                    value: q.value().unwrap_or_default().to_string(),
+                    written_epoch_s: q.last_modified_date().map(|at| at.secs()),
+                })
+            })),
+        Err(e) if is_not_found(&e) => Ok(crate::ports::StageLock::Absent),
+        Err(e) if e.code() == Some("AccessDeniedException") => {
+            Ok(crate::ports::StageLock::Unreadable(context(e)))
+        }
+        Err(e) => Err(unavailable(context(e))),
+    }
+}
+
+/// What a read of an image protocol parameter found (issue 1247): a protocol version, or `None` for no parameter or a value that is none.
+pub(crate) fn protocol_of(read: SsmRead) -> Res<Option<String>> {
+    match read {
+        Ok(out) => Ok(protocol_in(out.parameter.and_then(|x| x.value))),
+        Err(e) if is_not_found(&e) => Ok(None),
+        Err(e) => Err(unavailable(context(e))),
+    }
+}
+
+/// The protocol a protocol parameter's value names: `None` for no value or a value that is no protocol version. Issue 1436: the judgement of a
+/// protocol the deploy copied into the function's variable too.
+pub(crate) fn protocol_in(value: Option<String>) -> Option<String> {
+    value.filter(|v| harness_protocol::image_rows::is_protocol(v))
+}
+
+/// Issue 1436: the words of a parameter the deploy wrote null for into the function's variable: the parameter did not exist when it wrote it.
+fn null_in_variable(parameter: &str) -> String {
+    format!(
+        "SSM parameter {parameter} does not exist (the deploy wrote null for it into {})",
+        crate::stage_values::STAGE_DEPLOYED_VARIABLE
+    )
+}
+
+/// The words of the runtime ARN reads when the runtime is not deployed.
+pub(crate) const RUNTIME_NOT_DEPLOYED: &str = "the worker runtime is not deployed";
+pub(crate) const INSTANCES_NOT_DEPLOYED: &str = "the Instances worker runtime is not deployed";
+
+/// What a read of the capacity provider's parameter found: its id, `Invalid` when the parameter is absent or holds none, else `Unavailable`.
+pub(crate) fn capacity_provider_of(read: SsmRead, parameter: &str) -> Res<String> {
+    let out = match read {
         Ok(out) => out,
         Err(e) => {
-            let missing = e
-                .as_service_error()
-                .is_some_and(|s| s.is_parameter_not_found());
+            let missing = is_not_found(&e);
             let text = context(e);
             return Err(if missing {
-                not_set_up(format!("SSM parameter {parameter} does not exist ({text})"))
+                provider_not_set_up(format!("SSM parameter {parameter} does not exist ({text})"))
             } else {
                 unavailable(text)
             });
         }
     };
-    out.parameter
-        .and_then(|p| p.value)
+    capacity_provider_in(out.parameter.and_then(|p| p.value), parameter)
+}
+
+fn provider_not_set_up(why: String) -> RunSessionError {
+    RunSessionError::Invalid(format!(
+        "the Instances capacity provider is not set up: {why}"
+    ))
+}
+
+/// The id a capacity provider parameter's value names, `Invalid` for no value or a value that is no provider id.
+fn capacity_provider_in(value: Option<String>, parameter: &str) -> Res<String> {
+    value
         .filter(|v| dispatcher::ids::is_capacity_provider_id(v))
-        .ok_or_else(|| not_set_up(format!("{parameter} holds no capacity provider id")))
+        .ok_or_else(|| provider_not_set_up(format!("{parameter} holds no capacity provider id")))
+}
+
+/// Issue 1436: the capacity provider's id the deploy copied into the function's variable from `parameter`, judged as [`capacity_provider_of`]
+/// judges the parameter: null (the parameter did not exist) answers what a parameter that is not found answers.
+pub(crate) fn capacity_provider_from(value: Option<&str>, parameter: &str) -> Res<String> {
+    match value {
+        None => Err(provider_not_set_up(null_in_variable(parameter))),
+        Some(v) => capacity_provider_in(Some(v.to_string()), parameter),
+    }
 }
 
 async fn resolve_runtime_arn_of(
@@ -2305,25 +2502,48 @@ async fn resolve_runtime_arn_of(
     parameter: &str,
     what: &str,
 ) -> Res<String> {
-    let not_deployed = |why: String| RunSessionError::Invalid(format!("{what}: {why}"));
-    let out = match client.get_parameter().name(parameter).send().await {
+    runtime_arn_of(get_parameter(client, parameter).await, parameter, what)
+}
+
+/// What a read of a runtime ARN parameter found: the ARN, `Invalid` (`what`: ...) when the parameter is absent or holds no runtime ARN, else
+/// `Unavailable`.
+pub(crate) fn runtime_arn_of(read: SsmRead, parameter: &str, what: &str) -> Res<String> {
+    let out = match read {
         Ok(out) => out,
         Err(e) => {
-            let missing = e
-                .as_service_error()
-                .is_some_and(|s| s.is_parameter_not_found());
+            let missing = is_not_found(&e);
             let text = context(e);
             return Err(if missing {
-                not_deployed(format!("SSM parameter {parameter} does not exist ({text})"))
+                not_deployed(
+                    what,
+                    format!("SSM parameter {parameter} does not exist ({text})"),
+                )
             } else {
                 unavailable(text)
             });
         }
     };
-    out.parameter
-        .and_then(|p| p.value)
+    runtime_arn_in(out.parameter.and_then(|p| p.value), parameter, what)
+}
+
+fn not_deployed(what: &str, why: String) -> RunSessionError {
+    RunSessionError::Invalid(format!("{what}: {why}"))
+}
+
+/// The ARN a runtime ARN parameter's value names, `Invalid` (`what`: ...) for no value or a value that is no runtime ARN.
+fn runtime_arn_in(value: Option<String>, parameter: &str, what: &str) -> Res<String> {
+    value
         .filter(|v| v.starts_with("arn:aws:bedrock-agentcore:") && runtime_id(v).is_some())
-        .ok_or_else(|| not_deployed(format!("{parameter} holds no runtime ARN")))
+        .ok_or_else(|| not_deployed(what, format!("{parameter} holds no runtime ARN")))
+}
+
+/// Issue 1436: the runtime ARN the deploy copied into the function's variable from `parameter`, judged as [`runtime_arn_of`] judges the
+/// parameter: null (the parameter did not exist) answers what a parameter that is not found answers.
+pub(crate) fn runtime_arn_from(value: Option<&str>, parameter: &str, what: &str) -> Res<String> {
+    match value {
+        None => Err(not_deployed(what, null_in_variable(parameter))),
+        Some(v) => runtime_arn_in(Some(v.to_string()), parameter, what),
+    }
 }
 
 /// [`resolve_runtime_arn`] with its error as text.

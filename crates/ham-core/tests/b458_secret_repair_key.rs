@@ -40,7 +40,7 @@ fn b458_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
     // The row of the signed links (issue 1236) follows it, then the row of the runway ask (issue 1264), the row of the same ticket, the row of the watch session (issue 1304),
     // the row of the approved model list (issue 1281) and the row of the workflow files (issue 1319).
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 10],
+        Key::ALL[Key::ALL.len() - 17],
         Key::RunSecretRepair,
         "the sixth row before the newest"
     );

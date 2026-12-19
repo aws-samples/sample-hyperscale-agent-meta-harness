@@ -716,6 +716,7 @@ impl RowMessages {
                 .messages
                 .iter()
                 .map(|m| MessageView {
+                    acting_principal_arn: None,
                     message_id: m.message_id.clone(),
                     seq: m.seq,
                     mode: m.mode,
@@ -731,6 +732,8 @@ impl RowMessages {
                     accepted_at: String::new(),
                     updated_at: String::new(),
                     history: Vec::new(),
+                    fetch_stage: None,
+                    check: None,
                 })
                 .collect(),
             admission: Admission::Open,

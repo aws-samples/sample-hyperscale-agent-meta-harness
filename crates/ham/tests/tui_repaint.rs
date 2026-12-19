@@ -197,7 +197,7 @@ where
             ham::tui::event_loop(
                 &mut term,
                 api,
-                dir,
+                dir.clone(),
                 app,
                 vec![],
                 rx,

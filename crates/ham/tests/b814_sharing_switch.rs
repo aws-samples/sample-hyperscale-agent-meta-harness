@@ -490,6 +490,7 @@ async fn b814_the_follow_up_stops_on_a_denied_switch_as_well() {
             head: None,
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &s.env(),
     )

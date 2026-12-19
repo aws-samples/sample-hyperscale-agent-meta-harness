@@ -1617,6 +1617,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                 sha256,
                 size_bytes,
                 pr_url: r.pr_url.clone(),
+                delivery_problem: None,
             },
             copy_differs: copy.map(|c| c.answer()),
             left_out,

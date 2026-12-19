@@ -131,9 +131,16 @@ fn the_agent_item_registers_the_features_of_this_build() {
     let nonce = "nonce".to_string();
     let agent = agent_item(&dispatch(), &nonce, policy);
     assert_eq!(agent.features, vec!["transcript.v1".to_string()]);
+    // Issue 1393: this build's row also takes a message that brings in a branch; issue 1354 (protocol 1.90.0): its agentd takes a message
+    // that carries a check result.
     assert_eq!(
         agent.harness_controls,
-        vec!["message.next".to_string(), "message.now".to_string()],
+        vec![
+            "message.next".to_string(),
+            "message.now".to_string(),
+            "message.fetch-branch".to_string(),
+            "message.check".to_string()
+        ],
         "the controls of the message path are a separate list and stay"
     );
 }

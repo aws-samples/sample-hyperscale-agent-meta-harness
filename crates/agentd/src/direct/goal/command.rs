@@ -83,6 +83,11 @@ pub trait CommandProbe: Send + Sync + std::fmt::Debug {
     fn rebaseline(&self);
     /// What the processes outside the baseline did since the previous sample. Reads files: call it where blocking is allowed.
     fn sample(&self, now: Instant) -> Command;
+    /// How far back the evidence reaches; `None` for a probe
+    /// that keeps no window of its own (a test's).
+    fn window(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// The fields of `/proc/<pid>/stat` the probe reads.
@@ -213,9 +218,10 @@ struct Inner {
     tracks: BTreeMap<u32, Track>,
 }
 
-/// The most intervals kept for one session: a window of 4 hours sampled every 5 s holds 2,880. A probe that is asked more often than that
-/// (a test) forgets the oldest.
-const MAX_TRACK: usize = 4096;
+/// The most intervals kept for one session: the longest window a run may name
+/// sampled every 5 s (the default `AGENTD_GOAL_LOOK_EVERY_MS`) holds 17,280, and the bound keeps room above that
+/// (21,376 intervals of 24 bytes, about 500 KiB a session). A probe that is asked more often than that (a test) forgets the oldest.
+const MAX_TRACK: usize = harness_protocol::direct::MAX_COMMAND_WINDOW_S as usize / 5 + 4096;
 
 /// What one session used in the samples of the window.
 #[derive(Debug, Default)]
@@ -429,6 +435,10 @@ impl ProcProbe {
 }
 
 impl CommandProbe for ProcProbe {
+    fn window(&self) -> Option<Duration> {
+        Some(self.window)
+    }
+
     fn rebaseline(&self) {
         let scan = match self.scan() {
             Ok(scan) => scan,

@@ -3,7 +3,9 @@
 //! The state `Repair` of the run machine (op `plan-repair`) follows a failed validation. It plans one more session of the same run when
 //! every violation of the answer is `secret` and the answer names its typed findings (`secretFindings`: rule id, path, start line and full
 //! commit; never the matched text). The session restores the refused head, is the run's last (`last: true`), and the invocation's slice
-//! names the findings, which agentd puts at the top of the session's first prompt. Afterwards the machine delivers as after any slice;
+//! names the findings, which agentd puts at the top of the session's first prompt. Review of issue 1339 (finding 2): when the run's total
+//! leaves time for a report session after it, the plan says so (`report_session_ok`), so a repair session whose own time is too short for
+//! the clean-checkout test report owes it to a report session (`crate::report_session`) instead of skipping it. Afterwards the machine delivers as after any slice;
 //! the validator is then asked for the flattened export (`flatten`), so content that only an earlier commit held does not leave.
 //!
 //! The attempt is planned at most once per run (the record `runs/<run>/slices/repair.json`, written once), never when the run switched it
@@ -18,8 +20,8 @@ use crate::plan_delivery::sha_ok;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::prepare::read_request;
 use crate::slices::{
-    LoopState, Restore, RestoreKind, SlicePlan, plan_timing, read_record, slice_cap_s, total_s,
-    write_once,
+    LoopState, Restore, RestoreKind, SlicePlan, plan_timing, read_record, report_session_fits,
+    slice_cap_s, total_s, write_once,
 };
 use harness_protocol::direct::{
     DIRECT_AGENT_ID, MAX_SECRET_FINDINGS, MAX_SLICES, SecretFinding, s3,
@@ -58,6 +60,12 @@ pub struct RepairRecord {
     /// the same session. Zero (a record of a release before issue 1223): the stage's slice cap, the longest one session lives (issue 1339).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub engine_s: u32,
+    /// Review of issue 1339 (finding 2): the run's total left time for a report session after the repair session's engine seconds
+    /// ([`crate::slices::report_session_fits`]), decided with the decision so a retry plans the same session. The repair session is the
+    /// run's last (`last: true`); this is what tells agentd that a report its own time is too short for is owed, not skipped. `false` and
+    /// off the record when no such session fits, and in a record written before the member existed (the report is then skipped for time).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_session_ok: bool,
     pub decided_at_ms: u64,
 }
 
@@ -253,11 +261,9 @@ where
         .and_then(|t| t.started_at_ms)
         .unwrap_or(now);
     let cap = slice_cap_s(deps.cfg.max_lifetime_s, deps.cfg.slice_deadline_s);
-    let Some(timing) = plan_timing(
-        total_s(request.max_run_s),
-        now.saturating_sub(started_ms) / 1000,
-        cap,
-    ) else {
+    let total = total_s(request.max_run_s);
+    let elapsed_s = now.saturating_sub(started_ms) / 1000;
+    let Some(timing) = plan_timing(total, elapsed_s, cap) else {
         return Ok(none());
     };
     // The attempt starts from the head the refused validation judged: the final bundle of the last slice, else its last snapshot.
@@ -276,6 +282,7 @@ where
             findings: shown,
             left_out,
             engine_s: timing.engine_s,
+            report_session_ok: report_session_fits(total, elapsed_s, timing.engine_s, cap),
             decided_at_ms: now,
         },
     )
@@ -353,6 +360,8 @@ where
                 brief: None,
                 secret_findings: record.findings.clone(),
                 secret_findings_left_out: record.left_out,
+                report_only: false,
+                report_session_ok: record.report_session_ok,
                 planned_at_ms: record.decided_at_ms,
             },
         )

@@ -105,6 +105,19 @@ async fn a_finished_session_delivers_its_final_bundle() {
     );
     assert!(pr.comments.is_empty());
     assert_eq!(mem.run().phase, GoalPhase::Delivering);
+    // Issue 1350: before the delivering status, the word that the delivered head is stored (`run.waiting`, kind `artifact-ready`); it is the
+    // first event, and the events of the delivery are the ones they were.
+    assert_eq!(
+        mem.events()[0].1["kind"],
+        "artifact-ready",
+        "{:?}",
+        mem.events()
+    );
+    mem.0
+        .events
+        .lock()
+        .unwrap()
+        .retain(|_, e| !matches!(&e.payload, harness_protocol::envelope::Payload::Inline { value } if value["kind"] == "artifact-ready"));
     assert_eq!(mem.event_types(), ["goal.status"]);
 }
 
@@ -416,6 +429,7 @@ async fn finalize_publishes_the_delivery_events_in_order_and_completes_the_run_w
     assert_eq!(
         mem.event_types(),
         [
+            "run.waiting",
             "goal.status",
             "delivery.pr",
             "delivery.ready",
@@ -425,7 +439,9 @@ async fn finalize_publishes_the_delivery_events_in_order_and_completes_the_run_w
         "rows 9 to 13, in the order of the table: {:?}",
         mem.events()
     );
-    let events = mem.events();
+    // Issue 1350: the first event says the delivered head is stored; rows 9 to 13 follow it.
+    let mut events = mem.events();
+    assert_eq!(events.remove(0).1["kind"], "artifact-ready");
     assert_eq!(
         events[0].1,
         json!({"status": "active", "phase": "delivering"})
@@ -513,6 +529,7 @@ async fn an_s3_only_run_completes_without_a_pull_request_event_or_detail() {
     assert_eq!(
         mem.event_types(),
         [
+            "run.waiting",
             "goal.status",
             "delivery.ready",
             "goal.status",

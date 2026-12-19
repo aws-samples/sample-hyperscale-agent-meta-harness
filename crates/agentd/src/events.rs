@@ -157,6 +157,23 @@ impl EventSink for HttpEventSink {
     }
 }
 
+/// Issue 1335: the sum of two figures; a count that would overflow stops at the largest value.
+fn add_live(
+    a: harness_protocol::common::Usage,
+    b: harness_protocol::common::Usage,
+) -> harness_protocol::common::Usage {
+    harness_protocol::common::Usage {
+        input_tokens: a.input_tokens.saturating_add(b.input_tokens),
+        output_tokens: a.output_tokens.saturating_add(b.output_tokens),
+        cache_read_input_tokens: a
+            .cache_read_input_tokens
+            .saturating_add(b.cache_read_input_tokens),
+        cache_write_input_tokens: a
+            .cache_write_input_tokens
+            .saturating_add(b.cache_write_input_tokens),
+    }
+}
+
 /// Builds and buffers this agent's envelopes.
 #[derive(Debug)]
 pub struct EventRecorder {
@@ -183,6 +200,31 @@ pub struct EventRecorder {
     question_open: AtomicBool,
     /// The milliseconds between two beats of a quiet session ([`EventRecorder::beat_when_quiet`]); 0 while the recorder writes none.
     beat_ms: AtomicU64,
+    /// Issue 1335: what the session counts of the open turn's usage so far, for the plain heartbeats ([`EventRecorder::live_usage`]).
+    live: Mutex<LiveFigure>,
+}
+
+/// Issue 1335: the source of the modules' usage outside the answered prompts so far (`Hooks::usage_outside_prompts_so_far`).
+pub type LiveOutside = Arc<dyn Fn() -> Option<harness_protocol::common::Usage> + Send + Sync>;
+
+/// Issue 1335: the parts of the open turn's usage so far. The driver writes its tally of the answered prompts, the collector the engine's
+/// latest streamed figure, and the direct module the source of what the modules saw outside the answered prompts, once, when the stage
+/// sends the figure (`AGENTD_LIVE_USAGE`). Without that source the recorder answers no figure.
+#[derive(Default)]
+struct LiveFigure {
+    tally: Option<harness_protocol::common::Usage>,
+    streamed: Option<harness_protocol::common::Usage>,
+    outside: Option<LiveOutside>,
+}
+
+impl std::fmt::Debug for LiveFigure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveFigure")
+            .field("tally", &self.tally)
+            .field("streamed", &self.streamed)
+            .field("outside", &self.outside.is_some())
+            .finish()
+    }
 }
 
 impl EventRecorder {
@@ -226,7 +268,49 @@ impl EventRecorder {
             last_event_ms: AtomicU64::new(0),
             question_open: AtomicBool::new(false),
             beat_ms: AtomicU64::new(0),
+            live: Mutex::new(LiveFigure::default()),
         })
+    }
+
+    /// Issue 1335: from now on the plain heartbeats of this recorder's flusher carry the open turn's usage so far, with `outside` as the
+    /// modules' part. Called once by the direct module when the stage sends the figure; a recorder never told answers none.
+    pub fn send_live_usage(&self, outside: LiveOutside) {
+        self.live.lock().unwrap_or_else(|p| p.into_inner()).outside = Some(outside);
+    }
+
+    /// Issue 1335: the turn has ended: the source is let go, and the recorder answers no figure from now on, as one never told.
+    pub fn stop_live_usage(&self) {
+        let gone = self
+            .live
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .outside
+            .take();
+        drop(gone);
+    }
+
+    /// Issue 1335: the driver's tally of the answered prompts changed (`UsageTally::total`).
+    pub fn note_tally(&self, tally: Option<harness_protocol::common::Usage>) {
+        self.live.lock().unwrap_or_else(|p| p.into_inner()).tally = tally;
+    }
+
+    /// Issue 1335: the engine streamed a usage figure (the collector's latest).
+    pub fn note_streamed(&self, usage: harness_protocol::common::Usage) {
+        self.live.lock().unwrap_or_else(|p| p.into_inner()).streamed = Some(usage);
+    }
+
+    /// Issue 1335: the open turn's usage so far, as the turn's end will count it from what is known now: the tally of the answered prompts,
+    /// else the latest streamed figure, plus what the modules saw outside the answered prompts. `None` while nothing is known and on a
+    /// recorder that sends no figure. In memory: no file is read and no request is made, and no lock is held while the modules answer.
+    pub fn live_usage(&self) -> Option<harness_protocol::common::Usage> {
+        let (prompts, outside) = {
+            let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+            (live.tally.or(live.streamed), live.outside.clone()?)
+        };
+        match (prompts, outside()) {
+            (Some(a), Some(b)) => Some(add_live(a, b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// A flusher started after this call records a beat when this recorder's newest event is `every` old: a `turn.progress` with
@@ -477,7 +561,9 @@ pub struct TurnControls {
     /// The receiving end until the driver takes it.
     instructions_rx: Mutex<Option<mpsc::Receiver<Instruct>>>,
     /// The modules of the run (`crate::direct::hooks`): every batch of controls is also shown to them. Set once, before the flusher starts.
-    hooks: std::sync::OnceLock<crate::direct::hooks::Hooks>,
+    /// Held weakly (issue 1335): the modules hold these controls through their `HookEnv`, so a strong hold would keep a finished turn's
+    /// modules, and the tasks they own, alive.
+    hooks: std::sync::OnceLock<crate::direct::hooks::WeakHooks>,
     /// Where the driver says what it holds the run for. Set once, when the engine is about to start; until then a
     /// read cancel finds the run held for nothing.
     activity: OnceLock<Arc<Activity>>,
@@ -516,10 +602,10 @@ impl TurnControls {
         self.cancel_read.get().copied()
     }
 
-    /// Shows every later batch of controls to these modules, whatever the kind. Once: a second call changes nothing.
+    /// Shows every later batch of controls to these modules, whatever the kind, while the turn holds them. Once: a second call changes nothing.
     pub fn install_hooks(&self, hooks: &crate::direct::hooks::Hooks) {
         if !hooks.is_empty() {
-            let _ = self.hooks.set(hooks.clone());
+            let _ = self.hooks.set(hooks.downgrade());
         }
     }
 
@@ -590,7 +676,10 @@ impl TurnControls {
             }
         }
         if !controls.is_empty()
-            && let Some(h) = self.hooks.get()
+            && let Some(h) = self
+                .hooks
+                .get()
+                .and_then(crate::direct::hooks::WeakHooks::upgrade)
         {
             h.controls(controls);
         }
@@ -716,6 +805,7 @@ pub async fn seed_from_shard_tail(
         agent_id: rec.agent_id.clone(),
         turn,
         ending: None,
+        usage: None,
     };
     match tokio::time::timeout(wait, sink.heartbeat_tail(req)).await {
         Ok(Ok(Some(tail))) => {
@@ -827,6 +917,7 @@ pub fn spawn_flusher_ending(
                     agent_id: rec.agent_id.clone(),
                     turn,
                     ending: Some(true),
+                    usage: None,
                 };
                 tokio::spawn(send_ending(sink.clone(), log.clone(), req));
             }
@@ -857,7 +948,7 @@ pub fn spawn_flusher_ending(
                 _ = tick.tick() => flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls).await,
                 _ = rec.nudge.notified() => flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls).await,
                 _ = beat.tick() => {
-                    let req = HeartbeatRequest { run_id: rec.run_id.clone(), agent_id: rec.agent_id.clone(), turn, ending: None };
+                    let req = HeartbeatRequest { run_id: rec.run_id.clone(), agent_id: rec.agent_id.clone(), turn, ending: None, usage: rec.live_usage() };
                     if let Err(e) = sink.heartbeat(req).await {
                         log.line(&format!("heartbeat failed: {e}"));
                     }

@@ -38,7 +38,7 @@ pub(crate) async fn get_head<S: Store, B: Blobs, E: Execution>(
     caller: &str,
     deps: &Deps<S, B, E>,
 ) -> Reply {
-    let run = match owned(&deps.store, run_id, caller).await {
+    let run = match owned(&deps.store, run_id, deps.caller(caller)).await {
         Ok(Some(run)) => run,
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, "retry"),

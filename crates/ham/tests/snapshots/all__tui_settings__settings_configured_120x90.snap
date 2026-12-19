@@ -22,7 +22,11 @@ ham · Settings · config.toml
    Runway ask           24 hours                                                                 default  now
    Same ticket          warn                                                                     default  next run
    Watch session        not set                                                                  default  next run
+   Check wait           no hold                                                                  default  next run
    Preview engines      none                                                                     default  next run
+   Test account         off                                                                      default  next run
+   Watch quiet minutes  not set                                                                  default  now
+   DOX starter          on                                                                       default  next run
  Cline engine
    Reasoning effort     model default                                                            default  next run
    Command time limit   600 s                                                                    default  next run
@@ -30,6 +34,7 @@ ham · Settings · config.toml
    Compaction trigger   0.90                                                                     default  next run
    Context window       max                                                                      default  next run
    Tools switched off   none                                                                     default  next run
+   Harness tools        stage setting                                                            default  next run
  Interface
    Mouse                on                                                                       default  restart
    Notifications        off                                                                      default  now
@@ -40,6 +45,8 @@ ham · Settings · config.toml
    Copy limit           64 KiB                                                                   default  restart
    Update notice        on                                                                       default  now
    Signed links         on                                                                       default  now
+   Gate cases           none                                                                     default  now
+   Gate agreement       none                                                                     default  now
    Keyboard flags       on                                                                       default  restart
  Paths
    Default repository   none                                                                     default  next composer
@@ -82,13 +89,6 @@ ham · Settings · config.toml
    Allowed models       none                                                                     default  next run
    Workflow files       off                                                                      default  next run
    Silence limit        the stage's value                                                        default  next run
- Connection
-   Service address      https://abc.execute-api.us-east-1.amazonaws.com/direct/v1                file     restart
-   Region               us-east-1                                                                file     restart
-   AWS profile          ham-test                                                                 file     restart
-   Default backend      none                                                                     default  restart
-   Customer content     no                                                                       default  restart
-   Update source        https://github.com/aws-samples/sample-hyperscale-agent-meta-harness.git  default  now
-   Locked by the harness  credentials · provider · telemetry · processes · approvals · network · owned elsewhere
+   Command window       the stage's value                                                        default  next run
 
 Enter change · u use the default · e edit the file · Esc back · q quit

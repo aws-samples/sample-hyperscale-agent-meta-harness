@@ -413,6 +413,7 @@ fn start(s: Setup) -> Live {
         audit: None,
         log: None,
         review: None,
+        check: None,
     };
     let rec2 = rec.clone();
     let hooks = s.hooks;

@@ -190,6 +190,43 @@ pub async fn scan_entries(
     found
 }
 
+/// The scanner's command as the delivery runs it, the one invocation of agentd's two scans (the end commit's, issue 1148, and the attached
+/// files', issue 1400): `gitleaks git` in the scanner's own empty directory `cwd` with the rules file `config` (`--config=<path>`), over the
+/// commits `log_opts` (`--log-opts=<range>`) of the bare repository `bare`, with `--redact`, `--ignore-gitleaks-allow`, exit code 0 and the
+/// JSON report on standard output, and an environment of `PATH`, `HOME` and the settings that switch off the system and global git
+/// configuration.
+pub(crate) fn scanner_command(
+    gitleaks: &Path,
+    cwd: &Path,
+    config: &str,
+    log_opts: &str,
+    bare: &Path,
+) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(gitleaks);
+    cmd.current_dir(cwd)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", cwd)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args([
+            "git",
+            "--no-banner",
+            "--no-color",
+            "--log-level=error",
+            "--redact",
+            "--ignore-gitleaks-allow",
+            "--exit-code=0",
+            "--report-format=json",
+            "--report-path=-",
+            config,
+            log_opts,
+        ])
+        .arg(bare);
+    cmd
+}
+
 async fn scan_in(
     repo: &Path,
     head: Option<&str>,
@@ -278,28 +315,7 @@ async fn scan_in(
         Some(h) => format!("--log-opts={h}..{candidate}"),
         None => format!("--log-opts={candidate}"),
     };
-    let mut cmd = tokio::process::Command::new(&scan.gitleaks);
-    cmd.current_dir(cwd)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", cwd)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args([
-            "git",
-            "--no-banner",
-            "--no-color",
-            "--log-level=error",
-            "--redact",
-            "--ignore-gitleaks-allow",
-            "--exit-code=0",
-            "--report-format=json",
-            "--report-path=-",
-            &config,
-            &log_opts,
-        ])
-        .arg(bare);
+    let cmd = scanner_command(&scan.gitleaks, cwd, &config, &log_opts, bare);
     let args = ["gitleaks"];
     let out = match tokio::time::timeout(scan.limit, output_in_own_group(cmd, &args)).await {
         Ok(out) => out.map_err(|e| match e {
@@ -315,10 +331,19 @@ async fn scan_in(
     };
     if !out.status.success() {
         return Err(format!(
-            "the scanner exited {:?}: {}",
-            out.status.code(),
+            "the scanner {}: {}",
+            exit_words(&out.status),
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
     report_findings(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// A scanner's exit in words, for both scans of agentd (the end commit's, issue 1148, and the attached files', issue 1400): `exited with
+/// code <n>`, or `was ended by a signal` when it has no code.
+pub fn exit_words(status: &std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("exited with code {code}"),
+        None => "was ended by a signal".to_string(),
+    }
 }

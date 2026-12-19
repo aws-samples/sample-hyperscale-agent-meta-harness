@@ -5,9 +5,10 @@ import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EARLIER_PREFIX, lookupEnv, resolveEnv } from "./env.ts";
 import { KEEP_TAG } from "./keep-tag.ts";
-import { callerArnPatterns, type Operator, parseOperator } from "./operator.ts";
+import { callerArnPatterns, type Operator, parseControllers, parseOperator } from "./operator.ts";
 import { ownerOf, parseOwner } from "./owner.ts";
 import { parseRepoNames, repoNamesOf } from "./repo-names.ts";
+import { parseTestAuthority, type TestAuthority } from "./test-authority.ts";
 
 /** One entry of the repository's `accounts.json`. */
 export interface Target {
@@ -33,6 +34,10 @@ export interface Target {
   opencodeDefaultModel?: string;
   /** Issue 774: the platform version of the stage's microVM worker runtime ([`RUNTIME_PLATFORMS`]). Absent: V1, as before the field existed. */
   runtimePlatform?: RuntimePlatform;
+  /** Issue 1396: the stage's controller roles, IAM role ARNs of the entry's own account (lib/operator.ts `parseControllers`). Absent: none, as before the field existed. */
+  controllers?: string[];
+  /** Issue 773: the stage's test-account authority (lib/test-authority.ts), on an entry of role `test` only. Absent: the stage gives runs none, as before. */
+  testAuthority?: TestAuthority;
 }
 
 /** Issue 774: the platform versions of AgentCore Runtime a stage's microVM worker runtime may run on (scripts/lib/aws_target.py `RUNTIME_PLATFORMS` holds the same words). */
@@ -107,7 +112,7 @@ const STAGES = ["direct"] as const;
  * The accounts.json entry `HAMH_AWS_PROFILE` names by its profile; unset or empty selects the one
  * `active` entry, and `AWS_PROFILE` never selects. The file rules are scripts/lib/aws_target.py's:
  * selector `HAMH_AWS_PROFILE` (or its earlier word, for a file generated before the rename), exactly one active entry, unique profiles, and per stage AZ names in
- * the entry's Region paired one to one with AZ IDs, the optional `operator` (an object with kind `role` or `user` and an IAM name; lib/operator.ts) and the optional `owner` (the value of the `owner` tag; lib/owner.ts) and the optional `runtimePlatform`. Anything else throws.
+ * the entry's Region paired one to one with AZ IDs, the optional `operator` (an object with kind `role` or `user` and an IAM name; lib/operator.ts) and the optional `owner` (the value of the `owner` tag; lib/owner.ts), the optional `runtimePlatform` and the optional `testAuthority`. Anything else throws.
  */
 export function selectTarget(doc: any, env: Record<string, string | undefined>): Target {
   if (doc?.schemaVersion !== 1 || !SELECTOR_WORDS.includes(doc?.selector) || !Array.isArray(doc?.accounts) || doc.accounts.length === 0) {
@@ -143,10 +148,12 @@ export function selectTarget(doc: any, env: Record<string, string | undefined>):
       ? parseOpencodeDefaultModel(e.opencodeDefaultModel, where)
       : undefined;
     const runtimePlatform = Object.prototype.hasOwnProperty.call(e, "runtimePlatform") ? parseRuntimePlatform(e.runtimePlatform, where) : undefined;
+    const controllers = Object.prototype.hasOwnProperty.call(e, "controllers") ? parseControllers(e.controllers, e.account, where) : undefined;
+    const testAuthority = Object.prototype.hasOwnProperty.call(e, "testAuthority") ? parseTestAuthority(e.testAuthority, where, e) : undefined;
     return { account: e.account, region: e.region, profile: e.profile, role: e.role, azs: e.azs, azIds: e.azIds,
       invocationLogging: e.invocationLogging, ...(operator ? { operator } : {}), ...(owner ? { owner } : {}), ...(repoNames ? { repoNames } : {}),
       ...(defaultModel ? { defaultModel } : {}), ...(defaultEngine ? { defaultEngine } : {}), ...(opencodeDefaultModel ? { opencodeDefaultModel } : {}),
-      ...(runtimePlatform ? { runtimePlatform } : {}) };
+      ...(runtimePlatform ? { runtimePlatform } : {}), ...(controllers ? { controllers } : {}), ...(testAuthority ? { testAuthority } : {}) };
   });
   const seen = new Set<string>();
   for (const t of entries) {
@@ -212,6 +219,10 @@ export const DEFAULT_MODEL: string | undefined = TARGET.defaultModel;
  * prints it as the output `DefaultEngine`, which setup.sh reads to keep it during an update. */
 export const DEFAULT_ENGINE: string | undefined = TARGET.defaultEngine;
 
+/** Issue 1396: the stage's controller roles: the entry's `controllers`, else none. The control-api function reads them as `CONTROLLER_PRINCIPALS`, and the control
+ * stack prints them as the output `ControllerPrincipals`, which setup.sh reads to keep them during an update. Both only when the list is not empty. */
+export const CONTROLLER_PRINCIPALS: string | undefined = TARGET.controllers?.join(",");
+
 /** The stage's own default model for OpenCode: the entry's `opencodeDefaultModel`, else none. The control-api function reads it as
  * `HAMH_OPENCODE_DEFAULT_MODEL`, and the control stack prints it as the output `OpenCodeDefaultModel`, which setup.sh reads to keep it during an update. */
 export const OPENCODE_DEFAULT_MODEL: string | undefined = TARGET.opencodeDefaultModel;
@@ -250,6 +261,39 @@ export function trimSetting(setting: string): string {
 
 /** Issue 1317: the platform the runtimes stack sends, for the process environment and the selected entry (`resolveRuntimePlatform`). Declared after `TOOLS_SPACE`. */
 export const RUNTIME_PLATFORM: RuntimePlatform = resolveRuntimePlatform(lookupEnv(process.env, "RUNTIME_PLATFORM"), TARGET.runtimePlatform);
+
+/**
+ * Issue 1418: the sizes of AgentCore's V2 resource configuration (`resourceConfigurations: [{ minimumMemoryInMiB }]`), by their baseline memory in MiB, with the peak
+ * vCPU of each (the AgentCore Runtime documentation: 1024 bursts to 1 vCPU, 2048 to 2, 4096 to 4, 8192 to 8; memory bursts to 4, 8, 16 and 32 GB). A session on V2
+ * without a resource configuration has 2 vCPU and 8 GB. scripts/lib/stage-settings.tsv holds the same words as the pattern of `HAMH_RUNTIME_SIZE`.
+ */
+export const RUNTIME_SIZE_PEAK_VCPUS = { 1024: 1, 2048: 2, 4096: 4, 8192: 8 } as const;
+export type RuntimeSize = keyof typeof RUNTIME_SIZE_PEAK_VCPUS;
+/** Issue 1418: what an unset or `default` HAMH_RUNTIME_SIZE comes to: no resource configuration (scripts/lib/stage-defaults.tsv holds the same word). */
+export const DEFAULT_RUNTIME_SIZE: RuntimeSize | "none" = "none";
+
+/**
+ * Issue 1418: the resource configuration of the stage's microVM worker runtime, from the stage setting `HAMH_RUNTIME_SIZE` (trimmed) and the resolved platform. A size is
+ * sent only when the setting names one: on V2, 1024, 2048, 4096 or 8192 is that size, and unset, `default` and `none` send no resource configuration (AgentCore's default
+ * session of 2 vCPU and 8 GB, which cannot burst above that; issue 1418). On V1 a resource configuration does not apply: unset, `default` and `none`
+ * are none, and a size throws one sentence that names the setting and says it needs V2. Any other word throws and names the setting and its values.
+ */
+export function resolveRuntimeSize(setting: string | undefined, platform: RuntimePlatform): RuntimeSize | "none" {
+  const word = trimSetting(setting ?? "");
+  const sizes = Object.keys(RUNTIME_SIZE_PEAK_VCPUS);
+  if (word !== "" && word !== "default" && word !== "none" && !sizes.includes(word)) {
+    throw new Error(`HAMH_RUNTIME_SIZE="${setting}" is not a runtime size: ${sizes.join(", ")} or none (unset or default means none: no resource configuration)`);
+  }
+  if (word === "none") return "none";
+  if (word === "" || word === "default") return DEFAULT_RUNTIME_SIZE;
+  if (platform !== "V2") {
+    throw new Error(`HAMH_RUNTIME_SIZE=${word} needs the runtime platform V2: the stage runs ${platform}, so set HAMH_RUNTIME_PLATFORM=V2, or HAMH_RUNTIME_SIZE=none for no size.`);
+  }
+  return Number(word) as RuntimeSize;
+}
+
+/** Issue 1418: the size the runtimes stack sends, for the process environment and `RUNTIME_PLATFORM` (`resolveRuntimeSize`). Declared after `RUNTIME_PLATFORM`. */
+export const RUNTIME_SIZE: RuntimeSize | "none" = resolveRuntimeSize(lookupEnv(process.env, "RUNTIME_SIZE"), RUNTIME_PLATFORM);
 
 /**
  * A stage setting whose unset value is what the role of the selected entry gives: the keep tag and the stage kind. Unset, empty or blank is the role's word; otherwise
@@ -795,9 +839,8 @@ function purposeWords(setting: string | undefined): string[] | undefined {
 }
 
 /**
- * Review of run D762fixb, finding 2: run-session serves run-name for a list with no purpose word (`purposes_from_lookup`), so a list whose only
- * word is risk-score would mean names to the function and no purpose to this app. Such a list is refused, and the text names a purpose to add.
- * With the model off the function serves nothing whatever the list says, so the two readers agree and the list is not refused.
+ * Such a list is refused, and the text names a purpose to add. With the model off the function serves nothing whatever the list says, so the
+ * two readers agree and the list is not refused.
  */
 function refuseRiskScoreAlone(setting: string | undefined, words: string[] | undefined): void {
   if (words !== undefined && words.every((w) => w === RISK_SCORE_WORD)) {
@@ -858,6 +901,10 @@ export function resolveUtilityPurposes(setting: string | undefined, model: Resol
  *  - `HAMH_DELIVERY_WORKFLOW_FILES` (issue 1319): `on` lets the delivery of every repository run of the stage take files under `.github/workflows/`; `off`, the default,
  *    leaves it to the run's own `run.delivery_workflow_files`. The value goes to the control-api function as `HAMH_DELIVERY_WORKFLOW_FILES` only when it is on
  *    (crates/control-api/src/direct.rs `workflow_files_from_lookup`). The root `buildspec.yml` stays refused either way.
+ *  - `HAMH_DELIVERY_THROTTLE_WAIT_S` (issue 1413): the seconds a push-pr call of the repo-gateway may pause for a throttled push or CreatePullRequest, summed over
+ *    both steps, 0 to 899 (0: no tries inside the call; 900, the function's timeout, and more are refused). Unset is 480, the repo-gateway's own default
+ *    (crates/delivery/src/throttle.rs `DEFAULT_THROTTLE_WAIT_S`); the value goes to the repo-gateway function as `HAMH_DELIVERY_THROTTLE_WAIT_S` only when it
+ *    differs from 480, so a stage that keeps the default has the template of the release before.
  *  - `HAMH_RELEASE_LABEL_READ_MS`: how long control-api waits for the release label of the stage before it reports its compiled version,
  *    100 to 5,000 ms. Unset leaves control-api's own 500 ms; the value goes to the control-api function as `RELEASE_LABEL_READ_MS`
  *    (crates/control-api/src/version.rs `READ_TIMEOUT_VARIABLE`, `READ_TIMEOUT_MS_BOUNDS`).
@@ -880,6 +927,10 @@ export const MAX_PR_CHECK_MINUTES = 480;
 /** The words of `HAMH_DELIVERY_WORKFLOW_FILES` (issue 1319) and its default. */
 export const DELIVERY_WORKFLOW_FILES_WORDS = ["off", "on"] as const;
 export const DEFAULT_DELIVERY_WORKFLOW_FILES = "off";
+/** The timeout of every delivery function, Lambda's maximum (lib/stacks/delivery.ts); `HAMH_DELIVERY_THROTTLE_WAIT_S` stays below it. */
+export const DELIVERY_TIMEOUT_S = 900;
+/** The default of `HAMH_DELIVERY_THROTTLE_WAIT_S` (issue 1413): the length of the one throttle measured in the stage's account and Region (issue 1395). */
+export const DEFAULT_DELIVERY_THROTTLE_WAIT_S = 480;
 /** The bounds of control-api's `RELEASE_LABEL_READ_MS` (`READ_TIMEOUT_MS_BOUNDS` of crates/control-api/src/version.rs). */
 export const MIN_RELEASE_LABEL_READ_MS = 100;
 export const MAX_RELEASE_LABEL_READ_MS = 5_000;
@@ -907,6 +958,8 @@ export interface StageSettingsRaw {
   releaseLabelReadMs?: string;
   /** `HAMH_DELIVERY_WORKFLOW_FILES` (issue 1319): `on` or `off`. */
   deliveryWorkflowFiles?: string;
+  /** `HAMH_DELIVERY_THROTTLE_WAIT_S` (issue 1413): whole seconds, 0 to 899. */
+  deliveryThrottleWaitS?: string;
   prCheckMinutes?: string;
   prCheckCompute?: string;
   instancesTypes?: string;
@@ -931,6 +984,8 @@ export interface StageSettings {
   releaseLabelReadMs?: number;
   /** Issue 1319: the delivery of every repository run of the stage takes files under `.github/workflows/`; absent is off. */
   deliveryWorkflowFiles?: true;
+  /** Issue 1413: the seconds a push-pr call may pause for throttling; absent is the repo-gateway's own 480. */
+  deliveryThrottleWaitS?: number;
   prCheck: PrCheckConfig;
   instances: Partial<Pick<InstancesConfig, "instanceTypes" | "vcpus" | "rootFreeGiB" | "workspaceGiB" | "maxLifetimeS" | "idleInstanceTimeoutS">>;
 }
@@ -1019,6 +1074,12 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
   if (workflowWord !== "" && !(DELIVERY_WORKFLOW_FILES_WORDS as readonly string[]).includes(workflowWord)) {
     throw new Error(`HAMH_DELIVERY_WORKFLOW_FILES="${raw.deliveryWorkflowFiles}" is not one of ${DELIVERY_WORKFLOW_FILES_WORDS.join(", ")} (unset or empty means ${DEFAULT_DELIVERY_WORKFLOW_FILES})`);
   }
+  // Issue 1413: 0 is a value (no tries inside the call), so the parse is its own; no leading zero, below the function's timeout.
+  const waitWord = trimSetting(raw.deliveryThrottleWaitS ?? "");
+  const wait = waitWord === "" ? undefined : /^(0|[1-9][0-9]{0,9})$/.test(waitWord) ? Number(waitWord) : Number.NaN;
+  if (wait !== undefined && !(wait >= 0 && wait < DELIVERY_TIMEOUT_S)) {
+    throw new Error(`HAMH_DELIVERY_THROTTLE_WAIT_S="${raw.deliveryThrottleWaitS}" is not a whole number of seconds from 0 to ${DELIVERY_TIMEOUT_S - 1}, below the repo-gateway function's timeout of ${DELIVERY_TIMEOUT_S} seconds (unset or empty means ${DEFAULT_DELIVERY_THROTTLE_WAIT_S})`);
+  }
   const types = instanceTypesOf(raw.instancesTypes);
   const root = settingNumber(raw.instancesRootFreeGiB, "HAMH_INSTANCES_ROOT_FREE_GIB", 1, MAX_INSTANCES_DISK_GIB, `a whole number of GiB from 1 to ${MAX_INSTANCES_DISK_GIB}`);
   const workspace = settingNumber(raw.instancesWorkspaceGiB, "HAMH_INSTANCES_WORKSPACE_GIB", 1, MAX_INSTANCES_DISK_GIB, `a whole number of GiB from 1 to ${MAX_INSTANCES_DISK_GIB}`);
@@ -1035,6 +1096,7 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
     ...(silence === undefined ? {} : { providerSilenceS: silence }),
     ...(labelRead === undefined ? {} : { releaseLabelReadMs: labelRead }),
     ...(workflowWord === "on" ? { deliveryWorkflowFiles: true as const } : {}),
+    ...(wait === undefined || wait === DEFAULT_DELIVERY_THROTTLE_WAIT_S ? {} : { deliveryThrottleWaitS: wait }),
     prCheck: { buildMinutes: minutes ?? DEFAULT_PR_CHECK_MINUTES, compute: word === "" ? DEFAULT_PR_CHECK_COMPUTE : (word as PrCheckCompute) },
     instances: {
       ...(types === undefined ? {} : { instanceTypes: types.types, vcpus: types.vcpus }),
@@ -1133,6 +1195,8 @@ export interface StageConfig {
   releaseLabelReadMs?: number;
   /** `HAMH_DELIVERY_WORKFLOW_FILES` (issue 1319): the control-api function's stage setting; present gives it the variable `on`, absent is off. */
   deliveryWorkflowFiles?: true;
+  /** `HAMH_DELIVERY_THROTTLE_WAIT_S` (issue 1413): the repo-gateway function's bound of the pauses of a throttled push-pr call; absent leaves its own 480. */
+  deliveryThrottleWaitS?: number;
   /** The pull request check (delivery stack): its build time and ARM machine; `HAMH_PR_CHECK_MINUTES` and `HAMH_PR_CHECK_COMPUTE`. */
   prCheck: PrCheckConfig;
   worker: WorkerLifecycle;
@@ -1156,6 +1220,7 @@ export function stageConfig(stage: Stage, settings: StageSettings = resolveStage
     ...(settings.providerSilenceS === undefined ? {} : { providerSilenceS: settings.providerSilenceS }),
     ...(settings.releaseLabelReadMs === undefined ? {} : { releaseLabelReadMs: settings.releaseLabelReadMs }),
     ...(settings.deliveryWorkflowFiles ? { deliveryWorkflowFiles: true as const } : {}),
+    ...(settings.deliveryThrottleWaitS === undefined ? {} : { deliveryThrottleWaitS: settings.deliveryThrottleWaitS }),
     worker: { maxLifetimeS: 28_800, idleTimeoutS: 1_800 },
     instances: {
       instanceTypes: [...DEFAULT_INSTANCE_TYPES], vcpus: 16, rootFreeGiB: 100, workspaceGiB: 150, volumeName: "workspace", mountPath: "/mnt/workspace",

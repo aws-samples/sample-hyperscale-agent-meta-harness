@@ -123,6 +123,34 @@ struct Fake {
     /// fails like a table that stopped answering (`lookups_down` is raised by that admission).
     admit_lost_then_down: bool,
     lookups_down: std::sync::atomic::AtomicBool,
+    /// Issue 1393: the branches the repo-gateway's `fetch-branch` stages (any other is the gateway's refusal of a missing branch), and every
+    /// call as `fetch_branch <run> <message> <branch>`.
+    gateway_branches: Vec<String>,
+    gateway_calls: Mutex<Vec<String>>,
+    /// Protocol 1.90.0 (issue 1393): the Lambda's execution client, which hands the stage to the repo-gateway off the request path
+    /// (`stage_message_branch` answers `Enqueued`). Off: the client stages at once (`fetch_message_branch`), as the fakes did before.
+    stage_async: bool,
+    /// How long the repo-gateway's stage itself takes; the asynchronous client never waits for it.
+    stage_takes: Duration,
+    /// The asynchronous invoke is not taken (a throttle, an outage): the on-failure path.
+    stage_down: bool,
+    /// The commit the run's first session started from (its Turn item's `baseSha`).
+    base_sha: Option<String>,
+    /// The read of the branch's ref (`base_exists`, the first call of the Lambda's client) fails like a gateway that does not answer.
+    read_down: bool,
+    /// How many of the next reads of a message's stage (`message_stage`) fail like a table that does not answer; each read takes one.
+    stage_reads_failing: std::sync::atomic::AtomicU32,
+    /// The gateway's staging work of the asynchronous client waits on this until a test releases it.
+    stage_gate: std::sync::Arc<tokio::sync::Notify>,
+    /// Set when the gateway's staging work has run to its end.
+    stage_finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// How many times the repo-gateway was asked for the branch's ref (`base-exists`), by `base_exists` and by `stage_message_branch`, which
+    /// reads the ref before it invokes, as the Lambda's client does.
+    ref_reads: std::sync::atomic::AtomicU32,
+    /// Every write of an object that may not replace one (`put_absent`) fails like a bucket that does not answer.
+    objects_down: bool,
+    /// Issue 1393: every ranged read of an object (`read_prefix`) fails like a role without the read grant.
+    reads_down: bool,
 }
 
 impl Fake {
@@ -149,6 +177,19 @@ impl Fake {
             retire_down: false,
             admit_lost_then_down: false,
             lookups_down: std::sync::atomic::AtomicBool::new(false),
+            gateway_branches: vec!["feature".into()],
+            gateway_calls: Mutex::default(),
+            stage_async: false,
+            stage_takes: Duration::ZERO,
+            stage_down: false,
+            base_sha: None,
+            read_down: false,
+            stage_reads_failing: std::sync::atomic::AtomicU32::new(0),
+            stage_gate: std::sync::Arc::default(),
+            stage_finished: std::sync::Arc::default(),
+            ref_reads: std::sync::atomic::AtomicU32::new(0),
+            objects_down: false,
+            reads_down: false,
         }
     }
     fn ledger(&self) -> Ledger<MemTable, ManualClock> {
@@ -208,8 +249,20 @@ impl Store for &Fake {
     async fn get_artifact(&self, _: &str, _: &str) -> Result<Option<ArtifactItem>, StoreError> {
         Ok(None)
     }
-    async fn run_usage(&self, _: &str) -> Result<RunUsage, StoreError> {
-        Ok(RunUsage::default())
+    async fn run_usage(&self, run_id: &str) -> Result<RunUsage, StoreError> {
+        // Protocol 1.90.0 (issue 1393): the first session's Turn item names the commit it started from.
+        let Some(sha) = &self.base_sha else {
+            return Ok(RunUsage::default());
+        };
+        let turn = serde_json::from_value(json!({
+            "runId": run_id, "agentId": "direct", "n": 1, "taskTokenCiphertext": "x", "startedAt": "2026-10-16T13:00:00Z",
+            "rulesDigest": "", "baseSha": sha, "version": 1
+        }))
+        .unwrap();
+        Ok(RunUsage {
+            turns: vec![turn],
+            ..RunUsage::default()
+        })
     }
     async fn list_agents(&self, _: &str) -> Result<Vec<AgentItem>, StoreError> {
         Ok(self.agents.lock().unwrap().clone())
@@ -394,6 +447,83 @@ impl Store for &Fake {
         }
         admitted
     }
+    /// Issue 1393: the branch stored with a message, over the real ledger.
+    async fn message_staged_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<Option<harness_protocol::messages::StagedMessageBranch>, message_ledger::LedgerError>
+    {
+        Ok(self
+            .ledger()
+            .message_item(run_id, message_id)
+            .await?
+            .and_then(|m| m.fetch_branch))
+    }
+    /// Protocol 1.90.0 (issue 1393): the admission of a message whose branch is staged off the request path, over the real ledger.
+    async fn message_admit_with_stage(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &harness_protocol::messages::SendMessageRequest,
+        stage: harness_protocol::messages::MessageFetchStage,
+    ) -> Result<Admitted, LedgerError> {
+        if let Some(e) = self.down() {
+            return Err(e);
+        }
+        self.ledger()
+            .admit_with_stage(run_id, principal, req, None, Some(stage))
+            .await
+    }
+    async fn message_fail_stage(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        reason: &str,
+    ) -> Result<bool, LedgerError> {
+        if let Some(e) = self.down() {
+            return Err(e);
+        }
+        self.ledger().fail_stage(run_id, message_id, reason).await
+    }
+    async fn message_stage(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<Option<harness_protocol::messages::MessageFetchStage>, LedgerError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        // A table that does not answer fails this read as it fails every other read of the ledger.
+        if let Some(e) = self.down() {
+            return Err(e);
+        }
+        if self
+            .stage_reads_failing
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(LedgerError::Unavailable("table down".into()));
+        }
+        Ok(self
+            .ledger()
+            .message_item(run_id, message_id)
+            .await?
+            .and_then(|m| m.fetch_stage))
+    }
+    /// Issue 1393: the admission of a message whose branch was staged, over the real ledger.
+    async fn message_admit_staged(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &harness_protocol::messages::SendMessageRequest,
+        staged: Option<harness_protocol::messages::StagedMessageBranch>,
+    ) -> Result<Admitted, LedgerError> {
+        if let Some(e) = self.down() {
+            return Err(e);
+        }
+        self.ledger()
+            .admit_staged(run_id, principal, req, staged)
+            .await
+    }
     async fn message_get(
         &self,
         run_id: &str,
@@ -448,6 +578,18 @@ impl Blobs for &Fake {
     async fn presign_get(&self, _: &str, _: Duration) -> Result<DownloadUrlResponse, StoreError> {
         Err(StoreError::Unavailable("not used".into()))
     }
+    /// Protocol 1.90.0 (issue 1393): an object written only where none is (S3's `If-None-Match: *`): `false` keeps the one there.
+    async fn put_absent(&self, key: &str, body: &[u8], _: &str) -> Result<bool, StoreError> {
+        if self.objects_down {
+            return Err(StoreError::Unavailable("bucket down".into()));
+        }
+        let mut objects = self.objects.lock().unwrap();
+        if objects.contains_key(key) {
+            return Ok(false);
+        }
+        objects.insert(key.to_string(), body.to_vec());
+        Ok(true)
+    }
     /// Issue 1281: the stored request of a run, whole (S3 answers a ranged GET of a missing key with 404 `NoSuchKey`: `None`).
     async fn read_prefix(
         &self,
@@ -455,6 +597,9 @@ impl Blobs for &Fake {
         max_bytes: u64,
     ) -> Result<Option<control_api::handler::ObjectPrefix>, StoreError> {
         assert!(max_bytes >= 1, "a ranged GET needs at least one byte");
+        if self.reads_down {
+            return Err(StoreError::Unavailable("AccessDenied".into()));
+        }
         Ok(self.objects.lock().unwrap().get(key).map(|b| {
             let take = b
                 .len()
@@ -471,6 +616,123 @@ impl Blobs for &Fake {
 }
 
 impl Execution for &Fake {
+    /// Issue 1393: the repo-gateway's `fetch-branch`, answered as the gateway answers.
+    async fn fetch_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+    ) -> Result<control_api::handler::BranchStage, StoreError> {
+        self.gateway_calls
+            .lock()
+            .unwrap()
+            .push(format!("fetch_branch {run_id} {message_id} {branch}"));
+        let name = match repo {
+            harness_protocol::target::RepoTarget::CodeCommit { name } => name.clone(),
+            other => other.to_string(),
+        };
+        if !self.gateway_branches.iter().any(|b| b == branch) {
+            return Ok(control_api::handler::BranchStage::Refused(format!(
+                "--fetch-branch {branch}: {branch} does not exist in cc:{name}"
+            )));
+        }
+        Ok(control_api::handler::BranchStage::Staged(
+            harness_protocol::messages::StagedMessageBranch {
+                branch: branch.to_string(),
+                git_ref: format!("refs/heads/{branch}"),
+                sha: "0123456789abcdef0123456789abcdef01234567".into(),
+                key: format!("runs/{run_id}/input/fetch/m-{message_id}.bundle"),
+                size_bytes: 321,
+                sha256: "ab".repeat(32),
+            },
+        ))
+    }
+    /// Protocol 1.90.0 (issue 1393): the Lambda's client when `stage_async` is on. It reads the branch's ref (a missing branch is the
+    /// gateway's refusal) and hands the stage to the gateway, which takes `stage_takes` in the background; the answer never waits for it.
+    async fn stage_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<control_api::handler::BranchStage, StoreError> {
+        if !self.stage_async {
+            return self
+                .fetch_message_branch(run_id, message_id, repo, branch)
+                .await;
+        }
+        // The Lambda's client reads the branch's ref before it invokes.
+        self.ref_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.enqueue_message_branch(run_id, message_id, repo, branch, base)
+            .await
+    }
+    /// The asynchronous invoke alone: no read of the ref.
+    async fn enqueue_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<control_api::handler::BranchStage, StoreError> {
+        let _ = repo;
+        if !self.stage_async {
+            return self
+                .fetch_message_branch(run_id, message_id, repo, branch)
+                .await;
+        }
+        self.gateway_calls.lock().unwrap().push(format!(
+            "stage_message_branch {run_id} {message_id} {branch} {}",
+            base.unwrap_or("-")
+        ));
+        if !self.gateway_branches.iter().any(|b| b == branch) {
+            return Ok(control_api::handler::BranchStage::Refused(format!(
+                "--fetch-branch {branch}: {branch} does not exist in cc:hamh-e2e-hamh"
+            )));
+        }
+        if self.stage_down {
+            return Err(StoreError::Unavailable(
+                "the repo-gateway could not be invoked (TooManyRequestsException)".into(),
+            ));
+        }
+        let takes = self.stage_takes;
+        let (gate, finished) = (self.stage_gate.clone(), self.stage_finished.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(takes).await;
+            // The gateway's work ends when the test lets it: the answer of the send never waits for it.
+            gate.notified().await;
+            finished.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        Ok(control_api::handler::BranchStage::Enqueued)
+    }
+    /// The read of the branch's ref the Lambda's client makes first (`stage_async` on): the gateway's answer, or none when `read_down`.
+    async fn base_exists(
+        &self,
+        _repo: &harness_protocol::target::RepoTarget,
+        base_ref: &str,
+    ) -> Result<control_api::handler::BaseRead, StoreError> {
+        if !self.stage_async {
+            return Ok(control_api::handler::BaseRead::NotAsked);
+        }
+        self.ref_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.read_down {
+            return Err(StoreError::Unavailable(
+                "the repo-gateway did not answer in time".into(),
+            ));
+        }
+        let branch = base_ref.strip_prefix("refs/heads/").unwrap_or(base_ref);
+        if self.gateway_branches.iter().any(|b| b == branch) {
+            Ok(control_api::handler::BaseRead::Exists)
+        } else {
+            Ok(control_api::handler::BaseRead::Missing(format!(
+                "baseRef {base_ref} does not exist in cc:hamh-e2e-hamh"
+            )))
+        }
+    }
     async fn start(&self, _: &str, _: &Value) -> Result<(), StoreError> {
         Ok(())
     }
@@ -489,11 +751,13 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         execution: f,
         account: "700000000011".into(),
         operators: vec![],
+        controllers: vec![],
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
         workflow_files: false,
+        test_authority: false,
     }
 }
 
@@ -1695,4 +1959,1144 @@ async fn dnew_r45bfixfixfixfix_a_switch_whose_put_failed_stores_no_message() {
         [false],
         "the switch of the retry was stored before its admission"
     );
+}
+
+// ---- issue 1393: a message that brings in a branch of the run's own repository ------------------------------------------------
+
+/// A run of `ME` on `cc:hamh-e2e-hamh`.
+fn repo_run() -> RunItem {
+    serde_json::from_value(json!({
+        "runId": RUN, "ownerPrincipalArn": ME, "promptSha256": "cd".repeat(32),
+        "target": {"mode": "repo", "repo": "cc:hamh-e2e-hamh"}, "status": "active", "phase": "green",
+        "enginePolicyVersion": 0, "createdAt": "2026-10-16T13:00:00Z", "version": 3
+    }))
+    .unwrap()
+}
+
+fn branch_fake() -> Fake {
+    let f = Fake::new();
+    f.runs.lock().unwrap().insert(RUN.into(), repo_run());
+    f.set_agents(vec![agent(
+        "running",
+        &["message.next", "message.now", "message.fetch-branch"],
+    )]);
+    f
+}
+
+async fn send_branch(f: &Fake, n: u32, branch: &str) -> (u16, Value) {
+    call(
+        f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &json!({"messageId": mid(n), "text": "merge origin/feature into the work", "fetchBranch": branch}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn i1393_a_message_with_a_branch_is_staged_and_stored_with_the_staged_branch() {
+    let f = branch_fake();
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(
+        *f.gateway_calls.lock().unwrap(),
+        vec![format!("fetch_branch {RUN} {} feature", mid(1))]
+    );
+    let item = f
+        .ledger()
+        .message_item(RUN, &mid(1))
+        .await
+        .unwrap()
+        .unwrap();
+    let staged = item
+        .fetch_branch
+        .expect("the stored message names the staged branch");
+    assert_eq!(staged.branch, "feature");
+    assert_eq!(staged.git_ref, "refs/heads/feature");
+    assert_eq!(
+        staged.key,
+        format!("runs/{RUN}/input/fetch/m-{}.bundle", mid(1))
+    );
+    // A retry of the same id is the stored message, and the branch is not staged again.
+    let (status, _) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 200);
+    assert_eq!(f.gateway_calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn i1393_a_branch_the_repository_does_not_hold_is_refused_and_nothing_is_stored() {
+    let f = branch_fake();
+    let (status, v) = send_branch(&f, 1, "release/2").await;
+    assert_eq!(status, 422, "{v}");
+    assert_eq!(
+        v["message"], "--fetch-branch release/2: release/2 does not exist in cc:hamh-e2e-hamh",
+        "{v}"
+    );
+    assert!(
+        f.ledger()
+            .message_item(RUN, &mid(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn i1393_a_branch_to_a_run_that_is_no_cc_run_is_refused_in_one_sentence() {
+    let f = Fake::new();
+    f.set_agents(vec![agent(
+        "running",
+        &["message.next", "message.now", "message.fetch-branch"],
+    )]);
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 422, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("cc:"), "{v}");
+    assert!(f.gateway_calls.lock().unwrap().is_empty());
+    assert!(
+        f.ledger()
+            .message_item(RUN, &mid(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn i1393_a_branch_to_an_agent_without_the_control_names_the_older_worker_and_a_follow_on_run()
+{
+    let f = branch_fake();
+    f.set_agents(vec![agent("running", &["message.next", "message.now"])]);
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(code(&v), "no-message-control", "{v}");
+    let m = v["message"].as_str().unwrap();
+    assert!(m.contains("older") && m.contains("--fetch-branch"), "{m}");
+    assert!(f.gateway_calls.lock().unwrap().is_empty());
+    assert!(
+        f.ledger()
+            .message_item(RUN, &mid(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A message that brought in a branch and is held after a session change is confirmed by a new message (the TUI's `x`,
+/// `ham_core::messages::confirmation`), which repeats the text and the mode and names no branch: the message view carries none. The
+/// confirmation still brings the branch in: the stage stages the original's branch again for the new id, and the new message is stored
+/// with it; nothing of the branch is lost when the original is superseded.
+#[tokio::test]
+async fn i1393_a_confirmation_of_a_held_message_with_a_branch_brings_the_branch_in_again() {
+    let f = branch_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 202, "{v}");
+    ledger.report_session(RUN, GEN, "sess-2", 2).await.unwrap();
+    let confirm = json!({"messageId": mid(2), "text": "merge origin/feature into the work",
+        "confirms": {"messageId": mid(1), "epoch": "sess-2"}});
+    let (status, v) = call(
+        &f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(v["message"]["confirms"], mid(1), "{v}");
+    assert_eq!(
+        *f.gateway_calls.lock().unwrap(),
+        vec![
+            format!("fetch_branch {RUN} {} feature", mid(1)),
+            format!("fetch_branch {RUN} {} feature", mid(2)),
+        ],
+        "the original's branch is staged again for the confirmation"
+    );
+    let staged = ledger
+        .message_item(RUN, &mid(2))
+        .await
+        .unwrap()
+        .unwrap()
+        .fetch_branch
+        .expect("the confirmation is stored with the original's branch");
+    assert_eq!(staged.branch, "feature");
+    assert_eq!(
+        staged.key,
+        format!("runs/{RUN}/input/fetch/m-{}.bundle", mid(2))
+    );
+    assert_eq!(v["fetchBranch"]["branch"], "feature", "{v}");
+    // A retry of the confirmation is the stored message, names the branch stored with it, and stages nothing again.
+    let (status, v) = call(
+        &f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["fetchBranch"]["branch"], "feature", "{v}");
+    assert_eq!(f.gateway_calls.lock().unwrap().len(), 2);
+    // A confirmation of a message without a branch stages nothing.
+    let f = branch_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    post_message(&f, 1, "carry on").await;
+    ledger.report_session(RUN, GEN, "sess-2", 2).await.unwrap();
+    let confirm = json!({"messageId": mid(2), "text": "carry on",
+        "confirms": {"messageId": mid(1), "epoch": "sess-2"}});
+    let (status, v) = call(
+        &f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, 202, "{v}");
+    assert!(f.gateway_calls.lock().unwrap().is_empty());
+    assert!(v.get("fetchBranch").is_none(), "{v}");
+}
+
+/// A run whose first session has not started has no Agent item to say what its worker takes, so a `--next` message that brings in a
+/// branch is judged by the image the run is recorded on (`imageProtocol`): one whose image row lacks `message.fetch-branch` would send the
+/// text alone, so it is refused with the older-worker sentence and nothing is staged or stored. A run on an image that takes it, or on no
+/// recorded image (this build's), takes the message.
+#[tokio::test]
+async fn i1393_a_branch_before_the_first_session_is_judged_by_the_runs_image() {
+    let mut f = branch_fake();
+    f.set_agents(vec![]);
+    f.image_protocol = Some("1.89.0".into());
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(code(&v), "no-message-control", "{v}");
+    let m = v["message"].as_str().unwrap();
+    assert!(m.contains("older") && m.contains("--fetch-branch"), "{m}");
+    assert!(f.gateway_calls.lock().unwrap().is_empty());
+    assert!(
+        f.ledger()
+            .message_item(RUN, &mid(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for image in [Some("1.90.0"), None] {
+        let mut f = branch_fake();
+        f.set_agents(vec![]);
+        f.image_protocol = image.map(str::to_string);
+        let (status, v) = send_branch(&f, 1, "feature").await;
+        assert_eq!(status, 202, "{image:?}: {v}");
+        assert_eq!(f.gateway_calls.lock().unwrap().len(), 1, "{image:?}");
+    }
+    // A message without a branch to the same older run is stored as before.
+    let mut f = branch_fake();
+    f.set_agents(vec![]);
+    f.image_protocol = Some("1.89.0".into());
+    assert_eq!(post_message(&f, 2, "go on").await.0, 202);
+}
+
+/// Issue 1393: a confirmation that names no branch brings in the branch stored with the message it confirms, so the run's
+/// current Agent is held to `message.fetch-branch` for it as for a message that names the branch itself. A held message with a branch,
+/// confirmed after the session moved to an Agent that lacks the control, is refused with the older-worker sentence; nothing is staged
+/// and the confirmation is not stored. A confirmation of a message without a branch to the same Agent is stored as before.
+#[tokio::test]
+async fn int_p190_566fix_a_confirmation_that_inherits_a_branch_is_held_to_the_agents_control() {
+    let f = branch_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 202, "{v}");
+    let staged_before = f.gateway_calls.lock().unwrap().len();
+    ledger.report_session(RUN, GEN, "sess-2", 2).await.unwrap();
+    // The new session's worker is older: it takes messages, and no branch.
+    f.set_agents(vec![agent("running", &["message.next", "message.now"])]);
+    let confirm = json!({"messageId": mid(2), "text": "merge origin/feature into the work",
+        "confirms": {"messageId": mid(1), "epoch": "sess-2"}});
+    let (status, v) = call(
+        &f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(code(&v), "no-message-control", "{v}");
+    let m = v["message"].as_str().unwrap();
+    assert!(m.contains("older") && m.contains("--fetch-branch"), "{m}");
+    assert_eq!(
+        f.gateway_calls.lock().unwrap().len(),
+        staged_before,
+        "nothing is staged for the refused confirmation"
+    );
+    assert!(
+        ledger.message_item(RUN, &mid(2)).await.unwrap().is_none(),
+        "the confirmation is not stored"
+    );
+    // TRIGGER ABSENT: a confirmation of a message without a branch to the same Agent is stored.
+    let f = branch_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    post_message(&f, 1, "carry on").await;
+    ledger.report_session(RUN, GEN, "sess-2", 2).await.unwrap();
+    f.set_agents(vec![agent("running", &["message.next", "message.now"])]);
+    let confirm = json!({"messageId": mid(2), "text": "carry on",
+        "confirms": {"messageId": mid(1), "epoch": "sess-2"}});
+    let (status, v) = call(
+        &f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, 202, "{v}");
+}
+
+// ---- Protocol 1.90.0 (issue 1393): the stage of a message's branch off the request path ----------------
+
+const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn async_fake() -> Fake {
+    let mut f = branch_fake();
+    f.stage_async = true;
+    f.base_sha = Some(BASE.into());
+    f
+}
+
+/// The answer comes at once, whatever the stage itself takes: 202 with the stage pending, and the message is stored with it in one
+/// write keyed by its message id. The stage is asked once, with the run's base, which the bundle leaves out.
+#[tokio::test]
+async fn int_p190_566fix_the_answer_does_not_wait_on_the_stage_and_the_message_is_stored_pending() {
+    let mut f = async_fake();
+    f.stage_takes = Duration::from_secs(60);
+    let t0 = std::time::Instant::now();
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    assert_eq!(status, 202, "{v}");
+    let key = format!("runs/{RUN}/input/fetch/m-{}.bundle", mid(1));
+    assert_eq!(
+        v["fetchStage"],
+        json!({"branch": "feature", "key": key, "state": "pending"}),
+        "{v}"
+    );
+    assert_eq!(v["message"]["fetchStage"]["state"], "pending", "{v}");
+    assert!(v.get("fetchBranch").is_none(), "nothing is staged yet: {v}");
+    assert_eq!(
+        *f.gateway_calls.lock().unwrap(),
+        vec![format!(
+            "stage_message_branch {RUN} {} feature {BASE}",
+            mid(1)
+        )]
+    );
+    let item = f
+        .ledger()
+        .message_item(RUN, &mid(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        item.fetch_stage.unwrap().state,
+        harness_protocol::messages::FetchStageState::Pending
+    );
+    assert_eq!(item.fetch_branch, None);
+}
+
+/// The same id with the same body answers the stored state (200, still pending) and asks for no second stage; a different body under the
+/// same id keeps the id-reuse answer.
+#[tokio::test]
+async fn int_p190_566fix_a_duplicate_id_answers_the_stored_stage_and_stages_once() {
+    let f = async_fake();
+    f.ledger()
+        .report_session(RUN, GEN, "sess-1", 1)
+        .await
+        .unwrap();
+    assert_eq!(send_branch(&f, 1, "feature").await.0, 202);
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["outcome"], "already-accepted", "{v}");
+    assert_eq!(v["fetchStage"]["state"], "pending", "{v}");
+    assert_eq!(
+        f.gateway_calls.lock().unwrap().len(),
+        1,
+        "one stage per message id"
+    );
+    let (status, v) = call(
+        &f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &json!({"messageId": mid(1), "text": "another text", "fetchBranch": "feature"}),
+    )
+    .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(code(&v), "idempotency-conflict", "{v}");
+    assert_eq!(f.gateway_calls.lock().unwrap().len(), 1);
+    // Delivered once: agentd's claim takes the one message with its stage, and a second claim finds nothing more.
+    let ledger = f.ledger();
+    match ledger
+        .claim(RUN, GEN, "sess-1", None, 3, false)
+        .await
+        .unwrap()
+    {
+        harness_protocol::messages::ClaimResponse::Claimed { messages, .. } => {
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].message_id, mid(1));
+            assert_eq!(
+                messages[0].fetch_stage.as_ref().unwrap().state,
+                harness_protocol::messages::FetchStageState::Pending
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // The same agentd asking again gets the message it holds marked redelivered (it is never a second delivery); once its outcome is
+    // posted, nothing is left to claim.
+    match ledger
+        .claim(RUN, GEN, "sess-1", None, 3, false)
+        .await
+        .unwrap()
+    {
+        harness_protocol::messages::ClaimResponse::Claimed {
+            messages,
+            redelivered,
+        } => {
+            assert!(redelivered);
+            assert_eq!(messages.len(), 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    ledger
+        .outcome(
+            RUN,
+            GEN,
+            "sess-1",
+            &mid(1),
+            1,
+            &harness_protocol::messages::MessageOutcome::Submitted { turn: 2 },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        ledger
+            .claim(RUN, GEN, "sess-1", None, 3, false)
+            .await
+            .unwrap(),
+        harness_protocol::messages::ClaimResponse::Nothing { .. }
+    ));
+}
+
+/// A branch the repository does not hold is still refused 422 in the gateway's words, and nothing is stored; the 409 of an Agent without
+/// the control comes before any stage is asked for.
+#[tokio::test]
+async fn int_p190_566fix_a_missing_branch_and_an_older_worker_keep_their_answers_and_store_nothing()
+{
+    let f = async_fake();
+    let (status, v) = send_branch(&f, 1, "release/2").await;
+    assert_eq!(status, 422, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("release/2 does not exist"),
+        "{v}"
+    );
+    assert!(
+        f.ledger()
+            .message_item(RUN, &mid(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let f = async_fake();
+    f.set_agents(vec![agent("running", &["message.next", "message.now"])]);
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 409, "{v}");
+    assert!(f.gateway_calls.lock().unwrap().is_empty());
+    assert!(
+        f.ledger()
+            .message_item(RUN, &mid(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// The on-failure path: an invoke Lambda does not take stores the message with its stage failed and one sentence, so its text still
+/// reaches the session with that sentence (agentd says it before the text).
+#[tokio::test]
+async fn int_p190_566fix_a_stage_that_cannot_be_asked_for_is_stored_failed_and_the_text_still_goes()
+{
+    let mut f = async_fake();
+    f.stage_down = true;
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(v["fetchStage"]["state"], "failed", "{v}");
+    let detail = v["fetchStage"]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("could not be asked to stage it"),
+        "{detail}"
+    );
+    assert!(
+        !detail.contains("TooManyRequests"),
+        "the service's words stay in the log: {detail}"
+    );
+    let item = f
+        .ledger()
+        .message_item(RUN, &mid(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.text, "merge origin/feature into the work");
+    assert_eq!(
+        item.fetch_stage.unwrap().state,
+        harness_protocol::messages::FetchStageState::Failed
+    );
+}
+
+/// A run whose first session names no start commit asks for the stage with no base (the bundle then holds the whole history); a
+/// confirmation of a message whose branch is staged off the request path stages it again for its own id.
+#[tokio::test]
+async fn int_p190_566fix_no_base_asks_with_none_and_a_confirmation_restages_the_pending_branch() {
+    let mut f = async_fake();
+    f.base_sha = None;
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&f, 1, "feature").await.0, 202);
+    ledger.report_session(RUN, GEN, "sess-2", 2).await.unwrap();
+    let confirm = json!({"messageId": mid(2), "text": "merge origin/feature into the work",
+        "confirms": {"messageId": mid(1), "epoch": "sess-2"}});
+    let (status, v) = call(
+        &f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(v["fetchStage"]["branch"], "feature", "{v}");
+    assert_eq!(
+        *f.gateway_calls.lock().unwrap(),
+        vec![
+            format!("stage_message_branch {RUN} {} feature -", mid(1)),
+            format!("stage_message_branch {RUN} {} feature -", mid(2)),
+        ]
+    );
+}
+
+/// The refusals of a message that brings in a branch that no test reached: a run of no `cc:` repository (422 `no-branch-to-fetch`), a
+/// held run whose image cannot be read (503, nothing stored), a message the ledger cannot look up (503 before anything is staged), and a
+/// stage that names no repo-gateway at all (the on-failure path: stored failed with the sentence that names it).
+#[tokio::test]
+async fn int_p190_566fix_the_refusals_of_a_branch_message_say_why_and_store_nothing() {
+    // No cc: repository.
+    let f = Fake::new();
+    f.set_agents(vec![agent(
+        "running",
+        &["message.next", "message.now", "message.fetch-branch"],
+    )]);
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 422, "{v}");
+    assert_eq!(code(&v), "no-branch-to-fetch", "{v}");
+    // A held run whose image read fails.
+    let mut f = branch_fake();
+    f.set_agents(vec![]);
+    f.image_protocol_down = true;
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 503, "{v}");
+    assert!(
+        f.ledger()
+            .message_item(RUN, &mid(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // The ledger cannot be read: 503, and nothing is staged.
+    let mut f = async_fake();
+    f.table_down = true;
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 503, "{v}");
+    assert!(f.gateway_calls.lock().unwrap().is_empty());
+    // No repo-gateway: the stage names it and the text still goes.
+    let f = branch_fake();
+    let x = NoGateway(&f);
+    let out = handle(
+        request(
+            ME,
+            "POST",
+            &format!("/v1/runs/{RUN}/messages"),
+            &json!({"messageId": mid(1), "text": "merge", "fetchBranch": "feature"}).to_string(),
+        ),
+        &Deps {
+            store: &f,
+            blobs: &f,
+            execution: x,
+            account: deps(&f).account,
+            operators: vec![],
+            controllers: vec![],
+            repo_names: Default::default(),
+            default_model: None,
+            default_engine: None,
+            opencode_default_model: None,
+            workflow_files: false,
+            test_authority: false,
+        },
+    )
+    .await;
+    let v: Value = serde_json::from_str(&out.body).unwrap();
+    assert_eq!(out.status, 202, "{v}");
+    assert_eq!(v["fetchStage"]["state"], "failed", "{v}");
+    assert!(
+        v["fetchStage"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("names no repo-gateway"),
+        "{v}"
+    );
+}
+
+/// Protocol 1.90.0 (issue 1393): the Lambda's client stages a branch off the request path, so the confirmed message holds a pending
+/// `fetchStage` and no staged branch. A confirmation of it still inherits that branch and is held to the Agent's `message.fetch-branch`:
+/// an Agent without the control refuses it with the older-worker sentence, stages nothing and stores nothing.
+#[tokio::test]
+async fn int_p190_566fix_a_confirmation_of_a_pending_stage_is_held_to_the_agents_control() {
+    let f = async_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(v["fetchStage"]["state"], "pending", "{v}");
+    let staged_before = f.gateway_calls.lock().unwrap().len();
+    ledger.report_session(RUN, GEN, "sess-2", 2).await.unwrap();
+    f.set_agents(vec![agent("running", &["message.next", "message.now"])]);
+    let confirm = json!({"messageId": mid(2), "text": "merge origin/feature into the work",
+        "confirms": {"messageId": mid(1), "epoch": "sess-2"}});
+    let (status, v) = call(
+        &f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(code(&v), "no-message-control", "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("--fetch-branch"),
+        "{v}"
+    );
+    assert_eq!(f.gateway_calls.lock().unwrap().len(), staged_before);
+    assert!(ledger.message_item(RUN, &mid(2)).await.unwrap().is_none());
+}
+
+/// A confirmation whose inherited branch cannot be looked up (the ledger stopped answering) is answered 503 before any check reads a
+/// branch: nothing is staged and nothing is stored.
+#[tokio::test]
+async fn int_p190_566fix_a_confirmation_whose_branch_cannot_be_read_is_503_and_stages_nothing() {
+    let f = async_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&f, 1, "feature").await.0, 202);
+    let staged_before = f.gateway_calls.lock().unwrap().len();
+    ledger.report_session(RUN, GEN, "sess-2", 2).await.unwrap();
+    f.lookups_down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let confirm = json!({"messageId": mid(2), "text": "merge origin/feature into the work",
+        "confirms": {"messageId": mid(1), "epoch": "sess-2"}});
+    let (status, v) = call(
+        &f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, 503, "{v}");
+    assert_eq!(f.gateway_calls.lock().unwrap().len(), staged_before);
+    assert!(ledger.message_item(RUN, &mid(2)).await.unwrap().is_none());
+}
+
+/// An execution client with no repo-gateway: every call but the stage is the fake's.
+struct NoGateway<'a>(&'a Fake);
+
+impl Execution for NoGateway<'_> {
+    async fn start(&self, n: &str, i: &Value) -> Result<(), StoreError> {
+        self.0.start(n, i).await
+    }
+    async fn deployment(&self) -> Result<DeployedAs, StoreError> {
+        Ok(DeployedAs::default())
+    }
+    async fn stop(&self, n: &str, c: &str) -> Result<(), StoreError> {
+        self.0.stop(n, c).await
+    }
+}
+
+/// Issue 1393: a read of the branch's ref that fails stored nothing and a retry is safe, so the answer is
+/// 503 and no message is stored (a retry with the same id then stages it). Only an invoke of the stage that was refused keeps the message
+/// with its stage failed (the test above).
+#[tokio::test]
+async fn int_p190_566fixfix_a_read_of_the_branch_that_fails_is_503_and_stores_nothing() {
+    let mut f = async_fake();
+    f.read_down = true;
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 503, "{v}");
+    assert!(
+        f.ledger()
+            .message_item(RUN, &mid(1))
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing is stored, so the same id may be sent again"
+    );
+    // The retry with the same id, once the gateway answers, is accepted and staged.
+    f.read_down = false;
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(v["fetchStage"]["state"], "pending", "{v}");
+}
+
+/// Issue 1393: the answer does not wait on staging. The gateway's work in this fake is held on a barrier that the test
+/// releases only after the answer has arrived, so an admission that waited for the stage would never answer and the test would fail on its
+/// bound; the stage has not finished when the answer arrives, and finishes once the test lets it.
+#[tokio::test]
+async fn int_p190_566fixfix_the_answer_arrives_while_the_stage_is_held_on_a_barrier() {
+    let f = async_fake();
+    assert!(!f.stage_finished.load(std::sync::atomic::Ordering::SeqCst));
+    let answered = tokio::time::timeout(Duration::from_secs(10), send_branch(&f, 1, "feature"))
+        .await
+        .expect("the answer waited for the stage");
+    assert_eq!(answered.0, 202, "{}", answered.1);
+    assert_eq!(answered.1["fetchStage"]["state"], "pending");
+    assert!(
+        !f.stage_finished.load(std::sync::atomic::Ordering::SeqCst),
+        "the stage was still running when the answer arrived"
+    );
+    f.stage_gate.notify_one();
+    for _ in 0..100 {
+        if f.stage_finished.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the released stage never finished");
+}
+
+/// Issue 1393: a confirmation whose branch is read in two places (`effective_branch` before the checks, `admit` before the
+/// stage) is answered 503 when only the first read fails: the error of `effective_branch` is not swallowed. The stand-in fails only the
+/// first read of the message's stage; a version of `effective_branch` that treats the error as no branch would let the confirmation through
+/// as a message without a branch (the second read answers) and store it.
+#[tokio::test]
+async fn int_p190_566fixfix_a_confirmation_whose_first_read_of_the_stage_fails_is_503() {
+    let f = async_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&f, 1, "feature").await.0, 202);
+    ledger.report_session(RUN, GEN, "sess-2", 2).await.unwrap();
+    let staged_before = f.gateway_calls.lock().unwrap().len();
+    // Only the first read of a message's stage fails, the one `effective_branch` makes.
+    f.stage_reads_failing
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let confirm = json!({"messageId": mid(2), "text": "merge origin/feature into the work",
+        "confirms": {"messageId": mid(1), "epoch": "sess-2"}});
+    let (status, v) = call(
+        &f,
+        ME,
+        "POST",
+        &format!("/v1/runs/{RUN}/messages"),
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, 503, "{v}");
+    assert_eq!(f.gateway_calls.lock().unwrap().len(), staged_before);
+    assert!(ledger.message_item(RUN, &mid(2)).await.unwrap().is_none());
+}
+
+// ---- the on-failure destination of the repo-gateway's asynchronous invoke (issue 1393) --------------------------------
+
+/// The record Lambda sends to the on-failure destination of an asynchronous invoke that ran out of tries: `requestPayload` is the event the
+/// caller sent, `responsePayload` what the function answered.
+fn destination_record(operation: &str, run: &str, message: &str) -> String {
+    json!({
+        "version": "1.0", "timestamp": "2026-12-18T05:00:00.000Z",
+        "requestContext": {
+            "requestId": "e4b46cbf-b738-4880-a18c-df61200e0000",
+            "functionArn": "arn:aws:lambda:us-west-2:123456789012:function:hamh-direct-repo-gateway:$LATEST",
+            "condition": "RetriesExhausted", "approximateInvokeCount": 3
+        },
+        "requestPayload": {"operation": operation, "runId": run, "messageId": message, "target": "cc:hamh-e2e-hamh", "branch": "feature"},
+        "responseContext": {"statusCode": 200, "executedVersion": "$LATEST", "functionError": "Unhandled"},
+        "responsePayload": {"errorType": "Unavailable", "errorMessage": "unavailable: git fetch: fatal: unable to access the repository: Could not resolve host"}
+    })
+    .to_string()
+}
+
+/// A gateway that dies on every try leaves the message's stage pending for good, and the user would see the stage pending to the end. The
+/// function's on-failure destination is control-api: the record moves the stored stage to failed with the error, so the text goes out with the
+/// sentence and ham shows the failure. Another operation's record, a record with ids that are no ULIDs and a message with no stage change nothing.
+#[tokio::test]
+async fn int_p190_566fixfix_the_on_failure_record_of_the_gateway_marks_the_stage_failed() {
+    let f = async_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&f, 1, "feature").await.0, 202);
+    let req =
+        lambda_http::request::from_str(&destination_record("stage-message-branch", RUN, &mid(1)))
+            .unwrap();
+    let out = control_api::stage_failed::serve(&req, &deps(&f))
+        .await
+        .expect("a record of the destination is taken here")
+        .unwrap();
+    assert_eq!(out.status(), 200);
+    let item = ledger.message_item(RUN, &mid(1)).await.unwrap().unwrap();
+    let stage = item.fetch_stage.unwrap();
+    assert_eq!(
+        stage.state,
+        harness_protocol::messages::FetchStageState::Failed
+    );
+    let detail = stage.detail.unwrap();
+    assert!(detail.contains("RetriesExhausted"), "{detail}");
+    assert!(detail.contains("Could not resolve host"), "{detail}");
+    assert_eq!(
+        item.state,
+        MessageState::Pending,
+        "the message itself still goes out"
+    );
+    // The view that ham shows says failed, and the claim carries the failed stage.
+    let (_, v) = call(
+        &f,
+        ME,
+        "GET",
+        &format!("/v1/runs/{RUN}/messages/{}", mid(1)),
+        &Value::Null,
+    )
+    .await;
+    assert_eq!(v["message"]["fetchStage"]["state"], "failed", "{v}");
+    // A second record changes nothing.
+    let again = control_api::stage_failed::serve(&req, &deps(&f))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.status(), 200);
+    // Another operation's record, ids that are no ULIDs, and an event that is no destination record are not this module's to act on.
+    for body in [
+        destination_record("fetch-branch", RUN, &mid(1)),
+        destination_record("stage-message-branch", "not a run", &mid(1)),
+        destination_record("stage-message-branch", RUN, "m-1"),
+    ] {
+        let r = lambda_http::request::from_str(&body).unwrap();
+        let out = control_api::stage_failed::serve(&r, &deps(&f))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.status(), 200);
+    }
+    let plain = lambda_http::request::from_str(r#"{"hello": "world"}"#).unwrap();
+    let out = control_api::stage_failed::serve(&plain, &deps(&f))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status(), 200);
+    // A table that does not answer is an error of the invocation, so Lambda tries the destination again.
+    let mut down = async_fake();
+    down.table_down = true;
+    let r =
+        lambda_http::request::from_str(&destination_record("stage-message-branch", RUN, &mid(1)))
+            .unwrap();
+    assert!(
+        control_api::stage_failed::serve(&r, &deps(&down))
+            .await
+            .unwrap()
+            .is_err()
+    );
+}
+
+/// Issue 1393: Lambda delivers the on-failure record again when the first delivery wrote the failure text and then could not move the stage
+/// (the table did not answer). The retry finds its own text at the key: it reads the object's first bytes and, as it is the failure text, still
+/// moves the stored stage to failed. Only a bundle at the key (the gateway's last try wrote it after all) keeps the stage pending, for agentd.
+#[tokio::test]
+async fn int_mqi_566fix_the_second_delivery_of_a_failure_record_moves_the_stage_to_failed() {
+    let f = async_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&f, 1, "feature").await.0, 202);
+    let record = destination_record("stage-message-branch", RUN, &mid(1));
+    let req = lambda_http::request::from_str(&record).unwrap();
+    // What the first delivery left: its failure text at the key, and the stage still pending.
+    let key = harness_protocol::store::s3::message_fetch_bundle_key(RUN, &mid(1));
+    let reason =
+        control_api::stage_failed::reason_of(&serde_json::from_str::<Value>(&record).unwrap());
+    f.objects.lock().unwrap().insert(
+        key.clone(),
+        harness_protocol::messages::stage_failure_text(&reason).into_bytes(),
+    );
+    let out = control_api::stage_failed::serve(&req, &deps(&f))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status(), 200);
+    let stage = ledger
+        .message_item(RUN, &mid(1))
+        .await
+        .unwrap()
+        .unwrap()
+        .fetch_stage
+        .unwrap();
+    assert_eq!(
+        stage.state,
+        harness_protocol::messages::FetchStageState::Failed,
+        "the retry of the record moved the stage"
+    );
+    assert!(
+        stage
+            .detail
+            .unwrap_or_default()
+            .contains("RetriesExhausted"),
+        "with the record's reason"
+    );
+    // A bundle at the key keeps the stage pending: agentd reads it and tells the ledger.
+    let g = async_fake();
+    let ledger = g.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&g, 1, "feature").await.0, 202);
+    g.objects
+        .lock()
+        .unwrap()
+        .insert(key.clone(), b"# v2 git bundle\n".to_vec());
+    control_api::stage_failed::serve(&req, &deps(&g))
+        .await
+        .unwrap()
+        .unwrap();
+    let stage = ledger
+        .message_item(RUN, &mid(1))
+        .await
+        .unwrap()
+        .unwrap()
+        .fetch_stage
+        .unwrap();
+    assert_eq!(
+        stage.state,
+        harness_protocol::messages::FetchStageState::Pending
+    );
+}
+
+/// Issue 1393: a retried failure record whose read of the object at the key fails (a role without the read grant) keeps the stage pending and
+/// answers the record: it never guesses that the object is its own text.
+#[tokio::test]
+async fn int_mqi_566fix_a_failure_record_whose_read_of_the_key_fails_keeps_the_stage_pending() {
+    let mut f = async_fake();
+    f.reads_down = true;
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&f, 1, "feature").await.0, 202);
+    let record = destination_record("stage-message-branch", RUN, &mid(1));
+    let req = lambda_http::request::from_str(&record).unwrap();
+    let key = harness_protocol::store::s3::message_fetch_bundle_key(RUN, &mid(1));
+    let reason =
+        control_api::stage_failed::reason_of(&serde_json::from_str::<Value>(&record).unwrap());
+    f.objects.lock().unwrap().insert(
+        key,
+        harness_protocol::messages::stage_failure_text(&reason).into_bytes(),
+    );
+    let out = control_api::stage_failed::serve(&req, &deps(&f))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status(), 200);
+    let stage = ledger
+        .message_item(RUN, &mid(1))
+        .await
+        .unwrap()
+        .unwrap()
+        .fetch_stage
+        .unwrap();
+    assert_eq!(
+        stage.state,
+        harness_protocol::messages::FetchStageState::Pending,
+        "a read that failed moved the stage"
+    );
+}
+
+/// An API Gateway event is not a destination record: the module leaves it to the API (`None`).
+#[tokio::test]
+async fn int_p190_566fixfix_an_api_event_is_not_a_destination_record() {
+    let f = async_fake();
+    let event = r#"{"resource": "/v1/whoami", "path": "/v1/whoami", "httpMethod": "GET", "headers": {}, "multiValueHeaders": {},
+        "queryStringParameters": null, "multiValueQueryStringParameters": null, "pathParameters": null, "stageVariables": null,
+        "isBase64Encoded": false, "body": null, "requestContext": {"accountId": "1", "resourceId": "a", "stage": "live", "requestId": "r",
+        "resourcePath": "/v1/whoami", "httpMethod": "GET", "apiId": "x", "path": "/live/v1/whoami", "identity": {}}}"#;
+    let req = lambda_http::request::from_str(event).unwrap();
+    assert!(
+        control_api::stage_failed::serve(&req, &deps(&f))
+            .await
+            .is_none()
+    );
+}
+
+/// Protocol 1.90.0 (issue 1393): the request path asks the gateway for the branch's ref once. A message that brings in a branch reads the ref
+/// in `admit` (`base_exists`) and then only invokes the stage (`enqueue_message_branch`); an `admit` that called `stage_message_branch` after
+/// its own read would read the ref twice, two calls of up to 20 s on a function that has 28 s.
+#[tokio::test]
+async fn int_p190_566fixfix_a_message_with_a_branch_reads_the_ref_once() {
+    let f = async_fake();
+    let (status, v) = send_branch(&f, 1, "feature").await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(f.ref_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(f.gateway_calls.lock().unwrap().len(), 1);
+}
+
+/// Protocol 1.90.0 (issue 1393): the on-failure record also writes the failure text at the message's bundle key, the object agentd reads, so a
+/// gateway that died on every try still lets the text go out with the sentence even when agentd reads the key before it reads the stored stage.
+/// The text is written only where no object is (a bundle the gateway wrote in a race is kept), and a bucket that does not answer is the error
+/// of the invocation, so Lambda tries the destination again and the stored stage is not moved before the text is there.
+#[tokio::test]
+async fn int_p190_566fixfix_the_on_failure_record_writes_the_failure_text_agentd_reads() {
+    let f = async_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&f, 1, "feature").await.0, 202);
+    let key = harness_protocol::store::s3::message_fetch_bundle_key(RUN, &mid(1));
+    let req =
+        lambda_http::request::from_str(&destination_record("stage-message-branch", RUN, &mid(1)))
+            .unwrap();
+    let out = control_api::stage_failed::serve(&req, &deps(&f))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status(), 200);
+    let text = f
+        .objects
+        .lock()
+        .unwrap()
+        .get(&key)
+        .cloned()
+        .expect("the failure text is at the message's bundle key");
+    let why = harness_protocol::messages::stage_object_of(&text).unwrap_err();
+    assert!(why.contains("RetriesExhausted"), "{why}");
+    assert!(why.contains("Could not resolve host"), "{why}");
+    // A bundle already at the key (the gateway's last try wrote it after all) is kept.
+    let bundle = b"# v2 git bundle\n".to_vec();
+    f.objects
+        .lock()
+        .unwrap()
+        .insert(key.clone(), bundle.clone());
+    control_api::stage_failed::serve(&req, &deps(&f))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.objects.lock().unwrap().get(&key), Some(&bundle));
+    // A bucket that does not answer: the invocation's error, and the stage stays pending until the text is written.
+    let mut down = async_fake();
+    down.objects_down = true;
+    let ledger = down.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&down, 1, "feature").await.0, 202);
+    assert!(
+        control_api::stage_failed::serve(&req, &deps(&down))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    let stage = ledger
+        .message_item(RUN, &mid(1))
+        .await
+        .unwrap()
+        .unwrap()
+        .fetch_stage
+        .unwrap();
+    assert_eq!(
+        stage.state,
+        harness_protocol::messages::FetchStageState::Pending
+    );
+}
+
+/// Protocol 1.90.0 (issue 1393): an object already at the message's bundle key (the gateway's bundle, when its last try wrote it and then
+/// died) is kept, and the stored stage stays pending, so agentd reads that object and reports what it found. A stage marked failed beside a
+/// bundle would make agentd say the branch was not staged without reading the key.
+#[tokio::test]
+async fn int_p190_566fixfix_a_bundle_at_the_key_keeps_the_stage_pending_for_agentd_to_read() {
+    let f = async_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&f, 1, "feature").await.0, 202);
+    let key = harness_protocol::store::s3::message_fetch_bundle_key(RUN, &mid(1));
+    let bundle = b"# v2 git bundle\n".to_vec();
+    f.objects
+        .lock()
+        .unwrap()
+        .insert(key.clone(), bundle.clone());
+    let req =
+        lambda_http::request::from_str(&destination_record("stage-message-branch", RUN, &mid(1)))
+            .unwrap();
+    let out = control_api::stage_failed::serve(&req, &deps(&f))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status(), 200);
+    assert_eq!(f.objects.lock().unwrap().get(&key), Some(&bundle));
+    let stage = ledger
+        .message_item(RUN, &mid(1))
+        .await
+        .unwrap()
+        .unwrap()
+        .fetch_stage
+        .unwrap();
+    assert_eq!(
+        stage.state,
+        harness_protocol::messages::FetchStageState::Pending,
+        "the object at the key is agentd's to read"
+    );
+}
+
+/// Protocol 1.90.0 (issue 1393): a record whose message has no pending stage (no such message, or a stage that has its result) writes no
+/// object: the failure text is written only for a stage the ledger holds pending.
+#[tokio::test]
+async fn int_p190_566fixfix_a_record_without_a_pending_stage_writes_no_object() {
+    let f = async_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    let req =
+        lambda_http::request::from_str(&destination_record("stage-message-branch", RUN, &mid(9)))
+            .unwrap();
+    let out = control_api::stage_failed::serve(&req, &deps(&f))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status(), 200);
+    let key = harness_protocol::store::s3::message_fetch_bundle_key(RUN, &mid(9));
+    assert!(
+        !f.objects.lock().unwrap().contains_key(&key),
+        "no object for a message without a pending stage"
+    );
+}
+
+/// Protocol 1.90.0 (issue 1393): a read of the message's stage that fails is the error of the invocation, so Lambda tries the destination
+/// again, and no object is written: a failure text written without knowing the stage could hide a branch agentd is about to get.
+#[tokio::test]
+async fn int_p190_566fixfix_a_record_whose_stage_cannot_be_read_is_an_error_and_writes_nothing() {
+    let f = async_fake();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    assert_eq!(send_branch(&f, 1, "feature").await.0, 202);
+    f.stage_reads_failing
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let req =
+        lambda_http::request::from_str(&destination_record("stage-message-branch", RUN, &mid(1)))
+            .unwrap();
+    assert!(
+        control_api::stage_failed::serve(&req, &deps(&f))
+            .await
+            .unwrap()
+            .is_err(),
+        "a stage that cannot be read is the invocation's error"
+    );
+    let key = harness_protocol::store::s3::message_fetch_bundle_key(RUN, &mid(1));
+    assert!(!f.objects.lock().unwrap().contains_key(&key));
+    // The next delivery of the record reads the stage and acts.
+    control_api::stage_failed::serve(&req, &deps(&f))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(f.objects.lock().unwrap().contains_key(&key));
 }

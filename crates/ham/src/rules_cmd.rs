@@ -24,9 +24,9 @@
 //! makes no call, and a stage that does not answer changes nothing else.
 
 use ham_core::command::{Pack, RulesCommand};
-use ham_core::config::{LifecycleFlow, lifecycle_flow};
+use ham_core::config::{DoxMode, LifecycleFlow, dox_mode, lifecycle_flow};
 use ham_core::exit::ERROR;
-use ham_core::pack::{self, Installed};
+use ham_core::pack::{self, Installed, Removed};
 use ham_core::rules::{
     CONTINUE_NAME, DEFAULT_CONTINUE, DEFAULT_RULES, DEFAULT_RULES_NAME, MAX_RULE_FILES, Problem,
     REVIEW_NAME, RuleError, continue_path, default_review_file, parse_continue, parse_review,
@@ -299,7 +299,12 @@ pub fn direct_inputs_for(
     )
     .map_err(InputsError::Files)?;
     let mut inputs = with_attachments(inputs, &args.attach).map_err(InputsError::Files)?;
-    inputs.engine_config = engine_settings(env, engine)?;
+    // Issue 16: `--context` of this run over the file's `context.window_tokens`, the one place every start lays it in.
+    inputs.engine_config = ham_core::request::with_run_context(
+        engine_settings(env, engine)?,
+        engine,
+        args.context.as_ref(),
+    );
     inputs.test_command = args
         .test_command_file
         .as_deref()
@@ -595,6 +600,8 @@ struct PackOpts {
     contract: bool,
     /// Which text of the contract: the setting `run.lifecycle_flow`.
     flow: LifecycleFlow,
+    /// Which DOX starter the skill `lifecycle-delivery` carries: the setting `run.dox`.
+    dox: DoxMode,
     /// Each skill body as an always-on rule file (`2n-lifecycle-<step>.md`).
     skills_as_rules: bool,
 }
@@ -684,21 +691,44 @@ fn flow_line(flow: LifecycleFlow) -> String {
     )
 }
 
-/// The flow `ham rules init` installs: `run.lifecycle_flow` of `config.toml`, else `auto`. A file with an error (a bad value among them) is
-/// refused with the findings and the three values, so the contract the user asked for is never replaced by another one without a word.
-fn chosen_flow(env: Env<'_>) -> Result<LifecycleFlow, String> {
+/// The line that says which DOX starter is installed and how to pick another.
+fn dox_line(mode: DoxMode) -> String {
+    let what = match mode {
+        DoxMode::Off => {
+            "the starter's first line is DOX off: a run writes no root AGENTS.md and no DOX docs"
+        }
+        DoxMode::On => {
+            "a run starts from the DOX starter and the engine keeps the tree of AGENTS.md files"
+        }
+        DoxMode::Hard => {
+            "as on, and the root names the shipped lint scripts/dox_lint.py under Verification as the project's docs gate"
+        }
+    };
+    format!(
+        "dox {} (run.dox): {what}. Change it with: ham config set run.dox off|on|hard, then ham rules init",
+        mode.word()
+    )
+}
+
+/// The flow and the DOX starter `ham rules init` installs: `run.lifecycle_flow` of `config.toml`, else `auto`, and `run.dox`, else `on`. A file with
+/// an error (a bad value among them) is refused with the findings and the values of both keys, so the contract or the starter the user asked for is
+/// never replaced by another one without a word.
+fn chosen_texts(env: Env<'_>) -> Result<(LifecycleFlow, DoxMode), String> {
     let loaded = crate::config_cmd::load_file(env)?;
     if let Some(why) = loaded.refusal() {
         return Err(format!("{}: {why}", loaded.shown()));
     }
     if loaded.read.has_errors() {
         return Err(format!(
-            "{} has a problem, so no flow can be chosen (run.lifecycle_flow takes auto, full or quick):\n{}\nham: fix it with: ham config edit",
+            "{} has a problem, so no flow and no DOX starter can be chosen (run.lifecycle_flow takes auto, full or quick; run.dox takes off, on or hard):\n{}\nham: fix it with: ham config edit",
             loaded.shown(),
             loaded.read.render_errors()
         ));
     }
-    Ok(lifecycle_flow(&loaded.read.config))
+    Ok((
+        lifecycle_flow(&loaded.read.config),
+        dox_mode(&loaded.read.config),
+    ))
 }
 
 /// `ham rules init` with the lifecycle pack. The whole install is planned before the first file is written: a plan that would pass the
@@ -828,7 +858,8 @@ fn init_pack(
         }
     }
     if let Some(dir) = skills_dir {
-        install_skills(dir, out)?;
+        let _ = writeln!(out, "{}", dox_line(opts.dox));
+        install_skills(dir, opts.dox, out)?;
     }
     if let Some(why) = left_out {
         let _ = writeln!(out, "skills not installed: {why}");
@@ -836,10 +867,12 @@ fn init_pack(
     Ok(())
 }
 
-/// The pack's skills as folders of `dir` (`~/.config/ham/skills/`): a file that is already there is kept, unless it holds an earlier text of
-/// the pack, which nobody edited, and is replaced; a missing one is written again. One line per skill says which of these happened.
-fn install_skills(dir: &Path, out: &mut dyn Write) -> Result<(), String> {
-    let all = pack::skills();
+/// The pack's skills as folders of `dir` (`~/.config/ham/skills/`), the DOX starter in the text of `dox` (`run.dox`): a file that is already there
+/// is kept, unless it holds an earlier text of the pack, or for the starter the text of another value of `run.dox`, which nobody edited, and is
+/// replaced; a missing one is written again. One line per skill says which of these happened. With `on` or `off` an unedited copy of the shipped
+/// lint that `hard` installed is removed and an edited one kept, each with its line.
+fn install_skills(dir: &Path, dox: DoxMode, out: &mut dyn Write) -> Result<(), String> {
+    let all = pack::skills_for(dox);
     let (mut created, mut replaced) = (0usize, 0usize);
     for s in &all {
         let (mut wrote, mut same) = (0usize, 0usize);
@@ -881,6 +914,24 @@ fn install_skills(dir: &Path, out: &mut dyn Write) -> Result<(), String> {
         }
         for path in edited {
             let _ = writeln!(out, "kept {}/{path} (edited by you; not changed)", s.name);
+        }
+    }
+    if dox != DoxMode::Hard {
+        let lint = format!("{}/{}", pack::DOX_SKILL, pack::DOX_LINT_FILE);
+        match pack::remove_unedited_skill_file(dir, pack::DOX_SKILL, pack::DOX_LINT_FILE)? {
+            Removed::Absent => {}
+            Removed::Removed => {
+                let _ = writeln!(
+                    out,
+                    "removed {lint} (only run.dox hard installs it; not edited by you)"
+                );
+            }
+            Removed::KeptEdited => {
+                let _ = writeln!(
+                    out,
+                    "kept {lint} (edited by you; not removed; a run sends it with your skills while it is there)"
+                );
+            }
         }
     }
     let _ = writeln!(
@@ -1224,7 +1275,7 @@ pub fn run(
                         "no config location: set XDG_CONFIG_HOME or HOME".to_string()
                     })?)
                 };
-            let flow = chosen_flow(env)?;
+            let (flow, dox) = chosen_texts(env)?;
             init_pack(
                 &p,
                 &engine,
@@ -1232,6 +1283,7 @@ pub fn run(
                 PackOpts {
                     contract: true,
                     flow,
+                    dox,
                     skills_as_rules,
                 },
                 out,

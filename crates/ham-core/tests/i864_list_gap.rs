@@ -104,6 +104,9 @@ fn lost_event(n: u64, session: u32, decided: i64, in_a_row: u32) -> Envelope {
     let l = SessionLost {
         cancelled_at: None,
         storage_full: None,
+        end_reason: None,
+        pause_s: None,
+        start_failure: None,
         kind: KIND.to_string(),
         session,
         decided_at: at(decided),
@@ -111,7 +114,7 @@ fn lost_event(n: u64, session: u32, decided: i64, in_a_row: u32) -> Envelope {
         cause: CAUSE_NO_HEARTBEAT.to_string(),
         silence_s: SESSION_LOST_AFTER_S,
         lost_in_a_row: in_a_row,
-        limit: MAX_LOST_SLICES,
+        limit: Some(MAX_LOST_SLICES),
         then: THEN_RESTART.to_string(),
         next_session: Some(session + 1),
         from: Some(FROM_COPY.to_string()),
@@ -320,7 +323,7 @@ fn i864_the_request_to_end_says_what_the_service_does_next() {
              stopped the run, so no new session starts and the run ends."
         )
     );
-    // Two sessions were lost in a row: losing this one ends the run.
+    // Two sessions were lost in a row. Issue 1402: no count ends a run, so a new session follows this one too while the run has time.
     let mut third = begun();
     third.push(lost_event(6, 1, 900, 1));
     third.push(started(7, 905, 2));
@@ -330,8 +333,8 @@ fn i864_the_request_to_end_says_what_the_service_does_next() {
     assert_eq!(
         next(third).as_deref(),
         Some(
-            "The service calls the session lost at the latest when it has received no heartbeat from it for 600 seconds; it would \
-             be lost session 3 in a row, so the run would end."
+            "The service calls the session lost at the latest when it has received no heartbeat from it for 600 seconds, and then \
+             starts a new session when the run has time left."
         )
     );
     // A run that has ended waits for nothing.

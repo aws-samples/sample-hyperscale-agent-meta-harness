@@ -2456,6 +2456,7 @@ async fn drive_sessions(
         audit: None,
         log: None,
         review: None,
+        check: None,
     };
     let mut collector = DirectCollector::new(rec).with_hooks(hooks);
     let end = run_direct_stages(

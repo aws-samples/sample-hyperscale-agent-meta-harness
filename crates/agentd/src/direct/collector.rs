@@ -877,6 +877,11 @@ impl DirectCollector {
         self.usage
     }
 
+    /// Issue 1335: the driver's tally of the answered prompts changed; the heartbeats' figure of the open turn takes it.
+    pub(crate) fn note_tally(&self, tally: Option<Usage>) {
+        self.rec.note_tally(tally);
+    }
+
     fn progress_if_due(&mut self) {
         // Issue 1183: a line waits for this piece. A hold the timer already ended at the limit lets the piece go on to the spacing below.
         if self.held.is_some() && self.progress_held() {
@@ -1152,6 +1157,8 @@ impl AcpHandler for DirectCollector {
         }
         if let Some(u) = read_usage(update) {
             self.usage = Some(u);
+            // Issue 1335: the heartbeats' figure of the open turn.
+            self.rec.note_streamed(u);
         }
     }
 

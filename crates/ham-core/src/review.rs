@@ -8,6 +8,11 @@
 //! names the run, `B` and `P` in fixed words, and it is the one mark of a review run; `ham pull <runId> --artifact findings` reads the three
 //! values back from the stored prompt with [`parse_header`] and writes the record of [`FINDINGS_SCHEMA`].
 //!
+//! Issue 1437: the review run starts on `P`, or, when the reviewed run reported done, on the one commit the harness makes on `P` before the
+//! first prompt (its only change takes that run's lifecycle and research records out of the work tree). The contract names both starts,
+//! says how to tell them apart (`git rev-parse HEAD^` prints `P`) and asks for the start commit on the report's first line; the change
+//! under review stays `git diff B P` either way.
+//!
 //! The text is the client's own and is sent with the run like the user's text (root invariant 5: `ham` keeps no state). It names no engine.
 //! Nothing here calls a run or a change approved: acceptance stays with the coordinator, who reviews the change itself and runs the tests.
 
@@ -111,8 +116,13 @@ fn contract(run_id: &str, base: &str, head: &str) -> String {
     format!(
         "This is a review run: it reads a change and reports on it, and it changes nothing.\n\
 The change under review is what run {run_id} delivered: git diff {base} {head}.{from_nothing} \
-Your checkout starts at {head}. When run {run_id} reported done, the harness's first commit took that run's lifecycle and research \
-records out of the work tree: read them, and any file of the change, with git show {head}:<path> and git diff {base} {head} -- <path>.\n\
+Your checkout starts at {head}, or, when run {run_id} reported done, at the one commit the harness made on it whose parent is {head} and \
+whose only change takes that run's lifecycle and research records out of the work tree: git rev-parse HEAD^ then prints {head}, and \
+git log -1 --format=%s prints harness: earlier request's records removed from the work tree. Either start is expected, and the change \
+under review stays git diff {base} {head}: read the records, and any file of the change, with git show {head}:<path> and \
+git diff {base} {head} -- <path>.\n\
+Run git rev-parse HEAD first. The first line of {FINDINGS_PATH} names the commit git rev-parse HEAD printed before you read anything \
+and, when it is not {head}, says that it is the harness's commit on {head} that took run {run_id}'s records out.\n\
 Write your report to {FINDINGS_PATH}, under these four headings, each on a line of its own:{headings}\n\
 Under Files and lines examined, list every file and line range you read. Under Findings, give each finding its severity (high, medium \
 or low), the file and line, what is wrong, the scenario in which it fails, and the evidence. Under Evidence, give the commands you ran \

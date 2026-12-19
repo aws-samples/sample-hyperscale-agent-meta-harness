@@ -341,7 +341,8 @@ class RunnerPolicyCase(unittest.TestCase):
         self.assertEqual(put["Condition"], {"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": "STAGE#deploy-lock"}, "Null": {"dynamodb:LeadingKeys": "false"}})
         fn = by_sid["ControlApiEnvironment"]
         self.assertEqual(sorted(sup.as_list(fn["Action"])), ["lambda:GetFunctionConfiguration", "lambda:UpdateFunctionConfiguration"])
-        self.assertEqual(fn["Resource"], "arn:{partition}:lambda:{region}:{account}:function:hamh-direct-control-api")
+        self.assertEqual(fn["Resource"], ["arn:{partition}:lambda:{region}:{account}:function:hamh-direct-control-api",
+                                          "arn:{partition}:lambda:{region}:{account}:function:hamh-direct-run-session"])
         key = by_sid["StageDataKeyThroughDynamoDb"]
         self.assertEqual(sorted(sup.as_list(key["Action"])), ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey"])
         self.assertEqual(key["Condition"]["StringEquals"], {"kms:ViaService": "dynamodb.{region}.amazonaws.com"})

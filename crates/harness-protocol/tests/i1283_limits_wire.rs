@@ -28,11 +28,11 @@ fn row_1_84() -> Value {
 }
 
 #[test]
-fn i1283_the_protocol_is_1_89_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.89.0");
+fn i1283_the_protocol_is_1_90_0_in_both_openapi_documents() {
+    assert_eq!(PROTOCOL_VERSION, "1.90.0");
     let docs = docs();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.89.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.89.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.90.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.90.0");
 }
 
 #[test]

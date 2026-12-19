@@ -22,7 +22,7 @@ fn sha(b: &[u8]) -> String {
 }
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
 }
 
 impl Home {
@@ -488,9 +488,15 @@ fn a_bare_init_writes_the_eight_skill_folders_with_the_bytes_of_lifecycle_pack()
     let o = h.run(&["rules", "init"]);
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
     assert_eq!(skill_folders(&h), pack_skill_names());
-    // Every file of lifecycle/pack/.agents/skills is there with its bytes, and nothing else.
-    let want = files_under(
+    // Every file of lifecycle/pack/.agents/skills is there with its bytes, and nothing else, except the shipped DOX lint, which only
+    // `run.dox = hard` installs.
+    let mut want = files_under(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lifecycle/pack/.agents/skills"),
+    );
+    want.retain(|(n, _)| n != HARD_ONLY);
+    assert!(
+        !h.skills_dir().join(HARD_ONLY).exists(),
+        "the default install holds no lint"
     );
     assert!(
         want.len() >= 9,
@@ -1249,6 +1255,8 @@ const OLD_SCRIPT_1_1_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.1.0-lifecycle_check.py.txt");
 
 const DELIVERY_PATH: &str = ".agents/skills/lifecycle-delivery/SKILL.md";
+/// The one pack file a default install leaves out: the shipped DOX lint of `run.dox = hard`.
+const HARD_ONLY: &str = "lifecycle-delivery/references/dox_lint.py";
 const LOOP_PATH: &str = ".agents/skills/lifecycle-loop/SKILL.md";
 const SCRIPT_PATH: &str = ".agents/skills/lifecycle-check/scripts/lifecycle_check.py";
 
@@ -1394,6 +1402,7 @@ fn a_second_bare_init_changes_nothing() {
     let mtimes: Vec<std::time::SystemTime> = pack::files()
         .iter()
         .filter(|f| f.path.starts_with(".agents/skills/"))
+        .filter(|f| f.path.strip_prefix(".agents/skills/") != Some(HARD_ONLY))
         .map(|f| {
             let rel = f.path.strip_prefix(".agents/skills/").unwrap();
             std::fs::metadata(h.skills_dir().join(rel))
@@ -1412,6 +1421,7 @@ fn a_second_bare_init_changes_nothing() {
     let after: Vec<std::time::SystemTime> = pack::files()
         .iter()
         .filter(|f| f.path.starts_with(".agents/skills/"))
+        .filter(|f| f.path.strip_prefix(".agents/skills/") != Some(HARD_ONLY))
         .map(|f| {
             let rel = f.path.strip_prefix(".agents/skills/").unwrap();
             std::fs::metadata(h.skills_dir().join(rel))

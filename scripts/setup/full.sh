@@ -467,6 +467,13 @@ full_zone_words() {
   printf '%s' "$1" | sed 's/\([^ ,][^ ,]*\) \([^ ,][^ ,]*\)/\1 (\2)/g'
 }
 
+# full_forced_same_release: 0 for `--update --force-deploy` of the commit the stage's record names, at the version the backend reports (rn_label_plan set
+# RN_LABEL_SAME: both versions were read and are equal, and the reported one comes from a release label of the record's source tree, so RN_LABEL_NEXT is empty). A stage
+# without a record names no commit, and a record of another commit has a commit: line of its own.
+full_forced_same_release() {
+  [ "${FORCE_DEPLOY:-0}" = 1 ] && [ -n "${RN_LABEL_SAME:-}" ] && [ "$(pf_rec_get commit)" = "$SRC_COMMIT" ]
+}
+
 full_plan() {
   local action=$1 how zone_note runs left guard
   step "What setup will do"
@@ -500,6 +507,9 @@ full_plan() {
   if [ -n "${ACCT_DEFAULT_ENGINE:-}" ]; then
     say "  default engine: $ACCT_DEFAULT_ENGINE. A run uses it when the user names no engine (--engine or default_engine)."
   fi
+  if [ -n "${ACCT_CONTROLLERS:-}" ]; then
+    say "  controller roles: ${ACCT_CONTROLLERS//,/, }. Their sessions may list, watch, message, cancel, continue, resume, retry and tag every run of the stage; each such action is recorded under the role."
+  fi
   if [ -n "${ACCT_OPENCODE_DEFAULT_MODEL:-}" ]; then
     say "  OpenCode default model: $ACCT_OPENCODE_DEFAULT_MODEL. A run on OpenCode uses it when the user picks no model (--model, HAMH_MODEL or default_model)."
     if full_model_needs_sharing "$ACCT_OPENCODE_DEFAULT_MODEL" opencode; then
@@ -518,6 +528,10 @@ full_plan() {
     say "  commit:        $COMMIT_CHANGE (the commit the stage records, then this one; both have the source tree the stage runs, so nothing is deployed)"
   elif [ -n "${COMMIT_CHANGE:-}" ]; then
     say "  commit:        $COMMIT_CHANGE (the commit the stage records, then the one this update deploys)"
+  elif full_forced_same_release; then
+    # The words claim only the record: its status is not read here, so a record at status=deploying (a deploy that did not finish) gets the same line while the
+    # label names its source tree
+    say "  commit:        $(rn_first12 "$SRC_COMMIT") (the commit of the stage's record; --force-deploy deploys it again)"
   fi
   [ -z "${COMMIT_ORDER_NOTE:-}" ] || say "  order:         $COMMIT_ORDER_NOTE"
   if [ -n "${RN_LABEL_NEXT:-}" ] && [ "${SETUP_CLIENT_ONLY:-0}" = 1 ]; then
@@ -534,6 +548,8 @@ full_plan() {
     else
       say "  label:         the backend reports v$RN_LABEL_NOW and will report v$RN_LABEL_NEXT after the deploy"
     fi
+  elif full_forced_same_release; then
+    say "  label:         the backend reports v$RN_LABEL_SAME and keeps it after the deploy (this clone's VERSION is the same)"
   fi
   full_settings_lines "$action"
   [ "${INSTANCES_PRESENT:-0}" != 1 ] || say "  Instances part: present, kept (the capacity provider and the second worker runtime stay; the deploy keeps the part from the stage's record or the live stage)"

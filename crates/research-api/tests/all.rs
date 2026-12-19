@@ -79,3 +79,5 @@ mod route_repo;
 mod route_search;
 
 mod route_secret;
+
+mod i431_archive_norm_hash;

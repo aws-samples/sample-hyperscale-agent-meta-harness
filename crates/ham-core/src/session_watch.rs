@@ -10,6 +10,8 @@
 //! | `lost` | a harness `run.waiting` of kind `session-lost` | that event |
 //! | `paused`, `stalled`, `blocked`, `usage_limited`, `budget_limited`, `complete`, `cleared` | a harness `goal.status` with that status | that event |
 //! | `stopped` | a harness `run.aborted` | that event |
+//! | `artifact_ready` | a harness `run.waiting` of kind `artifact-ready` ([`crate::artifact_ready`], issue 1350) | that event |
+//! | `no_progress` | the summary's `progress`, at least the watch's threshold old ([`progress_transition`], issue 1350) | its `eventId` |
 //!
 //! Only envelopes with harness authority count (root invariant 4). One state change gives one transition: the `goal.status` of a run that
 //! `run.aborted` cleared is part of `stopped`, and a status the run holds twice in a row counts once, at its first event. A status
@@ -44,9 +46,35 @@ pub enum Kind {
     Complete,
     Cleared,
     Stopped,
+    /// Issue 1350: the head the run delivers is stored; no delivery.
+    ArtifactReady,
+    /// Issue 1350: the run's session recorded no event for at least the watch's threshold; no loss.
+    NoProgress,
 }
 
 impl Kind {
+    /// Every kind, in the order of the enum.
+    pub const ALL: [Kind; 13] = [
+        Kind::Held,
+        Kind::Waiting,
+        Kind::Lost,
+        Kind::Paused,
+        Kind::Stalled,
+        Kind::Blocked,
+        Kind::UsageLimited,
+        Kind::BudgetLimited,
+        Kind::Complete,
+        Kind::Cleared,
+        Kind::Stopped,
+        Kind::ArtifactReady,
+        Kind::NoProgress,
+    ];
+
+    /// The kind of a word of [`Kind::word`]; `None` for any other text.
+    pub fn of_word(w: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.word() == w)
+    }
+
     /// The word of the lines.
     pub fn word(self) -> &'static str {
         match self {
@@ -61,6 +89,8 @@ impl Kind {
             Kind::Complete => "complete",
             Kind::Cleared => "cleared",
             Kind::Stopped => "stopped",
+            Kind::ArtifactReady => "artifact_ready",
+            Kind::NoProgress => "no_progress",
         }
     }
 
@@ -97,6 +127,10 @@ pub struct Transition {
     pub label: Option<String>,
     pub zip: Option<ZipRef>,
     pub pr_url: Option<String>,
+    /// Issue 1350: the stored head of an `artifact_ready` transition; the members of `artifact` in `--json`.
+    pub artifact: Option<crate::artifact_ready::ArtifactReady>,
+    /// Issue 1350: the newest event of the session (id, age in seconds) and the stage's `sessionSilentSince` of a `no_progress` transition.
+    pub progress: Option<(String, u64, Option<String>)>,
     /// The records the run should have for this transition and has not: `run.completed`, `zip`.
     pub missing: Vec<String>,
     /// The next command, as text: `ham pull <runId>`, `ham pull <runId> --artifact partial`, `ham resume <runId>`, `ham pull <runId>
@@ -136,7 +170,9 @@ fn next_of(run: &str, kind: Kind, zip: Option<&ZipRef>) -> String {
         }
         (Kind::Complete, Some(_)) => format!("ham pull {run}"),
         (Kind::Paused | Kind::Stalled, _) => format!("ham resume {run}"),
-        (Kind::Held | Kind::Waiting | Kind::Lost, _) => format!("ham watch {run}"),
+        (Kind::Held | Kind::Waiting | Kind::Lost | Kind::NoProgress, _) => {
+            format!("ham watch {run}")
+        }
         _ => format!("ham pull {run} --snapshot"),
     }
 }
@@ -151,6 +187,8 @@ fn bare(run: &str, id: String, kind: Kind, reason: Option<String>) -> Transition
         label: None,
         zip: None,
         pr_url: None,
+        artifact: None,
+        progress: None,
         missing: Vec::new(),
         next: next_of(run, kind, None),
     }
@@ -200,6 +238,26 @@ pub fn transitions(summary: &RunSummary, events: &[Envelope], as_is: bool) -> Ve
             .and_then(Value::as_u64);
         let why = session.map(|n| format!("the stage lost session {n} of the run"));
         out.push(bare(run, e.event_id.clone(), Kind::Lost, why));
+    }
+    // Issue 1350: the service's word that the head the run delivers is stored, once per event id (a store may answer an event twice).
+    let mut stored: Vec<&str> = Vec::new();
+    for e in &events {
+        let Some(a) = crate::artifact_ready::ArtifactReady::parse(e) else {
+            continue;
+        };
+        if stored.contains(&e.event_id.as_str()) {
+            continue;
+        }
+        stored.push(&e.event_id);
+        let why = format!(
+            "session {} stored head {} ({})",
+            a.session,
+            a.short_head(),
+            a.source_words()
+        );
+        let mut t = bare(run, e.event_id.clone(), Kind::ArtifactReady, Some(why));
+        t.artifact = Some(a);
+        out.push(t);
     }
     let aborted = events
         .iter()
@@ -271,11 +329,50 @@ pub fn transitions(summary: &RunSummary, events: &[Envelope], as_is: bool) -> Ve
             next: next_of(run, kind, zip.as_ref()),
             zip: zip.clone(),
             pr_url: pr_url.clone(),
+            artifact: None,
+            progress: None,
             missing,
         });
     }
     out.sort_by(|a, b| a.transition_id.cmp(&b.transition_id));
     out
+}
+
+/// Issue 1350: the `no_progress` transition of a run, when the watch has a threshold (`after`), the summary carries `progress` (the newest
+/// event of the run's session as the stage read it) and that event is at least `after` old by the stage's clock (`ageS`). Its id is the
+/// event's id, so a new event gives a new transition and an acknowledged one stays acknowledged. Without `after`, none is ever made. A
+/// session records nothing while one long command runs: the transition says the session is quiet, never that it is lost.
+pub fn progress_transition(
+    summary: &RunSummary,
+    after: Option<std::time::Duration>,
+) -> Option<Transition> {
+    let after = after?;
+    let p = summary.progress.as_deref()?;
+    if !harness_protocol::common::is_ulid(&p.event_id) || p.age_s < after.as_secs() {
+        return None;
+    }
+    let silent = summary.session_silent_since.as_deref().map(sanitize_line);
+    let mut why = format!("no event from the run's session for {} min", p.age_s / 60);
+    if let Some(at) = silent.as_deref().and_then(utc_hh_mm) {
+        why.push_str(&format!(
+            "; the stage calls the session silent since {at} UTC"
+        ));
+    }
+    let mut t = bare(
+        &summary.run_id,
+        p.event_id.clone(),
+        Kind::NoProgress,
+        Some(why),
+    );
+    t.progress = Some((p.event_id.clone(), p.age_s, silent));
+    Some(t)
+}
+
+/// `hh:mm` of an RFC 3339 UTC time; `None` for a text that is no UTC time.
+fn utc_hh_mm(at: &str) -> Option<String> {
+    harness_protocol::common::is_utc_timestamp(at)
+        .then(|| at.get(11..16).map(str::to_string))
+        .flatten()
 }
 
 /// The transitions whose ids the run's `watchAcks` do not hold.
@@ -514,6 +611,22 @@ impl Transition {
             ),
             Kind::Cleared => (Readiness::Blocker, format!("the run was cleared and delivered nothing; {snapshot}")),
             Kind::Stopped => (Readiness::Blocker, format!("the run was stopped and delivered nothing; {snapshot}")),
+            Kind::ArtifactReady => (
+                Readiness::Ready,
+                format!(
+                    "the head the run delivers is stored{}; this is no delivery, and the run's own checks still decide how it ends; {} downloads the stored copy: check that its head is {}",
+                    self.artifact.as_ref().map(|a| format!(" ({})", a.source_words())).unwrap_or_default(),
+                    self.next,
+                    self.artifact.as_ref().map_or("the one named here", |a| a.head_sha.as_str())
+                ),
+            ),
+            Kind::NoProgress => (
+                Readiness::Blocker,
+                format!(
+                    "the run's session is quiet: quiet is no loss, and a long command records nothing while it runs; {} shows what it does, and the run goes on unless you act",
+                    self.next
+                ),
+            ),
         };
         Notice { readiness, text }
     }
@@ -561,6 +674,23 @@ impl Transition {
         if let Some(z) = &self.zip {
             t["zip"] =
                 json!({"artifactId": z.artifact_id, "sha256": z.sha256, "sizeBytes": z.size_bytes});
+        }
+        // Issue 1350: the stored head of `artifact_ready`, and the progress of `no_progress`.
+        if let Some(a) = &self.artifact {
+            let mut v = json!({"session": a.session, "headSha": a.head_sha, "source": a.source, "object": a.object});
+            if let Some(s) = &a.sha256 {
+                v["sha256"] = json!(s);
+            }
+            if let Some(id) = &a.version_id {
+                v["versionId"] = json!(id);
+            }
+            t["artifact"] = v;
+        }
+        if let Some((id, age, silent)) = &self.progress {
+            t["progress"] = json!({"eventId": id, "ageS": age});
+            if let Some(at) = silent {
+                t["sessionSilentSince"] = json!(at);
+            }
         }
         if !self.missing.is_empty() {
             t["missing"] = json!(self.missing);

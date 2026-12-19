@@ -35,6 +35,8 @@ pub fn ulid_from(ms: u64, random: [u8; 10]) -> String {
 pub fn plain(message_id: String, text: &str, mode: MessageMode) -> SendMessageRequest {
     SendMessageRequest {
         model: None,
+        fetch_branch: None,
+        check: None,
         message_id,
         text: text.to_string(),
         mode,
@@ -52,6 +54,64 @@ pub fn with_model(
     let models = crate::models::builtin();
     let resolved = crate::models::resolve_given(models, model).map_err(|e| e.to_string())?;
     request.model = Some(resolved.model.id.clone());
+    Ok(request)
+}
+
+/// Issue 1393: `request` bringing `branch` of the run's own repository into the session before its text, held to the start's check of one
+/// `--fetch-branch` (`direct::check_fetch_branches`, the one `validate_send` runs on the stage): a name that is no branch, `HEAD` and a branch
+/// inside the folder `HEAD` are refused here in its words, before anything is sent.
+pub fn with_fetch_branch(
+    mut request: SendMessageRequest,
+    branch: &str,
+) -> Result<SendMessageRequest, String> {
+    harness_protocol::direct::check_fetch_branches(&[branch.to_string()])
+        .map_err(|e| e.to_string())?;
+    request.fetch_branch = Some(branch.to_string());
+    Ok(request)
+}
+
+/// Protocol 1.90.0 (issue 1393): what the line of a sent message adds about the branch it brings in, staged off the request
+/// path: pending, the session gets it before the text; failed, the text goes without it and the reason; ready, it is staged.
+pub fn stage_words(stage: &harness_protocol::messages::MessageFetchStage) -> String {
+    use harness_protocol::messages::FetchStageState;
+    let b = &stage.branch;
+    match stage.state {
+        FetchStageState::Pending => {
+            format!("branch {b} is being staged; the session gets it as origin/{b} before the text")
+        }
+        FetchStageState::Ready => format!("branch {b} is staged"),
+        FetchStageState::Failed => format!(
+            "branch {b} was not staged ({}); the text goes without it",
+            stage
+                .detail
+                .as_deref()
+                .map(display_line)
+                .unwrap_or_default()
+        ),
+    }
+}
+
+/// Issue 1354: `request` carrying the check result `json` (the content of `ham say --check-result <file>`, the JSON of `CheckResult` in its
+/// camelCase form). A member the type does not name is refused, as control-api refuses it, and the shared validator
+/// ([`harness_protocol::messages::validate_check`]) runs before anything is sent; the stage checks it again.
+pub fn with_check(
+    mut request: SendMessageRequest,
+    json: &str,
+) -> Result<SendMessageRequest, String> {
+    let raw: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("the check result is no JSON: {e}"))?;
+    let unknown =
+        harness_protocol::messages::unknown_check_members(&serde_json::json!({ "check": raw }));
+    if !unknown.is_empty() {
+        return Err(format!(
+            "the check result has members the protocol does not name: {}",
+            unknown.join(", ")
+        ));
+    }
+    let check: harness_protocol::messages::CheckResult =
+        serde_json::from_value(raw).map_err(|e| format!("the check result cannot be read: {e}"))?;
+    harness_protocol::messages::validate_check(&request.text, &check).map_err(|e| e.to_string())?;
+    request.check = Some(check);
     Ok(request)
 }
 
@@ -84,6 +144,9 @@ pub fn confirmation(
     }
     Ok(SendMessageRequest {
         model: None,
+        fetch_branch: None,
+        // Issue 1354: a confirmed copy carries the check result of the message it replaces.
+        check: original.check.clone(),
         message_id: new_id,
         text: original.text.clone(),
         mode: original.mode,
@@ -148,9 +211,14 @@ pub fn status_line_for(engine: Option<&str>, m: &MessageView, current_epoch_no: 
             m.epoch_no, current_epoch_no
         ),
         MessageState::Dispatching => say("{engine} is taking it now"),
-        MessageState::Delivered => match m.delivered_turn {
-            Some(t) => format!("delivered in turn {t}"),
-            None => "delivered".into(),
+        MessageState::Delivered => match (m.delivered_turn, &m.check) {
+            (Some(t), _) => format!("delivered in turn {t}"),
+            // Issue 1354: a check result the run took as one (a pass, or a result for another head) went to no engine turn.
+            (None, Some(c)) => format!(
+                "taken as the check result of round {}",
+                display_line(&c.round_id)
+            ),
+            (None, None) => "delivered".into(),
         },
         MessageState::Withdrawn => "withdrawn".into(),
         MessageState::Superseded => "replaced by a confirmed copy".into(),
@@ -330,6 +398,33 @@ pub fn shown_line(
     current_epoch_no: u32,
     not_reached: Option<EndNote<'_>>,
 ) -> String {
+    with_stage(m, shown_line_of(engine, m, current_epoch_no, not_reached))
+}
+
+/// Protocol 1.90.0 (issue 1393): `line`, then what became of the branch the message brings in, when it brings one in and the stage has a
+/// result (ready, or failed with the reason): `; branch <b> was staged`, `; branch <b> was not staged (<why>)`. A stage that is still
+/// pending adds nothing here (the words of [`stage_words`] say it where they are wanted); a message with no branch is `line` unchanged.
+pub fn with_stage(m: &MessageView, line: String) -> String {
+    use harness_protocol::messages::FetchStageState;
+    match &m.fetch_stage {
+        Some(s) if s.state == FetchStageState::Ready => {
+            format!("{line}; branch {} was staged", display_line(&s.branch))
+        }
+        Some(s) if s.state == FetchStageState::Failed => format!(
+            "{line}; branch {} was not staged ({})",
+            display_line(&s.branch),
+            s.detail.as_deref().map(display_line).unwrap_or_default()
+        ),
+        _ => line,
+    }
+}
+
+fn shown_line_of(
+    engine: Option<&str>,
+    m: &MessageView,
+    current_epoch_no: u32,
+    not_reached: Option<EndNote<'_>>,
+) -> String {
     match shown_of(m, not_reached) {
         Shown::Accepted => format!("accepted: {}", status_line_for(engine, m, current_epoch_no)),
         Shown::NeverSent => format!(
@@ -376,6 +471,10 @@ pub fn shown_json(
             "status".into(),
             serde_json::json!(shown_line(engine, m, current_epoch_no, not_reached)),
         );
+        // Protocol 1.90.0 (issue 1393): the stage of the branch the message brings in, as the control plane holds it.
+        if let Some(s) = &m.fetch_stage {
+            o.insert("fetchStage".into(), serde_json::json!(s));
+        }
     }
     v
 }

@@ -338,6 +338,12 @@ struct Shared {
     calls: AtomicU32,
     /// Issue 297: the tool calls of `calls` so far, for their ids.
     tool_ids: AtomicU32,
+    /// Issue 1410: the observer's log, when the harness placed the observer's folder ([`observer_log`]); the engine then writes a start
+    /// and an end line for each turn it executes, as the observer writes them for each run.
+    rounds: Option<PathBuf>,
+    /// The start lines and the end lines written so far: the observer numbers each from 1 in an engine process.
+    starts: AtomicU32,
+    ends: AtomicU32,
 }
 
 impl Shared {
@@ -375,6 +381,50 @@ impl Shared {
             e["data"] = d;
         }
         self.emit(&json!({"jsonrpc": "2.0", "id": id, "error": e}));
+    }
+
+    /// Issue 1410: one line of the observer's log, when it is placed.
+    fn observer_line(&self, v: &Value) {
+        let Some(path) = &self.rounds else {
+            return;
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(f, "{v}");
+        }
+    }
+
+    /// The observer's `beforeRun` for a turn whose input is `text`: its start line with the run's id and the ids of the harness's marks in
+    /// the input; the run's id comes back for its end line.
+    fn run_started(&self, text: &str) -> String {
+        let n = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
+        let run = format!("run-{n}");
+        let mut line = json!({"ev": "start", "n": n, "t": crate::goal_sim::now_ms(), "runId": run});
+        let ids = crate::goal_sim::text_marks(text);
+        if !ids.is_empty() {
+            line["messageIds"] = json!(ids);
+        }
+        self.observer_line(&line);
+        run
+    }
+
+    /// The observer's `afterRun` for the run `run` whose input was `text`: how it ended (`completed`, `aborted` or `failed`) and its model
+    /// calls, with the ids of the marks of its input.
+    fn run_ended(&self, run: &str, text: &str, status: &str, iterations: u32) {
+        let n = self.ends.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut line = json!({"ev": "end", "n": n, "t": crate::goal_sim::now_ms(), "runId": run, "status": status,
+            "iterations": iterations, "text": ""});
+        let ids = crate::goal_sim::text_marks(text);
+        if !ids.is_empty() {
+            line["messageIds"] = json!(ids);
+        }
+        self.observer_line(&line);
     }
 
     fn path(&self, p: &str) -> PathBuf {
@@ -571,6 +621,8 @@ fn turn(sh: &Arc<Shared>, s: &Arc<Session>, req: Option<Value>, text: &str) -> O
         s.id,
         head(text)
     ));
+    // Issue 1410: the observer's start line of the run this turn is; its end line follows when the turn ends.
+    let run = sh.run_started(text);
     let finish = |stop: &str, n: u64, drained_turn: bool, req: &Option<Value>| {
         sh.log(&format!(
             "{} {} stop={stop}",
@@ -598,6 +650,7 @@ fn turn(sh: &Arc<Shared>, s: &Arc<Session>, req: Option<Value>, text: &str) -> O
         if *n < d.fail_times {
             *n += 1;
             drop(f);
+            sh.run_ended(&run, text, "failed", 1);
             return s.end(|| {
                 sh.log(&format!("prompt-end {} error=503", s.id));
                 if let Some(id) = &req {
@@ -757,6 +810,7 @@ fn turn(sh: &Arc<Shared>, s: &Arc<Session>, req: Option<Value>, text: &str) -> O
         && let Some((code, message, data)) = &d.error
     {
         let _ = sh.calls.fetch_add(1, Ordering::SeqCst);
+        sh.run_ended(&run, text, "failed", 1);
         return s.end(|| {
             sh.log(&format!(
                 "{} {} error={code}",
@@ -777,6 +831,16 @@ fn turn(sh: &Arc<Shared>, s: &Arc<Session>, req: Option<Value>, text: &str) -> O
         sh.chunk(&s.id, d.say.as_deref().unwrap_or("OK"));
     }
     let n = u64::from(sh.calls.fetch_add(1, Ordering::SeqCst));
+    sh.run_ended(
+        &run,
+        text,
+        if stop == "cancelled" {
+            "aborted"
+        } else {
+            "completed"
+        },
+        1,
+    );
     s.end(|| finish(stop, n + 1, drained, &req))
 }
 
@@ -884,6 +948,25 @@ pub fn run(args: &[String]) -> ExitCode {
     )
 }
 
+/// Issue 1410: the observer's log of the engine when the harness placed the observer's folder (`plugins/harness-rounds/index.js` in the
+/// configuration directory: `FAKE_ACP_CONFIG_DIR`, else two levels above `AWS_CONFIG_FILE`, as the goal simulator finds it), in the data
+/// directory (`FAKE_ACP_DATA_DIR`, else `log_dir`, the folder of the engine's log); `None` otherwise, and the engine writes no such file.
+fn observer_log(log_dir: &Option<PathBuf>) -> Option<PathBuf> {
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let config = var("FAKE_ACP_CONFIG_DIR").or_else(|| {
+        var("AWS_CONFIG_FILE").and_then(|f| f.parent()?.parent().map(Path::to_path_buf))
+    })?;
+    if !config.join("plugins/harness-rounds/index.js").is_file() {
+        return None;
+    }
+    let data = var("FAKE_ACP_DATA_DIR").or_else(|| log_dir.clone())?;
+    Some(data.join("plugins/harness-rounds/rounds.jsonl"))
+}
+
 /// The engine itself, on any reader and writer (a test serves it in process, so its lines are measured). `die` is what `die_ms` does.
 pub fn serve(
     cfg: Config,
@@ -892,6 +975,11 @@ pub fn serve(
     die: Box<dyn Fn() + Send + Sync>,
 ) -> ExitCode {
     let workspace = cfg.workspace;
+    let log_dir = cfg
+        .log
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
     let log = cfg.log.and_then(|p| {
         p.parent().map(std::fs::create_dir_all);
         std::fs::OpenOptions::new()
@@ -911,6 +999,9 @@ pub fn serve(
         fails: Mutex::new(HashMap::new()),
         calls: AtomicU32::new(0),
         tool_ids: AtomicU32::new(0),
+        rounds: observer_log(&log_dir),
+        starts: AtomicU32::new(0),
+        ends: AtomicU32::new(0),
     });
     let mut sessions = 0u32;
     for line in input.lines().map_while(Result::ok) {
@@ -966,11 +1057,19 @@ pub fn serve(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
+                // The text blocks of the prompt joined by a newline, as the pinned engine joins them (issue 1410: the harness's mark of a
+                // user's message is a block of its own after the text).
                 let text = req
-                    .pointer("/params/prompt/0/text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                    .pointer("/params/prompt")
+                    .and_then(Value::as_array)
+                    .map(|blocks| {
+                        blocks
+                            .iter()
+                            .filter_map(|b| b.get("text").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
                 let session = sh
                     .sessions
                     .lock()

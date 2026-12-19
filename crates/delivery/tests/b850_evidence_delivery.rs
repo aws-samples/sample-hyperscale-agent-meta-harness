@@ -54,6 +54,7 @@ fn evidence(note: Option<&str>, detail: Option<&str>) -> DirectEvidence {
         flow: None,
         engine: None,
         delivery_note: note.map(str::to_string),
+        placed_attachments: Vec::new(),
     }
 }
 

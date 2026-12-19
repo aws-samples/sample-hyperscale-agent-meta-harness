@@ -460,6 +460,60 @@ enum Reach {
     Short,
 }
 
+/// Issue 1410, the identity read: what a start or an end line says of the user messages the run carried. The observer names the ids of the
+/// harness's marks in the run's input (`messageIds`) on both lines of the run, with the run's id; an end line also says how the run ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunNamed {
+    /// An end line (otherwise a start line).
+    pub end: bool,
+    /// The engine's word for the end of the run as the line writes it (empty when it has none); only an end line's says how a run ended.
+    pub status: String,
+    /// The model calls of the run (an end line; 0 when it has none).
+    pub iterations: u32,
+    /// The ids the line names, at most [`MAX_NAMED_IDS`], each of letters and digits and at most 64 long; others are left out.
+    pub ids: Vec<String>,
+}
+
+/// The most message ids one line is believed to name (the observer writes at most 32).
+pub const MAX_NAMED_IDS: usize = 32;
+
+/// Issue 1410: the messages a start or an end line names ([`RunNamed`]); `None` for a line that names none or is no round line.
+pub fn parse_named(line: &str) -> Option<RunNamed> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    let end = match v.get("ev")?.as_str()? {
+        "start" => false,
+        "end" => true,
+        _ => return None,
+    };
+    let ids: Vec<String> = v
+        .get("messageIds")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|id| {
+            !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        .take(MAX_NAMED_IDS)
+        .map(String::from)
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    Some(RunNamed {
+        end,
+        status: v
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        iterations: v
+            .get("iterations")
+            .and_then(Value::as_u64)
+            .map_or(0, |i| u32::try_from(i).unwrap_or(u32::MAX)),
+        ids,
+    })
+}
+
 /// One line of the log, or `None` for anything that is not a start or an end line.
 pub fn parse_line(line: &str) -> Option<RoundLine> {
     let v: Value = serde_json::from_str(line.trim()).ok()?;
@@ -763,6 +817,8 @@ pub struct Polled {
     pub starts: Vec<RoundStart>,
     /// The end lines among them with the engine's time of each ([`parse_ended`]), in the order read.
     pub ends: Vec<RoundEnded>,
+    /// Issue 1410: the start and end lines among them that name user messages ([`parse_named`]), in the order read.
+    pub named: Vec<RunNamed>,
     /// Lines in this read that were not round lines or were too long.
     pub bad_lines: u32,
     /// The file shrank or is another file than the one first read: nothing it says is trusted from then on.
@@ -924,6 +980,9 @@ impl RoundsReader {
                         && let Some(e) = parse_ended(&text)
                     {
                         out.ends.push(e);
+                    }
+                    if let Some(n) = parse_named(&text) {
+                        out.named.push(n);
                     }
                     out.lines.push(l);
                 }

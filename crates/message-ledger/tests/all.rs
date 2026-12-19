@@ -23,7 +23,11 @@ mod edges;
 
 mod i1325_blank_not_read;
 
+mod i1354_check_taken;
+
 mod i1360_sealed_words;
+
+mod i1393_fetch_staged;
 
 mod lifecycle;
 

@@ -257,8 +257,8 @@ describe("control stack", () => {
     expect(f.Architectures).toEqual(["arm64"]);
     expect(f.Handler).toBe("bootstrap");
     const env = f.Environment.Variables;
-    expect(Object.keys(env).sort()).toEqual(["ACCOUNT_ID", "BUCKET_NAME", "DEPLOYMENT_PARAMETER_PREFIX", "ENGINE",
-      "ENGINE_POLICY_VERSION", "ENGINE_ROUTING", "ENGINE_SET", "HAMH_REPO_NAMES", "METRICS_NAMESPACE", "OPERATOR_PRINCIPALS", "ROUTE_LADDER",
+    expect(Object.keys(env).sort()).toEqual(["ACCOUNT_ID", "BUCKET_NAME", "DEPLOYMENT_PARAMETER_PREFIX", "DOWNLOAD_SIGNER_ROLE_ARN", "ENGINE",
+      "ENGINE_POLICY_VERSION", "ENGINE_ROUTING", "ENGINE_SET", "HAMH_REPO_NAMES", "METRICS_NAMESPACE", "OPERATOR_PRINCIPALS", "REPO_GATEWAY_FUNCTION", "ROUTE_LADDER",
       "ROUTE_LADDER_KEY", "RUN_SESSION_FUNCTION", "RUN_STATE_MACHINE_ARN", "TABLE_NAME"]);
     // The direct stage routes every session to the run engine (no engine-policy route); the ladder switch is off.
     expect(env.ENGINE_ROUTING).toBe("run");
@@ -280,6 +280,10 @@ describe("control stack", () => {
     expect(env.RUN_STATE_MACHINE_ARN).toBe(`arn:aws:states:${REGION}:${ACCOUNT}:stateMachine:hamh-direct-run`);
     // The function that prompt help invokes, by its name.
     expect(env.RUN_SESSION_FUNCTION).toBe("hamh-direct-run-session");
+    // Issue 1336: the function the start check reads a base branch through, by its name.
+    expect(env.REPO_GATEWAY_FUNCTION).toBe("hamh-direct-repo-gateway");
+    // Issue 54: the role the download links are signed with (test/i54-download-signer.test.ts).
+    expect(env.DOWNLOAD_SIGNER_ROLE_ARN).toBe(`arn:aws:iam::${ACCOUNT}:role/hamh-direct-download-signer`);
     expect(env.ENGINE_POLICY_VERSION).toMatch(/^\d+$/);
     const role = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any)
       .find((r) => r.RoleName === "hamh-direct-control-api");
@@ -429,8 +433,10 @@ describe("control stack", () => {
     const actions = s3.flatMap((x: any) => [x.Action].flat()).sort();
     // The presign statement, this one, the snapshot download, the read of a stored request, the request upload and
     // the uploaded files of a run (issue 1146) and their tag, read and written (issue 1176); four ListBucket, the transcript's, the follow-up
-    // run's, the snapshot's and the uploads'.
-    expect(actions).toEqual(["s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObjectTagging", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:PutObject", "s3:PutObject", "s3:PutObjectTagging"]);
+    // run's, the snapshot's and the uploads'. Issue 1393: one more PutObject, the failure text of a message's stage at its bundle key
+    // (FailedStageText, test/i1393-gateway-async.test.ts), and one more GetObject in the same statement: a failure record delivered again reads the
+    // first bytes of that one key.
+    expect(actions).toEqual(["s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObject", "s3:GetObjectTagging", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:ListBucket", "s3:PutObject", "s3:PutObject", "s3:PutObject", "s3:PutObjectTagging"]);
     expect(stmts.find((x: any) => [x.Action].flat().includes("s3:PutObject")).Resource).toBe(`${bucket}/runs/*/input/request.json`);
     // Version reads belong to the snapshot download alone; nothing else in S3 may delete, read versions, list versions or touch the bucket.
     for (const x of s3.filter((y: any) => y.Sid !== "SnapshotDownload")) {
@@ -537,9 +543,10 @@ describe("control stack", () => {
     expect(read).toEqual({
       Sid: "ReadRunRequests", Effect: "Allow", Action: ["s3:GetObject"], Resource: `${bucket}/runs/*/input/request.json`,
     });
-    // It reads the key the role writes, and the write of the request stays one statement; the other write is the uploaded files' (issue 1146).
+    // It reads the key the role writes, and the write of the request stays one statement; the other writes are the uploaded files' (issue 1146)
+    // and the failure text of a message's stage (issue 1393).
     const write = stmts.filter((x: any) => [x.Action].flat().includes("s3:PutObject"));
-    expect(write.map((x: any) => x.Sid)).toEqual(["RunRequests", "UploadRunFiles"]);
+    expect(write.map((x: any) => x.Sid)).toEqual(["RunRequests", "UploadRunFiles", "FailedStageText"]);
     expect(write[0].Resource).toBe(read.Resource);
     // Nothing else of the input prefix and nothing of the hidden tests.
     expect(JSON.stringify(read)).not.toMatch(/hidden|input\/\*|agents|deliverable|evidence/);
@@ -555,9 +562,10 @@ describe("control stack", () => {
       .find((r) => r.RoleName === "hamh-direct-control-api");
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     // Review of issue 1176: s3:GetObjectTagging reads a tag set and no byte of an object; its one statement, TagRunUploads, is pinned in the
-    // i1146 test above and in test/i1176-waiting-uploads.test.ts.
+    // i1146 test above and in test/i1176-waiting-uploads.test.ts. FailedStageText reads the first bytes of its one bundle key
+    // (test/i1393-gateway-async.test.ts pins the statement).
     const reads = stmts.filter((x: any) => [x.Action].flat().some((a: string) => a.startsWith("s3:Get") && a !== "s3:GetObjectTagging"));
-    expect(reads.map((x: any) => x.Sid).sort()).toEqual(["PresignArtifacts", "ReadRunRequests", "ReadTranscriptChunks", "SnapshotDownload"]);
+    expect(reads.map((x: any) => x.Sid).sort()).toEqual(["FailedStageText", "PresignArtifacts", "ReadRunRequests", "ReadTranscriptChunks", "SnapshotDownload"]);
     const snap = reads.find((x: any) => x.Sid === "SnapshotDownload");
     expect(snap.Effect).toBe("Allow");
     // GetObjectVersion on the same two keys only: the URL is pinned to the version whose header the route checked.
@@ -607,7 +615,8 @@ describe("control stack", () => {
   });
 
   // POST /v1/prompt-help asks the helper model through the run-session function. The grant for it is one statement:
-  // an invoke of that one function, by the ARN built from the stage's names. No grant on a model comes with it.
+  // an invoke of that one function, by the ARN built from the stage's names. No grant on a model comes with it. Issue 1336: the start
+  // check reads one ref through the repo-gateway, the role's one other Lambda grant: an invoke of that one function.
   test("prompt help adds one grant: an invoke of the run-session function and of nothing else", () => {
     const role = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any)
       .find((r) => r.RoleName === "hamh-direct-control-api");
@@ -616,6 +625,9 @@ describe("control stack", () => {
     expect(lambdaGrants).toEqual([{
       Sid: "HelpPromptThroughRunSession", Effect: "Allow", Action: ["lambda:InvokeFunction"],
       Resource: `arn:aws:lambda:${REGION}:${ACCOUNT}:function:hamh-direct-run-session`,
+    }, {
+      Sid: "BaseRefThroughRepoGateway", Effect: "Allow", Action: ["lambda:InvokeFunction"],
+      Resource: `arn:aws:lambda:${REGION}:${ACCOUNT}:function:hamh-direct-repo-gateway`,
     }]);
     // The role names no model action: the helper call runs in the run-session function's role.
     for (const x of stmts) for (const a of [x.Action].flat()) expect(a, `${x.Sid}: ${a}`).not.toMatch(/^bedrock:/i);
@@ -649,7 +661,7 @@ describe("control stack", () => {
       .find((r) => r.RoleName === "hamh-direct-control-api");
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     expect(stmts.map((x: any) => x.Sid).sort()).toEqual([
-      "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "HarnessTable", "HelpPromptThroughRunSession", "ImageProtocols", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OperatorRunList", "OwnLogs",
+      "AssumeDownloadSigner", "BaseRefThroughRepoGateway", "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "EndPause", "FailedStageText", "HarnessTable", "HelpPromptThroughRunSession", "ImageProtocols", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OperatorRunList", "OwnLogs",
       "PresignArtifacts", "ReadModelQuotas", "ReadQuotaUse", "ReadRunRequests", "ReadSessionQuotas", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
       "RunsByOwner", "SnapshotDownload", "StartRun", "TagRunUploads", "Tracing", "UpdateQueue", "UploadRunFiles", "VerifyRouteLadder",
     ]);

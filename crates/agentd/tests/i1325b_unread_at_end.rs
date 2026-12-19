@@ -90,6 +90,30 @@ fn run_line(file: &std::path::Path, ev: &str, n: u32) {
     writeln!(f, "{line}").unwrap();
 }
 
+/// The observer writes the start and the end line of run `n`, whose input carried the message `id` (the identity read: the observer
+/// names the ids of the harness's marks in a run's input on both lines of that run).
+fn run_naming(file: &std::path::Path, n: u32, id: &str) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap();
+    let run = format!("run-{n}");
+    writeln!(
+        f,
+        "{}",
+        json!({"ev": "start", "n": n, "t": 1, "runId": run, "messageIds": [id]})
+    )
+    .unwrap();
+    writeln!(
+        f,
+        "{}",
+        json!({"ev": "end", "n": n, "t": 2, "runId": run, "messageIds": [id], "status": "completed", "iterations": 1, "text": "ok"})
+    )
+    .unwrap();
+}
+
 /// A turn end while another module said the engine works by itself (the goal plugin's follow-up rounds).
 async fn turn_end_while_the_engine_works(r: &Rig) -> TurnVote {
     let raw = RawEnd {
@@ -225,13 +249,12 @@ async fn i1325b_at_the_end_the_first_of_two_messages_the_engine_reached_is_settl
     taken_behind_the_round(&r, "m2", "and the changelog", 3).await;
     // One run began after the two were taken: it was the first message's.
     run_line(&file, "end", 2);
-    run_line(&file, "start", 3);
-    run_line(&file, "end", 3);
+    run_naming(&file, 3, "m1");
     r.hook.close().await;
     let lines = r.log.lines();
     assert!(
         lines.iter().any(|l| l.contains(
-            "message m1: the engine began a run after it took the message; nothing is sent again"
+            "message m1: a run of the engine that carried this message by its id ended completed; no count of rounds decides it, and nothing is sent again"
         )),
         "{lines:?}"
     );

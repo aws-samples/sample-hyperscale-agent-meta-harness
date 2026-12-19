@@ -226,11 +226,13 @@ fn deps(s: &Stage) -> Deps<&Stage, &Stage, &Stage> {
         execution: s,
         account: "111122223333".into(),
         operators: vec![PATTERN.into()],
+        controllers: vec![],
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
         workflow_files: false,
+        test_authority: false,
     }
 }
 

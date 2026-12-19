@@ -592,7 +592,7 @@ pub struct SettingText {
 
 pub(crate) const CONTEXT_WINDOW_DEFAULT: &str = "max";
 
-const CLINE_TEXTS: [SettingText; 6] = [
+const CLINE_TEXTS: [SettingText; 7] = [
     SettingText {
         path: "reasoning.effort",
         label: "Reasoning effort",
@@ -629,6 +629,13 @@ const CLINE_TEXTS: [SettingText; 6] = [
         help: "Tools Cline may not use in this run. The list adds to the stage's own list and never removes from it.",
         default_shown: "none",
     },
+    // Issue 603: the harness tool switch, false only.
+    SettingText {
+        path: "harness_tools.enabled",
+        label: "Harness tools",
+        help: "Switch the harness's tool server off for your runs: set false. Only the stage can turn it on; leave the key out to keep the stage's setting.",
+        default_shown: "stage setting",
+    },
 ];
 
 /// The one key of OpenCode's table. Its default is the harness's: OpenCode's own limit is two minutes and every launch carries this one.
@@ -654,7 +661,8 @@ pub fn settings_group_label(id: &str) -> String {
 }
 
 /// A stored value of a key as the screen and `ham engine <name> show` word it: the default level of the reasoning effort reads `model default`,
-/// never `off`; a number of seconds has its unit; a trigger has two decimals; a list is joined with commas and spaces, and an empty list is `none`.
+/// never `off`; a number of seconds has its unit; a trigger has two decimals; a list is joined with commas and spaces, and an empty list is `none`;
+/// the harness tool switch's `false` reads `off`.
 pub fn shown_value(path: &str, raw: &str) -> String {
     match path {
         "reasoning.effort" if raw == "default" => "model default".to_string(),
@@ -663,6 +671,7 @@ pub fn shown_value(path: &str, raw: &str) -> String {
             .parse::<f64>()
             .map_or_else(|_| raw.to_string(), |x| format!("{x:.2}")),
         "context.window_tokens" if raw != "max" => format!("{raw} tokens"),
+        "harness_tools.enabled" if raw == "false" => "off".to_string(),
         "tools.disable" => {
             let parts: Vec<&str> = raw
                 .split(',')
@@ -703,6 +712,8 @@ pub fn settings_template(id: &str) -> Option<String> {
             KeyKind::Int { .. } | KeyKind::Float { .. } | KeyKind::Set(_) => {
                 row.default.to_string()
             }
+            // The one value the key takes; its default (`stage`) is no value of the file.
+            KeyKind::FalseOnly => "false".to_string(),
         };
         let note = if matches!(row.kind, KeyKind::PositiveIntOrMax) {
             "; leave unset to use the route window"

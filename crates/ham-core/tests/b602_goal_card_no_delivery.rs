@@ -66,6 +66,15 @@ fn b602_a_brake_on_a_run_that_changed_no_file_says_nothing_was_delivered() {
         "{text}"
     );
     assert!(text.contains("To try again from the same start:"), "{text}");
+    // Issue 1423: `no-progress` ends the run `stalled`, so the next step is the resume; the `ham continue` line stays for a run started with
+    // files ham uploaded, with the same --attach.
+    assert!(
+        text.contains(&format!(
+            "To try again from the same start:\nham resume {RUN}"
+        )),
+        "{text}"
+    );
+    assert!(text.contains("--attach"), "{text}");
     assert!(
         text.contains(&format!("ham continue {RUN} '<what Cline should do next>'")),
         "{text}"
@@ -77,6 +86,12 @@ fn b602_a_brake_on_a_run_that_changed_files_reads_as_before() {
     let text = card(Some(4));
     assert!(
         text.contains("To go on from the code this run delivered:"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "To go on from the code this run delivered:\nham resume {RUN}"
+        )),
         "{text}"
     );
     assert!(!text.contains("delivered no code"), "{text}");

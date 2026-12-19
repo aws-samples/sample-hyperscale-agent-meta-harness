@@ -7,6 +7,9 @@
 //! leaves the machine.
 #![allow(clippy::unwrap_used)]
 
+#[allow(unused_imports)]
+use crate::support;
+
 use ham::api::Api;
 use ham::backends::{Backends, BoxBuild, BuildFailure};
 use ham::http::{ControlPlane, Response, RetentionAnswer, TransportError};
@@ -15,7 +18,6 @@ use ham::tui::{Msg, submit_msg_with_env};
 use ham_core::backends::BackendDef;
 use ham_core::command::{Command, DirectArgs, parse};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const FABLE: &str = "global.anthropic.claude-fable-5-2";
@@ -225,22 +227,7 @@ fn env_for(
     model: &str,
     sharing_on: bool,
 ) -> impl Fn(&str) -> Option<String> + Sync + use<> {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let root = loop {
-        let candidate = std::env::temp_dir().join(format!(
-            "ham-test-fix515-{label}-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        match std::fs::create_dir(&candidate) {
-            Ok(()) => break candidate,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => panic!("{}: {e}", candidate.display()),
-        }
-    };
+    let root = support::scratch(&format!("fix515-{label}"));
     std::fs::create_dir_all(root.join("config/ham")).unwrap();
     let sharing = if sharing_on {
         "provider_sharing = true\n"
@@ -256,10 +243,14 @@ fn env_for(
         root.join("config").display().to_string(),
         root.display().to_string(),
     );
-    move |k: &str| match k {
-        "XDG_CONFIG_HOME" => Some(config.clone()),
-        "HOME" => Some(home.clone()),
-        _ => None,
+    // The closure owns the guard: the folder stays while the environment is read and goes with the closure (issue 1415).
+    move |k: &str| {
+        let _ = &root;
+        match k {
+            "XDG_CONFIG_HOME" => Some(config.clone()),
+            "HOME" => Some(home.clone()),
+            _ => None,
+        }
     }
 }
 
@@ -270,6 +261,7 @@ fn follow_up() -> Job {
         head: None,
         engine: None,
         stage_models: Default::default(),
+        start_inputs: None,
     }
 }
 

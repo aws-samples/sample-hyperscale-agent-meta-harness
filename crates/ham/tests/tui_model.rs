@@ -571,7 +571,7 @@ async fn submit_posts_the_picked_model_to_the_direct_route_and_opens_the_dashboa
     assert_ne!(picked, "", "a model is on the screen");
     let effects = submit(&mut app);
     assert_eq!(effects.len(), 1);
-    let msg = perform(&a, Path::new(&dir), effects.into_iter().next().unwrap())
+    let msg = perform(&a, Path::new(&*dir), effects.into_iter().next().unwrap())
         .await
         .unwrap();
     let Msg::Started(Ok(started)) = &msg else {

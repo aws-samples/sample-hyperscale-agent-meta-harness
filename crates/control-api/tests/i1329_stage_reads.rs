@@ -176,6 +176,7 @@ fn adapter(ssm: &StaticReplayClient, sfn: &StaticReplayClient) -> SfnExecution {
         metrics: None,
         deployment_prefix: "/hamh/direct".into(),
         helper: None,
+        gateway: None,
     }
 }
 
@@ -207,11 +208,13 @@ fn deps(w: &World, execution: StageReads<SfnExecution>) -> TestDeps<'_> {
         execution,
         account: "123456789012".into(),
         operators: vec![],
+        controllers: vec![],
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
         workflow_files: false,
+        test_authority: false,
     }
 }
 
@@ -817,6 +820,17 @@ impl Execution for Recorder {
         Err(StoreError::Unavailable("stop-answer".into()))
     }
 
+    // Issue 1420: the end of a run's pause after its cancel.
+    async fn end_pause(
+        &self,
+        token: &str,
+        error: &str,
+        cause: &str,
+    ) -> Result<control_api::handler::PauseEnd, StoreError> {
+        self.called(format!("end_pause {token} {error} {cause}"));
+        Ok(control_api::handler::PauseEnd::Closed)
+    }
+
     // Issue 1391: the protocol read of a pinned runtime version.
     async fn version_image_protocol(
         &self,
@@ -825,6 +839,60 @@ impl Execution for Recorder {
     ) -> Result<Option<String>, StoreError> {
         self.called(format!("version_image_protocol {instances} {version}"));
         Ok(Some("1.85.0".into()))
+    }
+
+    async fn base_exists(
+        &self,
+        repo: &harness_protocol::target::RepoTarget,
+        base_ref: &str,
+    ) -> Result<control_api::handler::BaseRead, StoreError> {
+        self.called(format!("base_exists {repo} {base_ref}"));
+        Ok(control_api::handler::BaseRead::Missing(
+            "base-answer".into(),
+        ))
+    }
+
+    async fn fetch_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+    ) -> Result<control_api::handler::BranchStage, StoreError> {
+        self.called(format!(
+            "fetch_message_branch {run_id} {message_id} {repo} {branch}"
+        ));
+        Ok(control_api::handler::BranchStage::Refused(
+            "branch-answer".into(),
+        ))
+    }
+
+    async fn stage_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<control_api::handler::BranchStage, StoreError> {
+        self.called(format!(
+            "stage_message_branch {run_id} {message_id} {repo} {branch} {base:?}"
+        ));
+        Ok(control_api::handler::BranchStage::Enqueued)
+    }
+
+    async fn enqueue_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<control_api::handler::BranchStage, StoreError> {
+        self.called(format!(
+            "enqueue_message_branch {run_id} {message_id} {repo} {branch} {base:?}"
+        ));
+        Ok(control_api::handler::BranchStage::Enqueued)
     }
 }
 
@@ -909,6 +977,78 @@ async fn i1329_every_other_call_reaches_the_inner_client_with_its_arguments_and_
     want.push("version_image_protocol true 40".into());
     assert_eq!(recorded(&x), want, "one call each, in order, as sent");
     assert_eq!(want.len(), 15, "every method of the execution client");
+    // Issue 1336 adds a sixteenth, the start check's read of a base branch through the repo-gateway: it reaches the inner client the same way.
+    assert_eq!(
+        x.base_exists(&"cc:hamh-e2e-hamh".parse().unwrap(), "release/2")
+            .await,
+        Ok(control_api::handler::BaseRead::Missing(
+            "base-answer".into()
+        ))
+    );
+    want.push("base_exists cc:hamh-e2e-hamh release/2".into());
+    assert_eq!(recorded(&x), want, "one call each, in order, as sent");
+    assert_eq!(want.len(), 16, "every method of the execution client");
+    // Issue 1393 adds a seventeenth, the stage of the branch a message brings in through the repo-gateway: it reaches the inner client the
+    // same way.
+    assert_eq!(
+        x.fetch_message_branch(
+            "run-1393",
+            "m-1",
+            &"cc:hamh-e2e-hamh".parse().unwrap(),
+            "feature"
+        )
+        .await,
+        Ok(control_api::handler::BranchStage::Refused(
+            "branch-answer".into()
+        ))
+    );
+    want.push("fetch_message_branch run-1393 m-1 cc:hamh-e2e-hamh feature".into());
+    assert_eq!(recorded(&x), want, "one call each, in order, as sent");
+    assert_eq!(want.len(), 17, "every method of the execution client");
+    // Protocol 1.90.0 (issue 1393) adds an eighteenth, the stage of a message's branch off the request path: it reaches the inner client the
+    // same way, with the base.
+    assert_eq!(
+        x.stage_message_branch(
+            "run-1393",
+            "m-2",
+            &"cc:hamh-e2e-hamh".parse().unwrap(),
+            "feature",
+            Some("0123456789abcdef0123456789abcdef01234567")
+        )
+        .await,
+        Ok(control_api::handler::BranchStage::Enqueued)
+    );
+    want.push(
+        "stage_message_branch run-1393 m-2 cc:hamh-e2e-hamh feature Some(\"0123456789abcdef0123456789abcdef01234567\")"
+            .into(),
+    );
+    assert_eq!(recorded(&x), want, "one call each, in order, as sent");
+    assert_eq!(want.len(), 18, "every method of the execution client");
+    // Issue 1420 adds a nineteenth, the end of a run's pause after its cancel: it reaches the inner client the same way.
+    assert_eq!(
+        x.end_pause("token-1420", "RunSessionCancelled", "cancelled")
+            .await,
+        Ok(control_api::handler::PauseEnd::Closed)
+    );
+    want.push("end_pause token-1420 RunSessionCancelled cancelled".into());
+    assert_eq!(recorded(&x), want, "one call each, in order, as sent");
+    assert_eq!(want.len(), 19, "every method of the execution client");
+    // Protocol 1.90.0 (issue 1393) adds a twentieth, the asynchronous invoke alone, for a branch whose ref the caller has read: it reaches the
+    // inner client the same way, with the base.
+    assert_eq!(
+        x.enqueue_message_branch(
+            "run-1393",
+            "m-3",
+            &"cc:hamh-e2e-hamh".parse().unwrap(),
+            "feature",
+            None
+        )
+        .await,
+        Ok(control_api::handler::BranchStage::Enqueued)
+    );
+    want.push("enqueue_message_branch run-1393 m-3 cc:hamh-e2e-hamh feature None".into());
+    assert_eq!(recorded(&x), want, "one call each, in order, as sent");
+    assert_eq!(want.len(), 20, "every method of the execution client");
     let called: std::collections::BTreeSet<String> = want
         .iter()
         .map(|c| c.split(' ').next().unwrap_or_default().to_string())

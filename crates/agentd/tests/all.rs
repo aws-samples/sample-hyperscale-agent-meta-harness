@@ -348,7 +348,14 @@ mod d1325bfix_not_read_at_end;
 
 mod d1325bfix_not_read_wire;
 
+#[cfg(target_os = "linux")]
+mod d1354pfix_check_hold;
+
+mod d1354pfix_http_check;
+
 mod d1346fix_disk_line;
+
+mod d1400fix_unread_files;
 
 mod d277rfix_load_fallback;
 
@@ -686,6 +693,10 @@ mod i1322_no_bare_binds;
 
 mod i1342_fake_service_text;
 
+mod i1400_attachment_secrets;
+
+mod i601_search_cost;
+
 mod i602_code_search_shapes;
 
 mod i1289_compaction_reader;
@@ -748,6 +759,10 @@ mod i1233_sealed_message;
 
 #[cfg(target_os = "linux")]
 mod i1257_first_prompt_message;
+
+#[cfg(target_os = "linux")]
+mod i1393_message_branch;
+mod i1393_message_stage;
 
 #[cfg(target_os = "linux")]
 mod i1281_model_switch;
@@ -817,6 +832,10 @@ mod i524_title_model;
 
 mod i524h_codex_skills_dox;
 
+mod i603_tools_user_off;
+
+mod i579_opencode_starter;
+
 mod i605_conflict_409;
 
 mod i605_conflict_once;
@@ -825,11 +844,15 @@ mod i605_upload_time;
 
 mod i683_guess_build;
 
+mod i864r6_copy_limits;
+
 mod i759h_adr_closing_lines;
 
 mod i774_restore_safe;
 
 mod i775_compose_no_stand_in;
+
+mod i864_restart_prompt;
 
 mod i879_head_moved_back;
 
@@ -848,6 +871,8 @@ mod i921_whole_run;
 mod i925_credential_burst;
 
 mod i933_git_held;
+
+mod i938_disk_stop_word;
 
 mod i939_invoked_twice;
 
@@ -941,9 +966,16 @@ mod i1345_install_output;
 
 mod i1346_report_disk_room;
 
+mod i1346q_question_folders;
+
 mod i1355_run_silence_launch;
+mod i431_manifest_norm_hash;
+mod i616_command_window_request;
+mod i616_command_window_run;
 
 #[cfg(target_os = "linux")]
+mod i1354_check_hold;
+
 mod i1360_review_round_messages;
 
 mod i1360_seal_before_round_hook;
@@ -954,12 +986,28 @@ mod i1338_options_rule;
 
 mod i1388_creds_accept;
 
+mod i1406_end_record_on_full_root;
+
 mod i1387_accept_retry;
 
 mod i1384_loaded_route_switch;
 
 mod i1390_now_round;
 
+mod i1412_reap_counts_once;
+
+mod i1410_message_read_by_ended_round;
+
+mod i1423_next_step;
+
 mod i20_window_class;
 
 mod i1397_continue_hint;
+
+mod i1339b_report_owed;
+
+mod d1339rfix_repair_report_owed;
+
+mod i1335_live_usage;
+
+mod i1437_review_seed;

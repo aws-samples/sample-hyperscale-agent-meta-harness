@@ -225,6 +225,7 @@ async fn run() -> (DriverEnd, Vec<(EventType, Value)>, Vec<Received>) {
         audit: None,
         log: None,
         review: None,
+        check: None,
     };
     let mut collector = DirectCollector::new(rec.clone());
     let end = run_direct_stages(

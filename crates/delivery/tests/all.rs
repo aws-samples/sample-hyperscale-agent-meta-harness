@@ -51,6 +51,12 @@ mod checks;
 
 mod credential;
 
+mod d1395bfix_throttle_review;
+
+mod d1395bfix_typed_throttle;
+
+mod d1395bfixfixfix_cov_planning_throttle;
+
 mod d761fix_risk_review;
 
 mod d762fix_risk_model_review;
@@ -95,6 +101,12 @@ mod i1217_gateway_fetch_base;
 
 mod i1365_gateway_required_base;
 
+mod i1336_gateway_base_exists;
+
+mod i1393_gateway_message_branch;
+mod i1393_gateway_message_stage;
+mod i431_manifest_norm_hash;
+
 mod i1223_flat_export;
 
 mod i1226_outgoing_follow_ups;
@@ -107,9 +119,13 @@ mod i1296_evidence_stop;
 
 mod i1319_held_back_delivery;
 
+mod i864c3p3_held_back_findings;
+
 mod i1342_fake_service_text;
 
 mod i1347_flat_follow_up;
+
+mod i1413_throttle;
 
 mod i1344_earlier_messages;
 
@@ -119,9 +135,19 @@ mod i1373_evidence_no_report;
 
 mod i301_lockfile_proxy_urls;
 
+mod i1403_one_open_pull_request;
+
 mod i1357_gateway_read_refusals;
 
 mod i1395_codecommit_reads;
+
+mod i1395b_planning_throttle;
+
+mod i1395b_throttle_class;
+
+mod i1430_git_tries;
+
+mod i1430_one_bound;
 
 mod i158_manifest_links;
 

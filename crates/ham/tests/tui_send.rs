@@ -73,10 +73,12 @@ fn sent_ok(v: Value) -> Msg {
     Msg::Ext(Done::Sent {
         run_id: RUN.into(),
         message_id: message.message_id.clone(),
-        result: Ok(SendMessageResponse {
+        result: Box::new(Ok(SendMessageResponse {
             outcome: harness_protocol::messages::SendOutcome::Accepted,
             message,
-        }),
+            fetch_branch: None,
+            fetch_stage: None,
+        })),
     })
 }
 
@@ -84,11 +86,11 @@ fn sent_err(id: &str, status: u16, code: &str) -> Msg {
     Msg::Ext(Done::Sent {
         run_id: RUN.into(),
         message_id: id.into(),
-        result: Err(SendFailure {
+        result: Box::new(Err(SendFailure {
             status,
             code: code.into(),
             message: "the server's words".into(),
-        }),
+        })),
     })
 }
 
@@ -605,7 +607,7 @@ fn w_withdraws_a_message_nobody_has_claimed() {
     app.update(Msg::Ext(Done::Withdrawn {
         run_id: RUN.into(),
         message_id: mid(1),
-        result: Ok(MessageResponse { message: withdrawn }),
+        result: Box::new(Ok(MessageResponse { message: withdrawn })),
     }));
     assert!(row_with(&screen(&app, 100, 40), "never mind this").contains("withdrawn"));
 }
@@ -624,11 +626,11 @@ fn a_withdrawal_after_the_claim_shows_the_real_state() {
     app.update(Msg::Ext(Done::Withdrawn {
         run_id: RUN.into(),
         message_id: mid(1),
-        result: Err(SendFailure {
+        result: Box::new(Err(SendFailure {
             status: 409,
             code: "already-dispatching".into(),
             message: "Cline has taken it".into(),
-        }),
+        })),
     }));
     let text = screen(&app, 100, 40);
     assert!(text.contains("already"), "the refusal is said: {text}");

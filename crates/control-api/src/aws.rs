@@ -3,7 +3,7 @@
 
 use crate::handler::{
     Blobs, CancelWrite, DeployLock, DeployedAs, Execution, ObjectError, ObjectInfo, ObjectPage,
-    ObjectPrefix, PresignedPut, ReadOrRefused, RunUsage, Store, StoreError, TagRead,
+    ObjectPrefix, PauseEnd, PresignedPut, ReadOrRefused, RunUsage, Store, StoreError, TagRead,
 };
 use crate::ids::rfc3339;
 use aws_sdk_dynamodb::error::DisplayErrorContext;
@@ -768,6 +768,98 @@ impl Store for DynamoStore {
         }
     }
 
+    /// Issue 763: one transaction of two `Put`s: the history row `RISKDEC#<decidedAt>#<decisionId>` and the pointer `RISKID#<decisionId>`
+    /// under `attribute_not_exists(PK)`. When the transaction is cancelled by a failed condition, the pointer is read again: it holds the
+    /// decision that took the id first.
+    async fn put_risk_decision(
+        &self,
+        run_id: &str,
+        item: &harness_protocol::risk_decision::RiskDecisionItem,
+    ) -> Result<crate::handler::RiskDecisionWrite, StoreError> {
+        use crate::handler::RiskDecisionWrite;
+        let history = item_of(item)?;
+        let mut pointer = history.clone();
+        let key = item.pointer_key();
+        pointer.insert("PK".into(), s(key.pk));
+        pointer.insert("SK".into(), s(key.sk));
+        let row = Put::builder()
+            .table_name(&self.table)
+            .set_item(Some(history))
+            .build()
+            .map_err(unavailable)?;
+        let sent = self
+            .client
+            .transact_write_items()
+            .transact_items(TransactWriteItem::builder().put(row).build())
+            .transact_items(self.conditional_put(pointer)?)
+            .send()
+            .await;
+        let reasons: Vec<String> = match sent {
+            Ok(_) => return Ok(RiskDecisionWrite::Recorded),
+            Err(e) => match e.as_service_error() {
+                Some(TransactWriteItemsError::TransactionCanceledException(t)) => t
+                    .cancellation_reasons()
+                    .iter()
+                    .filter_map(|r| r.code().map(str::to_string))
+                    .collect(),
+                _ => return Err(unavailable(e)),
+            },
+        };
+        if !reasons.iter().any(|c| c == "ConditionalCheckFailed") {
+            return Err(StoreError::Unavailable(format!(
+                "the risk decision of run {run_id} was not recorded: {}",
+                reasons.join(", ")
+            )));
+        }
+        match self.risk_decision_by_id(run_id, &item.decision_id).await? {
+            Some(stored) => Ok(RiskDecisionWrite::Exists(Box::new(stored))),
+            None => Err(StoreError::Unavailable(format!(
+                "the risk decision {} of run {run_id} exists but reads as absent",
+                item.decision_id
+            ))),
+        }
+    }
+
+    /// Issue 763: one consistent `GetItem` of the pointer `RISKID#<decisionId>`.
+    async fn risk_decision_by_id(
+        &self,
+        run_id: &str,
+        decision_id: &str,
+    ) -> Result<Option<harness_protocol::risk_decision::RiskDecisionItem>, StoreError> {
+        self.get(keys::run_pk(run_id), keys::risk_decision_id_sk(decision_id))
+            .await
+    }
+
+    /// Issue 763: one Query page of `begins_with(SK, "RISKDEC#")` in the run's partition, newest first, a consistent read; a row that does not
+    /// decode is left out.
+    async fn risk_decisions(
+        &self,
+        run_id: &str,
+        limit: Option<i32>,
+    ) -> Result<(Vec<harness_protocol::risk_decision::RiskDecisionItem>, bool), StoreError> {
+        let out = self
+            .client
+            .query()
+            .table_name(&self.table)
+            .key_condition_expression("PK = :pk AND begins_with(SK, :sk)")
+            .expression_attribute_values(":pk", s(keys::run_pk(run_id)))
+            .expression_attribute_values(":sk", s(keys::RISK_DECISION_PREFIX))
+            .scan_index_forward(false)
+            .consistent_read(true)
+            .set_limit(limit)
+            .send()
+            .await
+            .map_err(unavailable)?;
+        let items = out
+            .items
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|item| serde_dynamo::from_item(item).ok())
+            .collect();
+        let more = out.last_evaluated_key.is_some_and(|k| !k.is_empty());
+        Ok((items, more))
+    }
+
     async fn list_runs(
         &self,
         owner: &str,
@@ -919,6 +1011,14 @@ impl Store for DynamoStore {
 
     async fn list_agents(&self, run_id: &str) -> Result<Vec<AgentItem>, StoreError> {
         self.run_items(run_id, &keys::agent_sk("")).await
+    }
+
+    /// Issue 1335: one Query `begins_with(SK, "TURN#")`, the second read of [`Self::run_usage`].
+    async fn list_turns(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<harness_protocol::store::TurnItem>, StoreError> {
+        self.run_items(run_id, "TURN#").await
     }
 
     /// One transaction of an `Update` of the Run item (`SET cancelRequestedAt`, only while the status is `active` and the
@@ -1554,6 +1654,63 @@ impl Store for DynamoStore {
         self.ledger().admit(run_id, principal, req).await
     }
 
+    async fn message_admit_staged(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &SendMessageRequest,
+        staged: Option<harness_protocol::messages::StagedMessageBranch>,
+    ) -> Result<Admitted, LedgerError> {
+        self.ledger()
+            .admit_staged(run_id, principal, req, staged)
+            .await
+    }
+
+    async fn message_staged_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<Option<harness_protocol::messages::StagedMessageBranch>, LedgerError> {
+        Ok(self
+            .ledger()
+            .message_item(run_id, message_id)
+            .await?
+            .and_then(|m| m.fetch_branch))
+    }
+
+    async fn message_admit_with_stage(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &SendMessageRequest,
+        stage: harness_protocol::messages::MessageFetchStage,
+    ) -> Result<Admitted, LedgerError> {
+        self.ledger()
+            .admit_with_stage(run_id, principal, req, None, Some(stage))
+            .await
+    }
+
+    async fn message_stage(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<Option<harness_protocol::messages::MessageFetchStage>, LedgerError> {
+        Ok(self
+            .ledger()
+            .message_item(run_id, message_id)
+            .await?
+            .and_then(|m| m.fetch_stage))
+    }
+
+    async fn message_fail_stage(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        reason: &str,
+    ) -> Result<bool, LedgerError> {
+        self.ledger().fail_stage(run_id, message_id, reason).await
+    }
+
     async fn message_get(
         &self,
         run_id: &str,
@@ -1736,6 +1893,9 @@ pub struct S3Blobs {
     /// The client's credentials provider, read for the expiry of the credentials a URL is signed
     /// with (the S3 client does not expose it).
     pub credentials: Option<SharedCredentialsProvider>,
+    /// Issue 54: the provider that signs a key [`crate::signer::signer_covers`] (the deliverables and the evidence of a run), the role
+    /// `DownloadSigner` of `DOWNLOAD_SIGNER_ROLE_ARN`. `None` signs every key with [`Self::credentials`], as before.
+    pub signer: Option<SharedCredentialsProvider>,
 }
 
 impl S3Blobs {
@@ -1827,6 +1987,37 @@ impl Blobs for S3Blobs {
         Ok(format!("s3://{}/{key}", self.bucket))
     }
 
+    async fn put_absent(
+        &self,
+        key: &str,
+        body: &[u8],
+        content_type: &str,
+    ) -> Result<bool, StoreError> {
+        use aws_sdk_s3::error::ProvideErrorMetadata as _;
+        match self
+            .client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .content_type(content_type)
+            .if_none_match("*")
+            .body(body.to_vec().into())
+            .send()
+            .await
+        {
+            Ok(_) => Ok(true),
+            // An object is at the key: S3 refuses the write and keeps it. A conflict with another write in flight is unavailable (a retry
+            // settles it).
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|se| se.code() == Some("PreconditionFailed")) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
     fn bucket(&self) -> &str {
         &self.bucket
     }
@@ -1911,30 +2102,63 @@ impl Blobs for S3Blobs {
             .expires_in(ttl)
             .build()
             .map_err(unavailable)?;
-        let signed = self
+        // Issue 54: a deliverable or the evidence is signed with the signer role's credentials, read once here and given to the
+        // request as they are, so the URL and the expiry this answer names come from the same credentials. Protocol 1.90.0 (issue 1393):
+        // a role that gives none (IAM propagation just after the first deploy made it, an STS throttle or outage) leaves the link to the
+        // function's own credentials, which still hold `PresignArtifacts`, as before the role existed: the answer names no credential
+        // expiry, and the failure is one log line.
+        let signer = self
+            .signer
+            .as_ref()
+            .filter(|_| crate::signer::signer_covers(key));
+        let signing = match signer {
+            Some(p) => match p.provide_credentials().await {
+                Ok(creds) => Some(creds),
+                Err(e) => {
+                    println!("{}", signer_failure_line(key, &e.to_string()));
+                    None
+                }
+            },
+            None => None,
+        };
+        let mut request = self
             .client
             .get_object()
             .bucket(&self.bucket)
             .key(key)
             .set_version_id(version_id.map(str::to_string))
-            .presigned(config)
-            .await
-            .map_err(unavailable)?;
-        let mut expires = now + ttl;
-        if let Some(provider) = &self.credentials
-            && let Ok(creds) = provider.provide_credentials().await
-            && let Some(lapse) = creds.expiry()
-        {
-            expires = expires.min(lapse);
+            .customize();
+        if let Some(creds) = &signing {
+            request = request.config_override(
+                aws_sdk_s3::config::Builder::default().credentials_provider(creds.clone()),
+            );
         }
+        let signed = request.presigned(config).await.map_err(unavailable)?;
+        let lapse = match &signing {
+            Some(creds) => creds.expiry(),
+            None => match &self.credentials {
+                Some(provider) => provider
+                    .provide_credentials()
+                    .await
+                    .ok()
+                    .and_then(|c| c.expiry()),
+                None => None,
+            },
+        };
+        // A link the signer role should have signed and the function's own credentials signed instead names no credential expiry; the
+        // expiry of those credentials still cuts the link's own.
+        let fell_back = signer.is_some() && signing.is_none();
+        let expires = lapse.map_or(now + ttl, |l| (now + ttl).min(l));
         // Whole seconds, rounded down, so the reported expiry is never late.
-        let secs = expires
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let secs = |t: SystemTime| {
+            t.duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        };
         Ok(DownloadUrlResponse {
             url: signed.uri().to_string(),
-            expires_at: rfc3339(secs),
+            expires_at: rfc3339(secs(expires)),
+            credential_expires_at: lapse.filter(|_| !fell_back).map(|l| rfc3339(secs(l))),
         })
     }
 
@@ -2210,6 +2434,215 @@ impl RunSessionHelper {
     }
 }
 
+/// Issue 1336: the longest the start check waits for the repo-gateway's `base-exists`: a fetch of one ref's advertisement and the checks of the
+/// target. `ham` waits for the check as for a read.
+pub const BASE_EXISTS_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Issue 1336: the payload of `base-exists`: the fixed operation, the `cc:` target and the branch. This service sends the gateway no other
+/// operation.
+pub fn base_exists_payload(repo: &RepoTarget, base_ref: &str) -> Value {
+    serde_json::json!({"operation": "base-exists", "target": repo.to_string(), "baseRef": base_ref})
+}
+
+/// Protocol 1.90.0 (issue 54): the log line of a download link the signer role should have signed when the role gave no
+/// credentials: the warning, the key and the reason, one JSON object on one line. The link is signed with the function's own credentials.
+pub fn signer_failure_line(key: &str, reason: &str) -> String {
+    serde_json::json!({
+        "warning": "download-signer",
+        "key": key,
+        "reason": reason.split_whitespace().collect::<Vec<_>>().join(" "),
+        "then": "signed with the function's own credentials; the answer names no credential expiry",
+    })
+    .to_string()
+}
+
+/// Protocol 1.90.0 (issue 1393): the payload of `stage-message-branch`, which the repo-gateway
+/// runs off the request path: the fixed operation, the run and the message, the `cc:` target, the branch and, when the run names one, the
+/// commit the session's clone holds (`baseSha`), which the bundle leaves out.
+pub fn stage_message_branch_payload(
+    run_id: &str,
+    message_id: &str,
+    repo: &RepoTarget,
+    branch: &str,
+    base: Option<&str>,
+) -> Value {
+    let mut v = serde_json::json!({
+        "operation": "stage-message-branch", "runId": run_id, "messageId": message_id, "target": repo.to_string(), "branch": branch
+    });
+    if let Some(b) = base {
+        v["baseSha"] = Value::String(b.to_string());
+    }
+    v
+}
+
+/// Issue 1336: the name of the repo-gateway function from the environment (`REPO_GATEWAY_FUNCTION`), or none: a stage whose function has no
+/// such variable reads no base for the start check.
+pub fn repo_gateway_function(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    lookup("REPO_GATEWAY_FUNCTION")
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// Issue 1336: the repo-gateway as the reader of a base branch for the start check (option A of the issue's design note). The gateway reads
+/// the repository under its own grant; this service holds no CodeCommit permission and reads no repository itself.
+#[derive(Clone, Debug)]
+pub struct RepoGatewayReader {
+    /// A client that makes one attempt (build it with retries off): a person waits for the check.
+    pub client: aws_sdk_lambda::Client,
+    /// The function's name.
+    pub function: String,
+}
+
+impl RepoGatewayReader {
+    /// The reader the environment names, with a client that does not retry.
+    pub fn from_lookup(
+        config: &aws_config::SdkConfig,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
+        let function = repo_gateway_function(lookup)?;
+        let conf = aws_sdk_lambda::config::Builder::from(config)
+            .retry_config(aws_sdk_lambda::config::retry::RetryConfig::disabled())
+            .build();
+        Some(RepoGatewayReader {
+            client: aws_sdk_lambda::Client::from_conf(conf),
+            function,
+        })
+    }
+
+    /// One synchronous invocation of `base-exists`, waiting [`BASE_EXISTS_TIMEOUT`] at the most. Every error has fixed words and, at the
+    /// most, the service's error code; a function error (the gateway refused the target or could not read it) is an error too, since the
+    /// check asks only after the target passed its own checks.
+    pub async fn base_exists(
+        &self,
+        repo: &RepoTarget,
+        base_ref: &str,
+    ) -> Result<crate::handler::BaseRead, StoreError> {
+        let out = self
+            .invoke(base_exists_payload(repo, base_ref), BASE_EXISTS_TIMEOUT)
+            .await?;
+        if out.function_error().is_some() {
+            return Err(StoreError::Unavailable(
+                "the repo-gateway ended with an error".into(),
+            ));
+        }
+        let bytes = out.payload().map(|b| b.as_ref()).unwrap_or_default();
+        let v: Value = serde_json::from_slice(bytes).map_err(|_| {
+            StoreError::Unavailable("the repo-gateway's answer is no base-exists answer".into())
+        })?;
+        match (
+            v.get("exists").and_then(Value::as_bool),
+            v.get("message").and_then(Value::as_str),
+        ) {
+            (Some(true), _) => Ok(crate::handler::BaseRead::Exists),
+            (Some(false), Some(m)) if !m.trim().is_empty() => {
+                Ok(crate::handler::BaseRead::Missing(m.to_string()))
+            }
+            _ => Err(StoreError::Unavailable(
+                "the repo-gateway's answer is no base-exists answer".into(),
+            )),
+        }
+    }
+
+    /// Protocol 1.90.0 (issue 1393): the stage of a message's branch, off the request path. The
+    /// branch's ref is read first, as the start check reads a base (`base-exists`, [`BASE_EXISTS_TIMEOUT`]): a branch the repository does
+    /// not hold is the start's refusal of a missing `--fetch-branch`, and nothing is asked of the gateway. Then one asynchronous invocation
+    /// (`InvocationType::Event`) of `stage-message-branch`: Lambda queues it and the gateway stages the branch within its own 900 s, writing
+    /// at the message's key. [`crate::handler::BranchStage::Enqueued`] is the 202 Lambda gave the invocation; any other answer is an error.
+    pub async fn stage_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<crate::handler::BranchStage, StoreError> {
+        let full = format!(
+            "refs/heads/{}",
+            branch.strip_prefix("refs/heads/").unwrap_or(branch)
+        );
+        if let crate::handler::BaseRead::Missing(_) = self.base_exists(repo, &full).await? {
+            let name = match repo {
+                RepoTarget::CodeCommit { name } => name.clone(),
+                other => other.to_string(),
+            };
+            return Ok(crate::handler::BranchStage::Refused(format!(
+                "--fetch-branch {branch}: {branch} does not exist in cc:{name}"
+            )));
+        }
+        self.enqueue_message_branch(run_id, message_id, repo, branch, base)
+            .await
+    }
+
+    /// Protocol 1.90.0 (issue 1393): the one asynchronous invocation of `stage-message-branch` (`InvocationType::Event`), for a branch whose ref
+    /// was read. Lambda queues it and answers 202 at once; any other answer, and an invoke that is refused or gets no answer, is an error.
+    pub async fn enqueue_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<crate::handler::BranchStage, StoreError> {
+        let out = self
+            .invoke_as(
+                stage_message_branch_payload(run_id, message_id, repo, branch, base),
+                BASE_EXISTS_TIMEOUT,
+                aws_sdk_lambda::types::InvocationType::Event,
+            )
+            .await?;
+        if out.status_code() == 202 {
+            Ok(crate::handler::BranchStage::Enqueued)
+        } else {
+            Err(StoreError::Unavailable(format!(
+                "the repo-gateway did not take the stage (status {})",
+                out.status_code()
+            )))
+        }
+    }
+
+    /// One synchronous invocation of the gateway with `payload`, waiting `limit` at the most. Every error has fixed words and, at the most,
+    /// the service's error code.
+    async fn invoke(
+        &self,
+        payload: Value,
+        limit: Duration,
+    ) -> Result<aws_sdk_lambda::operation::invoke::InvokeOutput, StoreError> {
+        self.invoke_as(
+            payload,
+            limit,
+            aws_sdk_lambda::types::InvocationType::RequestResponse,
+        )
+        .await
+    }
+
+    /// [`Self::invoke`] of the invocation type `kind` (`Event`: Lambda queues the payload and answers 202 at once).
+    async fn invoke_as(
+        &self,
+        payload: Value,
+        limit: Duration,
+        kind: aws_sdk_lambda::types::InvocationType,
+    ) -> Result<aws_sdk_lambda::operation::invoke::InvokeOutput, StoreError> {
+        use aws_sdk_lambda::error::ProvideErrorMetadata as _;
+        let call = self
+            .client
+            .invoke()
+            .function_name(&self.function)
+            .invocation_type(kind)
+            .payload(aws_sdk_lambda::primitives::Blob::new(payload.to_string()))
+            .send();
+        match tokio::time::timeout(limit, call).await {
+            Err(_) => Err(StoreError::Unavailable(
+                "the repo-gateway did not answer in time".into(),
+            )),
+            Ok(Err(e)) => Err(StoreError::Unavailable(match e.code() {
+                Some(code) => format!("the repo-gateway could not be invoked ({code})"),
+                None => "the repo-gateway could not be invoked (no answer)".into(),
+            })),
+            Ok(Ok(out)) => Ok(out),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SfnExecution {
     pub client: aws_sdk_sfn::Client,
@@ -2226,6 +2659,9 @@ pub struct SfnExecution {
     pub deployment_prefix: String,
     /// The helper of prompt help, when the function's environment names one; without it the stage serves no prompt help.
     pub helper: Option<RunSessionHelper>,
+    /// Issue 1336: the repo-gateway that the start check reads a base branch through, when the function's environment names one; without it
+    /// the check reads no base.
+    pub gateway: Option<RepoGatewayReader>,
 }
 
 /// Issue 1145: the hold machine of the stage whose run machine is `run_arn`. The CDK app names both from the stage's prefix
@@ -2424,6 +2860,57 @@ impl Execution for SfnExecution {
         }
     }
 
+    async fn base_exists(
+        &self,
+        repo: &RepoTarget,
+        base_ref: &str,
+    ) -> Result<crate::handler::BaseRead, StoreError> {
+        match &self.gateway {
+            Some(gateway) => gateway.base_exists(repo, base_ref).await,
+            None => Ok(crate::handler::BaseRead::NotAsked),
+        }
+    }
+
+    async fn stage_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<crate::handler::BranchStage, StoreError> {
+        match &self.gateway {
+            Some(gateway) => {
+                gateway
+                    .stage_message_branch(run_id, message_id, repo, branch, base)
+                    .await
+            }
+            None => Err(StoreError::NotSetUp(
+                "this stage names no repo-gateway for a message's branch".into(),
+            )),
+        }
+    }
+
+    async fn enqueue_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &RepoTarget,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<crate::handler::BranchStage, StoreError> {
+        match &self.gateway {
+            Some(gateway) => {
+                gateway
+                    .enqueue_message_branch(run_id, message_id, repo, branch, base)
+                    .await
+            }
+            None => Err(StoreError::NotSetUp(
+                "this stage names no repo-gateway for a message's branch".into(),
+            )),
+        }
+    }
+
     async fn stop(&self, name: &str, cause: &str) -> Result<(), StoreError> {
         let res = self
             .client
@@ -2442,6 +2929,41 @@ impl Execution for SfnExecution {
                 Ok(())
             }
             Err(e) => Err(unavailable(e)),
+        }
+    }
+
+    /// Issue 1420: `SendTaskFailure` of the token. The codes of a closed task are those worker-api reads as a closed turn
+    /// (`crates/worker-api/src/aws.rs`, `closed_or_unavailable`); every other failure may pass on a retry.
+    async fn end_pause(
+        &self,
+        token: &str,
+        error: &str,
+        cause: &str,
+    ) -> Result<PauseEnd, StoreError> {
+        use aws_sdk_sfn::error::ProvideErrorMetadata as _;
+        let res = self
+            .client
+            .send_task_failure()
+            .task_token(token)
+            .error(error)
+            .cause(cause)
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(PauseEnd::Ended),
+            Err(e)
+                if matches!(
+                    e.code(),
+                    Some("TaskTimedOut" | "InvalidToken" | "TaskDoesNotExist")
+                ) =>
+            {
+                Ok(PauseEnd::Closed)
+            }
+            // The token is a secret of the run machine: the error's own words name no token.
+            Err(e) => Err(StoreError::Unavailable(format!(
+                "SendTaskFailure: {}",
+                e.code().unwrap_or("no answer")
+            ))),
         }
     }
 

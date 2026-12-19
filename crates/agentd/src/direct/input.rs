@@ -1050,10 +1050,12 @@ pub struct StopWhy {
     pub explain: String,
     /// The `DirectOutcome` wire word of the held stop.
     pub stop_outcome: Option<String>,
-    pub attempts: u32,
-    pub tool_calls: u64,
+    /// Issue 864: `None` when this session is not told the counts: a later session of a run, whose invocation carries no count and no
+    /// stop word of the session before it (`stop_outcome` is `None` then too). The prompt then says that they are not known, never a number.
+    pub attempts: Option<u32>,
+    pub tool_calls: Option<u64>,
     pub files_changed: u32,
-    /// The first changed paths.
+    /// The first changed paths (at most [`MAX_NEEDS_INPUT_FILES`]); the prompt says how many of `files_changed` it leaves out.
     pub first_files: Vec<String>,
 }
 
@@ -1084,8 +1086,8 @@ impl StopWhy {
             title: reason_title_for(reason, engine),
             explain: reason_explain_for(reason, engine),
             stop_outcome: stop_outcome.map(str::to_string),
-            attempts: evidence.attempts,
-            tool_calls: evidence.tool_calls,
+            attempts: Some(evidence.attempts),
+            tool_calls: Some(evidence.tool_calls),
             files_changed: evidence.files_changed,
             first_files: files.iter().take(MAX_NEEDS_INPUT_FILES).cloned().collect(),
         }
@@ -1148,14 +1150,31 @@ pub fn new_session_prompt_for(
     if let Some(o) = &why.stop_outcome {
         stopped.push_str(&format!(" Stop: {o}."));
     }
-    stopped.push_str(&format!(
-        " Attempts: {}. Tool calls: {}. Files changed so far: {}",
-        why.attempts, why.tool_calls, why.files_changed
-    ));
+    // Issue 864: counts this session is not told (a later session of a run, which is told no stop word either) are said to be unknown,
+    // never written as a number. The sentence says only what is missing: a stop word given without counts is kept above, and the
+    // sentence then names only the counts.
+    match (why.attempts, why.tool_calls, &why.stop_outcome) {
+        (Some(a), Some(t), _) => stopped.push_str(&format!(" Attempts: {a}. Tool calls: {t}.")),
+        (_, _, Some(_)) => stopped.push_str(
+            " This session was not told how many attempts and tool calls the earlier session made.",
+        ),
+        (_, _, None) => stopped.push_str(
+            " This session was not told how the earlier session stopped or how many attempts and tool calls it made.",
+        ),
+    }
+    stopped.push_str(&format!(" Files changed so far: {}", why.files_changed));
     if why.first_files.is_empty() {
         stopped.push('.');
     } else {
-        stopped.push_str(&format!(" ({}).", why.first_files.join(", ")));
+        // Issue 864: a list cut to its first files says how many it leaves out.
+        let listed = u32::try_from(why.first_files.len()).unwrap_or(u32::MAX);
+        let rest = why.files_changed.saturating_sub(listed);
+        let more = if rest > 0 {
+            format!(", and {rest} more")
+        } else {
+            String::new()
+        };
+        stopped.push_str(&format!(" ({}{more}).", why.first_files.join(", ")));
     }
     let user = match user_text {
         Some(t) if !t.trim().is_empty() => t,

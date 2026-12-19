@@ -197,6 +197,9 @@ pub struct AwsState {
     put_delays: Mutex<Vec<(String, Duration)>>,
     /// `(substring of bucket/key, pause, left)`: the next `left` PUTs whose key contains the substring are answered after the pause.
     put_delays_next: Mutex<Vec<(String, Duration, u32)>>,
+    /// Issue 864, point N3: the `bucket/key` of each PUT that waits out its pause now (`put_delays_next`, `put_delays`), one entry per
+    /// waiting PUT; the entry goes when the pause ends or the request is dropped (`FakeAws::put_in_pause`).
+    puts_in_pause: Mutex<Vec<String>>,
     /// The next this-many `/internal/turn-complete` posts answer 500.
     complete_failures: Mutex<u32>,
     complete_attempts: Mutex<u32>,
@@ -745,6 +748,32 @@ async fn put_body(
     }
 }
 
+/// Issue 864, point N3: one PUT that waits out its pause, listed in `AwsState::puts_in_pause` for as long as it lives; dropped when the
+/// pause ends or the request is given up.
+struct InPause<'a> {
+    state: &'a AwsState,
+    full: String,
+}
+
+impl<'a> InPause<'a> {
+    fn begin(state: &'a AwsState, full: &str) -> Self {
+        state.puts_in_pause.lock().unwrap().push(full.to_string());
+        Self {
+            state,
+            full: full.to_string(),
+        }
+    }
+}
+
+impl Drop for InPause<'_> {
+    fn drop(&mut self) {
+        let mut waiting = self.state.puts_in_pause.lock().unwrap();
+        if let Some(at) = waiting.iter().position(|k| *k == self.full) {
+            waiting.remove(at);
+        }
+    }
+}
+
 async fn s3_put(
     State(s): State<Shared>,
     AxPath((bucket, key)): AxPath<(String, String)>,
@@ -777,6 +806,7 @@ async fn s3_put(
             .map(|(_, d)| *d)
     });
     if let Some(d) = pause {
+        let _waiting = InPause::begin(&s, &full);
         tokio::time::sleep(d).await;
     }
     *s.put_attempts
@@ -1698,6 +1728,17 @@ impl FakeAws {
             .push((substring.to_string(), pause, times));
     }
 
+    /// Issue 864, point N3: whether a PUT whose bucket/key contains `substring` waits out its pause now ([`Self::delay_next_puts`]): its
+    /// body has arrived and its answer is held.
+    pub fn put_in_pause(&self, substring: &str) -> bool {
+        self.state
+            .puts_in_pause
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|k| k.contains(substring))
+    }
+
     /// A PUT whose bucket/key contains `substring` is answered after `pause` (a store that is slow to take an object).
     /// The body of the next PUT whose key contains `substring` is read up to `after` bytes and then held: the fake store reads
     /// nothing more of it, and the request stays in flight, until [`Self::release_put_body`]. Such a PUT may be larger than the fake
@@ -2112,6 +2153,8 @@ pub struct Opts {
     /// Issue 1355: members laid into `request.json` as given (a JSON object), after every other member; `None` adds none, so the
     /// request of every other test is byte for byte what it was.
     pub request_extra: Option<serde_json::Value>,
+    /// Issue 1354: `DirectInvocationRequest.check_wait_s`, the hold at the last seal for one check result; `None`: no hold.
+    pub check_wait_s: Option<u32>,
 }
 
 /// The parts of the memory guard that a run of the rig gets unless its test gives its own ([`Opts::memory`]): the
@@ -2205,6 +2248,7 @@ impl Default for Opts {
             host_gitleaks: None,
             start_test: StartTest::default(),
             request_extra: None,
+            check_wait_s: None,
         }
     }
 }
@@ -3618,6 +3662,7 @@ impl Direct {
 
         let uri = |key: String| keys::uri(BUCKET, &key);
         let req = DirectInvocationRequest {
+            check_wait_s: opts.check_wait_s,
             kind: DirectKind::Direct,
             run_id: RUN.into(),
             agent_id: "direct".into(),

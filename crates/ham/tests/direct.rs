@@ -29,7 +29,7 @@ fn sha(b: &[u8]) -> String {
 }
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
 }
 
 impl Home {
@@ -332,7 +332,9 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         base: std::time::Duration::from_millis(10),
     });
     let request = harness_protocol::api::v1::StartDirectRunRequest {
+        check_wait_s: None,
         required_base_sha: None,
+        test_account: None,
         allowed_models: Vec::new(),
         tags: Vec::new(),
         schedule: None,
@@ -345,6 +347,7 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         goal: None,
         third_party: None,
         attachments: vec![],
+        allow_attached_secrets: false,
         review: None,
         prompt: PROMPT.into(),
         target: harness_protocol::target::RunTarget::S3Only,
@@ -380,6 +383,7 @@ async fn the_servers_refusal_of_a_model_is_shown_verbatim_and_not_retried() {
         keep_uploads: None,
         fetch_branches: Vec::new(),
         watch_session: None,
+        command_window_s: None,
     };
     let e = api
         .start_direct_run(&request, "key-refused")

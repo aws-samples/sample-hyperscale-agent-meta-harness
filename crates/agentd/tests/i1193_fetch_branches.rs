@@ -20,8 +20,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
 
-/// The sentence a `git fetch origin` in the session ends with (`fatal: remote error: <sentence>`).
-const NO_FETCH: &str = "this session cannot fetch from the repository; start the run with --fetch-branch <branch> to bring a branch in as origin/<branch>";
+/// The sentence a `git fetch origin` in the session ends with (`fatal: remote error: <sentence>`). Issue 1393: it names the message that
+/// brings a branch into a running session, and the start's `--fetch-branch`.
+const NO_FETCH: &str = "this session cannot fetch from the repository; ham say <runId> '<text>' --fetch-branch <branch> brings a branch in as origin/<branch> while the run works, and a run started with --fetch-branch <branch> has it from the start";
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")

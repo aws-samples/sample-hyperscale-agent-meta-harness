@@ -26,7 +26,7 @@ fn sha(b: &[u8]) -> String {
 }
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
 }
 
 impl Home {

@@ -11,8 +11,8 @@ AGENTS.md and README) and the git history, and prints one line per check:
                    and none but the run's own; with none, none below the peak ("test-fix:" commits are exempt)
   LC-5 build-test  .ham/lifecycle/LOG.md: well formed, last test run green (this script, the scanner kit and a run noted (at BASE) are no test run), written after the last code commit, no uncommitted code
   LC-6 loop        .ham/lifecycle/GOAL.md: five labelled lines and numbered checks that name a command; a BLOCKED ending names what is missing
-  LC-7 delivery    root AGENTS.md (build and test), README.md (run), last commit message (what, why, evidence); a goal card that says to write no AGENTS.md
-                   asks for no root file and fails when the run wrote one
+  LC-7 delivery    root AGENTS.md (build and test, unless your own is unchanged), README.md (run), last commit message (what, why, evidence); a goal
+                   card that says to write no AGENTS.md asks for no root file and fails when the run wrote one
   LC-8 order       research or context before the first code commit; no secret-shaped string in the records
 
 The records sit in the places named above unless the repository holds `.ham/records`: its first line is `off` or a folder that takes the place of .ham (the records are then in
@@ -27,7 +27,10 @@ The quick path writes no records: LC-1, 2, 3, 5 and 6 are NA, LC-4 judges the ru
 LC-7 wants AGENTS.md or README.md and a commit body with evidence, LC-8 scans AGENTS.md, README.md and docs/ for secrets.
 
 Each line reads `LC-n <name> PASS|FAIL|NA: <measured value>`. The last line reads `LIFECYCLE-CHECK PASS|FAIL ... pass=N na=N fail=N`.
-The exit code is 0 when no check failed, 1 when one did, 2 when the directory is not a git repository. The script writes nothing.
+A root AGENTS.md that names scripts/dox_lint.py under Verification adds `DOX-LINT PASS|FAIL|NA ...` before it, in no check: the repository's
+scripts/dox_lint.py runs when it is there, else the pack's copy, and the line says which.
+The exit code is 0 when no check failed, 1 when one did, 2 when the directory is not a git repository. The script writes nothing; it runs
+git, and runs the repository's own scripts/dox_lint.py when the root AGENTS.md names it (else the pack's copy).
 It checks records, not the quality of the work: a pass does not show that the code is right.
 
 The checks judge the whole history unless you name where your work started. On an existing project, write "Base commit: <hash>" (the output
@@ -48,7 +51,7 @@ import argparse
 import hashlib
 import os
 import re
-import subprocess  # nosec B404: runs git with an argument list, starts nothing else
+import subprocess  # nosec B404: runs git, and the repository's own scripts/dox_lint.py or the pack's DOX lint, with argument lists
 import sys
 from pathlib import Path
 
@@ -107,6 +110,7 @@ CONTRACT_TITLE = "# Development lifecycle"
 STEP_NAMES = ["Goal card", "Research", "Context", "Test first", "Build and test", "Loop", "Deliver", "Self-check"]
 SKILL_NAMES = ["research", "context", "tdd", "build-test", "loop", "delivery", "check"]
 SKILL_DIR, SCRIPT_REL = ".agents/skills", ".agents/skills/lifecycle-check/scripts/lifecycle_check.py"
+DOX_LINT_NAME = "scripts/dox_lint.py"  # issue 578: the docs gate the hard DOX starter names
 SKILL_LINES_MAX, DESCRIPTION_MAX = 60, 1024
 
 
@@ -262,6 +266,12 @@ def is_test(path: str) -> bool:
     script_test = low.endswith(SCRIPT_EXT) and (low.startswith(SCRIPT_TEST_PREFIX) or low.rsplit(".", 1)[0] in SCRIPT_TEST_STEMS)
     return (any(p.lower() in TEST_DIRS for p in parts[:-1]) or low.startswith("test_") or low.endswith(TEST_SUFFIX) or ".test." in low
             or ".spec." in low or low == "conftest.py" or script_test or re.search(r"(?:Tests?|IT)\.(?:java|kt|scala)$", name) is not None)
+
+
+def fixture_data(path: str) -> bool:
+    """A file below a fixtures or testdata folder that is no test by its own name (a copied earlier script, a sample): its skip words are data."""
+    parts = path.split("/")
+    return any(p.lower() in ("fixtures", "testdata") for p in parts[:-1]) and not is_test(parts[-1])
 
 
 def is_doc(path: str) -> bool:
@@ -546,7 +556,7 @@ def test_changes(root: Path, start: int = 0, facts: dict = None) -> tuple:
             deleted.append("%s (%s)" % (path, sha[:7]))
         elif tested and not exempt and line and line[0] in "+-" and not line.startswith(("+++", "---")):
             seen_test = seen_test or index >= start
-            if line[0] == "+" and index >= start and not low.endswith(SHELL_EXT) and SKIP.search(QUOTED.sub("''", line) if low.endswith(tuple(CODE_EXT)) else line):
+            if line[0] == "+" and index >= start and not low.endswith(SHELL_EXT) and not fixture_data(path) and SKIP.search(QUOTED.sub("''", line) if low.endswith(tuple(CODE_EXT)) else line):
                 (not_run if reports_not_run(line, prev) else skipped).append("%s (%s)" % (path, sha[:7]))
             if ASSERTION.search(line):
                 running += 1 if line[0] == "+" else -1
@@ -784,17 +794,26 @@ def agents_md_written(root: Path, commits: list) -> list:
     return sorted(p for p in paths if p.split("/")[-1].lower() == "agents.md" and (root / p).is_file())
 
 
+def own_root_unchanged(root: Path, agents: str, commits: list) -> bool:
+    """Your own root (no starter, no contract), left unchanged."""
+    t = agents.lstrip("\ufeff")
+    lines = t.split("\n")
+    return (t.strip() > "" and lines[0].rstrip() != CONTRACT_TITLE and "# DOX framework" not in [ln.rstrip() for ln in lines]
+            and "AGENTS.md" not in agents_md_written(root, commits))
+
+
 def check_delivery(root: Path, commits: list, start: int = 0) -> tuple:
     problems = []
     agents, readme = read(root, "AGENTS.md"), read(root, "README.md")
     banned = bans_agents_md("" if LAYOUT.off else read(root, LAYOUT.goal))
+    own = not banned and own_root_unchanged(root, agents, commits)
     if banned:
         written = agents_md_written(root, commits)
         if written:
             problems.append("the goal card says to write no AGENTS.md, and the run wrote %s" % ", ".join(written[:3]))
     elif not agents:
         problems.append("no root AGENTS.md")
-    elif not (re.search(r"(?i)\bbuild\b", agents) and re.search(r"(?i)\btests?\b", agents) and len(re.findall(r"`[^`\n]+`|```", agents)) >= 2):
+    elif not (own or re.search(r"(?i)\bbuild\b", agents) and re.search(r"(?i)\btests?\b", agents) and len(re.findall(r"`[^`\n]+`|```", agents)) >= 2):
         problems.append("AGENTS.md does not give a build command and a test command")
     if not readme:
         problems.append("no README.md")
@@ -812,8 +831,8 @@ def check_delivery(root: Path, commits: list, start: int = 0) -> tuple:
             problems.append("the last commit has no body (what, why, evidence)")
         elif not EVIDENCE.search(body):
             problems.append("the last commit body names no test evidence")
-    return verdict(problems, "no AGENTS.md written, as the goal card says; README.md with run, last commit with subject and body" if banned
-                   else "AGENTS.md with build and test, README.md with run, last commit with subject and body")
+    return verdict(problems, ("no AGENTS.md written, as the goal card says; " if banned else "your own AGENTS.md, unchanged by the run (no build or test command asked); "
+                              if own else "AGENTS.md with build and test, ") + "README.md with run, last commit with subject and body")
 
 
 def holds_secret(name: str, rx, text: str) -> bool:
@@ -1036,6 +1055,27 @@ QUICK = {"LC-1": check_quick_na, "LC-2": check_quick_na, "LC-3": check_quick_na,
          "LC-7": check_delivery_quick, "LC-8": check_order_quick}
 
 
+def dox_lint_line(root: Path) -> str:
+    """Issue 578: the result of the DOX lint when the root names it under Verification, else "". It joins no check. The repository's own
+    scripts/dox_lint.py runs when it is there, the gate the root names; else the pack's copy beside this script. Beside a FAIL or an NA the line names
+    the repository's copy; a PASS always says which copy ran."""
+    if not re.search(r"(?ms)^## Verification\s*$((?!^#{1,2} ).)*?" + re.escape(DOX_LINT_NAME), read(root, "AGENTS.md")):
+        return ""
+    own = root / DOX_LINT_NAME
+    lint, which = (own, "the repository's") if own.is_file() else (Path(__file__).resolve().parents[2] / "lifecycle-delivery" / "references" / "dox_lint.py", "the pack's")
+    if not lint.is_file():
+        return "DOX-LINT NA the pack's lint is not beside this script"
+    named = " (the repository's copy of %s ran)" % DOX_LINT_NAME if own.is_file() else ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-B", str(lint), str(root)], capture_output=True, text=True)  # nosec B603: argument list, no shell, the DOX lint  # nosemgrep: dangerous-subprocess-use-audit -- argument list built here, no shell; the interpreter runs the DOX lint the root names
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "DOX-LINT NA the lint could not run: %s%s" % (type(exc).__name__, named)
+    first = [line[10:] for line in done.stdout.split("\n") if line.startswith("DOX FAIL: ")]
+    if done.returncode == 0:
+        return "DOX-LINT PASS (%s named under Verification; %s copy ran: DOX PASS)" % (DOX_LINT_NAME, which)
+    return "DOX-LINT FAIL " + short(first[0]) + named if first else "DOX-LINT NA the lint ended with exit %d%s" % (done.returncode, named)
+
+
 CHECKS = [("LC-1", "research", check_research), ("LC-2", "context", check_context), ("LC-3", "red-first", check_red_first),
           ("LC-4", "tests-kept", check_tests_kept), ("LC-5", "build-test", check_build_test), ("LC-6", "loop", check_loop),
           ("LC-7", "delivery", check_delivery), ("LC-8", "order", check_order)]
@@ -1099,6 +1139,9 @@ def main(argv: list) -> int:
         print("%s %s %s: %s" % (ident, name, status, value))
     failed = [i for i, s in results if s == "FAIL"]
     counts = "pass=%d na=%d fail=%d" % tuple(sum(1 for _, s in results if s == k) for k in ("PASS", "NA", "FAIL"))
+    dox = dox_lint_line(root)
+    if dox:
+        print(dox)
     print("LIFECYCLE-CHECK %s%s %s" % ("FAIL" if failed else "PASS", " " + ",".join(failed) if failed else "", counts))
     return 1 if failed else 0
 

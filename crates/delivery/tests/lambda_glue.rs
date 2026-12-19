@@ -336,6 +336,7 @@ async fn each_event_parses_its_request_and_answers_json() {
         gitleaks_bin: common_gitleaks_bin(),
         clock: || 1_790_337_600,
         repo_names: Default::default(),
+        throttle: Default::default(),
     };
     let refused = gateway_event(
         &gw,

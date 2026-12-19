@@ -190,6 +190,33 @@ pub fn after_end_request(c: &SavedCopy, run_id: &str) -> String {
     )
 }
 
+/// Issue 864, point N3: what holds the work after the worker's word that its session was asked to end and that the work as it was then
+/// is kept (`crate::notice::STOP_WORK_SAVED`). The worker writes that word after the event of the copy it stored, so the copy the view
+/// holds is the newest one. `read_back` is the session whose storage the service read back when the session in progress started from
+/// those files and saved no copy of its own (`lost_session::SessionLost::read_back_in_use`): `ham pull <runId> --snapshot` downloads
+/// those files then. A run without a copy changed no file: its files are the ones the session started from.
+pub fn work_kept_at_request(
+    copy: Option<&SavedCopy>,
+    read_back: Option<u32>,
+    run_id: &str,
+) -> String {
+    let run = sanitize_line(run_id);
+    match (read_back, copy) {
+        (Some(k), _) => format!(
+            "The work at that request is in the files the service read back from session {k}'s storage; ham pull {run} --snapshot \
+             downloads them."
+        ),
+        (None, Some(c)) => format!(
+            "The work at that request is in the saved copy of {}; ham pull {run} --snapshot downloads it.",
+            utc_minute(&c.at)
+        ),
+        (None, None) => {
+            "No copy of the work was needed: the files are the ones the session started from."
+                .to_string()
+        }
+    }
+}
+
 /// The copy a run holds while a notice about its copies stands that is no request to end (a copy that is late or could not be
 /// saved, a session that cannot save copies): the view empties those notices when a copy is stored, so the copy is from before the
 /// notice. Line mode prints this once in place of the `saved:` line, which read as a copy saved since.

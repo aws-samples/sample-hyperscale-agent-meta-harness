@@ -482,9 +482,12 @@ pub struct FakeCodeCommit {
     pub default_branch: Mutex<BTreeMap<String, String>>,
     /// Repository descriptions, set by CreateRepository or [`FakeCodeCommit::seed`].
     pub descriptions: Mutex<BTreeMap<String, String>>,
-    /// Issue 455: operations (`CreatePullRequest`, `PostCommentForPullRequest`) whose next call fails once with a transient error, after
+    /// Issue 455: operations (`CreatePullRequest`, `PostCommentForPullRequest`, `UpdatePullRequestStatus`) whose next call fails once with a transient error, after
     /// it is logged, as a throttle or a 5xx does; the adapter answers those `Unavailable` and the machine retries the delivery.
     pub fail_once: Mutex<Vec<String>>,
+    /// Issue 1403: operations (`UpdatePullRequestStatus`) whose next call is refused once for good (`Invalid`), after it is logged, as
+    /// CodeCommit answers a close of a pull request that someone closed or merged between the read and the close.
+    pub refuse_once: Mutex<Vec<String>>,
 }
 
 impl FakeCodeCommit {
@@ -500,7 +503,12 @@ impl FakeCodeCommit {
             default_branch: Mutex::default(),
             descriptions: Mutex::default(),
             fail_once: Mutex::default(),
+            refuse_once: Mutex::default(),
         }
+    }
+    /// The next call of `operation` is refused once for good (issue 1403).
+    pub fn refuse_next(&self, operation: &str) {
+        self.refuse_once.lock().unwrap().push(operation.into());
     }
     /// The next call of `operation` fails once with a transient error.
     pub fn fail_next(&self, operation: &str) {
@@ -534,7 +542,14 @@ impl FakeCodeCommit {
         self.root.join(format!("{name}.git"))
     }
     fn call(&self, c: String) {
-        self.calls.lock().unwrap().push(c);
+        let mut calls = self.calls.lock().unwrap();
+        // Issue 1403: no delivery of a test makes this many calls; a gateway that loops (a follow-up chain walked forever) fails at
+        // the bound instead of hanging, since the fake's calls never wait.
+        assert!(
+            calls.len() < 10_000,
+            "the CodeCommit fake was called 10,000 times: {c}"
+        );
+        calls.push(c);
     }
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
@@ -694,6 +709,7 @@ impl CodeCommit for FakeCodeCommit {
             destination_ref: pr.destination_ref.clone(),
             merge_base,
             merged: false,
+            open: true,
             approval_rules: Vec::new(),
         };
         prs.push((pr.clone(), info.clone()));
@@ -785,6 +801,38 @@ impl CodeCommit for FakeCodeCommit {
         comments.push(c.clone());
         Ok(())
     }
+
+    async fn close_pull_request(&self, pull_request_id: &str) -> Result<(), DeliveryError> {
+        self.call(format!("UpdatePullRequestStatus {pull_request_id} CLOSED"));
+        self.injected("UpdatePullRequestStatus")?;
+        {
+            let mut r = self.refuse_once.lock().unwrap();
+            if let Some(i) = r.iter().position(|o| o == "UpdatePullRequestStatus") {
+                r.remove(i);
+                return Err(DeliveryError::invalid(
+                    "CodeCommit UpdatePullRequestStatus: InvalidPullRequestStatusUpdateException: the only valid update is from OPEN to CLOSED (injected once)",
+                ));
+            }
+        }
+        // UpdatePullRequestStatus API reference: PullRequestDoesNotExistException (`Unavailable`, as for the other calls) and
+        // InvalidPullRequestStatusUpdateException, "The only valid update is from OPEN to CLOSED" (a 400 no retry can change).
+        let mut prs = self.prs.lock().unwrap();
+        let Some((_, info)) = prs
+            .iter_mut()
+            .find(|(_, i)| i.pull_request_id == pull_request_id)
+        else {
+            return Err(DeliveryError::unavailable(
+                "PullRequestDoesNotExistException",
+            ));
+        };
+        if !info.open {
+            return Err(DeliveryError::invalid(
+                "CodeCommit UpdatePullRequestStatus: InvalidPullRequestStatusUpdateException: the only valid update is from OPEN to CLOSED",
+            ));
+        }
+        info.open = false;
+        Ok(())
+    }
 }
 
 impl FakeCodeCommit {
@@ -820,6 +868,8 @@ impl FakeCodeCommit {
             git(&bare, &["update-ref", &dest, &info.source_commit]);
         }
         info.merged = true;
+        // A merged pull request reads CLOSED (`pullRequestStatus`).
+        info.open = false;
     }
 
     /// Someone pushed `commit` to `branch` of `repository` (the bare repository takes any ref; the role's own limits are IAM's).
@@ -836,6 +886,19 @@ impl FakeCodeCommit {
             &self.bare(repository),
             &["update-ref", "-d", &format!("refs/heads/{branch}")],
         );
+    }
+
+    /// Review of run D1403: someone pushed `commit` to `branch` of `repository`, as `set_branch`, and every open pull request from that
+    /// branch now reports it as its source commit, as CodeCommit does (API reference, PullRequestTarget: the source commit "changes to
+    /// reflect the new tip of the branch").
+    pub fn push_branch(&self, repository: &str, branch: &str, commit: &str) {
+        self.set_branch(repository, branch, commit);
+        let source = format!("refs/heads/{branch}");
+        for (_, info) in self.prs.lock().unwrap().iter_mut() {
+            if info.open && info.repository == repository && info.source_ref == source {
+                info.source_commit = commit.to_string();
+            }
+        }
     }
 
     /// Edits what `GetPullRequest` reports for pull request `id`.

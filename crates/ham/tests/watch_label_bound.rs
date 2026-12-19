@@ -32,11 +32,11 @@ fn api(fake: &Fake) -> Api<HttpsPlane> {
     })
 }
 
-fn opts(json: bool) -> WatchOptions {
+fn opts(json: bool, downloads: &support::Scratch) -> WatchOptions {
     WatchOptions {
         interval: Duration::from_millis(20),
         json,
-        download_dir: Some(support::scratch("watch-label-bound")),
+        download_dir: Some(downloads.to_path_buf()),
     }
 }
 
@@ -187,14 +187,22 @@ async fn only_a_complete_run_with_its_zip_and_no_run_completed_awaits_the_label(
 /// done-when 2: a missing record ends the wait at the bound, and the card says the label is missing.
 #[tokio::test]
 async fn a_label_that_never_comes_ends_the_wait_at_the_bound_and_the_card_says_so() {
+    let downloads = support::scratch("watch-label-bound");
     let fake = Fake::start().await;
     let run = new_run(&fake, "bound missing").await;
     deliver_without_label(&fake, &run);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let began = Instant::now();
-    let done = watch_settled(&api(&fake), &run, &opts(false), BOUND, &mut out, &mut err)
-        .await
-        .unwrap();
+    let done = watch_settled(
+        &api(&fake),
+        &run,
+        &opts(false, &downloads),
+        BOUND,
+        &mut out,
+        &mut err,
+    )
+    .await
+    .unwrap();
     let took = began.elapsed();
     assert!(
         took >= BOUND,
@@ -227,13 +235,14 @@ async fn a_label_that_never_comes_ends_the_wait_at_the_bound_and_the_card_says_s
 /// The bound counts from the moment the run is complete with its zip announced, not from the start of the watch.
 #[tokio::test]
 async fn the_wait_starts_when_the_zip_is_announced() {
+    let downloads = support::scratch("watch-label-bound");
     let fake = Fake::start().await;
     let run = new_run(&fake, "bound starts late").await;
     let (a, r) = (api(&fake), run.clone());
     let watcher = tokio::spawn(async move {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let began = Instant::now();
-        let done = watch_settled(&a, &r, &opts(false), BOUND, &mut out, &mut err)
+        let done = watch_settled(&a, &r, &opts(false, &downloads), BOUND, &mut out, &mut err)
             .await
             .unwrap();
         (began, Instant::now(), done, String::from_utf8(err).unwrap())
@@ -252,6 +261,7 @@ async fn the_wait_starts_when_the_zip_is_announced() {
 /// A label that arrives inside the bound ends the wait at once, with no missing-label note.
 #[tokio::test]
 async fn a_label_inside_the_bound_ends_the_wait_with_no_note() {
+    let downloads = support::scratch("watch-label-bound");
     let fake = Fake::start().await;
     let run = new_run(&fake, "bound label in time").await;
     deliver_without_label(&fake, &run);
@@ -269,7 +279,7 @@ async fn a_label_inside_the_bound_ends_the_wait_with_no_note() {
     let done = watch_settled(
         &api(&fake),
         &run,
-        &opts(false),
+        &opts(false, &downloads),
         Duration::from_secs(20),
         &mut out,
         &mut err,
@@ -294,13 +304,21 @@ async fn a_label_inside_the_bound_ends_the_wait_with_no_note() {
 
 #[tokio::test]
 async fn the_json_watch_without_a_label_says_so_on_stderr_and_has_no_label_member() {
+    let downloads = support::scratch("watch-label-bound");
     let fake = Fake::start().await;
     let run = new_run(&fake, "bound json").await;
     deliver_without_label(&fake, &run);
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    watch_settled(&api(&fake), &run, &opts(true), BOUND, &mut out, &mut err)
-        .await
-        .unwrap();
+    watch_settled(
+        &api(&fake),
+        &run,
+        &opts(true, &downloads),
+        BOUND,
+        &mut out,
+        &mut err,
+    )
+    .await
+    .unwrap();
     let last: Value =
         serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
     assert!(last["run"].get("label").is_none(), "{last}");
@@ -319,6 +337,7 @@ async fn the_json_watch_without_a_label_says_so_on_stderr_and_has_no_label_membe
 /// cycle on every run with the stall (FLK3).
 #[tokio::test]
 async fn failing_reads_during_the_wait_do_not_extend_it() {
+    let downloads = support::scratch("watch-label-bound");
     let fake = Fake::start().await;
     let run = new_run(&fake, "bound faults").await;
     deliver_without_label(&fake, &run);
@@ -330,7 +349,14 @@ async fn failing_reads_during_the_wait_do_not_extend_it() {
     let began = Instant::now();
     let done = tokio::time::timeout(
         WATCH_LIMIT,
-        watch_settled(&api(&fake), &run, &opts(false), BOUND, &mut out, &mut err),
+        watch_settled(
+            &api(&fake),
+            &run,
+            &opts(false, &downloads),
+            BOUND,
+            &mut out,
+            &mut err,
+        ),
     )
     .await
     .expect("the watch ended")
@@ -353,6 +379,7 @@ async fn failing_reads_during_the_wait_do_not_extend_it() {
 /// every read of the events) start with the watch's first line, so no read of the first cycle is slow (FLK3, as above).
 #[tokio::test]
 async fn a_read_that_hangs_during_the_wait_is_cut_at_the_bound() {
+    let downloads = support::scratch("watch-label-bound");
     let fake = Fake::start().await;
     let run = new_run(&fake, "bound hang").await;
     deliver_without_label(&fake, &run);
@@ -367,7 +394,14 @@ async fn a_read_that_hangs_during_the_wait_is_cut_at_the_bound() {
     let began = Instant::now();
     let done = tokio::time::timeout(
         WATCH_LIMIT,
-        watch_settled(&api(&fake), &run, &opts(false), BOUND, &mut out, &mut err),
+        watch_settled(
+            &api(&fake),
+            &run,
+            &opts(false, &downloads),
+            BOUND,
+            &mut out,
+            &mut err,
+        ),
     )
     .await
     .expect("the watch ended")
@@ -399,6 +433,7 @@ async fn a_read_that_hangs_during_the_wait_is_cut_at_the_bound() {
 /// messages that the end asks for is held to the bound of the wait.
 #[tokio::test]
 async fn i1325b_a_read_of_the_messages_that_hangs_during_the_wait_is_cut_at_the_bound() {
+    let downloads = support::scratch("watch-label-bound");
     let fake = Fake::start().await;
     let run = new_run(&fake, "bound messages hang").await;
     deliver_without_label(&fake, &run);
@@ -410,7 +445,14 @@ async fn i1325b_a_read_of_the_messages_that_hangs_during_the_wait_is_cut_at_the_
     let began = Instant::now();
     let done = tokio::time::timeout(
         WATCH_LIMIT,
-        watch_settled(&api(&fake), &run, &opts(false), BOUND, &mut out, &mut err),
+        watch_settled(
+            &api(&fake),
+            &run,
+            &opts(false, &downloads),
+            BOUND,
+            &mut out,
+            &mut err,
+        ),
     )
     .await
     .expect("the watch ended")

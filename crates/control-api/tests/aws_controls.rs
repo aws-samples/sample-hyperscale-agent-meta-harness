@@ -205,6 +205,7 @@ async fn cancel_stops_the_named_execution_and_a_missing_one_is_already_stopped()
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     };
     x.stop(RUN, &format!("cancelled by {OWNER}")).await.unwrap();
     x.stop(RUN, "c").await.unwrap();

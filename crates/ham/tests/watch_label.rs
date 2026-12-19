@@ -30,11 +30,11 @@ fn api(fake: &Fake) -> Api<HttpsPlane> {
     })
 }
 
-fn opts(json: bool) -> WatchOptions {
+fn opts(json: bool, downloads: &support::Scratch) -> WatchOptions {
     WatchOptions {
         interval: Duration::from_millis(20),
         json,
-        download_dir: Some(support::scratch("watch-label")),
+        download_dir: Some(downloads.to_path_buf()),
     }
 }
 
@@ -89,15 +89,22 @@ fn label_after(fake: &Arc<Fake>, run: &str, after: Duration) -> tokio::task::Joi
 /// done-when 1: a stand-in writes `run.completed` 1.5 s after `goal.status`; the final card carries the label.
 #[tokio::test]
 async fn the_final_card_carries_the_label_that_arrives_1_5_s_after_the_zip() {
+    let downloads = support::scratch("watch-label");
     let fake = Fake::start().await;
     let run = new_run(&fake, "label late").await;
     deliver_without_label(&fake, &run);
     let late = label_after(&fake, &run, Duration::from_millis(1500));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let began = Instant::now();
-    let done = watch(&api(&fake), &run, &opts(false), &mut out, &mut err)
-        .await
-        .unwrap();
+    let done = watch(
+        &api(&fake),
+        &run,
+        &opts(false, &downloads),
+        &mut out,
+        &mut err,
+    )
+    .await
+    .unwrap();
     let took = began.elapsed();
     late.await.unwrap();
     let text = String::from_utf8(out).unwrap();
@@ -124,14 +131,21 @@ async fn the_final_card_carries_the_label_that_arrives_1_5_s_after_the_zip() {
 /// The same with `--json`: the last object is read after the label arrives.
 #[tokio::test]
 async fn the_json_watch_carries_the_label_that_arrives_late() {
+    let downloads = support::scratch("watch-label");
     let fake = Fake::start().await;
     let run = new_run(&fake, "label late json").await;
     deliver_without_label(&fake, &run);
     let late = label_after(&fake, &run, Duration::from_millis(1500));
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    watch(&api(&fake), &run, &opts(true), &mut out, &mut err)
-        .await
-        .unwrap();
+    watch(
+        &api(&fake),
+        &run,
+        &opts(true, &downloads),
+        &mut out,
+        &mut err,
+    )
+    .await
+    .unwrap();
     late.await.unwrap();
     let last: Value =
         serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
@@ -144,15 +158,22 @@ async fn the_json_watch_carries_the_label_that_arrives_late() {
 /// A harness-cleared run never gets `run.completed`: the watch does not wait for it (the default bound is 30 s; this ends at once).
 #[tokio::test]
 async fn a_cleared_run_is_not_waited_for() {
+    let downloads = support::scratch("watch-label");
     let fake = Fake::start().await;
     let run = new_run(&fake, "label cleared").await;
     fake.mem
         .harness(&run, EventType::GoalStatus, json!({"status": "cleared"}));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let began = Instant::now();
-    let done = watch(&api(&fake), &run, &opts(false), &mut out, &mut err)
-        .await
-        .unwrap();
+    let done = watch(
+        &api(&fake),
+        &run,
+        &opts(false, &downloads),
+        &mut out,
+        &mut err,
+    )
+    .await
+    .unwrap();
     assert!(
         began.elapsed() < Duration::from_secs(5),
         "{:?}",
@@ -165,6 +186,7 @@ async fn a_cleared_run_is_not_waited_for() {
 /// `run.aborted` is a run that ended without `run.completed` too, even when the goal had reached complete with its zip announced.
 #[tokio::test]
 async fn an_aborted_run_is_not_waited_for() {
+    let downloads = support::scratch("watch-label");
     let fake = Fake::start().await;
     let run = new_run(&fake, "label aborted").await;
     deliver_without_label(&fake, &run);
@@ -176,9 +198,15 @@ async fn an_aborted_run_is_not_waited_for() {
     );
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let began = Instant::now();
-    let done = watch(&api(&fake), &run, &opts(false), &mut out, &mut err)
-        .await
-        .unwrap();
+    let done = watch(
+        &api(&fake),
+        &run,
+        &opts(false, &downloads),
+        &mut out,
+        &mut err,
+    )
+    .await
+    .unwrap();
     assert!(
         began.elapsed() < Duration::from_secs(5),
         "{:?}",
@@ -191,15 +219,22 @@ async fn an_aborted_run_is_not_waited_for() {
 /// A run whose `run.completed` is already written does not wait at all.
 #[tokio::test]
 async fn a_run_that_already_has_its_label_does_not_wait() {
+    let downloads = support::scratch("watch-label");
     let fake = Fake::start().await;
     let run = new_run(&fake, "label there").await;
     fake.mem
         .complete_direct_run(&run, DirectOutcome::ReportedDone, None);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let began = Instant::now();
-    let done = watch(&api(&fake), &run, &opts(false), &mut out, &mut err)
-        .await
-        .unwrap();
+    let done = watch(
+        &api(&fake),
+        &run,
+        &opts(false, &downloads),
+        &mut out,
+        &mut err,
+    )
+    .await
+    .unwrap();
     assert!(
         began.elapsed() < Duration::from_secs(5),
         "{:?}",

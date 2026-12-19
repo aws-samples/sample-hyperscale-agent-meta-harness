@@ -325,6 +325,7 @@ async fn i1304_held_stalled_and_zipless_runs_each_give_their_notice() {
         stale_after: Duration::from_secs(30),
         settle: Duration::from_millis(200),
         max_cycles: Some(40),
+        no_progress_after: None,
     };
     assert_eq!(follow(&api(&fake), &opts, Sink(out.clone())).await, 1);
     let printed: Vec<Value> = String::from_utf8(out.lock().unwrap().clone())

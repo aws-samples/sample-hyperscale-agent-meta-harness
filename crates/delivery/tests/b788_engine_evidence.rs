@@ -42,6 +42,7 @@ fn evidence(engine: Engine, message: Option<&str>) -> DirectEvidence {
         flow: None,
         engine: (engine != Engine::CLINE).then_some(engine),
         delivery_note: None,
+        placed_attachments: Vec::new(),
     }
 }
 

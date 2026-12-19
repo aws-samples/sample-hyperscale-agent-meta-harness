@@ -66,7 +66,8 @@ fn reason(e: DeliveryError) -> String {
         | DeliveryError::Invalid(m)
         | DeliveryError::Refused(m)
         | DeliveryError::AccessDenied(m)
-        | DeliveryError::StillFlagged(m) => m,
+        | DeliveryError::StillFlagged(m)
+        | DeliveryError::Throttled(m) => m,
     }
 }
 
@@ -152,4 +153,31 @@ pub async fn load_downloaded(
         bundle,
         size_bytes,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue 1395 part two, the diff coverage of the reason of a bundle that does not verify: whatever the kind of the error, the problem
+    /// says the error's own words, never the kind's prefix (`invalid input: `, `throttled: `, ...).
+    #[test]
+    fn d1395bfixfixfix_cov_a_bundle_that_does_not_verify_says_the_errors_words_whatever_its_kind() {
+        let said = "git bundle: error: the bundle is cut short";
+        for e in [
+            DeliveryError::Unavailable(said.into()),
+            DeliveryError::Invalid(said.into()),
+            DeliveryError::Refused(said.into()),
+            DeliveryError::AccessDenied(said.into()),
+            DeliveryError::StillFlagged(said.into()),
+            DeliveryError::Throttled(said.into()),
+        ] {
+            let kind = e.error_type();
+            assert_eq!(
+                BundleProblem::Verify { reason: reason(e) }.to_string(),
+                format!("the verified bundle does not verify: {said}"),
+                "{kind}"
+            );
+        }
+    }
 }

@@ -209,6 +209,7 @@ fn follow_up_env(label: &str, config: &str) -> impl Fn(&str) -> Option<String> {
     std::fs::write(ham.join("rules/10-tdd.md"), "Write the test first.\n").unwrap();
     std::fs::write(ham.join("config.toml"), format!("{config}\n")).unwrap();
     let (config_dir, home_dir) = (root.join("config"), root);
+    // The closure owns the guard (`home_dir`): the folder stays while the environment is read.
     move |k: &str| match k {
         "XDG_CONFIG_HOME" => Some(config_dir.display().to_string()),
         "HOME" => Some(home_dir.display().to_string()),
@@ -228,6 +229,7 @@ async fn follow_up(config: &str, label: &str) -> Value {
             head: None,
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )

@@ -3,7 +3,7 @@
 //! agentd saves `snapshot.bundle` (a git bundle of `refs/heads/snapshot`) and then `snapshot.json` under
 //! `runs/<run>/agents/direct/turns/<n>/` while the files change (every 15 seconds by default; a tool call can bring a session's first copy forward, and later copies only
 //! under a longer timer) and once more when the engine has
-//! stopped; the record of that last copy says `"final": true`. This route (owner only, whatever the run's status: a run that ended
+//! stopped; the record of that last copy says `"final": true`. This route (owner only, or a controller of the stage (issue 1396), whatever the run's status: a run that ended
 //! blocked, cleared or with a zip answers like one that works) reads the record (at most 64 KiB) and the first 8 KiB of the bundle,
 //! checks that both name the same commit, and presigns the bundle for fifteen minutes. The answer carries the bundle's size and ETag,
 //! so the client can ask for the object only while it is still the one that was checked.
@@ -22,12 +22,15 @@
 //! * **The copy the run goes on from.** When `next-slice` chose the files read back from session n, the Run item names them
 //!   (`recoveredCopy`). They are the newest copy of the run until a later session saves one of its own, so the plain route answers
 //!   with them while no session after n has a saved copy, and says so (`recovered`, `session`). A read-back object that is gone is
-//!   no refusal: the route answers with the saved copy, as the delivery does.
+//!   no refusal: the route answers with the saved copy, as the delivery does. Issue 864: so is one that was written over after the
+//!   service chose it (the Run item names the version, and another version is current at the key; or the object names another
+//!   commit than the chosen one).
 //! * **The files read back from one session, used or not** (`?readBack=<n>`). The service uses files it read back only when its
 //!   checks leave no doubt; files it did not use stay in the bucket, and this selector is how their owner gets them. It asks for the
 //!   object of exactly that session and needs no word on the Run item.
 //!
-//! Either way the first bytes of the object must name a commit (and, for the chosen copy, the commit the service chose), and the
+//! Either way the first bytes of the object must name a commit (for the chosen copy of the plain route, the commit the service chose;
+//! for `?readBack=<n>` of the chosen session when the Run item stores no version, that commit too, else 422), and the
 //! version that was checked is the one that is signed. `infra` grants the read and the listing of these keys beside the two above.
 //!
 //! A saved copy may leave out what the bundle the run started from holds (`runs/<run>/input/repo.bundle`, the base). The header
@@ -107,13 +110,33 @@ fn read_back_unreadable(run_id: &str, session: u32, why: &str) -> Reply {
     )
 }
 
-/// The answer for the read-back object of `session`: its header is read and must name a commit (`expect`: the commit and, when
-/// the bucket keeps versions, the version the service chose), and the version that was read is the one that is signed. `None`: the
-/// bucket holds no such object. `Some` is the reply, the download or the reason there is none.
+/// What [`read_back`] expects of the object it reads.
+#[derive(Clone, Copy)]
+enum Expect<'a> {
+    /// `?readBack=<n>` of a copy the service did not choose, or chose with a stored version: the object that is there now.
+    Nothing,
+    /// The plain route's chosen copy: the commit and, when the Run item stores one, the version the service chose. Anything else at the
+    /// key is not that copy and is answered like a gone object.
+    Chosen {
+        head: &'a str,
+        version: Option<&'a str>,
+    },
+    /// Issue 864: `?readBack=<n>` of the chosen copy when the Run item stores no version: the commit the service chose, else 422.
+    Commit(&'a str),
+}
+
+/// The answer for the read-back object of `session`: its header is read and must name a commit (and the one `expect` names),
+/// and the version that was read is the one that is signed. `None`: the bucket holds no such object, or (for [`Expect::Chosen`]) not
+/// the chosen one. `Some` is the reply, the download or the reason there is none.
+///
+/// Issue 864: for the plain route's chosen copy, an object whose version is not the one the service chose, or whose header names another
+/// commit, was written over after the read's check. It is not the chosen copy, so it is answered like a gone one (`None`): the caller
+/// serves the newest saved copy when there is one. `?readBack=<n>` keeps answering with the object that is there now when the Run
+/// item stores a version; with none stored, it refuses another commit than the chosen one with 422.
 async fn read_back<S: Store, B: Blobs, E: Execution>(
     run: &RunItem,
     session: u32,
-    expect: Option<(&str, Option<&str>)>,
+    expect: Expect<'_>,
     taken_at: Option<&str>,
     deps: &Deps<S, B, E>,
 ) -> Option<Reply> {
@@ -129,27 +152,34 @@ async fn read_back<S: Store, B: Blobs, E: Execution>(
         Ok(None) => return None,
         Err(e) => return Some(unavailable(&e, "retry")),
     };
+    if let Expect::Chosen {
+        version: Some(chosen),
+        ..
+    } = expect
+        && bundle
+            .version_id
+            .as_deref()
+            .is_some_and(|read| read != chosen)
+    {
+        return None;
+    }
     let head = match bundle_head(&bundle.bytes) {
         Ok(h) => h,
+        // The plain route's chosen copy was a bundle of the chosen commit when the service checked it: an object that is none now was
+        // written over, and is answered like a gone one.
+        Err(_) if matches!(expect, Expect::Chosen { .. }) => return None,
         Err(e) => return Some(read_back_unreadable(run_id, session, &e.to_string())),
     };
-    if let Some((chosen_head, chosen_version)) = expect {
-        if head != chosen_head {
+    match expect {
+        Expect::Chosen { head: chosen, .. } if head != chosen => return None,
+        Expect::Commit(chosen) if head != chosen => {
             return Some(read_back_unreadable(
                 run_id,
                 session,
                 "the object names another commit than the one the service chose",
             ));
         }
-        if let (Some(chosen), Some(read)) = (chosen_version, bundle.version_id.as_deref())
-            && chosen != read
-        {
-            return Some(read_back_unreadable(
-                run_id,
-                session,
-                "the object is another version than the one the service chose",
-            ));
-        }
+        _ => {}
     }
     let Some(etag) = bundle.etag.clone().filter(|t| !t.is_empty()) else {
         return Some(unavailable(
@@ -538,7 +568,7 @@ pub(crate) async fn download_url<S: Store, B: Blobs, E: Execution>(
         }
         Some(id) => Some(id.as_str()),
     };
-    let run = match owned(&deps.store, run_id, caller).await {
+    let run = match owned(&deps.store, run_id, deps.caller(caller)).await {
         Ok(Some(run)) => run,
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, "retry"),
@@ -547,9 +577,16 @@ pub(crate) async fn download_url<S: Store, B: Blobs, E: Execution>(
     if let Some(id) = before {
         return before_refusal(req, &run, id, deps).await;
     }
-    // The files read back from one session, whether the service used them or not.
+    // The files read back from one session, whether the service used them or not. Issue 864: for the session of the chosen copy
+    // when the Run item stores no version, the commit the service chose is expected (a stored version keeps the object of now).
     if let Some(session) = asked {
-        return match read_back(&run, session, None, None, deps).await {
+        let expect = match run.recovered_copy.as_deref() {
+            Some(chosen) if chosen.session == session && chosen.version_id.is_none() => {
+                Expect::Commit(chosen.head_sha.as_str())
+            }
+            _ => Expect::Nothing,
+        };
+        return match read_back(&run, session, expect, None, deps).await {
             Some(reply) => reply,
             None => error(404, "no-read-back", &no_read_back(session)),
         };
@@ -606,11 +643,15 @@ pub(crate) async fn download_url<S: Store, B: Blobs, E: Execution>(
             .as_ref()
             .is_none_or(|(turn, _)| chosen.session >= *turn)
     {
-        // An object that is gone is no refusal: the saved copy below is what there is.
+        // An object that is gone, or that was written over after the service chose it,
+        // is no refusal: the saved copy below is what there is.
         if let Some(reply) = read_back(
             &run,
             chosen.session,
-            Some((chosen.head_sha.as_str(), chosen.version_id.as_deref())),
+            Expect::Chosen {
+                head: chosen.head_sha.as_str(),
+                version: chosen.version_id.as_deref(),
+            },
             Some(chosen.at.as_str()).filter(|t| parse_utc_unix(t).is_some()),
             deps,
         )

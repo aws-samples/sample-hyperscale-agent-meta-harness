@@ -166,6 +166,7 @@ fn follow_up_env(label: &str, engine_file: Option<&str>) -> impl Fn(&str) -> Opt
         std::fs::write(ham.join("engines/cline.toml"), f).unwrap();
     }
     let (config_dir, home_dir) = (root.join("config"), root);
+    // The closure owns the guard (`home_dir`): the folder stays while the environment is read.
     move |k: &str| match k {
         "XDG_CONFIG_HOME" => Some(config_dir.display().to_string()),
         "HOME" => Some(home_dir.display().to_string()),
@@ -188,6 +189,7 @@ async fn follow_up_result(
             head: None,
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )

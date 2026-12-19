@@ -11,7 +11,7 @@ use ham_core::lost_session::{
     CAUSE_NO_HEARTBEAT, CAUSE_NO_RESULT, FROM_COPY, FROM_START, KIND, SessionLost, THEN_END,
     THEN_RESTART,
 };
-use harness_protocol::direct::{MAX_LOST_SLICES, SESSION_LOST_AFTER_S};
+use harness_protocol::direct::SESSION_LOST_AFTER_S;
 use harness_protocol::envelope::{Authority, EventType};
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::target::RunTarget;
@@ -21,6 +21,9 @@ use serde_json::{Value, json};
 use support::fakes::*;
 
 const HEAD: &str = "3333333333333333333333333333333333333333";
+/// The clock at which the run of `started` (8,000 s in total) has too little time left for another session: issue 1402, a lost session
+/// ends the run only then.
+const NO_TIME_LEFT_MS: u64 = T0 + 7_000_000;
 
 async fn call(mem: &Mem, v: Value) -> Value {
     let op: Op = serde_json::from_value(v).unwrap();
@@ -117,7 +120,8 @@ async fn b842_a_session_lost_with_a_copy_is_announced_with_the_session_that_star
     assert_eq!(e.session, 1);
     assert_eq!(e.cause, CAUSE_NO_HEARTBEAT);
     assert_eq!(e.silence_s, SESSION_LOST_AFTER_S);
-    assert_eq!((e.lost_in_a_row, e.limit), (1, MAX_LOST_SLICES));
+    // Issue 1402: a new event names no limit; no count of lost sessions ends a run.
+    assert_eq!((e.lost_in_a_row, e.limit), (1, None));
     assert_eq!(e.then, THEN_RESTART);
     assert_eq!(e.next_session, Some(2));
     assert_eq!(e.from.as_deref(), Some(FROM_COPY));
@@ -177,15 +181,17 @@ async fn b842_a_session_that_ended_without_a_result_for_another_reason_is_not_ca
     assert_eq!(events[0].cause, CAUSE_NO_RESULT);
 }
 
+/// Issue 1402: no count of lost sessions ends a run. The third lost session in a row ends it only when no time is left, and the event
+/// says that no new session starts, without a count.
 #[tokio::test]
-async fn b842_the_lost_session_that_reaches_the_limit_is_announced_as_the_end_of_the_run() {
+async fn b842_the_lost_session_with_no_time_left_is_announced_as_the_end_of_the_run() {
     let mem = started().await;
     mem.put_snapshot_t(1, HEAD);
-    mem.set_now_ms(T0 + 700_000);
+    mem.set_now_ms(NO_TIME_LEFT_MS);
     // Two sessions in a row were lost before this one.
     let prev = LoopState {
         slice: 1,
-        lost: MAX_LOST_SLICES - 1,
+        lost: 2,
         ..LoopState::default()
     };
     let out = next_slice(&mem, missed_heartbeat(), prev).await;
@@ -194,10 +200,13 @@ async fn b842_the_lost_session_that_reaches_the_limit_is_announced_as_the_end_of
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].then, THEN_END);
     assert_eq!(events[0].next_session, None);
-    assert_eq!(events[0].lost_in_a_row, MAX_LOST_SLICES);
+    assert_eq!(events[0].lost_in_a_row, 3);
+    assert_eq!(events[0].limit, None);
+    // Review of issue 1402, finding 2: the event says why no new session starts.
+    assert_eq!(events[0].end_reason.as_deref(), Some("time"));
     assert!(
         events[0].sentence().ends_with(
-            "It was lost session 3 in a row, so the run ends and the service delivers the last saved copy."
+            "The run has no time left for another session, so it ends and the service delivers the last saved copy."
         ),
         "{}",
         events[0].sentence()
@@ -245,9 +254,10 @@ async fn b842_a_session_that_ended_with_a_result_and_a_run_someone_ended_are_not
 
 #[tokio::test]
 async fn b842_the_end_after_lost_sessions_says_whether_there_is_a_copy_to_deliver() {
+    // Issue 1402: the run ends after a lost session only when no time is left; the count of lost sessions in a row before it plays no part.
     let prev = || LoopState {
         slice: 1,
-        lost: MAX_LOST_SLICES - 1,
+        lost: 2,
         ..LoopState::default()
     };
     let word = |mem: &Mem| {
@@ -257,21 +267,21 @@ async fn b842_the_end_after_lost_sessions_says_whether_there_is_a_copy_to_delive
             .map(|(_, v)| v)
             .expect("the service's word")
     };
-    // The session that reached the limit had saved a copy: that is what the run delivers.
+    // The session that ended the run had saved a copy: that is what the run delivers.
     let mem = started().await;
     mem.put_snapshot_t(1, HEAD);
-    mem.set_now_ms(T0 + 700_000);
+    mem.set_now_ms(NO_TIME_LEFT_MS);
     next_slice(&mem, missed_heartbeat(), prev()).await;
     assert_eq!(word(&mem)["delivers"], json!("copy"), "{}", word(&mem));
     // No session of the run saved a copy: nothing is delivered, and the word does not promise a delivery.
     let mem = started().await;
-    mem.set_now_ms(T0 + 700_000);
+    mem.set_now_ms(NO_TIME_LEFT_MS);
     next_slice(&mem, missed_heartbeat(), prev()).await;
     assert_eq!(word(&mem)["delivers"], json!("nothing"), "{}", word(&mem));
     let events = lost_events(&mem);
     assert!(
         events[0].sentence().ends_with(
-            "It was lost session 3 in a row, so the run ends. The run saved no copy of its work, so there is nothing to deliver."
+            "The run has no time left for another session, so it ends. The run saved no copy of its work, so there is nothing to deliver."
         ),
         "{}",
         events[0].sentence()

@@ -317,6 +317,11 @@ pub const DISK_NOTE_FALLBACK: &str = "The run said its workspace folder is large
 pub const COMPACTION: &str = "compaction";
 /// What a [`COMPACTION`] notice reads when the event carries no sentence.
 pub const COMPACTION_FALLBACK: &str = "The run said the conversation was compacted.";
+/// Issue 603: the reason of the worker's notice that the user's engine file switched the harness tools off for the run
+/// (`agentd::direct::tools`, `TOOLS_OFF_REASON`): one event at the start of the run.
+pub const TOOLS_OFF: &str = "tools_off";
+/// What a [`TOOLS_OFF`] notice reads when the event carries no sentence.
+pub const TOOLS_OFF_FALLBACK: &str = "Harness tools off: you switched them off for this run.";
 /// Issue 277: the reason word of the worker's notice that it restarted a dead engine and the engine loaded its saved conversation.
 pub const SESSION_LOADED: &str = "session_loaded";
 /// What a [`SESSION_LOADED`] notice reads when the event carries no sentence.
@@ -503,14 +508,35 @@ pub fn is_memory_notice(e: &Envelope) -> bool {
         )
 }
 
-/// The first words of the worker's sentence for a request to end whose copy could not be saved (`agentd::direct`,
-/// `STOP_COPY_NOT_SAVED`: "The session was asked to end, and a copy of the work could not be saved."). The worker says nothing else
-/// about a request to end, so these words are how the client knows of one; a test holds them to the worker's source.
+/// The worker says a request to end in one of these two notices; the client knows the first one among the copy notices by these words
+/// ([`is_end_request`]) and the second one by its reason ([`is_stop_work_saved`]). A test holds the words to the worker's source.
 pub const END_REQUEST_WORDS: &str = "The session was asked to end";
 
-/// Whether the text of a notice about a copy ([`is_copy_notice`]) is the worker's word that its session was asked to end.
+/// Whether the text of a notice about a copy ([`is_copy_notice`]) is the worker's word that its session was asked to end and that the copy
+/// of that request could not be saved. The notice of a request whose work is kept is no copy notice ([`is_stop_work_saved`]).
 pub fn is_end_request(text: &str) -> bool {
     text.starts_with(END_REQUEST_WORDS)
+}
+
+/// Issue 864, point N3: the reason word of the worker's notice that its session was asked to end and that the work as it was then is kept:
+/// the copy of the request was stored, or the work had not changed since the session's last copy or its start
+/// (`agentd::direct::STOP_WORK_SAVED_REASON`; a test holds the word to the worker's source). In the worker the same name,
+/// `agentd::direct::STOP_WORK_SAVED`, is the sentence. It carries the time of the request (`askedAt`) and comes after the event of the
+/// copy it stored.
+pub const STOP_WORK_SAVED: &str = "stop_work_saved";
+/// What a [`STOP_WORK_SAVED`] notice reads when the event carries no sentence.
+pub const STOP_WORK_SAVED_FALLBACK: &str =
+    "The session was asked to end, and the work as it was then is kept.";
+
+/// Issue 864, point N3: whether `e` is the worker's notice [`STOP_WORK_SAVED`]: a `turn.progress` event of kind `notify` with that reason.
+/// It is no notice about trouble with a copy, so the view keeps it out of `RunView::copy_notices`.
+pub fn is_stop_work_saved(e: &Envelope) -> bool {
+    e.event_type == EventType::TurnProgress
+        && matches!(
+            &e.payload,
+            Payload::Inline { value }
+                if string(value, "kind") == Some("notify") && string(value, "reason") == Some(STOP_WORK_SAVED)
+        )
 }
 
 fn notify(v: &Value) -> String {
@@ -530,6 +556,8 @@ fn notify(v: &Value) -> String {
             Some(detail) => detail,
             None => "A copy of the work could not be saved.".to_string(),
         },
+        // Issue 864, point N3: the worker's own sentence about a request to end whose work is kept; the reason word is not printed.
+        STOP_WORK_SAVED => own_detail(v, STOP_WORK_SAVED_FALLBACK),
         // The worker's own sentence about the command time limit of a run on the second engine (not placed, not confirmed, not
         // applied to a command). The run goes on in each case.
         "command_limit" => match string(v, "detail")
@@ -545,8 +573,12 @@ fn notify(v: &Value) -> String {
         crate::storage_notice::REASON => crate::storage_notice::first_line_of(v)
             .unwrap_or_else(|| own_detail(v, "The session's storage refused a write.")),
         // The stop on an engine error that names a disk carries the worker's whole sentence; the reason word is a wire
-        // word and says "full" also when the storage only refused writes, so it is not printed.
-        "disk_full" => own_detail(v, "The run stopped on a disk error."),
+        // word and says "full" also when the storage only refused writes, so it is not printed. Issue 938: the worker sends the stop's
+        // own word `disk_stop`; an older worker sends `disk_full`, which the stop's question keeps.
+        harness_protocol::planned::DISK_STOP_NOTICE_REASON
+        | harness_protocol::planned::DISK_FULL_REASON => {
+            own_detail(v, "The run stopped on a disk error.")
+        }
         // The worker's own sentence about a disk of its session that is running low. The sentence names the disk and its
         // numbers, so the reason word is not printed in front of it.
         DISK_LOW => own_detail(v, DISK_LOW_FALLBACK),
@@ -554,6 +586,8 @@ fn notify(v: &Value) -> String {
         DISK_NOTE => own_detail(v, DISK_NOTE_FALLBACK),
         // Issue 1289: the worker's own sentence about a compaction of the conversation; it names the engine and the counts.
         COMPACTION => own_detail(v, COMPACTION_FALLBACK),
+        // Issue 603: the worker's own sentence that the engine file switched the harness tools off for this run.
+        TOOLS_OFF => own_detail(v, TOOLS_OFF_FALLBACK),
         // Issue 277: the worker's own sentence about a dead engine it started again and that loaded its saved conversation.
         SESSION_LOADED => own_detail(v, SESSION_LOADED_FALLBACK),
         // Issue 967: the worker's own sentence about a failed command that named no space left while its test write after it worked.
@@ -763,6 +797,68 @@ fn goal_loop(v: &Value, engine: &crate::engines::Engine) -> (NoticeKind, String)
     }
 }
 
+/// The first 12 characters of a head, as the check lines name it; the whole value when it is shorter.
+fn sha12(sha: &str) -> String {
+    sha.chars().take(12).collect()
+}
+
+/// Whole minutes of a wait in seconds, at least 1 for a wait of less than a minute.
+fn wait_minutes(v: &Value) -> u64 {
+    number(v, "waitS").map_or(0, |s| s.div_ceil(60).max(1))
+}
+
+/// Issue 1354: the hold at the run's last seal (`kind: check-wait`): how long it waits, for which head, in which copy, and what the owner does.
+fn check_wait(v: &Value, run: &str) -> String {
+    format!(
+        "Waiting up to {} min for a check result on head {} (copy {}): ham pull {run} --snapshot, then ham say {run} \"<text>\" --check-result <file>",
+        wait_minutes(v),
+        sha12(string(v, "headSha").unwrap_or("")),
+        number(v, "copy").unwrap_or(0),
+    )
+}
+
+/// Issue 1354: what the run did with a check result (`kind: check-result`), by its `taken` word; a word this client does not know names the
+/// result alone.
+fn check_result(v: &Value) -> String {
+    let taken = string(v, "taken").unwrap_or("");
+    if taken == "no-result" {
+        return format!(
+            "No check result arrived within {} min; the run delivers without one",
+            wait_minutes(v)
+        );
+    }
+    let head = sha12(string(v, "headSha").unwrap_or(""));
+    let lead = format!(
+        "Check result of round {} on {head}: {}",
+        clean(string(v, "roundId").unwrap_or("")),
+        clean(string(v, "outcome").unwrap_or(""))
+    );
+    match taken {
+        "released" => format!("{lead}; delivery goes ahead"),
+        "returned-to-work" => format!("{lead}; back to work"),
+        // A pass while no hold is open (`hold` 0: a run without `--check-wait`, or before its first hold) waits on no head.
+        "stale" if number(v, "hold") == Some(0) => {
+            format!("{lead}; the run holds for no check; nothing changes")
+        }
+        "stale" => format!("{lead}, for head {head}, not the head the run waits on"),
+        "feedback" => format!("{lead}, sent to the engine as feedback"),
+        _ => lead,
+    }
+}
+
+/// Issue 1354: the line of the delivered record's check (`DirectSummary.check`): the result for the delivered head, or that none came. It says
+/// what the owner's round reported, never that the harness checked anything.
+pub fn check_summary_line(c: &harness_protocol::direct::DirectCheck) -> String {
+    use harness_protocol::direct::DirectCheckState;
+    let head = sha12(&c.head_sha);
+    let round = c.round_id.as_deref().map(clean).unwrap_or_default();
+    match c.state {
+        DirectCheckState::Passed => format!("Check result: passed on {head} (round {round})"),
+        DirectCheckState::Failed => format!("Check result: failed on {head} (round {round})"),
+        DirectCheckState::None => format!("Check result: none for {head}"),
+    }
+}
+
 /// `1 search`, `3 searches`: the noun after a count.
 fn counted(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -830,6 +926,10 @@ fn progress_notice(v: &Value, engine: &crate::engines::Engine) -> Option<(Notice
             NoticeKind::NewSession,
             own_text(v, "Restarted from the work tree."),
         ),
+        harness_protocol::direct::PROGRESS_CHECK_WAIT => {
+            (NoticeKind::Notify, check_wait(v, "<runId>"))
+        }
+        harness_protocol::direct::PROGRESS_CHECK_RESULT => (NoticeKind::Notify, check_result(v)),
         other => (
             NoticeKind::Other,
             format!("Event {}", cut(&clean(other), 60)),
@@ -874,6 +974,12 @@ pub fn notice_of_for(e: &Envelope, engine: &crate::engines::Engine) -> Option<No
     };
     let (kind, text) = match e.event_type {
         EventType::PermissionRequested => (NoticeKind::Permission, permission(value)),
+        // Issue 1354: the hold's line names the run, which only the envelope holds.
+        EventType::TurnProgress
+            if string(value, "kind") == Some(harness_protocol::direct::PROGRESS_CHECK_WAIT) =>
+        {
+            (NoticeKind::Notify, check_wait(value, &clean(&e.run_id)))
+        }
         EventType::TurnProgress => progress_notice(value, engine)?,
         _ => return None,
     };
@@ -889,11 +995,13 @@ pub fn notice_of_for(e: &Envelope, engine: &crate::engines::Engine) -> Option<No
 /// (`DirectReview::goal_checks_sentence`, 230 characters, which names no count) on the run screen, which wraps the block.
 pub const REVIEW_DELIVERED_MAX_CHARS: usize = 2 * NOTICE_MAX_CHARS;
 
-/// The bound of a notice's text: [`NOTICE_MAX_CHARS`], and [`REVIEW_DELIVERED_MAX_CHARS`] for the review round's `delivered` notice.
+/// The bound of a notice's text: [`NOTICE_MAX_CHARS`], and [`REVIEW_DELIVERED_MAX_CHARS`] for the review round's `delivered` notice and
+/// (issue 1354) for the hold's line, which names the run twice and the two commands to type.
 fn notice_bound(t: EventType, v: &Value) -> usize {
     if t == EventType::TurnProgress
-        && string(v, "kind") == Some("review-round")
-        && string(v, "phase") == Some("delivered")
+        && (string(v, "kind") == Some(harness_protocol::direct::PROGRESS_CHECK_WAIT)
+            || (string(v, "kind") == Some("review-round")
+                && string(v, "phase") == Some("delivered")))
     {
         REVIEW_DELIVERED_MAX_CHARS
     } else {

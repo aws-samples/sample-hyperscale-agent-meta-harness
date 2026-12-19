@@ -65,7 +65,7 @@ fn source(root: &Path, version: &str) -> (PathBuf, String) {
 }
 
 /// A home whose config names the stand-in, the profile `stage-two` and the Region, with this build's `ham` in `<root>/my clients/bin`.
-fn home(fake: &Fake, label: &str, repo: &Path) -> (PathBuf, PathBuf) {
+fn home(fake: &Fake, label: &str, repo: &Path) -> (support::Scratch, PathBuf) {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join("config/ham")).unwrap();
     std::fs::create_dir_all(root.join("downloads")).unwrap();

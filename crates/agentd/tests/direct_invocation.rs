@@ -549,7 +549,7 @@ async fn a_provider_error_with_the_root_volume_short_ends_the_run_naming_the_dis
     let progress = d.events_of(EventType::TurnProgress);
     let named: Vec<&serde_json::Value> = progress
         .iter()
-        .filter(|v| v["kind"] == "notify" && v["reason"] == "disk_full")
+        .filter(|v| v["kind"] == "notify" && v["reason"] == "disk_stop")
         .collect();
     assert_eq!(named.len(), 1, "{progress:?}");
     assert!(

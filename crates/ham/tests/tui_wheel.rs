@@ -28,13 +28,19 @@ const RUNS: [&str; 3] = [
 
 fn summary(id: &str) -> RunSummary {
     RunSummary {
+        pause: None,
+        acting_principal_arn: None,
         required_base_sha: None,
+        start_inputs: None,
+        delivery_problem: None,
         start_tags: Vec::new(),
         schedule: None,
         scheduled_from: None,
         external_ref: None,
+        usage: None,
         base_ref: None,
         session_silent_since: None,
+        progress: None,
         start_when: None,
         update_wait_since: None,
         engine: None,
@@ -163,7 +169,7 @@ async fn wheel_reports_through_the_event_loop_move_the_selection() {
     ham::tui::event_loop(
         &mut term,
         api,
-        dir,
+        dir.clone(),
         app,
         vec![],
         rx,

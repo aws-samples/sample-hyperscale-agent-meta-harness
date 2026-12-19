@@ -98,6 +98,19 @@ const SLICE_1_81: &[&str] = &[
     "secretFindingsLeftOut",
     "sessionsBefore",
 ];
+/// 1.90.0 (issue 1339): `reportOnly`, the session whose only work is the clean-checkout test report of the head it restores, and
+/// `reportSessionOk`, the run has time for such a session after this one.
+const SLICE_1_90: &[&str] = &[
+    "baseSha",
+    "brief",
+    "last",
+    "reportOnly",
+    "reportSessionOk",
+    "restoreHead",
+    "secretFindings",
+    "secretFindingsLeftOut",
+    "sessionsBefore",
+];
 /// The members of the stored request every row reads: those of 1.76.0.
 const REQUEST_1_76: &[&str] = &[
     "attachments",
@@ -546,9 +559,101 @@ const REQUEST_1_89: &[&str] = &[
     "uploads",
     "watchSession",
 ];
+/// 1.90.0: `commandWindowS`, a run's own command window, `allowAttachedSecrets`, a run that goes on when
+/// the scan of its attached files finds a secret shape, `testAccount`, a run's ask for the stage's test-account access, and `checkWaitS`, the
+/// most seconds a run waits at its last seal for one check result.
+const REQUEST_1_90: &[&str] = &[
+    "allowAttachedSecrets",
+    "allowedModels",
+    "attachments",
+    "baseRef",
+    "build",
+    "checkWaitS",
+    "commandWindowS",
+    "compute",
+    "contentFilterLowerEffort",
+    "contentFilterOtherVendor",
+    "contentFilterSwitch",
+    "continueFrom",
+    "deliveryNote",
+    "deliveryWorkflowFiles",
+    "engine",
+    "engineConfig",
+    "externalRef",
+    "fetchBranches",
+    "goal",
+    "idleTimeoutRetries",
+    "inputWaitS",
+    "keepUploads",
+    "limits",
+    "maxRunS",
+    "memoryGuard",
+    "model",
+    "nudge",
+    "prIntoBase",
+    "prompt",
+    "providerSharing",
+    "providerSilenceS",
+    "readRepos",
+    "recoverAfterStop",
+    "removeEarlierRecords",
+    "reportStepS",
+    "reportTests",
+    "requiredBaseSha",
+    "research",
+    "review",
+    "rules",
+    "schedule",
+    "secretRepair",
+    "skills",
+    "snapshotEveryS",
+    "startWhen",
+    "tags",
+    "target",
+    "testAccount",
+    "testCommand",
+    "thirdParty",
+    "uploads",
+    "watchSession",
+];
+/// 1.90.0 (issue 1354): `checkWaitS`, which run-session copies from the stored request.
+const INVOCATION_1_90: &[&str] = &[
+    "agentId",
+    "checkWaitS",
+    "contentFilterChain",
+    "credentials",
+    "delivery",
+    "engine",
+    "failover",
+    "inputWaitS",
+    "internalApiUrl",
+    "kind",
+    "model",
+    "nonce",
+    "packagesToken",
+    "packagesTokenExpiresAt",
+    "providerSilenceS",
+    "region",
+    "repo",
+    "request",
+    "runId",
+    "runtimeSessionId",
+    "slice",
+    "snapshotEveryS",
+    "timeoutS",
+    "turn",
+];
 const CONTROLS: &[&str] = &[
     crate::messages::MESSAGE_NEXT_CONTROL,
     crate::messages::MESSAGE_NOW_CONTROL,
+];
+/// 1.90.0 (issues 1393 and 1354): agentd takes a message that brings in a branch of the run's own repository (`message.fetch-branch`), and a
+/// message that carries a check result as one (`message.check`).
+const CONTROLS_1_90: &[&str] = &[
+    crate::messages::MESSAGE_NEXT_CONTROL,
+    crate::messages::MESSAGE_NOW_CONTROL,
+    crate::messages::MESSAGE_FETCH_BRANCH_CONTROL,
+    crate::messages::MESSAGE_CHECK_CONTROL,
 ];
 const FEATURES: &[&str] = &[crate::transcript::TRANSCRIPT_FEATURE];
 
@@ -566,12 +671,22 @@ const fn row_with(
     slice: &'static [&'static str],
     request: &'static [&'static str],
 ) -> Row {
+    row_controls(protocol, invocation, slice, request, CONTROLS)
+}
+
+const fn row_controls(
+    protocol: &'static str,
+    invocation: &'static [&'static str],
+    slice: &'static [&'static str],
+    request: &'static [&'static str],
+    controls: &'static [&'static str],
+) -> Row {
     Row {
         protocol,
         invocation,
         slice,
         request,
-        controls: CONTROLS,
+        controls,
         features: FEATURES,
         output_pins: true,
     }
@@ -601,6 +716,21 @@ pub const ROWS: &[Row] = &[
     // 1.89.0 (issue 1365): the start member `requiredBaseSha`, the commit a run must start from; the repo-gateway and run-session read it,
     // and no invocation or slice member changes, so the invocation and the slice are those of 1.88.0.
     row_with("1.89.0", INVOCATION_1_85, SLICE_1_81, REQUEST_1_89),
+    // 1.90.0 (issues 1336, 1393, 1378, 439, 616, 431 and 54): the start-check rule `base-ref` is no member of a type the image reads, and the invocation and the
+    // slice are those of 1.89.0; the request gains the start member `commandWindowS`, and its agentd takes a message that brings in a branch (issue 1393).
+    // `startInputs` of the summary and the Run item (issue 1399) is read by no worker; issue 1402 makes a lost session no stop rule, and the pause of issue 1420 is
+    // a member of the Run item and the summary only; `actingPrincipalArn` of issue 1396 is a member of the run summary, the Run item, the cancel record and the
+    // message view. The slice gains `reportOnly` and `reportSessionOk` (issue 1339, `SLICE_1_90`); the turn-complete member `reportOwed` is read by no image. The
+    // request gains `allowAttachedSecrets` (issue 1400), which agentd reads when it scans the attached files before the engine starts. The live token use of an open
+    // turn (issue 1335) is a member of the heartbeat, the Turn item, the run summary and the cost row only. A person's decision on a run's risk report is read by no
+    // worker. The summary member `progress` of issue 1350 is written by control-api and read by `ham`, no worker. The start member `checkWaitS` of issue 1354 is in
+    // `REQUEST_1_90`, and run-session copies it into the invocation's member of the same name (`INVOCATION_1_90`); the control `message.check` is in
+    // `CONTROLS_1_90`; the message's `check`, the outcome `check-taken` and the summary's `check` are no member of the strict types. `deliveryProblem` of issue 1413
+    // is a member of the Run item, the run summary and `delivery.ready`, no member of the strict types.
+    Row {
+        controls: CONTROLS_1_90,
+        ..row_with("1.90.0", INVOCATION_1_90, SLICE_1_90, REQUEST_1_90)
+    },
 ];
 
 /// The row of `protocol`; `None` for a version the table does not hold (older than [`OLDEST`], or newer than this build).

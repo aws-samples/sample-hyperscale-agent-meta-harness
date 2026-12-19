@@ -46,6 +46,7 @@ fn world(allowed: &[&str], rule: &str) -> World {
         gitleaks_bin: common_gitleaks_bin(),
         clock: || AT,
         repo_names: RepoNames::parse(rule).unwrap(),
+        throttle: Default::default(),
     };
     World {
         _tmp: tmp,

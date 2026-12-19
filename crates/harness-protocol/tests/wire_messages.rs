@@ -48,7 +48,9 @@ fn assert_bytes_round_trip<T: Serialize + for<'de> Deserialize<'de>>(name: &str)
 
 fn request(text: &str) -> SendMessageRequest {
     SendMessageRequest {
+        check: None,
         model: None,
+        fetch_branch: None,
         message_id: MSG.into(),
         text: text.into(),
         mode: MessageMode::Next,
@@ -59,7 +61,7 @@ fn request(text: &str) -> SendMessageRequest {
 #[test]
 fn the_protocol_is_1_38_0() {
     // The message routes, the research route and the stored conversation share the one version of the release.
-    assert_eq!(PROTOCOL_VERSION, "1.89.0");
+    assert_eq!(PROTOCOL_VERSION, "1.90.0");
 }
 
 #[test]
@@ -549,6 +551,7 @@ fn the_routes_are_listed_with_their_operation_ids() {
 #[test]
 fn a_claimed_message_carries_its_text_and_an_outcome_carries_no_state_word_the_agent_may_not_set() {
     let c = ClaimedMessage {
+        check: None,
         message_id: MSG.into(),
         seq: 1,
         mode: MessageMode::Next,
@@ -556,6 +559,8 @@ fn a_claimed_message_carries_its_text_and_an_outcome_carries_no_state_word_the_a
         attempt: 3,
         text: "hello".into(),
         accepted_at: "2026-10-16T14:00:00Z".into(),
+        fetch_branch: None,
+        fetch_stage: None,
     };
     assert_eq!(serde_json::to_value(&c).unwrap()["text"], "hello");
     assert_eq!(serde_json::to_value(&c).unwrap()["attempt"], 3);

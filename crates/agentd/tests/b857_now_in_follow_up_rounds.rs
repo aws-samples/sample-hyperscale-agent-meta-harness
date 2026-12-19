@@ -651,3 +651,44 @@ fn the_engine_queued_the_message_before(r: &Ran) {
         r.w.d.prompts_received()
     );
 }
+
+/// The `session/prompt` requests the fake engine received, each as the texts of its blocks, in order.
+fn prompt_blocks(w: &World) -> Vec<Vec<String>> {
+    w.d.fake_engine_log()
+        .lines()
+        .filter_map(|l| l.strip_prefix("in "))
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["method"] == "session/prompt")
+        .map(|v| {
+            v["params"]["prompt"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| b["text"].as_str().map(String::from))
+                .collect()
+        })
+        .collect()
+}
+
+/// The review of the queued-runs count, the identity read on the wire: the message's prompt to the engine that works by itself carries the
+/// mark of the message as a second text block after its text, and only that prompt: the task, and the second send to the idle engine (whose
+/// answer comes after its run), go out as one block, as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn d1410id_only_the_prompt_to_a_busy_engine_carries_the_mark_of_its_message() {
+    let r = message_in(LAST_ROUND, Mode::Next, At::LaterAsk).await;
+    let log = r.w.log();
+    // TRIGGER PRESENT: the message went out while the engine worked by itself, and again to the idle engine.
+    assert!(
+        log.contains("prompt queued during a round") && log.contains("prompt runs on a dead loop"),
+        "{log}"
+    );
+    assert_eq!(
+        prompt_blocks(&r.w),
+        [
+            vec![direct_support::PROMPT.to_string()],
+            vec![TEXT.to_string(), "[harness message m1]".to_string()],
+            vec![TEXT.to_string()]
+        ],
+        "{log}"
+    );
+}

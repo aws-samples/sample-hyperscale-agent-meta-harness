@@ -51,6 +51,7 @@ fn world() -> World {
         gitleaks_bin: common_gitleaks_bin(),
         clock: || AT,
         repo_names: Default::default(),
+        throttle: Default::default(),
     };
     World {
         _tmp: tmp,
@@ -248,18 +249,19 @@ async fn i1347_a_flattened_follow_up_pushes_its_branch_at_the_export_and_opens_i
     let (pr, info) = &prs[0];
     assert_eq!(pr.source_ref, format!("refs/heads/harness/{RUN}"));
     assert_eq!(info.source_commit, d.export);
-    // follow_up::decide: the earlier run's branch still holds the commit it delivered, so the pull request targets that branch and
-    // lists the changes from that commit.
-    assert_eq!(pr.destination_ref, format!("refs/heads/harness/{OLD}"));
-    assert_eq!(info.destination_commit, d.old_head);
+    // follow_up::decide: the earlier run's branch still holds the commit it delivered and its work is not merged, so the pull request
+    // targets the destination of the earlier pull request (issue 1403) and lists the changes from main.
+    assert_eq!(pr.destination_ref, "refs/heads/main");
+    assert_eq!(info.destination_commit, d.base);
     assert_eq!(out.head_sha, d.export);
     assert_eq!(
         opened(&out),
         &FollowUpOpened {
-            destination_ref: format!("refs/heads/harness/{OLD}"),
+            destination_ref: "refs/heads/main".into(),
             aim: Aim::OldBranch,
             old_pull_request_id: Some("1".into()),
             old_pull_request_linked: true,
+            old_pull_request_closed: true,
         }
     );
 }
@@ -302,7 +304,7 @@ async fn i1347_a_retry_of_a_flattened_follow_up_answers_the_same_pull_request_an
             .expect("the follow-up record is written");
     assert_eq!(rec.head_sha, d.export, "the record names the export commit");
     assert_eq!(rec.recorded_head, d.old_head);
-    assert_eq!(rec.destination_ref, format!("refs/heads/harness/{OLD}"));
+    assert_eq!(rec.destination_ref, "refs/heads/main");
     assert_eq!(rec.aim, Aim::OldBranch);
     assert_eq!(
         refs(&bare(&w)).get(&format!("refs/heads/harness/{RUN}")),

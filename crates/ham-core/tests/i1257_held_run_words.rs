@@ -10,6 +10,8 @@ use harness_protocol::messages::{MessageMode, MessageState, MessageView};
 
 fn view(state: MessageState, mode: MessageMode, epoch: Option<&str>, epoch_no: u32) -> MessageView {
     MessageView {
+        acting_principal_arn: None,
+        check: None,
         message_id: "01M5A2R7K3C9XJ4D8E6FQ0WT1N".into(),
         seq: 1,
         mode,
@@ -25,6 +27,7 @@ fn view(state: MessageState, mode: MessageMode, epoch: Option<&str>, epoch_no: u
         accepted_at: "2026-12-09T14:40:00Z".into(),
         updated_at: "2026-12-09T14:40:00Z".into(),
         history: Vec::new(),
+        fetch_stage: None,
     }
 }
 

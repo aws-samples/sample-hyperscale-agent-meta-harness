@@ -19,11 +19,11 @@
 
 use crate::bundle::load_verified;
 use crate::checks::{
-    BUILD_FILE, COMMENT_MAX_CHARS, DESTINATION_BRANCH, DESTINATION_REF, HarnessRef, NO_CHECK_NOTE,
-    NOT_MAIN_NOTE, PR_DESCRIPTION_MAX_CHARS, PRCHECK_RULE, check_allowlisted, check_comment,
-    check_head_sha, check_new_repo_name, check_pr_text, check_repository_arn, codecommit_name_in,
-    harness_ref, is_build_file, normalize_base_ref, pr_console_url, prcheck_rule_content,
-    pull_request_id_in, push_ref,
+    BUILD_FILE, COMMENT_MAX_CHARS, DESTINATION_BRANCH, DESTINATION_REF, HARNESS_REF_PREFIX,
+    HarnessRef, NO_CHECK_NOTE, NOT_MAIN_NOTE, PR_DESCRIPTION_MAX_CHARS, PRCHECK_RULE,
+    check_allowlisted, check_comment, check_head_sha, check_new_repo_name, check_pr_text,
+    check_repository_arn, codecommit_name_in, harness_ref, is_build_file, normalize_base_ref,
+    pr_console_url, prcheck_rule_content, pull_request_id_in, push_ref,
 };
 use crate::credential::rfc3339;
 use crate::end_commit::EndCommit;
@@ -31,12 +31,14 @@ use crate::error::DeliveryError;
 use crate::files::{scratch, sha256_file};
 use crate::follow_up::{
     Aim, Facts, FollowUp, FollowUpIntent, FollowUpOpened, Landed, Plan, decide,
-    intent_destination_gone, intent_mismatch, link_note, retry_moved_branch_conflict,
-    squash_description, target_note,
+    intent_destination_gone, intent_mismatch, link_note, link_note_moved,
+    retry_moved_branch_conflict, squash_description, target_note,
 };
 use crate::git::{Git, Remote};
+use crate::git_tries::within_operation;
 use crate::ports::{Allowlist, Blobs, FollowUpIntents, PutMeta};
 use crate::repo_names::RepoNames;
+use crate::throttle;
 use harness_protocol::direct::{
     ReadRepo, check_fetch_base, check_fetch_run, check_read_repos, clone_base, fetch_branch_name,
     fetch_ref, read_branch, required_base_sha_ok, tip_differs_sentence,
@@ -108,6 +110,8 @@ pub struct PullRequestInfo {
     pub merge_base: String,
     /// `mergeMetadata.isMerged`: the pull request was merged, with any strategy.
     pub merged: bool,
+    /// Issue 1403: `pullRequestStatus` is `OPEN` (a merged or closed pull request reads `CLOSED`).
+    pub open: bool,
     /// `(name, content)` of every approval rule.
     pub approval_rules: Vec<(String, String)>,
 }
@@ -163,6 +167,12 @@ pub trait CodeCommit: Send + Sync {
     fn post_comment(
         &self,
         c: &NewComment,
+    ) -> impl Future<Output = Result<(), DeliveryError>> + Send;
+    /// Issue 1403: `UpdatePullRequestStatus` to `CLOSED`, the only status change the harness makes (the parent of a follow-up, after
+    /// the follow-up's pull request links to it). CodeCommit refuses it for good (`Invalid`) for a pull request that is no longer open.
+    fn close_pull_request(
+        &self,
+        pull_request_id: &str,
     ) -> impl Future<Output = Result<(), DeliveryError>> + Send;
 }
 
@@ -382,6 +392,77 @@ pub enum GatewayRequest {
     Stage(StageRequest),
     NewRepo(NewRepoRequest),
     PushPr(PushPrRequest),
+    /// Issue 1336: control-api's start check asks whether a base branch exists; read only.
+    BaseExists(BaseExistsRequest),
+    /// Issue 1393: control-api stages the branch a message brings in for a running session.
+    FetchBranch(FetchBranchRequest),
+    /// Protocol 1.90.0 (issue 1393): the same stage, off the request path: control-api invokes it asynchronously and the
+    /// gateway writes the bundle, or the failure text, at the message's key.
+    StageMessageBranch(StageMessageBranchRequest),
+}
+
+/// Protocol 1.90.0 (issue 1393, operation `stage-message-branch`): the branch of a message, staged within the gateway's own
+/// 900 s after control-api answered. `baseSha` is the commit the session's clone holds (the run's staged base); the bundle leaves out what it
+/// reaches when the repository holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StageMessageBranchRequest {
+    pub run_id: String,
+    pub message_id: String,
+    pub target: RepoTarget,
+    pub branch: String,
+    #[serde(default)]
+    pub base_sha: Option<String>,
+}
+
+/// Protocol 1.90.0 (issue 1393): what `stage-message-branch` wrote at the message's key: the bundle (`staged`), or the
+/// failure text (`failed` with its reason).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageStageOutput {
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Issue 1393 (operation `fetch-branch`): the branch of the run's own `cc:` repository that a message (`ham say <runId> '<text>'
+/// --fetch-branch <branch>`) brings into a running session. The target gets the checks of every operation before the read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FetchBranchRequest {
+    pub run_id: String,
+    pub message_id: String,
+    pub target: RepoTarget,
+    /// The branch as the user wrote it (`direct::fetch_branch_name`).
+    pub branch: String,
+}
+
+/// Issue 1336 (operation `base-exists`): the question of control-api's start check, whether `refs/heads/<baseRef>` exists in the `cc:`
+/// repository. The target gets the checks of every operation (the repository-name rule, the allowlist, the repository's ARN) before the read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BaseExistsRequest {
+    pub target: RepoTarget,
+    pub base_ref: String,
+}
+
+/// Issue 1336: the answer of `base-exists`. `message` is the sentence the stage step gives a branch that is not there (`baseRef <ref> does
+/// not exist in cc:<name>`); left out when the branch exists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseExistsOutput {
+    pub exists: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// The sentence of a base branch that the repository does not hold: the stage step's and the start check's (issue 1336).
+pub fn missing_base_sentence(base_ref: &str, name: &str) -> String {
+    format!("baseRef {base_ref} does not exist in cc:{name}")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -524,6 +605,11 @@ pub struct PushPrOutput {
     /// Only for a follow-up run: where the pull request points and whether the old one links back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow_up: Option<FollowUpOpened>,
+    /// Review of issue 1403: only for a follow-up whose old pull request was left open because commits were pushed to the old
+    /// run's branch after that run delivered: the source commit `GetPullRequest` reports for the old pull request, which is not the
+    /// delivered head ([`moved_tip`]). Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_branch_moved_to: Option<String>,
     /// Issue 1226 (F2): what the scan of the description and the comments left out (the count of the places and their fields, never a
     /// value); absent when nothing was. The run machine hands the answer to `finalize`, which says it in `run.completed`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -623,6 +709,9 @@ pub struct Gateway<C, A, B, R> {
     pub clock: fn() -> u64,
     /// The stage's repository-name rule (`HAMH_REPO_NAMES`; default `hamh-e2e-*`): a target must be covered by it, besides being on the allowlist.
     pub repo_names: RepoNames,
+    /// Issue 1413: the tries of a throttled CreatePullRequest inside one `push-pr` call (`HAMH_DELIVERY_THROTTLE_WAIT_S`); the push is
+    /// tried again by the git layer alone (`git_tries`, issue 1430).
+    pub throttle: crate::throttle::ThrottleWait,
 }
 
 impl<C, A, B, R> std::fmt::Debug for Gateway<C, A, B, R> {
@@ -649,14 +738,247 @@ fn same_rule(a: &str, b: &str) -> bool {
 }
 
 impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gateway<C, A, B, R> {
+    /// [`Self::handle_by`] with a deadline of the call's start plus the function's timeout ([`crate::throttle::FUNCTION_TIMEOUT_S`]).
     pub async fn handle(&self, req: GatewayRequest) -> Result<Value, DeliveryError> {
-        match req {
-            // Boxed: the operation futures nest deep enough to overflow the layout query depth
-            // of the Lambda main future.
-            GatewayRequest::Stage(r) => to_value(&Box::pin(self.stage(&r)).await?),
-            GatewayRequest::NewRepo(r) => to_value(&Box::pin(self.new_repo(&r)).await?),
-            GatewayRequest::PushPr(r) => to_value(&Box::pin(self.push_pr(&r)).await?),
+        let deadline_ms = self
+            .throttle
+            .now()
+            .saturating_add(crate::throttle::FUNCTION_TIMEOUT_S * 1_000);
+        self.handle_by(req, deadline_ms).await
+    }
+
+    /// One gateway operation for an invocation that ends at `deadline_ms` (Unix milliseconds, the Lambda context's `deadline`). Every
+    /// operation, `push-pr` too, runs inside one [`within_operation`]: the git calls of the operation that reach a remote share one
+    /// bound of their tries, counted from here (issue 1430), whichever entry point the Lambda uses (`handle`, `handle_by`,
+    /// `lambda::gateway_event_by`). `push-pr` makes no try of a throttled CreatePullRequest that would end past the deadline (issue 1413).
+    pub async fn handle_by(
+        &self,
+        req: GatewayRequest,
+        deadline_ms: u64,
+    ) -> Result<Value, DeliveryError> {
+        let start = self.git.now();
+        within_operation(start, async {
+            match req {
+                // Boxed: the operation futures nest deep enough to overflow the layout query depth
+                // of the Lambda main future.
+                GatewayRequest::Stage(r) => to_value(&Box::pin(self.stage(&r)).await?),
+                GatewayRequest::NewRepo(r) => to_value(&Box::pin(self.new_repo(&r)).await?),
+                GatewayRequest::PushPr(r) => {
+                    to_value(&Box::pin(self.push_pr_by(&r, deadline_ms)).await?)
+                }
+                // Line 1 (issues 1336 and 1393): the read-only base check, the branch of a message and its stage off the request path share
+                // the one bound of the operation (issue 1430).
+                GatewayRequest::BaseExists(r) => to_value(&Box::pin(self.base_exists(&r)).await?),
+                GatewayRequest::FetchBranch(r) => to_value(&Box::pin(self.fetch_branch(&r)).await?),
+                GatewayRequest::StageMessageBranch(r) => {
+                    to_value(&Box::pin(self.stage_message_branch(&r)).await?)
+                }
+            }
+        })
+        .await
+    }
+
+    /// Protocol 1.90.0 (issue 1393): the stage of a message's branch, off the request path. The run and
+    /// the message ids are checked first (a bad id writes nothing, and is the invocation's error). Then the branch is fetched and bundled as
+    /// [`Self::fetch_branch`] does, with `^<baseSha>` when that commit is present after the fetch (`-1`, the tip alone, when the base already
+    /// reaches it; the whole history when there is no base or the repository does not hold it), verified and written at the message's key.
+    /// A stage that fails after the ids passed writes [`harness_protocol::messages::stage_failure_text`] at the key instead, and answers
+    /// `failed`: agentd delivers the message's text with the reason.
+    pub async fn stage_message_branch(
+        &self,
+        r: &StageMessageBranchRequest,
+    ) -> Result<MessageStageOutput, DeliveryError> {
+        harness_ref(&r.run_id)?;
+        if !harness_protocol::common::is_ulid(&r.message_id) {
+            return Err(DeliveryError::invalid(format!(
+                "messageId {:?} is not a ULID",
+                r.message_id
+            )));
         }
+        let key = s3::message_fetch_bundle_key(&r.run_id, &r.message_id);
+        let fetch = FetchBranchRequest {
+            run_id: r.run_id.clone(),
+            message_id: r.message_id.clone(),
+            target: r.target.clone(),
+            branch: r.branch.clone(),
+        };
+        let base = r.base_sha.as_deref().filter(|b| {
+            b.len() == 40
+                && b.bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        });
+        match self.bundle_branch(&fetch, base).await {
+            Ok(s) => Ok(MessageStageOutput {
+                key,
+                sha: Some(s.sha),
+                failed: false,
+                reason: None,
+            }),
+            // A transient failure (git or the network) is the invocation's error: Lambda tries again, and the last try is the on-failure
+            // destination's (control-api writes the text then). Only a refusal or input that is invalid writes the text here.
+            Err(e @ (DeliveryError::Unavailable(_) | DeliveryError::AccessDenied(_))) => Err(e),
+            Err(e) => {
+                let reason = match &e {
+                    DeliveryError::Invalid(m) | DeliveryError::Refused(m) => m.clone(),
+                    other => other.to_string(),
+                };
+                let work = scratch(&self.work_root, "message-stage-")?;
+                let text = work.path().join("failed.txt");
+                std::fs::write(
+                    &text,
+                    harness_protocol::messages::stage_failure_text(&reason),
+                )?;
+                let (sha256, _) = sha256_file(&text)?;
+                self.blobs
+                    .put_file(
+                        &key,
+                        &text,
+                        &PutMeta {
+                            content_type: "text/plain",
+                            sha256_hex: sha256,
+                        },
+                    )
+                    .await?;
+                Ok(MessageStageOutput {
+                    key,
+                    sha: None,
+                    failed: true,
+                    reason: Some(reason),
+                })
+            }
+        }
+    }
+
+    /// Issue 1393: the branch a message brings into a running session, written the way `stage` writes the start's fetch bundles
+    /// ([`Self::stage_branches`]): after the target's checks ([`Self::resolve`]) the branch is asked of the repository (a branch it lacks is
+    /// [`missing_fetch_branch`], and nothing is written), fetched into a scratch repository at `refs/hamh/fetch/m-<messageId>`
+    /// (`messages::message_fetch_ref`), bundled alone, verified, and written to `runs/<run>/input/fetch/m-<messageId>.bundle` with its
+    /// SHA-256 in the metadata. The bundle holds the branch's whole history: a running session's base is not known here, and the branch
+    /// fetched into the clone needs every commit the clone lacks.
+    pub async fn fetch_branch(
+        &self,
+        r: &FetchBranchRequest,
+    ) -> Result<StagedBranch, DeliveryError> {
+        self.bundle_branch(r, None).await
+    }
+
+    /// [`Self::fetch_branch`] with the base the session's clone holds (`base`): the bundle leaves out what it reaches when the repository
+    /// holds it after the fetch.
+    async fn bundle_branch(
+        &self,
+        r: &FetchBranchRequest,
+        base: Option<&str>,
+    ) -> Result<StagedBranch, DeliveryError> {
+        harness_ref(&r.run_id)?;
+        if !harness_protocol::common::is_ulid(&r.message_id) {
+            return Err(DeliveryError::invalid(format!(
+                "messageId {:?} is not a ULID",
+                r.message_id
+            )));
+        }
+        let full = read_branch(&r.branch).ok_or_else(|| {
+            DeliveryError::invalid(format!(
+                "--fetch-branch {b}: {b:?} is not a branch name",
+                b = r.branch
+            ))
+        })?;
+        let (name, _) = self.resolve(&r.target).await?;
+        let work = scratch(&self.work_root, "message-fetch-")?;
+        let repo = work.path().join("repo.git");
+        self.git.init_bare(&repo).await?;
+        let remote = self.remotes.remote(&name).await?;
+        if self.git.ls_remote(&repo, &remote, &full).await?.is_none() {
+            return Err(missing_fetch_branch(&name, &r.branch));
+        }
+        let at = harness_protocol::messages::message_fetch_ref(&r.message_id);
+        let refspec = format!("+{full}:{at}");
+        if let Err(e) = self.git.fetch(&repo, &remote, &[refspec.as_str()]).await {
+            return Err(if e.to_string().contains("couldn't find remote ref") {
+                missing_fetch_branch(&name, &r.branch)
+            } else {
+                e
+            });
+        }
+        let sha = self.git.rev_parse(&repo, &at).await?.ok_or_else(|| {
+            DeliveryError::unavailable(format!("{full} of cc:{name} fetched but absent"))
+        })?;
+        // Protocol 1.90.0 (issue 1393): the history the session's clone holds is left out when the scratch repository holds the base. The branch
+        // fetch has brought it in when the branch descends from it, which needs no want by id (a server may refuse a want for a commit it does
+        // not advertise); only when it is absent is the base fetched by its id, and a repository that lacks it gives the whole history.
+        let mut left_out: Option<String> = None;
+        if let Some(b) = base
+            && (self.git.rev_parse(&repo, b).await?.is_some()
+                || (self.git.fetch(&repo, &remote, &[b]).await.is_ok()
+                    && self.git.rev_parse(&repo, b).await?.is_some()))
+        {
+            left_out = Some(if self.git.is_ancestor(&repo, &sha, b).await? {
+                "-1".to_string()
+            } else {
+                format!("^{b}")
+            });
+        }
+        let bundle = work.path().join("message-fetch.bundle");
+        let mut spec = vec![at.as_str()];
+        if let Some(l) = &left_out {
+            spec.push(l.as_str());
+        }
+        self.git.bundle_create(&repo, &bundle, &spec).await?;
+        self.git.bundle_verify(&repo, &bundle).await?;
+        let (sha256, size_bytes) = sha256_file(&bundle)?;
+        let key = s3::message_fetch_bundle_key(&r.run_id, &r.message_id);
+        self.blobs
+            .put_file(
+                &key,
+                &bundle,
+                &PutMeta {
+                    content_type: "application/octet-stream",
+                    sha256_hex: sha256.clone(),
+                },
+            )
+            .await?;
+        Ok(StagedBranch {
+            branch: fetch_branch_name(&r.branch).unwrap_or_else(|| r.branch.clone()),
+            git_ref: full,
+            sha,
+            key,
+            size_bytes,
+            sha256,
+        })
+    }
+
+    /// Issue 1336: whether `refs/heads/<baseRef>` exists in the `cc:` repository, read as the stage step reads a branch (the checks of
+    /// [`Self::resolve`], then the remote's advertisement of the full ref in a scratch repository that goes when this returns). Nothing is
+    /// written to the bucket or the repository.
+    pub async fn base_exists(
+        &self,
+        r: &BaseExistsRequest,
+    ) -> Result<BaseExistsOutput, DeliveryError> {
+        let base_ref = normalize_base_ref(&r.base_ref)?;
+        let (name, _) = self.resolve(&r.target).await?;
+        let work = scratch(&self.work_root, "base-")?;
+        let repo = work.path().join("repo.git");
+        self.git.init_bare(&repo).await?;
+        let remote = self.remotes.remote(&name).await?;
+        let found = self.git.ls_remote(&repo, &remote, &base_ref).await?;
+        Ok(BaseExistsOutput {
+            exists: found.is_some(),
+            message: found
+                .is_none()
+                .then(|| missing_base_sentence(&base_ref, &name)),
+        })
+    }
+
+    /// Issue 1395: [`Self::resolve`] at planning (`stage`): a GetRepository that CodeCommit still throttles is `Throttled`, naming it.
+    async fn resolve_at_planning(
+        &self,
+        target: &RepoTarget,
+    ) -> Result<(String, RepoMeta), DeliveryError> {
+        self.resolve(target)
+            .await
+            .map_err(|e| match codecommit_name_in(target, &self.repo_names) {
+                Ok(name) => throttle::at_planning("GetRepository", name, e),
+                Err(_) => e,
+            })
     }
 
     /// Scheme and prefix, allowlist, then the repository's ARN; nothing reads the repository first.
@@ -702,7 +1024,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         let mut resolved = Vec::with_capacity(r.read_repos.len());
         let mut refused = Vec::new();
         for item in &r.read_repos {
-            match self.resolve(&item.repo).await {
+            match self.resolve_at_planning(&item.repo).await {
                 Ok((name, meta)) => resolved.push((item, name, meta)),
                 Err(DeliveryError::Refused(why)) => refused.push(why),
                 Err(other) => return Err(other),
@@ -724,7 +1046,8 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 if self
                     .git
                     .ls_remote(&repo, &remote, &git_ref)
-                    .await?
+                    .await
+                    .map_err(throttle::planning("git ls-remote", &name))?
                     .is_none()
                 {
                     return Err(missing_read_branch(&name, &git_ref));
@@ -798,7 +1121,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                     )));
                 }
                 // The scheme and prefix, the allowlist and the repository's ARN: the same checks as any stage, before the bucket is read.
-                target_name = Some(self.resolve(t).await?.0);
+                target_name = Some(self.resolve_at_planning(t).await?.0);
             }
         }
         let work = scratch(&self.work_root, "stage-")?;
@@ -877,7 +1200,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         target: &RepoTarget,
         branches: &[(String, String)],
     ) -> Result<StageOutput, DeliveryError> {
-        let (name, meta) = self.resolve(target).await?;
+        let (name, meta) = self.resolve_at_planning(target).await?;
         let base_ref = match &r.base_ref {
             Some(b) => normalize_base_ref(b)?,
             None => normalize_base_ref(meta.default_branch.as_deref().ok_or_else(|| {
@@ -893,9 +1216,9 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         let refspec = format!("+{base_ref}:{base_ref}");
         if let Err(e) = self.git.fetch(&repo, &remote, &[refspec.as_str()]).await {
             return Err(if e.to_string().contains("couldn't find remote ref") {
-                DeliveryError::invalid(format!("baseRef {base_ref} does not exist in cc:{name}"))
+                DeliveryError::invalid(missing_base_sentence(&base_ref, &name))
             } else {
-                e
+                throttle::at_planning("git fetch", &name, e)
             });
         }
         let base_sha =
@@ -1001,7 +1324,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 "--fetch-branch brings in a branch of the run's own repository",
             ));
         };
-        let (name, meta) = self.resolve(t).await?;
+        let (name, meta) = self.resolve_at_planning(t).await?;
         // Issue 1217: a run without `baseRef` starts from the default branch, which only this read names; the list is checked against it
         // before any fetch. A follow-up's base is `main`, which `stage` checked before any call.
         if r.base_ref.is_none() && r.from_run.is_none() {
@@ -1017,7 +1340,13 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             let full = read_branch(b).ok_or_else(|| {
                 DeliveryError::invalid(format!("--fetch-branch {b}: {b:?} is not a branch name"))
             })?;
-            if self.git.ls_remote(&repo, &remote, &full).await?.is_none() {
+            if self
+                .git
+                .ls_remote(&repo, &remote, &full)
+                .await
+                .map_err(throttle::planning("git ls-remote", &name))?
+                .is_none()
+            {
                 return Err(missing_fetch_branch(&name, b));
             }
             out.push((b.clone(), full));
@@ -1058,7 +1387,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                     .map_or("a branch", |(b, _)| b.as_str());
                 return Err(missing_fetch_branch(name, gone));
             }
-            return Err(e);
+            return Err(throttle::at_planning("git fetch", name, e));
         }
         let mut out = Vec::with_capacity(branches.len());
         for (i, (b, full)) in branches.iter().enumerate() {
@@ -1120,7 +1449,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             return Err(if e.to_string().contains("couldn't find remote ref") {
                 missing_read_branch(name, &git_ref)
             } else {
-                e
+                throttle::at_planning("git fetch", name, e)
             });
         }
         let sha = self.git.rev_parse(&repo, &git_ref).await?.ok_or_else(|| {
@@ -1224,6 +1553,25 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
     /// or a `main` that is not this run's empty base) is refused before any allowlist write,
     /// branch or push.
     pub async fn new_repo(&self, r: &NewRepoRequest) -> Result<NewRepoOutput, DeliveryError> {
+        // Issue 1395: `new-repo` is planning too (CreateRepo): a CodeCommit call or a git remote call that is still throttled is
+        // `Throttled`, naming the call.
+        let name = codecommit_name_in(&r.target, &self.repo_names)?.to_string();
+        self.new_repo_once(r).await.map_err(|e| {
+            [
+                "CreateRepository",
+                "GetRepository",
+                "CreateBranch",
+                "UpdateDefaultBranch",
+                "git ls-remote",
+                "git fetch",
+                "git push",
+            ]
+            .into_iter()
+            .fold(e, |e, call| throttle::at_planning(call, &name, e))
+        })
+    }
+
+    async fn new_repo_once(&self, r: &NewRepoRequest) -> Result<NewRepoOutput, DeliveryError> {
         let hr = harness_ref(&r.run_id)?;
         let name = codecommit_name_in(&r.target, &self.repo_names)?;
         check_new_repo_name(name)?;
@@ -1322,7 +1670,25 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         Ok(())
     }
 
+    /// `push-pr` as one operation of its own (its git calls share one bound, [`within_operation`]) with a deadline of the call's start
+    /// plus the function's timeout ([`crate::throttle::FUNCTION_TIMEOUT_S`]).
     pub async fn push_pr(&self, r: &PushPrRequest) -> Result<PushPrOutput, DeliveryError> {
+        let deadline_ms = self
+            .throttle
+            .now()
+            .saturating_add(crate::throttle::FUNCTION_TIMEOUT_S * 1_000);
+        within_operation(self.git.now(), self.push_pr_by(r, deadline_ms)).await
+    }
+
+    /// `push-pr` for an invocation that ends at `deadline_ms` (Unix milliseconds); the caller stamps the operation
+    /// ([`Self::handle_by`], [`Self::push_pr`]). Issue 1413: a throttled CreatePullRequest is tried again inside the call
+    /// ([`crate::throttle`]); the push is tried again only by the git layer (issue 1430, `git_tries`), never by the throttle wait. Every
+    /// error after the push answered keeps its variant and starts with the note that the branch was pushed ([`DeliveryError::after_push`]).
+    pub async fn push_pr_by(
+        &self,
+        r: &PushPrRequest,
+        deadline_ms: u64,
+    ) -> Result<PushPrOutput, DeliveryError> {
         let hr = push_ref(&r.run_id, r.source_ref.as_deref())?;
         check_head_sha(&r.head_sha)?;
         check_pr_text(&r.title, &r.description)?;
@@ -1469,20 +1835,74 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             ),
             _ => description,
         };
+        // Issue 1430: the push is tried again by the git layer alone (`git_tries`, inside the operation's bound); the throttle wait of
+        // issue 1413 tries only CreatePullRequest, so one push has one layer of tries. The push's time, its tries included, still counts as
+        // the call's longest try so far: a CreatePullRequest pause is made only when it and twice that time end before the deadline.
+        let push_started = self.throttle.now();
         self.git
             .push(&loaded.repo, &remote, &r.head_sha, &hr)
             .await?;
-        let pr = self
-            .codecommit
-            .create_pull_request(&NewPullRequest {
+        let push_ms = self.throttle.now().saturating_sub(push_started);
+        // Issue 1413: from here on the branch is in the repository; every error says so and keeps its variant.
+        let after = async {
+            let mut budget = crate::throttle::Budget {
+                longest_try_ms: push_ms,
+                ..Default::default()
+            };
+            let at = |step| crate::throttle::Where {
+                step,
+                run_id: r.run_id.as_str(),
+                repository: name.as_str(),
+                deadline_ms,
+            };
+            // One request under one token on every try: CreatePullRequest returns the first request's pull request.
+            let new_pr = NewPullRequest {
                 repository: name.clone(),
                 title: r.title.clone(),
                 description,
                 source_ref: hr.as_str().into(),
                 destination_ref: destination_ref.into(),
                 client_request_token: format!("hamh-pr-{}", r.run_id),
+            };
+            let pr = self
+                .throttle
+                .run(at(crate::throttle::Step::PullRequest), &mut budget, || {
+                    self.codecommit.create_pull_request(&new_pr)
+                })
+                .await?;
+            self.after_pull_request(Opened {
+                r,
+                name: &name,
+                hr: &hr,
+                pr,
+                destination_ref,
+                has_build_file,
+                follow: &follow,
+                aim: &aim,
+                base: &base,
+                left_out,
             })
-            .await?;
+            .await
+        };
+        after.await.map_err(|e| e.after_push(hr.branch()))
+    }
+
+    /// What `push-pr` does once its pull request exists: the check rule, the comments, the notes and the link of a follow-up.
+    async fn after_pull_request(&self, o: Opened<'_>) -> Result<PushPrOutput, DeliveryError> {
+        let Opened {
+            r,
+            name,
+            hr,
+            pr,
+            destination_ref,
+            has_build_file,
+            follow,
+            aim,
+            base,
+            left_out,
+        } = o;
+        // The body below is the one `push_pr` had before issue 1413 moved it here; its names keep the types they had there.
+        let (name, hr) = (name.clone(), hr.clone());
         if pr.source_commit != r.head_sha {
             return Err(DeliveryError::unavailable(format!(
                 "pull request {} has source commit {}, not {}",
@@ -1568,6 +1988,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             .await?;
         }
         let url = pr_console_url(&name, &pr.pull_request_id);
+        let mut old_branch_moved_to = None;
         let follow_up = match (&follow, &aim) {
             (Some(f), Some(a)) => {
                 if has_commits {
@@ -1585,15 +2006,38 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 }
                 // Last: the old pull request is the only thing here that is not this run's own. A pair of commits CodeCommit refuses for good never stops the new one;
                 // a transient failure fails the whole delivery, which the machine retries (every call above is idempotent).
+                // Review of issue 1403: an old pull request whose branch moved after the old run delivered is not closed, and its link says why.
+                let moved = a
+                    .old_pr
+                    .as_ref()
+                    .and_then(|old| moved_tip(old, &a.destination_ref, &f.old_ref, &f.f.head_sha));
                 let linked = match &a.old_pr {
-                    Some(old) => self.link_old(&name, old, &r.run_id, &url).await?,
+                    Some(old) => {
+                        let content = match moved {
+                            Some(tip) => {
+                                link_note_moved(&r.run_id, &url, &f.run_id, &f.f.head_sha, tip)
+                            }
+                            None => link_note(&r.run_id, &url),
+                        };
+                        self.link_old(&name, old, &r.run_id, &content).await?
+                    }
                     None => false,
                 };
+                // Issue 1403: then the old pull request is closed, so one pull request per line of work stays open.
+                let closed = match &a.old_pr {
+                    Some(old) => {
+                        self.close_old(old, linked, &a.destination_ref, &f.old_ref, &f.f.head_sha)
+                            .await?
+                    }
+                    None => false,
+                };
+                old_branch_moved_to = moved.map(str::to_string);
                 Some(FollowUpOpened {
                     destination_ref: a.destination_ref.clone(),
                     aim: a.aim,
                     old_pull_request_id: a.old_pr.as_ref().map(|p| p.pull_request_id.clone()),
                     old_pull_request_linked: linked,
+                    old_pull_request_closed: closed,
                 })
             }
             _ => None,
@@ -1607,6 +2051,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             approval_rules: rules.iter().map(|(n, _)| (*n).to_string()).collect(),
             comments: comments.len() + note + usize::from(based.is_some() && has_commits),
             follow_up,
+            old_branch_moved_to,
             left_out,
         })
     }
@@ -1918,8 +2363,11 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         // may already have opened stays open, and the words say so. Issue 457: a moved tip that lies between the recorded commit and this
         // run's head (the recorded commit is in its history, and it is in the history of this run's head: a fast-forward merge of the first
         // attempt's pull request, or a push of part of this run) holds nothing but the recorded commit and this run's work, so the retry goes
-        // on. Any other tip is the conflict, also one reset to a commit before the recorded one.
+        // on. Any other tip is the conflict, also one reset to a commit before the recorded one. Issue 1403: only a record aimed at the
+        // earlier run's branch itself (written by an older gateway) lists its changes from the recorded commit; one aimed at the
+        // destination of the line lists them from that branch, which a push to the earlier run's branch does not change.
         if stored.aim == Aim::OldBranch
+            && stored.destination_ref == f.old_ref.as_str()
             && tip != stored.recorded_head
             && !self
                 .tip_on_this_head(
@@ -2056,6 +2504,31 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             destination_tip: destination_tip.as_deref(),
             merged,
         });
+        // Issue 1403: an unmerged earlier run whose own pull request an older gateway stacked on `harness/<X>` is walked to the first
+        // destination of the line that is not a run's branch; when the branch the walk ends on is gone, the pull request stacks on the
+        // earlier run's branch, as before. Merged and deleted earlier work keeps the destination of the earlier pull request.
+        let plan = match plan {
+            Plan::Open {
+                destination_ref: d,
+                aim: Aim::OldBranch,
+            } if destination_ref.starts_with(HARNESS_REF_PREFIX) => {
+                let walked = self
+                    .walk_destination(&f.run_id, &destination_ref, name)
+                    .await?;
+                let destination_ref = if walked == destination_ref {
+                    d
+                } else if self.git.ls_remote(repo, remote, &walked).await?.is_some() {
+                    walked
+                } else {
+                    f.old_ref.as_str().to_string()
+                };
+                Plan::Open {
+                    destination_ref,
+                    aim: Aim::OldBranch,
+                }
+            }
+            other => other,
+        };
         match plan {
             Plan::Open {
                 destination_ref,
@@ -2123,7 +2596,87 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         Ok(BaseAim::Branch)
     }
 
-    /// A comment on the old pull request that links to the new one. CodeCommit takes a comment only between two different commits, so the
+    /// Issue 1403: the destination of a line of work whose pull requests an older gateway stacked, starting at `dest`, the destination
+    /// `refs/heads/harness/<X>` of run `run`'s pull request. Run `run`'s follow-up record `FOLLOWUP#<run>` names its earlier run X and
+    /// the link of X's pull request; that pull request is read (`GetPullRequest`), checked to be X's in this repository, and its
+    /// destination taken, until a destination is no run's branch. The walk stops on a record or link that is missing or names another
+    /// run, on a pull request of another repository or source, on a run seen before and on a destination that is no branch, and then
+    /// keeps the last `harness/` destination reached. A failed read is returned (`Unavailable`: the machine retries the delivery).
+    async fn walk_destination(
+        &self,
+        run: &str,
+        dest: &str,
+        name: &str,
+    ) -> Result<String, DeliveryError> {
+        let mut seen = vec![run.to_string()];
+        let mut run = run.to_string();
+        let mut dest = dest.to_string();
+        while let Some(x) = dest.strip_prefix(HARNESS_REF_PREFIX).map(str::to_string) {
+            if seen.contains(&x) {
+                break;
+            }
+            let Some(record) = self.allowlist.follow_up_intent(&run).await? else {
+                break;
+            };
+            let id = match (&record.old_pull_request_url, record.old_run_id == x) {
+                (Some(url), true) => pull_request_id_in(url, name),
+                _ => None,
+            };
+            let Some(id) = id else {
+                break;
+            };
+            let info = self.codecommit.get_pull_request(&id).await?;
+            let is_branch = info
+                .destination_ref
+                .strip_prefix("refs/heads/")
+                .and_then(|b| normalize_base_ref(b).ok())
+                .is_some_and(|n| n == info.destination_ref);
+            if info.repository != name
+                || info.source_ref != format!("{HARNESS_REF_PREFIX}{x}")
+                || !is_branch
+            {
+                break;
+            }
+            seen.push(x.clone());
+            run = x;
+            dest = info.destination_ref;
+        }
+        Ok(dest)
+    }
+
+    /// Issue 1403: closes the old pull request `old` (`UpdatePullRequestStatus`, `CLOSED`) after the new pull request linked to it, when the
+    /// new pull request does not merge into the old run's branch (`destination_ref` is not `old_ref`), `old` read OPEN and, review of issue
+    /// 1403, its source commit is `recorded_head`, the commit the old run delivered ([`moved_tip`]); a read that reports no source
+    /// commit closes nothing either. `true` when it closed. A close CodeCommit refuses for good (`Invalid`: closed or merged meanwhile)
+    /// is `false`; a transient failure is returned.
+    async fn close_old(
+        &self,
+        old: &PullRequestInfo,
+        linked: bool,
+        destination_ref: &str,
+        old_ref: &HarnessRef,
+        recorded_head: &str,
+    ) -> Result<bool, DeliveryError> {
+        if !linked
+            || !old.open
+            || destination_ref == old_ref.as_str()
+            || old.source_commit != recorded_head
+        {
+            return Ok(false);
+        }
+        match self
+            .codecommit
+            .close_pull_request(&old.pull_request_id)
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(DeliveryError::Invalid(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A comment on the old pull request that links to the new one (`content`, [`link_note`] or [`link_note_moved`]). CodeCommit takes a
+    /// comment only between two different commits, so the
     /// pair is the destination commit and the source commit, else the merge base and the source commit; a pair CodeCommit refuses for good
     /// (`Invalid`) is followed by the next, and `false` means no pair took it. A transient failure is returned, so the whole delivery is retried.
     async fn link_old(
@@ -2131,9 +2684,9 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         name: &str,
         old: &PullRequestInfo,
         new_run: &str,
-        new_url: &str,
+        content: &str,
     ) -> Result<bool, DeliveryError> {
-        let content = link_note(new_run, new_url);
+        let content = content.to_string();
         check_comment(&content)?;
         // CreatePullRequest's destination commit is the pair the harness has proven on new pull requests; the merge base is the fallback (a merged
         // pull request can report a destination commit equal to its source commit). Each pair has its own token, so a pair CodeCommit takes is
@@ -2168,6 +2721,24 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
 
 fn short_sha(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
+}
+
+/// Review of issue 1403: the source commit of the old pull request `old` when it is not `recorded_head`, the commit the old run delivered,
+/// and `old` would otherwise be closed (it reads OPEN and the new pull request does not target `old_ref`). CodeCommit moves the source
+/// commit of an open pull request with each push to its branch (API reference, PullRequestTarget), so another commit there means commits
+/// were pushed after the old run delivered. The new pull request does not list them and a closed pull request cannot be reopened, so the
+/// old one stays open. `None` otherwise, also when the read reports no source commit.
+fn moved_tip<'a>(
+    old: &'a PullRequestInfo,
+    destination_ref: &str,
+    old_ref: &HarnessRef,
+    recorded_head: &str,
+) -> Option<&'a str> {
+    (old.open
+        && !old.source_commit.is_empty()
+        && destination_ref != old_ref.as_str()
+        && old.source_commit != recorded_head)
+        .then_some(old.source_commit.as_str())
 }
 
 /// A follow-up member whose own fields are right, before anything is read. It holds no head of this run: the checks that compare the
@@ -2206,6 +2777,20 @@ impl<'a> CheckedFollowUp<'a> {
             old_pr_id,
         })
     }
+}
+
+/// Issue 1413: what `push-pr` hands to the part that follows its pull request.
+struct Opened<'a> {
+    r: &'a PushPrRequest,
+    name: &'a String,
+    hr: &'a HarnessRef,
+    pr: PullRequestInfo,
+    destination_ref: &'a str,
+    has_build_file: bool,
+    follow: &'a Option<CheckedFollowUp<'a>>,
+    aim: &'a Option<Aimed>,
+    base: &'a Option<(&'a AimBase, BaseAim)>,
+    left_out: Option<crate::outgoing::LeftOutSummary>,
 }
 
 /// What `aim_follow_up` decided.

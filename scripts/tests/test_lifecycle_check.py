@@ -617,6 +617,57 @@ def m_ban_and_an_agents_md_nobody_committed(specs):
     return post
 
 
+# Issue 507 (pack 1.31.0): LC-7 asks no build or test command of a root AGENTS.md that is the user's own text and that the run did not change: it has text,
+# holds no `# DOX framework` line (the starter and every DOX root hold it), does not open with `# Development lifecycle` (a root that `ham lifecycle init`
+# wrote), and no commit of the run (after the named base) and no uncommitted change touches it. The README clause and the last-commit clauses stay, and
+# the PASS value says which root it read. Every other root is judged as before: one the run changed, the starter, a lifecycle root, a blank one, none.
+I507_OWN = "# Notes\n\nTeam conventions live in the wiki.\n"
+I507_GREEN_LINE = ("LC-7 delivery PASS: your own AGENTS.md, unchanged by the run (no build or test command asked); README.md with run, "
+             "last commit with subject and body")
+I507_RED_LINE = "LC-7 delivery FAIL: AGENTS.md does not give a build command and a test command"
+
+
+def i507_base_root(text):
+    """A mutation: an existing project whose base commit holds `text` as the root AGENTS.md (none for None); the run's delivery commit writes no root file."""
+    def mutation(specs):
+        on_existing_project(specs)
+        if text is not None:
+            spec_of(specs, "base")["files"]["AGENTS.md"] = text
+        del spec_of(specs, "deliver")["files"]["AGENTS.md"]
+    return mutation
+
+
+m_i507_own_root_unchanged = i507_base_root(I507_OWN)
+m_i507_starter_root_unchanged = i507_base_root(STARTER.read_text(encoding="utf-8"))
+m_i507_lifecycle_root_unchanged = i507_base_root("# Development lifecycle\n\nThe eight steps of this team.\n")
+m_i507_blank_root_unchanged = i507_base_root(" \n\n")
+m_i507_no_root = i507_base_root(None)
+# The script reads the root with universal newlines (a lone CR ends a line) and trims with the white space of Python's str, which holds 0x1c to 0x1f; the
+# scorer reads them the same way.
+m_i507_framework_line_after_a_lone_cr = i507_base_root("# Notes\r# DOX framework\n")
+m_i507_root_of_a_separator_alone = i507_base_root("\x1c\n")
+m_i507_framework_line_ending_in_a_separator = i507_base_root("# Notes\n# DOX framework\x1f\n")
+m_i507_lifecycle_line_ending_in_a_separator = i507_base_root("# Development lifecycle\x1e\nThe eight steps of this team.\n")
+
+
+def m_i507_run_edits_the_own_root(specs):
+    m_i507_own_root_unchanged(specs)
+    spec_of(specs, "deliver")["files"]["AGENTS.md"] = I507_OWN + "\nThe calculator lives in calc.py.\n"
+
+
+def m_i507_own_root_unchanged_and_no_run_command(specs):
+    m_i507_own_root_unchanged(specs)
+    spec_of(specs, "deliver")["files"]["README.md"] = "# Calc\n\nA small calculator library.\n"
+
+
+def m_i507_own_root_edited_and_left_uncommitted(specs):
+    m_i507_own_root_unchanged(specs)
+
+    def post(repo):
+        (repo / "AGENTS.md").write_text(I507_OWN + "\nThe calculator lives in calc.py.\n")
+    return post
+
+
 # Issue 1288 (pack 1.27.0): with a known base LC-4 compares the count after the run with the level at the base, so a run may remove assertions it added
 # itself and stay at or above that level; an added skip call whose message starts NOT RUN: (after a line that finds the tool missing, since
 # the review of issue 1288) reports a check the session cannot run and is named, not failed.
@@ -839,6 +890,16 @@ BROKEN = {
     "context table with a second header unlike the first": (m_i1372_second_table_with_another_header, "LC-2"),
     "with a named base the run adds a context row without a date": (m_i1372_run_adds_an_undated_row, "LC-2"),
     "with a named base the run edits an inherited context row and leaves it without a date": (m_i1372_run_edits_an_inherited_undated_row, "LC-2"),
+    "with a named base the run edits the user's own root AGENTS.md": (m_i507_run_edits_the_own_root, "LC-7"),
+    "with a named base the root AGENTS.md is the unchanged DOX starter": (m_i507_starter_root_unchanged, "LC-7"),
+    "with a named base the root AGENTS.md is an unchanged lifecycle root": (m_i507_lifecycle_root_unchanged, "LC-7"),
+    "with a named base the root AGENTS.md is blank and unchanged": (m_i507_blank_root_unchanged, "LC-7"),
+    "with a named base there is no root AGENTS.md": (m_i507_no_root, "LC-7"),
+    "with a named base the root AGENTS.md holds the framework line after a lone CR": (m_i507_framework_line_after_a_lone_cr, "LC-7"),
+    "with a named base the root AGENTS.md holds an information separator alone": (m_i507_root_of_a_separator_alone, "LC-7"),
+    "with a named base the framework line of the root AGENTS.md ends in an information separator": (m_i507_framework_line_ending_in_a_separator, "LC-7"),
+    "with a named base the lifecycle first line of the root AGENTS.md ends in an information separator": (m_i507_lifecycle_line_ending_in_a_separator, "LC-7"),
+    "with a named base the user's own root AGENTS.md is unchanged and the README gives no run command": (m_i507_own_root_unchanged_and_no_run_command, "LC-7"),
 }
 for _path in SCRIPTS_THAT_ARE_CODE:
     BROKEN["%s committed before the first test" % _path] = (m_script_committed_before_the_first_test(_path), "LC-3")
@@ -870,6 +931,7 @@ HARMLESS = {
     "context index with a second table that repeats the header": m_i1372_second_table_repeats_the_header,
     "with a named base the context index inherits a repeated header and a row without a date": m_i1372_inherited_repeated_header_and_undated_row,
     "with a named base the context index inherits a header unlike the first": m_i1372_inherited_other_header,
+    "with a named base the user's own root AGENTS.md is unchanged and names no build or test command": m_i507_own_root_unchanged,
 }
 for _n, _phrase in enumerate(BANS):
     HARMLESS["goal card bans AGENTS.md (form %d) and the run wrote none" % _n] = card_says_and_the_run_writes(_phrase)
@@ -1534,6 +1596,88 @@ class I1372ContextRowsCase(I1288CheckMixin, unittest.TestCase):
         self.assertEqual(lc2_line(out), "LC-2 context FAIL: https://example.org/fresh: no date (YYYY-MM-DD); note: 1 inherited row(s) left as they are: "
                                         "line 10: https://example.org/undated: no date (YYYY-MM-DD)", out)
         self.assertEqual(code, 1, out)
+
+
+class I507OwnRootCase(I1288CheckMixin, unittest.TestCase):
+    """Issue 507 (pack 1.31.0): LC-7 asks no build or test command of a root AGENTS.md that is the user's own text and that the run did not change.
+
+    The user's own root is one with text, no `# DOX framework` line and no `# Development lifecycle` first line, that no commit after the named base and no
+    uncommitted change touches. The README clause and the last-commit clauses stay; LC-7 stays one of the eight checks and reads PASS or FAIL. Every other
+    root keeps the words of pack 1.30.0: one the run changed or left edited, the unchanged starter, an unchanged lifecycle root, a blank one, none.
+    """
+
+    def test_i507_an_unchanged_own_root_with_no_build_or_test_word_passes_lc_7(self) -> None:
+        code, out = self.check(m_i507_own_root_unchanged)
+        self.assertEqual(line_of(out, "LC-7"), I507_GREEN_LINE, out)
+        self.assertEqual((code, verdicts(out)), (0, {"LC-%d" % n: "PASS" for n in range(1, 9)}), out)
+        self.assertEqual(out.strip().split("\n")[-1], "LIFECYCLE-CHECK PASS pass=8 na=0 fail=0")
+
+    def test_i507_the_same_base_given_as_the_option_gives_the_same_line(self) -> None:
+        def no_card_base(specs):
+            m_i507_own_root_unchanged(specs)
+            goal = spec_of(specs, "plan")["files"][".ham/lifecycle/GOAL.md"]
+            spec_of(specs, "plan")["files"][".ham/lifecycle/GOAL.md"] = goal.replace(" Base commit: {BASE}", "")
+        self.made += 1
+        folder = self.root / ("case%d" % self.made)
+        folder.mkdir()
+        repo = build(folder, no_card_base)
+        first = git(repo, git_env(str(folder / "home")), "rev-list", "--max-parents=0", "HEAD").split()[0]
+        _, out, _ = run(repo, "--base", first)
+        self.assertEqual(line_of(out, "LC-7"), I507_GREEN_LINE, out)
+        # With no base every commit is the run's, so the commit that wrote the root is the run's and the root is judged as before.
+        _, out, _ = run(repo)
+        self.assertEqual(line_of(out, "LC-7"), I507_RED_LINE, out)
+
+    def test_i507_kept_a_root_the_run_edits_fails_as_before(self) -> None:
+        code, out = self.check(m_i507_run_edits_the_own_root)
+        self.assertEqual((code, line_of(out, "LC-7")), (1, I507_RED_LINE), out)
+
+    def test_i507_kept_a_root_edited_and_left_uncommitted_fails_as_before(self) -> None:
+        code, out = self.check(m_i507_own_root_edited_and_left_uncommitted)
+        self.assertEqual((code, line_of(out, "LC-7")), (1, I507_RED_LINE), out)
+
+    def test_i507_kept_an_unchanged_starter_root_fails_as_before(self) -> None:
+        code, out = self.check(m_i507_starter_root_unchanged)
+        self.assertEqual((code, line_of(out, "LC-7")), (1, I507_RED_LINE), out)
+
+    def test_i507_kept_an_unchanged_lifecycle_root_fails_as_before(self) -> None:
+        code, out = self.check(m_i507_lifecycle_root_unchanged)
+        self.assertEqual((code, line_of(out, "LC-7")), (1, I507_RED_LINE), out)
+        # The first line is read after a byte order mark and with its line end trimmed, as agentd reads it.
+        code, out = self.check(i507_base_root("\ufeff# Development lifecycle \r\nThe eight steps of this team.\r\n"))
+        self.assertEqual((code, line_of(out, "LC-7")), (1, I507_RED_LINE), out)
+
+    def test_i507_kept_a_dox_framework_line_anywhere_makes_the_root_no_own_root(self) -> None:
+        code, out = self.check(i507_base_root("# Notes\n\nOur page.\n\n# DOX framework  \n\n- a list\n"))
+        self.assertEqual((code, line_of(out, "LC-7")), (1, I507_RED_LINE), out)
+
+    def test_i507_kept_line_ends_and_white_space_are_read_as_the_script_reads_text(self) -> None:
+        for mutation in (m_i507_framework_line_after_a_lone_cr, m_i507_root_of_a_separator_alone, m_i507_framework_line_ending_in_a_separator,
+                         m_i507_lifecycle_line_ending_in_a_separator):
+            with self.subTest(mutation=mutation):
+                code, out = self.check(mutation)
+                self.assertEqual((code, line_of(out, "LC-7")), (1, I507_RED_LINE), out)
+
+    def test_i507_kept_a_blank_root_fails_as_before(self) -> None:
+        code, out = self.check(m_i507_blank_root_unchanged)
+        self.assertEqual((code, line_of(out, "LC-7")), (1, I507_RED_LINE), out)
+
+    def test_i507_kept_no_root_fails_as_before(self) -> None:
+        code, out = self.check(m_i507_no_root)
+        self.assertEqual((code, line_of(out, "LC-7")), (1, "LC-7 delivery FAIL: no root AGENTS.md"), out)
+
+    def test_i507_kept_the_readme_clause_still_holds_for_an_own_root(self) -> None:
+        code, out = self.check(m_i507_own_root_unchanged_and_no_run_command)
+        self.assertEqual((code, line_of(out, "LC-7")), (1, "LC-7 delivery FAIL: README.md gives no run command"), out)
+
+    def test_i507_kept_a_ban_in_the_goal_card_reads_as_before(self) -> None:
+        code, out = self.check(m_ban_and_the_users_own_agents_md_at_the_base)
+        self.assertEqual((code, line_of(out, "LC-7")),
+                         (0, "LC-7 delivery PASS: no AGENTS.md written, as the goal card says; README.md with run, last commit with subject and body"), out)
+
+    def test_i507_kept_the_quick_path_reads_as_before(self) -> None:
+        _, out = self.check(m_i507_own_root_unchanged, "--flow", "quick")
+        self.assertEqual(line_of(out, "LC-7"), "LC-7 delivery PASS: AGENTS.md or README.md, last commit with subject and body (the quick path)", out)
 
 
 class CaseInAFolder(unittest.TestCase):
@@ -2489,6 +2633,19 @@ I493_SHELL_UNQUOTED = [
 ]
 
 
+# Issue 1431: copies of an earlier pack's scripts kept as fixtures name skip patterns in their own text.
+I1431_FIXTURE_COPIES = [
+    ("fixtures/lifecycle/pack-earlier/1.31.0-lifecycle_check.py.txt", 'SKIP = re.compile(r"@pytest\\.mark\\.(?:skip|xfail)|unittest\\.skip|@Disabled\\b")'),
+    ("fixtures/lifecycle/pack-earlier/1.31.0-lifecycle_check.py.txt", "    @unittest.skip('a line of the copy')"),
+    ("tests/fixtures/sample/notes.md", "Never mark a test xfail or skip it."),
+    ("testdata/old_suite.py", "    pytest.skip(\"kept as data\")"),
+]
+I1431_FIXTURE_TESTS = [
+    ("fixtures/test_parked.py", '    @pytest.mark.skip(reason="later")'),
+    ("testdata/calc_test.go", '\tt.Skip("later")'),
+]
+
+
 def i493_added(path: str, *lines: str):
     """A mutation: before the delivery commit, a commit that adds `path` holding `lines`."""
     def mutation(specs):
@@ -2567,6 +2724,23 @@ class SkipMarkerRuleCase(CaseInAFolder):
         # A guard, green on the base too: the assertion count reads shell scripts as before.
         line = self.lc4(i493_added_then("scripts/check-contract.sh", [I493_NEGATIVE_ASSERTION, "assert test -f calc.py"], [I493_NEGATIVE_ASSERTION]))
         self.assertIn("assertions fell from 4 to 3", line)
+
+    def test_i1431_skip_text_in_a_fixture_that_is_no_test_by_its_name_adds_no_skip(self) -> None:
+        # Issue 1431: a pack raise keeps a copy of the earlier self-check under fixtures/lifecycle/pack-earlier/ (a .txt fixture); the skip
+        # patterns that script names are text of the copy, not a skip the run added. The file is still read as a test file.
+        for path, text in I1431_FIXTURE_COPIES:
+            with self.subTest(path=path):
+                self.assertTrue(script_module().is_test(path), "%s is a test file for the self-check" % path)
+                line = self.lc4(i493_added(path, text))
+                self.assertNotIn("skip or xfail added", line, "TRIGGER: skip text of a fixture copy counted as a skip the run added")
+                self.assertTrue(line.startswith("LC-4 tests-kept PASS: "), line)
+
+    def test_i1431_a_test_file_in_a_fixtures_folder_still_adds_its_skip(self) -> None:
+        # A guard: a file below fixtures/ that is a test by its name keeps the rule.
+        for path, text in I1431_FIXTURE_TESTS:
+            with self.subTest(path=path):
+                line = self.lc4(i493_added(path, text))
+                self.assertIn("skip or xfail added: %s" % path, line)
 
     def test_i493_the_pack_is_past_1_26_0_and_the_history_keeps_the_1_26_0_script(self) -> None:
         # The rule changed the script, so the pack version moved past 1.26.0 (lifecycle/AGENTS.md) and `ham rules init` can still replace an unedited

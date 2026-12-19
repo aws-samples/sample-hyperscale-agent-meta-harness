@@ -243,7 +243,7 @@ fn d524pfix_the_engines_panel_names_codex_a_preview_only_with_the_setting() {
 
 /// A scratch config folder for the Settings screen.
 struct World {
-    root: std::path::PathBuf,
+    root: support::Scratch,
 }
 
 impl World {

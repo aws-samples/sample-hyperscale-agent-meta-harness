@@ -96,6 +96,10 @@ pub struct FinalCard {
     /// The word of the flow the run declared: `quick`, `full` or `none`, read from `evidence/direct.json` of the delivered zip. `None` when
     /// the zip has no record or has not been read; the card then has no `Flow` row. The row never changes the label.
     pub flow: Option<String>,
+    /// Issue 1354: the line of the delivered record's check (`summary.check` of `evidence/direct.json`,
+    /// [`crate::notice::check_summary_line`]): what the owner's round reported for the delivered head, or that none came. `None` for a run
+    /// started without `--check-wait` or a zip that has not been read; the card then has no `Check` row. The row never changes the label.
+    pub check: Option<String>,
     /// The number of the run's last session, when the run went on in a new session after the first one ended (2 or more); `None` for a run of one
     /// session, and for a detail the client could not read. The card then has a `Session` row that says how often the run continued.
     pub session: Option<u32>,
@@ -384,11 +388,14 @@ pub const LINK_LABEL: &str = "Link      ";
 /// The label of the card's test report line (`FinalCard::tests`).
 pub const TESTS_LABEL: &str = "Tests     ";
 
-/// The label of the card's row for the tokens outside the answered prompts (`FinalCard::outside_prompts`).
+/// The label of the card's row for the tokens outside the answered prompts (`FinalCard.outside_prompts`).
 pub const OUTSIDE_LABEL: &str = "Outside   ";
 
 /// The label of the card's flow line (`FinalCard::flow`).
 pub const FLOW_LABEL: &str = "Flow      ";
+
+/// The label of the card's check line (`FinalCard::check`; issue 1354).
+pub const CHECK_LABEL: &str = "Check     ";
 
 /// `HH:MM UTC` for Unix seconds. The TUI shows the expiry of the download link in the local zone when it can find it
 /// (`ham::link::local_clock`) and falls back to this.
@@ -607,6 +614,14 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
         lines.push(repair.card_row());
     }
     lines.push(format!("PR        {}", v.pr_url.clone().unwrap_or_else(na)));
+    // Issue 1413: a run whose repository delivery failed says so, after the PR row; every other card is the card it was.
+    if let Some(p) = &v.delivery_problem {
+        lines.push(format!(
+            "{}{}",
+            crate::delivery_problem::CARD_LABEL,
+            crate::delivery_problem::line(p)
+        ));
+    }
     lines.push(format!("Zip       {zip}"));
     lines.push(format!("{LINK_LABEL}{link}"));
     if v.zip.is_some() {
@@ -649,6 +664,9 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
     }
     if let Some(f) = card.flow.as_deref().filter(|f| !f.trim().is_empty()) {
         lines.push(format!("{FLOW_LABEL}{f}"));
+    }
+    if let Some(c) = card.check.as_deref().filter(|c| !c.trim().is_empty()) {
+        lines.push(format!("{CHECK_LABEL}{c}"));
     }
     lines.join("\n")
 }

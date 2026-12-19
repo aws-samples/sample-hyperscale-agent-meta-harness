@@ -22,6 +22,14 @@ use sha2::{Digest, Sha256};
 pub const MESSAGE_NEXT_CONTROL: &str = "message.next";
 /// The harness control an Agent registers when its agentd also takes a message as an interrupt (`/now`).
 pub const MESSAGE_NOW_CONTROL: &str = "message.now";
+/// Protocol 1.90.0 (issue 1393): the harness control an Agent registers when its agentd takes a message that brings in a branch of the run's
+/// own repository ([`SendMessageRequest::fetch_branch`], [`StagedMessageBranch`]). control-api refuses such a message to an Agent that
+/// lists none: its worker is older, and a follow-on run started with `--fetch-branch` is the route.
+pub const MESSAGE_FETCH_BRANCH_CONTROL: &str = "message.fetch-branch";
+/// Protocol 1.90.0 (issue 1354): the harness control an Agent registers when its agentd takes a message that carries a check result
+/// ([`CheckResult`]) as one: it sends no prompt for a passed result and posts [`MessageOutcome::CheckTaken`]. control-api refuses a message
+/// with a check to an Agent without it (409 [`codes::NO_CHECK_CONTROL`]): an older agentd would send a passed result's text as a prompt.
+pub const MESSAGE_CHECK_CONTROL: &str = "message.check";
 
 /// A message holds at most this many bytes, as an answer does.
 pub const MAX_MESSAGE_TEXT_BYTES: usize = MAX_INPUT_TEXT_BYTES;
@@ -224,12 +232,186 @@ pub struct SendMessageRequest {
     /// it is byte for byte one of 1.85.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Protocol 1.90.0 (issue 1393): a branch of the run's own repository that the session gets as `origin/<branch>` before this message's
+    /// text (`ham say <runId> '<text>' --fetch-branch <branch>`), held to the start's check of one `--fetch-branch` (`direct::check_fetch_branches`). One branch
+    /// per message, and the message needs its text as every message does. control-api has the repo-gateway stage it and stores the message
+    /// with the staged branch; a run that is no `cc:` run, an Agent without [`MESSAGE_FETCH_BRANCH_CONTROL`] and a branch the repository does
+    /// not hold are refused, and nothing is stored. Absent (the default) is left out, so a message without it is byte for byte one of 1.89.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_branch: Option<String>,
+    /// Protocol 1.90.0 (issue 1354): the result of a check round the run's owner ran on a head of the run (`ham say <runId> <text>
+    /// --check-result <file>`). The text stays required: it is the prompt of a failed result. [`validate_send`] checks it; control-api refuses
+    /// a member the type does not name, and a run whose agentd does not take check results ([`MESSAGE_CHECK_CONTROL`]). Absent (the default)
+    /// is left out, so a message without it is byte for byte one of 1.89.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckResult>,
+}
+
+/// Protocol 1.90.0 (issue 1393): the branch the repo-gateway staged for a message ([`SendMessageRequest::fetch_branch`]): the bundle
+/// `runs/<run>/input/fetch/m-<messageId>.bundle` names it at `refs/hamh/fetch/m-<messageId>` ([`message_fetch_ref`]). The stored message
+/// ([`MessageItem::fetch_branch`]), the claim ([`ClaimedMessage::fetch_branch`]) and the answer of the send
+/// ([`SendMessageResponse::fetch_branch`]) carry it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedMessageBranch {
+    /// The branch as the session sees it under `refs/remotes/origin/` (the name without `refs/heads/`).
+    pub branch: String,
+    /// The full ref that was fetched (`refs/heads/<branch>`).
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    /// The commit of that ref when it was staged.
+    pub sha: String,
+    /// `runs/<run>/input/fetch/m-<messageId>.bundle`.
+    pub key: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+/// Protocol 1.90.0 (issue 1393): the ref a message's branch bundle names its branch at: `refs/hamh/fetch/m-<messageId>`.
+pub fn message_fetch_ref(message_id: &str) -> String {
+    format!("refs/hamh/fetch/m-{message_id}")
+}
+
+/// Protocol 1.90.0 (issue 1393): where the stage of a message's branch stands. control-api stores a message that
+/// brings in a branch with its stage `pending` and answers at once; the repo-gateway stages it off the request path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum FetchStageState {
+    /// The repo-gateway was asked to stage the branch and has not written the object at the key yet (as far as the store knows).
+    Pending,
+    /// The bundle is at the key.
+    Ready,
+    /// The stage failed; `detail` says why. The message's text is still delivered, with one sentence that names the error.
+    Failed,
+}
+
+/// Protocol 1.90.0 (issue 1393): the stage of the branch a message brings in ([`SendMessageRequest::fetch_branch`]),
+/// as control-api stores it with the message: the branch, the key the repo-gateway writes (`runs/<run>/input/fetch/m-<messageId>.bundle`)
+/// and the state. The repo-gateway writes at that key a git bundle (ready) or a text that starts [`MESSAGE_STAGE_FAILED_HEAD`]
+/// ([`stage_failure_text`]); agentd reads the object when it takes the message ([`stage_object_of`]). The stored message
+/// ([`MessageItem::fetch_stage`]), the claim ([`ClaimedMessage::fetch_stage`]), the owner's view ([`MessageView::fetch_stage`]) and the
+/// send's answer ([`SendMessageResponse::fetch_stage`]) carry it, each leaving it out for a message without a branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageFetchStage {
+    /// The branch as the user wrote it.
+    pub branch: String,
+    /// `runs/<run>/input/fetch/m-<messageId>.bundle`.
+    pub key: String,
+    pub state: FetchStageState,
+    /// Why the stage failed (one sentence); left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Protocol 1.90.0 (issue 1393): the first line of the text the repo-gateway writes at a message's bundle key when the stage failed; the
+/// second line names the error. A git bundle never starts with it (a bundle starts `# v2 git bundle` or `# v3 git bundle`).
+pub const MESSAGE_STAGE_FAILED_HEAD: &str = "# hamh fetch-branch failed";
+
+/// The text the repo-gateway writes at a message's bundle key for a stage that failed: [`MESSAGE_STAGE_FAILED_HEAD`], then the reason on
+/// one line.
+pub fn stage_failure_text(reason: &str) -> String {
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{MESSAGE_STAGE_FAILED_HEAD}\n{reason}\n")
+}
+
+/// What the object at a message's bundle key says: `Ok` for a bundle, `Err` with the reason for the repo-gateway's failure text.
+pub fn stage_object_of(bytes: &[u8]) -> Result<(), String> {
+    let Some(rest) = bytes.strip_prefix(MESSAGE_STAGE_FAILED_HEAD.as_bytes()) else {
+        return Ok(());
+    };
+    let reason = String::from_utf8_lossy(rest)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Err(if reason.is_empty() {
+        "the repo-gateway gave no reason".to_string()
+    } else {
+        reason
+    })
+}
+
+/// Protocol 1.90.0 (issue 1354): the outcome of a check round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckOutcome {
+    Passed,
+    Failed,
+}
+
+impl CheckOutcome {
+    pub fn word(&self) -> &'static str {
+        match self {
+            CheckOutcome::Passed => "passed",
+            CheckOutcome::Failed => "failed",
+        }
+    }
+}
+
+/// Protocol 1.90.0 (issue 1354): the result of one check round on one head of a run, as its owner sends it in a message. The product runs
+/// no round: the owner (a coordinator outside the session) runs it on the head the run named and sends the result back. A reader ignores
+/// members it does not know; control-api refuses them on a send.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckResult {
+    /// The round's own id, opaque: compared byte for byte, never parsed.
+    pub round_id: String,
+    /// The exact head the round checked: 40 lowercase hex characters.
+    pub head_sha: String,
+    pub outcome: CheckOutcome,
+    /// The ids of the tests that failed, as the round names them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failing_tests: Vec<String>,
+    /// The changed lines no test covered: a repository-relative path, then `:N` or `:A-B`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uncovered_lines: Vec<String>,
+    /// References to the round's private logs, for the owner. They never reach a prompt or an event.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_refs: Vec<String>,
+}
+
+impl CheckResult {
+    /// The JSON of the result in the order the type fixes, the form the payload digest and the size bound read.
+    pub fn canonical_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+/// The members [`CheckResult`] names, in its wire form: control-api refuses a `check` object with any other.
+pub const CHECK_RESULT_MEMBERS: [&str; 6] = [
+    "roundId",
+    "headSha",
+    "outcome",
+    "failingTests",
+    "uncoveredLines",
+    "logRefs",
+];
+
+/// The members of a `check` object in a raw body that [`CheckResult`] does not name, sorted: what control-api refuses (the outer
+/// `deny_unknown_fields` does not reach into the nested type).
+pub fn unknown_check_members(body: &serde_json::Value) -> Vec<String> {
+    let mut out: Vec<String> = body
+        .get("check")
+        .and_then(serde_json::Value::as_object)
+        .map(|o| {
+            o.keys()
+                .filter(|k| !CHECK_RESULT_MEMBERS.contains(&k.as_str()))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
 }
 
 impl SendMessageRequest {
     /// SHA-256 (hex) over what a retry must repeat: the mode, the confirmed message and session, and the text, each field prefixed with its
-    /// length, and (protocol 1.86.0) the model a message asks for, after the text, only when it asks for one. The id is the key, not
-    /// payload; a message without a model digests as it did before the member existed.
+    /// length, and (protocol 1.86.0) the model a message asks for, after the text, only when it asks for one, and (protocol 1.90.0) the
+    /// branch it brings in, after the model, only when it names one. The id is the key, not payload; a message without a model and without a
+    /// branch digests as it did before the members existed. Protocol 1.90.0 (issue 1354): with a check result the text is length-prefixed
+    /// too, the model follows as before when there is one, and then the field `\ncheck:<len>:<json>`, the JSON in the order the type fixes
+    /// ([`CheckResult::canonical_json`]); with a branch as well, the check field follows the branch. A message without one digests as it did
+    /// in 1.89.0.
     pub fn payload_sha256(&self) -> String {
         let (cid, cep) = self
             .confirms
@@ -245,10 +427,40 @@ impl SendMessageRequest {
             cep.len()
         );
         // The text is the last field and carries no length; with a model the text is length-prefixed too, so no text can end like a model.
-        let canonical = match &self.model {
-            None => format!("{head}{}", self.text),
-            Some(m) => format!("{head}{}:{}\n{}:{m}", self.text.len(), self.text, m.len()),
+        let mut canonical = match (&self.model, &self.check) {
+            (None, None) => format!("{head}{}", self.text),
+            (Some(m), None) => format!("{head}{}:{}\n{}:{m}", self.text.len(), self.text, m.len()),
+            (model, Some(c)) => {
+                let json = c.canonical_json();
+                let model = model
+                    .as_ref()
+                    .map(|m| format!("\n{}:{m}", m.len()))
+                    .unwrap_or_default();
+                format!(
+                    "{head}{}:{}{model}\ncheck:{}:{json}",
+                    self.text.len(),
+                    self.text,
+                    json.len()
+                )
+            }
         };
+        // Issue 1393: the branch after the model, behind a word of its own, with both the text and the model length-prefixed before it, so
+        // no text and no model can end like a branch.
+        if let Some(b) = &self.fetch_branch {
+            let model = self.model.as_deref().unwrap_or("");
+            canonical = format!(
+                "{head}{}:{}\n{}:{model}\nfetch-branch\n{}:{b}",
+                self.text.len(),
+                self.text,
+                model.len(),
+                b.len()
+            );
+            // Issue 1354 beside issue 1393: a message with a branch and a check result has the check field after the branch.
+            if let Some(c) = &self.check {
+                let json = c.canonical_json();
+                canonical.push_str(&format!("\ncheck:{}:{json}", json.len()));
+            }
+        }
         Sha256::digest(canonical.as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -269,6 +481,84 @@ pub enum MessageInputError {
     BadConfirm,
     #[error("model must be a model id of 1 to 128 letters, digits and . - _ / :")]
     BadModel,
+    /// Issue 1393: the start's refusal of the branch (`direct::check_fetch_branches` of the one branch), in its words.
+    #[error("{0}")]
+    BadFetchBranch(String),
+    /// Protocol 1.90.0 (issue 1354): the checks of [`CheckResult`].
+    #[error("check.roundId must be a round id that is not blank and holds no control character")]
+    BadCheckRound,
+    #[error("check.headSha must be the full commit the round checked, 40 lowercase hex characters")]
+    BadCheckHead,
+    #[error(
+        "each failing test of the check must be a test id that is not blank and holds no control character"
+    )]
+    BadCheckTest,
+    #[error(
+        "each log reference of the check must be a reference that is not blank and holds no control character"
+    )]
+    BadCheckLog,
+    #[error(
+        "each uncovered line of the check must be a path inside the repository (no leading slash, no parent folder) followed by :N or :A-B with 1 <= A <= B"
+    )]
+    BadCheckLine,
+    #[error(
+        "the message and its check result are {bytes} bytes; the limit is {MAX_MESSAGE_TEXT_BYTES} bytes (256 KiB)"
+    )]
+    CheckTooLong { bytes: usize },
+}
+
+/// A word of a check result: not blank and no control character.
+fn check_word_ok(s: &str) -> bool {
+    !s.trim().is_empty() && !s.chars().any(char::is_control)
+}
+
+/// An uncovered line of a check result: `path:N` or `path:A-B`, the path repository-relative (no leading `/`, no `..` part, not empty) and
+/// with no control character, 1 <= N, 1 <= A <= B.
+pub fn uncovered_line_ok(s: &str) -> bool {
+    let Some((path, lines)) = s.rsplit_once(':') else {
+        return false;
+    };
+    let number = |t: &str| {
+        (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| t.parse::<u64>().ok())
+            .flatten()
+            .filter(|n| *n >= 1)
+    };
+    let range_ok = match lines.split_once('-') {
+        Some((a, b)) => matches!((number(a), number(b)), (Some(a), Some(b)) if a <= b),
+        None => number(lines).is_some(),
+    };
+    range_ok
+        && !path.is_empty()
+        && !path.starts_with('/')
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|p| p != "..")
+}
+
+/// Protocol 1.90.0 (issue 1354): the checks of a message's check result: the round, the head, each failing test, each log reference and each
+/// uncovered line, and the bytes of the text with the result's JSON within [`MAX_MESSAGE_TEXT_BYTES`]. The one check of `ham` and
+/// control-api ([`validate_send`] calls it).
+pub fn validate_check(text: &str, c: &CheckResult) -> Result<(), MessageInputError> {
+    if !check_word_ok(&c.round_id) {
+        return Err(MessageInputError::BadCheckRound);
+    }
+    if !crate::direct::required_base_sha_ok(&c.head_sha) {
+        return Err(MessageInputError::BadCheckHead);
+    }
+    if !c.failing_tests.iter().all(|t| check_word_ok(t)) {
+        return Err(MessageInputError::BadCheckTest);
+    }
+    if !c.log_refs.iter().all(|t| check_word_ok(t)) {
+        return Err(MessageInputError::BadCheckLog);
+    }
+    if !c.uncovered_lines.iter().all(|l| uncovered_line_ok(l)) {
+        return Err(MessageInputError::BadCheckLine);
+    }
+    let bytes = text.len() + c.canonical_json().len();
+    if bytes > MAX_MESSAGE_TEXT_BYTES {
+        return Err(MessageInputError::CheckTooLong { bytes });
+    }
+    Ok(())
 }
 
 /// The checks of a send that need no store: the id, the text and the confirmation's shape.
@@ -296,11 +586,21 @@ pub fn validate_send(req: &SendMessageRequest) -> Result<(), MessageInputError> 
     {
         return Err(MessageInputError::BadModel);
     }
+    // Issue 1393: the branch passes the start's check of a `--fetch-branch` (`direct::check_fetch_branches`): a branch name, and not `HEAD`
+    // or a branch inside it, since the clone holds `refs/remotes/origin/HEAD`.
+    if let Some(b) = &req.fetch_branch
+        && let Err(e) = crate::direct::check_fetch_branches(std::slice::from_ref(b))
+    {
+        return Err(MessageInputError::BadFetchBranch(e.to_string()));
+    }
+    if let Some(c) = &req.check {
+        validate_check(&req.text, c)?;
+    }
     Ok(())
 }
 
-/// A message as the owner sees it: everything the client needs to draw the pending row, nothing only the server needs (not the principal,
-/// the payload digest, the claiming worker or the item version).
+/// A message as the owner sees it: everything the client needs to draw the pending row, nothing only the server needs (not the payload
+/// digest, the claiming worker or the item version). The sender is named only when it is not the run's owner (`actingPrincipalArn`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageView {
@@ -334,6 +634,19 @@ pub struct MessageView {
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<MessageStep>,
+    /// Protocol 1.90.0 (issue 1393): the stage of the branch the message brings in ([`MessageFetchStage`]); left out for a message without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_stage: Option<MessageFetchStage>,
+    /// Protocol 1.90.0 (issue 1396): who sent the message when it is not the run's owner: a controller role the stage names in
+    /// `CONTROLLER_PRINCIPALS`, as the caller's principal ARN (`MessageItem.principalArn`). Absent for a message the run's owner sent and from a
+    /// service that predates the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_principal_arn: Option<String>,
+    /// Protocol 1.90.0 (issue 1354): the check result the message carries ([`SendMessageRequest::check`]). Absent for every other message,
+    /// so its view is byte for byte one of 1.89.0. A delivered message with it and no `deliveredTurn` was taken as the result of its round
+    /// and sent to no engine ([`MessageOutcome::CheckTaken`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckResult>,
 }
 
 /// Whether a send stored a new message or found the one a retry repeats.
@@ -351,6 +664,14 @@ pub enum SendOutcome {
 pub struct SendMessageResponse {
     pub outcome: SendOutcome,
     pub message: MessageView,
+    /// Protocol 1.90.0 (issue 1393): the branch the repo-gateway staged for the message (`fetchBranch` of the send). Left out for a message
+    /// that brings in none, so the answer of such a send is byte for byte one of 1.89.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_branch: Option<StagedMessageBranch>,
+    /// Protocol 1.90.0 (issue 1393): the stage of the branch the message brings in, pending until the repo-gateway has
+    /// staged it off the request path ([`MessageFetchStage`]). Left out for a message that brings in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_stage: Option<MessageFetchStage>,
 }
 
 /// One message: `GET /v1/runs/{runId}/messages/{messageId}` and the answer of a withdrawal.
@@ -451,6 +772,18 @@ pub struct ClaimedMessage {
     pub attempt: u32,
     pub text: String,
     pub accepted_at: String,
+    /// Protocol 1.90.0 (issue 1393): the branch the repo-gateway staged for the message; agentd fetches it into the session's clone as
+    /// `origin/<branch>` before it sends the text. Left out for a message that brings in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_branch: Option<StagedMessageBranch>,
+    /// Protocol 1.90.0 (issue 1393): the stage of the message's branch; agentd reads the object at its key
+    /// ([`stage_object_of`]) and fetches a bundle into the clone, or says the failure in one sentence before the text. Left out for a message
+    /// that brings in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_stage: Option<MessageFetchStage>,
+    /// Protocol 1.90.0 (issue 1354): the check result the message carries; absent for every other message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckResult>,
 }
 
 /// Why the server would not hand out a message.
@@ -562,6 +895,23 @@ pub enum MessageOutcome {
     /// only white space) is refused with `bad-input` (400).
     #[serde(rename_all = "camelCase")]
     NotRead { detail: String },
+    /// Protocol 1.90.0 (issue 1354): agentd took a message that carries a check result and sent no prompt (a passed result, or one for
+    /// another head than the run holds for): `dispatching` becomes `delivered`, with no `deliveredTurn` and no `detail`. Only the incarnation
+    /// that holds the claim may post it, with the claim's attempt. A worker-api built before 1.90.0 refuses the word (400).
+    CheckTaken,
+    /// Protocol 1.90.0 (issue 1393): what became of the branch a message brings in ([`MessageFetchStage`]), told by the incarnation that holds the
+    /// claim, with the claim's attempt, while it delivers the message: `ready` when it placed the bundle in the session's clone, `failed` with the
+    /// reason (`detail`, cut to [`MAX_DETAIL_CHARS`]) when it read the repo-gateway's failure text. The stored stage
+    /// of that message moves from `pending` to that state, and the owner's view and the answer of `ham say` show it. `pending` is no result and
+    /// is refused with `bad-input` (400); a message that has no stage is refused as a bad transition (409); a stage that has a result already is
+    /// answered without a write, the first result being the one kept. A worker-api built before 1.90.0 refuses the word (400) and the stage
+    /// stays as it was.
+    #[serde(rename_all = "camelCase")]
+    FetchStaged {
+        state: FetchStageState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
 }
 
 /// `POST /internal/message-outcome`.
@@ -720,6 +1070,9 @@ pub fn bound_history_with(
 pub mod codes {
     /// The run's Agent registered no `message.next` (or no `message.now` for a `now` message): a run on an older image.
     pub const NO_MESSAGE_CONTROL: &str = "no-message-control";
+    /// Protocol 1.90.0 (issue 1354): the message carries a check result and the run's Agent registered no `message.check`: a run on an
+    /// older image, whose agentd would send the result's text as a prompt.
+    pub const NO_CHECK_CONTROL: &str = "no-check-control";
     /// The run was sealed: it ended or is ending.
     pub const RUN_SEALED: &str = "run-sealed";
     /// A needs-input question is open: the text is its answer (`POST /v1/runs/{runId}/input`), not a message.
@@ -765,7 +1118,8 @@ pub struct MessageItem {
     pub run_id: String,
     pub message_id: String,
     pub seq: u32,
-    /// The exact principal ARN of the caller who sent it (the run's owner), kept on every message for audit.
+    /// The exact principal ARN of the caller who sent it (the run's owner, or a controller role the stage names in `CONTROLLER_PRINCIPALS`;
+    /// issue 1396), kept on every message for audit.
     pub principal_arn: String,
     pub text: String,
     pub mode: MessageMode,
@@ -795,6 +1149,17 @@ pub struct MessageItem {
     pub updated_at: String,
     pub history: Vec<MessageStep>,
     pub version: u64,
+    /// Protocol 1.90.0 (issue 1393): the branch the repo-gateway staged for the message before it was admitted. Left out for a message that
+    /// brings in none, so an item written before the member existed reads and writes back unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_branch: Option<StagedMessageBranch>,
+    /// Protocol 1.90.0 (issue 1393): the stage of the branch the message brings in, stored pending in the
+    /// admission and staged off the request path. Left out for a message that brings in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_stage: Option<MessageFetchStage>,
+    /// Protocol 1.90.0 (issue 1354): the check result the message carries ([`SendMessageRequest::check`]); absent for every other message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckResult>,
 }
 
 impl MessageItem {
@@ -816,6 +1181,10 @@ impl MessageItem {
             accepted_at: self.accepted_at.clone(),
             updated_at: self.updated_at.clone(),
             history: self.history.clone(),
+            fetch_stage: self.fetch_stage.clone(),
+            // Issue 1396: the sender; the control plane leaves it out of an answer when the sender is the run's owner.
+            acting_principal_arn: Some(self.principal_arn.clone()),
+            check: self.check.clone(),
         }
     }
 }

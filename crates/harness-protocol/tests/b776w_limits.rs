@@ -64,7 +64,8 @@ fn worst_events(state: &Value) -> u64 {
                 .unwrap_or(0);
             5 + u64::from(token) + 3 * retries
         }
-        "Choice" | "Pass" => 2,
+        // Issue 1402: the Wait state `Pause` writes entered and exited.
+        "Choice" | "Pass" | "Wait" => 2,
         other => panic!("a {other} state in the slice loop"),
     }
 }
@@ -89,7 +90,7 @@ fn b776w_the_run_ceiling_fits_the_state_machine_and_its_event_history() {
         u64::from(MAX_SLICES) >= 2 * full,
         "{MAX_SLICES} slices cannot hold {full} full sessions and their restarts"
     );
-    // The loop is StartSession, HasResult, Recover, NextSlice, SliceChoice and ResetSession; the history keeps 25,000 events, and
+    // The loop is StartSession, HasResult, Recover, NextSlice, SliceChoice, Pause (issue 1402) and ResetSession; the history keeps 25,000 events, and
     // the preparation and the end take 200.
     let states = &def["States"];
     let per_slice: u64 = [
@@ -98,12 +99,132 @@ fn b776w_the_run_ceiling_fits_the_state_machine_and_its_event_history() {
         "Recover",
         "NextSlice",
         "SliceChoice",
+        "Pause",
         "ResetSession",
     ]
     .iter()
     .map(|n| worst_events(&states[*n]))
     .sum();
     let history = u64::from(MAX_SLICES) * per_slice + 200;
+    assert!(
+        history <= 25_000,
+        "{MAX_SLICES} slices of up to {per_slice} events fill {history} of the 25,000 events"
+    );
+}
+
+/// Issue 1420, the review of run D1402fixfix: a pause is one pass of the callback task `PauseCheck` (a `lambda:invoke.waitForTaskToken`
+/// task whose timeout is the pause, so the pause costs the same events however long it is) between `SliceChoice` and `ResetSession`, with a
+/// Retry on Lambda's own errors (and, after the fourth round of review, on a store failure of the writer, counted in the test below). A
+/// pause with nothing retried costs 6 events of the task (entered, scheduled, started, submitted, timed
+/// out, exited) and the 2 of `SliceChoice`. At their worst (every retry used, and the Wait state `Pause` after a failed task) the sessions,
+/// each with a pause before it, still leave the 25,000 events of an execution history unfilled.
+#[test]
+fn d1402fixfixfix_a_pause_before_each_session_fits_the_event_history_with_its_retries() {
+    let def = state_machine();
+    let states = &def["States"];
+    let check = &states["PauseCheck"];
+    assert_eq!(check["Type"], "Task");
+    assert_eq!(
+        check["Resource"], "arn:aws:states:::lambda:invoke.waitForTaskToken",
+        "the pause holds no Lambda"
+    );
+    assert_eq!(check["TimeoutSecondsPath"], "$.loop.pauseS");
+    let retried: Vec<&str> = check["Retry"]
+        .as_array()
+        .expect("a Retry on Lambda's own errors")
+        .iter()
+        .flat_map(|r| {
+            r["ErrorEquals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e.as_str().unwrap())
+        })
+        .collect();
+    // Issue 1420, ruling 4 of the fourth round of review: and a store failure of the writer, counted below.
+    assert_eq!(
+        retried,
+        [
+            "Lambda.TooManyRequestsException",
+            "Lambda.ServiceException",
+            "Lambda.SdkClientException",
+            "RunSessionUnavailable",
+            "RunSessionConflict"
+        ]
+    );
+    // One pause, nothing retried: the module text of run-session's `pause` names this number.
+    let plain = 6 + worst_events(&states["SliceChoice"]);
+    assert_eq!(plain, 8);
+    let per_slice: u64 = [
+        "StartSession",
+        "HasResult",
+        "Recover",
+        "NextSlice",
+        "SliceChoice",
+        "PauseCheck",
+        "Pause",
+        "ResetSession",
+    ]
+    .iter()
+    .map(|n| worst_events(&states[*n]))
+    .sum();
+    let history = u64::from(MAX_SLICES) * per_slice + 200;
+    assert!(
+        history <= 25_000,
+        "{MAX_SLICES} slices of up to {per_slice} events fill {history} of the 25,000 events"
+    );
+}
+
+/// Issue 1420, ruling 4 of the fourth round of review: a store failure of the writer `pause-wait` (`RunSessionUnavailable`,
+/// `RunSessionConflict`) is tried again by `PauseCheck` with backoff (2 s doubling, three tries) before the pause falls to `Pause`. Each
+/// try adds 3 events (a failure, a schedule and a start) at its worst: 9 more per pause, and the run's most sessions, each with a pause and
+/// every retry used, still leave the 25,000 events of an execution history unfilled.
+#[test]
+fn d1402fixfixfixfix_the_retried_store_failures_of_a_pause_fit_the_event_history() {
+    let def = state_machine();
+    let states = &def["States"];
+    let check = &states["PauseCheck"];
+    let store = check["Retry"]
+        .as_array()
+        .expect("a Retry on PauseCheck")
+        .iter()
+        .find(|r| {
+            r["ErrorEquals"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("RunSessionUnavailable"))
+        })
+        .expect("a retrier of the writer's store failure");
+    assert_eq!(
+        store["ErrorEquals"],
+        json!(["RunSessionUnavailable", "RunSessionConflict"])
+    );
+    assert_eq!(
+        (
+            &store["IntervalSeconds"],
+            &store["MaxAttempts"],
+            &store["BackoffRate"]
+        ),
+        (&json!(2), &json!(3), &json!(2))
+    );
+    // The task at its worst: 6 events, 3 for each of Lambda's 2 retries and 3 for each of the store's 3.
+    assert_eq!(worst_events(check), 6 + 3 * 2 + 3 * 3);
+    let per_slice: u64 = [
+        "StartSession",
+        "HasResult",
+        "Recover",
+        "NextSlice",
+        "SliceChoice",
+        "PauseCheck",
+        "Pause",
+        "ResetSession",
+    ]
+    .iter()
+    .map(|n| worst_events(&states[*n]))
+    .sum();
+    assert_eq!(per_slice, 81);
+    let history = u64::from(MAX_SLICES) * per_slice + 200;
+    assert_eq!(history, 20_936);
     assert!(
         history <= 25_000,
         "{MAX_SLICES} slices of up to {per_slice} events fill {history} of the 25,000 events"

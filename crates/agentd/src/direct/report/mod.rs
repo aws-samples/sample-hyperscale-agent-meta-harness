@@ -8,14 +8,17 @@
 //! records how the engine stopped and never calls a run verified). The one hard failure is a create-only upload that finds
 //! `test-report.json` already present: the module records one `upload-conflict` event and signals the driver to end `stopped_other`.
 //! Every other failure of its own ends as a report that says `not_run` or as no report at all, the hook is bounded by the driver like
-//! every module, and a run that ended by the user's stop, by its deadline or before it started makes no report.
+//! every module, and a run that ended by the user's stop, by its deadline or before it started makes no report. A session whose own time is too short
+//! for the report and whose run has time for a report session after it (`slice.reportSessionOk`) owes the report to one more session of
+//! the run (issue 1339) and stores none.
 //!
 //! Hooks it uses: `on_startup` (keeps what the steps need: the test user, the package-source variables, the engine's home) and
 //! `on_report` (does the work: the driver calls it once the head is committed, bundled and uploaded and `summary.json` is in the bucket,
 //! while the package proxy, the container runtime and the heartbeat still run, before `turn.ended` and `turn-complete`; the driver bounds
 //! it by `Limits::report`, 480 s, unless the module asks for more ([`DirectHook::report_time`]), which it always does: the report has no overall time
-//! of its own, so it asks for all the run has left and is bounded by the run's deadline ([`report_budget`], issue 1296). The 15-second `on_finalize`
-//! hook is not used: a report step takes minutes.
+//! of its own, so it asks for all the session has left and is bounded by the session's deadline ([`report_budget`], issue 1296). Issue 1339: a
+//! session with too little of that time left and time for a report session after it (`slice.reportSessionOk`) stores no report and owes
+//! it ([`Report::owe`]): one more session of the run makes the report of the same head. The 15-second `on_finalize` hook is not used: a report step takes minutes.
 //!
 //! Settings: `AGENTD_REPORT_TESTS` (`0`, `off`, `false`, `no`: the module is off for the stage), `AGENTD_REPORT_BUDGET_S` and
 //! `AGENTD_REPORT_STEP_S`. The request's `reportTests: false` switches it off for one run, and its `reportStepS`
@@ -60,7 +63,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// What the run's deadline keeps out of the report's budget: the report may use what is left of the deadline less this.
+/// What the session's deadline keeps out of the report's budget: the report may use what is left of the deadline less this.
 /// It equals the protocol's
 /// `DEADLINE_MARGIN_S`, which the notes print as minutes; `direct_report_budget.rs` pins the two equal (review of issue 1296).
 pub const DEADLINE_MARGIN: Duration = Duration::from_secs(180);
@@ -72,10 +75,12 @@ const UPLOAD_RESERVE: Duration = Duration::from_secs(15);
 /// foreign object.
 const REPORT_PUT_RETRIES: u32 = 2;
 
-/// The overall time one report may use given `time_left` before the run's deadline (issue 1296): what is left of the deadline after
-/// [`DEADLINE_MARGIN`], or the overall time a stage turned on with `AGENTD_REPORT_BUDGET_S` when that is less; `None` when what is left is
-/// under [`MIN_BUDGET`] (the report is skipped). A stage that sets no overall time gives the report the whole of what is left of the deadline,
-/// so the run's deadline is the only bound the commands share. `time_left` is the clock: the driver hands it over as the run's deadline minus now.
+/// The overall time one report may use given `time_left` before the session's deadline (issue 1296; issue 1339: the clock is the session's
+/// prompt deadline, which for the run's last session is the run's own): what is left of the deadline after [`DEADLINE_MARGIN`], or the
+/// overall time a stage turned on with `AGENTD_REPORT_BUDGET_S` when that is less; `None` when what is left is under [`MIN_BUDGET`]. Then a
+/// session with time for a report session after it (`slice.reportSessionOk`) owes the report to that session, and any other session stores
+/// a `not_run` report that says it was skipped. A stage that sets no overall time gives the report the whole of what is left of the deadline, so the deadline is
+/// the only bound the commands share. `time_left` is the clock: the driver hands it over as the session's deadline minus now.
 pub fn report_budget(settings: &Settings, time_left: Duration) -> Option<Duration> {
     let remaining = time_left.saturating_sub(DEADLINE_MARGIN);
     (remaining >= MIN_BUDGET).then(|| match settings.overall() {
@@ -133,9 +138,9 @@ impl TimeEnd {
 /// its two retries may take after the last command, so the driver does not cut the hook off in the middle of the upload.
 pub const CEILING_GRACE: Duration = Duration::from_secs(30);
 
-/// The ceiling the module asks the driver for (and gets while the run's deadline allows it): the overall time a stage turned on and
-/// [`CEILING_GRACE`], or, with no overall time of the report's own, everything the run has left, which the driver grants up to the run's
-/// deadline (issue 1296), so the driver never cuts the report at its own ceiling.
+/// The ceiling the module asks the driver for (and gets while the session's deadline allows it): the overall time a stage turned on and
+/// [`CEILING_GRACE`], or, with no overall time of the report's own, everything the session has left, which the driver grants up to the
+/// session's deadline (issue 1296), so the driver never cuts the report at its own ceiling.
 pub fn ceiling_for(settings: &Settings) -> Duration {
     match settings.overall() {
         Some(own) => own + CEILING_GRACE,
@@ -149,8 +154,8 @@ pub struct Settings {
     /// `AGENTD_REPORT_TESTS`: `0`, `off`, `false` or `no` switch the module off for the stage; anything else leaves it on.
     pub enabled: bool,
     /// `AGENTD_REPORT_BUDGET_S` (off unless set, 1 to 27,900; issue 1296): an overall time a stage turns on for a report (checkout, steps and
-    /// upload), less when the run's deadline leaves less ([`report_budget`]). [`Duration::ZERO`] is no overall time: the commands share none, each
-    /// has its own limit ([`Settings::step`]) and the run's deadline is the only other bound. A stage that turns it on keeps the old behaviour:
+    /// upload), less when the session's deadline leaves less ([`report_budget`]). [`Duration::ZERO`] is no overall time: the commands share none, each
+    /// has its own limit ([`Settings::step`]) and the session's deadline is the only other bound. A stage that turns it on keeps the old behaviour:
     /// the driver's ceiling for the step is 480 s, so a larger value does not lengthen it unless the run's request sets a step limit that
     /// differs from the stage's ([`ceiling_for`]).
     pub budget: Duration,
@@ -371,7 +376,19 @@ impl DirectHook for ReportHook {
             }
             let env = r.env;
             let Some(budget) = report_budget(&kept.settings, r.time_left) else {
-                // Too little time before the run's deadline: a report that says so, and nothing runs.
+                // Issue 1339: too little of the session's own time is left for the report, and the run has time for a report session after
+                // this one: no report is stored, and the service makes it in one more session of the run whose only work is the report of
+                // this head.
+                if r.more_run_time {
+                    env.log.line(&format!(
+                        "direct report owed: {} s of the session were left; one more session of the run makes the report of {}",
+                        r.time_left.as_secs(),
+                        r.head_sha
+                    ));
+                    r.owe();
+                    return;
+                }
+                // Too little of the session's time and no time for a report session after it: a report that says so, and nothing runs.
                 let mut skipped = TestReport::without_steps(
                     &env.run_id,
                     r.head_sha,

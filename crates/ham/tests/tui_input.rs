@@ -1233,7 +1233,7 @@ async fn answer_through_the_event_loop(label: &str, first_poll_delay_ms: u64) {
         ham::tui::event_loop(
             &mut term,
             a.clone(),
-            dir,
+            dir.clone(),
             app,
             first,
             rx,

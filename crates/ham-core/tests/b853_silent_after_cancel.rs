@@ -170,11 +170,10 @@ fn b853_the_notice_of_a_silent_session_after_a_recorded_cancel_promises_no_new_s
         format!("{WHEN} the run ends and the service {DELIVERS}.")
     );
 
-    // Losing the session would have ended the run anyway: the cancel is still the reason the notice names.
+    // Issue 1402: no count of lost sessions ends a run; with the cancel recorded the cancel is the reason the notice names.
     let mut events = begun(json!({"storageReadBack": true}), true);
     events.push(cancel_recorded(6));
-    let mut ending = silence_of(events, CANCEL);
-    ending.would_end = Some(3);
+    let ending = silence_of(events, CANCEL);
     assert_eq!(
         ending.sentence(),
         format!("{WHEN} the run ends and the service {DELIVERS}.")

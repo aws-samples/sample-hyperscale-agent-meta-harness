@@ -191,6 +191,7 @@ async fn beat(
             agent_id: body_agent.into(),
             turn: 1,
             ending: None,
+            usage: None,
         })
         .unwrap(),
     };

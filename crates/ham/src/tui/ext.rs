@@ -47,6 +47,9 @@ pub enum Job {
         /// The stage's default model of each engine the terminal app read when it started, or none: the one of the
         /// follow-up's engine decides the model when nothing the user set does. The follow-up reads no list for it.
         stage_models: ham_core::models::StageModels,
+        /// Issue 1399: the inputs the finished run was started with (`startInputs` of the summary the app read for the run on screen), which
+        /// the follow-up keeps as `ham continue` does; `None` when the summary has none (a run stored before 1.90.0) or has not arrived.
+        start_inputs: Option<harness_protocol::start_inputs::StartInputs>,
     },
     /// The second Enter of the follow-up of a repository run: like [`Job::StartFollowUp`], with the repository the finished run used
     /// as the target, so the new run opens a pull request in it (a zip alone would not).
@@ -58,6 +61,8 @@ pub enum Job {
         engine: Option<String>,
         /// As for [`Job::StartFollowUp`].
         stage_models: ham_core::models::StageModels,
+        /// As for [`Job::StartFollowUp`].
+        start_inputs: Option<harness_protocol::start_inputs::StartInputs>,
     },
     /// The second Enter (or `r`) of the retry of a blocked run: `POST /v1/runs/{id}/retry`, which starts the run again with the request it
     /// was started with. The call carries no prompt, rules or settings; the key is `retry-<run id>`.
@@ -116,12 +121,15 @@ pub enum Done {
     Sent {
         run_id: String,
         message_id: String,
-        result: Result<SendMessageResponse, SendFailure>,
+        /// Boxed: the answer holds the message and, since protocol 1.90.0, the stage of its branch, the largest answer of the enum.
+        result: Box<Result<SendMessageResponse, SendFailure>>,
     },
     Withdrawn {
         run_id: String,
         message_id: String,
-        result: Result<MessageResponse, SendFailure>,
+        /// Boxed as `Sent` is: the message view holds the members of protocol 1.90.0 (the check result of issue 1354, the sender of issue
+        /// 1396, the staged branch of issue 1393), which together make it the largest answer of the enum.
+        result: Box<Result<MessageResponse, SendFailure>>,
     },
     Searched {
         query: String,
@@ -229,7 +237,7 @@ pub async fn perform_with_env<P: ControlPlane>(
             Done::Sent {
                 run_id,
                 message_id,
-                result,
+                result: Box::new(result),
             }
         }
         Job::Withdraw { run_id, message_id } => {
@@ -240,7 +248,7 @@ pub async fn perform_with_env<P: ControlPlane>(
             Done::Withdrawn {
                 run_id,
                 message_id,
-                result,
+                result: Box::new(result),
             }
         }
         Job::Search { query } => {
@@ -276,6 +284,7 @@ pub async fn perform_with_env<P: ControlPlane>(
             head,
             engine,
             stage_models,
+            start_inputs,
         } => {
             let mut note = None;
             let result = start_follow_up(
@@ -286,6 +295,7 @@ pub async fn perform_with_env<P: ControlPlane>(
                 ham_core::command::TargetArg::S3Only,
                 engine.as_deref(),
                 &stage_models,
+                start_inputs.as_ref(),
                 env,
                 &mut note,
             )
@@ -299,6 +309,7 @@ pub async fn perform_with_env<P: ControlPlane>(
             repo,
             engine,
             stage_models,
+            start_inputs,
         } => {
             let mut note = None;
             let result = start_follow_up(
@@ -309,6 +320,7 @@ pub async fn perform_with_env<P: ControlPlane>(
                 ham_core::command::TargetArg::Repo(repo),
                 engine.as_deref(),
                 &stage_models,
+                start_inputs.as_ref(),
                 env,
                 &mut note,
             )
@@ -399,6 +411,8 @@ pub async fn perform_with_env<P: ControlPlane>(
 /// when it is another commit, so the run that starts is the one that was confirmed); without one the head is left to control-api. The key is `fu-`
 /// plus 32 hex digits made from the source run, the seed commit (the full head, or none) and the text: a retry of the same text returns the
 /// same run, and an edited text, or another head, starts another.
+/// Issue 1399: the inputs the source run was started with (`start_inputs`, from the summary the app read) are kept as `ham continue` keeps
+/// them (`ham_core::continue_inputs::carry`); the confirmation panel showed the sentences, so the start writes none.
 #[allow(clippy::too_many_arguments)]
 async fn start_follow_up<P: ControlPlane>(
     api: &Api<P>,
@@ -408,49 +422,13 @@ async fn start_follow_up<P: ControlPlane>(
     target: ham_core::command::TargetArg,
     engine: Option<&str>,
     stage_models: &ham_core::models::StageModels,
+    start_inputs: Option<&harness_protocol::start_inputs::StartInputs>,
     env: &(dyn Fn(&str) -> Option<String> + Sync),
     note: &mut Option<String>,
 ) -> Result<String, String> {
-    use ham_core::command::DirectArgs;
     let (cfg, _) = crate::config_cmd::load(env)?;
-    let args = DirectArgs {
-        prompt: text.to_string(),
-        prompt_from: None,
-        target,
-        base: None,
-        model: None,
-        rules: None,
-        no_rules: false,
-        continue_file: None,
-        test_command_file: None,
-        read: Vec::new(),
-        fetch_branches: Vec::new(),
-        input_wait: None,
-        skills: None,
-        no_skills: false,
-        continue_from: Some(run_id.to_string()),
-        goal: None,
-        research: None,
-        allow_third_party: false,
-        attach: Vec::new(),
-        keep_uploads: false,
-        compute: None,
-        container_signals: None,
-        max_run_hours: None,
-        stall_window_minutes: None,
-        command_grace_minutes: None,
-        silence_minutes: None,
-        engine: engine.map(str::to_string),
-        provider_sharing: None,
-        start_when: None,
-        schedule: None,
-        no_follow: false,
-        watch_session: None,
-        tags: Vec::new(),
-        // Issue 757: no ticket of its own; control-api gives the follow-up the ticket of the run it continues.
-        ticket: None,
-        review: false,
-    };
+    let mut args = follow_up_args(run_id, text, target, engine);
+    let _ = ham_core::continue_inputs::carry(&mut args, run_id, start_inputs);
     // A follow-up reads the file afresh and inherits no flag of the source run: the goal loop, research, rules, skills, wait, model and
     // report switch are what the file says now (the same function the command line and the composer call).
     // The stage's default models are the ones the app read when it started; the resolver lets the one of the
@@ -482,6 +460,64 @@ async fn start_follow_up<P: ControlPlane>(
         .await
         .map(|r| r.run_id)
         .map_err(|e| crate::api::start_failure_for(&e, &request))
+}
+
+/// The parsed line of the terminal app's follow-up of `run_id` before anything is carried (issue 1399): the text, the target, the engine
+/// and the source run, and no option of its own, so every input of the source run can be carried. The start and the confirmation panel
+/// both build it here, so the panel says what the start carries.
+pub(crate) fn follow_up_args(
+    run_id: &str,
+    text: &str,
+    target: ham_core::command::TargetArg,
+    engine: Option<&str>,
+) -> ham_core::command::DirectArgs {
+    use ham_core::command::DirectArgs;
+    DirectArgs {
+        prompt: text.to_string(),
+        prompt_from: None,
+        target,
+        base: None,
+        model: None,
+        rules: None,
+        no_rules: false,
+        continue_file: None,
+        test_command_file: None,
+        read: Vec::new(),
+        fetch_branches: Vec::new(),
+        input_wait: None,
+        skills: None,
+        no_skills: false,
+        continue_from: Some(run_id.to_string()),
+        goal: None,
+        research: None,
+        allow_third_party: false,
+        allow_attached_secrets: false,
+        attach: Vec::new(),
+        keep_uploads: false,
+        compute: None,
+        container_signals: None,
+        max_run_hours: None,
+        stall_window_minutes: None,
+        command_grace_minutes: None,
+        silence_minutes: None,
+        // Issue 1354: no hold of its own; the file's run.check_wait_minutes decides.
+        check_wait: None,
+        // Issue 16: no context window of its own; the engine file's context.window_tokens decides.
+        context: None,
+        engine: engine.map(str::to_string),
+        provider_sharing: None,
+        start_when: None,
+        schedule: None,
+        no_follow: false,
+        watch_session: None,
+        tags: Vec::new(),
+        // Issue 757: no ticket of its own; control-api gives the follow-up the ticket of the run it continues.
+        ticket: None,
+        review: false,
+        no_carry: false,
+        // Issue 773: no switch of its own; the file's run.test_account decides, and the source run's ask is never copied.
+        test_account: None,
+    }
 }
 
 /// `run.provider_sharing` of the config file as it is now; a file that cannot be read counts as off.

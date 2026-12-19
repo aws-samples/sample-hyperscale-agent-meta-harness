@@ -13,8 +13,7 @@ Owned by the root contract. This directory holds the pack, its lock, the history
 ## Local Contracts
 
 - `pack/` is shipped content: `pack/AGENTS.md` (the contract: the `auto` text, at most 13,200 bytes; `contract.py` writes it, nobody edits it by hand), eight skills under `pack/.agents/skills/lifecycle-<name>/SKILL.md`
-  (research, context, tdd, build-test, loop, delivery, check, one per step of the contract, and adr, the on-call skill no step names; the delivery skill also holds `pack/.agents/skills/lifecycle-delivery/references/dox-root.md` and `pack/.agents/skills/lifecycle-delivery/references/dox-notice.md`; each `SKILL.md` at most 60 lines, frontmatter `name` equal to the folder and a `description`
-  of at most 1,024 characters, nothing else) and the stdlib-only scripts `pack/.agents/skills/lifecycle-check/scripts/lifecycle_check.py`
+  and the stdlib-only scripts `pack/.agents/skills/lifecycle-check/scripts/lifecycle_check.py`
   (Python 3.8 or later; it reads the records and the git history of a run and writes nothing) and `scanner_kit.py` (Python 3.8 or later; the scanner kit with semgrep, bandit and the secret-shape check). `scripts/dox_lint.py` leaves `pack/` alone
   (`SHIPPED_CONTENT`): its `AGENTS.md` is the file that ships, not a DOX document.
 - Engine-neutral (the harness's `ham-research` command is no engine's tool: any engine that can run a command calls it): no pack file names an engine or one engine's tool (`cline`, `.clinerules`, `.cline`, `run_commands`, `use_skill`,

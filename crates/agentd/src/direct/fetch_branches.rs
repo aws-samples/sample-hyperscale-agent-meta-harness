@@ -22,8 +22,9 @@ use std::path::{Path, PathBuf};
 /// The folder under the agent data directory where the branch bundles wait for their fetch; private to the engine's sandbox.
 pub const DIR: &str = "fetch";
 
-/// The sentence a `git fetch origin` in the session ends with.
-pub const NO_FETCH: &str = "this session cannot fetch from the repository; start the run with --fetch-branch <branch> to bring a branch in as origin/<branch>";
+/// The sentence a `git fetch origin` in the session ends with. The route of a running session carries the message's text, as every message
+/// does (`ham say` refuses a message without it).
+pub const NO_FETCH: &str = "this session cannot fetch from the repository; ham say <runId> '<text>' --fetch-branch <branch> brings a branch in as origin/<branch> while the run works, and a run started with --fetch-branch <branch> has it from the start";
 
 /// Where `origin` points once sealed: no file is there, and the `uploadpack` command never opens it.
 pub const SEALED_URL: &str = "/nonexistent/ham-no-fetch";
@@ -34,10 +35,12 @@ pub fn bundle_path(agent_data: &Path, i: usize) -> PathBuf {
 }
 
 /// The `remote.origin.uploadpack` value: a `printf` of one pkt-line `ERR <NO_FETCH>` (four hex digits of length, the length counting
-/// themselves). [`NO_FETCH`] holds no quote, so the single quotes hold it whole.
+/// themselves and the bytes `printf` writes). The pkt-line is held in single quotes, and each single quote of [`NO_FETCH`] is written as
+/// `'\''` (close, an escaped quote, open again), so the shell hands `printf` the sentence unchanged.
 pub fn upload_pack() -> String {
     let pkt = format!("ERR {NO_FETCH}");
-    format!("printf '%s' '{:04x}{pkt}'", pkt.len() + 4)
+    let quoted = pkt.replace('\'', r"'\''");
+    format!("printf '%s' '{:04x}{quoted}'", pkt.len() + 4)
 }
 
 /// The words of a branch that could not be brought into the clone, for the setup's failure.
@@ -73,6 +76,45 @@ pub async fn place(wt: &Worktree, agent_data: &Path, branches: &[String]) -> Res
         let _ = std::fs::remove_file(&bundle);
     }
     Ok(())
+}
+
+/// Issue 1393: fetches the bundle of the branch a message brings in (`bundle`, the branch at `refs/hamh/fetch/m-<messageId>`) into the clone as
+/// `refs/remotes/origin/<branch>` with agentd's git guards, as [`place`] does for the start's branches, and removes the file. The branch name
+/// passes the protocol's rule again first.
+pub async fn place_one(
+    repo: &Path,
+    bundle: &Path,
+    message_id: &str,
+    branch: &str,
+) -> Result<(), String> {
+    let name = fetch_branch_name(branch).ok_or_else(|| format!("{branch:?} is no branch name"))?;
+    let bundle_arg = bundle.display().to_string();
+    let refspec = format!(
+        "+{}:refs/remotes/origin/{name}",
+        harness_protocol::messages::message_fetch_ref(message_id)
+    );
+    let done = git_with_env(
+        repo,
+        &[
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--no-write-fetch-head",
+            &bundle_arg,
+            &refspec,
+        ],
+        &[],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e: WsError| e.to_string());
+    let _ = std::fs::remove_file(bundle);
+    done
+}
+
+/// Where the bundle of a message's branch is downloaded: `<agent data>/fetch/m-<messageId>.bundle`, the folder private to the engine's sandbox.
+pub fn message_bundle_path(agent_data: &Path, message_id: &str) -> PathBuf {
+    agent_data.join(DIR).join(format!("m-{message_id}.bundle"))
 }
 
 /// Points the clone's `origin` at [`SEALED_URL`] with the `uploadpack` of [`upload_pack`], so a fetch of it says [`NO_FETCH`].

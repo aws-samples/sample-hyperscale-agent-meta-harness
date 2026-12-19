@@ -1,6 +1,7 @@
 """Issue 551: the readiness checks of scripts/deploy-preflight.sh beyond the caller, the zones and the VPC range.
 
-After the three common checks the preflight checks, read-only and in this order: the IAM role `Admin` the stage trusts when the account entry names no
+After the three common checks and the Region check of issue 1424 the preflight checks, read-only and in this
+order: the IAM role `Admin` the stage trusts when the account entry names no
 `operator` (ADMIN_ROLE), the CDK bootstrap version against scripts/lib/bootstrap-min-version.txt (CDK_BOOTSTRAP), the stage's default model in the Region
 (DEFAULT_MODEL), and a Docker daemon that answers `docker info` (DOCKER). Each check prints PASS, FAIL or UNKNOWN on stand-in answers; a failed caller check
 stops every later check, Docker included; a call off the closed lists is refused before anything starts. No test reaches AWS, Docker or another host: the AWS
@@ -155,6 +156,7 @@ class TheReadinessChecks(MainCase):
             f"DEPLOY-PREFLIGHT PASS CALLER_ACCOUNT ACCOUNT_MATCH account={MASKED}",
             "DEPLOY-PREFLIGHT PASS AZ_MAPPING AZ_MAPPING_MATCH",
             "DEPLOY-PREFLIGHT PASS VPC_OVERLAP VPC_CLEAR",
+            "DEPLOY-PREFLIGHT PASS DEPLOY_REGION REGION_DEPLOYABLE",
             "DEPLOY-PREFLIGHT PASS ADMIN_ROLE ADMIN_ROLE_PRESENT",
             "DEPLOY-PREFLIGHT PASS CDK_BOOTSTRAP BOOTSTRAP_CURRENT",
             "DEPLOY-PREFLIGHT PASS DEFAULT_MODEL MODEL_OFFERED",
@@ -409,7 +411,7 @@ class TheClosedLists(unittest.TestCase):
         registration = preflight.register(context, (*preflight.COMMON_READS, *reads),
                                           (*preflight.COMMON_CHECKS, *preflight.READINESS_CHECKS), local=preflight.LOCAL_COMMANDS)
         self.assertEqual([c.check_id for c in registration.checks],
-                         ["CALLER_ACCOUNT", "AZ_MAPPING", "VPC_OVERLAP", "ADMIN_ROLE", "CDK_BOOTSTRAP", "DEFAULT_MODEL", "DOCKER"])
+                         ["CALLER_ACCOUNT", "AZ_MAPPING", "VPC_OVERLAP", "DEPLOY_REGION", "ADMIN_ROLE", "CDK_BOOTSTRAP", "DEFAULT_MODEL", "DOCKER"])
         bare = self.context(default_model="sample.bare-model-v1:0")
         self.assertEqual([(r.operation, r.arguments(bare)) for r in preflight.readiness_reads(bare)][-1:],
                          [("get-foundation-model", ("--model-identifier", "sample.bare-model-v1:0"))])

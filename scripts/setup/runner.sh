@@ -2033,14 +2033,22 @@ rn_version_pair() {
 # nothing to say (equal versions, or a version this function cannot read). The source tree the stage runs is the target's for an update that deploys nothing, and the one the
 # stage's record names for an update that deploys. When the label is newer than this clone's VERSION, an update that deploys nothing never lowers it
 # (RN_LABEL_KEEP is 1), and a deploy sets it to the version it deploys (RN_LABEL_LOWER is 1; lower_release_label and write_release_label of scripts/lib/deploy.py).
+# RN_LABEL_SAME is the version the backend reports when it equals this clone's VERSION; it is set
+# only when that version comes from a release label that names the source tree of the stage's record (`named`). A deploy of a new version writes the record
+# (status=deploying, its own tree and version) before it writes its label, so until it ends the label names the earlier tree, and the backend reports the label's version
+# or, once the deploy has replaced the API function with a newer version, that version (control-api version.rs reported_version): setup cannot tell which.
+# It stays empty there, and when either version cannot be read, so the plan names no label rather than guess. RN_LABEL_NOW and RN_LABEL_NEXT stay empty there too:
+# a record at status=deploying whose tree the label does not name gives no version the backend reports, so the plan has no will-report line.
 RN_LABEL_NOW=""
 RN_LABEL_NEXT=""
+RN_LABEL_SAME=""
 RN_LABEL_KEEP=0
 RN_LABEL_LOWER=0
 rn_label_plan() {
-  local held now="" next=${SRC_VERSION_TEXT:-} at_now at_next tree
+  local held now="" named=0 next=${SRC_VERSION_TEXT:-} at_now at_next tree
   RN_LABEL_NOW=""
   RN_LABEL_NEXT=""
+  RN_LABEL_SAME=""
   RN_LABEL_KEEP=0
   RN_LABEL_LOWER=0
   rn_version_pair "$next" || return 0
@@ -2050,10 +2058,11 @@ rn_label_plan() {
     held=$AWS_OUT
     [ "${held#* }" != "$tree" ] || now=${held%% *}
   fi
-  rn_version_pair "$now" || now=$(pf_rec_get version)
+  if rn_version_pair "$now"; then named=1; else now=$(pf_rec_get version); fi
+  [ "$named" = 1 ] || [ "$(pf_rec_get status)" != deploying ] || return 0
   rn_version_pair "$now" || return 0
   at_now=$RN_VP
-  [ "$at_now" != "$at_next" ] || return 0
+  if [ "$at_now" = "$at_next" ]; then [ "$named" = 0 ] || RN_LABEL_SAME=$now; return 0; fi
   RN_LABEL_NOW=$now
   RN_LABEL_NEXT=$next
   [ "$at_now" -gt "$at_next" ] || return 0
@@ -2068,6 +2077,7 @@ rn_same_deployment_check() {
   SETUP_CLIENT_ONLY=0
   RN_LABEL_NOW=""
   RN_LABEL_NEXT=""
+  RN_LABEL_SAME=""
   RN_LABEL_KEEP=0
   RN_LABEL_LOWER=0
   if rn_same_deployment; then

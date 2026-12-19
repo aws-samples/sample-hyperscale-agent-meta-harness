@@ -92,7 +92,7 @@ fn source(root: &Path, version: &str) -> (String, String) {
 /// One caller: a home with a config that sets no download folder, the working folder `ham` runs in, its own temporary folder and the
 /// record of the stand-in setup.
 struct Caller {
-    root: PathBuf,
+    root: support::Scratch,
     work: PathBuf,
     tmp: PathBuf,
     record: PathBuf,

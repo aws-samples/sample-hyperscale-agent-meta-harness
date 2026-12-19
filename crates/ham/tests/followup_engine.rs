@@ -191,7 +191,11 @@ fn env_with(label: &str, engine_file: Option<&str>) -> impl Fn(&str) -> Option<S
         std::fs::write(ham.join("engines/cline.toml"), f).unwrap();
     }
     let config = root.join("config");
-    move |k: &str| (k == "XDG_CONFIG_HOME").then(|| config.display().to_string())
+    // The closure owns the guard: the folder stays while the environment is read.
+    move |k: &str| {
+        let _ = &root;
+        (k == "XDG_CONFIG_HOME").then(|| config.display().to_string())
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

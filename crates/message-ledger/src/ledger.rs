@@ -519,6 +519,16 @@ impl<T: Table, C: Clock> Ledger<T, C> {
 
     // ---- reads ------------------------------------------------------------------------------------------------------
 
+    /// Issue 1393: one message of the run as it is stored, with every member the owner's view leaves out (the staged branch). One read; it
+    /// writes nothing.
+    pub async fn message_item(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<Option<MessageItem>, LedgerError> {
+        self.load_message(run_id, message_id).await
+    }
+
     /// One message of the run.
     pub async fn get_message(
         &self,
@@ -578,6 +588,8 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             match m.state {
                 // Issue 1325: a delivered message the run named not read (`MessageOutcome::NotRead`, its `detail`) is told to a later
                 // session as one whose delivery is not confirmed, so the user's words stay and are not taken for read.
+                // Issue 1354: a message taken as a check result was sent to no engine: no later session is told it.
+                MessageState::Delivered if m.check.is_some() && m.delivered_turn.is_none() => {}
                 MessageState::Delivered if m.detail.is_some() => {
                     unconfirmed.push(UnconfirmedMessage {
                         message_id: m.message_id,
@@ -635,6 +647,35 @@ impl<T: Table, C: Clock> Ledger<T, C> {
         run_id: &str,
         principal: &str,
         req: &SendMessageRequest,
+    ) -> Result<Admitted, LedgerError> {
+        self.admit_staged(run_id, principal, req, None).await
+    }
+
+    /// Protocol 1.90.0 (issue 1393): [`Self::admit`] of a message whose branch (`fetchBranch`) the repo-gateway staged before the admission:
+    /// the stored message carries `staged`, and each claim of it hands it to agentd. A retry of an admitted id returns the stored message, as
+    /// [`Self::admit`] does, and keeps the branch it was stored with.
+    pub async fn admit_staged(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &SendMessageRequest,
+        staged: Option<harness_protocol::messages::StagedMessageBranch>,
+    ) -> Result<Admitted, LedgerError> {
+        self.admit_with_stage(run_id, principal, req, staged, None)
+            .await
+    }
+
+    /// Protocol 1.90.0 (issue 1393): [`Self::admit_staged`] of a message whose branch is staged off the request
+    /// path: the stored message carries `stage` (pending, or failed when the stage could not be asked for), the owner's view and each claim
+    /// carry it, and agentd reads the object at its key when it takes the message. The admission is the one conditional write keyed by the
+    /// message id; a retry of an admitted id returns the stored message with the stage it was stored with.
+    pub async fn admit_with_stage(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &SendMessageRequest,
+        staged: Option<harness_protocol::messages::StagedMessageBranch>,
+        stage: Option<harness_protocol::messages::MessageFetchStage>,
     ) -> Result<Admitted, LedgerError> {
         validate_send(req).map_err(|e| Refusal::BadInput(e.to_string()))?;
         let sha = req.payload_sha256();
@@ -694,8 +735,10 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 );
                 original = Some((orig, next));
             }
-            // The budget counts the bytes the text takes inside JSON, which is what the list of the run answers with.
-            let bytes = harness_protocol::direct::json_len(&req.text);
+            // The budget counts the bytes the text takes inside JSON, which is what the list of the run answers with. Issue 1354:
+            // a check result counts with its JSON.
+            let bytes = harness_protocol::direct::json_len(&req.text)
+                + req.check.as_ref().map_or(0, |c| c.canonical_json().len());
             if ctl.seq >= MAX_RUN_MESSAGES {
                 return Err(Refusal::RunLimit(format!(
                     "this run has taken {MAX_RUN_MESSAGES} messages; start a follow-up run"
@@ -762,6 +805,9 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                     turn: None,
                 }],
                 version: 1,
+                fetch_branch: staged.clone(),
+                fetch_stage: stage.clone(),
+                check: req.check.clone(),
             };
             ctl.seq = seq;
             ctl.bytes_total += bytes as u64;
@@ -1146,6 +1192,9 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                     attempt: new.attempt,
                     text: new.text.clone(),
                     accepted_at: new.accepted_at.clone(),
+                    fetch_branch: new.fetch_branch.clone(),
+                    fetch_stage: new.fetch_stage.clone(),
+                    check: new.check.clone(),
                 });
                 msgs.push((old, new));
             }
@@ -1207,6 +1256,9 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 attempt: m.attempt,
                 text: m.text,
                 accepted_at: m.accepted_at,
+                fetch_branch: m.fetch_branch,
+                fetch_stage: m.fetch_stage,
+                check: m.check,
             });
         }
         Ok(Ok(out))
@@ -1317,6 +1369,52 @@ impl<T: Table, C: Clock> Ledger<T, C> {
         Err(Self::contended())
     }
 
+    /// Protocol 1.90.0 (issue 1393): the repo-gateway's asynchronous invoke ran out of tries for message `message_id` (the on-failure destination
+    /// of the function, which control-api takes): the stored stage of the message moves from pending to failed with `reason`, so that agentd
+    /// delivers the text with the sentence. One conditional write of that one message item, whoever holds the message and whatever its state; a
+    /// stage that has a result already keeps it, and a message with no stage, or no message, is left as it is. `true` when the stage was moved.
+    pub async fn fail_stage(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        reason: &str,
+    ) -> Result<bool, LedgerError> {
+        for round in 0..ATTEMPTS {
+            let now = self.now();
+            let (ctl_old, existed) = self.load_ctl(run_id).await?;
+            let Some(old) = self.load_message(run_id, message_id).await? else {
+                return Ok(false);
+            };
+            let Some(stage) = &old.fetch_stage else {
+                return Ok(false);
+            };
+            if stage.state != harness_protocol::messages::FetchStageState::Pending {
+                return Ok(false);
+            }
+            if let Some(what) = disagreement(&ctl_old, &old) {
+                self.differs(run_id, &ctl_old, what).await?.retry()?;
+                continue;
+            }
+            let mut new = old.clone();
+            let mut failed = stage.clone();
+            failed.state = harness_protocol::messages::FetchStageState::Failed;
+            failed.detail = Some(reason.chars().take(MAX_DETAIL_CHARS).collect());
+            new.fetch_stage = Some(failed);
+            new.updated_at = now.rfc3339.clone();
+            let change = Change {
+                ctl: ctl_old.clone(),
+                ctl_old,
+                existed,
+                msgs: vec![(old, new)],
+                extra: Vec::new(),
+            };
+            if let Committed::Done = self.commit(change, round).await? {
+                return Ok(true);
+            }
+        }
+        Err(Self::contended())
+    }
+
     /// What agentd did with a message it claimed (or will not take).
     ///
     /// An outcome is fenced by the incarnation and by the claim: `attempt` is the number of the claim it answers, so the late retry of an
@@ -1339,6 +1437,17 @@ impl<T: Table, C: Clock> Ledger<T, C> {
         {
             return Err(Refusal::BadInput(
                 "detail of not-read is the run's sentence and must not be blank".into(),
+            )
+            .into());
+        }
+        // Protocol 1.90.0 (issue 1393): `pending` is no result of a stage.
+        if let MessageOutcome::FetchStaged {
+            state: harness_protocol::messages::FetchStageState::Pending,
+            ..
+        } = outcome
+        {
+            return Err(Refusal::BadInput(
+                "state of fetch-staged is ready or failed, not pending".into(),
             )
             .into());
         }
@@ -1444,6 +1553,66 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                     MessageState::Delivered => return Err(Refusal::StaleAttempt.into()),
                     _ => return Err(bad("reported as not read").into()),
                 },
+                // Issue 1354: agentd took a message that carries a check result and sent no prompt. It is delivered with no turn and no
+                // detail; asking again is answered without a write.
+                MessageOutcome::CheckTaken => match old.state {
+                    MessageState::Dispatching if own_claim && old.check.is_some() => {
+                        if !current {
+                            return Err(Refusal::StaleAttempt.into());
+                        }
+                        enter(
+                            &mut new,
+                            &mut ctl,
+                            MessageState::Delivered,
+                            None,
+                            None,
+                            &now,
+                        );
+                    }
+                    MessageState::Delivered
+                        if own_claim && old.delivered_turn.is_none() && old.check.is_some() =>
+                    {
+                        if !current {
+                            return Err(Refusal::StaleAttempt.into());
+                        }
+                        return Ok(answered(&old));
+                    }
+                    MessageState::Dispatching | MessageState::Delivered if !own_claim => {
+                        return Err(Refusal::StaleAttempt.into());
+                    }
+                    _ => return Err(bad("taken as a check result").into()),
+                },
+                MessageOutcome::FetchStaged { state, detail } => {
+                    match (old.state, &old.fetch_stage) {
+                        // Protocol 1.90.0 (issue 1393): the message's stage moves from pending to what agentd made of it. The message itself does
+                        // not move. A stage that has a result already keeps it: asking again is answered without a write.
+                        (MessageState::Dispatching | MessageState::Delivered, Some(stage))
+                            if own_claim =>
+                        {
+                            if !current {
+                                return Err(Refusal::StaleAttempt.into());
+                            }
+                            if stage.state != harness_protocol::messages::FetchStageState::Pending {
+                                return Ok(answered(&old));
+                            }
+                            let mut done = stage.clone();
+                            done.state = *state;
+                            done.detail = detail
+                                .as_ref()
+                                .map(|d| d.chars().take(MAX_DETAIL_CHARS).collect::<String>())
+                                .filter(|d| !d.trim().is_empty());
+                            new.fetch_stage = Some(done);
+                            new.updated_at = now.rfc3339.clone();
+                        }
+                        (MessageState::Dispatching | MessageState::Delivered, None) => {
+                            return Err(bad("reported as fetch-staged: it has no stage").into());
+                        }
+                        (MessageState::Dispatching | MessageState::Delivered, Some(_)) => {
+                            return Err(Refusal::StaleAttempt.into());
+                        }
+                        _ => return Err(bad("reported as fetch-staged").into()),
+                    }
+                }
                 MessageOutcome::Released => match old.state {
                     MessageState::Dispatching if own_claim => {
                         if !current {

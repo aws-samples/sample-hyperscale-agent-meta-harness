@@ -89,6 +89,8 @@ mod d1329c_stage_values;
 
 mod d1329cfix_stage_start;
 
+mod d1402fixfixfix_cancel_pause;
+
 mod direct;
 
 mod direct_compute;
@@ -169,6 +171,8 @@ mod i1329_stage_reads;
 
 mod i1332_codex_prices;
 
+mod i1350_progress;
+
 mod i1361_admin_runs;
 
 mod i1281_model_choice;
@@ -177,9 +181,24 @@ mod i1319_workflow_files_setting;
 
 mod i1355_run_silence;
 
+mod i1336_check_base_ref;
+
+mod i1354_check_messages;
 mod i1357_read_allowlist_start;
+
 mod i1365_required_base;
 mod i1391_pinned_protocol;
+mod i1393_gateway_adapter;
+mod i1396_controllers;
+mod i1399_start_inputs;
+mod i54_download_signer;
+mod i54_signer_failure_line;
+mod i54_signer_fallback;
+mod i616_command_window;
+
+mod i1413_summary;
+
+mod i1422_check_compute;
 
 mod i21_costs_route;
 
@@ -189,13 +208,23 @@ mod i567_not_served;
 
 mod i567b_tag_at_start;
 
+mod i603_harness_tools_start;
+
+mod i763_risk_decision;
+
+mod i763_risk_decision_aws;
+
 mod i859_label_guard;
 
 mod i859_label_read;
 
+mod i864r1_snapshot_written_over;
+
 mod i894_price_rows;
 
 mod i757_ticket_index;
+
+mod i773_test_account;
 
 mod i524g_codex_catalog;
 
@@ -228,3 +257,5 @@ mod transcript_aws;
 mod transcript_route;
 
 mod version;
+
+mod i1335_live_usage;

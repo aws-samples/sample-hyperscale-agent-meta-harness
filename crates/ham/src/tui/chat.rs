@@ -408,6 +408,9 @@ pub enum PendingStatus {
         turn: u32,
     },
     Failed(String),
+    /// Protocol 1.90.0 (issue 1393): another status, followed by what became of the branch the message brings in (`; branch <b> was staged`,
+    /// `; branch <b> is being staged ...`), as `ham_core::messages::stage_words` say it.
+    WithStage(Box<PendingStatus>, String),
     /// The words of any other state (held, withdrawn, rejected, superseded, may have reached the engine ...), written by `ham_core::messages`.
     Words(String),
 }
@@ -433,6 +436,17 @@ impl PendingRow {
             PendingStatus::Delivered { turn } => format!("delivered in turn {turn}"),
             PendingStatus::Failed(why) => format!("not delivered: {}", safe(why)),
             PendingStatus::Words(words) => safe(words),
+            PendingStatus::WithStage(inner, stage) => {
+                format!(
+                    "{}; {}",
+                    PendingRow {
+                        text: String::new(),
+                        status: (**inner).clone()
+                    }
+                    .status_words(),
+                    safe(stage)
+                )
+            }
         }
     }
 

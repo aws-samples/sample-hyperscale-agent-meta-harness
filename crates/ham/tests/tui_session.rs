@@ -317,7 +317,7 @@ async fn a_burst_of_1000_queued_events_causes_a_few_draws() {
     ham::tui::event_loop(
         &mut term,
         api,
-        dir,
+        dir.clone(),
         app,
         vec![],
         rx,

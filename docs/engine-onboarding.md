@@ -90,7 +90,8 @@ and the DOX starter in `crates/agentd/tests/i524h_codex_skills_dox.rs`. `PARITY_
 [engine/PARITY.md](../engine/PARITY.md) from the test.
 
 - Cline: every row is asserted except the command time limit by effect (the fork's own code) and three tools no engine has.
-- OpenCode: every row is asserted except the DOX starter, which its launch keeps out, and the same three tools.
+- OpenCode: every row is asserted except the same three tools; the DOX starter reaches it as the second entry of `instructions` in its inline
+  configuration.
 - Codex: every row is asserted except the command time limit (Codex 0.172.0 has no place for one), the delivery's list of engine
   configuration, provider data sharing and the same three tools.
 

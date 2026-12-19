@@ -8,7 +8,8 @@
 //! - A read that may pass on a retry (`DeliveryError::Unavailable`: a throttle, a 5xx, no answer) is tried again inside the call, at most
 //!   [`Tries::tries`] times in all, with full jitter: before try `n + 1` a random pause from zero to `first_pause * 2^(n-1)`, at most
 //!   `max_pause`. No try starts when its pause would end [`Tries::bound`] or later after the first try started. After the last try the read
-//!   answers its last error, still `Unavailable`, so the run machine's own retries stay. `Ok`, `Ok(None)` (no such repository), `Invalid`
+//!   answers its last error, still `Unavailable`; at planning a throttle among them becomes `Throttled` (`crate::throttle`, issue 1395), so
+//!   the run machine waits and tries again, and any other error keeps the run machine's own retries. `Ok`, `Ok(None)` (no such repository), `Invalid`
 //!   and `Refused` are answered at once, after one call.
 //! - Each try is one request: the adapter turns the SDK's own retries off for GetRepository alone (`aws::CodeCommitApi::get_repository`), so
 //!   the tries do not multiply with the SDK's. Every other CodeCommit call keeps the SDK's standard retries.
@@ -63,7 +64,8 @@ impl Tries {
 }
 
 /// A full-jitter pause under `ceiling`: a random length from zero to the ceiling. When no length can be drawn the pause is the ceiling.
-fn jittered(ceiling: Duration) -> Duration {
+/// The git calls that reach a remote draw their pauses here too (`git_tries`, issue 1430).
+pub(crate) fn jittered(ceiling: Duration) -> Duration {
     let nanos = u64::try_from(ceiling.as_nanos()).unwrap_or(u64::MAX);
     if nanos == u64::MAX {
         return ceiling;
@@ -242,5 +244,9 @@ impl<C: CodeCommit> CodeCommit for CodeCommitReads<C> {
 
     async fn post_comment(&self, c: &NewComment) -> Result<(), DeliveryError> {
         self.inner.post_comment(c).await
+    }
+
+    async fn close_pull_request(&self, pull_request_id: &str) -> Result<(), DeliveryError> {
+        self.inner.close_pull_request(pull_request_id).await
     }
 }

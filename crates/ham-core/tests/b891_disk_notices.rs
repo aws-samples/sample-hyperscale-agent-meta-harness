@@ -69,6 +69,7 @@ fn card(v: &RunView) -> String {
             label_missing_after: None,
             tests: None,
             flow: None,
+            check: None,
             session: None,
             outside_prompts: None,
         },

@@ -42,6 +42,7 @@ fn evidence(copies: Option<DirectSnapshots>) -> DirectEvidence {
         delivery_note: None,
         copies,
         backend_version: None,
+        placed_attachments: Vec::new(),
     }
 }
 

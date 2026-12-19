@@ -19,7 +19,7 @@ const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 const HEAD: &str = "9d2f1a7c4b8e03d56a1f7c9e2b4d6a8c0e1f3a5b";
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
 }
 
 impl Home {
@@ -833,7 +833,8 @@ async fn an_explicit_target_wins_and_needs_no_lookup_of_the_run() {
     assert_eq!(ham(&h, &["rules", "init"]).await.status.code(), Some(0));
     let first = finished_repo_run(&fake, &h).await;
     let before = run_lookups(&fake, &first);
-    // A zip alone for a repository run.
+    // A zip alone for a repository run. Issue 1399: a target on the line still reads the run once for the inputs a follow-up keeps
+    // (`i1399_continue_carry_cli`); with `--no-carry` as well, nothing of the run is needed and nothing is read.
     let o = ham(
         &h,
         &[
@@ -843,6 +844,7 @@ async fn an_explicit_target_wins_and_needs_no_lookup_of_the_run() {
             "--model",
             MODEL,
             "--s3-only",
+            "--no-carry",
             "--json",
         ],
     )
@@ -860,7 +862,15 @@ async fn an_explicit_target_wins_and_needs_no_lookup_of_the_run() {
     let o = ham(
         &h,
         &[
-            "continue", &first, "named", "--model", MODEL, "--repo", "cc:calc", "--json",
+            "continue",
+            &first,
+            "named",
+            "--model",
+            MODEL,
+            "--repo",
+            "cc:calc",
+            "--no-carry",
+            "--json",
         ],
     )
     .await;

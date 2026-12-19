@@ -69,11 +69,13 @@ async fn page(t: &Tables, b: &Bucket) -> TranscriptPage {
         execution: NoExecution,
         account: "123456789012".into(),
         operators: vec![],
+        controllers: vec![],
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
         workflow_files: false,
+        test_authority: false,
     };
     let req = V1Request {
         method: "GET".into(),

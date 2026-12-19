@@ -266,10 +266,12 @@ fn b688_empty_handoffs_in_a_row_stall_the_run_at_the_limit_and_a_change_clears_t
     );
 }
 
+/// Issue 1402: no count of lost sessions ends a run. Lost sessions in a row with time left go on past the count at which runs of earlier
+/// releases ended (`MAX_LOST_SLICES`), and are counted; with no time left the same lost session ends the run.
 #[test]
-fn b688_lost_sessions_in_a_row_stall_the_run_at_the_limit() {
+fn b688_lost_sessions_in_a_row_with_time_left_go_on_past_the_old_limit() {
     let mut s = start();
-    for n in 1..MAX_LOST_SLICES {
+    for n in 1..=MAX_LOST_SLICES + 1 {
         match decide(&s, EndKind::Lost, false, true) {
             Verdict::Next { lost, .. } => {
                 assert_eq!(lost, n);
@@ -279,17 +281,24 @@ fn b688_lost_sessions_in_a_row_stall_the_run_at_the_limit() {
         }
     }
     assert_eq!(
-        decide(&s, EndKind::Lost, false, true),
+        decide(&s, EndKind::RestoreFailed, false, true),
+        Verdict::Next {
+            lost: MAX_LOST_SLICES + 2,
+            empty: 0
+        }
+    );
+    assert_eq!(
+        decide(&s, EndKind::Lost, false, false),
         Verdict::Deliver {
-            lost: MAX_LOST_SLICES,
+            lost: MAX_LOST_SLICES + 2,
             empty: 0,
             reason: Some(EndReason::SessionLost)
         }
     );
     assert_eq!(
-        decide(&s, EndKind::RestoreFailed, false, true),
+        decide(&s, EndKind::RestoreFailed, false, false),
         Verdict::Deliver {
-            lost: MAX_LOST_SLICES,
+            lost: MAX_LOST_SLICES + 2,
             empty: 0,
             reason: Some(EndReason::RestoreFailed)
         }

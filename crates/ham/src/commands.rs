@@ -450,6 +450,10 @@ pub struct AnswerOptions {
     pub timing: Timing,
     /// Issue 1281: `ham say --model <id|alias>`: the message asks for the run's next turn to run on this model.
     pub model: Option<String>,
+    /// Issue 1393: `ham say --fetch-branch <branch>`: the message brings this branch of the run's own repository into the session.
+    pub fetch_branch: Option<String>,
+    /// Issue 1354: `ham say --check-result <file>`: the file whose check result the message carries.
+    pub check_result: Option<String>,
 }
 
 /// Why an answer was not sent or not accepted.
@@ -865,7 +869,7 @@ pub async fn cmd_say<P: ControlPlane>(
     out: &Output,
 ) -> i32 {
     if let Some(mode) = send {
-        return say_message(api, run_id, text, mode, opts.model.as_deref(), json, out).await;
+        return say_message(api, run_id, text, mode, opts, json, out).await;
     }
     let want = Want::Say(text.to_string());
     let result = match answer(api, run_id, &want, opts).await {
@@ -919,10 +923,11 @@ async fn say_message<P: ControlPlane>(
     run_id: &str,
     text: &str,
     mode: MessageMode,
-    model: Option<&str>,
+    opts: &AnswerOptions,
     json: bool,
     out: &Output,
 ) -> i32 {
+    let model = opts.model.as_deref();
     let flag = match mode {
         MessageMode::Next => "--next",
         MessageMode::Now => "--now",
@@ -1006,12 +1011,42 @@ async fn say_message<P: ControlPlane>(
         },
         None => request,
     };
+    // Issue 1393: `--fetch-branch` brings a branch of the run's own repository into the session before the text; a name that is no branch
+    // is refused here and nothing is sent. The stage stages the branch and refuses one the repository does not hold.
+    let request = match opts.fetch_branch.as_deref() {
+        Some(b) => match ham_core::messages::with_fetch_branch(request, b) {
+            Ok(r) => r,
+            Err(e) => return fail(out, format!("{e}; the message was not sent")),
+        },
+        None => request,
+    };
+    // Issue 1354: `--check-result` reads its file, and the shared validator refuses a bad result here: nothing is sent.
+    let request = match &opts.check_result {
+        Some(file) => {
+            let read = std::fs::read_to_string(file)
+                .map_err(|e| format!("reading the check result {}: {e}", sanitize_line(file)))
+                .and_then(|body| ham_core::messages::with_check(request, &body));
+            match read {
+                Ok(r) => r,
+                Err(e) => return fail(out, format!("{e}; the message was not sent")),
+            }
+        }
+        None => request,
+    };
     match api.send_message(run_id, &request).await {
         Ok(sent) => {
             let m = &sent.message;
             if json {
                 let mut line = json!({"runId": run_id, "messageId": m.message_id, "mode": mode.word(),
                     "state": m.state, "outcome": sent.outcome});
+                // Issue 1393: the branch the stage staged for the message, as the stage answered it.
+                if let (Some(b), Some(o)) = (&sent.fetch_branch, line.as_object_mut()) {
+                    o.insert("fetchBranch".into(), json!(b));
+                }
+                // Protocol 1.90.0 (issue 1393): the stage of a branch the stage stages off the request path, pending at first.
+                if let (Some(s), Some(o)) = (&sent.fetch_stage, line.as_object_mut()) {
+                    o.insert("fetchStage".into(), json!(s));
+                }
                 // Issue 1257: the line of a message to a held run says, in the words of `ham say --status`, that it waits for the run's
                 // first prompt.
                 if held && let Some(o) = line.as_object_mut() {
@@ -1047,6 +1082,11 @@ async fn say_message<P: ControlPlane>(
                         model.is_some()
                     )
                 ));
+            }
+            // Protocol 1.90.0 (issue 1393): the branch the message brings in, staged off the request path: the user reads that it is
+            // pending, not that it is there.
+            if !json && let Some(s) = &sent.fetch_stage {
+                out.out_line(ham_core::messages::stage_words(s));
             }
             0
         }
@@ -1133,13 +1173,21 @@ pub async fn cmd_message_status<P: ControlPlane>(
             // sentence, as `ham watch` and `ham runs --json` say it.
             ham_core::messages::shown_line(Some(engine), m, page.epoch_no, None)
         } else {
-            ham_core::messages::status_line_for(Some(engine), m, page.epoch_no)
+            // Protocol 1.90.0 (issue 1393): and what became of the branch the message brings in.
+            ham_core::messages::with_stage(
+                m,
+                ham_core::messages::status_line_for(Some(engine), m, page.epoch_no),
+            )
         };
         if json {
             let mut line = json!({"runId": run_id, "messageId": m.message_id, "mode": m.mode.word(),
                 "state": m.state, "status": words});
             if let (Some(why), Some(o)) = (m.reason, line.as_object_mut()) {
                 o.insert("reason".into(), json!(why));
+            }
+            // Protocol 1.90.0 (issue 1393): the stage of the branch the message brings in.
+            if let (Some(s), Some(o)) = (&m.fetch_stage, line.as_object_mut()) {
+                o.insert("fetchStage".into(), json!(s));
             }
             out.out_line(line);
         } else {

@@ -15,7 +15,7 @@ use support::{AKID, Fake, REGION, SECRET, TOKEN};
 const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
 
 /// A temp HOME with `~/.config/ham/config.toml` naming the fake (and `extra`), and a `credential_process` profile that prints the test stand-ins.
-fn home(fake: &Fake, label: &str, extra: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str, extra: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     std::fs::write(

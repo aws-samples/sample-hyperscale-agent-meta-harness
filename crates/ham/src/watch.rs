@@ -198,6 +198,10 @@ async fn print_once<P: ControlPlane, O: Write, E: Write>(
             )
         };
         let mut run = view_json(view);
+        // Issue 763: the people's decisions on the run's risk report, as the detail holds them; a run without any has no member.
+        if let (Some(h), Some(o)) = (&detail.risk_decisions, run.as_object_mut()) {
+            o.insert("riskDecisions".into(), json!(h));
+        }
         // Issue 1366: only a view that shows a delivery of a run that works no more reads the head (the route answers 409 `run-active`
         // while the run is active), so every other view is unchanged.
         insert_final_message(api, run_id, view, &mut run, err).await;
@@ -205,9 +209,28 @@ async fn print_once<P: ControlPlane, O: Write, E: Write>(
         writeln!(out, "{line}").map_err(out_err)?;
     } else {
         writeln!(out, "{}", status_line(view)).map_err(out_err)?;
+        // Issue 1396: the role that started the run from its owner's run, the role whose cancel was recorded, and each message a role
+        // sent, in one line each; nothing for the run owner's.
+        let acting = ham_core::acting::started_line(&detail.summary)
+            .into_iter()
+            .chain(view.cancel.as_ref().and_then(|c| c.acting_line()));
+        for l in acting {
+            writeln!(out, "{l}").map_err(out_err)?;
+        }
         for l in page
             .iter()
             .flat_map(|p| crate::message_states::lines(engine, p, Some(view)))
+        {
+            writeln!(out, "{l}").map_err(out_err)?;
+        }
+        for l in page.iter().flat_map(crate::message_states::acting_lines) {
+            writeln!(out, "{l}").map_err(out_err)?;
+        }
+        // Issue 763: one line per decision on the run's risk report, newest first, and one more when the stage left some out.
+        for l in detail
+            .risk_decisions
+            .iter()
+            .flat_map(ham_core::risk_decision::history_lines)
         {
             writeln!(out, "{l}").map_err(out_err)?;
         }
@@ -523,6 +546,10 @@ pub fn view_json(v: &RunView) -> Value {
     // Only a run whose summary stores a reason carries it (issue 1151): the service's `code: sentence`, as `ham runs --json` writes it.
     if let (Some(r), Some(o)) = (&v.status_reason, out.as_object_mut()) {
         o.insert("statusReason".into(), json!(r));
+    }
+    // Only a run whose repository delivery failed carries it (issue 1413), as its `delivery.ready` event names it.
+    if let (Some(p), Some(o)) = (&v.delivery_problem, out.as_object_mut()) {
+        o.insert("deliveryProblem".into(), json!(p));
     }
     // Only a run the harness has finished carries its label: the harness's own words, as delivered.
     if let Some(o) = out.as_object_mut() {
@@ -927,6 +954,8 @@ impl InputMemo {
             && self.shown.insert(format!("cancel:{}", note.requested_at))
         {
             out.push(note.notice_line(&v.run_id));
+            // Issue 1396: the role whose cancel was recorded, when it is not the run's owner.
+            out.extend(note.acting_line());
         }
         // A session the service lost is told once, with the session that starts and the copy it starts from.
         for lost in &v.lost {
@@ -994,6 +1023,24 @@ impl InputMemo {
                 } else {
                     after_notice = Some(out.len());
                 }
+            }
+        }
+        // Issue 864, point N3: the worker's word that its session was asked to end and that the work as it was then is kept, once, in
+        // its own sentence, and then what holds that work. It is no notice about trouble with a copy, so no sentence dates a copy before it.
+        if let Some(n) = &v.end_work_saved
+            && self.shown.insert(format!("kept:{}", n.event_id))
+        {
+            out.push(n.text.clone());
+            out.push(ham_core::saved_copy::work_kept_at_request(
+                v.saved.as_ref(),
+                v.read_back_in_use(),
+                &v.run_id,
+            ));
+            if v.input.waiting().is_some() {
+                out.push(ham_core::input::asked_by_ending_session(
+                    v.lost_in_a_row,
+                    v.cancel.is_some(),
+                ));
             }
         }
         // What the run said about the disks of its session (a disk that is running low, the note about a large
@@ -1100,9 +1147,17 @@ impl LineMemo {
     /// is, also when the watch started after that copy was stored.
     pub fn lines(&mut self, v: &RunView, elapsed_s: u64) -> Vec<String> {
         let (mut out, after_notice) = self.input.lines_marked(v);
-        if v.copy_notices.is_empty() {
+        // Issue 864, point N3: after the worker's word that the work at a request to end is kept, the line under it named the copy that
+        // holds the work; a `saved:` line for that copy would read as a copy saved after the request. A copy stored later is news.
+        let kept = v.end_work_saved.is_some() && !v.saved_after_end_asked;
+        if v.copy_notices.is_empty() && !kept {
             self.dated = None;
             out.extend(self.saved.line(v.saved.as_ref(), &v.run_id, elapsed_s));
+            return out;
+        }
+        if v.copy_notices.is_empty() {
+            self.dated = None;
+            self.saved.hold(v.saved.as_ref());
             return out;
         }
         let held = v.saved.as_ref().map(|c| (c.session, c.count));
@@ -1205,7 +1260,13 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
     err: &mut E,
 ) -> Result<WatchOutcome, WatchError> {
     // The owner check: another caller's run, or no run, is a 404 here.
-    api.get_run(run_id).await.map_err(WatchError::Api)?;
+    let first = api.get_run(run_id).await.map_err(WatchError::Api)?;
+    // Issue 1396: the role that started the run from its owner's run, once, before the run's lines.
+    if !opts.json
+        && let Some(l) = ham_core::acting::started_line(&first.summary)
+    {
+        writeln!(out, "{l}").map_err(out_err)?;
+    }
     let mut state = RunState::new(run_id);
     let mut last: Option<String> = None;
     let mut last_blocked: Option<String> = None;
@@ -1419,13 +1480,23 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
             insert_final_message(api, run_id, &view, run, err).await;
         }
         // The usage the stage reported; a run it reported none for has neither member (never a fake 0). A range gives `usd` as its low end
-        // and `usdHigh` beside it (`pull::insert_usage_json`).
+        // and `usdHigh` beside it, and `outsidePrompts` is the card's `Outside` row when it has one (`pull::insert_usage_json`,
+        // `pull::insert_outside_json`).
         if let (Some(u), Some(o)) = (c.usage, last.as_object_mut()) {
             crate::pull::insert_usage_json(o, &u);
+            crate::pull::insert_outside_json(o, &u, c.outside_prompts);
         }
         writeln!(out, "{last}").map_err(out_err)?;
     } else if card_due(&view) {
         writeln!(out, "{}", final_card(&view, &c)).map_err(out_err)?;
+        // Issue 763: the card names the newest decision on the run's risk report, when the run has one.
+        if let Some(newest) = detail
+            .as_ref()
+            .and_then(|d| d.risk_decisions.as_ref())
+            .and_then(|h| h.decisions.first())
+        {
+            writeln!(out, "{}", ham_core::risk_decision::line(newest)).map_err(out_err)?;
+        }
     }
     if cut {
         writeln!(err, "{}", signed_part_left_out(run_id)).map_err(out_err)?;

@@ -176,7 +176,10 @@
       "Sid": "ControlApiEnvironment",
       "Effect": "Allow",
       "Action": ["lambda:GetFunctionConfiguration", "lambda:UpdateFunctionConfiguration"],
-      "Resource": "arn:{partition}:lambda:{region}:{account}:function:hamh-direct-control-api",
+      "Resource": [
+        "arn:{partition}:lambda:{region}:{account}:function:hamh-direct-control-api",
+        "arn:{partition}:lambda:{region}:{account}:function:hamh-direct-run-session"
+      ],
       "Condition": {"DateLessThan": {"aws:CurrentTime": "{authorityExpires}"}}
     },
     {
@@ -344,7 +347,10 @@
       "Sid": "BoundaryControlApiEnvironment",
       "Effect": "Allow",
       "Action": ["lambda:GetFunctionConfiguration", "lambda:UpdateFunctionConfiguration"],
-      "Resource": "arn:{partition}:lambda:{region}:{account}:function:hamh-direct-control-api"
+      "Resource": [
+        "arn:{partition}:lambda:{region}:{account}:function:hamh-direct-control-api",
+        "arn:{partition}:lambda:{region}:{account}:function:hamh-direct-run-session"
+      ]
     },
     {
       "Sid": "BoundaryImageBuilds",

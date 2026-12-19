@@ -12,7 +12,7 @@ use std::process::Output;
 use support::{AKID, AKID_VERIFIER, Fake, ME, SECRET, TOKEN};
 
 /// A config naming the fake and a `credential_process` profile that hands out the access key `akid`.
-fn home(fake: &Fake, label: &str, akid: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str, akid: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join("config/ham")).unwrap();
     std::fs::write(

@@ -45,6 +45,10 @@ pub struct DeliveryReadyPayload {
     pub size_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
+    /// Protocol 1.90.0 (issue 1413): why the repository part of the delivery failed, for a run whose push-pr failed; the zip is delivered
+    /// all the same. Absent for every other run, so such an event is byte for byte one of 1.89.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_problem: Option<crate::delivery_problem::DeliveryProblem>,
 }
 
 /// `run.completed`.

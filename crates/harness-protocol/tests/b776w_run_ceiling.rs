@@ -48,7 +48,9 @@ fn worst_events(state: &Value) -> u64 {
             });
             5 + u64::from(token) + 3 * retries
         }
-        "Choice" | "Pass" => 2,
+        // The Wait states, entered and exited as a choice and a pass are: `Pause` of the session loop (issue 1402) and `PlanningWait`
+        // of the planning wait (issue 1395).
+        "Choice" | "Pass" | "Wait" => 2,
         "Fail" | "Succeed" => 1,
         other => panic!("a state type this test does not count: {other}"),
     }
@@ -131,13 +133,15 @@ fn b776w_the_history_of_the_longest_run_fits_the_machine_limit_with_room() {
     );
 }
 
-/// The states one session of a run can pass: the loop, with the two states that read a stopped session's storage back.
-const IN_LOOP: [&str; 6] = [
+/// The states one session of a run can pass: the loop, with the two states that read a stopped session's storage back and the
+/// Wait state `Pause` before the next session (issue 1402).
+const IN_LOOP: [&str; 7] = [
     "StartSession",
     "HasResult",
     "Recover",
     "NextSlice",
     "SliceChoice",
+    "Pause",
     "ResetSession",
 ];
 
@@ -158,7 +162,8 @@ fn b854_the_history_still_fits_with_the_two_new_states() {
         7
     );
     let per_session: u64 = IN_LOOP.iter().map(|n| worst_events(&states[*n])).sum();
-    assert_eq!(per_session, 58, "the events one session can write");
+    // Issue 1402: 58 before the Wait state `Pause`, which adds its 2.
+    assert_eq!(per_session, 60, "the events one session can write");
     let once: u64 = states
         .iter()
         .filter(|(n, _)| !IN_LOOP.contains(&n.as_str()))

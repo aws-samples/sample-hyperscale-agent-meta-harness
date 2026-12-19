@@ -1,6 +1,6 @@
 //! Issue 454: the setting `ui.keyboard_enhancement`. On (the default), the terminal app asks the terminal at start whether it supports the
 //! keyboard enhancement flags and pushes flag 1 where it does; `false` sends no question and no push. No flag and no environment variable
-//! take part, it rides in no request, and a change applies at the next start of the terminal app. One registry row, the last.
+//! take part, it rides in no request, and a change applies at the next start of the terminal app.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::config::{
@@ -13,11 +13,11 @@ use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
 const KEY: &str = "ui.keyboard_enhancement";
 
 #[test]
-fn i454_the_key_is_the_last_row_of_the_registry() {
+fn i454_the_key_is_the_fifth_row_from_the_end_of_the_registry() {
     let key = Key::lookup(KEY).expect("the registry knows ui.keyboard_enhancement");
-    assert_eq!(Key::ALL.last().copied(), Some(key));
-    assert_eq!(ROWS.last().map(|r| r.key), Some(key));
-    assert_eq!(KEYS.last().copied(), Some((KEY, KEY)));
+    assert_eq!(Key::ALL[Key::ALL.len() - 5], key);
+    assert_eq!(ROWS[ROWS.len() - 5].key, key);
+    assert_eq!(KEYS[KEYS.len() - 5], (KEY, KEY));
     let row = key.row();
     assert_eq!(row.name, KEY);
     assert_eq!(row.file, ("ui", "keyboard_enhancement"));

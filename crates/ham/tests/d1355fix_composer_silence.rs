@@ -15,7 +15,6 @@ use ham::tui::{App, DirectSettings, Effect, Msg, Screen, perform_with_env};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::Value;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use support::{Fake, REGION, creds};
@@ -80,9 +79,10 @@ fn api(fake: &Fake) -> Api<HttpsPlane> {
 
 /// An environment with an empty config folder, so the submit reads no file of the person who runs the tests.
 fn empty_env(label: &str) -> impl Fn(&str) -> Option<String> + Sync {
-    let root: PathBuf = support::scratch(label);
+    let root = support::scratch(label);
     let config = root.join("config");
     std::fs::create_dir_all(&config).unwrap();
+    // The closure owns the guard: the folder stays while the environment is read.
     move |k: &str| match k {
         "XDG_CONFIG_HOME" => Some(config.display().to_string()),
         "HOME" => Some(root.display().to_string()),

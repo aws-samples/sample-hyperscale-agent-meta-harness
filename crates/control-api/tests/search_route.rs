@@ -80,11 +80,13 @@ fn deps<'a>(t: &'a Tables, b: &'a Bucket) -> Deps<&'a Tables, &'a Bucket, NoExec
         execution: NoExecution,
         account: "800000000022".into(),
         operators: vec![],
+        controllers: vec![],
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
         workflow_files: false,
+        test_authority: false,
     }
 }
 

@@ -121,10 +121,11 @@ async fn plan(mem: &Mem, session: SessionState, state: &Value) -> Value {
 }
 
 /// The payloads of the service's `run.waiting` events (its word about a lost session).
+/// The service's words about the run's sessions (`run.waiting`); issue 1350's word that a delivered head is stored is about a bundle.
 fn waiting(mem: &Mem) -> Vec<Value> {
     mem.events()
         .into_iter()
-        .filter(|(t, _)| t == "run.waiting")
+        .filter(|(t, v)| t == "run.waiting" && v["kind"] != "artifact-ready")
         .map(|(_, v)| v)
         .collect()
 }
@@ -220,7 +221,8 @@ async fn b853_cancel_of_a_lost_session_starts_no_second_session() {
     // The copy is still where `ham pull <run> --snapshot` reads it.
     assert!(mem.blob(&s3::snapshot_bundle_key_t(RUN, 1)).is_some());
 
-    // A third lost session in a row with the cancel recorded ends for the cancel, not for the lost sessions.
+    // A third lost session in a row with the cancel recorded ends for the cancel (issue 1402: no count of lost sessions ends a run; the
+    // count at which runs of earlier releases ended is used here only as a number of lost sessions in a row).
     let mem = started().await;
     mem.put_snapshot_t(1, COPY_A);
     mem.set_cancel(CANCEL_AT);

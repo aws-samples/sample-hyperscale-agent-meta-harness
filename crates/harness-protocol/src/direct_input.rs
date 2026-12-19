@@ -29,6 +29,25 @@ pub const PROGRESS_INPUT_IGNORED: &str = "input-ignored";
 pub const PROGRESS_INPUT_CLOSED: &str = "input-closed";
 /// `turn.progress` kind: a fresh Cline session started in the same work tree.
 pub const PROGRESS_NEW_SESSION: &str = "new-session";
+/// Protocol 1.90.0 (issue 1354): `turn.progress` kind: the run's last seal holds for one check result from its owner (`checkWaitS`). Its
+/// members: `headSha` (the head the hold names), `hold` (1, 2, ... within the run), `copy` (the count of the copy that holds the head, so
+/// `ham pull <runId> --snapshot` downloads exactly that tree), `waitS`, `until` (RFC 3339 UTC) and, when the scan left files out of the
+/// commit, `leftOut`.
+pub const PROGRESS_CHECK_WAIT: &str = "check-wait";
+/// Protocol 1.90.0 (issue 1354): `turn.progress` kind: what the run did with a check result, or that none came within the hold. Its members:
+/// `messageId`, `roundId`, `headSha`, `outcome`, `hold` and `taken` (one of [`CHECK_TAKEN_WORDS`]); `no-result` names the hold alone. Never a
+/// log reference.
+pub const PROGRESS_CHECK_RESULT: &str = "check-result";
+/// The words of `taken` in a [`PROGRESS_CHECK_RESULT`] event: a pass for the head of the hold (`released`), a fail for it (`returned-to-work`),
+/// a pass for another head or outside a hold (`stale`), a fail for another head or outside a hold (`feedback`), and a hold that ended with
+/// no result for its head (`no-result`).
+pub const CHECK_TAKEN_WORDS: [&str; 5] = [
+    "released",
+    "returned-to-work",
+    "stale",
+    "feedback",
+    "no-result",
+];
 
 /// The longest user text (an answer to a question, a message to a running Cline), in UTF-8 bytes. The text is stored in one
 /// DynamoDB item (limit 400 KB) beside a few small attributes, so 256 KiB leaves more than 130 KB of room; it is not in any event, so there is no
@@ -39,6 +58,11 @@ pub const MAX_INPUT_TEXT_BYTES: usize = 256 * 1024;
 pub const MAX_INPUT_WAIT_S: u32 = 2_592_000;
 // The two numbers are one: the wait may be as long as the run.
 const _: () = assert!(MAX_INPUT_WAIT_S == crate::direct::MAX_MAX_RUN_S);
+/// Protocol 1.90.0 (issue 1354): the one check of `checkWaitS`, the most seconds a run waits at its last seal for one check result from its
+/// owner: 1 to [`MAX_INPUT_WAIT_S`]. 0 is never sent (no member is no hold).
+pub fn check_wait_s_ok(s: u32) -> bool {
+    (1..=MAX_INPUT_WAIT_S).contains(&s)
+}
 /// What an interactive `ham` asks for (decision A: 30 minutes). The server default when a client sends nothing is 0.
 pub const DEFAULT_CLIENT_INPUT_WAIT_S: u32 = 1_800;
 /// The window is clamped to the remaining life of the run less this margin.

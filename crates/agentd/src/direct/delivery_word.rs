@@ -180,8 +180,10 @@ impl Pushed {
 /// to `harness/<run>` (`crates/delivery/src/checks.rs`, `harness_ref`) and opens the pull request; the checkout's own branch,
 /// `harness/<run>/direct` (`crate::workspace`), exists only in the session. For a follow-up it says where the pull request points as the
 /// delivery decides it (`crates/delivery/src/follow_up.rs`, `decide`): the destination of the earlier run's pull request once that one is
-/// merged or its branch is gone, else the earlier run's branch while it still points at the commit that run delivered, and none when that
-/// branch moved. The delivery is the harness's step, no NOT DONE item of the engine's. `None` for a zip delivery: it pushes no branch.
+/// merged or its branch is gone, and also while that branch still points at the commit that run delivered (issue 1403), when the earlier
+/// pull request, if open, is closed after the new one links to it; and none when that branch moved. The fallback of a destination that is
+/// gone (the earlier run's branch, the earlier pull request left open) is too rare for the length of the note and is not named. The
+/// delivery is the harness's step, no NOT DONE item of the engine's. `None` for a zip delivery: it pushes no branch.
 pub fn pushed_sentence(delivery: &DirectDelivery, pushed: &Pushed) -> Option<String> {
     if delivery.kind != DirectDeliveryKind::PullRequest {
         return None;
@@ -200,8 +202,8 @@ pub fn pushed_sentence(delivery: &DirectDelivery, pushed: &Pushed) -> Option<Str
     if let Some(old) = &pushed.follows {
         s.push_str(&format!(
             " As a follow-up of run {old}, the pull request goes into the destination of run {old}'s pull request when that one is merged \
-             or its branch is gone, else into `harness/{old}` while that branch still points at the commit run {old} delivered; a moved \
-             branch opens none."
+             or its branch is gone, and also while `harness/{old}` still points at the commit run {old} delivered, when that run's open \
+             pull request is closed after the new one links to it; a moved branch opens none."
         ));
     }
     Some(s)
@@ -601,7 +603,9 @@ mod tests {
             "merged work and a gone branch: {s}"
         );
         assert!(
-            s.contains(&format!("else into `harness/{EARLIER}` while that branch still points at the commit run {EARLIER} delivered")),
+            s.contains(&format!(
+                "and also while `harness/{EARLIER}` still points at the commit run {EARLIER} delivered"
+            )),
             "the earlier branch that still holds the delivered commit: {s}"
         );
         assert!(
@@ -611,6 +615,23 @@ mod tests {
         assert!(s.starts_with(
             &pushed_sentence(&DirectDelivery::pull_request(REPO), &first_run()).unwrap_or_default()
         ));
+    }
+
+    #[test]
+    fn d1403fix_a_follow_up_is_told_its_pull_request_replaces_the_earlier_one() {
+        // Review of issue 1403, finding 3: the pull request goes into the destination of the earlier run's pull request while the earlier
+        // branch holds the delivered commit too, and the earlier pull request is then closed after the link (the bound of the note,
+        // `delivery_note_ok`, leaves no room to name the rare fallback of a destination that is gone).
+        let s =
+            pushed_sentence(&DirectDelivery::pull_request(REPO), &follow_up()).unwrap_or_default();
+        println!("D1403FIX TRIGGER PRESENT: a follow-up of run {EARLIER}: {s}");
+        assert!(!s.contains("while that branch still points"), "{s}");
+        assert!(
+            s.contains(&format!(
+                "and also while `harness/{EARLIER}` still points at the commit run {EARLIER} delivered, when that run's open pull request is closed after the new one links to it;"
+            )),
+            "{s}"
+        );
     }
 
     #[test]

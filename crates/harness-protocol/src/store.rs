@@ -102,6 +102,21 @@ pub mod keys {
     pub fn repo_allow_pk(target: &RepoTarget) -> String {
         target.allowlist_key()
     }
+    /// Every risk decision of a run in the order the service stored them: `begins_with(SK, RISK_DECISION_PREFIX)`.
+    /// No other item of the `RUN#` partition starts with it (META, GOAL#, AGENT#, TURN#, CTRL#, MSG#, MSGCTL, DECISIONS#, ART#), and it does not
+    /// match [`RISK_DECISION_ID_PREFIX`].
+    pub const RISK_DECISION_PREFIX: &str = "RISKDEC#";
+    /// The pointer of one risk decision by its id: `RISKID#<decisionId>`, written with the history row in one transaction.
+    pub const RISK_DECISION_ID_PREFIX: &str = "RISKID#";
+    /// The history row of one risk decision: `RISKDEC#<decidedAt>#<decisionId>`. `decided_at` is fixed width UTC to the millisecond
+    /// (`YYYY-MM-DDTHH:MM:SS.mmmZ`), so the rows of a run sort by the service's clock, and the ULID keeps two at the same millisecond apart.
+    pub fn risk_decision_sk(decided_at: &str, decision_id: &str) -> String {
+        format!("{RISK_DECISION_PREFIX}{decided_at}#{decision_id}")
+    }
+    /// The pointer row of one risk decision: `RISKID#<decisionId>`.
+    pub fn risk_decision_id_sk(decision_id: &str) -> String {
+        format!("{RISK_DECISION_ID_PREFIX}{decision_id}")
+    }
     /// An IAM ARN never contains `#`, so the caller part is unambiguous.
     pub fn idempotency_pk(principal_arn: &str, idempotency_key: &str) -> String {
         format!("IDEM#{principal_arn}#{idempotency_key}")
@@ -126,6 +141,12 @@ pub mod s3 {
     /// written by the repo-gateway only and read by the run's own worker sessions. The place names the key because a branch name may hold `/`.
     pub fn fetch_bundle_key(run_id: &str, i: usize) -> String {
         format!("{}fetch/{i}.bundle", input_prefix(run_id))
+    }
+    /// The bundle of the branch a message brings into a running session (protocol 1.90.0, issue 1393): `runs/<run>/input/fetch/m-<messageId>.bundle`,
+    /// written by the repo-gateway only and read by the run's own worker sessions. The message id names the key, so no counter is shared with
+    /// the start's bundles.
+    pub fn message_fetch_bundle_key(run_id: &str, message_id: &str) -> String {
+        format!("{}fetch/m-{message_id}.bundle", input_prefix(run_id))
     }
     /// The prefix of the files a run's request lists in `uploads` (protocol 1.74.0, issue 1146): `runs/<run>/input/upload/`.
     pub fn upload_prefix(run_id: &str) -> String {
@@ -271,6 +292,11 @@ pub struct RunItem {
     /// control-api when it creates the run. Absent for a run whose request named none and for every item written before the member existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_base_sha: Option<String>,
+    /// Protocol 1.90.0 (issue 1399): the inputs of the start request that a follow-up keeps (`readRepos`, the names of the attached files,
+    /// `compute`), written by control-api when it creates the run, also when all are empty (`{}`), for the run's summary. Absent for every
+    /// item written before the member existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_inputs: Option<crate::start_inputs::StartInputs>,
     pub status: GoalStatus,
     pub phase: GoalPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,6 +328,11 @@ pub struct RunItem {
     /// request that carries `continueFrom`. Absent for an ordinary run and for an item written before the member existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_from: Option<String>,
+    /// Protocol 1.90.0 (issue 1396): the controller role (a role ARN of the stage's `CONTROLLER_PRINCIPALS`) that started this run from
+    /// another owner's run (a follow-up, a resume or a retry), written by control-api when it creates the run. The run is the source run's
+    /// owner's (`owner_principal_arn`). Absent for every run its owner started and for every item written before the member existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_principal_arn: Option<String>,
     /// Why the run is `paused` or `stalled`, as a short code, a colon and a plain sentence (`total_time: the run used the 24 hours it
     /// was given`). Written by `finalize` with the status. Protocol 1.73.0 (issue 1107): a `blocked` run's too, written by `mark-blocked` with
     /// the status: the code `blocked` and the first 1,000 characters of the reason of its `goal.blocked` event. Absent for every other status,
@@ -337,6 +368,14 @@ pub struct RunItem {
     /// as history when the run has ended; a discard does not remove it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_requested_at: Option<String>,
+    /// Issue 1420 (protocol 1.90.0, the callback pause): the pause the run waits in before a new session, while it waits.
+    /// run-session's op `pause-wait` writes it, only while the run is `active` and no cancel is recorded, with the task token of the run
+    /// machine's callback task `PauseCheck`; each retry of that task overwrites it. The `start-session` of the session it names removes
+    /// it, and only when it still names that session, so the start after an expired pause never erases the pause that follows. control-api's
+    /// cancel ends the wait of the token it reads. Absent for a run that waits no pause and for every item written before the member existed.
+    // Boxed (wire-identical) so the item grows by a pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_wait: Option<Box<PauseWait>>,
     /// Protocol 1.71.0: the backend version the stage reported when control-api created the run, `N.NN` as `ham` shows it beside
     /// its own (the stage's release label when it holds one for the source tree it runs, else the version compiled into control-api).
     /// control-api writes it once, in the creation; run-session carries it into the delivery's evidence (EVIDENCE.md and `evidence/direct.json`).
@@ -386,7 +425,31 @@ pub struct RunItem {
     /// once in the creation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_ref: Option<Box<crate::api::v1::ExternalRef>>,
+    /// Protocol 1.90.0: `true` when the start request asked for the stage's test-account access (`testAccount`) and control-api
+    /// granted it (an operator principal on a stage with the authority), written by control-api when it creates the run. Absent for every
+    /// other run and for every item written before the member existed; `false` is never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_account: Option<bool>,
+    /// Protocol 1.90.0 (issue 1413): why the repository part of the run's delivery failed (`deliveryProblem`), written by `finalize` for a
+    /// run whose push-pr failed, before its status moves. Absent for every other run and for an item written before the member existed.
+    // Boxed (wire-identical) so the item grows by a pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_problem: Option<Box<crate::delivery_problem::DeliveryProblem>>,
     pub version: u64,
+}
+
+/// Issue 1420 (protocol 1.90.0): the pause a run waits in before a new session ([`RunItem::pause_wait`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PauseWait {
+    /// The pause id: the number of the session the pause comes before. The start of that session removes the record only when it still
+    /// names this session.
+    pub session: u32,
+    /// When the pause ends at the latest (RFC 3339 UTC): its start plus its seconds.
+    pub ends_at: String,
+    /// The task token of the run machine's wait (`PauseCheck`). It can end the pause early or let it run out, nothing more: the run's
+    /// cancel flag decides what follows. Never leaves the service: the run's summary carries [`crate::api::v1::RunPause`] without it.
+    pub task_token: String,
 }
 
 /// The record of a run's wait for the stage's update ([`RunItem::update_wait`]).
@@ -682,6 +745,11 @@ pub struct TurnItem {
     /// Engine-reported tokens; absent when the engine reported none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Protocol 1.90.0 (issue 1335): the newest usage so far that a heartbeat of the turn's session reported while the turn was open
+    /// (`HeartbeatRequest.usage`), never lower than the one stored in any count and never written once the turn has `usage`, which replaces
+    /// it for every reader ([`TurnItem::counted_usage`]). Absent while no heartbeat carried a figure and on an item from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_usage: Option<Usage>,
     /// SHA-256 of the compiled rules manifest used on this turn.
     pub rules_digest: String,
     /// The turn's role slug, written by the dispatcher.
@@ -761,6 +829,22 @@ pub struct TurnItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at_ms: Option<u64>,
     pub version: u64,
+}
+
+impl TurnItem {
+    /// Issue 1335: the tokens every reader counts for this turn: the usage the turn reported at its end, else the newest live figure a
+    /// heartbeat of its session reported (`liveUsage`). `None` while neither is stored. One reader, so no route counts a turn differently.
+    pub fn counted_usage(&self) -> Option<Usage> {
+        self.usage.or(self.live_usage)
+    }
+
+    /// Issue 1335: the turn is still open and its tokens are a live figure: no `usage`, a `liveUsage`, and neither `endedAt` nor `lostAt`.
+    pub fn live_open(&self) -> bool {
+        self.usage.is_none()
+            && self.live_usage.is_some()
+            && self.ended_at.is_none()
+            && self.lost_at.is_none()
+    }
 }
 
 /// `RUN#<runId>` / `CTRL#<agentId>#<controlId>`: a steer, cancel or approval answer queued for one
@@ -876,6 +960,15 @@ impl Keyed for crate::decisions::DecisionsItem {
         )
     }
 }
+/// Issue 763: the history row; the pointer's key is [`crate::risk_decision::RiskDecisionItem::pointer_key`].
+impl Keyed for crate::risk_decision::RiskDecisionItem {
+    fn key(&self) -> Key {
+        key(
+            keys::run_pk(&self.run_id),
+            keys::risk_decision_sk(&self.decided_at, &self.decision_id),
+        )
+    }
+}
 impl Keyed for ArtifactItem {
     fn key(&self) -> Key {
         key(
@@ -923,6 +1016,9 @@ pub enum StoreItem {
     OwnerRate(OwnerRateItem),
     /// Protocol 1.83.0 (issue 1262): the newest decision records an agent of the run posted (`DECISIONS#<agent>`).
     Decisions(Box<crate::decisions::DecisionsItem>),
+    /// Protocol 1.90.0: a person's decision on the run's risk report, the history row (`RISKDEC#<decidedAt>#<decisionId>`) and
+    /// the pointer (`RISKID#<decisionId>`) with the same members.
+    RiskDecision(Box<crate::risk_decision::RiskDecisionItem>),
 }
 
 impl Keyed for StoreItem {
@@ -941,6 +1037,7 @@ impl Keyed for StoreItem {
             StoreItem::MessageCtl(i) => i.key(),
             StoreItem::OwnerRate(i) => i.key(),
             StoreItem::Decisions(i) => i.key(),
+            StoreItem::RiskDecision(i) => i.key(),
         }
     }
 }

@@ -44,6 +44,7 @@ fn restored(brief: Option<&str>, read_back_from: Option<u32>) -> Restored {
         read_back_from,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
     }
 }
 
@@ -116,7 +117,7 @@ Task, as the user first wrote it:
 Build a todo app with tests.
 
 Why the earlier session stopped (written by the harness):
-The earlier session of this run ended: its machine reached its time limit, or the service lost the session. A run lasts longer than one machine does, and a session that is lost is started again. This session starts in a new machine from the last saved copy of the earlier session's work. Changes the earlier session made after that copy may be missing. Stop: stopped_timeout. Attempts: 0. Tool calls: 0. Files changed so far: 0.
+The earlier session of this run ended: its machine reached its time limit, or the service lost the session. A run lasts longer than one machine does, and a session that is lost is started again. This session starts in a new machine from the last saved copy of the earlier session's work. Changes the earlier session made after that copy may be missing. This session was not told how the earlier session stopped or how many attempts and tool calls it made. Files changed so far: 0.
 
 From the user:
 (no message)
@@ -142,7 +143,7 @@ Task, as the user first wrote it:
 Build a todo app with tests.
 
 Why the earlier session stopped (written by the harness):
-The earlier session of this run ended: its machine reached its time limit, or the service lost the session. A run lasts longer than one machine does, and a session that is lost is started again. This session starts in a new machine from the last saved copy of the earlier session's work. Changes the earlier session made after that copy may be missing. Stop: stopped_timeout. Attempts: 0. Tool calls: 0. Files changed so far: 0.
+The earlier session of this run ended: its machine reached its time limit, or the service lost the session. A run lasts longer than one machine does, and a session that is lost is started again. This session starts in a new machine from the last saved copy of the earlier session's work. Changes the earlier session made after that copy may be missing. This session was not told how the earlier session stopped or how many attempts and tool calls it made. Files changed so far: 0.
 
 From the user:
 (no message)
@@ -162,7 +163,7 @@ Task, as the user first wrote it:
 Build a todo app with tests.
 
 Why the earlier session stopped (written by the harness):
-The earlier session of this run ended without a result: it was stopped from outside, or the service lost it. A session that is lost is started again. This session starts in a new machine from the files the service read back from the storage of session 1 after that session ended. They are the files that storage held; a file that was still being written may lack its last lines. Stop: stopped_timeout. Attempts: 0. Tool calls: 0. Files changed so far: 0.
+The earlier session of this run ended without a result: it was stopped from outside, or the service lost it. A session that is lost is started again. This session starts in a new machine from the files the service read back from the storage of session 1 after that session ended. They are the files that storage held; a file that was still being written may lack its last lines. This session was not told how the earlier session stopped or how many attempts and tool calls it made. Files changed so far: 0.
 
 From the user:
 (no message)
@@ -182,7 +183,7 @@ Task, as the user first wrote it:
 Build a todo app with tests.
 
 Why the earlier session stopped (written by the harness):
-The earlier session of this run ended without a result: it was stopped from outside, or the service lost it. A session that is lost is started again. This session starts in a new machine from the files the service read back from the storage of session 1 after that session ended. They are the files that storage held; a file that was still being written may lack its last lines. Stop: stopped_timeout. Attempts: 0. Tool calls: 0. Files changed so far: 0.
+The earlier session of this run ended without a result: it was stopped from outside, or the service lost it. A session that is lost is started again. This session starts in a new machine from the files the service read back from the storage of session 1 after that session ended. They are the files that storage held; a file that was still being written may lack its last lines. This session was not told how the earlier session stopped or how many attempts and tool calls it made. Files changed so far: 0.
 
 From the user:
 (no message)
@@ -480,6 +481,8 @@ async fn restart_prompt_received(engine: &'static str, brief: Option<&str>) -> S
         brief: brief.map(str::to_string),
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     validate_direct_invocation(&d2.req).expect("the invocation of session 2 is valid");
     assert_eq!(d2.req.engine, engine, "the invocation names the engine");

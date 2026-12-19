@@ -1435,6 +1435,31 @@ async fn a_runtime_that_answers_with_an_error_status_is_classified_by_that_statu
     );
 }
 
+/// Issue 1420 (the review of run D1402fix, finding 6): the words AgentCore gave a live Instances start whose stage account was at its
+/// vCPU limit go through the adapter's own mapping (`AgentCoreSessions::invoke`, `runtime_error`) and become `RunSessionUnavailable`: the
+/// run waits a pause and starts the next session. `RunSessionInvalid` would end the run as a refused start.
+const VCPU_LIMIT: &str = "Failed to launch EC2 instance: You have requested more vCPU capacity than your current vCPU limit of 1152 \
+                          allows for the instance bucket that the specified instance type belongs to.";
+
+#[tokio::test]
+async fn d1402fixfix_the_vcpu_limit_of_an_instances_start_maps_to_unavailable_through_the_adapter()
+{
+    let body = json!({"__type": "RuntimeClientError", "message": VCPU_LIMIT}).to_string();
+    let r = json10(vec![(424, body.as_str())]);
+    let e = agentcore(&r)
+        .invoke(ARN, "v7", "S", b"{}")
+        .await
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("vCPU limit"),
+        "TRIGGER PRESENT: the adapter met the limit: {e}"
+    );
+    assert_eq!(e.error_type(), "RunSessionUnavailable", "{e}");
+    // The text as run-session logged it in the live run maps the same way.
+    let logged = format!("InvokeAgentRuntime: service error: RuntimeClientError: {VCPU_LIMIT}");
+    assert_eq!(runtime_error(logged).error_type(), "RunSessionUnavailable");
+}
+
 // ---- SSM ------------------------------------------------------------------------------------------------------------------
 
 fn parameter(value: Option<&str>) -> String {
@@ -2512,4 +2537,64 @@ async fn i1247_the_pin_writes_the_image_protocol_in_the_same_conditional_write()
     );
     assert_eq!(b[3]["ProjectionExpression"], "imageProtocol");
     assert_eq!(b[3]["ConsistentRead"], true);
+}
+
+/// Issue 1420 (the review of run D1402fixfix): the writer of a pause holds only while the run is active and no cancel is recorded, so a
+/// cancel recorded before it is never followed by a stored token; and the start of a session removes only the pause that names it.
+#[tokio::test]
+async fn d1402fixfixfix_the_pause_is_stored_only_while_no_cancel_is_recorded_and_removed_by_its_own_session()
+ {
+    let r = json10(vec![
+        (200, "{}"),
+        (400, CCF),
+        (500, DDB_500),
+        (200, "{}"),
+        (400, CCF),
+    ]);
+    let s = ddb(&r);
+    let pause = harness_protocol::store::PauseWait {
+        session: 3,
+        ends_at: "2026-12-17T08:35:00Z".into(),
+        task_token: "token-a".into(),
+    };
+    assert!(s.set_pause_wait(RUN, &pause).await.unwrap());
+    assert!(
+        !s.set_pause_wait(RUN, &pause).await.unwrap(),
+        "a failed condition writes nothing"
+    );
+    assert_eq!(
+        s.set_pause_wait(RUN, &pause)
+            .await
+            .unwrap_err()
+            .error_type(),
+        "RunSessionUnavailable"
+    );
+    s.clear_pause_wait(RUN, 3).await.unwrap();
+    s.clear_pause_wait(RUN, 4).await.unwrap();
+    let b = bodies(&r);
+    assert_eq!(
+        b[0]["Key"],
+        json!({"PK": {"S": format!("RUN#{RUN}")}, "SK": {"S": "META"}})
+    );
+    assert_eq!(b[0]["UpdateExpression"], "SET #pw = :pause");
+    assert_eq!(
+        b[0]["ConditionExpression"],
+        "attribute_exists(PK) AND #status = :active AND attribute_not_exists(#cancel)"
+    );
+    assert_eq!(
+        b[0]["ExpressionAttributeNames"],
+        json!({"#pw": "pauseWait", "#status": "status", "#cancel": "cancelRequestedAt"})
+    );
+    assert_eq!(
+        b[0]["ExpressionAttributeValues"][":pause"]["M"]["taskToken"]["S"],
+        "token-a"
+    );
+    assert_eq!(
+        b[0]["ExpressionAttributeValues"][":pause"]["M"]["session"]["N"],
+        "3"
+    );
+    assert_eq!(b[3]["UpdateExpression"], "REMOVE #pw");
+    assert_eq!(b[3]["ConditionExpression"], "#pw.#s = :n");
+    assert_eq!(b[3]["ExpressionAttributeValues"][":n"]["N"], "3");
+    assert_eq!(b[4]["ExpressionAttributeValues"][":n"]["N"], "4");
 }

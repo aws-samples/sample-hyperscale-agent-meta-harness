@@ -401,3 +401,184 @@ fn a_scripted_tool_call_carries_its_input_and_its_output_like_the_real_engines()
     assert_eq!(update["status"], "completed");
     assert!(update.get("rawOutput").is_none(), "{update}");
 }
+
+/// Issue 1410, the identity read: the engine writes the observer's lines as the real observer does. A prompt that arrives during a round
+/// carries the harness's mark of the user's message as a text block of its own (`[harness message <id>]`); the run it becomes names the
+/// id on its start and its end line, with its run id. The runs of the goal loop carry no mark and name no message.
+#[test]
+fn d1410id_a_prompt_queued_during_a_round_names_its_message_id_on_the_lines_of_its_run() {
+    let mut e = Engine::start("ids", "goal_user_message");
+    e.handshake_and_first_prompt();
+    e.until("round two's tool call", |v| {
+        v.pointer("/params/update/title").and_then(Value::as_str) == Some("run_commands: pytest")
+    });
+    e.send(&json!({"jsonrpc": "2.0", "id": 4, "method": "session/prompt", "params": {"sessionId": SID, "prompt": [
+        {"type": "text", "text": "Add a README line"}, {"type": "text", "text": "[harness message mReadme]"}]}}));
+    e.until("the answer to the prompt", |v| v["id"] == 4);
+    e.until("the completion call", completed);
+    e.wait_rounds(4);
+    let rounds = e.rounds();
+    let named: Vec<(String, String)> = rounds
+        .iter()
+        .filter(|l| l.get("messageIds").is_some())
+        .map(|l| {
+            assert!(l["runId"].is_string(), "{rounds:?}");
+            (
+                l["ev"].as_str().unwrap().to_string(),
+                l["messageIds"].to_string(),
+            )
+        })
+        .collect();
+    let one = r#"["mReadme"]"#.to_string();
+    assert_eq!(
+        named,
+        [("start".to_string(), one.clone()), ("end".to_string(), one)],
+        "{rounds:?}"
+    );
+    // every line names its run, and the start and the end line of the message's run name the same one
+    assert!(rounds.iter().all(|l| l["runId"].is_string()), "{rounds:?}");
+    let runs: Vec<&Value> = rounds
+        .iter()
+        .filter(|l| l.get("messageIds").is_some())
+        .map(|l| &l["runId"])
+        .collect();
+    assert_eq!(runs[0], runs[1], "{rounds:?}");
+    assert!(e.close().success());
+}
+
+/// Issue 1410, the identity read, for the fake engine with the measured behaviour of the pinned Cline (`FAKE_ACP_CLINE=1`): with the
+/// observer's folder placed in its configuration directory it writes the observer's lines as the real observer does: a start line when
+/// a turn begins to execute and an end line when it ends, both with the run's id, and the ids of the harness's marks of the prompt that
+/// started the turn. A prompt queued behind an open turn names its mark on the lines of the turn it runs as later. Without the folder it
+/// writes no such file.
+#[test]
+fn d1410id_the_fake_engine_names_a_queued_message_on_the_lines_of_its_run() {
+    for placed in [true, false] {
+        let d = scratch(if placed {
+            "fake-ids"
+        } else {
+            "fake-no-observer"
+        });
+        let (data, config) = (d.join("data"), d.join("config"));
+        std::fs::create_dir_all(&data).unwrap();
+        if placed {
+            std::fs::create_dir_all(config.join("plugins/harness-rounds")).unwrap();
+            std::fs::write(
+                config.join("plugins/harness-rounds/index.js"),
+                "export default {};\n",
+            )
+            .unwrap();
+        }
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fake-acp-engine"))
+            .args(["--transcripts", "/nonexistent", "--workspace"])
+            .arg(d.join("ws"))
+            .env("FAKE_ACP_CLINE", "1")
+            .env("FAKE_ACP_LOG", data.join("fake.log"))
+            // the data and configuration folders are this test's, whatever the caller's environment names
+            .env("FAKE_ACP_DATA_DIR", &data)
+            .env("FAKE_ACP_CONFIG_DIR", &config)
+            .env_remove("AWS_CONFIG_FILE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && tx.send(v).is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let mut stdin = child.stdin.take().unwrap();
+        let mut send = |v: Value| {
+            writeln!(stdin, "{v}").unwrap();
+            stdin.flush().unwrap();
+        };
+        let answer = |id: u64| loop {
+            let v = rx
+                .recv_timeout(LIMIT)
+                .expect("an answer of the fake engine");
+            if v["id"] == id {
+                return v;
+            }
+        };
+        send(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}),
+        );
+        answer(1);
+        send(
+            json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/w", "mcpServers": []}}),
+        );
+        let sid = answer(2)["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        send(
+            json!({"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": sid,
+            "prompt": [{"type": "text", "text": r#"the task @fake{"work_ms": 400}"#}]}}),
+        );
+        send(
+            json!({"jsonrpc": "2.0", "id": 4, "method": "session/prompt", "params": {"sessionId": sid,
+            "prompt": [{"type": "text", "text": "Add a README line"}, {"type": "text", "text": "[harness message mReadme]"}]}}),
+        );
+        // TRIGGER PRESENT: the second prompt is queued behind the open turn and answered at once.
+        assert_eq!(answer(4)["result"]["stopReason"], "end_turn");
+        answer(3);
+        let log = data.join("fake.log");
+        let end = Instant::now() + LIMIT;
+        while !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("drained-end")
+        {
+            assert!(Instant::now() < end, "the queued turn never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(stdin);
+        let _ = child.wait();
+        let file = data.join("plugins/harness-rounds/rounds.jsonl");
+        if !placed {
+            assert!(!file.exists(), "no observer placed, no observer's lines");
+            continue;
+        }
+        let lines: Vec<Value> = std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let seen: Vec<String> = lines
+            .iter()
+            .map(|l| {
+                format!(
+                    "{} {} {} {} {}",
+                    l["ev"].as_str().unwrap_or("?"),
+                    l["n"],
+                    l["runId"].as_str().unwrap_or("?"),
+                    l.get("messageIds").map_or("-".into(), Value::to_string),
+                    l.get("status").and_then(Value::as_str).unwrap_or("-")
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                "start 1 run-1 - -",
+                "end 1 run-1 - completed",
+                r#"start 2 run-2 ["mReadme"] -"#,
+                r#"end 2 run-2 ["mReadme"] completed"#
+            ],
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .filter(|l| l["ev"] == "end")
+                .all(|l| l["iterations"].as_u64() >= Some(1)),
+            "{lines:?}"
+        );
+    }
+}

@@ -127,6 +127,8 @@ const OLD_CHECK_SKILL_1_29_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.29.0-lifecycle-check-SKILL.md.txt");
 const OLD_ADR_SKILL_1_30_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.30.0-lifecycle-adr-SKILL.md.txt");
+const OLD_CHECK_1_30_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.30.0-lifecycle_check.py.txt");
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -260,7 +262,7 @@ fn the_history_lists_earlier_hashes_of_the_contract_and_never_the_current_one() 
             );
         }
     }
-    for f in pack::files() {
+    for f in pack::FILES {
         assert_eq!(
             history.earlier_version(f.path, f.content.as_bytes()),
             None,
@@ -943,7 +945,9 @@ fn b766_the_starter_tells_when_to_fill_the_project_part_and_still_holds_no_build
 
 #[test]
 fn the_pack_is_version_1_27_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
-    assert_eq!(pack::version(), "1.31.0");
+    // Pack 1.32.0: LC-7 and an own root, run.dox, the shipped DOX lint and the self-check line, LC-4 and fixture copies;
+    // the contract is unchanged.
+    assert_eq!(pack::version(), "1.32.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1745,6 +1749,47 @@ fn i759r_the_history_names_the_1_30_0_adr_skill_and_an_install_replaces_it() {
     assert_eq!(
         pack::install_skill_file(&skills, "lifecycle-adr", "SKILL.md", pack_text(pack_path))
             .unwrap(),
+        Installed::KeptEdited
+    );
+}
+
+// Pack 1.32.0 changed the self-check: LC-7 asks no build or test command of a root AGENTS.md that is the user's own text and that the run did
+// not change. A machine that holds an unedited copy of the script packs 1.30.0 and 1.31.0 shipped (the history names 1.31.0, the last lock that held it)
+// gets the new one from `ham rules init`, and an edited copy is kept.
+#[test]
+fn i507_the_history_names_the_1_30_0_script_and_an_install_replaces_it() {
+    let pack_path = ".agents/skills/lifecycle-check/scripts/lifecycle_check.py";
+    assert_eq!(
+        History::pack().earlier_version(pack_path, OLD_CHECK_1_30_0.as_bytes()),
+        Some("1.31.0")
+    );
+    assert_ne!(OLD_CHECK_1_30_0, pack_text(pack_path));
+    let skills = scratch("i507-scripts-lifecycle_check.py");
+    let file = skills
+        .join("lifecycle-check")
+        .join("scripts/lifecycle_check.py");
+    write(&file, OLD_CHECK_1_30_0);
+    assert_eq!(
+        pack::install_skill_file(
+            &skills,
+            "lifecycle-check",
+            "scripts/lifecycle_check.py",
+            pack_text(pack_path)
+        )
+        .unwrap(),
+        Installed::Updated {
+            was: "1.31.0".to_string()
+        }
+    );
+    write(&file, &format!("{OLD_CHECK_1_30_0}\n# my own line\n"));
+    assert_eq!(
+        pack::install_skill_file(
+            &skills,
+            "lifecycle-check",
+            "scripts/lifecycle_check.py",
+            pack_text(pack_path)
+        )
+        .unwrap(),
         Installed::KeptEdited
     );
 }

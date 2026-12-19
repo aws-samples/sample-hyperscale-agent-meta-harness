@@ -330,6 +330,75 @@
       ],
       "type": "object"
     },
+    "DirectCheck": {
+      "description": "Protocol 1.90.0 (issue 1354): the check of the delivered head, as agentd recorded it at the end of the run. A reader ignores members it does\nnot know.",
+      "properties": {
+        "headSha": {
+          "description": "The delivered head.",
+          "type": "string"
+        },
+        "holds": {
+          "description": "How many holds the run opened.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "messageId": {
+          "description": "The message that carried that result; absent with `none`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RejectReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Issue 1354 (the maintainers' decision): the run refused the last result for the delivered head, in the reason's word\n(`continuation-limit`: the message limit a stage set was spent); the state is then `failed`. Absent when nothing was refused."
+        },
+        "roundId": {
+          "description": "The round of the last result for the delivered head; absent with `none`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/DirectCheckState"
+        }
+      },
+      "required": [
+        "headSha",
+        "state",
+        "holds"
+      ],
+      "type": "object"
+    },
+    "DirectCheckState": {
+      "description": "Protocol 1.90.0 (issue 1354): what the owner's check results came to for the delivered head.",
+      "oneOf": [
+        {
+          "const": "passed",
+          "description": "The last result for the delivered head passed.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The last result for the delivered head failed: its prompt could not be sent (for example `continuation-limit`), or the work it\nasked for left the head as it was.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No result for the delivered head arrived: no result is not a failure.",
+          "type": "string"
+        }
+      ]
+    },
     "DirectCopyFailure": {
       "description": "Why a copy of the work could not be saved (protocol 1.70.0), as the summary records it for the last failed copy of a session. The\nworker reads it from the failure's own error text; a failure it cannot place is `other`.",
       "oneOf": [
@@ -513,6 +582,13 @@
         },
         "outcome": {
           "$ref": "#/$defs/DirectOutcome"
+        },
+        "placedAttachments": {
+          "description": "Protocol 1.90.0: the summary's `placedAttachments`, copied by [`DirectSummary::to_evidence`]. Left out when empty.",
+          "items": {
+            "$ref": "#/$defs/PlacedAttachment"
+          },
+          "type": "array"
         },
         "refusedStorageWrites": {
           "description": "Protocol 1.84.0: how many writes the run's session storage refused while the run worked, as the worker counted them\n(the refused writes of its storage watch). 0 is left out, so the evidence of every run without a refusal, and of every run of a worker\nthat predates the member, is byte for byte what it was. The end event's detail stays as it is. A later run makes the worker count it.",
@@ -957,6 +1033,15 @@
         "agentId": {
           "description": "[`DIRECT_AGENT_ID`].",
           "type": "string"
+        },
+        "checkWaitS": {
+          "description": "Protocol 1.90.0 (issue 1354): the request's `checkWaitS`, the most seconds agentd holds the run at its last seal for one check result\nfrom its owner. Absent means no hold, as before. 1 to [`MAX_INPUT_WAIT_S`]; run-session copies the request's value.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "contentFilterChain": {
           "description": "Protocol 1.85.0: the routes of the chain of vendors, in the order agentd may take them when the provider's content filter\nblocked every model of the vendor the session was on and no route of `failover` of that vendor is left: the first model's own route,\nthen its other profiles, then the next model's. Each has a smoke record in `engine/catalog/models.json`; the session credentials cover\nexactly these routes besides `model` and `failover`. Absent or empty: the run has no step to another vendor. At most\n[`MAX_DIRECT_ROUTES`]; none repeats `model` or another route of the chain. A route may also be one of `failover` (the failover list of\na model that holds the next vendor's model already, for example the OpenCode lists): agentd then has one route for both. A worker\nimage that predates the member refuses a body that holds it, so run-session leaves it out for such an image (the image table,\n`image_rows`).",
@@ -1715,6 +1800,14 @@
           "description": "No slice follows this one: when its prompt deadline comes the run ends (paused, at its total time). When `false`, the deadline is a\nhandoff: agentd ends the slice the same way and says so in turn-complete (`handoff`), and the service starts the next slice.",
           "type": "boolean"
         },
+        "reportOnly": {
+          "description": "Protocol 1.90.0 (issue 1339): the session's only work is the clean-checkout test report of the head it restores (`restoreHead`), which\nthe session before it had too little of its own time left to make (`reportOwed` in that session's turn-complete). agentd restores and\nchecks the head as for any later session, starts no engine and no review round, makes the report with the session's own time and\nends the session; the run's label and summary stay those of the session before. `false` (the default, left off the wire) for every\nother slice, so the invocation of such a slice is byte for byte the invocation of protocol 1.89.0. run-session sends it only to an\nimage whose row reads it.",
+          "type": "boolean"
+        },
+        "reportSessionOk": {
+          "description": "Protocol 1.90.0 (issue 1339 review): the run still has time for one more session after this session's planned seconds, so a\nclean-checkout test report that this session's own time is too short for is owed to a report session (`reportOwed` in\nturn-complete), not skipped. run-session sets it for every slice it plans with that time after it, an engine session and the repair\nsession after a secret-scan refusal alike; the repair session keeps `last: true`, since no engine session follows it, so this signal\nis separate from `last` and agentd reads it alone. `false` (the default, left off the wire) means the report is skipped for time, as\nin protocol 1.89.0. run-session sends it only to an image whose row reads it.",
+          "type": "boolean"
+        },
         "restoreHead": {
           "description": "Turn 2 and later: the commit the restored repository must be at (40 lowercase hex); agentd refuses to start the engine on any other.",
           "type": [
@@ -1813,6 +1906,17 @@
             "$ref": "#/$defs/DirectAttempt"
           },
           "type": "array"
+        },
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.90.0 (issue 1354): what the run's check holds came to for the delivered head ([`DirectCheck`]). Present only when the\nrequest carried `checkWaitS` and the image read it, so the summary of every other run is byte for byte what it was. It cites the\nresult; the lists stay on the message item. A fact the harness recorded, never an outcome label: the label stays the engine's."
         },
         "clineMessage": {
           "description": "The last [`MAX_CLINE_MESSAGE_CHARS`] characters of Cline's final message.",
@@ -1949,7 +2053,7 @@
           "description": "Protocol 1.72.0 (issue 1148): the files the end of the session left out of the harness's own commit ([`DirectLeftOut`]): untracked\nfiles the engine never added to git, which the secret scan flags. Left out when none was left out, so such a summary is byte for byte\nthe summary of 1.71.0, and a reader of 1.71.0 ignores the member."
         },
         "messageBeforeReview": {
-          "description": "Protocol 1.69.0: the engine's last message of the turn before the review round, when the round ran and the run did not fall back to\nthat turn (the round's `result` is `completed` or `cancelled`); `clineMessage` is then the last message of a later turn. Its last\n[`MAX_CLINE_MESSAGE_CHARS`] characters, as for `clineMessage`. Left out when there was no such turn or its message was blank, so the\nsummary of a run without a round that ran is byte for byte what it was. The engine's own words as it wrote them: nothing reads them to\ndecide an outcome.",
+          "description": "Protocol 1.69.0: the engine's last message of the turn before the review round, when the round ran and the run did not fall back to\nthat turn (the round's `result` is completed or cancelled, or failed after the round changed files (issue 1378)); `clineMessage` is\nthen the last message of a later turn. Its last\n[`MAX_CLINE_MESSAGE_CHARS`] characters, as for `clineMessage`. Left out when there was no such turn or its message was blank, so the\nsummary of a run without a round that ran is byte for byte what it was. The engine's own words as it wrote them: nothing reads them to\ndecide an outcome.",
           "type": [
             "string",
             "null"
@@ -1973,6 +2077,13 @@
         },
         "packages": {
           "$ref": "#/$defs/DirectPackages"
+        },
+        "placedAttachments": {
+          "description": "Protocol 1.90.0: the files of the request's `attachments` and `uploads` that agentd placed for the engine, in the order it\nplaced them, each by name and size, never its text, written by agentd's attachments module through the `on_summary` hook. Left out when\nnone was placed, so the summary of a run without attachments is byte for byte one of 1.89.0.",
+          "items": {
+            "$ref": "#/$defs/PlacedAttachment"
+          },
+          "type": "array"
         },
         "request": {
           "$ref": "#/$defs/DirectRequestRef"
@@ -2398,7 +2509,7 @@
           ]
         },
         "reason": {
-          "description": "Why the module is off, or why its server stopped for good: one kebab word of at most 40 characters, the writer's own set.",
+          "description": "Why the module is off, or why its server stopped for good: one kebab word of at most 40 characters, the writer's own set. Since protocol\n1.90.0 that set holds `user-off`: the engine file's `harness_tools.enabled = false` switched the layer off for this run.",
           "type": [
             "string",
             "null"
@@ -2759,7 +2870,7 @@
       "type": "string"
     },
     "ItemManifest": {
-      "description": "The immutable manifest the route writes last for each stored item (`items/<id>/manifest.json`); its presence is the commit. The\nSHA-256 of its canonical bytes is the item's index hash, so an index row can be checked against the route's own record.",
+      "description": "The immutable manifest the route writes last for each stored item (`items/<id>/manifest.json`); its presence is the commit. The\nSHA-256 of its canonical bytes without the files' `normSha256` is the item's index hash, so an index row can be checked against the\nroute's own record.",
       "properties": {
         "agent": {
           "description": "`direct`",
@@ -2923,6 +3034,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "normSha256": {
+          "description": "Protocol 1.90.0: SHA-256 of the file's normalised bytes (`research_copy::normalised_sha256_hex`), lower-case hex, for\nevery kept file; the copy rule reads it instead of unpacking the stored archive, and agentd checks it against the bytes it unpacks.\nAbsent in a manifest written before 1.90.0, and left out then. It is no part of the item's index hash ([`ItemManifest::sha256`]).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "path": {
           "type": "string"
         },
@@ -2992,6 +3110,24 @@
         "HealthyBusy"
       ],
       "type": "string"
+    },
+    "PlacedAttachment": {
+      "description": "Protocol 1.90.0: one file the attachments module placed for the engine: its name and its size in bytes, what the run's\n`attachments` progress event already says. A user's file content never goes into a summary.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "bytes"
+      ],
+      "type": "object"
     },
     "PolicyItem": {
       "description": "The per-run policy row in the research table (`run#<run>` / `cfg`), written by `run-session` when the run starts and read by the\nroute on every call: research on or off, the limits, and when the row stops being honoured. A missing, switched-off or expired row\nrefuses every call with `disabled`, so switching research off stops a running run.",
@@ -3475,6 +3611,41 @@
         "count"
       ],
       "type": "object"
+    },
+    "RejectReason": {
+      "description": "Why a message was rejected. Every reason but `engine-busy` and `continuation-limit` is the server's alone.",
+      "oneOf": [
+        {
+          "const": "run-sealed",
+          "description": "The run was sealed: it ended or was ending when the message was about to be sent.",
+          "type": "string"
+        },
+        {
+          "const": "run-cancelled",
+          "description": "The user stopped the run; a Cancel wins over a message.",
+          "type": "string"
+        },
+        {
+          "const": "engine-busy",
+          "description": "agentd could not take the message into its queue.",
+          "type": "string"
+        },
+        {
+          "const": "no-message-control",
+          "description": "The run's Agent registered no message control (a run on an older image).",
+          "type": "string"
+        },
+        {
+          "const": "continuation-limit",
+          "description": "The allowance of message-driven turns after \"done\" is used up.",
+          "type": "string"
+        },
+        {
+          "const": "limit",
+          "description": "A limit (the cap on messages or bytes of one run).",
+          "type": "string"
+        }
+      ]
     },
     "RepoSource": {
       "description": "Where `agentd` restores the worktree from.",

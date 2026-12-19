@@ -1170,6 +1170,8 @@ where
                     if let Some(full) = full.as_mut() {
                         full.storage_refused = refused;
                         full.engine.clone_from(&plan.engine);
+                        // Issue 1346: the folders that hold the space, for the question and the notice of the stop.
+                        full.folders = check.probe.folders().await;
                     }
                     full
                 } else {
@@ -1222,7 +1224,7 @@ where
         // later prompt. The person decides (the question of the input machine, or the end of the run).
         if let Some(full) = disk_full {
             record.stage.disk_full = Some(full.clone());
-            collector.record_notify(full.reason_word(), None, &full.notice());
+            collector.record_notify(full.notice_word(), None, &full.notice());
             if let Some(log) = &policy.log {
                 log.line(&format!(
                     "direct turn disk full: {}; no resume, no switch of route",
@@ -1555,12 +1557,18 @@ where
                         // As after the first error, the worker's own write is made beside the measurement.
                         full.storage_refused = policy.storage_refused().await;
                         full.engine.clone_from(&plan.engine);
+                        // Issue 1346: a cause that names the disk names the folders that hold the space; the engine's failure alone names none.
+                        if !full.only_engine()
+                            && let Some(check) = &policy.disk
+                        {
+                            full.folders = check.probe.folders().await;
+                        }
                         if let Some(a) = attempts.last_mut() {
                             a.retry_class = Some(full.reason_word().to_string());
                             a.detail = Some(scrub_detail(&format!("{detail} ({})", full.line())));
                         }
                         record.stage.disk_full = Some(full.clone());
-                        collector.record_notify(full.reason_word(), None, &full.notice());
+                        collector.record_notify(full.notice_word(), None, &full.notice());
                         if let Some(log) = &policy.log {
                             log.line(&format!(
                                 "direct turn local fault: {} routes answered a test request and refused the switch with the engine's bare error; {}; no wait, no second pass",

@@ -38,6 +38,34 @@ export function parseOperator(raw: unknown, where: string): Operator {
   return { kind: o.kind, name: o.name };
 }
 
+// Issue 1396: a role ARN of the stage's account, with or without a path: each part of the path and the name 1 to 64 characters of the IAM name set
+// without the comma, because CONTROLLER_PRINCIPALS is comma separated (a literal class and a bounded repeat per part, split on `/` first, so no
+// pattern backtracks).
+const ROLE_PART = /^[A-Za-z0-9+=.@_-]{1,64}$/;
+
+/**
+ * Issue 1396: the optional `controllers` of an entry whose account is `account`: a nonempty list of IAM role ARNs of that account
+ * (`arn:aws:iam::<account>:role/<name>` or `arn:aws:iam::<account>:role/<path>/<name>`), no ARN twice. control-api lets the sessions of these roles
+ * use every run route on any run of the stage (CONTROLLER_PRINCIPALS). Anything else (another account, a user, an `sts` ARN, a pattern) is a refusal
+ * that starts with `where`, in the words of scripts/lib/aws_target.py `parse_controllers`.
+ */
+export function parseControllers(raw: unknown, account: string, where: string): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`${where}: controllers must be a nonempty list of IAM role ARNs of the account ${account}`);
+  }
+  const seen = new Set<string>();
+  raw.forEach((arn, i) => {
+    const prefix = `arn:aws:iam::${account}:role/`;
+    const ok = typeof arn === "string" && arn.length <= 512 && arn.startsWith(prefix) && arn.slice(prefix.length).split("/").every((p) => ROLE_PART.test(p));
+    if (!ok) {
+      throw new Error(`${where}: controllers[${i}] ${JSON.stringify(arn)} is not an IAM role ARN of the account ${account} (arn:aws:iam::${account}:role/NAME or role/PATH/NAME, with no wildcard and no comma)`);
+    }
+    if (seen.has(arn)) throw new Error(`${where}: controllers[${i}] ${JSON.stringify(arn)} is named twice`);
+    seen.add(arn);
+  });
+  return raw as string[];
+}
+
 /** `role/Admin` or `user/alice`: the identity as one word for messages. */
 export function operatorLabel(op: Operator): string {
   return `${op.kind}/${op.name}`;

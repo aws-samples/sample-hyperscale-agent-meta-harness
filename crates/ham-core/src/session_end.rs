@@ -36,6 +36,9 @@ pub const REASON_RESTORE_FAILED: &str = "restore-failed";
 /// `reason`: the session handed over, but no next session could start (the run names no commit a new session could start from, as in
 /// an empty repository, or the session left no head), so the run ended with `session_lost`. No session of it was lost while it worked.
 pub const REASON_SESSION_LOST: &str = "session-lost";
+/// `reason` (issue 1339): the session was the run's report session: it made only the clean-checkout test report of the head the session
+/// before it left, which that session had too little time for. A client older than the word shows the word as it is.
+pub const REASON_TEST_REPORT: &str = "test-report";
 /// The reason of a lost session in the list (the service's `session-lost` event); no `session-ended` event carries it.
 pub const REASON_LOST: &str = "lost";
 /// The label of the card's row for a session that handed over.
@@ -182,6 +185,7 @@ fn reason_words(e: &SessionEnded) -> String {
         (REASON_CANCEL, _) => "you had stopped the run".to_string(),
         (REASON_RESTORE_FAILED, _) => "it could not restore the work".to_string(),
         (REASON_SESSION_LOST, _) => "no next session could start".to_string(),
+        (REASON_TEST_REPORT, _) => "it made the clean-checkout test report".to_string(),
         (other, _) => other.to_string(),
     }
 }

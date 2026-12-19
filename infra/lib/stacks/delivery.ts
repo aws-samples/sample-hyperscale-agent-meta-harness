@@ -12,7 +12,7 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as assets from "aws-cdk-lib/aws-s3-assets";
 import type { Construct } from "constructs";
 import { DEFAULT_REPO_NAMES } from "../repo-names.ts";
-import { ACCOUNT, DELIVERY_FUNCTIONS, type DeliveryFunction, OWNER, PROJECT, REPO_NAMES, names, type StageConfig } from "../config.ts";
+import { ACCOUNT, DELIVERY_FUNCTIONS, DELIVERY_TIMEOUT_S, type DeliveryFunction, OWNER, PROJECT, REPO_NAMES, names, type StageConfig } from "../config.ts";
 import type { DataStack } from "./data.ts";
 import { BUILD_IMAGE } from "./image-build.ts";
 import type { SecurityStack } from "./security.ts";
@@ -22,7 +22,7 @@ const KEEP_IMAGES = JSON.stringify({
 });
 
 /** Lambda's maximum timeout and ephemeral storage: a bundle, its unpacked copy and the zip fit. */
-const TIMEOUT_S = 900;
+const TIMEOUT_S = DELIVERY_TIMEOUT_S;
 const EPHEMERAL_MB = 10_240;
 const MEMORY_MB: Record<DeliveryFunction, number> = { "repo-gateway": 1024, "bundle-validator": 2048, packager: 2048 };
 
@@ -145,7 +145,9 @@ export class DeliveryStack extends Stack {
           "codecommit:MergeBranchesBy*", "codecommit:MergePullRequestBy*"],
         Condition: { StringEqualsIfExists: { "codecommit:References": ["refs/heads/main"] }, Null: { "codecommit:References": "false" } } },
       { Sid: "PullRequests", Effect: "Allow", Resource: e2e,
-        Action: ["codecommit:CreatePullRequest", "codecommit:CreatePullRequestApprovalRule", "codecommit:PostCommentForPullRequest", "codecommit:GetPullRequest"] },
+        Action: ["codecommit:CreatePullRequest", "codecommit:CreatePullRequestApprovalRule", "codecommit:PostCommentForPullRequest", "codecommit:GetPullRequest",
+          // Issue 1403: the parent of a follow-up is closed after the follow-up's pull request links to it.
+          "codecommit:UpdatePullRequestStatus"] },
       { Sid: "NeverApproveMergeOrBuild", Effect: "Deny", Resource: "*",
         Action: ["codecommit:UpdatePullRequestApprovalState", "codecommit:OverridePullRequestApprovalRules", "codecommit:UpdatePullRequestApprovalRuleContent",
           "codecommit:DeletePullRequestApprovalRule", "codecommit:DeleteRepository", "codecommit:MergeBranchesBy*", "codecommit:MergePullRequestBy*",
@@ -228,6 +230,12 @@ export class DeliveryStack extends Stack {
       dataKey(["s3", "dynamodb"]),
       noCodeCommit,
     ];
+    // Protocol 1.90.0 (issue 1393): control-api starts the stage of a message's branch with an asynchronous invoke of this function; its event config
+    // (below) names control-api as the on-failure destination, which marks the message's stage failed when the gateway ran out of tries and left no bundle. Lambda
+    // invokes the destination with the gateway's own role, so one statement is the grant, scoped to that one function (by the control stack's
+    // naming convention, `<prefix>-control-api`; the control stack deploys before this one: infra/lib/app.ts adds that edge). It sits in the managed policy below, with the
+    // follow-up grant, because the inline policies of the role are at their margin (test/delivery-repo-names.test.ts).
+    const controlApiArn = `arn:aws:lambda:${region}:${ACCOUNT}:function:${p}-control-api`;
     const grants: Record<DeliveryFunction, Statement[]> = { "repo-gateway": gateway, "bundle-validator": validator, packager };
 
     const roles: Partial<Record<DeliveryFunction, iam.CfnRole>> = {};
@@ -269,8 +277,11 @@ export class DeliveryStack extends Stack {
       roles: [(roles["repo-gateway"] as iam.CfnRole).ref],
       policyDocument: {
         Version: "2012-10-17",
-        Statement: [{ Sid: "FollowUpIntents", Effect: "Allow", Action: ["dynamodb:GetItem", "dynamodb:PutItem"], Resource: table,
-          Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["FOLLOWUP#*"] } } }],
+        Statement: [
+          { Sid: "FollowUpIntents", Effect: "Allow", Action: ["dynamodb:GetItem", "dynamodb:PutItem"], Resource: table,
+            Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["FOLLOWUP#*"] } } },
+          { Sid: "FailedStageToControlApi", Effect: "Allow", Action: "lambda:InvokeFunction", Resource: controlApiArn },
+        ],
       },
     });
 
@@ -299,9 +310,21 @@ export class DeliveryStack extends Stack {
         environment: { variables: {
           BUCKET_NAME: names.bucket(cfg), TABLE_NAME: names.table(cfg), HAMH_STAGE: cfg.stage, HAMH_OWNER: OWNER, HAMH_REPO_NAMES: REPO_NAMES.join(","),
           GIT_BIN: "/usr/bin/git", GITLEAKS_BIN: "/opt/delivery/bin/gitleaks", WORK_ROOT: "/tmp/delivery",
+          // Issue 1413: the bound of the pauses of a throttled push-pr call, only when the stage's value differs from the gateway's own 480.
+          ...(name === "repo-gateway" && cfg.deliveryThrottleWaitS !== undefined ? { HAMH_DELIVERY_THROTTLE_WAIT_S: String(cfg.deliveryThrottleWaitS) } : {}),
         } },
       });
       this.functionArns[name] = fn.attrArn;
+      if (name === "repo-gateway") {
+        // Protocol 1.90.0 (issue 1393): the only asynchronous caller is control-api's stage of a message's branch (`stage-message-branch`); the
+        // run machine and run-session invoke the function synchronously, which no event config touches. Lambda tries a failed event twice more and
+        // then sends its record to control-api, which, for a stage still pending and no bundle at the key, writes the failure text there and marks the message's stage failed with the error, so the message's text still goes out with one
+        // sentence. The destination is a function of the control stack, named by convention; the role above holds the one grant.
+        new lambda.CfnEventInvokeConfig(this, "RepoGatewayAsync", {
+          functionName: fn.ref, qualifier: "$LATEST", maximumRetryAttempts: 2,
+          destinationConfig: { onFailure: { destination: controlApiArn } },
+        });
+      }
       // A follow-up's delivery needs the intent record: the gateway function is created only once its managed policy is attached.
       if (name === "repo-gateway") fn.addResourceDependency(followUp);
       new CfnOutput(this, `${id}Arn`, { value: fn.attrArn, description: `${name} function (Step Functions task target)` });

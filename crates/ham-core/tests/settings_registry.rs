@@ -66,7 +66,7 @@ fn file_name(row: &ham_core::settings::Row) -> String {
 
 #[test]
 fn every_key_variant_has_one_row_and_every_row_one_variant() {
-    assert_eq!(Key::ALL.len(), 74);
+    assert_eq!(Key::ALL.len(), 81);
     assert_eq!(ROWS.len(), Key::ALL.len());
     for (i, key) in Key::ALL.iter().enumerate() {
         assert_eq!(ROWS[i].key, *key, "row {i} is out of the variant order");
@@ -110,12 +110,12 @@ fn every_key_variant_has_one_row_and_every_row_one_variant() {
         }
     }
     let names: std::collections::BTreeSet<_> = ROWS.iter().map(|r| r.name).collect();
-    assert_eq!(names.len(), 74, "names are unique");
+    assert_eq!(names.len(), 81, "names are unique");
 }
 
 #[test]
 fn the_nine_legacy_rows_keep_name_type_range_env_and_spelling() {
-    assert_eq!(KEYS.len(), 74);
+    assert_eq!(KEYS.len(), 81);
     let today: Vec<(&str, &str)> = LEGACY.iter().map(|(f, s, ..)| (*f, *s)).collect();
     assert_eq!(&KEYS[..9], &today[..]);
     for (i, (file, snake, kind, env, alias)) in LEGACY.iter().enumerate() {
@@ -230,10 +230,10 @@ fn the_reference_table_lists_every_row_with_origin_flag_env_and_effect() {
     assert_eq!(lines[1], "| --- | --- | --- | --- | --- | --- |");
     assert_eq!(
         lines.len(),
-        2 + 74 + 1,
-        "74 client rows and one engine row:\n{md}"
+        2 + 81 + 2,
+        "81 client rows and two engine rows:\n{md}"
     );
-    let (client, engine) = lines[2..].split_at(74);
+    let (client, engine) = lines[2..].split_at(81);
     for (line, row) in client.iter().zip(ROWS.iter()) {
         assert!(
             line.starts_with(&format!("| `{}` |", file_name(row))),
@@ -244,7 +244,9 @@ fn the_reference_table_lists_every_row_with_origin_flag_env_and_effect() {
     assert_eq!(
         engine,
         [
-            "| `context.window_tokens` | positive whole number or `max` (in `engines/cline.toml`) | `max` | none | none | next run |"
+            "| `context.window_tokens` | positive whole number or `max` (in `engines/cline.toml`) | `max` | none | none | next run |",
+            // Issue 603: the harness tool switch.
+            "| `harness_tools.enabled` | `false` only (in `engines/cline.toml`) | the stage's setting | none | none | next run |"
         ]
     );
     assert!(md.ends_with('\n'));

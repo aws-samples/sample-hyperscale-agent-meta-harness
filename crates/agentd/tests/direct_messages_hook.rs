@@ -1268,6 +1268,30 @@ fn run_line(file: &std::path::Path, ev: &str, n: u32) {
     writeln!(f, "{line}").unwrap();
 }
 
+/// The observer writes the start and the end line of run `n`, whose input carried the message `id` (the identity read: the observer
+/// names the ids of the harness's marks in a run's input on both lines of that run).
+fn run_naming(file: &std::path::Path, n: u32, id: &str) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap();
+    let run = format!("run-{n}");
+    writeln!(
+        f,
+        "{}",
+        json!({"ev": "start", "n": n, "t": 1, "runId": run, "messageIds": [id]})
+    )
+    .unwrap();
+    writeln!(
+        f,
+        "{}",
+        json!({"ev": "end", "n": n, "t": 2, "runId": run, "messageIds": [id], "status": "completed", "iterations": 1, "text": "ok"})
+    )
+    .unwrap();
+}
+
 /// The first prompt was answered, the engine went on by itself (run 2 is in flight), and the message `id` went out beside that run: the
 /// engine took it behind the run.
 async fn taken_behind_run_two(r: &Rig, file: &std::path::Path, id: &str, text: &str, no: u32) {
@@ -1293,14 +1317,12 @@ async fn b857_a_message_the_engine_began_a_run_after_is_not_sent_again() {
     taken_behind_run_two(&r, &file, "m1", "also update the README", 2).await;
     // The run in flight ends and the engine begins the next one, with the message in its queue; later its loop ends.
     run_line(&file, "end", 2);
-    run_line(&file, "start", 3);
-    run_line(&file, "end", 3);
+    run_naming(&file, 3, "m1");
     assert_eq!(r.turn_end(10_000).await, TurnVote::Done);
     assert!(
-        r.log
-            .lines()
-            .iter()
-            .any(|l| l.contains("message m1: the engine began a run after it took the message")),
+        r.log.lines().iter().any(|l| l.contains(
+            "message m1: a run of the engine that carried this message by its id ended completed"
+        )),
         "{:?}",
         r.log.lines()
     );
@@ -1340,8 +1362,7 @@ async fn b857_two_messages_behind_one_round_need_a_run_each() {
     taken_behind_run_two(&r, &file, "m2", "and the changelog", 3).await;
     // One run began after the two were taken: the engine read the first, and its loop ended before the second.
     run_line(&file, "end", 2);
-    run_line(&file, "start", 3);
-    run_line(&file, "end", 3);
+    run_naming(&file, 3, "m1");
     let vote = r.turn_end(10_000).await;
     assert_eq!(
         prompt_text(&vote),

@@ -1,9 +1,12 @@
 //! A session that stopped answering, and the session the service started in its place.
 //!
 //! The worker of a session sends the service a heartbeat every minute. When none arrives for [`SESSION_LOST_AFTER_S`] seconds the session
-//! is lost: the service starts a new session from the last saved copy of the work and the run goes on, and after [`MAX_LOST_SLICES`] lost
-//! sessions in a row it ends the run and delivers that copy. This module holds what the client says about it, read from the run's events
-//! alone:
+//! is lost: the service starts a new session from the last saved copy of the work and the run goes on. Issue 1402: a lost session is
+//! always followed by a new session while the run has time left, however many were lost in a row; the run ends after a lost session only
+//! when no time is left, when its storage was read back nearly full, or when the user had stopped it, and it then delivers that copy. A
+//! service of an earlier release ended a run after [`MAX_LOST_SLICES`] lost sessions in a row and wrote that count into its event as
+//! [`SessionLost::limit`]; such an event keeps its words. The client predicts no end from a count. This module holds what the client says
+//! about it, read from the run's events alone:
 //!
 //! * **The lost session.** When the service decides that a session is lost it writes one `run.waiting` event (harness authority) whose
 //!   payload is a [`SessionLost`] (`kind` [`KIND`]). `run-session` builds the payload with this type and the client reads it with
@@ -37,6 +40,12 @@ pub const KIND: &str = harness_protocol::direct_input::SESSION_LOST_KIND;
 pub const CAUSE_NO_HEARTBEAT: &str = "no-heartbeat";
 /// `cause`: the session ended without a result for another reason (its start failed, its state failed).
 pub const CAUSE_NO_RESULT: &str = "no-result";
+/// `startFailure` (issue 1420): no machine could be launched for the session (no EC2 capacity, or the account's vCPU limit).
+pub const START_NO_CAPACITY: &str = "no EC2 capacity or vCPU limit";
+/// `startFailure` (issue 1420): the start was throttled.
+pub const START_THROTTLED: &str = "throttled";
+/// `startFailure` (issue 1420): the start failed for another reason.
+pub const START_FAILED: &str = "session start failed";
 /// `cause`: the session's worker gave notice that the session is being ended from outside. It is a notice, no proof that the
 /// machine stopped; the service stops the session itself.
 pub const CAUSE_END_REQUESTED: &str = "end-requested";
@@ -47,6 +56,11 @@ pub const CAUSE_RESTORE_FAILED: &str = "restore-failed";
 pub const THEN_RESTART: &str = "restart";
 /// `then`: the run ends; the service delivers the last saved copy when there is one.
 pub const THEN_END: &str = "end";
+/// `endReason` (review of issue 1402): the run ends after this lost session because it has no time left for another session.
+pub const END_TIME: &str = "time";
+/// `endReason` (review of issue 1402): the run ends after this lost session because it reached the most sessions a run may use
+/// ([`harness_protocol::direct::MAX_SLICES`]).
+pub const END_SESSION_CAP: &str = "sessionCap";
 /// `delivers`: the run ends and the service delivers the last saved copy of the work.
 pub const DELIVERS_COPY: &str = "copy";
 /// `delivers`: the run ends and no copy of its work was saved, so nothing is delivered.
@@ -84,8 +98,10 @@ pub struct SessionLost {
     pub silence_s: u64,
     /// The lost sessions in a row, this one included.
     pub lost_in_a_row: u32,
-    /// The number of lost sessions in a row at which the run ends.
-    pub limit: u32,
+    /// Issue 1402: the number of lost sessions in a row at which a run of an earlier release ended ([`MAX_LOST_SLICES`]), in an event of
+    /// a service of that release. A service of this release leaves it out: absent means that no count ends the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
     /// [`THEN_RESTART`] or [`THEN_END`].
     pub then: String,
     /// The number of the session that starts ([`THEN_RESTART`]).
@@ -122,6 +138,22 @@ pub struct SessionLost {
     /// of the same size. Absent for every other lost session and from a service that predates the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_full: Option<LostStorage>,
+    /// Review of issue 1402: why no new session starts after this lost session, for the two ends the loop makes itself: [`END_TIME`]
+    /// (the run has no time left for another session) or [`END_SESSION_CAP`] (the run reached its most sessions). Absent for a restart,
+    /// for every other end (a cancel, a storage read back nearly full, a run whose stage named no base commit) and from a service that
+    /// predates the member; such an event keeps its sentence, and so does a word this client does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
+    /// Issue 1420: the seconds the service waits before the next session starts, for a session whose start never ran (no record says
+    /// it was invoked: no machine could be launched, the start was throttled). Absent for every other loss and from a service that
+    /// predates the member, so such a payload reads and writes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_s: Option<u32>,
+    /// Issue 1420: why the start of the session did not run, in one short cause the service takes from the class of the start's error
+    /// ([`START_NO_CAPACITY`], [`START_THROTTLED`], [`START_FAILED`]); never the error's own text. Present only with
+    /// [`SessionLost::pause_s`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_failure: Option<String>,
     /// The run of the event, which the sentences name in the command that downloads files read back. It is no member of the payload:
     /// [`SessionLost::parse`] takes it from the event's envelope, and a value built without it is told with the placeholder `<runId>`.
     #[serde(skip)]
@@ -209,6 +241,8 @@ impl SessionLost {
         lost.then = sanitize_line(&lost.then);
         lost.from = lost.from.map(|f| sanitize_line(&f));
         lost.delivers = lost.delivers.map(|d| sanitize_line(&d));
+        lost.end_reason = lost.end_reason.map(|r| sanitize_line(&r));
+        lost.start_failure = lost.start_failure.map(|r| sanitize_line(&r));
         lost.ended_at = lost.ended_at.filter(|t| is_utc_timestamp(t));
         if harness_protocol::common::is_ulid(&e.run_id) {
             lost.run_id = e.run_id.clone();
@@ -414,6 +448,12 @@ impl SessionLost {
     /// that means for the work.
     pub fn sentence(&self) -> String {
         let n = self.session;
+        // Issue 1420: a start that never ran reads as the pause before the next start, with its cause.
+        if let Some((m, pause_s, cause)) = self.pause() {
+            return format!(
+                "The start of session {n} did not run ({cause}); session {m} starts in {pause_s} s."
+            );
+        }
         let head = if let Some(head) = self.head_of_the_read() {
             head
         } else if self.cause == CAUSE_NO_HEARTBEAT {
@@ -466,7 +506,7 @@ impl SessionLost {
                         "You had stopped the run at {}, so no new session starts: the run ends",
                         utc_minute(at)
                     )
-                } else if self.lost_in_a_row >= self.limit {
+                } else if self.ended_at_the_limit() {
                     format!(
                         "It was lost session {} in a row, so the run ends",
                         self.lost_in_a_row
@@ -477,6 +517,10 @@ impl SessionLost {
                          starts: the run ends",
                         storage.words()
                     )
+                } else if self.ended_for(END_TIME) {
+                    "The run has no time left for another session, so it ends".to_string()
+                } else if self.ended_for(END_SESSION_CAP) {
+                    "The run reached its most sessions, so it ends".to_string()
                 } else {
                     "No new session starts, so the run ends".to_string()
                 };
@@ -512,6 +556,11 @@ impl SessionLost {
     /// [`SessionLost::sentence`].
     pub fn sentence_started(&self) -> String {
         let n = self.session;
+        if let Some((m, pause_s, cause)) = self.pause() {
+            return format!(
+                "The start of session {n} did not run ({cause}); session {m} started after a pause of {pause_s} s."
+            );
+        }
         let at = utc_minute(&self.decided_at);
         let head = if let Some(head) = self.head_of_the_read() {
             head
@@ -570,6 +619,11 @@ impl SessionLost {
     /// [`SessionLost::silence_s`] seconds later; a service that holds no heartbeat of the session gives the decision alone.
     pub fn card_row(&self) -> String {
         let n = self.session;
+        if let Some((m, pause_s, cause)) = self.pause() {
+            return format!(
+                "{LOST_LABEL}session {n}: its start did not run ({cause}); session {m} started after a pause of {pause_s} s"
+            );
+        }
         let then = match (
             self.restart(),
             self.from.as_deref(),
@@ -614,7 +668,7 @@ impl SessionLost {
                     _ => ended.to_string(),
                 }
             }
-            (None, _, _) if self.lost_in_a_row >= self.limit => format!(
+            (None, _, _) if self.ended_at_the_limit() => format!(
                 "it was lost session {} in a row, so the run ended",
                 self.lost_in_a_row
             ),
@@ -622,6 +676,12 @@ impl SessionLost {
                 "its storage was nearly full ({}), so no new session started and the run ended",
                 self.storage_full.unwrap_or_default().words()
             ),
+            (None, _, _) if self.ended_for(END_TIME) => {
+                "the run had no time left for another session, so it ended".to_string()
+            }
+            (None, _, _) if self.ended_for(END_SESSION_CAP) => {
+                "the run reached its most sessions, so it ended".to_string()
+            }
             (None, _, _) => "no new session started, so the run ended".to_string(),
         };
         // Files that were read back and are not used are named with the command that downloads them.
@@ -655,9 +715,28 @@ impl SessionLost {
         }
     }
 
+    /// Issue 1420: the session that starts after the pause, the seconds of the pause and the cause of the start that did not run, for
+    /// the word about a start that never ran; `None` for every other loss (and for a payload that lacks either member).
+    fn pause(&self) -> Option<(u32, u32, &str)> {
+        let m = self.restart()?;
+        Some((m, self.pause_s?, self.start_failure.as_deref()?))
+    }
+
     /// The number of the session the service starts, when it starts one.
     pub fn restart(&self) -> Option<u32> {
         self.next_session.filter(|_| self.then == THEN_RESTART)
+    }
+
+    /// Issue 1402: the event of a service of an earlier release says that the run ended because the count of lost sessions in a row
+    /// reached its limit. An event without the limit never says so: no count ends a run.
+    fn ended_at_the_limit(&self) -> bool {
+        self.limit.is_some_and(|limit| self.lost_in_a_row >= limit)
+    }
+
+    /// Review of issue 1402: the run ends after this lost session for `reason` ([`END_TIME`] or [`END_SESSION_CAP`]), as the service
+    /// names it. Only an end says so: a restart never carries the member.
+    fn ended_for(&self, reason: &str) -> bool {
+        self.restart().is_none() && self.end_reason.as_deref() == Some(reason)
     }
 }
 
@@ -694,10 +773,6 @@ pub struct Silence {
     pub secs: i64,
     /// When the newest copy of the run's work was saved, when the run saved one: what a new session would start from.
     pub saved_at: Option<String>,
-    /// The number this session would have among the lost sessions in a row, when losing it would end the run. The client counts them
-    /// from the run's events (`RunView::lost_in_a_row`); it cannot see how much of the run's time is left, so the notice of a
-    /// restart says "when the run has time left".
-    pub would_end: Option<u32>,
     /// The service said at the start of the run that it reads a stopped session's storage back
     /// ([`crate::state::RunView::reads_back`]). False for a run that switched the read off, for a machine that keeps no storage, and
     /// on a stage of a release before the read.
@@ -754,44 +829,26 @@ impl Silence {
         // then does and calls nothing lost: what the read found is in the notice of the lost session. Without the service's word
         // (the read is off for the run, its machine keeps no storage, or the stage predates the read) the sentences below stand.
         if self.reads_back {
-            return match (self.would_end, self.saved_at.as_deref()) {
-                (Some(k), Some(_)) => format!(
-                    "{head} the session is lost; it would be lost session {k} in a row, so the run would end. The service would read \
-                     the session's storage back and deliver those files when its checks leave no doubt, and the last saved copy \
-                     otherwise."
-                ),
-                (Some(k), None) => format!(
-                    "{head} the session is lost; it would be lost session {k} in a row, so the run would end. The service would read \
-                     the session's storage back and deliver those files when its checks leave no doubt; the run has saved no copy \
-                     that it could deliver otherwise."
-                ),
-                (None, Some(t)) => format!(
+            return match self.saved_at.as_deref() {
+                Some(t) => format!(
                     "{head} it reads the session's storage back and starts a new session when the run has time left: from the files \
                      it read back when its checks leave no doubt, and from the last saved copy (saved {}) otherwise.",
                     utc_minute(t)
                 ),
-                (None, None) => format!(
+                None => format!(
                     "{head} it reads the session's storage back and starts a new session when the run has time left: from the files \
                      it read back when its checks leave no doubt, and from the files the run started with otherwise, because the run \
                      has saved no copy yet."
                 ),
             };
         }
-        match (self.would_end, self.saved_at.as_deref()) {
-            (Some(k), Some(_)) => format!(
-                "{head} the session is lost; it would be lost session {k} in a row, so the run would end and the service would \
-                 deliver the last saved copy."
-            ),
-            (Some(k), None) => format!(
-                "{head} the session is lost; it would be lost session {k} in a row, so the run would end, and it has saved no \
-                 copy that the service could deliver."
-            ),
-            (None, Some(t)) => format!(
+        match self.saved_at.as_deref() {
+            Some(t) => format!(
                 "{head} it starts a new session from the last saved copy (saved {}) when the run has time left; file changes \
                  after that copy are lost.",
                 utc_minute(t)
             ),
-            (None, None) => format!(
+            None => format!(
                 "{head} it starts a new session from the files the run started with when the run has time left, because the run \
                  has saved no copy yet."
             ),

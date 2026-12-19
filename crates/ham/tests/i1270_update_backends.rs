@@ -127,9 +127,11 @@ fn source_repo(root: &Path, version: &str) -> (PathBuf, String) {
 }
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
     downloads: PathBuf,
     record: PathBuf,
+    /// The scratch home of an update source that lives as long as this home ([`two`]), removed with it (issue 1415).
+    source_home: Option<support::Scratch>,
 }
 
 impl Home {
@@ -153,6 +155,7 @@ fn home(label: &str, source: &str, config: &str) -> Home {
         downloads: root.join("downloads"),
         record: root.join("setup-record.txt"),
         root,
+        source_home: None,
     };
     std::fs::create_dir_all(h.root.join("config/ham")).unwrap();
     std::fs::create_dir_all(&h.downloads).unwrap();
@@ -410,7 +413,8 @@ async fn two(label: &str, newest: &str) -> (Arc<Fake>, Arc<Fake>, Home, String) 
         table("work", &work.endpoint, "ham-test"),
         table("spare", &spare.endpoint, "ham-test")
     );
-    let h = home(label, &url(&repo), &config);
+    let mut h = home(label, &url(&repo), &config);
+    h.source_home = Some(root);
     (work, spare, h, sha)
 }
 
@@ -523,7 +527,11 @@ fn env_with(label: &str, config: &str) -> impl Fn(&str) -> Option<String> + use<
     std::fs::create_dir_all(root.join("config/ham")).unwrap();
     std::fs::write(root.join("config/ham/config.toml"), config).unwrap();
     let base = root.join("config").display().to_string();
-    move |name| (name == "XDG_CONFIG_HOME").then(|| base.clone())
+    // The closure owns the guard: the folder stays while the environment is read.
+    move |name| {
+        let _ = &root;
+        (name == "XDG_CONFIG_HOME").then(|| base.clone())
+    }
 }
 
 /// The look of the terminal app is on for a config with `[[backend]]` tables: `ham update` can take it.

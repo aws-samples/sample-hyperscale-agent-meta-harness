@@ -295,6 +295,8 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
         .filter(|m| !m.trim().is_empty())
         .map(|m| tail_chars(&m, MAX_CLINE_MESSAGE_CHARS).to_string());
     let mut summary = DirectSummary {
+        // Issue 1354: the check of the delivered head, written by the end sequence when the run held for one.
+        check: None,
         message_before_review: None,
         // Issue 1110: the goal hook writes the rounds of the loop in `on_summary`.
         goal_rounds: None,
@@ -373,6 +375,7 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
         // What the engine was told about the delivery is set by the end sequence (`direct/mod.rs`) once the summary is built.
         delivery_note: None,
         left_out: None,
+        placed_attachments: Vec::new(),
     };
     fit_summary(&mut summary);
     summary
@@ -381,7 +384,8 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
 /// Cuts `summary` until the file is at most [`MAX_DIRECT_SUMMARY_BYTES`]. Each message first keeps its last [`MAX_CLINE_MESSAGE_CHARS`]
 /// characters, the limit `validate` holds it to. The messages are the parts with no size of their own: they are halved first, the longer of
 /// the two (the last message and the one before the review round, by the bytes of their JSON text) each time.
-/// If the file is still too large, the two lists that grow with what the user sent are cut from their ends, skills before rules.
+/// If the file is still too large, the lists that grow with what the user sent are cut from their ends, skills before rules, then the placed
+/// attachments.
 /// `build_summary_with` calls it, and the end sequence calls it again after the modules added their members.
 pub fn fit_summary(summary: &mut DirectSummary) {
     for slot in [
@@ -417,4 +421,20 @@ pub fn fit_summary(summary: &mut DirectSummary) {
     }
     while too_big(summary) && summary.skills.pop().is_some() {}
     while too_big(summary) && summary.rules.pop().is_some() {}
+    // Issue 439: a run may attach any number of files, so the list of the placed ones is cut from its end last, to the longest start of it
+    // that fits, found by bisection (a few encodings of the summary, whatever the list's length).
+    if too_big(summary) && !summary.placed_attachments.is_empty() {
+        let all = std::mem::take(&mut summary.placed_attachments);
+        let (mut fits, mut over) = (0, all.len());
+        while over - fits > 1 {
+            let mid = fits + (over - fits) / 2;
+            summary.placed_attachments = all[..mid].to_vec();
+            if too_big(summary) {
+                over = mid;
+            } else {
+                fits = mid;
+            }
+        }
+        summary.placed_attachments = all[..fits].to_vec();
+    }
 }

@@ -459,3 +459,77 @@ fn a_new_generation_is_a_fresh_ulid_every_time() {
     assert_eq!((a.len(), b.len()), (26, 26));
     assert_ne!(a, b);
 }
+
+/// Protocol 1.90.0 (issue 1393): the branch a claimed message brings in reaches the module through the store, by the claim
+/// that took it: the staged branch (`fetchBranch`) of a stage made at once, and the stage (`fetchStage`) of one made off the request path.
+/// Both the claim by id and the claim without an id keep them; a message without them has neither.
+#[tokio::test]
+async fn int_p190_566fix_a_claim_keeps_the_branch_and_the_stage_of_its_message() {
+    let (t, s) = store();
+    let staged = json!({"branch": "feature", "ref": "refs/heads/feature", "sha": "0123456789abcdef0123456789abcdef01234567",
+        "key": format!("runs/{RUN}/input/fetch/m-{MSG}.bundle"), "sizeBytes": 1, "sha256": "ab".repeat(32)});
+    let stage = json!({"branch": "feature", "key": format!("runs/{RUN}/input/fetch/m-{MSG}.bundle"), "state": "pending"});
+    let mut reply = fixture("claim-response-claimed.json");
+    reply["messages"][0]["fetchBranch"] = staged;
+    reply["messages"][0]["fetchStage"] = stage;
+    t.reply(200, reply.clone());
+    assert!(matches!(
+        s.claim(MSG, "sess-3").await.unwrap(),
+        ClaimOutcome::Claimed(_)
+    ));
+    assert_eq!(s.staged_branch(MSG).unwrap().branch, "feature");
+    let got = s.fetch_stage(MSG).unwrap();
+    assert_eq!(
+        got.state,
+        harness_protocol::messages::FetchStageState::Pending
+    );
+    // The claim without an id (what the agent holds) keeps them too.
+    let (t, s) = store();
+    t.reply(
+        200,
+        json!({"epochNo": 3, "held": 0, "deliveryUnknown": 0, "admission": "open"}),
+    );
+    s.report_epoch("sess-3", 3).await.unwrap();
+    reply["redelivered"] = json!(true);
+    t.reply(200, reply);
+    assert_eq!(s.held("sess-3").await.unwrap().len(), 2);
+    assert!(s.staged_branch(MSG).is_some());
+    assert!(s.fetch_stage(MSG).is_some());
+    let other = fixture("claim-response-claimed.json")["messages"][1]["messageId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(s.staged_branch(&other).is_none() && s.fetch_stage(&other).is_none());
+}
+
+/// The server model of the tests answers the branch and the stage it was given for a message, and nothing for another.
+#[test]
+fn int_p190_566fix_the_server_model_hands_out_the_branch_and_the_stage_it_holds() {
+    use agentd::direct::messages::MemoryStore;
+    let m = MemoryStore::new();
+    let view = m.view(1);
+    assert!(view.staged_branch(MSG).is_none() && view.fetch_stage(MSG).is_none());
+    m.stage_branch(
+        MSG,
+        harness_protocol::messages::StagedMessageBranch {
+            branch: "feature".into(),
+            git_ref: "refs/heads/feature".into(),
+            sha: "0123456789abcdef0123456789abcdef01234567".into(),
+            key: "k".into(),
+            size_bytes: 0,
+            sha256: String::new(),
+        },
+    );
+    m.stage_pending(
+        MSG,
+        harness_protocol::messages::MessageFetchStage {
+            branch: "feature".into(),
+            key: "k".into(),
+            state: harness_protocol::messages::FetchStageState::Pending,
+            detail: None,
+        },
+    );
+    assert_eq!(view.staged_branch(MSG).unwrap().branch, "feature");
+    assert_eq!(view.fetch_stage(MSG).unwrap().key, "k");
+    assert!(view.staged_branch("other").is_none());
+}

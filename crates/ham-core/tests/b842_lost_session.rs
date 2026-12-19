@@ -118,6 +118,9 @@ fn lost(session: u32) -> SessionLost {
     SessionLost {
         cancelled_at: None,
         storage_full: None,
+        end_reason: None,
+        pause_s: None,
+        start_failure: None,
         kind: KIND.to_string(),
         session,
         decided_at: at(850),
@@ -125,7 +128,7 @@ fn lost(session: u32) -> SessionLost {
         cause: CAUSE_NO_HEARTBEAT.to_string(),
         silence_s: SESSION_LOST_AFTER_S,
         lost_in_a_row: 1,
-        limit: MAX_LOST_SLICES,
+        limit: Some(MAX_LOST_SLICES),
         then: THEN_RESTART.to_string(),
         next_session: Some(session + 1),
         from: Some(FROM_COPY.to_string()),
@@ -300,8 +303,10 @@ fn b842_a_silent_session_with_no_saved_copy_is_told_what_a_restart_would_start_f
     assert!(s.sentence().contains("(6 min)"), "{}", s.sentence());
 }
 
+/// Issue 1402: no count of lost sessions ends a run. A session that would be the third lost in a row is followed by a new session while
+/// the run has time left, and the notice says so.
 #[test]
-fn b842_the_third_silence_in_a_row_says_that_the_run_would_end() {
+fn b842_the_third_silence_in_a_row_says_that_a_new_session_starts() {
     let mut events = working_run();
     let mut second = lost(2);
     second.lost_in_a_row = 2;
@@ -316,8 +321,8 @@ fn b842_the_third_silence_in_a_row_says_that_the_run_would_end() {
     let s = v.silence().expect("silent");
     assert!(
         s.sentence().ends_with(
-            "When the service receives no heartbeat from a session for 600 seconds, the session is lost; it would be lost session 3 in a \
-             row, so the run would end and the service would deliver the last saved copy."
+            "When the service receives no heartbeat from a session for 600 seconds, it starts a new session from the last saved copy \
+             (saved 2026-11-14 07:03 UTC) when the run has time left; file changes after that copy are lost."
         ),
         "{}",
         s.sentence()
@@ -613,7 +618,7 @@ fn b842_a_session_that_waits_for_an_answer_is_not_called_silent() {
 #[test]
 fn b842_the_silence_notice_counts_a_session_that_could_not_restore_the_work_among_the_lost_ones() {
     // Session 1 was lost (1 in a row). Session 2 could not restore the copy: the service counts it as the second and announces
-    // nothing. Session 3 falls silent: losing it would end the run.
+    // nothing. Session 3 falls silent: it would be the third lost in a row, and (issue 1402) a new session follows it too.
     let mut events = working_run();
     events.push(lost_event(7, &lost(1)));
     events.push(started(8, 870, 2));
@@ -626,11 +631,15 @@ fn b842_the_silence_notice_counts_a_session_that_could_not_restore_the_work_amon
     ));
     events.push(started(10, 900, 3));
     let v = state_of(events).view_at(Some(T0 + 900 + 200));
+    assert_eq!(
+        v.lost_in_a_row, 2,
+        "the session that could not start counts among the lost ones"
+    );
     let s = v.silence().expect("silent");
     assert!(
         s.sentence().ends_with(
-            "the session is lost; it would be lost session 3 in a row, so the run would end and the service would deliver the last \
-             saved copy."
+            "it starts a new session from the last saved copy (saved 2026-11-14 07:03 UTC) when the run has time left; file changes \
+             after that copy are lost."
         ),
         "{}",
         s.sentence()
@@ -657,8 +666,10 @@ fn b842_the_silence_notice_counts_a_session_that_could_not_restore_the_work_amon
     );
 }
 
+/// Issue 1402: the third silent session in a row of a run without a copy is followed by a new session from the files the run started
+/// with; the notice promises no end and no delivery.
 #[test]
-fn b842_a_silence_that_would_end_a_run_without_a_copy_promises_no_delivery() {
+fn b842_a_third_silence_in_a_row_without_a_copy_promises_a_new_session_from_the_first_files() {
     let mut events = working_run();
     events.remove(4);
     let mut second = lost(2);
@@ -671,8 +682,8 @@ fn b842_a_silence_that_would_end_a_run_without_a_copy_promises_no_delivery() {
     let s = v.silence().expect("silent");
     assert!(
         s.sentence().ends_with(
-            "the session is lost; it would be lost session 3 in a row, so the run would end, and it has saved no copy that the \
-             service could deliver."
+            "it starts a new session from the files the run started with when the run has time left, because the run has saved no copy \
+             yet."
         ),
         "{}",
         s.sentence()

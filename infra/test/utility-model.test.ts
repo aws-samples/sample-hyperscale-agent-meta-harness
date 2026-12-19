@@ -304,10 +304,10 @@ describe("the asynchronous call of the run machine", () => {
     expect(cfgs[0].DestinationConfig).toBeUndefined();
   });
 
-  test("the research job keeps its own config: two event configs in the nine templates", () => {
+  test("the research job keeps its own config: three event configs in the nine templates (issue 1393: the repo-gateway's is the third)", () => {
     let count = 0;
     for (const t of templates.values()) count += Object.keys(resourcesOf(t, "AWS::Lambda::EventInvokeConfig")).length;
-    expect(count).toBe(2);
+    expect(count).toBe(3);
   });
 
   test("the setting does not touch the event config (the machine calls name-run whether or not a model is set)", () => {

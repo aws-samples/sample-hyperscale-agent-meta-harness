@@ -5,9 +5,11 @@
 //! keys are the rows of `settings`), the rules and skills directories with the nudge file, and one file for each engine in `engines/`
 //! (`engine_file`), all under `~/.config/ham/` (invariant 5).
 
+pub mod acting;
 pub mod agents;
 pub mod alert;
 pub mod allowlist;
+pub mod artifact_ready;
 pub mod attachments;
 pub mod backends;
 pub mod cancel_note;
@@ -18,7 +20,11 @@ pub mod config_dir;
 pub mod config_edit;
 pub mod config_write;
 pub mod container_signals;
+/// Issue 1399: what `ham continue` keeps of the run it continues.
+pub mod continue_inputs;
 pub mod costs;
+/// Issue 1413: the line of a run whose repository delivery failed (`deliveryProblem`).
+pub mod delivery_problem;
 pub mod download;
 pub mod editor;
 pub mod engine_config_card;
@@ -56,6 +62,8 @@ pub mod request;
 pub mod resume;
 pub mod retry;
 pub mod review;
+/// Issue 763: the lines `ham risk` and `ham watch` print of a run's risk decisions and the activation gate of `[risk]`.
+pub mod risk_decision;
 pub mod route_list;
 pub mod router;
 pub mod rules;

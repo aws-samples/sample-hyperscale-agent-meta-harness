@@ -78,6 +78,8 @@ fn plan_for(n: u32) -> Vec<u8> {
         brief: None,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
         planned_at_ms: T0,
     })
     .unwrap()

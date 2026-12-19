@@ -24,7 +24,7 @@ const ROLE: &str = "hamh-live-harness-worker-session";
 const SESSION: &str = "R1-a1-session-000000000000000000000001";
 
 #[derive(Default)]
-struct FakeStore {
+pub(crate) struct FakeStore {
     agent: Mutex<Option<AgentItem>>,
     goal: Option<GoalStatus>,
     force_conflict: bool,
@@ -167,7 +167,7 @@ fn minted_key_id() -> String {
 }
 
 #[derive(Default)]
-struct FakeMinter {
+pub(crate) struct FakeMinter {
     plans: Mutex<Vec<MintPlan>>,
 }
 
@@ -186,7 +186,7 @@ impl Minter for FakeMinter {
 
 /// Step Functions and KMS as the handler uses them: (ciphertext, context, output) per call.
 #[derive(Default)]
-struct FakeCallbacks {
+pub(crate) struct FakeCallbacks {
     done: Mutex<Vec<(String, TokenContext, String)>>,
     alive: Mutex<Vec<(String, TokenContext)>>,
     /// Answer every call with this error instead.
@@ -237,6 +237,7 @@ fn open_turn(n: u32, ciphertext: &str) -> TurnItem {
         turn_class: None,
         fingerprint: None,
         usage: None,
+        live_usage: None,
         rules_digest: String::new(),
         role: None,
         rules_manifest: None,
@@ -306,7 +307,7 @@ fn agent(nonce: &str) -> AgentItem {
     }
 }
 
-fn deps(store: FakeStore) -> Deps<FakeStore, FakeMinter, FakeCallbacks> {
+pub(crate) fn deps(store: FakeStore) -> Deps<FakeStore, FakeMinter, FakeCallbacks> {
     deps_with(store, FakeCallbacks::default())
 }
 
@@ -1119,7 +1120,7 @@ async fn turn_complete_accepts_the_callers_own_turn_bundle_or_none() {
 
 // ---- the direct agent: one agent `direct`, one turn, the run machine's StartSession waits on its token ----
 
-fn direct_post(path: &str, body: String) -> InternalRequest {
+pub(crate) fn direct_post(path: &str, body: String) -> InternalRequest {
     InternalRequest {
         method: "POST".into(),
         path: path.into(),
@@ -1137,7 +1138,7 @@ fn direct_turn(ciphertext: &str) -> TurnItem {
     t
 }
 
-fn direct_complete_body() -> String {
+pub(crate) fn direct_complete_body() -> String {
     serde_json::json!({
         "summary": "Added pct(a, b).", "runId": "R1", "agentId": "direct", "turn": 1,
         "finishReason": "end_turn", "lastCommitSha": "c".repeat(40),
@@ -1414,12 +1415,12 @@ async fn b688_an_agent_item_written_before_slices_passes_every_turn() {
 
 const FIRST_NONCE: &str = "first-nonce-of-the-run-held-by-run-session-and-agentd";
 
-fn run_key() -> String {
+pub(crate) fn run_key() -> String {
     CredsBinding::completion_key(FIRST_NONCE)
 }
 
 /// The store of a run whose Agent item names the hash of the run's key, with the direct agent's open turn.
-fn keyed_store() -> FakeStore {
+pub(crate) fn keyed_store() -> FakeStore {
     let store = with_turn(direct_turn("ct-1"));
     store
         .agent
@@ -1432,7 +1433,7 @@ fn keyed_store() -> FakeStore {
     store
 }
 
-fn with_key(mut req: InternalRequest, key: Option<&str>) -> InternalRequest {
+pub(crate) fn with_key(mut req: InternalRequest, key: Option<&str>) -> InternalRequest {
     req.completion_key = key.map(str::to_string);
     req
 }
@@ -1663,7 +1664,9 @@ fn two_pins() -> serde_json::Value {
     })
 }
 
-fn sent_to_step_functions(d: &Deps<FakeStore, FakeMinter, FakeCallbacks>) -> TurnCompleteRequest {
+pub(crate) fn sent_to_step_functions(
+    d: &Deps<FakeStore, FakeMinter, FakeCallbacks>,
+) -> TurnCompleteRequest {
     let done = d.callbacks.done.lock().unwrap().clone();
     assert_eq!(done.len(), 1, "one SendTaskSuccess");
     serde_json::from_str(&done[0].2).unwrap()

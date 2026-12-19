@@ -3,21 +3,31 @@
 //! agentd's goal module ends a run with one of six stopping rules and writes a `turn.progress` event of kind `goal-loop`, phase `brake`, with
 //! the `rule` and the sentence ("The harness ended the run: ..."); the round events before it carry the `rounds` and the `status` of the last
 //! one. [`from_events`] reads those events and nothing else and builds the [`GoalBrakeCard`] that `RunView::goal_brake` carries: which rule, how
-//! far the loop got, Cline's own `BLOCKED:` line when there is one, and the command that starts a follow-up. The dashboard draws it as a card
+//! far the loop got, Cline's own `BLOCKED:` line when there is one, and the command that goes on from the run. The dashboard draws it as a card
 //! and `ham watch` prints it once.
 //!
-//! The run is over when the card appears, so it asks for no answer in a window: it names the next instruction (`ham continue`). No line says
+//! The run is over when the card appears, so it asks for no answer in a window: it names the next instruction. Issue 1423: a run that a rule
+//! of `GOAL_NO_PROGRESS_RULES` stopped ends `stalled`, and `ham resume` continues it with the request it was started with, so its card names
+//! `ham resume <runId>` and then the exception of a run started with files `ham` uploaded (`ham continue` with the same `--attach`); every
+//! other card names `ham continue` alone. The run's status, once the view has one that decides ([`GoalBrakeCard::run_status`]), wins over
+//! the rule. No line says
 //! that the work was verified, tested, gated or evaluated; the label of the run stays the one of `run.completed`. Every string that
 //! came from the agent's side passes the sanitizer before it reaches a screen.
 
 use crate::notice::{NOTICE_MAX_CHARS, cut, goal_blocked_line};
 use crate::redact::redact_tokens;
 use crate::sanitize::{display_line, sanitize_block};
+use harness_protocol::direct::GOAL_NO_PROGRESS_RULES;
 use harness_protocol::envelope::{Envelope, EventType, Payload};
+use harness_protocol::goal::GoalStatus;
 use serde_json::Value;
 
 /// Where a brake quotes the engine's last line (the sentence before it is the headline).
 const QUOTE: &str = "Its words:";
+
+/// Where agentd's stop of the brake inside a round names the next step: the card names it on its own lines, so the headline ends
+/// before it (issue 1423: the headline cut the command and the run id short).
+const NEXT_STEP: &str = " Next: ham ";
 
 /// What the card of a brake holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +51,9 @@ pub struct GoalBrakeCard {
     /// The files that differed from the base when the harness braked, as the brake event names them; `None` when the event
     /// names none (an older agentd, or a tree that could not be measured).
     pub files_changed: Option<u64>,
+    /// Issue 1423: the status of the run as the view knows it (`RunView::status`), set by the view; `None` from [`from_events`]. `stalled` and
+    /// `paused` give the resume command, `complete`, `cleared`, `blocked` and the limits none; `active` or none leaves it to the rule.
+    pub run_status: Option<GoalStatus>,
 }
 
 fn clean(text: &str) -> String {
@@ -114,6 +127,7 @@ pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> Option
         .unwrap_or_default();
     let words = v.get("text").and_then(Value::as_str).unwrap_or("");
     let first = words.split(QUOTE).next().unwrap_or(words);
+    let first = first.split(NEXT_STEP).next().unwrap_or(first);
     let first = clean(first).trim().to_string();
     let headline = if !first.is_empty() {
         cut_closing_quote(&first, NOTICE_MAX_CHARS)
@@ -131,18 +145,38 @@ pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> Option
         headline,
         blocked_line: goal_blocked_line(brake),
         files_changed: v.get("filesChanged").and_then(Value::as_u64),
+        run_status: None,
     })
 }
 
-/// Issue 1324: [`cut`], and a cut that falls inside a quote (the error an `unfinished-claim` stop quotes) closes it after the ellipsis,
+/// [`cut`] at a word (issue 1423): the text before the last space that keeps it within `max` characters with the ellipsis, so a command or a
+/// run id is never cut inside; a text with no space there is cut as [`cut`] cuts it.
+fn cut_at_word(text: &str, max: usize) -> String {
+    let out = cut(text, max);
+    if out == text {
+        return out;
+    }
+    let head: String = text.chars().take(max.saturating_sub(1)).collect();
+    let next_is_space = text.chars().nth(head.chars().count()) == Some(' ');
+    let kept = if next_is_space {
+        head.as_str()
+    } else {
+        head.rsplit_once(' ').map_or(head.as_str(), |(k, _)| k)
+    };
+    format!("{}\u{2026}", kept.trim_end())
+}
+
+/// Issue 1324: [`cut_at_word`], and a cut that falls inside a quote (the error an `unfinished-claim` stop quotes) closes it after the ellipsis,
 /// still within `max` characters.
 fn cut_closing_quote(text: &str, max: usize) -> String {
-    let out = cut(text, max);
+    let out = cut_at_word(text, max);
     if out == text || out.matches('"').count().is_multiple_of(2) {
         return out;
     }
-    let mut head: String = text.chars().take(max.saturating_sub(2)).collect();
-    head.push_str("\u{2026}\"");
+    let mut head = cut_at_word(text, max.saturating_sub(1));
+    if !head.matches('"').count().is_multiple_of(2) {
+        head.push('"');
+    }
     head
 }
 
@@ -189,9 +223,21 @@ impl GoalBrakeCard {
         Some(format!("The goal loop ran {n} {noun}; {last}."))
     }
 
+    /// Issue 1423: whether the next step is `ham resume`. The run's status decides once it is one that does: `stalled` and `paused` are
+    /// continued by a resume, and every other end (`complete`, a recorded cancel among them) is not. While the view has no such status the
+    /// rule decides: a stop for no progress (`GOAL_NO_PROGRESS_RULES`) ends the run `stalled`.
+    pub fn resumable(&self) -> bool {
+        match self.run_status {
+            Some(GoalStatus::Stalled | GoalStatus::Paused) => true,
+            Some(GoalStatus::Active) | None => GOAL_NO_PROGRESS_RULES.contains(&self.rule.as_str()),
+            Some(_) => false,
+        }
+    }
+
     /// The lines of the card for a screen `width` columns wide: the headline, what the rule means, how far the loop got, the engine's own line,
-    /// and the command that starts a follow-up from the code the run delivered; a run that changed no file delivered no code, and the card says so
-    /// before the command.
+    /// and the command that goes on from the run; a run that changed no file delivered no code, and the card says so before the command.
+    /// A run [`Self::resumable`] names `ham resume <run>` first and then the exception of a run started with files `ham` uploaded,
+    /// `ham continue` with the same `--attach` (issue 1423); any other run names `ham continue <run>` alone.
     pub fn lines(&self, run_id: &str, width: usize) -> Vec<String> {
         let w = width.max(1);
         let wrap = |text: &str| sanitize_block(text, 8, w);
@@ -214,6 +260,12 @@ impl GoalBrakeCard {
             out.extend(wrap("To try again from the same start:"));
         } else {
             out.extend(wrap("To go on from the code this run delivered:"));
+        }
+        if self.resumable() {
+            out.extend(wrap(&format!("ham resume {run_id}")));
+            out.extend(wrap(
+                "A run started with files that ham uploaded is the exception: ham continue with the same --attach continues it and uploads the files again:",
+            ));
         }
         out.extend(wrap(&format!(
             "ham continue {run_id} '{}'",

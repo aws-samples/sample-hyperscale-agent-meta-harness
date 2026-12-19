@@ -420,6 +420,7 @@ fn evidence(source: HeadSource) -> DirectEvidence {
         flow: None,
         engine: None,
         delivery_note: None,
+        placed_attachments: Vec::new(),
     }
 }
 
@@ -522,6 +523,7 @@ async fn i1223_push_pr_and_the_packager_each_download_the_verified_bundle_once()
         gitleaks_bin: common_gitleaks_bin(),
         clock: || 1_790_337_600,
         repo_names: Default::default(),
+        throttle: Default::default(),
     };
     gw.blobs.insert(
         &verified_bundle_key(RUN),

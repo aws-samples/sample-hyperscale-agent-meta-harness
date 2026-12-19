@@ -3,7 +3,6 @@ source: crates/ham/tests/tui_settings.rs
 expression: "screen_text(&app, 80, 24)"
 ---
 ham · Settings · config.toml
-   Earlier records      on                                default  next run
    Memory guard         on                                default  next run
    Memory floor         1024 MiB                          default  next run
    Memory interval      100 ms                            default  next run
@@ -16,6 +15,7 @@ ham · Settings · config.toml
    Allowed models       none                              default  next run
    Workflow files       off                               default  next run
    Silence limit        the stage's value                 default  next run
+   Command window       the stage's value                 default  next run
  Connection
    Service address      https://abc.execute-api.us-east…  file     restart
    Region               us-east-1                         file     restart

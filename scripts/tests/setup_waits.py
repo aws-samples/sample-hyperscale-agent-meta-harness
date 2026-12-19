@@ -11,6 +11,8 @@ after Ctrl-C. A fixed limit on such a wait fails on a busy host while the progra
                        while the host stalled in the last sleep is not a failure.
   GroupProcess         a program in a session of its own whose output a thread reads. When the test ends, whatever the outcome, SIGKILL goes to its
                        process group and to the processes that left the group but stayed in its session; a process that called setsid is out of reach.
+                       Cleanup then waits for the signalled processes to leave /proc (a killed process can keep its row for a moment while it exits) and fails the
+                       test, naming each process, when one is still running after that wait.
                        A wait that runs out names its stage (ready, signal, exit, eof) and prints the output, the processes of the group with their
                        state and wait channel, and the load and pressure of the host, so a stalled program can be told from a slow host.
                        The leader is collected only after the group was signalled (its number cannot be reused before), where `os.waitid` exists.
@@ -158,6 +160,7 @@ class GroupProcess:
 
     SLOW_NOTE = 2.0  # a pass that took longer than this after a signal says so on stderr, to collect how long it takes on a busy host
     DRAIN = 2.0  # seconds on a free host that the reader thread gets to take the last output of a program that has ended
+    GONE = 5.0  # seconds on a free host that the processes cleanup signalled get to leave /proc before what is left counts as running (issue 1434)
 
     def __init__(self, argv: Sequence[str], *, env: dict, cwd: str, case, name: str = "the program") -> None:
         self.name = name
@@ -280,8 +283,8 @@ class GroupProcess:
         return AssertionError(report)
 
     def close(self) -> None:
-        """Signal every process of the group, and those that left it but stayed in its session, then collect the leader. Each step is bounded. It fails the test (and says
-        which processes) when something is still running afterwards; a process that called setsid is not found."""
+        """Signal every process of the group, and those that left it but stayed in its session, then collect the leader. Each step is bounded. It waits (`GONE`) for the
+        signalled processes to leave /proc, and fails the test (and says which processes) when something is still running afterwards; a process that called setsid is not found."""
         if self._closed:
             return
         self._closed = True
@@ -302,8 +305,17 @@ class GroupProcess:
         except subprocess.TimeoutExpired:
             pass
         self._stopped.wait(timeout=limit(5))
+        # A process that received SIGKILL can keep its row in /proc for a moment while it exits (seen as state R, parent 1, often an empty command line), and the end
+        # of the output can come before that row goes: count what is left only after the signalled processes had time to go (issue 1434).
+        what = (f"the processes that the cleanup of {self.name} signalled (its group and session; one that received SIGKILL stays in /proc while it exits) "
+                "to be gone")
+        try:
+            wait_for(lambda: not running(self.group), self.GONE, what)
+            waited = ""
+        except AssertionError as error:
+            waited = f"\n{error}"
         survivors = running(self.group)
         if not self._stopped.is_set() or survivors:
             holders = "\n".join(process_rows(self.group)) or "  (none found)"
-            raise AssertionError(f"cleanup of {self.name} left work behind: reader thread ended: {self._stopped.is_set()}, processes of its group or session still running: {len(survivors)}\n{holders}")
+            raise AssertionError(f"cleanup of {self.name} left work behind: reader thread ended: {self._stopped.is_set()}, processes of its group or session still running: {len(survivors)}{waited}\n{holders}")
         self.proc.stdout.close()

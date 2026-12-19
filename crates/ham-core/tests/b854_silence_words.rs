@@ -129,23 +129,23 @@ fn b854_the_notice_of_a_silent_session_says_that_the_storage_is_read_back_when_t
              yet."
         )
     );
-    // Losing the session would end the run.
+    // Issue 1402: no count of lost sessions ends a run. The notice of a session that would be the third lost in a row says what every
+    // other notice says: the service reads the storage back and starts a new session when the run has time left.
     let mut ending = silence_of(begun(json!({"storageReadBack": true}), true));
-    ending.would_end = Some(3);
     assert_eq!(
         ending.sentence(),
         format!(
-            "{WHEN} the session is lost; it would be lost session 3 in a row, so the run would end. The service would read the \
-             session's storage back and deliver those files when its checks leave no doubt, and the last saved copy otherwise."
+            "{WHEN} it reads the session's storage back and starts a new session when the run has time left: from the files it read \
+             back when its checks leave no doubt, and from the last saved copy (saved 2026-11-14 07:03 UTC) otherwise."
         )
     );
     ending.saved_at = None;
     assert_eq!(
         ending.sentence(),
         format!(
-            "{WHEN} the session is lost; it would be lost session 3 in a row, so the run would end. The service would read the \
-             session's storage back and deliver those files when its checks leave no doubt; the run has saved no copy that it could \
-             deliver otherwise."
+            "{WHEN} it reads the session's storage back and starts a new session when the run has time left: from the files it read \
+             back when its checks leave no doubt, and from the files the run started with otherwise, because the run has saved no copy \
+             yet."
         )
     );
 }
@@ -176,15 +176,9 @@ fn b854_the_notice_of_a_silent_session_on_a_stage_of_an_earlier_release_is_the_n
              no copy yet."
         )
     );
-    let mut ending = quiet.clone();
-    ending.would_end = Some(3);
-    assert_eq!(
-        ending.sentence(),
-        format!(
-            "{WHEN} the session is lost; it would be lost session 3 in a row, so the run would end and the service would deliver the \
-             last saved copy."
-        )
-    );
+    // Issue 1402: the notice of a session that would be the third lost in a row is the same notice: no count ends a run.
+    let ending = quiet.clone();
+    assert_eq!(ending.sentence(), format!("{WHEN} {AS_BEFORE}"));
     // The member in an event that is not the service's is not believed.
     let mut events = begun(json!({}), true);
     events.insert(

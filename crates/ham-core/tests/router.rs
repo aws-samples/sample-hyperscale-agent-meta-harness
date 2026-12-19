@@ -72,6 +72,9 @@ fn every_subcommand_typed_either_way_is_what_the_shell_parses() {
             plain(vec!["runs", "--probes"]),
             plain(vec!["decisions"]),
             plain(vec!["decisions", "--download", "open.md"]),
+            // Issue 763: the record changes the stage and asks for a second Enter; the calibration reads.
+            plain(vec!["risk", "record", RUN, "accept"]),
+            plain(vec!["risk", "calibration"]),
             plain(vec!["costs"]),
             plain(vec!["costs", "--by", "run", "--since", "2026-12-01"]),
             plain(vec!["watch", RUN]),

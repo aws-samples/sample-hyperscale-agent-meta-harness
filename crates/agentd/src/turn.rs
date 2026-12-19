@@ -78,6 +78,7 @@ pub fn turn_complete_request(resp: &InvocationResponse) -> TurnCompleteRequest {
         transcript: None,
         handoff: None,
         output_pins: None,
+        report_owed: None,
     }
 }
 

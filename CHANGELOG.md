@@ -6,6 +6,88 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.75] - 2026-12-19
+
+### Added
+
+- `ham say <runId> '<text>' --fetch-branch <branch>` brings a branch of the run's repository into a working session as `origin/<branch>` before the text. The stage refuses a branch the repository lacks. A `--now` message waits for the end of the current turn while its branch is staged, and if the session cannot fetch the branch the text still goes out with the reason. `ham say --status`, `ham watch` and the terminal app's messages view show whether the branch was staged; `--json` reports `fetchStage` with the state `pending`, `ready` or `failed`.
+
+- `--check-wait <minutes>` or `run.check_wait_minutes` makes a run that is about to deliver save the head it would deliver and wait once for a check result on that head. `ham say <runId> '<text>' --check-result <file>` sends the result: a pass lets the run deliver, while a fail sends the coding agent back to work and the run waits again on its new head. If no result arrives in time, the run delivers without one. The delivery card's `Check` row and `check` in `summary.json` show the result for the delivered head. A run that holds for no check also takes a result: a fail goes to the coding agent as feedback, and the card shows no `Check` row.
+
+- `ham watch --session <name> --until <kind>[,<kind>...]` waits for the oldest unacknowledged transition of a named kind or a blocker. It exits 0 for a named kind and 3 for a blocker you did not name. The new kind `artifact_ready` means the head a run is about to deliver is stored, while the run's own checks still decide how it ends, and `no_progress` means the run's session recorded no event for `--no-progress-after <minutes>` or `run.watch_no_progress_after_minutes`.
+
+- `ham risk record <runId> accept|override|revert` stores a decision beside a run's advisory risk report. `override` and `revert` require `--reason`, and `--hotfix-run` names a later run of yours that fixed the change; `ham watch <runId> --once` lists the decisions. `ham risk calibration` counts runs by their newest decision and shows the gate set by `risk.gate_min_cases` and `risk.gate_min_agreement_percent` without enforcing it.
+
+- `--context <n|max>`, or `--context <model>=<n|max>` with the run's model, sets the context window for one run on the start line, in `ham continue` or in the New run screen's Options box. ham refuses a number above the model's window before it sends anything, and a run on an engine without a context window setting refuses the option.
+
+- `harness_tools.enabled = false` in `engines/cline.toml`, `ham engine cline set harness_tools.enabled false` or the Settings screen's Harness tools row turns off the stage's tool server for your runs. The key accepts only `false`; only the stage can turn the server on.
+
+- `run.dox` (`off`, `on`, the default, or `hard`) selects the DOX starter that `ham rules init` installs and appears as `DOX starter` in Settings. `hard` adds a `## Verification` section and `dox_lint.py`, and the run's self-check prints a `DOX-LINT` line. After a switch away from `hard`, `ham rules init` removes the lint if you have not edited it. `ham lifecycle init` copies the lint only with `hard`.
+
+- `run.command_window_minutes` sets how far back the goal loop looks for a running command's CPU use, which keeps its stall rule from counting tool calls. The range is 0 to 1,440 minutes; 0 judges each sample on its own.
+
+- While a run works, its tokens so far reach the stage once a minute by default, from the session's first usage figure on; the stage setting `AGENTD_LIVE_USAGE=off` turns this off. `ham costs` includes those tokens and marks the row `(active)`, and `ham runs --json` includes `usage` for active runs.
+
+- `ham link --json` includes `credentialExpiresAt` when the stage provides the expiration time of the signing credentials. The link expires before its 15 minutes if those credentials expire first.
+
+- `summary.json` and `evidence/direct.json` list each placed attachment's name and size under `placedAttachments`.
+
+- The stage setting `HAMH_RUNTIME_SIZE` (`1024`, `2048`, `4096`, `8192` or `none`) sizes the microVM sessions of a `V2` stage, up to 8 vCPU and 32 GB of memory at peak; a size on `V1` is refused. Setup keeps the setting, and `HAMH_RUNTIME_SIZE=none ./setup.sh --update` restores the default 2 vCPU session.
+
+- `scripts/deploy-preflight.sh` checks that the Region of the selected account entry is one a stage deploys in, `us-east-1` or `us-west-2`. With `--profile <profile>`, it makes its AWS reads with your own AWS CLI profile.
+
+- `ham pull <reviewRunId> --artifact findings` names the commit the review run started on in its first line, or as `startedOnSha` with `--json`, and exits 1 if that commit is unknown. The review run's instructions ask for the commit `git rev-parse HEAD` printed on the first line of `review/FINDINGS.md`.
+
+- `ham watch --json` and `ham pull --json` include `outsidePrompts` exactly when the delivery card shows its `Outside` row.
+
+- The run card names the first file held back under `.ham/held-back/`, counts all held-back files and says whether they are in the branch or the zip.
+
+### Changed
+
+- `ham continue` carries over the earlier run's `--read` repositories, compute choice and `--container-signals` when its stage recorded them, unless you supply replacements; `--no-carry` and `--review` carry none of them over, and an earlier `auto` compute choice leaves the choice to your settings. It lists the `--attach` files it does not send again on standard error, and the same `--attach` sends them. The terminal app's follow-up box keeps the same inputs and says what it carries over in its confirmation panel.
+
+- When `harness/<old run id>` still holds the delivered commit and that work is not merged, a follow-up of a run on a CodeCommit repository opens its pull request into the earlier pull request's destination, usually `main`. It lists the whole line of work, and the earlier pull request, if it is still open, is closed after its link comment, so a line of work started on this release keeps one open pull request.
+
+- No count of lost sessions ends a run: it starts a new session after each lost session while time remains, up to its session limit. A session start that did not run, or a failed restore, pauses for 30 seconds before the next start, with the pause doubling up to 15 minutes; the Runs screen shows `session paused`, and `ham cancel` ends the pause at once. A start the stage refuses before the session runs ends the run at once with the refusal's words.
+
+- If a session has too little time for the clean-checkout test report but the run has time for another session, the run starts a report-only session and delivers after it finishes.
+
+- While CodeCommit throttles a run's repository read or Lambda throttles its planning call, the run waits in planning and tries again instead of ending blocked. `ham runs --json` shows `throttled: ...; the next try is at <time>` as its status reason, and the run ends blocked only at its deadline or when its history has no room for another try.
+
+- A `ham say` message that the coding agent takes between rounds of its goal loop counts as read only when the round that carried it finishes its work; otherwise the service sends it again. If the message may be unread, the notice says whether the run ended, time ran out or no message turns remained.
+
+- OpenCode runs read the root `AGENTS.md` of their work tree, such as the DOX starter, from their first request.
+
+- The stop sentence of a run stopped for no progress and the brake card of a stalled or paused run name `ham resume <runId>`, and `ham continue <runId>` with the same `--attach` for a run started with uploaded files. A complete run shows no resume advice.
+
+- The lifecycle pack is 1.32.0. Its self-check does not ask for build or test commands from a root `AGENTS.md` that you wrote and the run leaves unchanged.
+
+- When a run stops because of its session disk, its question lists the folders that hold the space, largest first with their MiB: the checkout, the coding agent's npm cache and temporary folder, and `/tmp`.
+
+- The stage settings `AGENTD_DIRECT_COPY_LATE_MS`, `AGENTD_DIRECT_COPY_GIT_LIMIT_MS`, `AGENTD_DIRECT_COPY_STORE_LIMIT_MS` and `AGENTD_DIRECT_STOP_COPY_BUDGET_MS` set the work-copy limits, clamped to 100 ms to 86,400,000 ms; 0 keeps the default. The defaults are unchanged.
+
+- When the stage's release label names the source tree of the stage's record and its version is the clone's `VERSION`, the plan of a `--force-deploy` of the record's commit names that commit in a `commit:` line and shows `label: the backend reports vA and keeps it after the deploy`.
+
+### Fixed
+
+- `--check` on the start line names a missing `--base` branch under the rule `base-ref` and exits 1, unless the base is the branch `harness/<runId>` of an `--after` run on the same repository.
+
+- When the stage would refuse a start's compute, `--check` with `--compute instances` on the start line gives that refusal, such as `compute-unavailable` when the stage has no Instances worker runtime, and exits 1.
+
+- Delivery retries `git fetch`, `git ls-remote` and `git push` after CodeCommit returns HTTP 429, 500, 502, 503 or 504, with random pauses and no try later than 600 seconds after the operation began; a throttled CreatePullRequest call pauses within `HAMH_DELIVERY_THROTTLE_WAIT_S` (480 seconds by default). If the push or the pull request still fails, the run stays complete and keeps its zip and label. `ham watch` and `ham runs` report the problem, and `--json` includes `deliveryProblem`.
+
+- Run sessions read most of the stage's values from settings the deploy writes, so many starts at once make fewer Parameter Store reads. Setup retries a throttled read of its outputs for up to 900 seconds, and a client-only update whose reads stay throttled stops with `reason=throttled wait=yes` and names those reads.
+
+- If a session sends no end record because its disk refuses writes, the run says that the disk refused writes.
+
+- A session whose root volume refuses its files at the end still saves its summary and its final bundle, so the run keeps its label and disk-stop notice.
+
+- When a session is asked to end, the run says the work is kept only when a copy that began at or after the request was stored, or nothing had changed since the last copy.
+
+- If files read back from a stopped session were written over after their check, the run delivers another copy in their place when one exists and says which: the last saved copy or files read back from an earlier session. `ham pull <runId> --snapshot` downloads the last saved copy.
+
+- The first prompt of a later session no longer states a stop word, attempts or tool calls it was not given. It also says how many changed files its list leaves out.
+
 ## [5.74] - 2026-12-16
 
 ### Changed

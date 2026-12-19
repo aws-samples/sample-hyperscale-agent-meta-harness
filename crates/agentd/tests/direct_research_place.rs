@@ -174,6 +174,7 @@ fn repo_manifest(
             path: (*p).to_string(),
             sha256: sha(b),
             bytes: b.len() as u64,
+            norm_sha256: None,
         })
         .collect();
     (m, archive)

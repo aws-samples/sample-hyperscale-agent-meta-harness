@@ -197,7 +197,7 @@ async fn json_lines_are_machine_readable_and_carry_no_escape_sequences() {
     watch(
         &api(&fake),
         &run,
-        &opts(Some(dir), true),
+        &opts(Some(dir.clone()), true),
         &mut out,
         &mut err,
     )
@@ -333,11 +333,12 @@ async fn a_delivery_whose_sha256_disagrees_is_refused_and_a_missing_zip_id_falls
         .get_mut(&(run.clone(), artifact))
         .unwrap()
         .sha256 = "0".repeat(64);
+    let mismatch = support::scratch("watch-mismatch");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let e = watch(
         &api(&fake),
         &run,
-        &opts(Some(support::scratch("watch-mismatch")), false),
+        &opts(Some(mismatch.clone()), false),
         &mut out,
         &mut err,
     )
@@ -356,11 +357,12 @@ async fn a_delivery_whose_sha256_disagrees_is_refused_and_a_missing_zip_id_falls
     );
     fake.mem
         .harness(&run, EventType::RunCompleted, json!({"status": "complete"}));
+    let fallback = support::scratch("watch-fallback");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let done = watch(
         &api(&fake),
         &run,
-        &opts(Some(support::scratch("watch-fallback")), false),
+        &opts(Some(fallback.clone()), false),
         &mut out,
         &mut err,
     )
@@ -372,11 +374,12 @@ async fn a_delivery_whose_sha256_disagrees_is_refused_and_a_missing_zip_id_falls
     let run = new_run(&fake, "cleared").await;
     fake.mem
         .harness(&run, EventType::GoalStatus, json!({"status": "cleared"}));
+    let cleared = support::scratch("watch-cleared");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let done = watch(
         &api(&fake),
         &run,
-        &opts(Some(support::scratch("watch-cleared")), false),
+        &opts(Some(cleared.clone()), false),
         &mut out,
         &mut err,
     )

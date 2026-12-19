@@ -10,8 +10,8 @@ use crate::settings::Key;
 use harness_protocol::api::v1::{ContinueSettings, RuleFile, RunTarget, StartDirectRunRequest};
 use harness_protocol::common::Engine as WireEngine;
 use harness_protocol::direct::{
-    Attachment, BuildOptions, ComputeMode, ComputeOptions, ContinueFrom, EngineConfig, GoalOptions,
-    ReviewMode, ReviewOptions, RunLimits, Skill,
+    Attachment, BuildOptions, ComputeMode, ComputeOptions, ContextWindow, ContinueFrom,
+    EngineConfig, GoalOptions, ReviewMode, ReviewOptions, RunLimits, Skill,
 };
 use harness_protocol::research::{ResearchOptions, ThirdPartyMode};
 use sha2::{Digest, Sha256};
@@ -86,6 +86,7 @@ fn direct_run_request_in(
         nudge: inputs.nudge,
         // 0 is never sent: a request without the member waits for nobody, as every request did.
         input_wait_s: args.input_wait.filter(|m| *m > 0).map(|m| m * 60),
+        check_wait_s: None,
         skills: inputs.skills,
         // The head is left out: control-api resolves the delivered head of the source run and stores it.
         continue_from: args.continue_from.as_ref().map(|run_id| ContinueFrom {
@@ -100,6 +101,8 @@ fn direct_run_request_in(
         goal: args.goal.map(GoalOptions::switch),
         third_party: args.allow_third_party.then_some(ThirdPartyMode::Allow),
         attachments: inputs.attachments,
+        // Issue 1400: `--allow-attached-secrets`; left out without it.
+        allow_attached_secrets: args.allow_attached_secrets,
         // The settings of the engine file, when the user has one that sets a key; otherwise the member is left out.
         engine_config: inputs.engine_config,
         // The user's review file as read; `ResolvedRun::request` replaces it with the switch when the setting says `off`.
@@ -120,6 +123,8 @@ fn direct_run_request_in(
         snapshot_every_s: None,
         // Left out here too: `ResolvedRun::request` lays the user's silence limit in (issue 1355).
         provider_silence_s: None,
+        // Left out here too: `ResolvedRun::request` lays the user's command window in.
+        command_window_s: None,
         // Left out here too: `ResolvedRun::request` lays the user's switch of the delivery note in.
         delivery_note: None,
         // Left out here too: `ResolvedRun::request` lays the user's switch of reading a stopped session's storage back in.
@@ -151,6 +156,8 @@ fn direct_run_request_in(
         schedule: None,
         // Issue 757: the ticket `--ref <tracker>:<key>` names (the parse refused a ticket without its tracker); none sends no member.
         external_ref: args.ticket.as_ref().and_then(|t| t.member().ok()),
+        // Left out here: `ResolvedRun::request` lays the ask for the stage's test-account access in.
+        test_account: None,
     })
 }
 
@@ -313,6 +320,9 @@ pub enum SettingsError {
     /// name first. The words are the rule of a session name.
     #[error("run.watch_session: {0}")]
     WatchSession(&'static str),
+    /// `--context` of a start that cannot go (issue 16): the sentence of [`context_refusal`].
+    #[error("{0}")]
+    Context(String),
 }
 
 /// What the flags, the environment and `config.toml` decide for one run (see [`resolve_run_settings`]).
@@ -353,10 +363,17 @@ pub struct ResolvedRun {
     /// `run.delivery_workflow_files` of the file (issue 1319): only `true` reaches the request, as `deliveryWorkflowFiles`, and a delivery to
     /// a repository then takes files under `.github/workflows/`. Unset and off send no member, so the request is the one an older client sends.
     pub delivery_workflow_files: Option<bool>,
+    /// The run's check hold in seconds (issue 1354): `--check-wait`, else `run.check_wait_minutes` of the file, in seconds, sent as `checkWaitS`
+    /// only when above 0; unset and 0 send no member, so the request is the one an older client sends.
+    pub check_wait_s: Option<u32>,
     /// The run's own silence limit in seconds (issue 1355): `--silence-minutes`, else `run.silence_minutes` of the file, in seconds. A set value
     /// is always sent, as `providerSilenceS`; unset sends no member, so the run keeps the stage's value and the request is the one an older
     /// client sends.
     pub provider_silence_s: Option<u32>,
+    /// The run's own command window in seconds: `run.command_window_minutes` of the file, in seconds, 0 included. A set value is
+    /// always sent, as `commandWindowS`; unset sends no member, so the run keeps the stage's window and the request is the one an older
+    /// client sends.
+    pub command_window_s: Option<u32>,
     /// `run.recover_after_stop` of the file: only `false` reaches the request, as `recoverAfterStop`, and the service then reads
     /// no stopped session's storage back and does not act on the worker's notice of an end. Unset and on send no member, so the request
     /// is the one an older client sends and a stage of an older release starts it.
@@ -396,6 +413,10 @@ pub struct ResolvedRun {
     /// Issue 1176: `--keep-uploads` or `run.keep_uploads = true` of the file: the request carries `keepUploads: true`, so the stage keeps the
     /// files `--attach` uploaded after the run ends. Off, or nothing set, sends no member, and the stage deletes them at the run's end.
     pub keep_uploads: bool,
+    /// Issue 773: `--test-account`, else `run.test_account = true` of the file, and never with `--no-test-account`: the request carries
+    /// `testAccount: true`, the run's ask for the stage's test-account access. Off, or nothing set, sends no member, the request an older
+    /// client sends.
+    pub test_account: bool,
     /// Issue 1281: `run.allowed_models` of the file, the full ids: the request carries them as `allowedModels`; nothing set sends no member.
     pub allowed_models: Vec<String>,
     /// The six keys that move limits of the worker:
@@ -478,6 +499,8 @@ impl ResolvedRun {
             .map(|r| with_delivery_note_setting(r, self.delivery_note))
             .map(|r| with_delivery_workflow_files_setting(r, self.delivery_workflow_files))
             .map(|r| with_silence_setting(r, self.provider_silence_s))
+            .map(|r| with_command_window_setting(r, self.command_window_s))
+            .map(|r| with_check_wait_setting(r, self.check_wait_s))
             .map(|r| with_recover_after_stop_setting(r, self.recover_after_stop))
             .map(|r| with_secret_repair_setting(r, self.secret_repair))
             .map(|r| with_remove_earlier_records_setting(r, self.remove_earlier_records))
@@ -490,6 +513,7 @@ impl ResolvedRun {
             .map(|r| with_content_filter_other_vendor_setting(r, self.content_filter_other_vendor))
             .map(|r| with_pr_into_base_setting(r, self.pr_into_base))
             .map(|r| with_keep_uploads_setting(r, self.keep_uploads))
+            .map(|r| with_test_account_setting(r, self.test_account))
             .map(|mut r| {
                 r.allowed_models = self.allowed_models.clone();
                 r
@@ -932,6 +956,14 @@ fn resolve_run_settings_of(
         &preview,
     )?;
     out.engine = Some(engine.id.to_string());
+    // Issue 16: `--context` of this run is checked against the run's engine and model now, before any request exists.
+    if let Some(why) = args
+        .context
+        .as_ref()
+        .and_then(|c| context_refusal(engine, chosen.model, c))
+    {
+        return Err(SettingsError::Context(why));
+    }
     origins.push((
         Key::DefaultEngine,
         match engine_layer {
@@ -1005,6 +1037,11 @@ fn resolve_run_settings_of(
         Key::RunKeepUploads,
         layer(args.keep_uploads, run.keep_uploads.is_some()),
     ));
+    // Issue 773: `--test-account` or `--no-test-account` wins over `run.test_account` of the file for this run.
+    origins.push((
+        Key::RunTestAccount,
+        layer(args.test_account.is_some(), run.test_account.is_some()),
+    ));
     origins.push((
         Key::RunWatchSession,
         layer(args.watch_session.is_some(), run.watch_session.is_some()),
@@ -1013,6 +1050,11 @@ fn resolve_run_settings_of(
         Key::RunDeliveryWorkflowFiles,
         layer(false, run.delivery_workflow_files.is_some()),
     ));
+    // Issue 1354: `--check-wait` wins over `run.check_wait_minutes` of the file for this run.
+    origins.push((
+        Key::RunCheckWaitMinutes,
+        layer(args.check_wait.is_some(), run.check_wait_minutes.is_some()),
+    ));
     // Issue 1355: `--silence-minutes` wins over `run.silence_minutes` of the file for this run.
     origins.push((
         Key::RunSilenceMinutes,
@@ -1020,6 +1062,11 @@ fn resolve_run_settings_of(
             args.silence_minutes.is_some(),
             run.silence_minutes.is_some(),
         ),
+    ));
+    // Issue 616: the command window is a key of the file only.
+    origins.push((
+        Key::RunCommandWindowMinutes,
+        layer(false, run.command_window_minutes.is_some()),
     ));
     origins.sort_by_key(|(k, _)| *k);
     Ok(ResolvedRun {
@@ -1046,6 +1093,14 @@ fn resolve_run_settings_of(
         delivery_workflow_files: run.delivery_workflow_files.filter(|on| *on),
         // Issue 1355: the flag, else the key, in seconds; a set value is always sent, since the stage's value may be any.
         provider_silence_s: args.silence_minutes.or(run.silence_minutes).map(|m| m * 60),
+        // Issue 616: the key in seconds; a set value is always sent, 0 too, since the stage's window may be any.
+        command_window_s: run.command_window_minutes.map(|m| m * 60),
+        // Issue 1354: the flag, else the key, in seconds, and only above 0 (0 is no hold, and never sent).
+        check_wait_s: args
+            .check_wait
+            .or(run.check_wait_minutes)
+            .filter(|m| *m > 0)
+            .map(|m| m * 60),
         // The same: only off is carried.
         recover_after_stop: run.recover_after_stop.filter(|on| !on),
         // Issue 470: the same: only off is carried.
@@ -1077,6 +1132,8 @@ fn resolve_run_settings_of(
         content_filter_other_vendor: run.content_filter_other_vendor.filter(|on| !on),
         pr_into_base: run.pr_into_base.filter(|on| !on),
         keep_uploads: args.keep_uploads || run.keep_uploads == Some(true),
+        // Issue 773: the switch, else the key; only an ask is carried.
+        test_account: args.test_account.or(run.test_account) == Some(true),
         allowed_models,
         limits: RunLimits {
             interrupts: run.max_interrupts,
@@ -1196,6 +1253,84 @@ pub fn with_compute_choice(
     request
 }
 
+/// The engine settings of a start with `--context` of one run laid in (issue 16): `context.window_tokens` of `file` (the settings of the engine
+/// file, `None` without one) set to the option's window, the member added when the file sets none, every other key kept. Without the option, and
+/// for an engine whose key table has no `context.window_tokens` (such a start is refused first, by [`context_refusal`]), `file` as it is.
+/// `rules_cmd::direct_inputs_for` calls this for every start, so the command line, `ham continue` and the composer send the same member.
+pub fn with_run_context(
+    file: Option<EngineConfig>,
+    engine: &str,
+    context: Option<&crate::command::RunContext>,
+) -> Option<EngineConfig> {
+    let Some(context) = context else {
+        return file;
+    };
+    if !has_context_key(engine) {
+        return file;
+    }
+    let value = match context.window {
+        ContextWindow::Max => serde_json::Value::from("max"),
+        ContextWindow::Tokens(n) => serde_json::Value::from(n.get()),
+    };
+    let mut config = file.unwrap_or_else(|| EngineConfig {
+        engine: engine.to_string(),
+        schema: harness_protocol::direct::ENGINE_CONFIG_SCHEMA,
+        settings: serde_json::Map::new(),
+    });
+    match config.settings.get_mut("context") {
+        Some(serde_json::Value::Object(table)) => {
+            table.insert("window_tokens".to_string(), value);
+        }
+        _ => {
+            config
+                .settings
+                .extend(crate::command::context_settings(value));
+        }
+    }
+    Some(config)
+}
+
+/// Whether the key table of `engine` has `context.window_tokens` (the protocol's table decides; the default engine's has it).
+fn has_context_key(engine: &str) -> bool {
+    harness_protocol::direct::keys_for(engine)
+        .is_some_and(|rows| rows.iter().any(|r| r.path == "context.window_tokens"))
+}
+
+/// Why a start with `--context` cannot go (issue 16), in one sentence, or `None` when it can: `engine` has no context window setting; the
+/// option names a model that is not the run's `model`; or its number is above `model`'s context window, in the words of the stage's own
+/// refusal (`context-window-exceeds-model`). [`resolve_run_settings`] and the composer's Submit call it before anything is sent.
+pub fn context_refusal(
+    engine: &Engine,
+    model: &models::Model,
+    context: &crate::command::RunContext,
+) -> Option<String> {
+    let word = context.word();
+    if !has_context_key(engine.id) {
+        return Some(engine.say(&format!(
+            "{{engine}} has no context window setting, so a run on {{engine}} takes no --context {word}; drop --context or start the run on another engine"
+        )));
+    }
+    if let Some(named) = &context.model {
+        let t = named.trim();
+        let same = model.id == t || model.alias.as_deref() == Some(t.to_ascii_lowercase().as_str());
+        if !same {
+            return Some(format!(
+                "--context {word} names the model {named}, but this run's model is {} ({}); give --context <n|max>, or name the run's model before =",
+                model.name, model.id
+            ));
+        }
+    }
+    match context.window {
+        ContextWindow::Tokens(n) if n.get() > u64::from(model.context_tokens) => Some(format!(
+            "--context {} exceeds the {}-token context window for {}.",
+            crate::tables::group_digits(n.get()),
+            crate::tables::group_digits(u64::from(model.context_tokens)),
+            model.name
+        )),
+        _ => None,
+    }
+}
+
 /// The model list a start on `engine` resolves its model in: the built-in list (the default engine's), except for an engine on its way that
 /// `engine.preview` turned on, whose rows are its own (an engine that serves only some models has a list of its own). An engine of the table that has
 /// no list of its own keeps the built-in one.
@@ -1261,6 +1396,17 @@ pub fn with_delivery_note_setting(
     request
 }
 
+/// `request` with the run's check hold (issue 1354): `checkWaitS`, in seconds, when `--check-wait` or `run.check_wait_minutes` set one above
+/// 0; `None` leaves the member out, the run holds for no check result and the request is the one an older client sends.
+pub fn with_check_wait_setting(
+    request: StartDirectRunRequest,
+    check_wait_s: Option<u32>,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.check_wait_s = check_wait_s;
+    request
+}
+
 /// `request` with the run's own silence limit (issue 1355): `providerSilenceS`, in seconds, when `--silence-minutes` or `run.silence_minutes`
 /// set one; `None` leaves the member out, the run keeps the stage's value and the request is the one an older client sends.
 pub fn with_silence_setting(
@@ -1269,6 +1415,17 @@ pub fn with_silence_setting(
 ) -> StartDirectRunRequest {
     let mut request = request;
     request.provider_silence_s = provider_silence_s;
+    request
+}
+
+/// `request` with the run's own command window: `commandWindowS`, in seconds, when `run.command_window_minutes` set one; `None`
+/// leaves the member out, the run keeps the stage's window and the request is the one an older client sends.
+pub fn with_command_window_setting(
+    request: StartDirectRunRequest,
+    command_window_s: Option<u32>,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.command_window_s = command_window_s;
     request
 }
 
@@ -1414,6 +1571,17 @@ pub fn with_keep_uploads_setting(
     if keep {
         request.keep_uploads = Some(true);
     }
+    request
+}
+
+/// `request` with the user's ask for the stage's test-account access:
+/// only `true` is sent (`testAccount: true`); no ask sends no member, so the request is the one an older client sends.
+pub fn with_test_account_setting(
+    request: StartDirectRunRequest,
+    ask: bool,
+) -> StartDirectRunRequest {
+    let mut request = request;
+    request.test_account = ask.then_some(true);
     request
 }
 

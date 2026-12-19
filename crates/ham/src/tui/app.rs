@@ -65,7 +65,7 @@ use ham_core::poll::PollPlan;
 use ham_core::registry;
 use ham_core::router::{
     ConfirmKey, ConfirmStep, RouteContext, RouteOutcome, Wait, complete, is_command_attempt,
-    prepare_argv, route, route_with_preview,
+    prepare_argv, route, route_with_file,
 };
 use ham_core::runfilter::{
     IndexEntry, IndexedRead, Refresh, RunRow, RunsFilter, RunsRead, select_after,
@@ -903,6 +903,8 @@ pub struct App {
     pub(crate) file_engine: Option<String>,
     /// Issue 524: the engines `engine.preview` of the config file turns on, as the process read them at the start; empty for none.
     pub(crate) preview_engines: Vec<String>,
+    /// Issue 1350: `run.watch_no_progress_after_minutes` of the config file in seconds, which a typed session watch reads as the shell does.
+    pub(crate) watch_no_progress_after_s: Option<u32>,
     /// The engine `/engine <name>` chose for the runs this session starts; `None` until the person chooses.
     pub(crate) session_engine: Option<&'static str>,
     /// The stage's own default engine (`defaultEngine` of `GET /v1/direct/models`, issue 1065), read when the app started; the layer after the
@@ -1090,6 +1092,9 @@ pub struct App {
     /// The word of the `Flow` row of the delivered zip, read once with the tests line; `None` while the zip is
     /// not there or records no flow.
     pub(crate) flow: Option<String>,
+    /// Issue 1354: the line of the `Check` row of the delivered zip (`summary.check`), read once with the flow; `None` while the zip is not
+    /// there or the run was started without `--check-wait`.
+    pub(crate) check: Option<String>,
     pub(crate) clone: CloneState,
     pub(crate) detail: Option<RunDetail>,
     polling: bool,
@@ -1200,6 +1205,7 @@ impl App {
             caps: ham_core::engines::Capabilities::unknown(),
             file_engine: None,
             preview_engines: Vec::new(),
+            watch_no_progress_after_s: None,
             stage_engine: None,
             started_stage_engine: None,
             session_engine: None,
@@ -1283,6 +1289,7 @@ impl App {
             download: DownloadState::None,
             tests: None,
             flow: None,
+            check: None,
             clone: CloneState::None,
             detail: None,
             polling: false,
@@ -1631,6 +1638,7 @@ impl App {
             self.download = DownloadState::None;
             self.tests = None;
             self.flow = None;
+            self.check = None;
             self.clone = CloneState::None;
             self.link_expires = None;
             self.detail = None;
@@ -2164,6 +2172,12 @@ impl App {
     /// offer next to the engines a person can choose.
     pub fn set_preview_engines(&mut self, ids: Vec<String>) {
         self.preview_engines = ids;
+    }
+
+    /// Issue 1350: the threshold of `run.watch_no_progress_after_minutes`, in seconds, that a typed `ham watch --session` line takes when it
+    /// gives no `--no-progress-after` (the shell reads the same key before it parses).
+    pub fn set_watch_no_progress_after_s(&mut self, s: Option<u32>) {
+        self.watch_no_progress_after_s = s;
     }
 
     /// The engines the New run screen and `/engine` offer: the available ones and those `engine.preview` turns on.
@@ -4209,8 +4223,13 @@ impl App {
             focused_run: self.focused_run().map(str::to_string),
             tainted: self.draft_is_tainted(),
         };
-        // Issue 524: the line is read with the engines `engine.preview` turns on, as the shell reads it.
-        let outcome = route_with_preview(text, &ctx, &self.preview_engines);
+        // Issue 524: the line is read with the engines `engine.preview` turns on, as the shell reads it; issue 1350: and with the session
+        // watch's threshold of the file.
+        let file = ham_core::command::FileInputs {
+            preview: self.preview_engines.clone(),
+            no_progress_after_s: self.watch_no_progress_after_s,
+        };
+        let outcome = route_with_file(text, &ctx, &file);
         self.outcome_effects(outcome)
     }
 
@@ -5501,6 +5520,17 @@ impl App {
         match parse_with_preview(&argv, &self.preview_engines) {
             Ok(inv) => match inv.command {
                 Command::StartDirect(mut args) => {
+                    // Issue 16: `--context` of the Options box is checked against the model and the engine on the screen, as the start
+                    // checks it, so the refusal shows here and nothing is sent.
+                    if let Some(why) = args.context.as_ref().and_then(|c| {
+                        let id = args.model.as_deref()?;
+                        let row = self.direct.models.models().iter().find(|m| m.id == id)?;
+                        let engine = ham_core::engines::find(self.composer.engine.id)?;
+                        ham_core::request::context_refusal(engine, row, c)
+                    }) {
+                        self.composer.error = Some(why);
+                        return None;
+                    }
                     let d = &self.direct;
                     // The Options box decides when it names rules; the settings the process started with fill in otherwise.
                     args.rules = args.rules.or_else(|| d.settings.rules.clone());
@@ -5912,6 +5942,8 @@ impl App {
                         self.flow = (p.artifact.kind == harness_protocol::store::ArtifactKind::Zip)
                             .then(|| crate::flow::flow_word_of_zip(&p.path))
                             .flatten();
+                        // Issue 1354: the check of the delivered head, read with it, once.
+                        self.check = crate::flow::check_line_of_pulled(&p);
                         if earlier.is_some() {
                             self.notice =
                                 Some(format!("saved {} (sha256 matched)", p.path.display()));
@@ -6598,6 +6630,7 @@ impl App {
         let (model, repo) = (snap.default_model.clone(), snap.default_repo.clone());
         let engine = snap.default_engine.clone();
         let preview = snap.preview_engines.clone();
+        let quiet = snap.watch_no_progress_after_s;
         match key {
             SettingKey::UiNotify => self.set_notify(notify),
             SettingKey::UiBell => self.set_bell(bell),
@@ -6614,6 +6647,8 @@ impl App {
                     self.repick_default_model();
                 }
             }
+            // Issue 1350: a typed session watch reads the new threshold now, as a shell started afterwards would.
+            SettingKey::RunWatchNoProgressAfterMinutes => self.set_watch_no_progress_after_s(quiet),
             SettingKey::DefaultRepo => {
                 // The box of the New run form follows while it still holds the old prefill; text the person typed there stays.
                 let was = self.default_repo.clone().unwrap_or_default();
@@ -6958,7 +6993,7 @@ fn initial_pick(d: &Direct, stage: Option<&str>) -> DirectPick {
 }
 
 /// What the Options box takes, for its error lines and its empty-box hint.
-const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --skills <dir>, --no-skills, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --container-signals <signals>, --max-run-hours <hours>, --stall-window-minutes <minutes>, --command-grace-minutes <minutes>, --silence-minutes <minutes>, --provider-sharing on|off, --attach <file>, --keep-uploads and --customer-content";
+const OPTIONS_TAKE: &str = "--rules <dir>, --no-rules, --skills <dir>, --no-skills, --continue <file>, --input-wait <minutes>, --goal on|off, --research, --no-research, --allow-third-party, --compute auto|microvm|instances, --container-signals <signals>, --max-run-hours <hours>, --stall-window-minutes <minutes>, --command-grace-minutes <minutes>, --silence-minutes <minutes>, --check-wait <minutes>, --context <n|max>, --provider-sharing on|off, --attach <file>, --allow-attached-secrets, --keep-uploads and --customer-content";
 
 /// The words of the Options box, split as a shell would split them for quotes (single and double quotes keep a word with a space whole;
 /// there are no escapes). An option the box does not take, a word that belongs to no option, and an option that is missing its value
@@ -7051,6 +7086,13 @@ fn option_text(args: &DirectArgs) -> String {
     if let Some(m) = args.silence_minutes {
         words.extend(["--silence-minutes".to_string(), m.to_string()]);
     }
+    if let Some(m) = args.check_wait {
+        words.extend(["--check-wait".to_string(), m.to_string()]);
+    }
+    // Issue 16: the context window of this run, as the option takes it (`200000`, `max`, `sonnet=200000`).
+    if let Some(c) = &args.context {
+        words.extend(["--context".to_string(), quote(&c.word())]);
+    }
     if let Some(p) = args.provider_sharing {
         words.extend([
             "--provider-sharing".to_string(),
@@ -7059,6 +7101,10 @@ fn option_text(args: &DirectArgs) -> String {
     }
     for f in &args.attach {
         words.extend(["--attach".to_string(), quote(f)]);
+    }
+    // Issue 1400: the switch that lets a run go on with findings of the scan of its attached files.
+    if args.allow_attached_secrets {
+        words.push("--allow-attached-secrets".to_string());
     }
     // Issue 1157: the switch that keeps the uploaded files after the run ends.
     if args.keep_uploads {
@@ -7121,6 +7167,7 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
             | "--research"
             | "--no-research"
             | "--allow-third-party"
+            | "--allow-attached-secrets"
             | "--keep-uploads"
             | CUSTOMER_CONTENT_FLAG => {}
             "--rules" => wants_value = Some("--rules"),
@@ -7134,6 +7181,9 @@ fn option_words(text: &str) -> Result<Vec<String>, String> {
             "--stall-window-minutes" => wants_value = Some("--stall-window-minutes"),
             "--command-grace-minutes" => wants_value = Some("--command-grace-minutes"),
             "--silence-minutes" => wants_value = Some("--silence-minutes"),
+            // Issue 1354: the wait for one check result, as on the command line.
+            "--check-wait" => wants_value = Some("--check-wait"),
+            "--context" => wants_value = Some("--context"),
             "--provider-sharing" => wants_value = Some("--provider-sharing"),
             "--attach" => wants_value = Some("--attach"),
             "--engine" => {
@@ -7164,6 +7214,7 @@ fn value_hint(flag: &str) -> &'static str {
         "--stall-window-minutes" => "whole minutes from 1 to 240",
         "--command-grace-minutes" => "whole minutes from 0 to 1440",
         "--silence-minutes" => "whole minutes from 1 to 60",
+        "--context" => "a positive whole number or max, or <model>=<n|max> for the run's model",
         _ => "whole minutes from 0 to 43200",
     }
 }

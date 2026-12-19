@@ -1206,7 +1206,7 @@ fn rows() -> Vec<Row> {
             name: "DOX starter reaches the engine",
             what: "the root AGENTS.md the harness commits before the first prompt is where the engine reads its instructions when its session starts, readable by the engine's user",
             cline: A(crate::i524h_codex_skills_dox::starter_reaches),
-            opencode: E(crate::i524h_codex_skills_dox::OPENCODE_NO_STARTER),
+            opencode: A(crate::i524h_codex_skills_dox::starter_reaches),
             codex: A(crate::i524h_codex_skills_dox::starter_reaches),
         },
         Row {

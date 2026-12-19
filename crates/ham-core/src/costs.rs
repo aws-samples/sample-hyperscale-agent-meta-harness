@@ -76,6 +76,8 @@ pub const PARTIAL_NOTE: &str =
     "Some runs could not be read or priced, or were left out: these totals are lower bounds.";
 /// The line of an answer without a row.
 pub const EMPTY_NOTE: &str = "no cost reported for your runs in this range";
+/// Issue 1335: the sentence under a table with a row marked `(active)` (`CostTotal.active`).
+pub const ACTIVE_NOTE: &str = "A row marked (active) holds a run that is still working: its tokens and dollars rise until its session ends.";
 
 fn tokens(t: &CostTotal) -> u64 {
     let u = &t.usage;
@@ -146,7 +148,8 @@ pub struct CostsAnswer {
     /// Sessions (Turn items) of the counted runs that reported no usage: their tokens are in no row.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sessions_without_usage: u32,
-    /// Runs in the range that have no reported usage at all (still working, or every session stopped without usage): in no row.
+    /// Runs in the range that have no reported usage at all (still working with no live figure yet, or every session stopped without
+    /// usage): in no row.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub runs_without_usage: u32,
     /// The backends that were read, in config order, when there were several.
@@ -179,6 +182,8 @@ fn add_total(into: &mut CostTotal, t: &CostTotal) {
         .cache_read_usd
         .zip(t.cache_read_usd)
         .map(|(x, y)| x + y);
+    // Issue 1335: a row that holds a run still working on any backend still does.
+    into.active |= t.active;
 }
 
 /// The answers of several backends as one (review of issue 21): every run row, newest first (a run id is a ULID, so the larger id is the
@@ -298,8 +303,14 @@ pub fn answer_lines(answer: &CostsAnswer, by: CostsBy) -> Vec<String> {
         let (mut all, mut sum, mut low, mut write, mut read) =
             (0u64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for r in rows {
+            // Issue 1335: the row of a run still working says so beside its key.
+            let key = if r.active {
+                format!("{} (active)", sanitize_line(&r.key))
+            } else {
+                sanitize_line(&r.key)
+            };
             table.push([
-                sanitize_line(&r.key),
+                key,
                 group_digits(tokens(r)),
                 usd_cell(low_of(r), r.usd),
                 usd(r.cache_write_usd),
@@ -340,6 +351,9 @@ pub fn answer_lines(answer: &CostsAnswer, by: CostsBy) -> Vec<String> {
         "{PRICES_NOTE} Price table {}.",
         sanitize_line(&answer.totals.prices_version)
     ));
+    if rows.iter().any(|r| r.active) {
+        out.push(ACTIVE_NOTE.to_string());
+    }
     match &answer.ranges {
         None => out.push(TIER_NOTE.to_string()),
         Some(_) if any_range => out.push(RANGE_NOTE.to_string()),

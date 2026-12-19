@@ -157,6 +157,44 @@ impl LifecycleFlow {
     }
 }
 
+/// The `run.dox` setting: which DOX starter `ham rules init` installs as `references/dox-root.md` of the skill `lifecycle-delivery`, the
+/// file the harness writes as the root `AGENTS.md` before the first prompt. `On` (also the default when the key is absent) installs the pack's starter
+/// byte for byte; `Off` installs a starter whose first line is `DOX off`, so the harness writes none; `Hard` installs the starter with a Verification
+/// section that names the shipped lint `scripts/dox_lint.py`, which the engine copies into the repository and runs as its docs gate. The harness adds
+/// no check for any value: the self-check only reports the lint's result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DoxMode {
+    Off,
+    #[default]
+    On,
+    Hard,
+}
+
+impl DoxMode {
+    /// The three values, in the order the setting names them.
+    pub const ALL: [DoxMode; 3] = [Self::Off, Self::On, Self::Hard];
+
+    /// The setting a word names: `off`, `on` or `hard`. Any case, surrounding space ignored. No other word is one.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "on" => Some(Self::On),
+            "hard" => Some(Self::Hard),
+            _ => None,
+        }
+    }
+
+    /// The word `ham config get run.dox` prints and the file holds.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Hard => "hard",
+        }
+    }
+}
+
 /// The keys of `[run]`: what every run asks for unless a flag says otherwise.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -217,6 +255,10 @@ pub struct RunTable {
     /// `harness_protocol::session_watch::check_watch_session`. A start carries it as the request's `watchSession`; unset sends no member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_session: Option<String>,
+    /// Issue 1350: the minutes, 1 to 1,440, from which `ham watch --session` reports a quiet session as `no_progress`; no default, so unset
+    /// makes no such transition. `--no-progress-after` wins over it for one watch. It rides in no request; [`watch_no_progress_after_s`] reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_no_progress_after_minutes: Option<u32>,
     /// Issue 1281: the run's approved model list, the full ids separated by `, ` (`ham config set` and the reader store each id or alias as
     /// its full id). A start sends it as `allowedModels`; unset sends no member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,6 +316,18 @@ pub struct RunTable {
     /// the stage's value; the request carries it as `providerSilenceS`, in seconds. `--silence-minutes` wins over it for one run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub silence_minutes: Option<u32>,
+    /// Whole minutes back that the stall rule looks for a command using CPU, for every run, 0 to 1,440; 0 judges each sample
+    /// interval alone. Unset leaves the stage's window; the request carries it as `commandWindowS`, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_window_minutes: Option<u32>,
+    /// `true` asks for the stage's test-account access for every run; the request carries it as `testAccount: true`. Unset and
+    /// `false` ask for nothing and send no member. `--test-account` and `--no-test-account` win over it for one run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_account: Option<bool>,
+    /// Whole minutes a run waits at its last seal for one check result from its owner (issue 1354), 0 to `MAX_INPUT_WAIT_MINUTES`. Unset and
+    /// 0 hold for none and send no member; the request carries a set value as `checkWaitS`, in seconds. `--check-wait` wins over it for one run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_wait_minutes: Option<u32>,
     /// `false` switches off reading a stopped session's storage back before the next session starts, and acting on the worker's notice
     /// that its session is being ended; the request carries it as `recoverAfterStop: false`. Unset and `true` leave both on and
     /// send no member.
@@ -340,6 +394,10 @@ pub struct RunTable {
     /// the member `--keep-uploads` sends for one run. Unset and `false` leave the stage to delete them when the run ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_uploads: Option<bool>,
+    /// Issue 578: which DOX starter `ham rules init` installs in the skill `lifecycle-delivery`: `off`, `on` (the default) or `hard`. Read by
+    /// `ham rules init` ([`dox_mode`]); a run sends the skill file as it is and carries no request member for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dox: Option<DoxMode>,
 }
 
 /// The keys of `[research]`.
@@ -406,6 +464,19 @@ pub struct EngineTable {
     /// unset turns none on. The request carries no member for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<Vec<String>>,
+}
+
+/// The keys of `[risk]`: the activation gate of `ham risk calibration`, a stated minimum of labelled cases and of agreement.
+/// Neither has a default, and the gate enforces nothing: it is one line of the report.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RiskTable {
+    /// The fewest runs with a decision (`cases`) the gate asks for, 1 to `harness_protocol::risk_decision::MAX_CALIBRATION_RUNS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_min_cases: Option<u32>,
+    /// The least share of newest decisions that accept the report the gate asks for, in whole percent, 0 to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_min_agreement_percent: Option<u32>,
 }
 
 /// One `[[backend]]` table: a stage in another AWS account that the client reads and starts runs on. The three top-level keys
@@ -502,6 +573,9 @@ pub struct Config {
     /// `[engine]`: the preview switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineTable>,
+    /// `[risk]`: the activation gate of `ham risk calibration`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<RiskTable>,
     /// The `[[backend]]` tables, in file order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<Vec<BackendTable>>,
@@ -523,7 +597,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 74] = [
+pub const KEYS: [(&str, &str); 81] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -602,9 +676,30 @@ pub const KEYS: [(&str, &str); 74] = [
     ("run.allowed_models", "run.allowed_models"),
     ("run.delivery_workflow_files", "run.delivery_workflow_files"),
     ("run.silence_minutes", "run.silence_minutes"),
+    ("run.check_wait_minutes", "run.check_wait_minutes"),
     ("engine.preview", "engine.preview"),
+    ("risk.gate_min_cases", "risk.gate_min_cases"),
+    (
+        "risk.gate_min_agreement_percent",
+        "risk.gate_min_agreement_percent",
+    ),
     ("ui.keyboard_enhancement", "ui.keyboard_enhancement"),
+    ("run.command_window_minutes", "run.command_window_minutes"),
+    ("run.test_account", "run.test_account"),
+    (
+        "run.watch_no_progress_after_minutes",
+        "run.watch_no_progress_after_minutes",
+    ),
+    ("run.dox", "run.dox"),
 ];
+
+/// Issue 1350: the threshold of `no_progress` transitions from the file, in seconds: `run.watch_no_progress_after_minutes`; `None` when unset.
+pub fn watch_no_progress_after_s(cfg: &Config) -> Option<u32> {
+    cfg.run
+        .as_ref()
+        .and_then(|r| r.watch_no_progress_after_minutes)
+        .map(|m| m * 60)
+}
 
 /// The default of `run.runway_ask_hours` (issue 1264): `ham runs` asks for more work when the runway is below 24 hours.
 pub const RUNWAY_ASK_HOURS_DEFAULT: u32 = 24;
@@ -679,6 +774,7 @@ fn normalize(cfg: &mut Config) {
         .filter(|t| *t != ResearchTable::default());
     cfg.ui = cfg.ui.take().filter(|t| *t != UiTable::default());
     cfg.engine = cfg.engine.take().filter(|t| *t != EngineTable::default());
+    cfg.risk = cfg.risk.take().filter(|t| *t != RiskTable::default());
     cfg.backend = cfg.backend.take().filter(|b| !b.is_empty());
     if version_wanted(cfg) {
         cfg.config_version.get_or_insert(CONFIG_VERSION);
@@ -772,6 +868,12 @@ pub fn set_key(cfg: &Config, key: &str, value: &str) -> Result<Config, ConfigErr
             *slot = Some(
                 LifecycleFlow::parse(value)
                     .ok_or_else(|| invalid(format!("takes auto, full or quick, got {value:?}")))?,
+            );
+        }
+        (Kind::Dox, Slot::Dox(slot)) => {
+            *slot = Some(
+                DoxMode::parse(value)
+                    .ok_or_else(|| invalid(format!("takes off, on or hard, got {value:?}")))?,
             );
         }
         (Kind::Review, Slot::Review(slot)) => {
@@ -976,6 +1078,45 @@ pub fn lifecycle_flow(cfg: &Config) -> LifecycleFlow {
         .as_ref()
         .and_then(|r| r.lifecycle_flow)
         .unwrap_or_default()
+}
+
+/// The DOX starter in force: `run.dox` of the file, else `on`. No environment variable and no flag takes part (the setting is read by
+/// `ham rules init`, which installs the matching starter in the skill `lifecycle-delivery`, and by `ham lifecycle init` through [`dox_mode_in_file`]).
+pub fn dox_mode(cfg: &Config) -> DoxMode {
+    cfg.run.as_ref().and_then(|r| r.dox).unwrap_or_default()
+}
+
+/// The DOX value of the client's `config.toml` for a command that refuses nothing about that file:
+/// the file at [`config_path`], read up to [`MAX_CONFIG_BYTES`] and one more byte as `ham
+/// config` reads it, then [`dox_mode`]. No file, a file that cannot be read and a file with an error finding (a bad value of `run.dox` among
+/// them) give the default `on`, so a file that is not valid for this build never adds a file to a repository.
+pub fn dox_mode_in_file(env: &dyn Fn(&str) -> Option<String>) -> DoxMode {
+    use std::io::Read;
+    let Some(path) = config_path(env) else {
+        return DoxMode::default();
+    };
+    let Ok(file) = std::fs::File::open(&path) else {
+        return DoxMode::default();
+    };
+    let Ok(meta) = file.metadata() else {
+        return DoxMode::default();
+    };
+    if !meta.is_file() {
+        return DoxMode::default();
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return DoxMode::default();
+    }
+    let read = read_config_bytes(&bytes, meta.len());
+    if read.has_errors() {
+        return DoxMode::default();
+    }
+    dox_mode(&read.config)
 }
 
 /// The word of `run.review_round`: `auto` or `off`, any case, surrounding space ignored. No other word is one.
@@ -1310,6 +1451,7 @@ enum Stored {
     Mouse(MouseMode),
     Mascot(MascotMode),
     Flow(LifecycleFlow),
+    Dox(DoxMode),
     Review(ReviewMode),
     Compute(ComputeMode),
     SameTicket(crate::ticket::SameTicket),
@@ -1354,6 +1496,13 @@ fn check(row: &Row, value: &DeValue<'_>) -> Result<Stored, (Code, String)> {
         }
         .ok_or_else(|| bad("\"auto\", \"full\" or \"quick\"")),
         (Kind::Flow, _) => Err(bad("\"auto\", \"full\" or \"quick\"")),
+        (Kind::Dox, DeValue::String(s)) => if matches!(s.as_ref(), "off" | "on" | "hard") {
+            DoxMode::parse(s).map(Stored::Dox)
+        } else {
+            None
+        }
+        .ok_or_else(|| bad("\"off\", \"on\" or \"hard\"")),
+        (Kind::Dox, _) => Err(bad("\"off\", \"on\" or \"hard\"")),
         (Kind::Review, DeValue::String(s)) => ReviewMode::parse(s)
             .map(Stored::Review)
             .ok_or_else(|| bad("\"auto\" or \"off\"")),
@@ -1446,6 +1595,7 @@ fn assign(cfg: &mut Config, key: Key, value: Stored) {
         (Slot::Mouse(slot), Stored::Mouse(v)) => *slot = Some(v),
         (Slot::Mascot(slot), Stored::Mascot(v)) => *slot = Some(v),
         (Slot::Flow(slot), Stored::Flow(v)) => *slot = Some(v),
+        (Slot::Dox(slot), Stored::Dox(v)) => *slot = Some(v),
         (Slot::Review(slot), Stored::Review(v)) => *slot = Some(v),
         (Slot::Compute(slot), Stored::Compute(v)) => *slot = Some(v),
         (Slot::SameTicket(slot), Stored::SameTicket(v)) => *slot = Some(v),

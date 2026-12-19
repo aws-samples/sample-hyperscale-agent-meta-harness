@@ -43,6 +43,8 @@ fn say_takes_the_run_and_the_text() {
             next: false,
             now: false,
             model: None,
+            fetch_branch: None,
+            check_result: None,
         }
     );
 }

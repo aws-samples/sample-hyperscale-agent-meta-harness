@@ -3,7 +3,7 @@
 //!
 //! The query is `ham_core::events_view::EventsQuery`, the one parser the client builds its text with. The answer is
 //! `ham_core::events_view::EventsView`, a superset of the old page: a forward read with no answered question on the page serializes as
-//! before. Everything is owner-only (another caller's run is a 404, as on every run route) and bounded: at most 500 events, at most
+//! before. Everything is owner-only (another caller's run is a 404, as on every run route, for any caller but a controller of the stage, issue 1396) and bounded: at most 500 events, at most
 //! [`EVENTS_BYTE_BUDGET`] serialized bytes of events, at most [`MAX_ANSWERS`] controls and [`ANSWERS_BYTE_BUDGET`] bytes of answers.
 
 use crate::handler::{
@@ -138,7 +138,7 @@ pub(crate) async fn read<S: Store, B: Blobs, E: Execution>(
         Ok(q) => q,
         Err(e) => return error(400, "bad-request", &e.0),
     };
-    match owned(&deps.store, run_id, caller).await {
+    match owned(&deps.store, run_id, deps.caller(caller)).await {
         Ok(Some(_)) => {}
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, "retry"),

@@ -281,9 +281,8 @@ async fn an_object_whose_size_differs_from_the_artifact_is_refused() {
         .into_iter()
         .find(|x| x.artifact_id == artifact)
         .unwrap();
-    let e = download(&a, &run, &view, &support::scratch("pull-size"))
-        .await
-        .unwrap_err();
+    let pull_size = support::scratch("pull-size");
+    let e = download(&a, &run, &view, &pull_size).await.unwrap_err();
     assert!(
         e.to_string().contains("5000") && e.to_string().contains("4000"),
         "{e}"
@@ -391,29 +390,22 @@ async fn range_failures_are_named_and_a_range_403_gets_one_fresh_url() {
 
     // Still 403 with the fresh URL: the download stops and says why.
     fake.faults.range_403.store(4, Ordering::SeqCst);
-    let e = pull(
-        &one,
-        &run,
-        &PullArtifact::Zip,
-        &support::scratch("pull-range403b"),
-    )
-    .await
-    .unwrap_err();
+    let pull_range403b = support::scratch("pull-range403b");
+    let e = pull(&one, &run, &PullArtifact::Zip, &pull_range403b)
+        .await
+        .unwrap_err();
     assert!(e.to_string().contains("expired"), "{e}");
 
     fake.faults.range_412.store(1, Ordering::SeqCst);
-    let e = pull(
-        &one,
-        &run,
-        &PullArtifact::Zip,
-        &support::scratch("pull-412"),
-    )
-    .await
-    .unwrap_err();
+    let pull_412 = support::scratch("pull-412");
+    let e = pull(&one, &run, &PullArtifact::Zip, &pull_412)
+        .await
+        .unwrap_err();
     assert!(e.to_string().contains("the object changed"), "{e}");
 
     fake.faults.bad_content_range.store(1, Ordering::SeqCst);
-    let e = pull(&one, &run, &PullArtifact::Zip, &support::scratch("pull-cr"))
+    let pull_cr = support::scratch("pull-cr");
+    let e = pull(&one, &run, &PullArtifact::Zip, &pull_cr)
         .await
         .unwrap_err();
     assert!(e.to_string().contains("Content-Range"), "{e}");
@@ -426,25 +418,17 @@ async fn a_failed_range_is_retried_and_a_store_that_ignores_range_still_verifies
     let run = new_run(&fake, "retry-range").await;
     let (_, sha) = fake.mem.deliverable(&run, zip_bytes((20 * MIB) as usize));
     fake.faults.fail_range_at.store(16 * MIB, Ordering::SeqCst);
-    let got = pull(
-        &api(&fake),
-        &run,
-        &PullArtifact::Zip,
-        &support::scratch("pull-retry"),
-    )
-    .await
-    .unwrap();
+    let pull_retry = support::scratch("pull-retry");
+    let got = pull(&api(&fake), &run, &PullArtifact::Zip, &pull_retry)
+        .await
+        .unwrap();
     assert_eq!(sha256_hex(&std::fs::read(&got.path).unwrap()), sha);
 
     fake.faults.probe_whole.store(1, Ordering::SeqCst);
-    let got = pull(
-        &api(&fake),
-        &run,
-        &PullArtifact::Zip,
-        &support::scratch("pull-whole"),
-    )
-    .await
-    .unwrap();
+    let pull_whole = support::scratch("pull-whole");
+    let got = pull(&api(&fake), &run, &PullArtifact::Zip, &pull_whole)
+        .await
+        .unwrap();
     assert_eq!(sha256_hex(&std::fs::read(&got.path).unwrap()), sha);
     assert!(
         got.ranges.is_empty(),
@@ -453,14 +437,10 @@ async fn a_failed_range_is_retried_and_a_store_that_ignores_range_still_verifies
 
     // A missing object is named by its path, without the presigned query.
     fake.mem.inner.lock().unwrap().objects.clear();
-    let e = pull(
-        &api(&fake),
-        &run,
-        &PullArtifact::Zip,
-        &support::scratch("pull-gone"),
-    )
-    .await
-    .unwrap_err();
+    let pull_gone = support::scratch("pull-gone");
+    let e = pull(&api(&fake), &run, &PullArtifact::Zip, &pull_gone)
+        .await
+        .unwrap_err();
     assert!(
         e.to_string().contains("HTTP 404") && !e.to_string().contains("X-Amz-"),
         "{e}"

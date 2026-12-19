@@ -306,6 +306,7 @@ async fn run(first: Script, later: Vec<Script>, failover: Option<FailoverPlan>) 
         audit: None,
         log: None,
         review: None,
+        check: None,
     };
     let mut collector = DirectCollector::new(rec.clone());
     let end = run_direct_stages(

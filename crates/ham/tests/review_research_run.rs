@@ -19,6 +19,9 @@ use support::{AKID, Fake, MODEL, REGION, SECRET, TOKEN, sha256_hex};
 const BASE: &str = "1111111111111111111111111111111111111111";
 const HEAD: &str = "9d2f1a7c4b8e03d56a1f7c9e2b4d6a8c0e1f3a5b";
 const REVIEW_HEAD: &str = "3f2a9c1d5b7e4a60918273645f0e1d2c3b4a5968";
+/// The commit the review run started on (the summary's `git.baseSha`): the harness's commit on `HEAD` that took the reviewed run's records
+/// out, as `REVIEW_FILES` shows (issue 1437).
+const STARTED_ON: &str = "5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f";
 /// A stand-in digest of the stored request, as the summary records it.
 const REQUEST_SHA: &str = "aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999";
 const TESTS: &str =
@@ -26,7 +29,7 @@ const TESTS: &str =
 const FINDINGS: &str = "# Review\n\n## Files and lines examined\n\nsrc/calc.py:1-40\n\n## Findings\n\n- medium, src/calc.py:12: a zero divisor raises.\n\n## Evidence\n\n`pytest -q` printed 3 passed.\n\n## Coverage gaps\n\nThe command line was not run.\n";
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
 }
 
 impl Home {
@@ -178,7 +181,7 @@ fn zip_of(run: &str, entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
 fn evidence(run: &str) -> Vec<u8> {
     json!({"schemaVersion": 1, "runId": run, "outcome": "reported_done", "label": "Cline reported done",
            "summary": {"schemaVersion": 1, "runId": run, "model": {"id": MODEL}, "engine": {"name": "cline"},
-                       "request": {"sha256": REQUEST_SHA}}})
+                       "request": {"sha256": REQUEST_SHA}, "git": {"baseSha": STARTED_ON, "runBaseSha": HEAD}}})
     .to_string()
     .into_bytes()
 }
@@ -373,6 +376,7 @@ async fn i1209_pull_findings_writes_a_record_bound_to_the_reviewed_commits() {
     assert_eq!(record["baseSha"], BASE, "{record}");
     assert_eq!(record["proposedHeadSha"], HEAD, "{record}");
     assert_eq!(record["reviewHeadSha"], REVIEW_HEAD, "{record}");
+    assert_eq!(record["startedOnSha"], STARTED_ON, "{record}");
     assert_eq!(record["digests"]["requestSha256"], REQUEST_SHA, "{record}");
     assert_eq!(
         record["digests"]["findingsSha256"],

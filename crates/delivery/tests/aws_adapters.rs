@@ -364,6 +364,8 @@ fn kind_of(kind: &str, r: Result<impl std::fmt::Debug, DeliveryError>) -> &'stat
         DeliveryError::Refused(_) => "Refused",
         DeliveryError::AccessDenied(_) => "AccessDenied",
         DeliveryError::StillFlagged(_) => "StillFlagged",
+        // Issue 1395: made by planning from a throttle, never by an adapter.
+        DeliveryError::Throttled(_) => "Throttled",
     }
 }
 
@@ -1050,5 +1052,48 @@ async fn answers_no_retry_can_change_are_invalid_on_a_follow_ups_calls() {
                 .await,
         );
         assert_eq!(got, "Invalid", "post-comment {kind}");
+    }
+}
+
+/// Issue 1403: the parent of a follow-up is closed with `UpdatePullRequestStatus` (`CLOSED`); `GetPullRequest` reads OPEN or CLOSED from
+/// `pullRequestStatus`; a close no retry can change (the pull request is no longer open) is `Invalid`, a throttle is `Unavailable`.
+#[tokio::test]
+async fn i1403_update_pull_request_status_closes_and_get_pull_request_reads_the_status() {
+    let r = replay(vec![(200, J11, &pr_body(json!([])))]);
+    cc(&r).close_pull_request("7").await.unwrap();
+    assert_eq!(
+        calls(&r),
+        vec![(
+            "CodeCommit_20150413.UpdatePullRequestStatus".to_string(),
+            json!({"pullRequestId": "7", "pullRequestStatus": "CLOSED"})
+        )]
+    );
+    let r = replay(vec![
+        (200, J11, &pr_body(json!([]))),
+        (200, J11, &merged_pr_body(Value::Null)),
+    ]);
+    let api = cc(&r);
+    assert!(api.get_pull_request("7").await.unwrap().open, "OPEN");
+    assert!(!api.get_pull_request("7").await.unwrap().open, "CLOSED");
+    for kind in [
+        "InvalidPullRequestStatusUpdateException",
+        "InvalidPullRequestStatusException",
+        "InvalidPullRequestIdException",
+        "PullRequestIdRequiredException",
+        "PullRequestStatusRequiredException",
+    ] {
+        let r = replay(vec![(400, J11, &service_error(kind))]);
+        let got = kind_of(kind, cc(&r).close_pull_request("7").await);
+        assert_eq!(got, "Invalid", "update-pull-request-status {kind}");
+    }
+    for (status, kind) in [
+        (400, "ThrottlingException"),
+        (500, "InternalFailure"),
+        (400, "PullRequestDoesNotExistException"),
+        (400, "EncryptionKeyUnavailableException"),
+    ] {
+        let r = replay(vec![(status, J11, &service_error(kind))]);
+        let got = kind_of(kind, cc(&r).close_pull_request("7").await);
+        assert_eq!(got, "Unavailable", "update-pull-request-status {kind}");
     }
 }

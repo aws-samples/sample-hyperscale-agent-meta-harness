@@ -169,6 +169,7 @@ fn downloaded(path: PathBuf) -> Msg {
                 url: "https://b.s3.us-west-2.amazonaws.com/runs/R1/calc.zip?X-Amz-Expires=900"
                     .into(),
                 expires_at: "2026-10-27T20:15:00Z".into(),
+                credential_expires_at: None,
             },
             ranges: vec![(0, 2047)],
             resumed_from: 0,
@@ -176,7 +177,7 @@ fn downloaded(path: PathBuf) -> Msg {
     }
 }
 
-fn delivered_app(zip: &[u8], label: &str) -> App {
+fn delivered_app(zip: &[u8], label: &str) -> (App, support::Scratch) {
     let dir = support::scratch(label);
     let path = dir.join("calc.zip");
     std::fs::write(&path, zip).unwrap();
@@ -184,7 +185,7 @@ fn delivered_app(zip: &[u8], label: &str) -> App {
     app.open_run(RUN);
     app.update(pages(finished()));
     app.update(downloaded(path));
-    app
+    (app, dir)
 }
 
 // ---- the terminal app --------------------------------------------------------------------------------------------------------
@@ -192,7 +193,7 @@ fn delivered_app(zip: &[u8], label: &str) -> App {
 #[test]
 fn the_delivery_card_of_the_terminal_app_has_the_flow_row_of_the_zip() {
     for word in ["quick", "full", "none"] {
-        let app = delivered_app(&zip_of(Some(word)), "flow-card-tui");
+        let (app, _zip_home) = delivered_app(&zip_of(Some(word)), "flow-card-tui");
         let text = words(&screen(&app, 160, 50));
         assert!(
             text.contains(&format!("Flow {word}")),
@@ -207,13 +208,13 @@ fn the_delivery_card_of_the_terminal_app_has_the_flow_row_of_the_zip() {
 
 #[test]
 fn a_zip_without_the_record_has_no_flow_row_and_nothing_moves() {
-    let app = delivered_app(&zip_of(None), "flow-card-old");
+    let (app, _zip_home) = delivered_app(&zip_of(None), "flow-card-old");
     assert!(
         !screen(&app, 160, 50).contains("Flow "),
         "{}",
         screen(&app, 160, 50)
     );
-    let app = delivered_app(
+    let (app, _zip_home) = delivered_app(
         &zip_with(&[("src/a.py", b"x".to_vec())]),
         "flow-card-none-record",
     );
@@ -254,10 +255,11 @@ async fn watched(label: &str, zip: Vec<u8>) -> String {
     fake.mem.inner.lock().unwrap().deliverable = Some(zip);
     fake.mem
         .complete_direct_run(&run, DirectOutcome::ReportedDone, None);
+    let downloads = support::scratch(label);
     let opts = WatchOptions {
         interval: Duration::from_millis(20),
         json: false,
-        download_dir: Some(support::scratch(label)),
+        download_dir: Some(downloads.clone()),
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     watch(&api(&fake), &run, &opts, &mut out, &mut err)

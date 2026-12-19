@@ -1311,6 +1311,8 @@ async fn second_slice_over(at_base: &str, later: &str) -> (Direct, Vec<u8>) {
         brief: None,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     (d, bytes)
 }

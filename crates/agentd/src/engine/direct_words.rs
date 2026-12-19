@@ -52,6 +52,30 @@ pub fn disk_full_no_room(engine: &str) -> String {
     )
 }
 
+/// Issue 1346: [`disk_full_question`] when the stop measured the folders that hold the space. `held` is the core's sentence that names
+/// them (`In use: npm cache 700 MiB, checkout 245 MiB.`); the words after it are shorter than those of [`disk_full_question`], so four
+/// folders fit the 300 characters of the question with the commands.
+pub fn disk_full_held(engine: &str, held: &str) -> String {
+    let name = named(engine);
+    format!(
+        "{held} Ask {name} with `ham say` to free space ({name} may not be able to answer while the disk is full), or end the run with `ham finish` and keep what exists."
+    )
+}
+
+/// Issue 1346: [`disk_full_no_room`] with the sentence `held` that names the folders holding the space in front of it.
+pub fn disk_full_no_room_held(engine: &str, held: &str) -> String {
+    format!("{held} {}", disk_full_no_room(engine))
+}
+
+/// Issue 1346: [`storage_refused_question`] when the stop measured the folders that hold the space, with the sentence `held` that names
+/// them in front of shorter words.
+pub fn storage_refused_held(engine: &str, held: &str) -> String {
+    format!(
+        "{held} Send `ham say` to go on once the storage takes writes again ({} may not be able to answer until then), or end the run with `ham finish` and keep what exists.",
+        named(engine)
+    )
+}
+
 /// What the person can do when the engine stopped on a choice (issue 1338), as the question of the card and the end of the notice. It names the
 /// engine that ran (its display name; "the engine" when the caller has none), so it lives here. It says
 /// where the options are: the engine's last line names them or a decision record of the run.

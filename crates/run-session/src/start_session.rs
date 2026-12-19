@@ -244,6 +244,15 @@ where
     if run.status != GoalStatus::Active {
         return Err(invalid(format!("run {run_id} is no longer active")));
     }
+    // Issue 1420: the pause before this session is over once its start begins; its record goes first, before any step of the start can
+    // fail, and only when it still names this session (a later pause is another session's).
+    if run.pause_wait.as_ref().is_some_and(|p| p.session == n) {
+        deps.store.clear_pause_wait(run_id, n).await?;
+    }
+    // Issue 1395: a run that waited at planning for CodeCommit has its step's answer now: the reason of the wait comes off.
+    if crate::planning_wait::is_wait_reason(run.status_reason.as_deref()) {
+        deps.store.set_planning_wait(run_id, None).await?;
+    }
     let (request, request_sha256) = read_request(&deps.store, &deps.blobs, run_id).await?;
     // The copy interval of the run is the request's, or the worker's default. control-api refuses a value no request may name; a request stored by
     // another version is checked here once more, before anything is minted or invoked. Every session of the run gets the same interval.
@@ -493,6 +502,7 @@ where
             turn_class: None,
             fingerprint: None,
             usage: None,
+            live_usage: None,
             rules_digest: String::new(),
             role: Some(DIRECT_AGENT_ID.to_string()),
             rules_manifest: None,
@@ -667,6 +677,11 @@ where
         } else {
             0
         },
+        // Issue 1339: the report session; an invocation of every other slice leaves the member off the wire.
+        report_only: n > 1 && plan.report_only,
+        // Review of issue 1339 (finding 2): the run has time for a report session after this one; only to an image whose row reads the
+        // member, so an older image gets the invocation it always got and keeps today's skip.
+        report_session_ok: plan.report_session_ok && row.slice.contains(&"reportSessionOk"),
     });
     let mut req = DirectInvocationRequest {
         kind: DirectKind::Direct,
@@ -701,6 +716,9 @@ where
         // body, so an agentd image that predates it parses what it always parsed; a value over the protocol maximum fails the
         // validation below.
         input_wait_s: request.input_wait_s.filter(|s| *s != 0),
+        // Issue 1354: the hold at the last seal for one check result, copied as `inputWaitS` is; 0 is no hold and no member. A worker
+        // image that predates the member never gets here: `refuse_unread_request` held the start for it.
+        check_wait_s: request.check_wait_s.filter(|s| *s != 0),
         slice: slice_member,
         // Every session of the run is told how the run delivers, so the worker can say it to the engine in its first words. The
         // worker reads how the run delivers from the target of the stored request (`harness_protocol::direct::delivery_to_say`),
@@ -755,6 +773,9 @@ where
     // A cancel may have been recorded since the check before the Turn item: nothing is invoked for it. There is no such check
     // after the invoke: a session that started is told of the cancel in its first events answer and ends itself.
     refuse_if_cancelled(deps, run_id).await?;
+    // Issue 864: the read-back copy the plan names is still the version the read checked. The last step before the invoke, so the time
+    // between the check and the worker's fetch is as short as it can be.
+    refuse_changed_read_back(&deps.blobs, n, plan.recovery.as_ref()).await?;
     let invoked: Res<bool> = match deps.sessions.invoke(arn, &qualifier, &session, &body).await {
         Ok(ack_body) => serde_json::from_slice::<InvocationAccepted>(&ack_body)
             .map_err(|_| {
@@ -989,31 +1010,68 @@ pub fn older_worker_what(unread: &[String]) -> String {
 /// what `next-slice` and `plan-delivery` can read: the error name `RunSessionInvalid` and the older-worker words, a slice `plan` that names the findings
 /// of the repair, and no Turn item of the slice that was invoked (`invoked`). Such a start, like a start refused for its machine (issue 1206), is no lost
 /// session: its image never reads the slice, so another session of the same slice would be refused the same way. The run then ends as without the repair.
+/// Issue 1339: the same holds for the report session (`plan.report_only`): its image does not read `slice.reportOnly`, so the run ends with the
+/// work of the engine session before it and the skip sentence of its report.
 pub fn older_worker_refusal(
     failure_error: Option<&str>,
     failure_message: &str,
     plan: Option<&slices::SlicePlan>,
     invoked: bool,
 ) -> bool {
+    let Some(plan) = plan else {
+        return false;
+    };
+    let member = if !plan.secret_findings.is_empty() {
+        "slice.secretFindings"
+    } else if plan.report_only {
+        "slice.reportOnly"
+    } else {
+        return false;
+    };
     let words = harness_protocol::image_rows::older_worker_sentence(&older_worker_what(&[
-        "slice.secretFindings".to_string(),
+        member.to_string()
     ]));
-    failure_error == Some("RunSessionInvalid")
-        && !invoked
-        && failure_message.starts_with(&words)
-        && plan.is_some_and(|p| !p.secret_findings.is_empty())
+    failure_error == Some("RunSessionInvalid") && !invoked && failure_message.starts_with(&words)
 }
 
 /// Issue 1404: the words a start refused by the invocation check (`validate_direct_invocation`) begins with, before the rule it broke.
 pub const INVOCATION_REFUSAL_PREFIX: &str = "invocation: ";
+
+/// Issue 864: a slice whose plan names a read-back copy with the version the read checked starts only while the object at that key is still
+/// that version. A HEAD of the current object that fails is `Unavailable` (the machine tries the state again); an object that is gone or is
+/// another version is `Invalid`: nothing is invoked, so `next-slice` finds a slice that was never invoked and ends it as one that could not
+/// use the copy, and the next slice starts from the saved copy. A plan with no version (an earlier release's, or a copy whose PUT answered
+/// none) is not checked.
+async fn refuse_changed_read_back<B: Blobs>(
+    blobs: &B,
+    n: u32,
+    recovery: Option<&slices::PlanRecovery>,
+) -> Res<()> {
+    let Some((key, planned)) =
+        recovery.and_then(|r| r.version_id.as_deref().map(|v| (r.key.as_str(), v)))
+    else {
+        return Ok(());
+    };
+    let now = match blobs.head_version(key, None).await? {
+        Some(facts) if facts.version_id.as_deref() == Some(planned) => return Ok(()),
+        Some(facts) => match facts.version_id {
+            Some(other) => format!("the bucket now holds version {other}"),
+            None => "the object there now has no version id".to_string(),
+        },
+        None => "the object is gone from the bucket".to_string(),
+    };
+    Err(RunSessionError::Invalid(format!(
+        "slice {n} was not started: its plan names the read-back copy {key} at version {planned}, and {now}"
+    )))
+}
 
 /// Issue 1404: whether a failed start was the refusal of the invocation check, made again from what `next-slice` and `plan-delivery` can read:
 /// the error name `RunSessionInvalid`, words that begin with [`INVOCATION_REFUSAL_PREFIX`], the first slice, and no Turn item of it that was
 /// invoked (`invoked`). The check runs after the Agent item is written and the credentials are minted, so the run has an Agent item. The first
 /// session's invocation is built from the run's stored request, the catalog's model and routes and the stage's settings, so another start of it
 /// meets the same check with the same inputs. Such a start, like a start refused for its machine (issue 1206), is no lost session. A later
-/// slice keeps the path of a lost session: its invocation is built from its own plan,
-/// and the work of the slices before it is delivered.
+/// slice is not judged here: its invocation is built from its own plan, and
+/// `slices::never_invoked_refusal` (issue 1402) decides it after this rule, with the work of the slices before it delivered.
 pub fn invocation_refusal(
     failure_error: Option<&str>,
     failure_message: &str,

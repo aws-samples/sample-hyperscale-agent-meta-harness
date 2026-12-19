@@ -19,6 +19,8 @@ use aws_sdk_codecommit::operation::get_pull_request::GetPullRequestError;
 use aws_sdk_codecommit::operation::get_repository::GetRepositoryError;
 use aws_sdk_codecommit::operation::post_comment_for_pull_request::PostCommentForPullRequestError;
 use aws_sdk_codecommit::operation::update_default_branch::UpdateDefaultBranchError;
+use aws_sdk_codecommit::operation::update_pull_request_status::UpdatePullRequestStatusError;
+use aws_sdk_codecommit::types::PullRequestStatusEnum;
 use aws_sdk_dynamodb::error::DisplayErrorContext;
 use aws_sdk_dynamodb::types::AttributeValue;
 use base64::Engine as _;
@@ -57,7 +59,8 @@ where
 /// matched on the SDK's typed variants. Everything else stays `Unavailable` and is retried:
 /// throttling, 5xx and transport errors, access and key errors, and the `...DoesNotExist` answers,
 /// which right after a push can name a reference the API does not see yet. Issue 1395: its text names
-/// the service and the operation (`CodeCommit <op>: <SDK text>`), so a run blocked by it says which call failed.
+/// the service and the operation (`CodeCommit <op>: <SDK text>`), so a run blocked by it says which call failed; a throttle's text is
+/// `CodeCommit <op>: <code>: <message>`, and the SDK text of any other answer has a throttle's words spaced apart.
 fn codecommit_error<E, R>(op: &str, e: SdkError<E, R>, permanent: fn(&E) -> bool) -> DeliveryError
 where
     E: std::error::Error + ProvideErrorMetadata + 'static,
@@ -69,7 +72,20 @@ where
             s.code().unwrap_or("unknown"),
             s.message().unwrap_or_default()
         )),
-        _ => DeliveryError::Unavailable(format!("CodeCommit {op}: {}", DisplayErrorContext(e))),
+        // Issue 1395 part two: a throttle is told by the SDK's typed code, and its text is written from that code, so the text
+        // classifier (`crate::throttle::is_throttle_text`) reads the code the service sent whatever words the SDK puts around it.
+        Some(s) if s.code().is_some_and(crate::throttle::is_throttle_code) => {
+            DeliveryError::Unavailable(format!(
+                "CodeCommit {op}: {}: {}",
+                s.code().unwrap_or_default(),
+                crate::throttle::without_throttle_words(s.message().unwrap_or_default())
+            ))
+        }
+        // Any other answer: its text keeps no throttle's words, so a message that quotes them is no throttle.
+        _ => DeliveryError::Unavailable(format!(
+            "CodeCommit {op}: {}",
+            crate::throttle::without_throttle_words(&DisplayErrorContext(e).to_string())
+        )),
     }
 }
 
@@ -155,6 +171,20 @@ fn post_comment_permanent(e: &PostCommentForPullRequestError) -> bool {
     )
 }
 
+/// Issue 1403: a close no retry can change. `InvalidPullRequestStatusUpdateException` is CodeCommit's answer to a close of a pull request
+/// that is no longer open (closed or merged meanwhile; "The only valid update is from OPEN to CLOSED"); the others are input validation.
+fn update_pull_request_status_permanent(e: &UpdatePullRequestStatusError) -> bool {
+    use UpdatePullRequestStatusError as E;
+    matches!(
+        e,
+        E::InvalidPullRequestIdException(_)
+            | E::InvalidPullRequestStatusException(_)
+            | E::InvalidPullRequestStatusUpdateException(_)
+            | E::PullRequestIdRequiredException(_)
+            | E::PullRequestStatusRequiredException(_)
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct CodeCommitApi {
     pub client: aws_sdk_codecommit::Client,
@@ -195,6 +225,7 @@ fn pull_request_info(
         merged: target
             .and_then(|t| t.merge_metadata())
             .is_some_and(|m| m.is_merged()),
+        open: pr.pull_request_status() == Some(&PullRequestStatusEnum::Open),
         approval_rules: pr
             .approval_rules()
             .iter()
@@ -399,6 +430,23 @@ impl CodeCommit for CodeCommitApi {
             .await
             .map(|_| ())
             .map_err(|e| codecommit_error("PostCommentForPullRequest", e, post_comment_permanent))
+    }
+
+    async fn close_pull_request(&self, pull_request_id: &str) -> Result<(), DeliveryError> {
+        self.client
+            .update_pull_request_status()
+            .pull_request_id(pull_request_id)
+            .pull_request_status(PullRequestStatusEnum::Closed)
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|e| {
+                codecommit_error(
+                    "UpdatePullRequestStatus",
+                    e,
+                    update_pull_request_status_permanent,
+                )
+            })
     }
 }
 

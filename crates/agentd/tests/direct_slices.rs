@@ -37,6 +37,8 @@ fn slice(last: bool) -> Option<DirectSlice> {
         brief: None,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     })
 }
 
@@ -125,6 +127,8 @@ async fn second_slice(
         brief: Some(BRIEF.to_string()),
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     let _ = head;
     validate_direct_invocation(&d2.req).expect("the invocation of slice 2 is valid");
@@ -241,6 +245,8 @@ fn b688_only_an_invocation_from_turn_two_with_both_shas_restores() {
         brief: Some("  ".into()),
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     assert_eq!(
         Restored::of(&req),

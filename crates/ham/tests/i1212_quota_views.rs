@@ -26,7 +26,7 @@ const OPUS: &str = "us.anthropic.claude-opus-5-5";
 const OPUS_CODE: &str = "L-A4430697";
 
 /// A temp HOME with `~/.config/ham/config.toml` naming the fake, and a `credential_process` profile that prints the test stand-ins.
-fn home(fake: &Fake, label: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     std::fs::write(

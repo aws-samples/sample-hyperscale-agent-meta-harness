@@ -1,5 +1,5 @@
 //! The files of a run have no size of their own, so the lists `summary.json` makes of them can grow. `fit_summary` keeps the file inside
-//! its 1 MiB whatever the user sent: the message is halved first, then skills, then rules are cut from their ends. The inputs below are larger than
+//! its 1 MiB whatever the user sent: the message is halved first, then skills, then rules, then the placed attachments are cut from their ends. The inputs below are larger than
 //! `validate` and the counts allow, because the function is the safety net for what got past them.
 #![allow(clippy::unwrap_used)]
 
@@ -77,5 +77,30 @@ fn b776_lists_that_cannot_fit_lose_their_ends_skills_first_and_the_summary_stays
         s.rules.len()
     );
     assert_eq!(s.rules[0], first_rule, "the lists are cut from their ends");
+    assert_eq!(s.validate(), Ok(()));
+}
+
+/// Issue 439: the attachments a run may send have no count of their own, so `placedAttachments` can outgrow the file too. `fit_summary` cuts
+/// that list from its end once the message, the skills and the rules are cut, and the summary stays valid: run-session reads a summary
+/// over its 1 MiB as none.
+#[test]
+fn i439_a_list_of_placed_attachments_that_cannot_fit_loses_its_end_and_the_summary_stays_valid() {
+    let mut s = summary(10, 2, Some("a message"));
+    s.placed_attachments = (0..20_000)
+        .map(|i| harness_protocol::direct::PlacedAttachment {
+            name: format!("{i:05}-{}.csv", "x".repeat(200)),
+            bytes: 1234,
+        })
+        .collect();
+    let first = s.placed_attachments[0].clone();
+    assert!(size(&s) > MAX_DIRECT_SUMMARY_BYTES);
+    fit_summary(&mut s);
+    assert!(size(&s) <= MAX_DIRECT_SUMMARY_BYTES);
+    let kept = s.placed_attachments.len();
+    assert!(kept > 100 && kept < 20_000, "{kept}");
+    assert_eq!(
+        s.placed_attachments[0], first,
+        "the list is cut from its end"
+    );
     assert_eq!(s.validate(), Ok(()));
 }

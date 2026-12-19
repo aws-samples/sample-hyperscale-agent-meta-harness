@@ -191,7 +191,9 @@ async fn i1319_on_the_root_buildspec_stays_refused() {
     );
 }
 
-/// A copy of a workflow file below `.ham/held-back/` is an ordinary file: the rules match `.github/workflows/` at the root only.
+/// A copy of a workflow file below `.ham/held-back/` is an ordinary file: the rules match `.github/workflows/` at the root only. Issue 864:
+/// the answer names each such file under `findings` with the rule `held-back`, as information, and none as a workflow file or a build
+/// specification.
 #[tokio::test]
 async fn i1319_a_held_back_copy_is_delivered_as_an_ordinary_file() {
     let w = vworld(&[
@@ -200,7 +202,22 @@ async fn i1319_a_held_back_copy_is_delivered_as_an_ordinary_file() {
     ]);
     let out = w.validate(json!({})).await;
     assert!(out.pass, "{:?}", out.violations);
-    assert!(out.findings.is_empty(), "{:?}", out.findings);
+    assert_eq!(
+        rules(&out.findings),
+        vec![
+            (Rule::HeldBack, Some(HELD_WORKFLOW.to_string())),
+            (Rule::HeldBack, Some(HELD_PATCH.to_string())),
+        ],
+        "{:?}",
+        out.findings
+    );
+    assert!(
+        !out.findings
+            .iter()
+            .any(|f| matches!(f.rule, Rule::WorkflowFile | Rule::Buildspec)),
+        "{:?}",
+        out.findings
+    );
 }
 
 /// Guard: a request without the member reads as the request of the release before.
@@ -285,6 +302,7 @@ fn evidence() -> DirectEvidence {
         flow: None,
         engine: None,
         delivery_note: None,
+        placed_attachments: Vec::new(),
     }
 }
 
@@ -444,6 +462,7 @@ fn gw_world_of(make: &dyn Fn(&Path) -> (PathBuf, String, String)) -> GwWorld {
         gitleaks_bin: common_gitleaks_bin(),
         clock: || 1_796_842_800,
         repo_names: Default::default(),
+        throttle: Default::default(),
     };
     gw.blobs
         .insert(&verified_bundle_key(RUN), std::fs::read(&f).unwrap());

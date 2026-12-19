@@ -43,8 +43,8 @@ use harness_protocol::api::internal::TurnCompleteRequest;
 use harness_protocol::common::is_utc_timestamp;
 use harness_protocol::direct::{
     DEFAULT_MAX_RUN_S, DIRECT_AGENT_ID, DirectOutcome, DirectSummary, MAX_DIRECT_TIMEOUT_S,
-    MAX_EMPTY_SLICES, MAX_LOST_SLICES, MAX_SLICE_BRIEF_BYTES, MAX_SLICES, MIN_SLICE_ENGINE_S,
-    OLD_WORKER_TAIL_S, SLICE_RESERVE_S, SessionEnded, max_run_s_ok, s3,
+    MAX_EMPTY_SLICES, MAX_SLICE_BRIEF_BYTES, MAX_SLICES, MIN_SLICE_ENGINE_S, OLD_WORKER_TAIL_S,
+    SLICE_RESERVE_S, SessionEnded, max_run_s_ok, s3,
 };
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::store::{AgentItem, RecoveredCopyRef};
@@ -58,9 +58,10 @@ use worker_api::handler::Minter;
 pub enum EndReason {
     /// The run used the total time it was given: paused.
     TotalTime,
-    /// Sessions in a row stopped answering (or could not start): stalled.
+    /// A session stopped answering (or could not start) and no new session follows: no time is left, or its storage was read back
+    /// nearly full (issue 1402: no count of lost sessions ends a run): stalled.
     SessionLost,
-    /// Sessions in a row could not restore the earlier slice's work: stalled.
+    /// A session could not restore the earlier slice's work and no time is left for a new one (issue 1402): stalled.
     RestoreFailed,
     /// Sessions in a row ran to their deadline and left the work as they found it: stalled.
     NoProgress,
@@ -121,6 +122,73 @@ impl Default for LoopState {
     }
 }
 
+/// Review of issue 1402: the pause before the session that follows the first slice in a row that never ran (no record says its session
+/// was invoked) or could not restore the work. The pause doubles after each further such slice, up to [`MAX_PAUSE_S`]; a slice whose
+/// session was invoked and that restored the work sets none, so the pause starts again from this after it.
+pub const FIRST_PAUSE_S: u32 = 30;
+/// Review of issue 1402: the longest pause before a new session.
+pub const MAX_PAUSE_S: u32 = 900;
+
+/// Review of issue 1402: the pause after a slice that never ran or could not restore the work, given the pause the slice before it set
+/// (0 for none): [`FIRST_PAUSE_S`], else twice the one before, at most [`MAX_PAUSE_S`].
+pub fn next_pause_s(before: u32) -> u32 {
+    if before == 0 {
+        FIRST_PAUSE_S
+    } else {
+        before.saturating_mul(2).min(MAX_PAUSE_S)
+    }
+}
+
+/// Issue 1420: the words, in lower case, of a start that met no EC2 capacity or the account's vCPU limit, as AgentCore and EC2 write them.
+/// `crate::finalize::blocked_reason` reads them too, so a blocked run's reason and a paused start's cause agree.
+pub const NO_CAPACITY_WORDS: [&str; 5] = [
+    "insufficient ec2 capacity",
+    "insufficientinstancecapacity",
+    "vcpulimitexceeded",
+    "vcpu limit",
+    "requested more vcpu capacity",
+];
+
+/// Issue 1420: AgentCore's words for a machine it could not launch, in lower case, whatever the cause. A start that failed so is a start
+/// that did not run for the cause [`ham_core::lost_session::START_NO_CAPACITY`]; the reason of a blocked run leads with the capacity
+/// sentences for them only when the words also name capacity or vCPU (`crate::finalize`, issue 1420), so a subnet, parameter or
+/// permission fault gets no advice to start again later.
+pub const LAUNCH_FAILED_WORDS: &str = "failed to launch ec2 instance";
+
+/// Issue 1420: the cause the service gives for a start that never ran, from the class of the start's error alone (the error the
+/// machine caught, `$.session.failure`): no EC2 machine could be launched (no capacity, or the account's vCPU limit), the start was
+/// throttled, or it failed for another reason. The words never carry the error's own text, an account number or an ARN.
+pub fn start_failure(failure: Option<&crate::ops::StatesFailure>) -> &'static str {
+    use ham_core::lost_session::{START_FAILED, START_NO_CAPACITY, START_THROTTLED};
+    let reason = failure
+        .map(crate::ops::failure_reason)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if reason.contains(LAUNCH_FAILED_WORDS) || NO_CAPACITY_WORDS.iter().any(|w| reason.contains(w))
+    {
+        START_NO_CAPACITY
+    } else if ["(429)", "throttl", "toomanyrequests", "rate exceeded"]
+        .iter()
+        .any(|w| reason.contains(w))
+    {
+        START_THROTTLED
+    } else {
+        START_FAILED
+    }
+}
+
+/// The answer of `next-slice`: the loop state, and (review of issue 1402) the seconds the run waits before it starts the next slice: the
+/// callback task `PauseCheck` waits them as its timeout (issue 1420, `TimeoutSecondsPath`), and the Wait state `Pause` waits them when
+/// there are none or when `PauseCheck` failed. `pauseS` is always written, 0 for no pause, because `SliceChoice` and both paths must
+/// find it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SliceAnswer {
+    #[serde(flatten)]
+    pub state: LoopState,
+    pub pause_s: u32,
+}
+
 /// Where a slice's work comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -172,6 +240,16 @@ pub struct SlicePlan {
     /// Issue 470 review: the findings the scan reported past those `secret_findings` lists; zero and off the record for every other slice.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub secret_findings_left_out: u32,
+    /// Issue 1339: the slice is the report session (`crate::report_session`): its only work is the clean-checkout test report of the head
+    /// it restores. `false` and off the record for every other slice, and in a record written before the member existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_only: bool,
+    /// Review of issue 1339 (finding 2): the run's total leaves time for one more session after this slice's planned seconds
+    /// ([`report_session_fits`]), so agentd owes a report its own time is too short for to a report session (`DirectSlice.reportSessionOk`).
+    /// Set for an engine slice and for the repair slice alike; `false` and off the record for the report session and in a record written
+    /// before the member existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_session_ok: bool,
     pub planned_at_ms: u64,
 }
 
@@ -185,6 +263,10 @@ fn is_zero(n: &u32) -> bool {
 pub struct PlanRecovery {
     pub key: String,
     pub head: String,
+    /// Issue 864: the S3 version of the object the read checked, when the bucket answered one for the worker's PUT. Absent in a plan an
+    /// earlier release wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_id: Option<String>,
 }
 
 /// How a slice ended.
@@ -246,6 +328,20 @@ pub struct SliceEnd {
     /// says the start was refused. Absent for every other end and in a record written before the member existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refused_start: bool,
+    /// Review of issue 1402: the seconds the run waits before the next slice starts (0, and off the record, for none). Only a slice that
+    /// goes on sets it: one that never ran or could not restore the work ([`next_pause_s`] of the pause the slice before it set).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pause_s: u32,
+    /// Review of issue 1402: why a lost slice, or one that could not restore the work, ended the loop when the loop itself ended it:
+    /// [`ham_core::lost_session::END_TIME`] (no time is left for another slice) or [`ham_core::lost_session::END_SESSION_CAP`] (the run
+    /// reached [`MAX_SLICES`]). Absent for every other end; the event of the slice names it as `endReason`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_end: Option<String>,
+    /// Issue 1420: why the start of this slice did not run, for a slice that never ran and is followed by a pause: one short cause
+    /// from the class of the start's error ([`start_failure`]), never the error's text. Absent for every other end; the event of the
+    /// slice names it as `startFailure`, beside the pause as `pauseS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_failure: Option<String>,
 }
 
 /// What `next-slice` decided about the copy read back from a lost slice's storage. The decision is made once, with the end record.
@@ -512,6 +608,14 @@ async fn decide_read<B: Blobs>(
 }
 
 impl SliceEnd {
+    /// The answer of `next-slice`: the loop state and the pause before the next slice.
+    pub fn answer(&self) -> SliceAnswer {
+        SliceAnswer {
+            state: self.state(),
+            pause_s: if self.cont { self.pause_s } else { 0 },
+        }
+    }
+
     /// The loop state the machine continues with.
     pub fn state(&self) -> LoopState {
         LoopState {
@@ -552,6 +656,20 @@ pub fn plan_timing(max_run_s: u32, elapsed_s: u64, cap_s: u32) -> Option<Timing>
         engine_s: u32::try_from(engine).ok()?,
         last: after < reserve + floor,
     })
+}
+
+/// Review of issue 1339 (finding 2): whether the run's total, `max_run_s`, leaves time for one more session after a slice that starts
+/// `elapsed_s` into the run and runs `engine_s` seconds: the reserve of this slice and a whole later slice (its reserve and the least
+/// engine time worth starting, under `cap_s`) are left, as [`plan_timing`] counts them. For the engine seconds `plan_timing` gives, it is
+/// `!last`.
+pub fn report_session_fits(max_run_s: u32, elapsed_s: u64, engine_s: u32, cap_s: u32) -> bool {
+    let reserve = u64::from(SLICE_RESERVE_S);
+    let floor = u64::from(MIN_SLICE_ENGINE_S.min(cap_s));
+    let remaining = u64::from(max_run_s).saturating_sub(elapsed_s);
+    let after = remaining
+        .saturating_sub(u64::from(engine_s))
+        .saturating_sub(reserve);
+    floor > 0 && after >= reserve + floor
 }
 
 /// The longest a slice's prompt may run in this deployment: the microVM's lifetime less the reserve, at most the protocol maximum, and the
@@ -637,13 +755,15 @@ pub fn decide(prev: &LoopState, kind: EndKind, progress: bool, time_left: bool) 
             }
         }
         EndKind::Lost | EndKind::RestoreFailed => {
+            // Issue 1402: no count of lost sessions ends a run. A lost session, or one whose restore failed, is always followed by a
+            // new session while the run has time left; `lost` still counts them in a row for the event's `lostInARow`.
             lost += 1;
             let reason = if kind == EndKind::RestoreFailed {
                 EndReason::RestoreFailed
             } else {
                 EndReason::SessionLost
             };
-            if lost >= MAX_LOST_SLICES || !time_left {
+            if !time_left {
                 Verdict::Deliver {
                     lost,
                     empty,
@@ -724,7 +844,8 @@ where
     B: Blobs,
 {
     let cap = slice_cap_s(deps.cfg.max_lifetime_s, deps.cfg.slice_deadline_s);
-    let timing = plan_timing(total_s(max_run_s), 0, cap).unwrap_or(Timing {
+    let total = total_s(max_run_s);
+    let timing = plan_timing(total, 0, cap).unwrap_or(Timing {
         engine_s: cap,
         last: true,
     });
@@ -747,6 +868,9 @@ where
         brief: None,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        // Review of issue 1339 (finding 2): with a slice after it, a report session fits after it too.
+        report_session_ok: report_session_fits(total, 0, timing.engine_s, cap),
         planned_at_ms: deps.cfg.now_ms(),
     };
     write_once(&deps.blobs, &s3::slice_record_key(run_id, 1), plan).await
@@ -858,7 +982,8 @@ async fn summary_of<B: Blobs>(blobs: &B, run_id: &str, n: u32) -> Res<Option<Dir
 }
 
 /// Review of issue 1247 part B (finding 2): the words of the refusal when the start of repair slice `n` was refused because the run's image does
-/// not read the findings ([`crate::start_session::older_worker_refusal`]); `None` for every other failure. Pure but for the read of the slice's
+/// not read the findings, or (issue 1339) the start of the report session because it does not read `reportOnly`
+/// ([`crate::start_session::older_worker_refusal`]); `None` for every other failure. Pure but for the read of the slice's
 /// Turn item, a stored record, so a repeated `next-slice` or `plan-delivery` decides the same.
 pub(crate) async fn older_worker_refused<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
@@ -873,7 +998,7 @@ where
 {
     let message = crate::ops::failure_reason(f);
     if f.error.as_deref() != Some("RunSessionInvalid")
-        || plan.is_none_or(|p| p.secret_findings.is_empty())
+        || plan.is_none_or(|p| p.secret_findings.is_empty() && !p.report_only)
     {
         return Ok(None);
     }
@@ -912,6 +1037,35 @@ where
     )
 }
 
+/// Review of issue 1402 (finding 1, the lead's ruling 1(a)): the words of the refusal when the start of slice `n` was refused before any
+/// invoke: the failure is `RunSessionInvalid` (an input that can never work: a refusal of `start-session` itself, or a runtime that
+/// answered 4xx) and no record says that the slice's session was invoked (its Turn item, if any, has no `invokedAt`). The same start
+/// would be refused the same way, so it is a refused start like the compute refusal of issue 1206 and the run ends at once. One start is
+/// not the same the next time: a slice planned to start from files read back, whose next slice starts from the saved copy, so it
+/// keeps the path that costs one start (`None` here). Pure but for the read of the Turn item, a stored record, so a repeated
+/// `next-slice` or `plan-delivery` decides the same.
+pub(crate) async fn never_invoked_refusal<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    n: u32,
+    f: &crate::ops::StatesFailure,
+    plan: Option<&SlicePlan>,
+) -> Res<Option<String>>
+where
+    S: Store,
+{
+    if f.error.as_deref() != Some("RunSessionInvalid") || plan.is_some_and(|p| p.recovery.is_some())
+    {
+        return Ok(None);
+    }
+    let invoked = deps
+        .store
+        .get_turn(run_id, DIRECT_AGENT_ID, n)
+        .await?
+        .is_some_and(|t| t.invoked_at.is_some());
+    Ok((!invoked).then(|| crate::ops::failure_reason(f)))
+}
+
 /// The op `next-slice`: how did slice n end, and does the run go on?
 pub async fn next_slice<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
@@ -919,7 +1073,7 @@ pub async fn next_slice<S, T, M, R, B, P>(
     staged: &Value,
     session: &SessionState,
     prev: &LoopState,
-) -> Res<LoopState>
+) -> Res<SliceAnswer>
 where
     S: Store,
     T: Tokens,
@@ -934,7 +1088,7 @@ where
         note_recovered(deps, run_id, &end).await;
         tell_lost(deps, run_id, &end).await;
         tell_ended(deps, run_id, &end).await;
-        return Ok(end.state());
+        return Ok(end.answer());
     }
     let now = deps.cfg.now_ms();
     let run = deps
@@ -979,6 +1133,7 @@ where
                 )
                 .or(older_worker_refused(deps, run_id, n, f, plan.as_ref()).await?)
                 .or(invocation_refused(deps, run_id, n, f).await?)
+                .or(never_invoked_refusal(deps, run_id, n, f, plan.as_ref()).await?)
             }
             None => None,
         };
@@ -999,9 +1154,12 @@ where
                 cancel_requested_at: None,
                 storage_full: None,
                 refused_start: true,
+                pause_s: 0,
+                loop_end: None,
+                start_failure: None,
             };
             let end = write_once(&deps.blobs, &end_key(run_id, n), end).await?;
-            return Ok(end.state());
+            return Ok(end.answer());
         }
     }
     if let Some(agent) = &agent {
@@ -1102,18 +1260,54 @@ where
     };
     let (request, _) = read_request(&deps.store, &deps.blobs, run_id).await?;
     let total = total_s(request.max_run_s);
-    let started_ms = deps
+    // Counting from this op's own clock made every pause free, so such a run waited 900 s at a time until `MAX_SLICES`.
+    let started_ms = match deps
         .store
         .get_turn(run_id, DIRECT_AGENT_ID, 1)
         .await?
         .and_then(|t| t.started_at_ms)
-        .unwrap_or(now);
+    {
+        Some(ms) => ms,
+        None => read_plan(&deps.blobs, run_id, 1)
+            .await?
+            .map(|p| p.planned_at_ms)
+            .or_else(|| crate::run_ended::parse_rfc3339_ms(&run.created_at))
+            .unwrap_or(now),
+    };
     let elapsed_s = now.saturating_sub(started_ms) / 1000;
+    // Review of issue 1402 (the lead's ruling 1(b)): a slice that never ran (no record says its session was invoked) or could not restore
+    // the work is followed by a new session only after a pause, which grows with each such slice in a row ([`next_pause_s`] of the pause
+    // the slice before set); a slice whose session was invoked and that restored the work sets none. The pause is spent before the next
+    // slice starts, so it counts against the run's time: the next slice is planned as if it had passed.
+    let ran = kind != EndKind::RestoreFailed
+        && (kind != EndKind::Lost
+            || deps
+                .store
+                .get_turn(run_id, DIRECT_AGENT_ID, n)
+                .await?
+                .is_some_and(|t| t.invoked_at.is_some()));
+    let pause_s = if ran {
+        0
+    } else {
+        let before = match n.checked_sub(1).filter(|k| *k >= 1) {
+            Some(k) => read_end(&deps.blobs, run_id, k)
+                .await?
+                .map_or(0, |e| e.pause_s),
+            None => 0,
+        };
+        next_pause_s(before)
+    };
     let cap = slice_cap_s(deps.cfg.max_lifetime_s, deps.cfg.slice_deadline_s);
     let timing = if n < MAX_SLICES && run.status == GoalStatus::Active {
-        plan_timing(total, elapsed_s, cap)
+        plan_timing(total, elapsed_s + u64::from(pause_s), cap)
     } else {
         None
+    };
+    // Review of issue 1402, finding 2: the word for an end the loop makes itself after a lost slice: the run's most slices, or its time.
+    let loop_end_word = if n >= MAX_SLICES {
+        ham_core::lost_session::END_SESSION_CAP
+    } else {
+        ham_core::lost_session::END_TIME
     };
 
     // 4. the decision. The Run item is read again here, after everything above that can take time (the stop of the machine, the
@@ -1140,7 +1334,7 @@ where
     }
     let mut verdict = decide(prev, kind, progress, timing.is_some());
     if never_worked {
-        // The limit of lost sessions in a row counts sessions that worked. With time left the run goes on; without, it ends as it would.
+        // The count of lost sessions in a row counts sessions that worked. With time left the run goes on; without, it ends as it would.
         verdict = match verdict {
             Verdict::Deliver { empty, reason, .. } if timing.is_none() => Verdict::Deliver {
                 lost: prev.lost,
@@ -1155,7 +1349,7 @@ where
     }
     // A lost slice whose storage the worker read back nearly full by its own disk rule. Each session has a storage of its own, and the next
     // one would clone the same repository and restore the same files into a storage of the same size: no further session starts, and
-    // the run ends as after the last allowed loss. A reading with room, a walk that gave no number and the answer of an earlier worker
+    // the run ends as a lost session with no time left does. A reading with room, a walk that gave no number and the answer of an earlier worker
     // leave the loop as it was. A slice that never worked on the files read back costs one start whatever its storage holds (the rule
     // above, and the guide's): the session after it starts from the saved copy.
     let nearly_full = read
@@ -1189,7 +1383,7 @@ where
         };
     } else if let Some(at) = fresh.cancel_requested_at.clone() {
         // The user's keep-the-work cancel is recorded: no further session. A verdict to go on, and an end the loop counts itself (the
-        // lost-session limit, a failed restore, no progress, no time left), delivers what exists for the cancel. An end the engine made
+        // lost session or a failed restore with no time left, no progress, no time left), delivers what exists for the cancel. An end the engine made
         // and the run's total time keep their own reason.
         let cancelled = |lost, empty| Verdict::Deliver {
             lost,
@@ -1215,6 +1409,42 @@ where
         }
     }
     let head = turn.as_ref().and_then(|t| t.last_commit_sha.clone());
+    // Issue 1339: the engine ended the run and its session owed the clean-checkout test report (its own time was too short for it). The
+    // run waits for the report: one more session of the run makes it, when the run allows one (`crate::report_session`). The report session
+    // is the last; what follows it delivers the engine session's work.
+    if kind == EndKind::Done
+        && matches!(verdict, Verdict::Deliver { reason: None, .. })
+        && crate::report_session::owed(turn.as_ref())
+    {
+        let base_sha = plan.as_ref().and_then(|p| p.base_sha.clone()).or_else(|| {
+            staged
+                .get("baseSha")
+                .and_then(Value::as_str)
+                .filter(|s| sha_ok(s))
+                .map(str::to_string)
+        });
+        let image = deps.store.image_protocol_of_run(run_id).await?;
+        let planned = crate::report_session::plan(
+            &deps.blobs,
+            &crate::report_session::Ask {
+                run_id,
+                n,
+                run: &fresh,
+                plan: plan.as_ref(),
+                turn: turn.as_ref(),
+                turn_value: session.turn.as_ref(),
+                own: own.as_ref(),
+                base_sha,
+                timing,
+                image: image.as_deref(),
+                now_ms: now,
+            },
+        )
+        .await?;
+        if planned.is_some() {
+            verdict = Verdict::Next { lost: 0, empty: 0 };
+        }
+    }
     let end = match verdict {
         Verdict::Deliver {
             lost,
@@ -1237,6 +1467,16 @@ where
             // Only an end for this reason says it: a discard or the user's cancel decided first keeps its own words.
             storage_full: storage_full.filter(|_| reason == Some(EndReason::SessionLost)),
             refused_start: false,
+            pause_s: 0,
+            // Only the loop's own end after a lost slice or a failed restore says why: no slice could be planned (its time, or the most
+            // slices). A storage read back nearly full ends a run that had time left, and keeps its own words.
+            loop_end: (matches!(
+                reason,
+                Some(EndReason::SessionLost | EndReason::RestoreFailed)
+            ) && timing.is_none()
+                && storage_full.is_none())
+            .then(|| loop_end_word.to_string()),
+            start_failure: None,
         },
         Verdict::Next { lost, empty } => {
             // The commit every later slice is told as the run's base: the original base.
@@ -1255,11 +1495,22 @@ where
             // or its start is not known. A slice that never worked on its read-back copy hands none on. `restore` below stays what
             // the rule gave before the read existed, so a reader that does not know the member starts from the saved copy.
             let next_recovery = match (&decision, &planned_recovery) {
-                (Some(d), _) if d.used => d
-                    .key
-                    .clone()
-                    .zip(d.head.clone())
-                    .map(|(key, head)| PlanRecovery { key, head }),
+                (Some(d), _) if d.used => {
+                    // Issue 864: the version the bucket answered for the worker's PUT of the copy the decision names.
+                    let version_id = read
+                        .as_ref()
+                        .and_then(|r| r.copy.as_ref())
+                        .filter(|c| d.key.as_deref() == Some(c.key.as_str()))
+                        .and_then(|c| c.version_id.clone());
+                    d.key
+                        .clone()
+                        .zip(d.head.clone())
+                        .map(|(key, head)| PlanRecovery {
+                            key,
+                            head,
+                            version_id,
+                        })
+                }
                 (_, Some(carried)) if kind == EndKind::Lost && left_nothing && !never_worked => {
                     Some(carried.clone())
                 }
@@ -1305,6 +1556,9 @@ where
                     recovery: decision,
                     storage_full: None,
                     refused_start: false,
+                    pause_s: 0,
+                    loop_end: None,
+                    start_failure: None,
                 }
             } else {
                 let timing = timing.ok_or_else(|| {
@@ -1323,6 +1577,13 @@ where
                     ),
                     _ => (Vec::new(), 0, false, timing.engine_s),
                 };
+                // Issue 1339: the session that replaces a lost report session is the same report session: it makes only the report, it
+                // is the run's last, and it gets no more time than the report session was planned with.
+                let report_only = plan.as_ref().is_some_and(|p| p.report_only);
+                let (repair_last, engine_s) = match &plan {
+                    Some(p) if report_only => (true, engine_s.min(p.engine_s)),
+                    _ => (repair_last, engine_s),
+                };
                 let next = SlicePlan {
                     slice: n + 1,
                     engine_s,
@@ -1334,6 +1595,11 @@ where
                     brief: summary.as_ref().and_then(brief_message).and_then(brief_of),
                     secret_findings,
                     secret_findings_left_out,
+                    report_only,
+                    // Review of issue 1339 (finding 2): the run has time for a report session after this one. The report session itself
+                    // (and the session that replaces it) owes no report to another.
+                    report_session_ok: !report_only
+                        && report_session_fits(total, elapsed_s, engine_s, cap),
                     planned_at_ms: now,
                 };
                 write_once(&deps.blobs, &s3::slice_record_key(run_id, n + 1), next).await?;
@@ -1353,6 +1619,11 @@ where
                     recovery: decision,
                     storage_full: None,
                     refused_start: false,
+                    pause_s,
+                    loop_end: None,
+                    // Issue 1420: a pause after a start that never ran says why the start did not run.
+                    start_failure: (pause_s > 0 && kind == EndKind::Lost)
+                        .then(|| start_failure(session.failure.as_ref()).to_string()),
                 }
             }
         }
@@ -1361,7 +1632,7 @@ where
     note_recovered(deps, run_id, &end).await;
     tell_lost(deps, run_id, &end).await;
     tell_ended(deps, run_id, &end).await;
-    Ok(end.state())
+    Ok(end.answer())
 }
 
 /// Names the read-back copy a stored decision uses on the Run item (`recoveredCopy`), where the download route finds the copy the
@@ -1465,7 +1736,12 @@ where
     };
     // A run that ends for the user's cancel announces the lost session only when a record says that the session was invoked. A
     // slice whose start was refused for the cancel never ran and was not lost. The Turn item is a stored record, so a repeat says the same.
+    // Issue 864 (N5): `invokedAt` is written only after the invoke was accepted, so a session whose write of it failed did run. A record
+    // written by the session itself says so too: the heartbeat the end record keeps (`start-session` clears the Agent item's heartbeat
+    // when it binds the slice, so it is this session's own) or the time of its worker's end notice. Both are in the stored end record.
+    let own_record = end.last_heartbeat_at.is_some() || end.ended_at.is_some();
     if end.end_reason == Some(EndReason::Cancelled)
+        && !own_record
         && !deps
             .store
             .get_turn(run_id, DIRECT_AGENT_ID, end.slice)
@@ -1498,8 +1774,8 @@ where
         (None, None, None)
     };
     // What the run delivers when it ends here, in the order `plan-delivery` takes it: the copy read back from this slice's storage
-    // when the decision uses it, else the copy this slice saved, else the work it restored (the read-back copy its plan named, when
-    // the slice did not provably fail to start from it, else the saved copy).
+    // when the decision uses it, else the copy this slice saved, else the work it restored (the read-back copy the delivery's chooser
+    // takes, `plan_delivery::delivered_read_back`, else the saved copy).
     let delivers = if end.cont {
         None
     } else if let Some(read_back) =
@@ -1512,8 +1788,16 @@ where
         .is_some()
     {
         Some(ham_core::lost_session::DELIVERS_COPY.to_string())
-    } else if let Some(read_back) =
-        crate::plan_delivery::restored_read_back(&deps.blobs, run_id, end.slice).await?
+    } else if let Some(read_back) = crate::plan_delivery::delivered_read_back(
+        &deps.blobs,
+        run_id,
+        end.slice,
+        deps.store
+            .get_run(run_id)
+            .await?
+            .and_then(|run| run.recovered_copy.map(|c| c.session)),
+    )
+    .await?
     {
         read_back_session = read_from(&read_back.key);
         Some(ham_core::lost_session::DELIVERS_COPY.to_string())
@@ -1536,7 +1820,8 @@ where
             .unwrap_or_else(|| CAUSE_NO_RESULT.to_string()),
         silence_s: crate::plan_delivery::SESSION_HEARTBEAT_S,
         lost_in_a_row: end.lost,
-        limit: MAX_LOST_SLICES,
+        // Issue 1402: no count ends a run, so a new event names none; an event of an earlier service carried the count it ended at.
+        limit: None,
         then: if end.cont { THEN_RESTART } else { THEN_END }.to_string(),
         next_session: end.cont.then_some(end.slice + 1),
         from: from.map(str::to_string),
@@ -1559,6 +1844,19 @@ where
         // The run ends because the user had stopped it.
         cancelled_at: end.cancel_requested_at.clone(),
         storage_full: end.storage_full,
+        // Review of issue 1402, finding 2: why the loop started no new session, when it ended the run itself.
+        end_reason: end.loop_end.clone().filter(|_| !end.cont),
+        // Issue 1420: a start that never ran is told as the pause before the next start, with its cause; every other loss carries
+        // neither member.
+        pause_s: end
+            .start_failure
+            .as_ref()
+            .filter(|_| end.cont && end.pause_s > 0)
+            .map(|_| end.pause_s),
+        start_failure: end
+            .start_failure
+            .clone()
+            .filter(|_| end.cont && end.pause_s > 0),
     };
     deps.store
         .put_event(&crate::events::session_lost(
@@ -1671,6 +1969,17 @@ where
     let Some(reason) = ended_reason(end) else {
         return Ok(());
     };
+    // Issue 1339: the report session ran no engine: its own end is the report, whatever word the kind gives.
+    let reason = if end.kind == EndKind::Done
+        && end.end_reason.is_none()
+        && read_plan(&deps.blobs, run_id, end.slice)
+            .await?
+            .is_some_and(|p| p.report_only)
+    {
+        ham_core::session_end::REASON_TEST_REPORT
+    } else {
+        reason
+    };
     let decided_at = dispatcher::items::rfc3339(end.decided_at_ms / 1000);
     let limit_s = if reason == ham_core::session_end::REASON_TIME_LIMIT {
         read_plan(&deps.blobs, run_id, end.slice)
@@ -1768,6 +2077,9 @@ mod d1368fixfix_tests {
             cancel_requested_at: None,
             storage_full: None,
             refused_start: false,
+            pause_s: 0,
+            loop_end: None,
+            start_failure: None,
         }
     }
 

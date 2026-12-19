@@ -189,6 +189,8 @@ async fn i1275_a_later_session_gets_the_line_too() {
         brief: Some("The first slice wrote work.txt.".to_string()),
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     d2.invoke().await;
     let prompts = d2.prompts_received();

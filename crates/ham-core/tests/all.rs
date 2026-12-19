@@ -252,9 +252,21 @@ mod d1304fix_review;
 
 mod d1331fix_lone_dash_prompt;
 
+mod d1350pfix_watch_setting;
+
 mod d1390fix_exit_stalled_help;
 
 mod d135fix_region_notice;
+
+mod d1399fix_continue_carry;
+
+mod d1399fixfix_unknown_words;
+
+mod d1402fix_end_words;
+
+mod d1402fixfix_pause_words;
+
+mod d1402fixfixfix_paused_gap;
 
 mod d21fix_costs_render;
 
@@ -450,7 +462,13 @@ mod i1332_codex_rows;
 
 mod i1332_unavailable_engine_rows;
 
+mod i1350_watch_until;
+
+mod i1354_check_lines;
+
 mod i1355_silence_key;
+mod i1393_message_branch_words;
+mod i616_command_window_key;
 
 mod i1357_read_refusal_bound;
 
@@ -464,6 +482,10 @@ mod i1364_watch_events;
 
 mod i1365_base_pin_option;
 
+mod i1339b_report_session_end;
+
+mod i1400_allow_attached_secrets_option;
+
 mod i1368_session_list;
 
 mod i1369_memory_notices;
@@ -471,6 +493,20 @@ mod i1369_memory_notices;
 mod i1370_nonce_help;
 
 mod i1384_session_loaded_switch_notice;
+
+mod i1399_continue_carry;
+
+mod i1402_lost_sessions;
+
+mod i1396_acting_line;
+
+mod i1413_delivery_line;
+
+mod i16c_context_option;
+
+mod i1423_goal_card_resume;
+
+mod i1437_review_start;
 
 mod i21_costs_render;
 
@@ -494,13 +530,23 @@ mod i567b_tag_option;
 
 mod i577_retry_request;
 
+mod i578_dox_setting;
+
+mod i603_harness_tools_texts;
+
 mod i757_ticket_core;
 
 mod i762_risk_score_record;
 
+mod i763_risk_command;
+
+mod i773_test_account_key;
+
 mod i864_copy_late;
 
 mod i864_list_gap;
+
+mod i864n3_stop_saved;
 
 mod i883_cancel_words;
 
@@ -509,6 +555,8 @@ mod i883_saved_row_read_back;
 mod i892_engine_rows;
 
 mod i897_gpt_windows;
+
+mod i938_disk_stop_notice;
 
 mod i967_no_space_named;
 
@@ -679,3 +727,5 @@ mod utility_builtin;
 mod utility_purposes;
 
 mod utility_seams;
+
+mod i1335_costs_active;

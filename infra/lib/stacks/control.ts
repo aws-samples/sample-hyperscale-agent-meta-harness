@@ -10,11 +10,12 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as assets from "aws-cdk-lib/aws-s3-assets";
 import type { Construct } from "constructs";
 import {
-  ACCOUNT, DEFAULT_ENGINE, DEFAULT_MODEL, ENGINE_POLICY_VERSION, OPENCODE_DEFAULT_MODEL, INFERENCE_REGIONS, names, OPERATOR_PRINCIPALS, REPO_NAMES, type ResearchAlarmSettings, type ResearchProvider, RUN_ENGINE, RUN_ENGINE_SET, type StageConfig,
+  ACCOUNT, CONTROLLER_PRINCIPALS, DEFAULT_ENGINE, DEFAULT_MODEL, ENGINE_POLICY_VERSION, OPENCODE_DEFAULT_MODEL, INFERENCE_REGIONS, names, OPERATOR_PRINCIPALS, REPO_NAMES, type ResearchAlarmSettings, type ResearchProvider, RUN_ENGINE, RUN_ENGINE_SET, type StageConfig,
 } from "../config.ts";
 import type { DataStack } from "./data.ts";
 import type { NetworkStack } from "./network.ts";
 import { RESEARCH_ROUTES, ResearchRoute } from "./research.ts";
+import { TEST_AUTHORITY_LEVEL, TEST_AUTHORITY_VAR } from "../test-authority.ts";
 import type { SecurityStack } from "./security.ts";
 
 /**
@@ -56,6 +57,8 @@ export interface ControlStackProps extends StackProps {
   researchProvider: ResearchProvider;
   /** The settings of the Tavily key alarms, resolved by `buildApp`. */
   researchAlarms: ResearchAlarmSettings;
+  /** Issue 773: the stage's test-account authority, resolved by `buildApp` (lib/test-authority.ts `resolveTestAuthority`). Absent or false: no variable. */
+  testAuthority?: boolean;
 }
 
 export class ControlStack extends Stack {
@@ -183,6 +186,9 @@ export class ControlStack extends Stack {
     if (DEFAULT_MODEL) {
       new CfnOutput(this, "DefaultModel", { value: DEFAULT_MODEL, description: "the stage's own default model (setup.sh reads it to keep it during an update)" });
     }
+    if (CONTROLLER_PRINCIPALS) {
+      new CfnOutput(this, "ControllerPrincipals", { value: CONTROLLER_PRINCIPALS, description: "the stage's controller roles (setup.sh reads them to keep them during an update)" });
+    }
     if (DEFAULT_ENGINE) {
       new CfnOutput(this, "DefaultEngine", { value: DEFAULT_ENGINE, description: "the stage's own default engine (setup.sh reads it to keep it during an update)" });
     }
@@ -206,10 +212,45 @@ export class ControlStack extends Stack {
     // The helper function, by naming convention like the state machine above: the orchestration stack creates it.
     const runSessionFunction = `${p}-run-session`;
     const runSessionFunctionArn = `arn:aws:lambda:${region}:${ACCOUNT}:function:${runSessionFunction}`;
+    // Issue 1336: the repo-gateway that the start check reads a base branch through, by the delivery stack's naming convention (`<prefix>-<name>`,
+    // the ARN the orchestration stack passes the run machine).
+    const repoGatewayFunction = `${p}-repo-gateway`;
+    const repoGatewayFunctionArn = `arn:aws:lambda:${region}:${ACCOUNT}:function:${repoGatewayFunction}`;
     const healthPartitions = {
       "ForAllValues:StringLike": { "dynamodb:LeadingKeys": INFERENCE_REGIONS.map((r) => `HEALTH#${r}#*`) },
     };
     const fnName = `${p}-control-api`;
+    // Issue 54: the role the download links of a run's deliverables and evidence are signed with. The Lambda environment's credentials report
+    // no expiry, so a link signed with them cannot say when it stops working; control-api assumes this role for an hour (the most role chaining
+    // allows), keeps the credentials and names their expiry in the answer (crates/control-api/src/signer.rs). Only the control-api role may
+    // assume it, by the ARN of the role this stack makes below. IAM refuses a trust whose principal role does not exist yet, and an ARN string
+    // orders nothing, so the signer depends on the control-api role (the control-api role names the signer only as a string). Its one read is the presigning grant; control-api reads the same prefixes itself (the head, `ham continue`), so its own role keeps
+    // PresignArtifacts too.
+    const controlRoleArn = `arn:aws:iam::${ACCOUNT}:role/${names.role(cfg, "control-api")}`;
+    const signerRoleName = names.role(cfg, "download-signer");
+    const signerRoleArn = `arn:aws:iam::${ACCOUNT}:role/${signerRoleName}`;
+    const presignArtifacts = { Sid: "PresignArtifacts", Effect: "Allow", Action: ["s3:GetObject"],
+      Resource: [`arn:aws:s3:::${bucket}/runs/*/deliverable/*`, `arn:aws:s3:::${bucket}/runs/*/evidence/*`] };
+    const signer = new iam.CfnRole(this, "DownloadSigner", {
+      roleName: signerRoleName,
+      maxSessionDuration: 3600,
+      assumeRolePolicyDocument: {
+        Version: "2012-10-17",
+        Statement: [{ Effect: "Allow", Principal: { AWS: controlRoleArn }, Action: "sts:AssumeRole" }],
+      },
+      policies: [{
+        policyName: "download-signer",
+        policyDocument: {
+          Version: "2012-10-17",
+          Statement: [
+            presignArtifacts,
+            // The bucket is encrypted with the data key: a GET through a presigned URL decrypts with the signer's permission.
+            { Sid: "DataKeyThroughS3", Effect: "Allow", Action: ["kms:Decrypt"], Resource: security.dataKeyArn,
+              Condition: { StringEquals: { "kms:ViaService": `s3.${region}.amazonaws.com` } } },
+          ],
+        },
+      }],
+    });
     const fnLogs = new logs.CfnLogGroup(this, "ControlApiLogs", { logGroupName: `/aws/lambda/${fnName}`, retentionInDays: cfg.logRetentionDays });
     const role = new iam.CfnRole(this, "ControlApiRole", {
       roleName: names.role(cfg, "control-api"),
@@ -252,12 +293,21 @@ export class ControlStack extends Stack {
             // tag set of the files that are there (GetObjectTagging reads no byte of the file) and gives the waiting tag to the files a stage before
             // issue 1176 took with none. The same keys as UploadRunFiles.
             { Sid: "TagRunUploads", Effect: "Allow", Action: ["s3:GetObjectTagging", "s3:PutObjectTagging"], Resource: `arn:aws:s3:::${bucket}/runs/${RUN_ID}/input/upload/*` },
+            // Protocol 1.90.0 (issue 1393): the on-failure destination of the repo-gateway's asynchronous invoke (crates/control-api/src/stage_failed.rs)
+            // writes the failure text at the bundle key of the message whose branch the gateway could not stage, only where no object is, the
+            // object agentd reads. One key shape: a run id and a message id are ULIDs of 26 characters. GetObject on the same one key: a failure
+            // record delivered again reads the first bytes of the object there (`Blobs::read_prefix`), its own text of an earlier delivery or the
+            // gateway's bundle.
+            { Sid: "FailedStageText", Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject"], Resource: `arn:aws:s3:::${bucket}/runs/${RUN_ID}/input/fetch/m-${RUN_ID}.bundle` },
             // Whether each file is there, with its size, is asked by one listing of that prefix: the route never reads the user's file.
             { Sid: "ListRunUploads", Effect: "Allow", Action: ["s3:ListBucket"], Resource: `arn:aws:s3:::${bucket}`,
               Condition: { StringLike: { "s3:prefix": [`runs/${RUN_ID}/input/upload/`] } } },
-            // A presigned download URL carries this role's permissions; never runs/*/hidden/*.
-            { Sid: "PresignArtifacts", Effect: "Allow", Action: ["s3:GetObject"],
-              Resource: [`arn:aws:s3:::${bucket}/runs/*/deliverable/*`, `arn:aws:s3:::${bucket}/runs/*/evidence/*`] },
+            // A presigned download URL carries the permissions of the role that signs it; never runs/*/hidden/*. The download links of
+            // the deliverables and the evidence are signed by DownloadSigner (issue 54); this role keeps the read for its own reads of them
+            // (the head, `ham continue`) and for a stage whose function names no signer.
+            presignArtifacts,
+            // Issue 54: the one role this role may assume, the signer of the download links.
+            { Sid: "AssumeDownloadSigner", Effect: "Allow", Action: ["sts:AssumeRole"], Resource: signerRoleArn },
             // The transcript route reads the stored conversation of a run its caller owns. The chunks sit in a prefix the
             // worker's engine can also write, so the grant is exactly the direct agent's first-turn transcript prefix: GetObject on its chunk
             // objects, and ListBucket only for a prefix inside it (the route lists with StartAfter; any other prefix is refused). No write,
@@ -320,10 +370,22 @@ export class ControlStack extends Stack {
             // function's role; this role gets no grant on a model. IAM cannot hold an invoke to one op, so the grant is the function, and the
             // adapter sends that op alone (crates/control-api/src/aws.rs, help_prompt_payload). The ARN is unqualified: the adapter names no version.
             { Sid: "HelpPromptThroughRunSession", Effect: "Allow", Action: ["lambda:InvokeFunction"], Resource: runSessionFunctionArn },
+            // Issue 1336 (option A of the issue's design note): POST /v1/direct/runs/check asks whether a base branch exists through the
+            // repo-gateway's read-only operation `base-exists`, which reads the repository under the gateway's own GitPull grant; this role gets
+            // no CodeCommit permission. IAM cannot hold an invoke to one operation, so the grant is the function. The adapter sends
+            // `base-exists` (crates/control-api/src/aws.rs, base_exists_payload) and, for a message that brings in a branch (issue 1393),
+            // `base-exists` for the branch's ref and then `stage-message-branch` asynchronously (stage_message_branch_payload), the same
+            // invoke of the same function. The ARN is unqualified: the adapter names no version.
+            { Sid: "BaseRefThroughRepoGateway", Effect: "Allow", Action: ["lambda:InvokeFunction"], Resource: repoGatewayFunctionArn },
             // A cancel stops the run's execution (named after the run) only for `?discard=true`; there is no child execution to list or
             // stop (SfnExecution::stop_children answers an empty list). Issue 1145: a cancel of a held run stops its hold's execution too.
             { Sid: "CancelRun", Effect: "Allow", Action: ["states:StopExecution"],
               Resource: ["run", "hold"].map((m) => `arn:aws:states:${region}:${ACCOUNT}:execution:${names.stateMachine(cfg, m)}:*`) },
+            // Issue 1420 (the callback pause): a keep-the-work cancel ends the pause a run waits in before a new session, the run
+            // machine's callback task `PauseCheck`, with the named error `RunSessionCancelled` (crates/control-api/src/controls.rs `end_pause`).
+            // SendTaskFailure alone, on the run machine alone: no SendTaskSuccess, no heartbeat, no other machine. It follows worker-api's
+            // `TurnCallbacks`, which grants SendTaskSuccess and SendTaskHeartbeat on the same ARN and which every live session's heartbeat uses.
+            { Sid: "EndPause", Effect: "Allow", Action: ["states:SendTaskFailure"], Resource: runStateMachineArn },
             // The run index. The start and the backfill write the start fields of a run's search item with an UpdateItem that
             // keeps every field already set (the outcome and the end time are run-session's). The item sits under OWNER#<hash of the
             // caller>, outside the run partitions and outside GSI1 (it has no ownerPrincipalArn); reads use the table-wide GetItem and Query.
@@ -405,6 +467,10 @@ export class ControlStack extends Stack {
         TABLE_NAME: names.table(cfg), BUCKET_NAME: bucket, RUN_STATE_MACHINE_ARN: runStateMachineArn,
         // The function that prompt help invokes (crates/control-api/src/main.rs); without the variable the route answers `off`.
         RUN_SESSION_FUNCTION: runSessionFunction,
+        // Issue 54: the role the download links of the deliverables and the evidence are signed with (crates/control-api/src/signer.rs).
+        DOWNLOAD_SIGNER_ROLE_ARN: signerRoleArn,
+        // Issue 1336: the function the start check reads a base branch through (crates/control-api/src/main.rs); without it no base is read.
+        REPO_GATEWAY_FUNCTION: repoGatewayFunction,
         // New Run items record the newest signed engine-policy version under policy routing,
         // the bootstrap version when the table holds none.
         ACCOUNT_ID: ACCOUNT, ENGINE_POLICY_VERSION: String(ENGINE_POLICY_VERSION), ENGINE_ROUTING: cfg.engineRouting,
@@ -416,12 +482,17 @@ export class ControlStack extends Stack {
         ENGINE: RUN_ENGINE, ENGINE_SET: RUN_ENGINE_SET.join(","),
         // /v1/admin/* and TDD-qualification runs: the operator principals.
         OPERATOR_PRINCIPALS,
+        // Issue 1396: the stage's controller roles from the account file, which may use every run route on any run of the stage; absent, none.
+        ...(CONTROLLER_PRINCIPALS ? { CONTROLLER_PRINCIPALS } : {}),
         // The CodeCommit repository names an operator may allow (the stage's rule from the account file; lib/repo-names.ts). The delivery functions get the same list.
         HAMH_REPO_NAMES: REPO_NAMES.join(","),
         // Issue 859, point 4: the limit of the release-label read in milliseconds (HAMH_RELEASE_LABEL_READ_MS, 100 to 5,000); absent, control-api's own 500.
         ...(cfg.releaseLabelReadMs === undefined ? {} : { RELEASE_LABEL_READ_MS: String(cfg.releaseLabelReadMs) }),
         // Issue 1319: the stage's setting HAMH_DELIVERY_WORKFLOW_FILES, only when it is on (crates/control-api/src/direct.rs `workflow_files_from_lookup`); off, the variable is absent.
         ...(cfg.deliveryWorkflowFiles ? { HAMH_DELIVERY_WORKFLOW_FILES: "on" } : {}),
+        // Issue 773: the stage's test-account authority, only when the entry has `testAuthority` on a stage stated as test (lib/test-authority.ts); absent, the
+        // variable is absent and control-api answers a start that asks for it 422 (crates/control-api/src/test_account.rs).
+        ...(props.testAuthority ? { [TEST_AUTHORITY_VAR]: TEST_AUTHORITY_LEVEL } : {}),
         // Issue 1065: the stage's own default model from the account file, which GET /v1/direct/models serves; absent, the list's own default.
         ...(DEFAULT_MODEL ? { HAMH_DEFAULT_MODEL: DEFAULT_MODEL } : {}),
         // Issue 1065: the stage's own default engine from the account file, which GET /v1/direct/models serves as defaultEngine; absent, none.
@@ -435,6 +506,9 @@ export class ControlStack extends Stack {
         METRICS_NAMESPACE: names.metricsNamespace(cfg),
       } },
     });
+    // Issue 54: the principal of the signer's trust exists before the signer, and the signer before the first link is signed.
+    signer.addResourceDependency(role);
+    fn.addResourceDependency(signer);
 
     const v1Policy = {
       Version: "2012-10-17",

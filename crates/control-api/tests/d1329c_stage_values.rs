@@ -202,6 +202,7 @@ impl Fakes {
             metrics: None,
             deployment_prefix: "/hamh/direct".into(),
             helper: None,
+            gateway: None,
         };
         let values = StageValues::with(
             inner,
@@ -226,11 +227,13 @@ fn deps<E: Execution>(w: &World, execution: E) -> TestDeps<'_, E> {
         execution,
         account: "123456789012".into(),
         operators: vec![],
+        controllers: vec![],
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
         workflow_files: false,
+        test_authority: false,
     }
 }
 
@@ -416,6 +419,7 @@ fn adapter(ssm: &StaticReplayClient, sfn: &StaticReplayClient) -> SfnExecution {
         metrics: None,
         deployment_prefix: "/hamh/direct".into(),
         helper: None,
+        gateway: None,
     }
 }
 

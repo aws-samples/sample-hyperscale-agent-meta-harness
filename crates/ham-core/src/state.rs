@@ -447,12 +447,20 @@ pub struct RunView {
     /// copy of a request to end again every few seconds while its process runs on. False without such a word, and again after a
     /// later one.
     pub saved_after_end_asked: bool,
+    /// Issue 864, point N3: the worker's notice that the session in progress was asked to end and that the work as it was then is kept
+    /// (`crate::notice::STOP_WORK_SAVED`; it sets [`RunView::end_asked`] too). It is no notice about trouble with a copy and is not in
+    /// [`RunView::copy_notices`]. `None` without one, after the notice of a request whose copy could not be saved, once the service
+    /// called the session lost and once a later session started.
+    pub end_work_saved: Option<Notice>,
     /// The user's cancel as the service recorded it (its `run.waiting` event of kind `cancel-recorded`; the first one of the
     /// run). It stays on the view; [`RunView::cancel_recorded`] answers it while the run goes on.
     pub cancel: Option<crate::cancel_note::CancelNote>,
     /// Issue 470: the run's one repair attempt after a refusal for secret findings alone, as the service announced it (its `run.waiting`
     /// event of kind `secret-repair`). It changes no status and no label.
     pub secret_repair: Option<crate::secret_repair::SecretRepair>,
+    /// Issue 1413: why the repository part of the run's delivery failed, as its `delivery.ready` event names it (`deliveryProblem`); `None`
+    /// for a run whose pull request opened, a run without one by design and an event from a stage that predates the member.
+    pub delivery_problem: Option<harness_protocol::delivery_problem::DeliveryProblem>,
 }
 
 /// What a run that goes on is missing while no session of it is known to answer. The status stays `active` all the while.
@@ -467,6 +475,10 @@ pub enum SessionGap {
     Silent,
     /// The service called the session lost and starts the session of this number, which has not written its start.
     Awaiting(u32),
+    /// Issue 1420 (the callback pause): the start of a session did not run and the run waits a pause before it starts the
+    /// session of this number: the service's newest word carries `pauseS` and `startFailure`, or the row of the run list carries `pause`.
+    /// No session was lost.
+    Paused(u32),
 }
 
 impl SessionGap {
@@ -477,34 +489,38 @@ impl SessionGap {
             Self::Ending => "session asked to end".to_string(),
             Self::Silent => "session silent".to_string(),
             Self::Awaiting(n) => format!("waiting for session {n}"),
+            Self::Paused(n) => format!("paused before session {n}"),
         }
     }
 
     /// Issue 864: the gap as one word for a reader of `ham runs --json` (`sessionGap.gap`): `cancelling`, `ending`, `silent`,
-    /// `awaiting`.
+    /// `awaiting`, and (issue 1420) `paused`.
     pub fn code(&self) -> &'static str {
         match self {
             Self::Cancelling => "cancelling",
             Self::Ending => "ending",
             Self::Silent => "silent",
             Self::Awaiting(_) => "awaiting",
+            Self::Paused(_) => "paused",
         }
     }
 
     /// Issue 864: the words of the Runs screen's STATUS cell in place of `active`, at most 14 columns: `cancelling`, `session ending`,
-    /// `session silent`, `session lost` (the service called it lost and starts the next one). The note under the table gives the
-    /// whole words ([`SessionGap::words`]).
+    /// `session silent`, `session lost` (the service called it lost and starts the next one), and (issue 1420) `session paused` (a start
+    /// did not run and the run waits before the next one). The note under the table gives the whole words ([`SessionGap::words`]).
     pub fn cell(&self) -> &'static str {
         match self {
             Self::Cancelling => "cancelling",
             Self::Ending => "session ending",
             Self::Silent => "session silent",
             Self::Awaiting(_) => "session lost",
+            Self::Paused(_) => "session paused",
         }
     }
 
     /// Issue 864: the gap a row of the run list says from its own facts, the service's members: a recorded cancel
-    /// (`cancelRequestedAt`) wins over a session the service finds silent (`sessionSilentSince`), as on the run screen. `None` for a
+    /// (`cancelRequestedAt`) wins over a pause the run waits in (`pause`, issue 1420), which wins over a session the service finds silent
+    /// (`sessionSilentSince`), as on the run screen. `None` for a
     /// run that is not `active`, for a run with neither member, and for a time that is no UTC time. The client's clock is not asked.
     /// A row carries no fact of a session the service called lost and whose next one has not started, nor of a session asked to end:
     /// those are in the run's events alone ([`SessionGap::listed`]).
@@ -518,6 +534,12 @@ impl SessionGap {
         };
         if utc(&r.cancel_requested_at) {
             Some(Self::Cancelling)
+        } else if let Some(p) = r
+            .pause
+            .as_ref()
+            .filter(|p| harness_protocol::common::is_utc_timestamp(&p.ends_at))
+        {
+            Some(Self::Paused(p.session))
         } else if utc(&r.session_silent_since) {
             Some(Self::Silent)
         } else {
@@ -552,7 +574,7 @@ impl SessionGap {
         let gap = v.session_gap_at(Some(read))?;
         // The row names a later session than the one the view waits for or watches: the view is behind the list.
         let of_view = match gap {
-            Self::Awaiting(n) => Some(n),
+            Self::Awaiting(n) | Self::Paused(n) => Some(n),
             _ => v.session_now,
         };
         match (r.session, of_view) {
@@ -698,7 +720,16 @@ impl RunView {
             return Some(SessionGap::Cancelling);
         }
         if let Some(next) = self.awaiting_session() {
-            return Some(SessionGap::Awaiting(next));
+            // Issue 1420: a start that never ran is a pause before the next start, never a lost session.
+            let paused = self
+                .lost
+                .last()
+                .is_some_and(|l| l.pause_s.is_some() && l.start_failure.is_some());
+            return Some(if paused {
+                SessionGap::Paused(next)
+            } else {
+                SessionGap::Awaiting(next)
+            });
         }
         if now.is_some_and(|now| self.silence_at(now).is_some()) {
             return Some(SessionGap::Silent);
@@ -729,6 +760,10 @@ impl RunView {
             Some(c) if self.saved_after_end_asked => {
                 crate::saved_copy::after_end_request(c, &self.run_id)
             }
+            // Issue 864, point N3: the worker said that the work at the request is kept; the note names what holds it.
+            copy if self.end_work_saved.is_some() => {
+                crate::saved_copy::work_kept_at_request(copy, self.read_back_in_use(), &self.run_id)
+            }
             copy => crate::saved_copy::before_end_request(
                 copy,
                 &self.run_id,
@@ -739,8 +774,9 @@ impl RunView {
             "The session was asked to end at {}. {copies}",
             crate::saved_copy::utc_minute(at)
         );
-        // Issue 885: the service's read of the stopped session's storage, when it makes one for this run.
-        if self.reads_back {
+        // Issue 885: the service's read of the stopped session's storage, when it makes one for this run. Issue 864, point N3: not after
+        // the worker's word that the work at the request is kept, which a copy or the files the session started from hold.
+        if self.reads_back && self.end_work_saved.is_none() {
             note.push(' ');
             note.push_str(crate::saved_copy::READS_STORAGE_BACK);
         }
@@ -754,15 +790,24 @@ impl RunView {
         Some(note)
     }
 
+    /// Issue 864, point N3: the session whose storage the service read back that the run's newest copy is, when the newest lost session's
+    /// files read back are in use and no later session saved a copy of its own: `ham pull <runId> --snapshot` downloads those files then.
+    /// The card's `Saved` row makes the same choice (`render::final_card`).
+    pub fn read_back_in_use(&self) -> Option<u32> {
+        self.lost
+            .last()
+            .and_then(crate::lost_session::SessionLost::read_back_in_use)
+            .filter(|k| self.saved.as_ref().is_none_or(|c| c.session <= *k))
+    }
+
     /// Issue 864: what the service does next after the run's word that its session was asked to end ([`RunView::end_asked`]), in one
     /// sentence after [`RunView::end_request_note`]: the first notice of a session that stops answering, which comes before the
-    /// notice of a silence ([`crate::lost_session::Silence::sentence`]) and follows its rules with the numbers of the service's rule
-    /// (`SESSION_LOST_AFTER_S`, `MAX_LOST_SLICES`). A recorded cancel starts no new session; a session that would be the last lost one
-    /// in a row ends the run; else a new session starts "when the run has time left", the time the client cannot see. "At the
-    /// latest": the worker's own notice of the end can end the service's wait sooner. `None` without such a word and for a run that
-    /// has ended.
+    /// notice of a silence ([`crate::lost_session::Silence::sentence`]) and follows its rules with the number of the service's rule
+    /// (`SESSION_LOST_AFTER_S`). A recorded cancel starts no new session; else a new session starts "when the run has time left", the
+    /// time the client cannot see, however many sessions were lost in a row (issue 1402: no count ends a run). "At the latest": the
+    /// worker's own notice of the end can end the service's wait sooner. `None` without such a word and for a run that has ended.
     pub fn end_request_next(&self) -> Option<String> {
-        use harness_protocol::direct::{MAX_LOST_SLICES, SESSION_LOST_AFTER_S};
+        use harness_protocol::direct::SESSION_LOST_AFTER_S;
         if self.has_ended() {
             return None;
         }
@@ -771,11 +816,8 @@ impl RunView {
             "The service calls the session lost at the latest when it has received no heartbeat from it for {SESSION_LOST_AFTER_S} \
              seconds"
         );
-        let would = self.lost_in_a_row.saturating_add(1);
         Some(if self.cancel.is_some() {
             format!("{head}; you stopped the run, so no new session starts and the run ends.")
-        } else if would >= MAX_LOST_SLICES {
-            format!("{head}; it would be lost session {would} in a row, so the run would end.")
         } else {
             format!("{head}, and then starts a new session when the run has time left.")
         })
@@ -832,7 +874,7 @@ impl RunView {
 
     /// [`RunView::silence`] at the clock `now` (Unix seconds), for a surface that holds its own clock (the run screen).
     pub fn silence_at(&self, now: i64) -> Option<crate::lost_session::Silence> {
-        use crate::lost_session::{MAX_LOST_SLICES, Silence, notice_after_s};
+        use crate::lost_session::{Silence, notice_after_s};
         if self.has_ended()
             || self.status != Some(GoalStatus::Active)
             || self.phase == Some(GoalPhase::Delivering)
@@ -848,14 +890,12 @@ impl RunView {
         if secs < i64::try_from(notice_after_s(beat_s)).unwrap_or(i64::MAX) {
             return None;
         }
-        // The lost sessions in a row before this one, as the run's events tell them.
-        let would = self.lost_in_a_row.saturating_add(1);
+        // Issue 1402: the notice predicts no end from the count of lost sessions in a row; a new session follows while the run has time.
         Some(Silence {
             since_unix,
             since: since.to_string(),
             secs,
             saved_at: self.saved.as_ref().map(|c| c.at.clone()),
-            would_end: (would >= MAX_LOST_SLICES).then_some(would),
             reads_back: self.reads_back,
             // A run whose cancel is recorded starts no further session.
             cancelled_at: self.cancel.as_ref().map(|c| c.requested_at.clone()),
@@ -1188,8 +1228,10 @@ impl RunState {
             silent: None,
             end_asked: None,
             saved_after_end_asked: false,
+            end_work_saved: None,
             cancel: None,
             secret_repair: None,
+            delivery_problem: None,
         };
         let mut tools = ToolTracker::default();
         for e in self.events.values() {
@@ -1205,7 +1247,11 @@ impl RunState {
             .harness_prompts
             .saturating_add(built.sessions.saturating_sub(1));
         v.restarted = built.restarted;
-        v.goal_brake = crate::goal_card::from_events(self.events.values());
+        v.goal_brake = crate::goal_card::from_events(self.events.values()).map(|mut card| {
+            // Issue 1423: the card's next step follows the status the run ended in.
+            card.run_status = v.status;
+            card
+        });
         v.skills = crate::skills_card::from_events(self.events.values());
         v.engine_config = crate::engine_config_card::from_events(self.events.values());
         v.silent = now.and_then(|now| v.silence_at(now));
@@ -1488,7 +1534,20 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                     .unwrap_or_else(|| e.ts.clone());
                 v.end_asked = Some(sanitize_line(&asked));
                 v.saved_after_end_asked = false;
+                // Issue 864, point N3: this request's copy failed, so an earlier word that the work was kept is no longer the news.
+                v.end_work_saved = None;
             }
+        }
+        // Issue 864, point N3: the worker's word that its session was asked to end and that the work as it was then is kept. It is the
+        // request to end, dated as the notice of a failed stop is, and no notice about trouble with a copy: the copy notices stay as they
+        // are, so a failed copy before it keeps its meaning.
+        if crate::notice::is_stop_work_saved(e) {
+            let asked = str_field(e, "askedAt")
+                .filter(|t| harness_protocol::common::is_utc_timestamp(t))
+                .unwrap_or_else(|| e.ts.clone());
+            v.end_asked = Some(sanitize_line(&asked));
+            v.saved_after_end_asked = false;
+            v.end_work_saved = Some(n.clone());
         }
         v.notices.push(n);
     }
@@ -1521,6 +1580,7 @@ fn fold(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 // So is its word that it was asked to end: the service's word about the session takes its place.
                 v.end_asked = None;
                 v.saved_after_end_asked = false;
+                v.end_work_saved = None;
                 v.lost_in_a_row = lost.lost_in_a_row;
                 // Issue 1368: the lost session's end in the list of sessions.
                 crate::session_end::note_lost(&mut v.session_list, &lost);
@@ -1581,6 +1641,7 @@ fn fold(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
             // A request to end was an earlier session's.
             v.end_asked = None;
             v.saved_after_end_asked = false;
+            v.end_work_saved = None;
             if let Some(t) = harness_protocol::common::parse_utc_unix(&e.ts) {
                 v.session_started_unix = Some(v.session_started_unix.map_or(t, |held| held.max(t)));
             }
@@ -1690,6 +1751,15 @@ fn fold(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
             if v.pr_url.is_none() {
                 v.pr_url = str_field(e, "prUrl").map(|u| sanitize_line(&u));
             }
+            // Issue 1413: why the repository part of the delivery failed; a member this client cannot read is left out. The reason and the
+            // branch are cleaned like every API string, so `ham watch --json` writes them as the card does.
+            v.delivery_problem =
+                typed::<harness_protocol::delivery_problem::DeliveryProblem>(e, "deliveryProblem")
+                    .map(|mut p| {
+                        p.reason = sanitize_line(&p.reason);
+                        p.pushed_branch = p.pushed_branch.as_deref().map(sanitize_line);
+                        p
+                    });
         }
         EventType::RunCompleted => {
             v.completed = true;

@@ -679,17 +679,59 @@ fn unmatched_detail(object: &str) -> String {
 }
 /// Said when a run that requires version records sent none with its end.
 const NOTE_NO_RECORD: &str = "The harness ended the run: the session sent no record of the files it saved at its end. They were not used";
-/// Issue 1286: said in place of [`NOTE_NO_RECORD`] when the turn's error holds the words of a full disk ([`names_full_disk`]). The first
+/// Issue 1286: said in place of [`NOTE_NO_RECORD`] when the turn's error holds the words of a full disk ([`DiskWords::Full`]). The first
 /// sentence is the reason in the label.
 const NOTE_NO_RECORD_DISK: &str = "The harness ended the run: the session sent no record of the files it saved at its end, and its error says the session's disk was full. They were not used";
-/// Issue 1286: added after [`NOTE_NO_RECORD_DISK`] for a run on the microVM, whose checkout sits on about 1 GB of session storage.
+/// Issue 1428: said in place of [`NOTE_NO_RECORD`] when the turn's error says the disk refused writes ([`DiskWords::Refused`]). The first
+/// sentence is the reason in the label.
+const NOTE_NO_RECORD_REFUSED: &str = "The harness ended the run: the session sent no record of the files it saved at its end, and its error says the session's disk refused writes. They were not used";
+/// Issue 1286: added after [`NOTE_NO_RECORD_DISK`] (and, issue 1428, [`NOTE_NO_RECORD_REFUSED`]) for a run on the microVM, whose checkout
+/// sits on about 1 GB of session storage.
 const NOTE_LARGER_DISK: &str = "A microVM session keeps the checkout on about 1 GB of storage; --compute instances has a larger disk.";
 
-/// Issue 1286: whether a turn's error says that the disk had no space left, in the system's words, by the test agentd uses for the error of
-/// a copy (`no space left on device` or `os error 28`, in any letter case).
-fn names_full_disk(error: &str) -> bool {
-    let t = error.to_ascii_lowercase();
-    t.contains("no space left on device") || t.contains("os error 28")
+/// Issues 1286 and 1428: which disk fault a turn's error names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiskWords {
+    /// No space was left: `no space left on device`, `os error 28`, `ENOSPC`, or agentd's titles of a full disk.
+    Full,
+    /// The disk refused writes: `Read-only file system`, `os error 30`, `EROFS`, `Input/output error`, `os error 5`, `EIO`, or agentd's
+    /// titles of a read-only disk and of storage that refused a write.
+    Refused,
+}
+
+/// True when `needle` stands in `haystack` as a whole word: no letter, digit or underscore touches either end (`os error 5` is not in
+/// `os error 50`, and `eio` is not in `eiomap`). The same test as agentd's own for its codes.
+fn has_word(haystack: &str, needle: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    haystack.match_indices(needle).any(|(at, _)| {
+        haystack[..at].chars().next_back().is_none_or(|c| !word(c))
+            && haystack[at + needle.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !word(c))
+    })
+}
+
+/// Issues 1286 and 1428: which disk fault a turn's error names, in any letter case, by agentd's own words (`agentd::direct::disk::signal_of`
+/// and its disk-stop titles). An error that names both is [`DiskWords::Full`], as `signal_of` decides: a mount that is read-only because it
+/// is full is full. `TITLE_ENGINE_FAULT` names no disk and matches nothing here.
+fn disk_words(error: &str) -> Option<DiskWords> {
+    use agentd::direct::disk::{self, Signal};
+    let t = error.to_lowercase();
+    let signal = disk::signal_of(error);
+    let has = |title: &str| t.contains(&title.to_lowercase());
+    // `signal_of` holds the words of issue 1286 (`no space left on device`, `os error 28`), each code as a whole word (not `os error 280`),
+    // and so also reads `TITLE_ENGINE_NO_SPACE`, which holds `no space left on device`.
+    if signal == Some(Signal::NoSpace) || has(disk::TITLE) {
+        return Some(DiskWords::Full);
+    }
+    (signal == Some(Signal::ReadOnly)
+        || t.contains("input/output error")
+        || has_word(&t, "os error 5")
+        || has_word(&t, "eio")
+        || has(disk::TITLE_READ_ONLY)
+        || has(disk::TITLE_STORAGE_REFUSED))
+    .then_some(DiskWords::Refused)
 }
 
 /// A fault of the report's storage is logged with the store's own words (the Lambda log) and told to the run's events in a fixed sentence
@@ -708,6 +750,7 @@ fn report_fault(run_id: &str, step: &str, why: &RunSessionError, note: &'static 
 /// written, a worker object that cannot be read), and then the second answer is a fault note: `finalize` puts it in the detail of
 /// `run.completed`, so a missing grant is visible in the run's events. The checked copy once failed silently in a deployed stage.
 /// The summary is computed here from the steps; a summary the worker wrote is not read.
+#[allow(clippy::too_many_arguments)]
 async fn test_report_summary<B: Blobs>(
     blobs: &B,
     run_id: &str,
@@ -715,15 +758,22 @@ async fn test_report_summary<B: Blobs>(
     head_sha: &str,
     request: &StartDirectRunRequest,
     trust: &Trust,
+    owed_skip: Option<TestReport>,
 ) -> (Option<TestReportSummary>, Option<String>) {
     if request.report_tests == Some(false) {
         return (Some(TestReportSummary::off()), None);
     }
+    // Issue 1339: a session that owed the report and stored none, and got no report session, is delivered with the report of today's
+    // skip, so the detail and the pull request say why the report is missing.
+    let skipped = || owed_skip.as_ref().and_then(|r| serde_json::to_vec(r).ok());
     let key = s3::test_report_key_t(run_id, slice);
     let bytes = match trust {
         Trust::Legacy => match blobs.get(&key).await {
             Ok(Some(bytes)) => bytes,
-            Ok(None) => return (None, None),
+            Ok(None) => match skipped() {
+                Some(b) => b,
+                None => return (None, None),
+            },
             Err(e) => {
                 return (
                     None,
@@ -731,7 +781,11 @@ async fn test_report_summary<B: Blobs>(
                 );
             }
         },
-        Trust::Unattested => return (None, None),
+        // Issue 1339: no record of the report session's objects (it was lost): the engine session's owed report is said as skipped.
+        Trust::Unattested => match skipped() {
+            Some(b) => b,
+            None => return (None, None),
+        },
         Trust::Pinned(p) => {
             match pinned::read(
                 blobs,
@@ -743,7 +797,10 @@ async fn test_report_summary<B: Blobs>(
             .await
             {
                 Ok(Read::Found(bytes)) => bytes,
-                Ok(Read::Absent) => return (None, None),
+                Ok(Read::Absent) => match skipped() {
+                    Some(b) => b,
+                    None => return (None, None),
+                },
                 Ok(Read::Refused(_)) => return (None, Some(NOTE_UNMATCHED.to_string())),
                 Err(e) => {
                     return (
@@ -764,11 +821,15 @@ async fn test_report_summary<B: Blobs>(
         return (None, None);
     }
     let mut report = report.bounded();
-    // A report agentd skipped for lack of time before the run's deadline is said in the run's detail in agentd's own words. `finalize`
-    // begins them with a capital letter when a sentence stands before them in the detail.
+    // A report agentd skipped for lack of time before the session's deadline is said in the run's detail in agentd's own words; so is a
+    // report that a report session ended before it made (review of issue 1339, finding 5). `finalize` begins them with a capital letter
+    // when a sentence stands before them in the detail.
     let skipped = (report.status == TestReportStatus::NotRun
-        && report.reason.as_deref() == Some(REPORT_SKIPPED_NO_TIME))
-    .then(|| REPORT_SKIPPED_NO_TIME.to_string());
+        && report.reason.as_deref().is_some_and(|r| {
+            r == REPORT_SKIPPED_NO_TIME
+                || r.starts_with(crate::report_session::REPORT_SESSION_ENDED)
+        }))
+    .then(|| report.reason.clone().unwrap_or_default());
     let summary = report.summary();
     report.summary = Some(summary.clone());
     let Ok(body) = serde_json::to_vec_pretty(&report) else {
@@ -985,6 +1046,7 @@ fn evidence(
             engine: request.engine.filter(|e| *e != Engine::DEFAULT),
             // What the engine was told about the delivery is the worker's record; a run with no summary has none.
             delivery_note: None,
+            placed_attachments: Vec::new(),
         },
     }
 }
@@ -1097,13 +1159,56 @@ where
     // (`slices::older_worker_refused`). No repair session ran, so the run is delivered as it was before the attempt: the decision the attempt set
     // aside comes back (written once, so a retry finds the same), and the plan is of the slice before the repair, with the trust of that decision.
     let older = match session.failure.as_ref() {
+        // Issue 1339: a report session refused the same way is delivered by the path of the report session below (the engine session's
+        // work and the skip sentence), not by this one, which brings back the decision a repair set aside.
         Some(f) if turn.is_none() && cancel_at.is_none() && slice > 1 => {
             let plan = slices::read_plan(&deps.blobs, run_id, slice).await?;
-            slices::older_worker_refused(deps, run_id, slice, f, plan.as_ref())
-                .await?
-                .is_some()
+            !plan.as_ref().is_some_and(|p| p.report_only)
+                && slices::older_worker_refused(deps, run_id, slice, f, plan.as_ref())
+                    .await?
+                    .is_some()
         }
         _ => false,
+    };
+    // Review of issue 1402 (finding 1): a start refused before any invoke (`slices::never_invoked_refusal`) ends the run as the refusal of
+    // issue 1206 does, with its own words; the run delivers what the loop left (the work the refused slice was to restore). The stored
+    // decision of `next-slice` says so (`refusedStart`), so a plan after a `next-slice` that failed keeps the end of a lost session. The
+    // refusal of an older worker above keeps its own path.
+    let refused = match (refused, session.failure.as_ref()) {
+        (Some(r), _) => Some(r),
+        (None, Some(f)) if !older && turn.is_none() && cancel_at.is_none() => {
+            let decided = slices::read_end(&deps.blobs, run_id, slice)
+                .await?
+                .is_some_and(|e| e.refused_start);
+            let plan = slices::read_plan(&deps.blobs, run_id, slice).await?;
+            if decided {
+                slices::never_invoked_refusal(deps, run_id, slice, f, plan.as_ref()).await?
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    // Issue 1420 (the review of the fix of issue 1402, finding 3): whether a session of the run ran before the slice whose start was
+    // refused: an earlier slice whose Turn item says that it was invoked. Only then did the engine start; a run whose earlier starts
+    // never ran (throttled, paused) is a start that failed before the prompt, whatever the slice's number.
+    let ran_before = match refused.as_ref() {
+        Some(_) => {
+            let mut ran = false;
+            for k in 1..slice {
+                if deps
+                    .store
+                    .get_turn(run_id, DIRECT_AGENT_ID, k)
+                    .await?
+                    .is_some_and(|t| t.invoked_at.is_some())
+                {
+                    ran = true;
+                    break;
+                }
+            }
+            ran
+        }
+        None => false,
     };
     let (slice, trust) = if older {
         if let Some(bytes) = deps
@@ -1129,6 +1234,31 @@ where
     } else {
         (slice, trust)
     };
+    // Issue 1339: the run's last session is the report session. The run delivers the work, the outcome, the label and the summary of the
+    // engine session before it, read with the version records of that session's turn-complete (kept in the decision); the clean-checkout
+    // test report is the report session's, of the same head. The last slice stays the one `finalize` and the session count read.
+    let last_slice = slice;
+    let report_trust = trust.clone();
+    // Review of issue 1339 (finding 5): the turn-complete of the report session, when the last session is one that ran (its Turn item
+    // was invoked): a report it left none of is said with its end reason, not as a skip for time.
+    let mut report_session_turn: Option<Option<TurnCompleteRequest>> = None;
+    let (slice, turn, trust) =
+        match crate::report_session::delivered(&deps.blobs, run_id, slice).await? {
+            Some(d) => {
+                let invoked = deps
+                    .store
+                    .get_turn(run_id, DIRECT_AGENT_ID, slice)
+                    .await?
+                    .is_some_and(|t| t.invoked_at.is_some());
+                if invoked {
+                    report_session_turn = Some(turn.clone());
+                }
+                let trust = pinned::trust_of(&deps.store, run_id, d.engine_turn.as_ref()).await?;
+                (d.engine_slice, d.engine_turn, trust)
+            }
+            None => (slice, turn, trust),
+        };
+    let report_slice = last_slice;
 
     // The decision is made once and written once: a retry (or a second attempt that raced this one) returns the stored
     // head, outcome, label and time, whatever the session wrote to the bucket in between.
@@ -1190,12 +1320,17 @@ where
             // The head: the final bundle, else the copy the service read back from this slice's storage when next-slice chose it,
             // else the last snapshot, else (a slice after the first that left nothing of its own) the work it restored from an earlier
             // slice: the read-back copy its plan named, or the bundle or snapshot. `read_back` says that the work is a copy read back.
+            // Issue 864: the session whose read-back copy this choice skipped because its object was written over after the read's check.
+            let mut written_over: Option<u32> = None;
             let (head_sha, head_source, snapshot_at, source_key, read_back) = if refusal.is_some() {
                 (None, None, None, None, false)
             } else {
                 match found {
                     Some(sha) => (Some(sha), Some(HeadSource::Final), None, None, false),
-                    None => match read_back_head(&deps.blobs, run_id, slice).await? {
+                    None => match noted(
+                        read_back_pick(&deps.blobs, run_id, slice).await?,
+                        &mut written_over,
+                    ) {
                         Some(r) => (
                             Some(r.head),
                             Some(HeadSource::Snapshot),
@@ -1211,7 +1346,15 @@ where
                                 None,
                                 false,
                             ),
-                            None => match restored_read_back(&deps.blobs, run_id, slice).await? {
+                            None => match restored_or_went_on_from(
+                                &deps.blobs,
+                                run_id,
+                                slice,
+                                run.recovered_copy.as_deref().map(|c| c.session),
+                                &mut written_over,
+                            )
+                            .await?
+                            {
                                 Some(r) => (
                                     Some(r.head),
                                     Some(HeadSource::Snapshot),
@@ -1256,6 +1399,18 @@ where
             let mut unanswered_cancel = false;
             let (outcome, detail) = match (&summary, refusal) {
                 (_, Some(object)) => (DirectOutcome::StoppedOther, Some(unmatched_detail(object))),
+                // Review of the fix of issue 1402 (finding B): the start of a later session was refused after an earlier one ran. The
+                // engine did start, so this is no start that failed before the prompt: the harness ended the run, and its label names
+                // the session whose start was refused, in the refusal's own words. Issue 1420: "an earlier one ran" is a record of an
+                // invoked slice, never the slice's number alone.
+                (None, None) if refused.is_some() && ran_before => (
+                    DirectOutcome::StoppedOther,
+                    refused.as_deref().map(|r| {
+                        cut(&format!(
+                            "{HARNESS_STOP_PREFIX} the start of session {slice} was refused. {r}"
+                        ))
+                    }),
+                ),
                 // Issue 1206: a start refused for its machine: no session ran, so the outcome is the one of a start that failed
                 // before the prompt, in the refusal's own words.
                 (None, None) if refused.is_some() => (
@@ -1274,12 +1429,17 @@ where
                 (Some(s), None) => (s.outcome, s.detail.clone()),
                 // The session ended with a turn-complete, but a run that requires version records got none: its files are not the harness's.
                 // Issue 1286: when the turn's error names a full disk, the first sentence says so, and a microVM run is told of the larger disk.
+                // Issue 1428: a disk that refused writes (read-only, I/O error) is named the same way in its own words.
                 (None, None) if turn.is_some() && trust == Trust::Unattested => {
                     let disk = turn
                         .as_ref()
                         .and_then(|t| t.error.as_deref())
-                        .is_some_and(names_full_disk);
-                    let detail = if disk {
+                        .and_then(disk_words)
+                        .map(|w| match w {
+                            DiskWords::Full => NOTE_NO_RECORD_DISK,
+                            DiskWords::Refused => NOTE_NO_RECORD_REFUSED,
+                        });
+                    let detail = if let Some(head) = disk {
                         let microvm = deps
                             .store
                             .get_agent(run_id, DIRECT_AGENT_ID)
@@ -1289,9 +1449,9 @@ where
                                     == Some(crate::compute::Compute::Microvm)
                             });
                         if microvm {
-                            format!("{NOTE_NO_RECORD_DISK}. {NOTE_LARGER_DISK}")
+                            format!("{head}. {NOTE_LARGER_DISK}")
                         } else {
-                            NOTE_NO_RECORD_DISK.to_string()
+                            head.to_string()
                         }
                     } else {
                         NOTE_NO_RECORD.to_string()
@@ -1313,15 +1473,39 @@ where
             };
             // A delivery from a snapshot says so in the detail, which the card, `run.completed` and EVIDENCE.md carry.
             let detail = match head_source {
-                // A copy read back is not worded as a saved snapshot.
-                Some(HeadSource::Snapshot) if read_back => Some(with_snapshot_sentence(
-                    detail.as_deref(),
-                    READ_BACK_SENTENCE,
-                )),
-                Some(HeadSource::Snapshot) => Some(with_snapshot_sentence(
-                    detail.as_deref(),
-                    &snapshot_sentence(snapshot_at.as_deref()),
-                )),
+                // A copy read back is not worded as a saved snapshot. Issue 864: when the read-back copy of the ending session
+                // was skipped because its object was written over, and the files delivered were read back from an earlier session, the
+                // detail says both, before the sentence of a copy read back.
+                Some(HeadSource::Snapshot) if read_back => {
+                    let from = source_key.as_deref().and_then(|key| {
+                        (1..=slice).find(|k| s3::recovery_bundle_key(run_id, *k) == key)
+                    });
+                    let sentence = match written_over.zip(from) {
+                        Some((n, m)) => format!(
+                            "{} {READ_BACK_SENTENCE}",
+                            written_over_read_back_sentence(n, m)
+                        ),
+                        None => READ_BACK_SENTENCE.to_string(),
+                    };
+                    Some(with_snapshot_sentence(detail.as_deref(), &sentence))
+                }
+                Some(HeadSource::Snapshot) => {
+                    let sentence = snapshot_sentence(snapshot_at.as_deref());
+                    // Issue 864: a read-back copy that was skipped because its object was written over is said, before what was delivered.
+                    let sentence = match written_over {
+                        Some(n) => format!("{} {sentence}", written_over_sentence(n)),
+                        None => sentence,
+                    };
+                    Some(with_snapshot_sentence(detail.as_deref(), &sentence))
+                }
+                // Issue 864: nothing is delivered, and the one copy there was is a read-back copy written over after its check.
+                None => match written_over {
+                    Some(n) => Some(with_snapshot_sentence(
+                        detail.as_deref(),
+                        &written_over_nothing_sentence(run_id, n),
+                    )),
+                    None => detail,
+                },
                 _ => detail,
             };
             // Issue 470 review, finding 7: the session of the repair attempt was told only to remove what the scan flagged; its outcome
@@ -1407,13 +1591,13 @@ where
     // The sessions that were invoked. A slice whose start was refused never ran and is not counted.
     let sessions = if deps
         .store
-        .get_turn(run_id, DIRECT_AGENT_ID, slice)
+        .get_turn(run_id, DIRECT_AGENT_ID, last_slice)
         .await?
         .is_some_and(|t| t.invoked_at.is_some())
     {
-        slice
+        last_slice
     } else {
-        slice.saturating_sub(1)
+        last_slice.saturating_sub(1)
     };
 
     // Issue 1286: the typed fact of a session that ended with a turn-complete and no record of its end-of-run files, on a run that requires
@@ -1456,7 +1640,7 @@ where
             no_pr_reason: None,
             report_note: None,
             planned_at_ms,
-            slice,
+            slice: last_slice,
             end_reason,
             // No head is delivered, so no count describes what the user receives.
             goal_stop: None,
@@ -1467,6 +1651,40 @@ where
         });
     };
 
+    let source_bundle = match (head_source, source_key) {
+        (_, Some(key)) => key,
+        (HeadSource::Final, None) => s3::bundle_key_t(run_id, slice),
+        (HeadSource::Snapshot, None) => s3::snapshot_bundle_key_t(run_id, slice),
+    };
+    // The pin of the final bundle: the validator is told it below, and the artifact-ready event names it.
+    let bundle_pin = match (&trust, head_source) {
+        (Trust::Pinned(p), HeadSource::Final) => p.bundle.as_ref(),
+        _ => None,
+    };
+    // Issue 1350: the head that is delivered is stored. One harness event, before the run is delivering, so a coordinator can start its own
+    // checks of the head while the run's delivery goes on; it is no delivery, and the validator can still refuse it.
+    let ready = ham_core::artifact_ready::ArtifactReady {
+        kind: ham_core::artifact_ready::KIND.to_string(),
+        session: slice,
+        head_sha: head_sha.clone(),
+        source: match head_source {
+            HeadSource::Final => ham_core::artifact_ready::SOURCE_FINAL,
+            HeadSource::Snapshot => ham_core::artifact_ready::SOURCE_SNAPSHOT,
+        }
+        .to_string(),
+        object: source_bundle.clone(),
+        sha256: bundle_pin.map(|p| p.sha256.clone()),
+        version_id: bundle_pin.and_then(|p| p.version_id.clone()),
+    };
+    deps.store
+        .put_event(&events::artifact_ready(
+            run_id,
+            planned_at_ms,
+            slice,
+            &ready,
+        ))
+        .await?;
+
     // From here the machine delivers.
     deps.store
         .set_run_phase(run_id, GoalPhase::Delivering)
@@ -1474,12 +1692,6 @@ where
     deps.store
         .put_event(&events::goal_delivering(run_id, planned_at_ms))
         .await?;
-
-    let source_bundle = match (head_source, source_key) {
-        (_, Some(key)) => key,
-        (HeadSource::Final, None) => s3::bundle_key_t(run_id, slice),
-        (HeadSource::Snapshot, None) => s3::snapshot_bundle_key_t(run_id, slice),
-    };
     let mut validate = json!({
         "runId": run_id, "headSha": head_sha, "allowedGlobs": ["**", "!.git/**"],
         "sourceBundleUri": s3::uri(bucket, &source_bundle),
@@ -1509,10 +1721,7 @@ where
         validate["workflowFiles"] = json!(true);
     }
     // The validator reads the version agentd recorded for the bundle and checks its digest, not the object at the key.
-    if head_source == HeadSource::Final
-        && let Trust::Pinned(p) = &trust
-        && let Some(pin) = &p.bundle
-    {
+    if let Some(pin) = bundle_pin {
         validate["sourceBundleSha256"] = json!(pin.sha256);
         if let Some(v) = &pin.version_id {
             validate["sourceBundleVersionId"] = json!(v);
@@ -1578,8 +1787,27 @@ where
         .take()
         .map(|m| message_preview(&m, room_before, STATE_PREVIEW_NOTE));
     // The clean-checkout test report: a summary beside the label, never a part of it.
-    let (test_report, report_note) =
-        test_report_summary(&deps.blobs, run_id, slice, &head_sha, &request, &trust).await;
+    // Issue 1339: the report is the report session's when one ran; a session that owed the report and got no report session (the user's
+    // cancel, the run's own time, an image that does not read the member) is delivered with today's sentence. `turn` is the engine
+    // session's turn-complete. Review finding 5: a report session that ran and left no report of its own (it refused its head, was lost,
+    // or stored none) is delivered with a reason that names its end, never as a skip for time.
+    // A report session the user's recorded cancel ended keeps today's sentence (lead ruling 5: it stays for the time and the cancel).
+    let owed_skip = match &report_session_turn {
+        Some(rt) if cancel_at.is_none() => {
+            crate::report_session::not_made_report(run_id, &head_sha, turn.as_ref(), rt.as_ref())
+        }
+        _ => crate::report_session::skipped_report(run_id, &head_sha, turn.as_ref()),
+    };
+    let (test_report, report_note) = test_report_summary(
+        &deps.blobs,
+        run_id,
+        report_slice,
+        &head_sha,
+        &request,
+        &report_trust,
+        owed_skip,
+    )
+    .await;
     ev.test_report = test_report;
     let report_sentence = ev
         .test_report
@@ -1807,7 +2035,7 @@ where
         no_pr_reason,
         report_note,
         planned_at_ms,
-        slice,
+        slice: last_slice,
         end_reason,
         goal_stop,
         rounds_clause,
@@ -1916,53 +2144,290 @@ async fn source_base<B: Blobs>(blobs: &B, source: &str) -> Res<Option<String>> {
         .map(str::to_string))
 }
 
+/// Issue 864: what is at the key of a read-back copy now, measured against the S3 version the read checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AtKey {
+    /// The copy the read checked: the current version is the one named, or no version is named and an object is there ([`copy_at_key`]);
+    /// [`copy_intact`] also needs, with no version named, an object whose header still names the copy's commit.
+    Checked,
+    /// Another object is current at the key: a version is named and the current object is not that version, or ([`copy_intact`]) no
+    /// version is named and the object's header names another commit or none.
+    WrittenOver,
+    /// No object at the key.
+    Gone,
+}
+
+/// Issue 864: [`AtKey`] for `key`. With a `version_id` the current object is read by HEAD (`head_version(key, None)`) and must be
+/// that version; with none, an object at the key is the copy (the rule before versions were stored).
+pub(crate) async fn copy_at_key<B: Blobs>(
+    blobs: &B,
+    key: &str,
+    version_id: Option<&str>,
+) -> Res<AtKey> {
+    Ok(match version_id {
+        Some(version) => match blobs.head_version(key, None).await? {
+            None => AtKey::Gone,
+            Some(facts) if facts.version_id.as_deref() == Some(version) => AtKey::Checked,
+            Some(_) => AtKey::WrittenOver,
+        },
+        None if blobs.exists(key).await? => AtKey::Checked,
+        None => AtKey::Gone,
+    })
+}
+
+/// Issue 864: the one integrity rule for the read-back copy the service chose, which the delivery
+/// ([`restored_or_went_on_from`]) and the blocked reason (`finalize::read_back_intact`) both apply. [`copy_at_key`]; with no
+/// `version_id`, the object's header must also name `head`: an object whose header names another commit or none is not that copy
+/// ([`AtKey::WrittenOver`]), and one that is gone by the time its header is read is [`AtKey::Gone`].
+pub(crate) async fn copy_intact<B: Blobs>(
+    blobs: &B,
+    key: &str,
+    version_id: Option<&str>,
+    head: &str,
+) -> Res<AtKey> {
+    let at = copy_at_key(blobs, key, version_id).await?;
+    if at != AtKey::Checked || version_id.is_some() {
+        return Ok(at);
+    }
+    let header = blobs
+        .get_prefix(key, ham_core::snapshot::HEADER_BYTES)
+        .await?;
+    Ok(
+        header.map_or(AtKey::Gone, |h| match ham_core::snapshot::bundle_head(&h) {
+            Ok(named) if named == head => AtKey::Checked,
+            _ => AtKey::WrittenOver,
+        }),
+    )
+}
+
+/// Issue 864: what a delivery finds of a read-back copy it would take: the copy, a copy whose object was written over after the read
+/// checked it (with the session whose storage was read), or nothing to take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReadBackPick {
+    Use(slices::PlanRecovery),
+    WrittenOver(u32),
+    Absent,
+}
+
+impl ReadBackPick {
+    fn from_at_key(at: AtKey, copy: slices::PlanRecovery, session: Option<u32>) -> Self {
+        match (at, session) {
+            (AtKey::Checked, _) => Self::Use(copy),
+            (AtKey::WrittenOver, Some(n)) => Self::WrittenOver(n),
+            (AtKey::WrittenOver, None) | (AtKey::Gone, _) => Self::Absent,
+        }
+    }
+
+    fn used(self) -> Option<slices::PlanRecovery> {
+        match self {
+            Self::Use(copy) => Some(copy),
+            Self::WrittenOver(_) | Self::Absent => None,
+        }
+    }
+}
+
+/// [`ReadBackPick::used`], noting in `skipped` the first session whose copy was skipped because its object was written over.
+fn noted(pick: ReadBackPick, skipped: &mut Option<u32>) -> Option<slices::PlanRecovery> {
+    if let ReadBackPick::WrittenOver(n) = pick {
+        skipped.get_or_insert(n);
+    }
+    pick.used()
+}
+
+/// Issue 864: the sentence of a delivery detail when the read-back copy of session `n` was skipped because its object was written over.
+pub(crate) fn written_over_sentence(n: u32) -> String {
+    format!(
+        "The read-back copy of session {n} was written over after its check, so the run's saved copy was delivered."
+    )
+}
+
+/// Issue 864: [`written_over_sentence`] when the work delivered in its place is the files read back from the storage of session `m`.
+pub(crate) fn written_over_read_back_sentence(n: u32, m: u32) -> String {
+    format!(
+        "The read-back copy of session {n} was written over after its check, so the files read back from session {m} were delivered."
+    )
+}
+
+/// Issue 864: [`written_over_sentence`] when no other copy is there to deliver. The object at the key is not removed:
+/// `ham pull --read-back <n>` downloads it as it is now.
+pub(crate) fn written_over_nothing_sentence(run_id: &str, n: u32) -> String {
+    format!(
+        "The read-back copy of session {n} was written over after its check, and no other copy is there to deliver, so nothing was delivered; \
+         `ham pull {run_id} --read-back {n}` downloads the object that is there now."
+    )
+}
+
 /// The copy the service read back from the storage of slice `slice`, when `next-slice` chose to go on from it (the end record
 /// says `used`) and the object is still in the bucket. A copy that is missing at delivery is no refusal: the delivery takes what it
-/// would have taken without it.
+/// would have taken without it. Issue 864: the copy also takes the S3 version the read checked (`CopyFacts.version_id` of the result
+/// record) and is used only while that version is current at the key, or, with none, while the object's header names its commit
+/// ([`copy_intact`]).
 pub(crate) async fn read_back_head<B: Blobs>(
     blobs: &B,
     run_id: &str,
     slice: u32,
 ) -> Res<Option<slices::PlanRecovery>> {
+    Ok(read_back_pick(blobs, run_id, slice).await?.used())
+}
+
+/// [`read_back_head`], saying whether a copy was skipped because its object was written over.
+pub(crate) async fn read_back_pick<B: Blobs>(
+    blobs: &B,
+    run_id: &str,
+    slice: u32,
+) -> Res<ReadBackPick> {
     let Some(decision) = slices::read_end(blobs, run_id, slice)
         .await?
         .and_then(|end| end.recovery)
         .filter(|d| d.used)
     else {
-        return Ok(None);
+        return Ok(ReadBackPick::Absent);
     };
     let (Some(key), Some(head)) = (decision.key, decision.head) else {
-        return Ok(None);
+        return Ok(ReadBackPick::Absent);
     };
-    if !sha_ok(&head) || !blobs.exists(&key).await? {
-        return Ok(None);
+    if !sha_ok(&head) {
+        return Ok(ReadBackPick::Absent);
     }
-    Ok(Some(slices::PlanRecovery { key, head }))
+    let version_id = crate::recover::read_result(blobs, run_id, slice)
+        .await?
+        .and_then(|r| r.copy)
+        .filter(|c| c.key == key)
+        .and_then(|c| c.version_id);
+    // Review of the sixth follow-up: the rule of the chosen copy ([`copy_intact`]): with no version, the header must name the commit
+    // the read checked, so an object written over with another commit is not delivered as this copy.
+    let at = copy_intact(blobs, &key, version_id.as_deref(), &head).await?;
+    let copy = slices::PlanRecovery {
+        key,
+        head,
+        version_id,
+    };
+    Ok(ReadBackPick::from_at_key(at, copy, Some(slice)))
 }
 
 /// The read-back copy slice `slice` restored, when that is all there is to deliver: its plan names one, the slice worked on it
-/// (it did not end as a start that failed on that copy) and the object is still there. Otherwise the delivery takes the saved copy the
-/// plan names ([`restored_head`]).
-pub(crate) async fn restored_read_back<B: Blobs>(
+/// (it did not end as a start that failed on that copy) and the object is still there, or the reason it is not taken (written over, or
+/// absent). Otherwise the delivery takes the saved copy the plan names ([`restored_head`]).
+pub(crate) async fn restored_read_back_pick<B: Blobs>(
     blobs: &B,
     run_id: &str,
     slice: u32,
-) -> Res<Option<slices::PlanRecovery>> {
+) -> Res<ReadBackPick> {
     let Some(named) = slices::read_plan(blobs, run_id, slice)
         .await?
         .and_then(|plan| plan.recovery)
     else {
-        return Ok(None);
+        return Ok(ReadBackPick::Absent);
     };
     let never_worked = slices::read_end(blobs, run_id, slice)
         .await?
         .is_some_and(|end| {
             end.lost_cause.as_deref() == Some(ham_core::lost_session::CAUSE_RESTORE_FAILED)
         });
-    if never_worked || !sha_ok(&named.head) || !blobs.exists(&named.key).await? {
-        return Ok(None);
+    if never_worked || !sha_ok(&named.head) {
+        return Ok(ReadBackPick::Absent);
     }
-    Ok(Some(named))
+    // Issue 864: a plan that names the version the read checked delivers the copy only while the object at the key is still that
+    // version (a start refused for a replaced object and then cancelled ends without the cause that says so). Without a version, as before.
+    let at = copy_at_key(blobs, &named.key, named.version_id.as_deref()).await?;
+    let session = (1..=slice)
+        .rev()
+        .find(|k| s3::recovery_bundle_key(run_id, *k) == named.key);
+    Ok(ReadBackPick::from_at_key(at, named, session))
+}
+
+/// Issue 864: the read-back copy the run went on from when the copy the service chose (the Run item's `recoveredCopy`,
+/// of session `chosen`) was written over or is gone: the copy the chosen session's own plan names, by [`restored_read_back_pick`] (with
+/// a version named, it must still be current), with the session `m` whose storage it was read from, while no session after `m` up to
+/// `newest` saved a copy of its own. The blocked reason (`finalize::newest_copy_read_back`) and the delivery both take it, so the
+/// reason names what the delivery delivers.
+pub(crate) async fn went_on_from<B: Blobs>(
+    blobs: &B,
+    run_id: &str,
+    chosen: u32,
+    newest: u32,
+) -> Res<Option<(u32, slices::PlanRecovery)>> {
+    let ReadBackPick::Use(named) = restored_read_back_pick(blobs, run_id, chosen).await? else {
+        return Ok(None);
+    };
+    let Some(m) = (1..chosen)
+        .rev()
+        .find(|k| s3::recovery_bundle_key(run_id, *k) == named.key)
+    else {
+        return Ok(None);
+    };
+    for later in m.saturating_add(1)..=newest {
+        if blobs
+            .exists(&s3::snapshot_bundle_key_t(run_id, later))
+            .await?
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some((m, named)))
+}
+
+/// [`restored_read_back_pick`] for the ending slice `slice`; when the copy its plan names is the one the service chose (the Run item's
+/// `recoveredCopy`, of session `chosen`) and that copy was written over or is gone, the copy the run went on from ([`went_on_from`]),
+/// so the delivery takes what the blocked reason names. A plan that names an earlier session's copy keeps its rule.
+///
+/// Issue 864: the chosen copy is judged by [`copy_intact`], the rule of the blocked reason: with no version stored, its
+/// header must still name the plan's commit before it is used. A chosen copy that fails it is not used, and the delivery takes
+/// [`went_on_from`]. So does a slice whose start failed on the chosen copy (`restore-failed`, which [`restored_read_back_pick`] never
+/// takes); a copy written over is noted in `skipped` on that path too, so the detail says so as on every other path.
+async fn restored_or_went_on_from<B: Blobs>(
+    blobs: &B,
+    run_id: &str,
+    slice: u32,
+    chosen: Option<u32>,
+    skipped: &mut Option<u32>,
+) -> Res<Option<slices::PlanRecovery>> {
+    let chosen_key = chosen.map(|c| s3::recovery_bundle_key(run_id, c));
+    let pick = match restored_read_back_pick(blobs, run_id, slice).await? {
+        ReadBackPick::Use(copy)
+            if copy.version_id.is_none() && chosen_key.as_deref() == Some(copy.key.as_str()) =>
+        {
+            let at = copy_intact(blobs, &copy.key, None, &copy.head).await?;
+            ReadBackPick::from_at_key(at, copy, chosen)
+        }
+        pick => pick,
+    };
+    if let Some(copy) = noted(pick, skipped) {
+        return Ok(Some(copy));
+    }
+    let (Some(chosen), Some(chosen_key)) = (chosen, chosen_key) else {
+        return Ok(None);
+    };
+    let Some(named) = slices::read_plan(blobs, run_id, slice)
+        .await?
+        .and_then(|plan| plan.recovery)
+        .filter(|r| r.key == chosen_key)
+    else {
+        return Ok(None);
+    };
+    match copy_intact(blobs, &named.key, named.version_id.as_deref(), &named.head).await? {
+        AtKey::Checked => return Ok(None),
+        AtKey::WrittenOver => {
+            skipped.get_or_insert(chosen);
+        }
+        AtKey::Gone => {}
+    }
+    Ok(went_on_from(blobs, run_id, chosen, slice)
+        .await?
+        .map(|(_, copy)| copy))
+}
+
+/// Issue 864 (R1): the read-back copy the delivery takes for the ending slice `slice` when no copy of its own storage and no snapshot of
+/// its own are there: [`restored_or_went_on_from`] with the session of the Run item's `recoveredCopy`, the delivery's own chooser.
+/// `slices::announce_lost` calls it, so the event's `readBackSession` names what the delivery delivers.
+pub(crate) async fn delivered_read_back<B: Blobs>(
+    blobs: &B,
+    run_id: &str,
+    slice: u32,
+    recovered_copy: Option<u32>,
+) -> Res<Option<slices::PlanRecovery>> {
+    let mut skipped = None;
+    restored_or_went_on_from(blobs, run_id, slice, recovered_copy, &mut skipped).await
 }
 
 /// The work slice `slice` restored, when that is all there is to deliver: the bundle or snapshot of an earlier slice that its plan names, if it

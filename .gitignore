@@ -18,3 +18,5 @@ credentials*
 
 # insta writes a pending snapshot beside the accepted one whenever a test runs with different metadata; never tracked.
 *.snap.new
+
+/security/internal-terms.local.json

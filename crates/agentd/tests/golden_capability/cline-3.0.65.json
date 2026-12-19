@@ -34,7 +34,9 @@
   "harness": {
     "controls": [
       "message.next",
-      "message.now"
+      "message.now",
+      "message.fetch-branch",
+      "message.check"
     ],
     "features": [
       "transcript.v1"

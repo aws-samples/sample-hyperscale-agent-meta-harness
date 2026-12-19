@@ -392,7 +392,7 @@ fn the_screens_in_the_golden_snapshots_carry_none() {
 }
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
     config: PathBuf,
     state: PathBuf,
     cache: PathBuf,

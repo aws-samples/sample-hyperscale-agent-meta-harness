@@ -1,7 +1,8 @@
 //! The card of a goal-loop brake on the run screen: when agentd's goal module ended the run by
 //! one of its stopping rules, the run view carries a [`ham_core::goal_card::GoalBrakeCard`] and the chat view shows it as an `alert` card (the
 //! "needs input" style), after the question card. The words are `ham_core`'s: which rule, how far the loop got, Cline's own `BLOCKED:` line,
-//! and the `ham continue` command. No line says the work was verified, tested, gated or evaluated.
+//! `ham resume <runId>` for a stalled or paused run (`ham continue` with the same `--attach` for one started with uploads) and the
+//! `ham continue` command. No line says the work was verified, tested, gated or evaluated.
 
 use super::chat::Card;
 use ham_core::state::RunView;

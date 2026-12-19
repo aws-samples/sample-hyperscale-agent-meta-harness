@@ -115,6 +115,7 @@ fn pulled(run: &str) -> Pulled {
         url: DownloadUrlResponse {
             url: format!("https://b.s3.us-west-2.amazonaws.com/runs/{run}/deliverable/{name}"),
             expires_at: "2026-10-14T20:15:00Z".into(),
+            credential_expires_at: None,
         },
         ranges: vec![(0, 2047)],
         resumed_from: 0,

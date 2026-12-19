@@ -173,7 +173,7 @@ fn source_repo_of(root: &Path, src: &Source<'_>) -> (PathBuf, String) {
 }
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
     downloads: PathBuf,
     record: PathBuf,
 }
@@ -1785,6 +1785,8 @@ struct Driven {
     source: String,
     newest: String,
     sha: String,
+    /// The scratch home of the source repository, removed when the update is done with (issue 1415).
+    _src: support::Scratch,
 }
 
 impl Driven {
@@ -1816,6 +1818,7 @@ impl Driven {
             bin,
             newest,
             sha,
+            _src: root,
         }
     }
 
@@ -2244,6 +2247,7 @@ async fn fix515b_after_setup_exit_3_a_stage_that_does_not_answer_is_given_no_ver
         bin,
         newest: newest.clone(),
         sha,
+        _src: root,
     };
     let plane = Arc::new(ListFails {
         inner: HttpsPlane::new(&d.fake.endpoint, Signer::new(REGION, creds())).unwrap(),
@@ -2720,7 +2724,8 @@ fn stage_follows_label(fake: &Arc<Fake>, marker: PathBuf) {
 /// with no word about a backend that reports another version. (A stage that keeps reporting the older version is the next case.)
 #[tokio::test]
 async fn b839_u55_a_stage_whose_setup_deployed_nothing_and_wrote_its_label_ends_updated() {
-    let marker = support::scratch("b839-label").join("label");
+    let marker_home = support::scratch("b839-label");
+    let marker = marker_home.join("label");
     let m = marker.clone();
     let d = Driven::with_setup("b839-label", move |v| setup_labelling(v, &m)).await;
     assert_eq!(

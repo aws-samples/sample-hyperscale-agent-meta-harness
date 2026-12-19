@@ -31,7 +31,12 @@ const INC_A: &str = "01K83DA0A0A0A0A0A0A0A0A0A0";
 
 fn run_item(id: &str, owner: &str, status: GoalStatus) -> RunItem {
     RunItem {
+        pause_wait: None,
+        acting_principal_arn: None,
         required_base_sha: None,
+        start_inputs: None,
+        test_account: None,
+        delivery_problem: None,
         start_tags: Vec::new(),
         schedule: None,
         scheduled_from: None,
@@ -153,11 +158,13 @@ fn deps<'a>(t: &'a Tables, b: &'a Bucket) -> Deps<&'a Tables, &'a Bucket, NoExec
         execution: NoExecution,
         account: "800000000022".into(),
         operators: vec![],
+        controllers: vec![],
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
         workflow_files: false,
+        test_authority: false,
     }
 }
 

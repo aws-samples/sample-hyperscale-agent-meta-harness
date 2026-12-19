@@ -216,7 +216,8 @@ fn minus(total: &Usage, part: &Usage) -> Usage {
 }
 
 /// The run's cost from its turns' engine-reported usage, one line per model and engine (the
-/// turn's Agent item names both). `None` until a turn reports usage. A turn without usage or
+/// turn's Agent item names both). Issue 1335: a turn counts its `usage`, else the live figure a heartbeat of its session reported
+/// ([`TurnItem::counted_usage`]). `None` until a turn has a figure. A turn without one or
 /// without its Agent item counts in `turnsWithoutUsage`; a model without a price row counts its
 /// tokens at zero USD and is named in `unpricedModels`. `answered` is what the turns' stored
 /// conversation summaries declare as the tokens of the prompts that answered
@@ -243,7 +244,9 @@ pub fn run_cost(
     // a declared number, or a sum past the largest number, and there is no number.
     let mut answered_sum: Option<u64> = Some(0);
     for t in turns {
-        match (t.usage.as_ref(), by_agent.get(t.agent_id.as_str())) {
+        // Issue 1335: a turn counts what it reported at its end, else the newest live figure of its session.
+        let counted = t.counted_usage();
+        match (counted.as_ref(), by_agent.get(t.agent_id.as_str())) {
             (Some(u), Some(a)) => {
                 let model = model_of(&a.model_id).to_string();
                 let long = prices
@@ -329,6 +332,29 @@ pub fn run_cost(
         unpriced_models: unpriced,
         answered_tokens: answered_sum,
     })
+}
+
+/// Issue 1335: the run has a turn that is still open and whose tokens are a live figure ([`TurnItem::live_open`]).
+pub fn live_open(turns: &[TurnItem]) -> bool {
+    turns.iter().any(TurnItem::live_open)
+}
+
+/// Issue 1335: the sum over `turns` of what each counts ([`TurnItem::counted_usage`]), each count saturating; `None` when no turn has a
+/// figure. The run list's and the detail's `summary.usage` of an active run.
+pub fn counted_sum(turns: &[TurnItem]) -> Option<Usage> {
+    turns
+        .iter()
+        .filter_map(TurnItem::counted_usage)
+        .reduce(|a, b| Usage {
+            input_tokens: a.input_tokens.saturating_add(b.input_tokens),
+            output_tokens: a.output_tokens.saturating_add(b.output_tokens),
+            cache_read_input_tokens: a
+                .cache_read_input_tokens
+                .saturating_add(b.cache_read_input_tokens),
+            cache_write_input_tokens: a
+                .cache_write_input_tokens
+                .saturating_add(b.cache_write_input_tokens),
+        })
 }
 
 /// The tokens a run's turns reported: the four kinds of token on every line of its cost (`RunDetail.tokensUsed`). The sum the delivery card

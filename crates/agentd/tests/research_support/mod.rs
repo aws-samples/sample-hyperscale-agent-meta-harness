@@ -177,6 +177,7 @@ pub fn put_repo(
             path: (*p).to_string(),
             sha256: sha(b),
             bytes: b.len() as u64,
+            norm_sha256: None,
         })
         .collect();
     store.put(&format!("items/{id}/body.tar.gz"), archive);

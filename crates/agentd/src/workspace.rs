@@ -1215,6 +1215,11 @@ pub struct Hidden {
 }
 
 impl Hidden {
+    /// Issue 1354: the hidden paths of the turn, as [`hide_paths`] took them: what sets them aside again after they were put back.
+    pub fn names(&self) -> BTreeSet<String> {
+        self.names.iter().cloned().collect()
+    }
+
     /// The hidden paths that existed at launch and were moved aside, sorted.
     pub fn quarantined(&self) -> Vec<String> {
         let mut v: Vec<String> = self.moved.iter().map(|(n, _, _)| n.clone()).collect();

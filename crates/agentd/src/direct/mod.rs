@@ -15,6 +15,7 @@
 
 pub mod attachments;
 pub mod cargo;
+pub mod check_hold;
 pub mod classify;
 pub mod collector;
 pub mod compaction;
@@ -28,6 +29,7 @@ pub mod disk;
 pub mod dox;
 pub mod driver;
 pub mod earlier_records;
+pub mod end_files;
 pub mod engine_config;
 pub mod engine_stop;
 pub mod failover;
@@ -708,7 +710,11 @@ struct State {
     /// Issue 1095: the DOX starter commit when it is `base` ([`dox::Settled::made`]): the engine is told of it, and the count of changed
     /// files leaves out a path that is as it was on the head the starter was made on.
     starter: Option<dox::Made>,
-    hidden: Option<Hidden>,
+    /// The hidden paths set aside for the session. Issue 1354: shared with the check hold's port, which puts them back for the candidate's
+    /// commit and sets them aside again.
+    hidden: Arc<std::sync::Mutex<Option<Hidden>>>,
+    /// Issue 1354: the port of the check hold, when the request carries `checkWaitS`: the end reads which candidate it made.
+    check_port: Option<Arc<RunCheckPort>>,
     git_state: Option<GitState>,
     /// The watch of the session's storage, when the session has one. The end sequence tells it what its own write of the git
     /// settings met.
@@ -837,6 +843,11 @@ pub async fn run_with(app: &App, req: DirectInvocationRequest, deps: &Deps) -> I
         (None, None) => Hooks::standard(&hook_env),
     };
     controls.install_hooks(&hooks);
+    // Issue 1335: the plain heartbeats carry the open turn's usage so far, the modules' part read from what they hold. The source holds
+    // the modules weakly (the modules hold the recorder), and the end of the turn lets it go, so no module of the turn outlives it.
+    if app.cfg.direct.live_usage {
+        rec.send_live_usage(hooks.live_outside());
+    }
     // A quiet beat interval leaves a beat in the run's events, and `turn.started` says how often. The interval is the heartbeat's,
     // and never shorter than a minute.
     rec.beat_when_quiet(app.cfg.direct.heartbeat_every.max(MIN_BEAT_EVERY));
@@ -1390,6 +1401,8 @@ async fn start_and_prompt(
             Arc::new(
                 disk::HostDisk::new(cfg.data_root.clone(), cfg.workspace_root.clone())
                     .with_write_dirs(disk::run_write_dirs(&agent_data, &cfg.workspace_root, run))
+                    // Issue 1346: the folders a disk stop names in its question and notice.
+                    .with_folders(disk::stop_folders(&cfg.workspace_root, &home, &tmp))
                     .with_log(app.log.clone()),
             ),
             disk::Limits {
@@ -1630,7 +1643,7 @@ async fn start_and_prompt(
             st.quarantined.join(",")
         ));
     }
-    st.hidden = Some(hidden);
+    *st.hidden.lock().unwrap_or_else(|p| p.into_inner()) = Some(hidden);
 
     // The files agentd places for the engine are given to it as they are written (step 8 gives it the rest).
 
@@ -2064,6 +2077,24 @@ async fn start_and_prompt(
             hooks.startup(&mut ctx).await?;
             loop_runs = ctx.nudge_off;
         }
+        // Issue 1339: the report session. The head is restored and checked, the package proxy, the container runtime and the modules'
+        // startup are up (the report keeps what its steps need there); no engine starts and no review round runs. The session ends as the
+        // harness's own stop, and the end sequence commits nothing new, bundles the head and runs the report step on it with the session's
+        // own time.
+        if restored.as_ref().is_some_and(|r| r.report_only) {
+            app.log.line(
+                "direct report session: no engine starts; the report step makes the clean-checkout test report of the restored head",
+            );
+            st.hook_stop = Some(slice::REPORT_SESSION_DETAIL.to_string());
+            return Ok(RawEnd {
+                watched: Watched::Done(Err(AcpError::Protocol(
+                    "the report session starts no engine".to_string(),
+                ))),
+                cancel_sent: false,
+                message: String::new(),
+                setup_error: None,
+            });
+        }
         // Issue 619: the exact path of the self-check script the skills module placed, for the first prompt.
         st.checker_line =
             skills::placed_checker(&layout.skills).map(|p| skills::checker_line(&p));
@@ -2429,6 +2460,7 @@ async fn start_and_prompt(
         // The stage loop: the automatic remedies of the recovery ladder always run (one fresh session for a history the
         // provider refuses or a dead engine, one resume of a silence); a run that was given a wait also asks its user what to do when it
         // would otherwise end, and is the run of today until a stop that cannot be mended.
+        let check = check_wiring(app, req, hook_env, &wt, &agent_data, st);
         let input = input_wiring(
             app,
             req,
@@ -2447,6 +2479,7 @@ async fn start_and_prompt(
             delivery,
             st.starter.clone(),
             pushed,
+            check,
         )
         .await;
         let end = run_direct_stages(
@@ -2833,6 +2866,7 @@ async fn input_wiring(
     delivery: Option<harness_protocol::direct::DirectDelivery>,
     starter: Option<dox::Made>,
     pushed: Option<delivery_word::Pushed>,
+    check: Option<driver::CheckWiring>,
 ) -> Option<InputWiring> {
     let d = &app.cfg.direct;
     let wait = req
@@ -2914,6 +2948,7 @@ async fn input_wiring(
         audit: Some(audit),
         log: Some(app.log.clone()),
         review: Some(review),
+        check,
     })
 }
 
@@ -3490,9 +3525,22 @@ pub const END_COPY_WITHOUT_COMMIT: &str = "The last copy of the work, with the h
 
 /// The sentence the run is told when the copy that a request to end asked for cannot be saved, once for each request and whatever
 /// was said before. The session is ending, so it promises no further try: a process that ends after the copy makes none, and the first
-/// process of its machine tries again only for as long as the machine lives.
+/// process of its machine tries again only for as long as the machine lives. Issue 864, point N3: it is also what a process that ends after
+/// the copy says when only the look in flight at the request answered it, because that look ended after the time the copy has: no look
+/// began after the request ([`Copies::stop_done`]).
 pub const STOP_COPY_NOT_SAVED: &str =
     "The session was asked to end, and a copy of the work could not be saved.";
+
+/// Issue 864, point N3: the sentence the run is told when the copy that a request to end asked for was stored, or was not needed because
+/// the work had not changed (`Looked::Same`: the tree and the engine's head are those of the session's last stored copy, or, before the
+/// session stored one, those of the commit it started on, so a run that never saved a copy can get it too). Once for each request, with
+/// its own reason word ([`STOP_WORK_SAVED_REASON`]) and the time of the request (`askedAt`); the event of a stored copy comes before it.
+/// It ends no streak of failures and starts none. It is said only for a look that began at or after the request ([`Copies::stop_done`]).
+pub const STOP_WORK_SAVED: &str = "The session was asked to end, and the work as it was then is kept in the newest saved copy or the files it started from.";
+
+/// Issue 864, point N3: the reason word of the notice [`STOP_WORK_SAVED`]. The copy notices keep `copy_not_saved`; a client older than
+/// this word shows the sentence after "Notice from the run (stop_work_saved)".
+pub const STOP_WORK_SAVED_REASON: &str = "stop_work_saved";
 
 /// The sentence the run is told when a session cannot make the private repository of its copies: it saves none, so nothing is
 /// promised but the delivery.
@@ -4354,10 +4402,15 @@ impl Copies {
     }
 
     fn notify_with(&self, sentence: &str, asked_at: Option<String>) {
+        self.notify_reason("copy_not_saved", sentence, asked_at);
+    }
+
+    /// One `notify` event with the reason word `reason` and the worker's `sentence`, and `askedAt` when it is given.
+    fn notify_reason(&self, reason: &str, sentence: &str, asked_at: Option<String>) {
         let mut payload = serde_json::json!({
             "turn": DIRECT_TURN,
             "kind": "notify",
-            "reason": "copy_not_saved",
+            "reason": reason,
             "outageMinutes": null,
             "detail": sentence,
         });
@@ -4673,7 +4726,13 @@ impl Copies {
 
     /// What the copy that a request to end asked for came to: logged, and when no copy could be saved the run is told
     /// ([`STOP_COPY_NOT_SAVED`]), once for the request and whatever was said before; no later failure of the streak is said after it.
-    fn stop_done(&self, looked: &Looked, asked: &Stop) {
+    /// Issue 864, point N3: when the copy was stored or the work had not changed, the run is told that too ([`STOP_WORK_SAVED`], reason
+    /// [`STOP_WORK_SAVED_REASON`]), once for the request; the flag of a streak of failures is left as it is. That sentence is said only
+    /// for a look that began at or after the request (`after_request`): the look that asked for it, or the look that follows a look in
+    /// flight. A look in flight began before the request and may have read the tree before it, so a file written between that reading and
+    /// the request can be in no copy; where it answers the request alone (a process that ends after the copy, whose look in flight ended
+    /// after the time the copy has), the run is told [`STOP_COPY_NOT_SAVED`], as for a copy that failed: no look began after the request.
+    fn stop_done(&self, looked: &Looked, asked: &Stop, after_request: bool) {
         self.log.line(match looked {
             Looked::Stored { .. } => "direct turn session ending: a copy of the work was stored",
             Looked::Same => {
@@ -4681,10 +4740,21 @@ impl Copies {
             }
             Looked::Failed => "direct turn session ending: no copy of the work could be saved",
         });
-        if matches!(looked, Looked::Failed) {
+        if !matches!(looked, Looked::Failed) && !after_request {
+            self.log.line(
+                "direct turn session ending: that look began before the request, and no look began after it",
+            );
+        }
+        if matches!(looked, Looked::Failed) || !after_request {
             self.failing
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             self.notify_asked(STOP_COPY_NOT_SAVED, asked.asked_unix);
+        } else {
+            self.notify_reason(
+                STOP_WORK_SAVED_REASON,
+                STOP_WORK_SAVED,
+                Some(format_rfc3339(asked.asked_unix)),
+            );
         }
     }
 
@@ -4746,6 +4816,17 @@ impl Copies {
             self.tell_failed(END_COPY_WITHOUT_COMMIT);
         } else {
             self.tell_failed(END_COPY_NOT_SAVED);
+        }
+    }
+
+    /// Issue 1354: the number within the run of the newest copy this session stored (the `count` of its `savedCopy` event), 0 before the
+    /// first.
+    fn newest_count(&self) -> u32 {
+        let s = self.stats.lock().unwrap_or_else(|p| p.into_inner());
+        if s.count == 0 {
+            0
+        } else {
+            s.count + self.before
         }
     }
 
@@ -5129,6 +5210,8 @@ fn start_snapshots(
             if matches!(looked, Looked::Stored { .. }) {
                 last_took = Some(look_started.elapsed());
             }
+            // Issue 864, point N3: whether the look whose result answers the request began at or after it.
+            let mut after_request = asked_first;
             if let (false, Some(asked)) = (asked_first, stop)
                 && (!copies.ends_after_copy || Instant::now() < asked.at)
             {
@@ -5140,13 +5223,14 @@ fn start_snapshots(
                 bound.asked_to_end(copies.ends_after_copy.then_some(asked.at));
                 let late = LateLimit::made(copies.limits.late, last_took);
                 looked = watched_look(&copies, &bound, late, &mut ending, &mut stop).await;
+                after_request = true;
                 note_git(&mut git, started, &bound, &looked);
                 if matches!(looked, Looked::Stored { .. }) {
                     last_took = Some(look_started.elapsed());
                 }
             }
             if let Some(asked) = stop {
-                copies.stop_done(&looked, &asked);
+                copies.stop_done(&looked, &asked, after_request);
                 ending.saved(asked.n);
                 // A process that ends after the copy tries nothing more; the first process of its machine runs on.
                 trying_again |= !copies.ends_after_copy && matches!(looked, Looked::Failed);
@@ -5419,7 +5503,7 @@ async fn bundle_of_head(
 
 /// Issue 879: [`workspace::reattach_head`] at the end of a run, with one log line when HEAD was elsewhere. A failure is logged and the end
 /// sequence goes on as before: the end commit is made on HEAD as it is, and the saved copy holds the tree either way.
-async fn reattach_head(app: &App, wt: &workspace::Worktree) {
+async fn reattach_head(log: &dyn crate::logging::LogSink, wt: &workspace::Worktree) {
     match workspace::reattach_head(wt).await {
         Ok(workspace::HeadPlace::OnBranch) => {}
         Ok(workspace::HeadPlace::Moved {
@@ -5427,7 +5511,7 @@ async fn reattach_head(app: &App, wt: &workspace::Worktree) {
             at,
             branch_at,
             carried,
-        }) => app.log.line(&if carried {
+        }) => log.line(&if carried {
             format!(
                 "{HEAD_BACK}the engine left {left_on} at {at}, which descends from the run's branch; the branch now stands there"
             )
@@ -5437,7 +5521,7 @@ async fn reattach_head(app: &App, wt: &workspace::Worktree) {
                  engine left on top of it"
             )
         }),
-        Err(e) => app.log.line(&format!(
+        Err(e) => log.line(&format!(
             "{HEAD_BACK}not done: {}; the end commit is made where HEAD stands",
             scrub_detail(&e.to_string())
         )),
@@ -5452,7 +5536,7 @@ const BY_CONTENT: &str = "direct turn commit by content: ";
 /// that failed keeps `head` and says that the tree was not compared with it.
 #[allow(clippy::too_many_arguments)]
 async fn commit_by_content(
-    app: &App,
+    log: &dyn crate::logging::LogSink,
     wt: &Worktree,
     turn: u32,
     author: &workspace::TurnAuthor<'_>,
@@ -5472,14 +5556,14 @@ async fn commit_by_content(
         Ok(found) => {
             if let Some(sha) = &found.commit {
                 let n = found.committed.len();
-                app.log.line(&format!(
+                log.line(&format!(
                     "{BY_CONTENT}{n} {} that the engine's index showed as unchanged committed in {sha}: {}",
                     if n == 1 { "file" } else { "files" },
                     named(&found.committed)
                 ));
             }
             if !found.left.is_empty() {
-                app.log.line(&format!(
+                log.line(&format!(
                     "{BY_CONTENT}left as the commit holds them: {}",
                     named(&found.left)
                 ));
@@ -5487,7 +5571,7 @@ async fn commit_by_content(
             found.commit.unwrap_or(head)
         }
         Err(e) => {
-            app.log.line(&format!(
+            log.line(&format!(
                 "{BY_CONTENT}the tree was not compared with the commit {head}: {}",
                 scrub_detail(&e.to_string())
             ));
@@ -5503,15 +5587,15 @@ const SCAN_NOT_RUN: &str = "direct turn commit secret scan not run: ";
 
 /// Issue 1148: what the scan of the end commit found, on the worker's log: the files it left out with the rules, that it flagged none, or
 /// why it did not run. Nothing when the commit staged no untracked file.
-fn say_scanned(app: &App, found: &leave_out::Scanned) {
+fn say_scanned(log: &dyn crate::logging::LogSink, found: &leave_out::Scanned) {
     let files = |n: usize| if n == 1 { "file" } else { "files" };
     match found {
         leave_out::Scanned::Nothing => {}
-        leave_out::Scanned::Clean { files: n } => app.log.line(&format!(
+        leave_out::Scanned::Clean { files: n } => log.line(&format!(
             "{SCAN_CLEAN}{n} untracked {} staged, none flagged",
             files(*n)
         )),
-        leave_out::Scanned::LeftOut { files: names, rules } => app.log.line(&format!(
+        leave_out::Scanned::LeftOut { files: names, rules } => log.line(&format!(
             "{LEFT_OUT}{} untracked {} the engine never added to git, which the secret scan flags ({}): {}",
             names.len(),
             files(names.len()),
@@ -5523,7 +5607,7 @@ fn say_scanned(app: &App, found: &leave_out::Scanned) {
                 .join(", ")
         )),
         leave_out::Scanned::NotRun(why) => {
-            app.log.line(&format!("{SCAN_NOT_RUN}{}", scrub_detail(why)));
+            log.line(&format!("{SCAN_NOT_RUN}{}", scrub_detail(why)));
         }
     }
 }
@@ -5533,6 +5617,226 @@ const NO_COPIES_TO_KEEP: &str = "this session saves no copies, so the commit hol
 /// Issue 1148: the prefixes of the worker's log lines when the files left out are committed after all ([`commit_left_out_back`]).
 const PUT_BACK: &str = "direct turn commit left out undone: ";
 const PUT_BACK_FAILED: &str = "direct turn commit left out not undone: ";
+
+/// Issue 1354: the check hold of the driver, when the request carries `checkWaitS`: the hold the message module shares and the port over
+/// the run's work tree. The port is kept in the state, so the end knows the candidate it made.
+fn check_wiring(
+    app: &App,
+    req: &DirectInvocationRequest,
+    hook_env: &HookEnv,
+    wt: &Worktree,
+    agent_data: &Path,
+    st: &mut State,
+) -> Option<driver::CheckWiring> {
+    let hold = hook_env.checks.clone().filter(|h| h.asked())?;
+    let port = Arc::new(RunCheckPort {
+        parts: EndParts {
+            log: app.log.clone(),
+            gitleaks: app.cfg.direct.gitleaks_bin.clone(),
+            scan_budget: app.cfg.direct.final_copy_budget,
+            wt: wt.clone(),
+            turn: req.turn,
+            git_state: st.git_state.clone(),
+            agent_data: agent_data.to_path_buf(),
+            copies: st.copies.clone(),
+        },
+        hidden: st.hidden.clone(),
+        last: std::sync::Mutex::new(None),
+    });
+    st.check_port = Some(port.clone());
+    Some(driver::CheckWiring {
+        hold,
+        port,
+        margin: app.cfg.direct.input_margin,
+    })
+}
+
+/// Issue 1354: what the end preparation ([`prepare_end`]) needs: owned, so the check hold's port can make the same candidate.
+#[derive(Clone)]
+struct EndParts {
+    log: Arc<dyn crate::logging::LogSink>,
+    gitleaks: Option<PathBuf>,
+    scan_budget: Duration,
+    wt: Worktree,
+    turn: u32,
+    git_state: Option<GitState>,
+    agent_data: PathBuf,
+    copies: Option<Copies>,
+}
+
+/// Issue 1354: what [`prepare_end`] made.
+struct Prepared {
+    head: Option<String>,
+    scanned: leave_out::Scanned,
+    final_copy_tried: bool,
+    final_copy_said: Option<String>,
+    errors: Vec<String>,
+    no_git: Option<git_settings::NotPutBack>,
+}
+
+/// The end preparation, one function for the end of the run and the check hold (issue 1354): the end commit with its scan (issue 1148),
+/// the content commit (issue 1119), and the copy of the end with its head. HEAD is back on the run's branch before, as
+/// the caller put it. An unchanged tree makes no commit, so a second call on the candidate gives the same head.
+async fn prepare_end(p: &EndParts) -> Prepared {
+    let author = workspace::TurnAuthor {
+        role: DIRECT_ROLE,
+        agent: DIRECT_AGENT_ID,
+        task: None,
+    };
+    let mut out = Prepared {
+        head: None,
+        scanned: leave_out::Scanned::Nothing,
+        final_copy_tried: false,
+        final_copy_said: None,
+        errors: Vec::new(),
+        no_git: None,
+    };
+    // Issue 1148: the end commit scans the untracked files it is about to add with the delivery's scanner and leaves out each one the
+    // scan flags; the file stays in the tree and in the copy of the end. The scan may take as long as the copy of the end may take
+    // (`final_copy_budget`): both run in the reserve a session keeps after its prompt deadline, so a session that stopped on its
+    // deadline or hands the run over is scanned too. A session that saves no copies is not scanned: a file left out would be kept nowhere.
+    let scan = match (&p.gitleaks, &p.copies) {
+        (Some(bin), Some(_)) => Some(leave_out::Scan {
+            gitleaks: bin.clone(),
+            scratch: p.agent_data.clone(),
+            limit: p.scan_budget,
+        }),
+        (Some(_), None) => {
+            p.log.line(&format!("{SCAN_NOT_RUN}{NO_COPIES_TO_KEEP}"));
+            None
+        }
+        (None, _) => None,
+    };
+    // Issue 1354: no look of the copy task runs git beside the commits. At the end the task is stopped and the lock is free; during the
+    // check hold the task still runs, and the next look waits for the candidate.
+    let looks = match &p.copies {
+        Some(c) => Some(c.snapshotter.lock().await),
+        None => None,
+    };
+    let committed = match &p.git_state {
+        Some(state) => {
+            workspace::commit_turn_verified_scanned(&p.wt, p.turn, &author, state, scan.as_ref())
+                .await
+        }
+        None => workspace::commit_turn_as_scanned(&p.wt, p.turn, &author, scan.as_ref()).await,
+    };
+    let committed = committed.map(|(sha, found)| {
+        say_scanned(p.log.as_ref(), &found);
+        out.scanned = found;
+        sha
+    });
+    let head = match committed {
+        Ok(sha) => Some(sha),
+        Err(e) => {
+            out.errors.push(format!("commit: {e}"));
+            if matches!(e, workspace::WsError::Untrusted(_)) {
+                out.no_git = Some(git_settings::NotPutBack::Other(e));
+            }
+            None
+        }
+    };
+    // Issue 1119: a file whose edit the engine's index did not show is committed in a commit of its own, before the copy of the end
+    // and the bundle read the head.
+    out.head = match head {
+        Some(sha) => Some(
+            commit_by_content(
+                p.log.as_ref(),
+                &p.wt,
+                p.turn,
+                &author,
+                p.git_state.as_ref(),
+                &p.agent_data,
+                sha,
+                &left_out_names(&out.scanned),
+            )
+            .await,
+        ),
+        None => None,
+    };
+    drop(looks);
+    // The copy of the end, before the session's own bundle is written and before anything that can refuse a delivery. Without a
+    // head (the commit failed) it is the tree as it is.
+    if let Some(copies) = &p.copies {
+        // Issue 1148: files the end commit left out are in the copy of the end, on top of the head.
+        out.final_copy_said = if matches!(out.scanned, leave_out::Scanned::LeftOut { .. }) {
+            copies.save_final_whole(out.head.as_deref()).await
+        } else {
+            copies.save_final(out.head.as_deref()).await
+        };
+        out.final_copy_tried = true;
+    }
+    out
+}
+
+/// Issue 1354: the port of the check hold over the run's work tree. It makes the candidate with the end preparation: the hidden paths
+/// are put back first, so the commit holds what the end's commit would hold, and set aside again after, while the engine may work on.
+/// The git settings are not put back here: the end sequence alone does that, and the commit checks them as it does at the end
+/// (`GitState::verify`), so a repository whose settings the engine changed makes no candidate.
+struct RunCheckPort {
+    parts: EndParts,
+    hidden: Arc<std::sync::Mutex<Option<Hidden>>>,
+    /// The candidate of the newest hold and the head the engine left before it.
+    last: std::sync::Mutex<Option<(String, Option<String>)>>,
+}
+
+impl RunCheckPort {
+    /// The newest candidate and the head the engine left before the hold committed it.
+    fn last(&self) -> Option<(String, Option<String>)> {
+        self.last.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    async fn candidate(&self) -> Result<crate::direct::check_hold::Candidate, String> {
+        let wt = &self.parts.wt;
+        let names = {
+            let mut h = self.hidden.lock().unwrap_or_else(|p| p.into_inner());
+            match h.take() {
+                Some(hidden) => {
+                    let names = hidden.names();
+                    workspace::restore_hidden(wt, hidden)
+                        .map_err(|e| format!("restore hidden paths: {e}"))?;
+                    Some(names)
+                }
+                None => None,
+            }
+        };
+        reattach_head(self.parts.log.as_ref(), wt).await;
+        let engine_head = workspace::head(wt).await.ok();
+        let prepared = prepare_end(&self.parts).await;
+        if let Some(names) = names {
+            let again =
+                workspace::hide_paths(wt, &names).map_err(|e| format!("hide paths again: {e}"))?;
+            *self.hidden.lock().unwrap_or_else(|p| p.into_inner()) = Some(again);
+        }
+        if let Some(e) = prepared.errors.first() {
+            return Err(e.clone());
+        }
+        if let Some(e) = prepared.final_copy_said {
+            return Err(e);
+        }
+        let head = prepared.head.ok_or("no head")?;
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some((head.clone(), engine_head));
+        let copy = self.parts.copies.as_ref().map_or(0, Copies::newest_count);
+        let left_out = match &prepared.scanned {
+            leave_out::Scanned::LeftOut { files, .. } => {
+                u32::try_from(files.len()).unwrap_or(u32::MAX)
+            }
+            _ => 0,
+        };
+        Ok(crate::direct::check_hold::Candidate {
+            head,
+            copy,
+            left_out,
+        })
+    }
+}
+
+impl crate::direct::check_hold::CheckPort for RunCheckPort {
+    fn prepare(
+        &self,
+    ) -> crate::BoxFuture<'_, Result<crate::direct::check_hold::Candidate, String>> {
+        Box::pin(self.candidate())
+    }
+}
 
 /// Issue 1148: when the first try of the copy of the end, which should hold the files the end commit left out, was not saved, they are
 /// committed after all (`git add -A` with no scan, as before the scan existed), so no file of the run is kept nowhere; the delivery judges
@@ -5729,7 +6033,8 @@ async fn finish(
     // The copy of the end was stored before a wait on the storage.
     let mut early_copy_stored = false;
     if let Some(wt) = &st.wt {
-        if let Some(h) = st.hidden.take()
+        let taken = st.hidden.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(h) = taken
             && let Err(e) = workspace::restore_hidden(wt, h)
         {
             errors.push(format!("restore hidden paths: {e}"));
@@ -5813,6 +6118,9 @@ async fn finish(
     // service in `turn-complete`, which the engine cannot send, so delivery reads exactly these versions and not whatever is at the key later.
     let mut bundle_pin: Option<OutputPin> = None;
     let mut summary_pin: Option<OutputPin> = None;
+    // Issue 1406: the bundle of the end when the root volume refused it, in the run's own folder on the checkout's mount; removed once
+    // the end no longer reads it (after the report step).
+    let mut checkout_bundle: Option<PathBuf> = None;
     // The one take of the end sequence; an upload asks again only after a refresh that may be answered a moment later.
     let mut end_creds = EndCreds::take(app).await;
     // Issue 605: an upload of the end has 120 s and one second more for each MiB of its file, up to the stage's ceiling.
@@ -5824,102 +6132,54 @@ async fn finish(
     let pause = app.cfg.direct.upload_retry_pause;
     if let Some(wt) = st.wt.as_ref().filter(|_| no_git.is_none()) {
         // Issue 879: HEAD back on the run's branch before anything reads it, so the end commit lands on the branch the bundle holds.
-        reattach_head(app, wt).await;
-        let before = workspace::head(wt).await.ok();
+        // Issue 1354: the end preparation is one function, which the check hold calls first: the candidate the hold named is what the end
+        // delivers, and an unchanged tree makes no second commit (the end commit of an unchanged tree makes none).
+        reattach_head(app.log.as_ref(), wt).await;
         // Read before the harness makes its own commit below: `before` is the commit the engine left last, the newest of the run's own.
+        // Issue 1354: when HEAD is still the candidate the check hold committed, the commit the engine left last is the one the hold read.
+        let before = workspace::head(wt).await.ok();
+        let before = match st.check_port.as_ref().and_then(|p| p.last()) {
+            Some((candidate, engine_head)) if before.as_deref() == Some(candidate.as_str()) => {
+                engine_head
+            }
+            _ => before,
+        };
         flow = Some(flow::of_run(wt, before.as_deref(), st.base.as_deref(), &raw.message).await);
         let author = workspace::TurnAuthor {
             role: DIRECT_ROLE,
             agent: DIRECT_AGENT_ID,
             task: None,
         };
-        // Issue 1148: the end commit scans the untracked files it is about to add with the delivery's scanner and leaves out each one the
-        // scan flags; the file stays in the tree and in the copy of the end. The scan may take as long as the copy of the end may take
-        // (`final_copy_budget`): both run in the reserve a session keeps after its prompt deadline, so a session that stopped on its
-        // deadline or hands the run over is scanned too. A session that saves no copies is not scanned: a file left out would be kept nowhere.
-        let scan = match (&app.cfg.direct.gitleaks_bin, &st.copies) {
-            (Some(bin), Some(_)) => Some(leave_out::Scan {
-                gitleaks: bin.clone(),
-                scratch: st.agent_data.clone(),
-                limit: app.cfg.direct.final_copy_budget,
-            }),
-            (Some(_), None) => {
-                app.log.line(&format!("{SCAN_NOT_RUN}{NO_COPIES_TO_KEEP}"));
-                None
-            }
-            (None, _) => None,
-        };
-        let committed = match &st.git_state {
-            Some(state) => {
-                workspace::commit_turn_verified_scanned(wt, req.turn, &author, state, scan.as_ref())
-                    .await
-            }
-            None => workspace::commit_turn_as_scanned(wt, req.turn, &author, scan.as_ref()).await,
-        };
-        let committed = committed.map(|(sha, found)| {
-            say_scanned(app, &found);
-            scanned = found;
-            sha
-        });
-        let head = match committed {
-            Ok(sha) => Some(sha),
-            Err(e) => {
-                errors.push(format!("commit: {e}"));
-                if matches!(e, workspace::WsError::Untrusted(_)) {
-                    no_git = Some(git_settings::NotPutBack::Other(e));
-                }
-                None
-            }
-        };
-        // Issue 1119: a file whose edit the engine's index did not show is committed in a commit of its own, before the copy of the end
-        // and the bundle read the head.
-        let head = match head {
-            Some(sha) => Some(
-                commit_by_content(
-                    app,
-                    wt,
-                    req.turn,
-                    &author,
-                    st.git_state.as_ref(),
-                    &st.agent_data,
-                    sha,
-                    &left_out_names(&scanned),
-                )
-                .await,
-            ),
-            None => None,
-        };
-        // The copy of the end, before the session's own bundle is written and before anything that can refuse a delivery. Without a
-        // head (the commit failed) it is the tree as it is.
-        // What it says goes into the turn's errors here, once the second try (below) has had its turn.
+        let prepared = prepare_end(&EndParts {
+            log: app.log.clone(),
+            gitleaks: app.cfg.direct.gitleaks_bin.clone(),
+            scan_budget: app.cfg.direct.final_copy_budget,
+            wt: wt.clone(),
+            turn: req.turn,
+            git_state: st.git_state.clone(),
+            agent_data: st.agent_data.clone(),
+            copies: st.copies.clone(),
+        })
+        .await;
+        if prepared.no_git.is_some() {
+            no_git = prepared.no_git;
+        }
+        errors.extend(prepared.errors);
         let final_copy_at = errors.len();
-        let mut head = head;
-        let mut final_copy_said: Option<String> = None;
-        if let Some(copies) = &st.copies {
-            // Issue 1148: files the end commit left out are in the copy of the end, on top of the head.
-            final_copy_said = if matches!(scanned, leave_out::Scanned::LeftOut { .. }) {
-                copies.save_final_whole(head.as_deref()).await
-            } else {
-                copies.save_final(head.as_deref()).await
-            };
-            final_copy_tried = true;
-            end_copy_saved = final_copy_said.is_none();
-            // Issue 1148: a copy of the end that was not saved would leave the files the end commit left out kept nowhere (the work tree
-            // ends with the session): they are committed after all, before the bundle, and the delivery judges them as before.
-            if final_copy_said.is_some()
-                && let Some(sha) = commit_left_out_back(
-                    app,
-                    wt,
-                    req.turn,
-                    &author,
-                    st.git_state.as_ref(),
-                    &scanned,
-                )
-                .await
-            {
-                head = Some(sha);
-                scanned = leave_out::Scanned::Nothing;
-            }
+        scanned = prepared.scanned;
+        let mut head = prepared.head;
+        let final_copy_said = prepared.final_copy_said;
+        final_copy_tried = prepared.final_copy_tried;
+        end_copy_saved = final_copy_said.is_none() && final_copy_tried;
+        // Issue 1148: a copy of the end that was not saved would leave the files the end commit left out kept nowhere (the work tree ends
+        // with the session): they are committed after all, before the bundle, and the delivery judges them as before.
+        if final_copy_said.is_some()
+            && let Some(sha) =
+                commit_left_out_back(app, wt, req.turn, &author, st.git_state.as_ref(), &scanned)
+                    .await
+        {
+            head = Some(sha);
+            scanned = leave_out::Scanned::Nothing;
         }
         let final_head = head.clone();
         git.committed_by_harness = head.is_some() && head != before;
@@ -5958,13 +6218,37 @@ async fn finish(
         }
         // Under agentd's own (root-owned) data directory, never under the worktree root the engine user owns: a `turns` link the
         // engine planted there would make root write the bundle where the model chose.
-        let file = st
+        let on_root = st
             .agent_data
             .join("turns")
             .join(DIRECT_TURN.to_string())
             .join("bundle");
+        // Issue 1406: a root volume that refuses the bundle leaves the checkout's mount, which took the workspace test write: the bundle is
+        // written once more in the run's own folder there (agentd's, beside the engine's folder and outside it), and the root volume's
+        // error is named once with its path.
+        let mut bundled = bundle_of_head(app, wt, head.as_deref(), &on_root, &st.agent_data).await;
+        let mut file = on_root.clone();
+        if let Err(e) = &bundled {
+            app.log.line(&format!(
+                "direct turn bundle not written: {}: {}",
+                on_root.display(),
+                scrub_detail(&e.to_string())
+            ));
+            let other = end_files::checkout_bundle(&app.cfg.workspace_root, run);
+            if let Some(dir) = other.parent().filter(|d| d.is_dir()) {
+                // The private repository of a bundle that names the head (issue 1230) goes beside it, off the root volume too.
+                let again = bundle_of_head(app, wt, head.as_deref(), &other, dir).await;
+                if again.is_ok() {
+                    file = other.clone();
+                    bundled = again;
+                }
+            }
+        }
+        if file != on_root {
+            checkout_bundle = Some(file.clone());
+        }
         // Issue 1230: the bundle's run's branch is at the head the summary names, also when HEAD could not be put back on the branch above.
-        match bundle_of_head(app, wt, head.as_deref(), &file, &st.agent_data).await {
+        match bundled {
             Ok(()) => {
                 let uri = s3::uri(&bucket, &s3::bundle_key_t(run, req.turn));
                 let put = match end_creds.for_upload("the bundle").await {
@@ -6243,6 +6527,13 @@ async fn finish(
     summary.self_check_not_run = self_check_not_run;
     // What the harness told the engine about the delivery: its own block, as it was written before the first prompt.
     summary.delivery_note = st.delivery_note.clone();
+    // Issue 1354: the check of the delivered head, only for a run whose request carries `checkWaitS`; a run with no head names none.
+    if let (Some(hold), Some(head)) = (
+        hook_env.checks.as_ref().filter(|h| h.asked()),
+        &git.head_sha,
+    ) {
+        summary.check = Some(hold.summary(head));
+    }
     // The modules add their members to the summary; it is checked and written after.
     hooks
         .summary(hook_env, &classified, &mut summary, work_files)
@@ -6261,20 +6552,22 @@ async fn finish(
         .join("turns")
         .join(DIRECT_TURN.to_string())
         .join("summary.json");
-    let wrote = summary_file
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| {
-            std::fs::write(
-                &summary_file,
-                serde_json::to_vec_pretty(&summary).unwrap_or_default(),
-            )
-        });
+    // Issue 1406: a root volume that refuses the file leaves memory, which holds the same bytes for the same create-only put and receipt.
+    let wrote = end_files::SummaryFile::write(
+        &summary_file,
+        &serde_json::to_vec_pretty(&summary).unwrap_or_default(),
+    );
+    if let Ok((_, Some(e))) = &wrote {
+        app.log.line(&format!(
+            "direct turn summary not written: {}: {e}; it is stored from memory",
+            summary_file.display()
+        ));
+    }
     match wrote {
-        Ok(()) => {
+        Ok((mut written, _)) => {
             let uri = s3::uri(&bucket, &s3::summary_key_t(run, req.turn));
             let put = match end_creds.for_upload("summary.json").await {
-                Ok(c) => upload_new(&s3_objects, &uri, &c, &summary_file, pause).await,
+                Ok(c) => upload_new(&s3_objects, &uri, &c, written.path(), pause).await,
                 Err(e) => Err(e),
             };
             match put {
@@ -6306,16 +6599,12 @@ async fn finish(
                     );
                     let replaced = match (
                         end_creds.held(),
-                        std::fs::write(
-                            &summary_file,
-                            serde_json::to_vec_pretty(&summary).unwrap_or_default(),
-                        ),
+                        written.rewrite(&serde_json::to_vec_pretty(&summary).unwrap_or_default()),
                     ) {
                         (Ok(c), Ok(())) => {
-                            upload_file_receipt(&s3_objects, &uri, &c, &summary_file, pause).await
+                            upload_file_receipt(&s3_objects, &uri, &c, written.path(), pause).await
                         }
-                        (Err(e), _) => Err(e),
-                        (_, Err(e)) => Err(format!("{}: {e}", summary_file.display())),
+                        (Err(e), _) | (_, Err(e)) => Err(e),
                     };
                     match replaced {
                         Ok(pin) => {
@@ -6350,8 +6639,10 @@ async fn finish(
             }
         }
         Err(e) => {
-            app.log
-                .line(&format!("direct turn summary not written: {e}"));
+            app.log.line(&format!(
+                "direct turn summary not written: {}: {e}",
+                summary_file.display()
+            ));
             // The harness owns the end state of the run: a done it could not record is not one it claims. An end that was not a
             // done keeps its label and carries the failure in its error text.
             let why = scrub_detail(&e.to_string());
@@ -6364,6 +6655,8 @@ async fn finish(
 
     // The record of the report object agentd stores in the step below, if it stores one.
     let mut report_pin: Option<OutputPin> = None;
+    // Issue 1339: the report module stored no report because the session's own time was too short and a report session fits after it.
+    let mut report_owed = false;
 
     // The modules' report step: the head is delivered (committed, bundled, uploaded) and `summary.json` is in the bucket, so the
     // pre-report label and the head are durable whatever happens next. The package proxy and the container runtime still run and the
@@ -6377,23 +6670,49 @@ async fn finish(
     } else if report_step_applies(classified.outcome)
         && let (Some(head), Some(uri)) = (git.head_sha.as_deref(), git.bundle_uri.as_deref())
     {
-        let bundle = st
-            .agent_data
-            .join("turns")
-            .join(DIRECT_TURN.to_string())
-            .join("bundle");
+        // Issue 1406: the bundle the end stored, which is on the checkout's mount when the root volume refused it.
+        let bundle = checkout_bundle.clone().unwrap_or_else(|| {
+            st.agent_data
+                .join("turns")
+                .join(DIRECT_TURN.to_string())
+                .join("bundle")
+        });
         let time_left =
             Duration::from_secs(u64::from(req.timeout_s)).saturating_sub(received.elapsed());
+        // Issue 1339: the invocation said the run has time for one more session after this one (`slice.reportSessionOk`, which run-session
+        // sets for an engine session and for the repair session after a secret-scan refusal alike; review finding 2), so a report its own
+        // time is too short for is owed to a report session of the run, not skipped. `last` is not read here: the repair session is the
+        // run's last and may still have run time after it.
+        let more_run_time = req.slice.as_ref().is_some_and(|s| s.report_session_ok);
         let reported = hooks
-            .report(hook_env, &classified, head, &bundle, uri, time_left)
+            .report(
+                hook_env,
+                &classified,
+                head,
+                &bundle,
+                uri,
+                time_left,
+                more_run_time,
+            )
             .await;
         report_pin = reported.pin;
+        report_owed = reported.owed;
         if let Some(object) = reported.conflict {
             // The report module already recorded the one conflict event. Make the refused create-only write the hard final result,
             // without rewriting the summary that was made durable before the report step. The classification detail is the final
             // error's single source for this conflict; bundle and summary upload errors keep their existing composition.
             classified = classify::upload_conflict(object);
         }
+    }
+    // Issue 1406: nothing of the end reads the bundle on the checkout's mount after the report step; it is in the bucket or not, and the
+    // copy of the end holds the work either way.
+    if let Some(file) = checkout_bundle.take()
+        && let Err(e) = std::fs::remove_file(&file)
+    {
+        app.log.line(&format!(
+            "direct turn bundle on the checkout's mount not removed: {}: {e}",
+            file.display()
+        ));
     }
     // The proxy and the container runtime stop once the engine is gone, the tree is delivered and the report step is over; best effort,
     // bounded by their launchers.
@@ -6425,6 +6744,8 @@ async fn finish(
         late.drain();
     }
     let _pending = flusher.stop().await;
+    // Issue 1335: no beat is left to carry a figure: the live usage source goes with the turn.
+    rec.stop_live_usage();
     // The first read of the user's cancel, noted at this fixed place of the log: what the driver held the run for at
     // that read, and when. A read can come at any moment of a run; its line stands here so that the log's order is the same
     // from run to run. It is a note: nothing reads it.
@@ -6466,6 +6787,10 @@ async fn finish(
     // A slice that is not the last and ended on its prompt deadline hands the run over; the service starts the next slice.
     if slice::handoff(req, classified.outcome) {
         complete.handoff = Some(true);
+    }
+    // Issue 1339: the clean-checkout test report of this head is owed; the service starts one more session of the run that makes it.
+    if report_owed {
+        complete.report_owed = Some(true);
     }
     // The records of the objects agentd stored. A run whose Agent item requires them reads nothing else.
     let pins = OutputPins {

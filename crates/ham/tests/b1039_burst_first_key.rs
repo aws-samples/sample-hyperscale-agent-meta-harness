@@ -8,6 +8,9 @@
 //! `b814_sharing_switch.rs`.
 #![allow(clippy::unwrap_used)]
 
+#[allow(unused_imports)]
+use crate::support;
+
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ham::api::{Api, Retry};
 use ham::http::{ControlPlane, Response, TransportError};
@@ -1314,17 +1317,11 @@ async fn looped_every(
         hook,
     })
     .unwrap();
-    // Nothing is downloaded: the folder is never written.
-    let dir = std::env::temp_dir().join(format!(
-        "ham-test-b1039-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
+    // Nothing is downloaded: the folder is never written. Its guard removes it when the loop is done (issue 1415).
+    let dir = support::scratch("b1039");
     let ended = tokio::time::timeout(
         Duration::from_secs(20),
-        ham::tui::event_loop_timed(&mut term, api, dir, app, first, rx, tick),
+        ham::tui::event_loop_timed(&mut term, api, dir.clone(), app, first, rx, tick),
     )
     .await;
     end(&reader);
@@ -2270,6 +2267,7 @@ fn delivered() -> App {
             url: harness_protocol::api::v1::DownloadUrlResponse {
                 url: "https://example.test/x.zip".into(),
                 expires_at: EXPIRES.into(),
+                credential_expires_at: None,
             },
             ranges: vec![(0, 2047)],
             resumed_from: 0,

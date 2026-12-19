@@ -84,6 +84,8 @@ pub struct Inner {
     /// Every version a key has had, by (key, version id). A plain `put_blob` makes none; `put_version` makes one and the current object.
     pub versions: Mutex<BTreeMap<(String, String), Vec<u8>>>,
     pub version_seq: Mutex<u64>,
+    /// Issue 864: the version id of the current object of a key, when `put_version` wrote it; a plain write or a removal leaves none.
+    pub current_versions: Mutex<BTreeMap<String, String>>,
     /// Every read of a version the service made, as (key, version id); `None` is a read of the current version.
     pub version_reads: Mutex<Vec<(String, Option<String>)>>,
     /// Keep `creds.outputPinsRequired` on the Agent item `start-session` writes. The machine and delivery suites were written for runs that
@@ -123,6 +125,10 @@ pub struct Inner {
     /// The user's cancel is recorded on the Run item (this time) after this many more reads of the item: the read that brings the
     /// count to zero still sees no cancel, every later read sees it.
     pub cancel_run_after_reads: Mutex<Option<(u32, String)>>,
+    /// Issue 1420: a cancel recorded at a time of the clock (ms), seen by the first read of the Run item at or after it.
+    pub cancel_at_clock: Mutex<Option<(u64, String)>>,
+    /// Issue 1420: how many times a start asked the store to remove a pause.
+    pub pause_clears: Mutex<u32>,
     /// Every `delete_provider_session` as (provider id, session id).
     pub provider_deletes: Mutex<Vec<(String, String)>>,
     /// `delete_provider_session` answers `false`: the session had already ended.
@@ -162,6 +168,8 @@ pub struct Inner {
     /// Every event the store accepted, as `(eventId, type)`, in the order the writes happened (EVT1). `events` is sorted by id and
     /// cannot show this: a reader that follows "ids above the last one seen" sees the writes in this order.
     pub event_writes: Mutex<Vec<(String, String)>>,
+    /// Issue 1413: every `set_delivery_problem` call, `(problem, written)`, in order.
+    pub problem_writes: Mutex<Vec<(harness_protocol::delivery_problem::DeliveryProblem, bool)>>,
     /// The run-name flow in the order it happened: the store calls it makes (`get_run`, `get_root_goal`, `run_name`, `put_run_name`)
     /// and the model call (`converse`), in one log shared with [`ScriptedUtilityClient`].
     pub calls: Arc<Mutex<Vec<String>>>,
@@ -286,6 +294,11 @@ fn clock() -> u64 {
     *CLOCK.lock().unwrap()
 }
 
+/// Issue 1395 part two: the clock every `Mem` config reads, for the walker's `$$.State.EnteredTime`.
+pub fn clock_ms() -> u64 {
+    clock()
+}
+
 /// Moves the clock every `Mem` config reads (tests that need time to pass run one at a time per binary or set it first).
 pub fn set_clock(ms: u64) {
     *CLOCK.lock().unwrap() = ms;
@@ -321,6 +334,23 @@ pub fn pauses() -> Vec<u64> {
 
 pub fn clear_pauses() {
     PAUSES.lock().unwrap().clear();
+    MACHINE_WAITS.lock().unwrap().clear();
+}
+
+/// Issue 1395 (review of D1395b): the sleeps of the run machine's own Wait states, in milliseconds, since the last [`clear_pauses`].
+static MACHINE_WAITS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// A Wait state of the walked machine sleeps `ms`: the clock moves by it at once and the sleep counts as one of [`pauses`] (a wait of
+/// the run, wherever it is made) and as one of [`machine_waits`] (a wait that no Lambda call made).
+pub fn sleep_in_machine(ms: u64) {
+    *CLOCK.lock().unwrap() += ms;
+    PAUSES.lock().unwrap().push(ms);
+    MACHINE_WAITS.lock().unwrap().push(ms);
+}
+
+/// Every sleep of the machine's Wait states since the last [`clear_pauses`], in milliseconds.
+pub fn machine_waits() -> Vec<u64> {
+    MACHINE_WAITS.lock().unwrap().clone()
 }
 
 impl Mem {
@@ -738,6 +768,12 @@ impl Mem {
         *self.0.cancel_run_after_reads.lock().unwrap() = Some((reads, at.to_string()));
     }
 
+    /// Issue 1420: the user's keep-the-work cancel is recorded at the clock time `ms`. A record is seen only when the Run item is read,
+    /// so the first read at or after that time sees it, as a reader of the real table would.
+    pub fn cancel_at_clock(&self, ms: u64, at: &str) {
+        *self.0.cancel_at_clock.lock().unwrap() = Some((ms, at.to_string()));
+    }
+
     /// A discard lands while the next invoke runs.
     pub fn flip_run_on_invoke(&self, to: GoalStatus) {
         *self.0.flip_run_on_invoke.lock().unwrap() = Some(to);
@@ -829,7 +865,9 @@ impl Mem {
             content: "Write the test first.\n".into(),
         }];
         let request = StartDirectRunRequest {
+            check_wait_s: None,
             required_base_sha: None,
+            test_account: None,
             allowed_models: Vec::new(),
             pr_into_base: None,
             input_wait_s: None,
@@ -839,6 +877,7 @@ impl Mem {
             goal: None,
             third_party: None,
             attachments: vec![],
+            allow_attached_secrets: false,
             review: None,
             prompt: prompt.into(),
             target: target.clone(),
@@ -877,6 +916,7 @@ impl Mem {
             tags: Vec::new(),
             schedule: None,
             external_ref: None,
+            command_window_s: None,
         };
         let body = serde_json::to_vec(&request).unwrap();
         self.0
@@ -961,6 +1001,7 @@ impl Mem {
     }
 
     pub fn put_blob(&self, key: &str, body: Vec<u8>) {
+        self.0.current_versions.lock().unwrap().remove(key);
         self.0.blobs.lock().unwrap().insert(key.into(), body);
     }
 
@@ -970,6 +1011,7 @@ impl Mem {
 
     /// The object at `key` is gone from the bucket.
     pub fn remove_blob(&self, key: &str) {
+        self.0.current_versions.lock().unwrap().remove(key);
         self.0.blobs.lock().unwrap().remove(key);
     }
 
@@ -984,6 +1026,11 @@ impl Mem {
             .unwrap()
             .insert((key.to_string(), id.clone()), body.clone());
         self.put_blob(key, body);
+        self.0
+            .current_versions
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), id.clone());
         id
     }
 
@@ -1194,6 +1241,13 @@ impl Mem {
         self.0.event_writes.lock().unwrap().clone()
     }
 
+    /// Issue 1413: every `set_delivery_problem` call, `(problem, written)`, in order.
+    pub fn problem_writes(
+        &self,
+    ) -> Vec<(harness_protocol::delivery_problem::DeliveryProblem, bool)> {
+        self.0.problem_writes.lock().unwrap().clone()
+    }
+
     /// Fails unless the events written so far (those after `skip`) were written in strictly ascending id order: the order a reader
     /// that follows "ids above the last one seen" needs, because an event written with an id below one it has read is never returned.
     pub fn assert_event_writes_ascend(&self, skip: usize, what: &str) {
@@ -1278,6 +1332,11 @@ impl Mem {
             .iter()
             .map(|(_, t)| t.clone())
             .collect()
+    }
+
+    /// Issue 1420: how many times a start asked the store to remove a pause.
+    pub fn pause_clears(&self) -> u32 {
+        *self.0.pause_clears.lock().unwrap()
     }
 
     /// The calls of a read in the order they happened.
@@ -1408,6 +1467,16 @@ impl Store for Mem {
     async fn get_run(&self, run_id: &str) -> Res<Option<RunItem>> {
         self.0.calls.lock().unwrap().push("get_run".into());
         let mut runs = self.0.runs.lock().unwrap();
+        // Issue 1420: a cancel recorded by this time of the clock is in the item this read returns.
+        let mut timed = self.0.cancel_at_clock.lock().unwrap();
+        if let Some((ms, at)) = timed.clone()
+            && clock() >= ms
+        {
+            if let Some(run) = runs.get_mut(run_id) {
+                run.cancel_requested_at = Some(at);
+            }
+            *timed = None;
+        }
         let seen = runs.get(run_id).cloned();
         let mut flip = self.0.flip_run_after_reads.lock().unwrap();
         if let Some((left, to)) = flip.as_mut() {
@@ -1555,6 +1624,37 @@ impl Store for Mem {
                 .is_none_or(|c| c.session < copy.session)
         {
             run.recovered_copy = Some(Box::new(copy.clone()));
+        }
+        Ok(())
+    }
+    /// Issue 1420: the table's rule of `aws.rs`: the pause is written only while the run is active and no cancel is recorded, and it
+    /// replaces a pause stored before.
+    async fn set_pause_wait(
+        &self,
+        run_id: &str,
+        pause: &harness_protocol::store::PauseWait,
+    ) -> Res<bool> {
+        self.failing("set_pause_wait")?;
+        let mut runs = self.0.runs.lock().unwrap();
+        match runs.get_mut(run_id) {
+            Some(run) if run.status == GoalStatus::Active && run.cancel_requested_at.is_none() => {
+                run.pause_wait = Some(Box::new(pause.clone()));
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+    /// Issue 1420: removes the pause only when it names session `session`.
+    async fn clear_pause_wait(&self, run_id: &str, session: u32) -> Res<()> {
+        *self.0.pause_clears.lock().unwrap() += 1;
+        self.failing("clear_pause_wait")?;
+        if let Some(run) = self.0.runs.lock().unwrap().get_mut(run_id)
+            && run
+                .pause_wait
+                .as_ref()
+                .is_some_and(|p| p.session == session)
+        {
+            run.pause_wait = None;
         }
         Ok(())
     }
@@ -1707,6 +1807,26 @@ impl Store for Mem {
         run.phase = phase;
         Ok(true)
     }
+    async fn set_planning_wait(&self, run_id: &str, reason: Option<&str>) -> Res<bool> {
+        self.failing("set_planning_wait")?;
+        let mut runs = self.0.runs.lock().unwrap();
+        let run = runs.get_mut(run_id).unwrap();
+        if run.status != GoalStatus::Active {
+            return Ok(false);
+        }
+        run.status_reason = reason.map(str::to_string);
+        Ok(true)
+    }
+    async fn drop_wait_reason(&self, run_id: &str) -> Res<bool> {
+        self.failing("drop_wait_reason")?;
+        let mut runs = self.0.runs.lock().unwrap();
+        let run = runs.get_mut(run_id).unwrap();
+        if !run_session::planning_wait::is_wait_reason(run.status_reason.as_deref()) {
+            return Ok(false);
+        }
+        run.status_reason = None;
+        Ok(true)
+    }
     async fn mark_update_wait(&self, run: &RunItem, since: &str) -> Res<bool> {
         self.failing("mark_update_wait")?;
         let mut runs = self.0.runs.lock().unwrap();
@@ -1786,6 +1906,27 @@ impl Store for Mem {
             })
             .map(|r| r.run_id.clone())
             .collect())
+    }
+    /// Issue 1413: the adapter's one UpdateItem: the member and the version move only while the run is in the status it was read in.
+    async fn set_delivery_problem(
+        &self,
+        run: &RunItem,
+        problem: &harness_protocol::delivery_problem::DeliveryProblem,
+    ) -> Res<bool> {
+        self.failing("set_delivery_problem")?;
+        let mut runs = self.0.runs.lock().unwrap();
+        let stored = runs.get_mut(&run.run_id).unwrap();
+        let written = stored.status == run.status;
+        if written {
+            stored.delivery_problem = Some(Box::new(problem.clone()));
+            stored.version += 1;
+        }
+        self.0
+            .problem_writes
+            .lock()
+            .unwrap()
+            .push((problem.clone(), written));
+        Ok(written)
     }
     async fn set_run_status(&self, run: &RunItem, to: GoalStatus, event: &Envelope) -> Res<bool> {
         self.failing("set_run_status")?;
@@ -2422,6 +2563,7 @@ impl Sessions for Mem {
 impl Blobs for Mem {
     async fn delete(&self, key: &str) -> Res<()> {
         self.failing("delete")?;
+        self.0.current_versions.lock().unwrap().remove(key);
         self.0.blobs.lock().unwrap().remove(key);
         Ok(())
     }
@@ -2439,6 +2581,7 @@ impl Blobs for Mem {
     }
     async fn put(&self, key: &str, body: &[u8]) -> Res<()> {
         self.failing("put")?;
+        self.0.current_versions.lock().unwrap().remove(key);
         self.0
             .blobs
             .lock()
@@ -2547,6 +2690,7 @@ impl Blobs for Mem {
             .lock()
             .unwrap()
             .push((key.to_string(), version_id.map(str::to_string)));
+        self.failing("head_version")?;
         let body = match version_id {
             Some(v) => self
                 .0
@@ -2562,6 +2706,10 @@ impl Blobs for Mem {
             sha256_base64: Some(
                 harness_protocol::output_pins::OutputPin::for_body(&b, None).sha256_base64(),
             ),
+            version_id: match version_id {
+                Some(v) => Some(v.to_string()),
+                None => self.0.current_versions.lock().unwrap().get(key).cloned(),
+            },
         }))
     }
 }

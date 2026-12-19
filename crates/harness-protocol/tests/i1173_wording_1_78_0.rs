@@ -35,11 +35,11 @@ fn repo_file(rel: &str) -> String {
 }
 
 #[test]
-fn i1173_the_protocol_is_1_89_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.89.0");
+fn i1173_the_protocol_is_1_90_0_in_both_openapi_documents() {
+    assert_eq!(PROTOCOL_VERSION, "1.90.0");
     let d = docs();
-    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.89.0");
-    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.89.0");
+    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.90.0");
+    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.90.0");
 }
 
 #[test]

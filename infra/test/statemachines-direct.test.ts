@@ -2,9 +2,11 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 
 // Direct run: the structure of statemachines/direct.asl.json, the run machine of stage `direct`.
-// The machine is 29 states and 15 Tasks (the last a Fail state); run-session decides every step and the machine only routes. After each session
+// The machine is 35 states and 16 Tasks (the last a Fail state); run-session decides every step and the machine only routes. After each session
 // `NextSlice` asks run-session whether another follows, and the one cycle of the graph (StartSession, HasResult, Recover, NextSlice, SliceChoice,
-// ResetSession) is that loop. A session that left no result passes `Recover` on its way to `NextSlice`.
+// Pause, ResetSession) is that loop. A session that left no result passes `Recover` on its way to `NextSlice`. Issue 1402: the Wait state
+// `Pause` waits the seconds NextSlice wrote before the next session (0 for none). Issue 1420: a pause passes `PauseCheck`, a callback task that
+// waits it holding no Lambda and that a cancel ends at once, and goes on to `ResetSession`; `Pause` waits the whole pause when `PauseCheck` failed.
 // The behavior of the paths is tested in crates/run-session/tests/machine.rs and slice_loop.rs, which walk this same file over fakes of its four Lambdas.
 const ASL = new URL("../../statemachines/direct.asl.json", import.meta.url);
 const text = readFileSync(ASL, "utf8");
@@ -23,9 +25,10 @@ function targets(st: any): string[] {
 }
 
 describe("direct.asl.json: shape", () => {
-  test("29 states, 15 of them Tasks, and the machine has a timeout of the longest total a run may ask for plus the delivery", () => {
-    expect(names.length).toBe(29);
-    expect(names.filter((n) => states[n].Type === "Task").length).toBe(15);
+  test("35 states, 16 of them Tasks, and the machine has a timeout of the longest total a run may ask for plus the delivery", () => {
+    // Issue 1395 part two: PlanningLeft and PlanningCount end the loop of a Lambda throttle of Prepare in the machine.
+    expect(names.length).toBe(35);
+    expect(names.filter((n) => states[n].Type === "Task").length).toBe(16);
     expect(def.StartAt).toBe("Name");
     // 30 days (MAX_MAX_RUN_S) and ten hours for the stage preparation and the delivery
     expect(def.TimeoutSeconds).toBe(30 * 24 * 3600 + 36_000);
@@ -44,15 +47,24 @@ describe("direct.asl.json: shape", () => {
     expect([...seen].sort()).toEqual([...names].sort());
   });
 
-  test("the only cycles are the slice loop and the one repair session, and the machine has no Wait state: a lost session is the heartbeat's to find, not a poll loop", () => {
-    expect(names.filter((n) => states[n].Type === "Wait")).toEqual([]);
+  test("the only cycles are the slice loop, the one repair session and (issue 1395) the planning wait, and the two Wait states are the pause of that loop and the planning wait's: a lost session is the heartbeat's to find, not a poll loop", () => {
+    // Issue 1395 part two: the run machine, not a Lambda call, sleeps the pause of the planning wait, in `PlanningWait`. Issue 1402: the
+    // other Wait state is `Pause`, between SliceChoice and ResetSession, and it waits what NextSlice wrote.
+    expect(names.filter((n) => states[n].Type === "Wait")).toEqual(["PlanningWait", "Pause"]);
     const color = new Map<string, number>();
     const visit = (n: string) => {
       if (color.get(n) === 1) throw new Error(`cycle through ${n}`);
       if (color.get(n) === 2) return;
       color.set(n, 1);
-      // the edges that close a loop: ResetSession back to StartSession, and RepairSession back to StartSession
-      targets(states[n]).filter((t) => !((n === "ResetSession" || n === "RepairSession") && t === "StartSession")).forEach(visit);
+      // the edges that close a loop: ResetSession back to StartSession, RepairSession back to StartSession, (issue 1420)
+      // PauseCheck back to SliceChoice, the steps of a long pause in the definition before the review of the fix of issue 1402 (the callback task
+      // goes on to ResetSession, so the edge no longer exists and the filter passes everything), and (issue 1395) the Throttled catch of
+      // CreateRepo and StageRepo back to Prepare, whose op answers the pause, and the Wait state PlanningWait back to Prepare
+      const closesALoop = (t: string) =>
+        ((n === "ResetSession" || n === "RepairSession") && t === "StartSession") ||
+        (n === "PauseCheck" && t === "SliceChoice") ||
+        ((n === "CreateRepo" || n === "StageRepo" || n === "PlanningWait") && t === "Prepare");
+      targets(states[n]).filter((t) => !closesALoop(t)).forEach(visit);
       color.set(n, 2);
     };
     expect(() => visit(def.StartAt)).not.toThrow();
@@ -60,6 +72,13 @@ describe("direct.asl.json: shape", () => {
     expect(states.ResetSession.Type).toBe("Pass");
     expect(states.RepairSession.Next).toBe("StartSession");
     expect(states.RepairSession.Type).toBe("Pass");
+    // Issue 1395: the planning wait is the Throttled catch and (issue 1395 part two) the catch of Lambda's throttle of the invoke; nothing else
+    // of the two states goes back.
+    for (const n of ["CreateRepo", "StageRepo"]) {
+      expect(targets(states[n]).filter((t) => t === "Prepare"), n).toEqual(["Prepare", "Prepare"]);
+      expect(states[n].Catch[0], n).toEqual({ ErrorEquals: ["Throttled"], ResultPath: "$.throttled", Next: "Prepare" });
+      expect(states[n].Catch[1], n).toEqual({ ErrorEquals: ["Lambda.TooManyRequestsException"], ResultPath: "$.throttled", Next: "Prepare" });
+    }
   });
 
   test("issue 470: a failed validation asks run-session plan-repair, whose answer starts one repair session or ends the run blocked", () => {
@@ -97,9 +116,9 @@ describe("direct.asl.json: what it does not hold", () => {
     expect(subs).toEqual(["${BundleValidatorArn}", "${PackagerArn}", "${RepoGatewayArn}", "${RunSessionArn}"]);
   });
 
-  test("the only intrinsic function is States.JsonMerge", () => {
+  test("the only intrinsic functions are States.JsonMerge and (issue 1395 part two, the count of PlanningCount) States.MathAdd", () => {
     const used = [...new Set([...text.matchAll(/States\.([A-Za-z]+)\(/g)].map((m) => m[1]))];
-    expect(used).toEqual(["JsonMerge"]);
+    expect(used.sort()).toEqual(["JsonMerge", "MathAdd"]);
   });
 
   test("no word of the harness checking the work in any state's comment", () => {
@@ -246,7 +265,7 @@ describe("direct.asl.json: the slice loop", () => {
       op: "next-slice", "runId.$": "$.runId", "staged.$": "$.staged.result", "session.$": "$.session", "loop.$": "$.loop",
     });
     expect(next.ResultPath).toBe("$.loop");
-    expect(Object.keys(next.ResultSelector).sort()).toEqual(["continue.$", "empty.$", "endReason.$", "lost.$", "slice.$"]);
+    expect(Object.keys(next.ResultSelector).sort()).toEqual(["continue.$", "empty.$", "endReason.$", "lost.$", "pauseS.$", "slice.$"]);
     expect(next.Next).toBe("SliceChoice");
   });
 
@@ -255,8 +274,60 @@ describe("direct.asl.json: the slice loop", () => {
   });
 
   test("SliceChoice starts the next slice on continue and delivers otherwise", () => {
-    expect(states.SliceChoice.Choices).toEqual([{ Variable: "$.loop.continue", BooleanEquals: true, Next: "ResetSession" }]);
+    // Issue 1420: no pause (0 s) goes straight through the Wait state; every pause is the callback task's (the review of run D1402fixfix:
+    // the pause holds no Lambda), with the Wait state as its fallback.
+    expect(states.SliceChoice.Choices).toEqual([
+      { And: [{ Variable: "$.loop.continue", BooleanEquals: true }, { Variable: "$.loop.pauseS", NumericLessThanEquals: 0 }], Next: "Pause" },
+      { Variable: "$.loop.continue", BooleanEquals: true, Next: "PauseCheck" },
+    ]);
     expect(states.SliceChoice.Default).toBe("Plan");
+  });
+
+  test("d1402fixfixfixfix_PauseCheck tries a store failure of its writer again with backoff before it falls to Pause", () => {
+    // Issue 1420, ruling 4 of the fourth round of review: run-session's own errors of `pause-wait` (RunSessionUnavailable: the table
+    // throttled or answered 5xx; RunSessionConflict) are tried again, 2 s doubling, three tries, each with a new token that the writer stores
+    // over the one before. Lambda's own errors keep their retrier; the cancel and the pause's end are never retried.
+    const pc = states.PauseCheck;
+    expect(pc.Retry).toHaveLength(2);
+    expect(pc.Retry[1]).toEqual({
+      ErrorEquals: ["RunSessionUnavailable", "RunSessionConflict"], IntervalSeconds: 2, MaxAttempts: 3, BackoffRate: 2, JitterStrategy: "FULL",
+    });
+    const retried = pc.Retry.flatMap((r: any) => r.ErrorEquals);
+    for (const e of ["States.Timeout", "RunSessionCancelled", "States.ALL", "States.TaskFailed"]) expect(retried, e).not.toContain(e);
+  });
+
+  test("d1402fixfixfix_PauseCheck waits the whole pause as a callback task that holds no Lambda, and its ends go on to the next start", () => {
+    const pc = states.PauseCheck;
+    expect(pc.Type).toBe("Task");
+    expect(pc.Resource).toBe("arn:aws:states:::lambda:invoke.waitForTaskToken");
+    expect(pc.Parameters).toEqual({
+      FunctionName: "${RunSessionArn}",
+      Payload: { op: "pause-wait", "runId.$": "$.runId", "taskToken.$": "$$.Task.Token", "loop.$": "$.loop" },
+    });
+    // The pause is the task's timeout, and its time-out is the normal end of the pause.
+    expect(pc.TimeoutSecondsPath).toBe("$.loop.pauseS");
+    expect(pc.TimeoutSeconds).toBeUndefined();
+    expect(pc.HeartbeatSeconds).toBeUndefined();
+    expect(pc.ResultPath).toBeNull();
+    expect(pc.ResultSelector).toBeUndefined();
+    expect(pc.Next).toBe("ResetSession");
+    // Lambda's own errors are tried again, each try with a new token; never the pause's end or a cancel. Issue 1420, ruling 4 of the fourth
+    // round of review: so is a store failure of the writer (the d1402fixfixfixfix_ test above).
+    expect(pc.Retry).toEqual([
+      { ErrorEquals: ["Lambda.TooManyRequestsException", "Lambda.ServiceException", "Lambda.SdkClientException"], IntervalSeconds: 1, MaxAttempts: 2, BackoffRate: 2, JitterStrategy: "FULL" },
+      { ErrorEquals: ["RunSessionUnavailable", "RunSessionConflict"], IntervalSeconds: 2, MaxAttempts: 3, BackoffRate: 2, JitterStrategy: "FULL" },
+    ]);
+    // The time-out and the named cancel error end the pause and go on to the next start, which reads the cancel flag; any other error leaves
+    // the pause to the Wait state, never a catch-all to the next start.
+    expect(pc.Catch).toEqual([
+      { ErrorEquals: ["States.Timeout", "RunSessionCancelled"], ResultPath: null, Next: "ResetSession" },
+      { ErrorEquals: ["States.ALL"], ResultPath: null, Next: "Pause" },
+    ]);
+  });
+
+  test("d1402fix_Pause waits the seconds NextSlice wrote into the loop, then goes on to ResetSession", () => {
+    expect(states.Pause).toEqual({ Type: "Wait", Comment: states.Pause.Comment, SecondsPath: "$.loop.pauseS", Next: "ResetSession" });
+    expect(next.ResultSelector["pauseS.$"]).toBe("$.Payload.pauseS");
   });
 
   test("ResetSession clears the session result and keeps the loop, the run and what Prepare and StageRepo made", () => {
@@ -276,6 +347,12 @@ describe("direct.asl.json: retries, catches and timeouts", () => {
 
   test("every Task sets a timeout, below the machine's", () => {
     for (const n of lambdaTasks) {
+      // Issue 1420 (the review of run D1402fixfix): the one timeout read from the state is the pause's, at most 900 s (run-session's
+      // MAX_PAUSE_S, pinned in crates/run-session/tests/d1402fixfixfix_pause_callback.rs); every other Task has a fixed one.
+      if (n === "PauseCheck") {
+        expect(states[n].TimeoutSecondsPath, n).toBe("$.loop.pauseS");
+        continue;
+      }
       const t = states[n].TimeoutSeconds;
       expect(t, n).toBeGreaterThan(0);
       expect(t, n).toBeLessThan(def.TimeoutSeconds!);
@@ -297,17 +374,31 @@ describe("direct.asl.json: retries, catches and timeouts", () => {
     expect(states.RunMachineFailed.Next).toBeUndefined();
   });
 
-  test("a failed pull request push does not block; every other catch lands in Blocked, Plan or the slice decision, except the one from Name into Prepare and the one from ScoreRisk into HasPr", () => {
+  const planningWait = (c: any) => c.ErrorEquals.length === 1 && ["Throttled", "Lambda.TooManyRequestsException"].includes(c.ErrorEquals[0]);
+
+  test("a failed pull request push does not block; every other catch lands in Blocked, Plan or the slice decision, except the one from Name into Prepare, the one from ScoreRisk into HasPr and (issue 1395) the Throttled catch of the planning steps into Prepare", () => {
     expect(states.PushPullRequest.Catch[0].Next).toBe("PrFailed");
     expect(states.PushPullRequest.Catch[0].ResultPath).toBe("$.prFailure");
     for (const n of lambdaTasks) {
-      if (n === "PushPullRequest" || n === "StartSession" || n === "Recover" || n === "NextSlice" || n === "Blocked" || n === "Name" || n === "ScoreRisk") continue;
+      if (n === "PushPullRequest" || n === "StartSession" || n === "Recover" || n === "NextSlice" || n === "Blocked" || n === "Name" || n === "ScoreRisk" || n === "PauseCheck") continue;
+      // Issue 1395: the planning steps' Throttled catch and (issue 1395 part two) their catch of Lambda's throttle are the planning wait, pinned
+      // below; every other catch of theirs lands in Blocked. Prepare's catch of Lambda's throttle goes to PlanningPause, the same wait.
+      if (n === "CreateRepo" || n === "StageRepo" || n === "Prepare") {
+        for (const c of states[n].Catch.filter((c: any) => !planningWait(c))) expect(c.Next, n).toBe("Blocked");
+        continue;
+      }
       for (const c of states[n].Catch ?? []) expect(c.Next, n).toBe("Blocked");
     }
     // The one exception: a label is not worth a blocked run, so a Name that fails goes on to Prepare with the input it had.
-    const exceptions = lambdaTasks.flatMap((n) => (states[n].Catch ?? []).filter((c: any) => !["Blocked", "Plan", "HasResult", "NextSlice", "PrFailed", "RunMachineFailed"].includes(c.Next)).map((c: any) => `${n} -> ${c.Next}`));
-    // Issue 762: the model's part of the risk report is not worth a blocked run either, so a ScoreRisk that fails goes on to HasPr.
-    expect(exceptions).toEqual(["Name -> Prepare", "ScoreRisk -> HasPr"]);
+    const exceptions = lambdaTasks.flatMap((n) => (states[n].Catch ?? []).filter((c: any) => !planningWait(c) && !["Blocked", "Plan", "HasResult", "NextSlice", "PrFailed", "RunMachineFailed"].includes(c.Next)).map((c: any) => `${n} -> ${c.Next}`));
+    // Issue 1395: a CodeCommit throttle at planning waits and tries again (Prepare's op answers the pause, the Wait state PlanningWait
+    // sleeps it), so it never blocks the run; so does Lambda's throttle of a planning step's invoke (issue 1395 part two).
+    const waits = lambdaTasks.flatMap((n) => (states[n].Catch ?? []).filter(planningWait).map((c: any) => `${n} -> ${c.Next}`));
+    expect(waits).toEqual(["Prepare -> PlanningPause", "CreateRepo -> Prepare", "CreateRepo -> Prepare", "StageRepo -> Prepare", "StageRepo -> Prepare"]);
+    // Issue 762: the model's part of the risk report is not worth a blocked run either, so a ScoreRisk that fails goes on to HasPr. Issue
+    // 1420: a PauseCheck that fails leaves the pause to Pause.
+    // The review of the fix of issue 1402: the end of a pause (its time-out or a cancel) goes on to ResetSession and the next start.
+    expect(exceptions).toEqual(["Name -> Prepare", "PauseCheck -> ResetSession", "PauseCheck -> Pause", "ScoreRisk -> HasPr"]);
   });
 
   test("the run-session ops retry its conflict, its unavailability and Lambda's errors; the delivery Lambdas their Unavailable", () => {
@@ -398,7 +489,13 @@ describe("direct.asl.json: every path a Parameters block reads is written on eve
     const edges: { to: string; defs: Defs }[] = [];
     if (st.Next) edges.push({ to: st.Next, defs: ok });
     if (st.Default) edges.push({ to: st.Default, defs: ok });
-    for (const c of st.Choices ?? []) edges.push({ to: c.Next, defs: ok });
+    // A rule that holds only when a path is present (`IsPresent: true`, alone or as a member of its `And`) sends the run on with that path
+    // written (issue 1395 part two: PlanningLeft goes to PlanningCount only with a waitLimit).
+    for (const c of st.Choices ?? []) {
+      const guarded = new Set(ok);
+      for (const r of [c, ...(c.And ?? [])]) if (r.IsPresent === true && r.Variable) guarded.add(r.Variable);
+      edges.push({ to: c.Next, defs: guarded });
+    }
     for (const c of st.Catch ?? []) {
       const caught = new Set(inDefs);
       if (c.ResultPath) caught.add(c.ResultPath);
@@ -438,10 +535,22 @@ describe("direct.asl.json: every path a Parameters block reads is written on eve
   }
 
   test("a Choice on a value reads a path written before it", () => {
+    // Issue 1420: a rule may be an `And` of rules; each of its rules is read as a rule of its own, in order (issue 1395 part two).
     for (const n of names.filter((x) => states[x].Type === "Choice")) {
       for (const c of states[n].Choices) {
-        if (c.IsPresent !== undefined) continue;
-        expect(covered(c.Variable, entry.get(n)!), `${n} reads ${c.Variable}`).toBe(true);
+        // Issue 1395 part two: the members of an `And` are read in order, so a path an earlier `IsPresent` member names counts as written
+        // for the members after it; a context path (`$$.`) is no path of the state.
+        const known = new Set(entry.get(n)!);
+        for (const r of c.And ?? [c]) {
+          if (r.IsPresent !== undefined) {
+            if (r.IsPresent === true) known.add(r.Variable);
+            continue;
+          }
+          for (const path of [r.Variable, ...Object.entries(r).filter(([k]) => k.endsWith("Path")).map(([, v]) => v as string)]) {
+            if (path.startsWith("$$.")) continue;
+            expect(covered(path, known), `${n} reads ${path}`).toBe(true);
+          }
+        }
       }
     }
   });

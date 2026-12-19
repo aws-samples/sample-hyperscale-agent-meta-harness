@@ -28,6 +28,7 @@ pub mod files;
 pub mod follow_up;
 pub mod gateway;
 pub mod git;
+pub mod git_tries;
 pub mod glob;
 pub mod held_back;
 pub mod lambda;
@@ -39,4 +40,7 @@ pub mod repo_names;
 pub mod risk;
 pub mod risk_model;
 pub mod third_party;
+/// The throttles of CodeCommit: the push-pr wait of issue 1413 for a throttled CreatePullRequest (the push is `git_tries`' alone,
+/// issue 1430) and the planning classifier of issue 1395, which turns a throttle at planning into `Throttled`.
+pub mod throttle;
 pub mod validator;

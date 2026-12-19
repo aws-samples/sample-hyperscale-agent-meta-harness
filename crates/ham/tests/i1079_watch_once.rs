@@ -199,11 +199,12 @@ async fn i1068_a_follow_without_the_download_ends_with_the_runs_code_and_fetches
     let fake = Fake::start().await;
     let run = start(&fake, "Deliver one file").await;
     fake.mem.complete_run(&run, true);
+    let home = support::scratch("i1068");
     let opts = WatchOptions {
         interval: Duration::from_millis(20),
         json: true,
         download_dir: match follow_of_watch(true, false, true, false) {
-            Follow::Lines { download } => download.then(|| support::scratch("i1068")),
+            Follow::Lines { download } => download.then(|| home.to_path_buf()),
             other => panic!("{other:?}"),
         },
     };

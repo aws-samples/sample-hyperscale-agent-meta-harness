@@ -167,6 +167,7 @@ fn pulled_at(path: &str, expires: &str) -> Pulled {
         url: DownloadUrlResponse {
             url: long_url(),
             expires_at: expires.into(),
+            credential_expires_at: None,
         },
         ranges: vec![(0, 2047)],
         resumed_from: 0,

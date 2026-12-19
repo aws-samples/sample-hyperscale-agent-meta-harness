@@ -1248,7 +1248,11 @@ fn env_with(label: &str, config: &str) -> impl Fn(&str) -> Option<String> + use<
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("config.toml"), config).unwrap();
     let home = root.join("config").display().to_string();
-    move |name| (name == "XDG_CONFIG_HOME").then(|| home.clone())
+    // The closure owns the guard: the folder stays while the environment is read.
+    move |name| {
+        let _ = &root;
+        (name == "XDG_CONFIG_HOME").then(|| home.clone())
+    }
 }
 
 const CONFIG: &str = "configVersion = 1\napiEndpoint = \"https://example.execute-api.us-east-1.amazonaws.com/direct\"\nregion = \"us-east-1\"\n";

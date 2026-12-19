@@ -153,6 +153,7 @@ async fn run(first: Script, later: Vec<Script>, confirms: Vec<Option<String>>) -
         audit: None,
         log: None,
         review: None,
+        check: None,
     };
     let mut collector = DirectCollector::new(rec.clone()).with_engine("opencode");
     let end = run_direct_stages(

@@ -243,16 +243,26 @@ pub(crate) fn brief_of(events: &[Envelope]) -> Option<NeedsInputBrief> {
     })
 }
 
-/// What one tail read of an active run's direct-agent shard gives the run list: the open question (`needsInput`), folded, and the time
-/// of the newest event (the run's last activity).
+/// The newest event of the tail read of the direct agent's shard: its id and its `ts`, from the same record (issue 1350).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewestEvent {
+    pub event_id: String,
+    pub ts: String,
+}
+
+/// What one tail read of an active run's direct-agent shard gives the run list: the open question (`needsInput`), folded, and the newest
+/// event (its `ts` is the run's last activity; issue 1350: its id and `ts` are the summary's `progress`).
 pub(crate) async fn active_tail<S: Store>(
     store: &S,
     run_id: &str,
-) -> Result<(Option<NeedsInputBrief>, Option<String>), StoreError> {
+) -> Result<(Option<NeedsInputBrief>, Option<NewestEvent>), StoreError> {
     let mut events = store
         .latest_events(run_id, direct_shard(), TAIL_EVENTS)
         .await?;
-    let newest = events.last().map(|e| e.ts.clone());
+    let newest = events.last().map(|e| NewestEvent {
+        event_id: e.event_id.clone(),
+        ts: e.ts.clone(),
+    });
     let mut brief = brief_of(&events);
     // A question whose session the service has marked lost is over, and no engine knows its request id. The start of the next
     // session is among the agent's events and closes it in the fold; until that session starts, only the service's word says so, and

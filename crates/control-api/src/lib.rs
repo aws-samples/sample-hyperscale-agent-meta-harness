@@ -21,8 +21,12 @@
 //! `stage_values` sits under it (issue 1329, part c): on a stage whose deploy wrote the variable `HAMH_STAGE_DEPLOYED` the deploy-only values come
 //! from that variable and the deploy lock from the harness table item `STAGE#deploy-lock`, so a start makes no Parameter Store call.
 //! `stage_start` builds both from the function's environment at the start of a container (`main.rs` calls it).
+//! `test_account` is the stage's test-account access for a run: the read of `TEST_ACCOUNT_AUTHORITY` and the checks of a start
+//! that asks for it with `testAccount: true` (an operator principal on a stage with the authority; never a series).
 //! `version` is the backend's version (the root `VERSION` file that `build.rs` embeds) with the header that carries it on every answer;
 //! `version_check` is the shape check `build.rs` shares with the library.
+//! `signer` is the credentials provider of the download links of a run's deliverables and evidence (issue 54): the role `DownloadSigner`,
+//! assumed and kept in the process, whose credentials have an expiry the answer can name.
 
 pub mod admission;
 pub mod aws;
@@ -48,13 +52,18 @@ pub mod quota;
 pub mod repo_names;
 pub mod resume;
 pub mod retry;
+/// Issue 763: `POST /v1/runs/{runId}/decision` and `GET /v1/risk/calibration`.
+pub mod risk_decision;
 pub mod run_index;
 pub mod search;
+pub mod signer;
 pub mod snapshot;
+pub mod stage_failed;
 pub mod stage_reads;
 pub mod stage_start;
 pub mod stage_values;
 pub mod tags;
+pub mod test_account;
 pub mod transcript;
 pub mod version;
 pub mod version_check;

@@ -1728,6 +1728,7 @@ impl App {
                     let shown = ham_core::render::FinalCard {
                         tests: self.tests.clone(),
                         flow: self.flow.clone(),
+                        check: self.check.clone(),
                         outside_prompts: self.outside_prompts(&base),
                         ..base
                     };

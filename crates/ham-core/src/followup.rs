@@ -323,7 +323,7 @@ pub fn confirmation_for(
     };
     let target = match repository_of(source_target) {
         Some(repo) => format!(
-            "Target: {repo}: the new run delivers a pull request in the same repository and a zip of its code. The pull request targets the branch harness/{run_id} while that branch still holds the delivered commit; if it was merged or deleted, it targets the branch the earlier pull request was aimed at; if the branch was moved, no pull request is opened and the run says so."
+            "Target: {repo}: the new run delivers a pull request in the same repository and a zip of its code. The pull request targets the branch the earlier pull request was aimed at (for a line an older release stacked, the first branch further back that is no run's), whether branch harness/{run_id} still holds what that run delivered or was merged or deleted. While it is open, the earlier pull request is closed once the new one links to it, if branch harness/{run_id} still holds what that run delivered and the new pull request does not target that branch (it does only when the branch the earlier pull request was aimed at is gone); if branch harness/{run_id} was moved, no pull request is opened and the run says so."
         ),
         None => "Target: s3-only: the new run delivers a zip of its code on the branch harness/<new run id>, with no pull request.".to_string(),
     };

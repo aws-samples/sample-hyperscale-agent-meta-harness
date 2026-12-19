@@ -356,11 +356,26 @@ fn wall_clock_of(at: Instant) -> Option<SystemTime> {
     SystemTime::now().checked_sub(now().saturating_duration_since(at))
 }
 
-/// The id the engine gave a tool call: a string, or a number written as one.
 /// The sentence every stop of the brake inside a round ends with: what the user can run next. The detail of a run is cut at 1,000
-/// characters (`MAX_DIRECT_DETAIL_CHARS`), so the sentence is short.
-fn next_step_words(run_id: &str) -> String {
-    format!("Next: ham pull {run_id} or ham continue {run_id} '<prompt>'.")
+/// characters (`MAX_DIRECT_DETAIL_CHARS`), so the sentence is short. Issue 1423: the round watch stops only with the rule
+/// `round-no-progress`, one of `GOAL_NO_PROGRESS_RULES`, which ends the run `stalled` (run-session's `run_stop`), so the sentence never meets a
+/// rule whose run stays `complete`; `ham resume <runId>` continues a stalled run with the request it was started with. `uploaded` says the
+/// run's request lists files `ham` uploaded: the service refuses the resume of such a run, and `ham continue` with the same `--attach`
+/// uploads the files again.
+pub fn next_step_words(run_id: &str, uploaded: bool) -> String {
+    if uploaded {
+        format!(
+            "Next: ham continue {run_id} '<prompt>' with the same --attach continues it and uploads the files again."
+        )
+    } else {
+        format!("Next: ham resume {run_id}.")
+    }
+}
+
+/// Issue 1423: [`next_step_words`] for the run of `request`: a request that lists files `ham` uploaded (`uploads`) gets the words of a run
+/// with uploads. The round watch of the module takes this sentence at startup.
+pub fn next_step_of(run_id: &str, request: &StartDirectRunRequest) -> String {
+    next_step_words(run_id, !request.uploads.is_empty())
 }
 
 #[derive(Clone, Debug)]
@@ -1095,6 +1110,13 @@ impl GoalHook {
         self.effective.get().unwrap_or(&self.settings)
     }
 
+    /// Issue 616: the window of the evidence of a running command that the run's brake reads, as the probe the module built for the run
+    /// holds it (the request's `commandWindowS`, else the stage's, else the default). `None` before the run armed the module, without a
+    /// probe, or with a probe that keeps no window (a test's). Tests read it; nothing of the product does.
+    pub fn command_window(&self) -> Option<Duration> {
+        self.round.get()?.probe.as_ref()?.window()
+    }
+
     fn limits(&self) -> Limits {
         limits_of(self.engine, &self.settings)
     }
@@ -1141,6 +1163,8 @@ impl GoalHook {
             Some(g) => self.settings.with_request(g),
             None => self.settings.clone(),
         };
+        // Issue 616: the run's own command window, a top-level member of the request, over the stage's.
+        let eff = eff.with_run_command_window(ctx.request.command_window_s);
         // The default goal text names the records folder of the run (COMPAT-CAH-DATA).
         let mut eff = eff;
         if let Ok(folder) = crate::direct::records::choose(ctx.repo) {
@@ -1197,7 +1221,7 @@ impl GoalHook {
                             .with_busy_pct(if busy.is_some() { cfg.busy_pct } else { 0 })
                             .with_new_calls(cfg.new_calls)
                             .with_helper_limits(cfg.helper_limits())
-                            .with_next_step(next_step_words(&ctx.env.run_id))
+                            .with_next_step(next_step_of(&ctx.env.run_id, ctx.request))
                             // issue 1234: the grace stop names its controls and the unfinished command
                             .with_grace_words(GraceWords::client())
                             // a window of 20 minutes is judged over 30 seconds at least; a short window (a test's) over a quarter of it
@@ -2467,5 +2491,11 @@ impl DirectHook for GoalHook {
             o.run_ended(run);
         }
         o.total()
+    }
+
+    /// Issue 1335: the runs this module's reads of the rounds log took so far (`poll_rounds`, at each turn-end question; while a round of
+    /// the engine's own runs the module asks to be asked again every `poll`), with no read of the rounds log here.
+    fn usage_outside_prompts_so_far(&self) -> Option<Usage> {
+        lock(&self.outside).total()
     }
 }

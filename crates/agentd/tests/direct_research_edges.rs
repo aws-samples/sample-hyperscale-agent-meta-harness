@@ -209,6 +209,7 @@ async fn a_manifest_that_names_another_run_or_another_item_or_repeats_a_path_is_
         path: "a.js".into(),
         sha256: sha(&a),
         bytes: a.len() as u64,
+        norm_sha256: None,
     };
     m.files = vec![entry.clone(), entry];
     let store = FakeStore::default();

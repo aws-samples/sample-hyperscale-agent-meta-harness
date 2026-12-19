@@ -93,6 +93,7 @@ fn world(allowed: &[&str]) -> World {
         gitleaks_bin: common_gitleaks_bin(),
         clock: || AT,
         repo_names: Default::default(),
+        throttle: Default::default(),
     };
     World {
         _tmp: tmp,

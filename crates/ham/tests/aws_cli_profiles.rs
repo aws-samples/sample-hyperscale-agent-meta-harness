@@ -34,7 +34,7 @@ const INSTALL_URL: &str =
     "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html";
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
     config: PathBuf,
     state: PathBuf,
     cache: PathBuf,

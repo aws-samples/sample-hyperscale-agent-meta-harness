@@ -32,6 +32,7 @@ Before you send a pull request:
 - When you change user-visible or backend behavior, add a line under `## [Unreleased]` in `CHANGELOG.md` in the same change. Name the behavior, command or setting in plain short sentences. Leave out ticket ids, person names and dates, and leave out security changes.
 - `python3 scripts/dox_lint.py` must print `DOX PASS`.
 - You run the infra tests from `infra` with `../scripts/node.sh pnpm test`. [Developer verification](README.md#developer-verification) states which credentials the script needs.
+- Build and test on a Linux machine of your own with the pinned tools, and deploy only into an `accounts.json` entry of your own: point `HAMH_ACCOUNTS_FILE` at a file of your own and select its entry with `HAMH_AWS_PROFILE`. The maintainers' build hosts, accounts, profiles and paths are their own and are not named in this repository; never connect to another person's host.
 - Do not commit credentials, keys, persistent passwords, or customer data. Before you push, scan your changes for secrets with gitleaks and the configuration file `.gitleaks.toml` at the repository root.
 
 ## Code of Conduct

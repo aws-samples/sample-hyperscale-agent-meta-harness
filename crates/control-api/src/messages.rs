@@ -1,6 +1,8 @@
 //! Messages to a running Cline: `POST /v1/runs/{runId}/messages`, `GET /v1/runs/{runId}/messages`,
 //! `GET /v1/runs/{runId}/messages/{messageId}` and `POST /v1/runs/{runId}/messages/{messageId}/withdraw`. Owner only, like every run route
-//! (another caller's run is a 404, and so is another caller's message id).
+//! (another caller's run is a 404, and so is another caller's message id), save for a controller of the stage (issue 1396), which may use
+//! them on any run: each message it sends names it (`actingPrincipalArn`), and the send and the withdrawal each write one log line. A
+//! message the run's owner sent names no sender, so the owner's answers are those of protocol 1.89.0.
 //!
 //! The rules that move a message are the `message-ledger` crate's; this module is the HTTP side: the body checks, the checks of the run
 //! (it exists for the caller, it is not finished, its Agent registered `message.next`, no question waits for the answer), the mapping of a
@@ -12,7 +14,8 @@
 
 use crate::body::parse_body;
 use crate::handler::{
-    Blobs, Deps, Execution, Reply, Store, V1Request, error, json, not_found, owned, unavailable,
+    Blobs, Caller, Deps, Execution, Reply, Store, V1Request, controller_of, error, json, not_found,
+    owned, unavailable, with_write_line,
 };
 use crate::ids::now_rfc3339;
 use crate::input;
@@ -22,8 +25,9 @@ use harness_protocol::common::is_ulid;
 use harness_protocol::direct::DIRECT_AGENT_ID;
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::messages::{
-    MESSAGE_NEXT_CONTROL, MESSAGE_NOW_CONTROL, MessageMode, MessageResponse, SendMessageRequest,
-    SendMessageResponse, SendOutcome, codes, validate_send,
+    MESSAGE_CHECK_CONTROL, MESSAGE_FETCH_BRANCH_CONTROL, MESSAGE_NEXT_CONTROL, MESSAGE_NOW_CONTROL,
+    MessageMode, MessageResponse, MessageView, MessagesPage, SendMessageRequest,
+    SendMessageResponse, SendOutcome, codes, unknown_check_members, validate_send,
 };
 use harness_protocol::store::{AgentItem, AgentStatus, ControlItem, RunItem, s3};
 use message_ledger::{LedgerError, Refusal};
@@ -43,7 +47,7 @@ fn ledger_reply(e: &LedgerError, engine: &str) -> Reply {
     }
 }
 
-async fn run_of<S: Store>(store: &S, run_id: &str, caller: &str) -> Result<RunItem, Reply> {
+async fn run_of<S: Store>(store: &S, run_id: &str, caller: Caller<'_>) -> Result<RunItem, Reply> {
     match owned(store, run_id, caller).await {
         Ok(Some(run)) => Ok(run),
         Ok(None) => Err(not_found(&format!("no run {run_id} for this caller"))),
@@ -53,6 +57,30 @@ async fn run_of<S: Store>(store: &S, run_id: &str, caller: &str) -> Result<RunIt
 
 fn live(a: &AgentItem) -> bool {
     !matches!(a.status, AgentStatus::Stopped | AgentStatus::Failed)
+}
+
+/// Issue 1396: a message as an answer shows it: the sender (`actingPrincipalArn`, which the ledger fills from the message item) only when
+/// it is not the run's `owner` and is a session of a role the stage names in `controllers`. A message the owner sent is the body of protocol
+/// 1.89.0, and so is every message on a stage without the setting.
+fn shown(mut m: MessageView, owner: &str, controllers: &[String]) -> MessageView {
+    let named = m
+        .acting_principal_arn
+        .as_deref()
+        .is_some_and(|s| s != owner && controller_of(controllers, s).is_some());
+    if !named {
+        m.acting_principal_arn = None;
+    }
+    m
+}
+
+/// [`shown`] for every message of a page.
+fn shown_page(mut page: MessagesPage, owner: &str, controllers: &[String]) -> MessagesPage {
+    page.messages = page
+        .messages
+        .into_iter()
+        .map(|m| shown(m, owner, controllers))
+        .collect();
+    page
 }
 
 /// `POST /v1/runs/{runId}/messages`.
@@ -69,10 +97,63 @@ pub(crate) async fn send<S: Store, B: Blobs, E: Execution>(
     if let Err(e) = validate_send(&body) {
         return error(400, "bad-input", &e.to_string());
     }
-    let run = match run_of(&deps.store, run_id, caller).await {
+    // Issue 1354: the outer type refuses an unknown member, the nested check result does not; its keys are compared with the members of the
+    // type, as `image_rows::unread_members` compares a body's keys, and nothing is stored for a member the type does not name.
+    if body.check.is_some()
+        && let Ok(raw) = parse_body::<serde_json::Value>("SendMessageRequest", &req.body)
+    {
+        let unknown = unknown_check_members(&raw);
+        if !unknown.is_empty() {
+            return error(
+                400,
+                "bad-input",
+                &format!(
+                    "check names {}, which a check result does not have (roundId, headSha, outcome, failingTests, uncoveredLines, logRefs)",
+                    unknown.join(", ")
+                ),
+            );
+        }
+    }
+    let who = deps.caller(caller);
+    let run = match run_of(&deps.store, run_id, who).await {
         Ok(r) => r,
         Err(reply) => return reply,
     };
+    // Issue 1396: a controller's message to another owner's run is one log line under the acting role, and the answer names the sender
+    // only when it is not the run's owner.
+    let reply = shown_reply(
+        send_to(run_id, caller, body, &run, deps).await,
+        &run.owner_principal_arn,
+        &deps.controllers,
+    );
+    with_write_line(reply, who, "POST /v1/runs/{runId}/messages", &run)
+}
+
+/// The answer of a send with its message as [`shown`] says, when the answer is a `SendMessageResponse` (202 or 200); any other answer
+/// (a refusal, a 503) as it is. It reads this service's own answer, never the caller's request.
+fn shown_reply(reply: Reply, owner: &str, controllers: &[String]) -> Reply {
+    let (mut resp, logs) = reply;
+    let answer = resp.body.clone();
+    if matches!(resp.status, 200 | 202)
+        && let Ok(mut sent) = serde_json::from_str::<SendMessageResponse>(&answer)
+    {
+        sent.message = shown(sent.message, owner, controllers);
+        if let Ok(body) = serde_json::to_string(&sent) {
+            resp.body = body;
+        }
+    }
+    (resp, logs)
+}
+
+/// [`send`] once the body is checked and the run is read.
+async fn send_to<S: Store, B: Blobs, E: Execution>(
+    run_id: &str,
+    caller: &str,
+    body: SendMessageRequest,
+    run: &RunItem,
+    deps: &Deps<S, B, E>,
+) -> Reply {
+    let run = run.clone();
     // The words below name the engine of the run.
     let engine = crate::handler::engine_name_of(&run);
     // Issue 1281: a model the message asks for is held to the run's stored request first: a model the run may not use is refused in one
@@ -81,6 +162,23 @@ pub(crate) async fn send<S: Store, B: Blobs, E: Execution>(
         && let Err(reply) = check_model(run_id, &run, model, deps).await
     {
         return reply;
+    }
+    // Protocol 1.90.0 (issue 1393): the branch this message brings in, worked out before any check that reads it. A
+    // new confirmation that names none brings in the branch stored with the message it confirms (the message view it is built from names no
+    // branch), so the worker and control checks below hold it to `message.fetch-branch` as they hold a message that names the branch itself.
+    let branch = match effective_branch(run_id, &body, deps).await {
+        Ok(b) => b,
+        Err(e) => return ledger_reply(&e, &engine),
+    };
+    // Issue 1393: only a run of an existing `cc:` repository has a repository to fetch a branch from.
+    if branch.is_some() && cc_repo(&run).is_none() {
+        return error(
+            422,
+            "no-branch-to-fetch",
+            &format!(
+                "run {run_id} has no repository to fetch a branch from: --fetch-branch brings in a branch of the run's own repository (--repo cc:<name>)"
+            ),
+        );
     }
     // A message the ledger has seen is answered from the ledger first: a retry returns the stored message or the idempotency conflict.
     match deps.store.message_get(run_id, &body.message_id).await {
@@ -132,18 +230,67 @@ pub(crate) async fn send<S: Store, B: Blobs, E: Execution>(
         }
     }
     // Issue 1391: the lines of the worker check go with every answer below.
-    let (resp, mut more) =
-        after_the_worker_check(run_id, caller, &body, &run, listed, deps, &engine).await;
+    let (resp, mut more) = after_the_worker_check(
+        run_id,
+        caller,
+        &body,
+        branch.as_deref(),
+        &run,
+        listed,
+        deps,
+        &engine,
+    )
+    .await;
     more.splice(0..0, logs);
     (resp, more)
 }
 
+/// Issue 1393: the branch a message brings in: its own `fetchBranch`, or, for a confirmation that names none and that the ledger has not
+/// seen, the branch stored with the message it confirms. A retry of a stored id brings in nothing new (it is answered from the ledger).
+async fn effective_branch<S: Store, B: Blobs, E: Execution>(
+    run_id: &str,
+    body: &SendMessageRequest,
+    deps: &Deps<S, B, E>,
+) -> Result<Option<String>, LedgerError> {
+    if let Some(b) = &body.fetch_branch {
+        return Ok(Some(b.clone()));
+    }
+    let Some(c) = &body.confirms else {
+        return Ok(None);
+    };
+    if deps
+        .store
+        .message_get(run_id, &body.message_id)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
+    Ok(
+        match deps
+            .store
+            .message_staged_branch(run_id, &c.message_id)
+            .await?
+        {
+            Some(s) => Some(s.branch),
+            // Protocol 1.90.0 (issue 1393): a branch staged off the request path is stored as the message's stage, with no staged branch yet.
+            None => deps
+                .store
+                .message_stage(run_id, &c.message_id)
+                .await?
+                .map(|s| s.branch),
+        },
+    )
+}
+
 /// The checks of [`send`] after the worker check: the run's session, then the ledger. `listed` is the run's Agent items when the worker
-/// check read them (issue 1391), so they are not read again.
+/// check read them (issue 1391), so they are not read again. `branch` is the branch the message brings in ([`effective_branch`]).
+#[allow(clippy::too_many_arguments)]
 async fn after_the_worker_check<S: Store, B: Blobs, E: Execution>(
     run_id: &str,
     caller: &str,
     body: &SendMessageRequest,
+    branch: Option<&str>,
     run: &RunItem,
     listed: Option<Vec<AgentItem>>,
     deps: &Deps<S, B, E>,
@@ -165,6 +312,16 @@ async fn after_the_worker_check<S: Store, B: Blobs, E: Execution>(
     let before_first_session =
         run.status == GoalStatus::Active && !agents.iter().any(|a| a.agent_id == DIRECT_AGENT_ID);
     if before_first_session {
+        // Issue 1354: no session has named a head to check yet, and the image that will run is not known.
+        if body.check.is_some() {
+            return error(
+                409,
+                "no-live-session",
+                &format!(
+                    "run {run_id} has not started its first session yet, so it has named no head to check; send the check result after its check-wait notice"
+                ),
+            );
+        }
         if body.mode == MessageMode::Now {
             return error(
                 409,
@@ -174,7 +331,22 @@ async fn after_the_worker_check<S: Store, B: Blobs, E: Execution>(
                 ),
             );
         }
-        return question_then_admit(run_id, caller, body, deps, engine).await;
+        // Issue 1393: with no Agent item to say what the worker takes, a message that brings in a branch is judged by the image the run is
+        // recorded on (`imageProtocol`; none recorded reads as this build): an image whose row lacks the control would send the text alone.
+        if branch.is_some() {
+            let image = match deps.store.image_protocol_of(run_id).await {
+                Ok(i) => i,
+                Err(e) => {
+                    return unavailable(&e, "retry; the same message id is safe to send again");
+                }
+            };
+            let takes = harness_protocol::image_rows::row_for(image.as_deref())
+                .is_some_and(|row| row.controls.contains(&MESSAGE_FETCH_BRANCH_CONTROL));
+            if !takes {
+                return older_worker_branch(engine);
+            }
+        }
+        return question_then_admit(run_id, caller, body, branch, deps, engine).await;
     }
     let Some(agent) = agents
         .iter()
@@ -199,7 +371,44 @@ async fn after_the_worker_check<S: Store, B: Blobs, E: Execution>(
             ),
         );
     }
-    question_then_admit(run_id, caller, body, deps, engine).await
+    // Issue 1393: a message that brings in a branch (its own or, for a confirmation, the one it inherits) needs an Agent whose agentd
+    // fetches it; an older worker would send the text alone.
+    if branch.is_some()
+        && !agent
+            .harness_controls
+            .iter()
+            .any(|c| c == MESSAGE_FETCH_BRANCH_CONTROL)
+    {
+        return older_worker_branch(engine);
+    }
+    // Issue 1354: a check result goes only to an agentd that takes it as one (`message.check`); an older agentd would send a passed
+    // result's text to the engine as a prompt. Nothing is stored.
+    if body.check.is_some()
+        && !agent
+            .harness_controls
+            .iter()
+            .any(|c| c == MESSAGE_CHECK_CONTROL)
+    {
+        return error(
+            409,
+            codes::NO_CHECK_CONTROL,
+            &format!(
+                "this run's {engine} cannot take a check result (it started on an older version); send the text without --check-result"
+            ),
+        );
+    }
+    question_then_admit(run_id, caller, body, branch, deps, engine).await
+}
+
+/// Issue 1393: the refusal of a message that brings in a branch to a run whose worker does not take the control `message.fetch-branch`.
+fn older_worker_branch(engine: &str) -> Reply {
+    error(
+        409,
+        codes::NO_MESSAGE_CONTROL,
+        &format!(
+            "this run's worker is older than the stage and cannot bring a branch into a running {engine} session; send the text without --fetch-branch, or start a follow-on run with --fetch-branch <branch>"
+        ),
+    )
 }
 
 /// The most bytes of a stored request the switch check reads (the bound of the retry route).
@@ -314,6 +523,7 @@ async fn question_then_admit<S: Store, B: Blobs, E: Execution>(
     run_id: &str,
     caller: &str,
     body: &SendMessageRequest,
+    _branch: Option<&str>,
     deps: &Deps<S, B, E>,
     engine: &str,
 ) -> Reply {
@@ -430,6 +640,16 @@ async fn admit_then_switch<S: Store, B: Blobs, E: Execution>(
     (resp, more)
 }
 
+/// Issue 1393: the run's own `cc:` repository, the one a message's branch is fetched from; `None` for any other target.
+fn cc_repo(run: &RunItem) -> Option<&harness_protocol::target::RepoTarget> {
+    match &run.target {
+        harness_protocol::target::RunTarget::Repo {
+            repo: repo @ harness_protocol::target::RepoTarget::CodeCommit { .. },
+        } => Some(repo),
+        _ => None,
+    }
+}
+
 async fn admit<S: Store, B: Blobs, E: Execution>(
     run_id: &str,
     caller: &str,
@@ -437,22 +657,175 @@ async fn admit<S: Store, B: Blobs, E: Execution>(
     deps: &Deps<S, B, E>,
     engine: &str,
 ) -> Reply {
-    match deps.store.message_admit(run_id, caller, body).await {
+    // Issue 1393: a new message that brings in a branch has its stage asked for first. The repo-gateway
+    // stages it off the request path. A branch the repository does not hold is still refused 422 and nothing
+    // is stored; otherwise the stage is enqueued (an asynchronous invoke Lambda has accepted) before the ledger's one conditional write
+    // stores the message with the stage pending, so a stored message always has its stage on the way, and the answer does not wait for it.
+    // An invoke that fails is the on-failure path: the message is stored with the stage failed and that sentence, and agentd delivers the
+    // text with it. A retry of an id the ledger holds is answered from the ledger with what it was stored with, and nothing is asked again.
+    let mut staged = None;
+    let mut stage = None;
+    let seen = match deps.store.message_get(run_id, &body.message_id).await {
+        Ok(m) => m.is_some(),
+        Err(e) => return ledger_reply(&e, engine),
+    };
+    // A confirmation repeats the text and the mode of a held message, and the message view it is built from names no branch: a new
+    // confirmation that names none brings in the branch stored with the message it confirms, staged again for its own id.
+    let branch = match (&body.fetch_branch, &body.confirms) {
+        (Some(b), _) => Some(b.clone()),
+        (None, Some(c)) if !seen => match deps
+            .store
+            .message_staged_branch(run_id, &c.message_id)
+            .await
+        {
+            Ok(Some(original)) => Some(original.branch),
+            Ok(None) => match deps.store.message_stage(run_id, &c.message_id).await {
+                Ok(original) => original.map(|s| s.branch),
+                Err(e) => return ledger_reply(&e, engine),
+            },
+            Err(e) => return ledger_reply(&e, engine),
+        },
+        (None, _) => None,
+    };
+    if let Some(branch) = branch.as_ref().filter(|_| !seen) {
+        let run = match run_of(&deps.store, run_id, deps.caller(caller)).await {
+            Ok(r) => r,
+            Err(reply) => return reply,
+        };
+        let Some(repo) = cc_repo(&run) else {
+            return error(
+                422,
+                "no-branch-to-fetch",
+                &format!("run {run_id} has no repository to fetch a branch from"),
+            );
+        };
+        let key = harness_protocol::store::s3::message_fetch_bundle_key(run_id, &body.message_id);
+        let base = staged_base_of(run_id, &run, deps).await;
+        // Protocol 1.90.0 (issue 1393): the branch's ref is read first. A read that fails stores nothing, so the answer is 503 and the same id
+        // may be sent again; a branch the repository lacks is refused. Only an invoke of the stage that was refused is stored as a failed
+        // stage (below), since the message is admitted and its text still goes out.
+        let full = format!(
+            "refs/heads/{}",
+            branch.strip_prefix("refs/heads/").unwrap_or(branch)
+        );
+        match deps.execution.base_exists(repo, &full).await {
+            Err(e) => {
+                return unavailable(&e, "retry; the same message id is safe to send again");
+            }
+            Ok(crate::handler::BaseRead::Missing(_)) => {
+                let name = match repo {
+                    harness_protocol::target::RepoTarget::CodeCommit { name } => name.clone(),
+                    other => other.to_string(),
+                };
+                return error(
+                    422,
+                    "fetch-branch-refused",
+                    &format!("--fetch-branch {branch}: {branch} does not exist in cc:{name}"),
+                );
+            }
+            Ok(_) => {}
+        }
+        match deps
+            .execution
+            .enqueue_message_branch(run_id, &body.message_id, repo, branch, base.as_deref())
+            .await
+        {
+            Ok(crate::handler::BranchStage::Staged(s)) => staged = Some(s),
+            Ok(crate::handler::BranchStage::Enqueued) => {
+                stage = Some(harness_protocol::messages::MessageFetchStage {
+                    branch: branch.clone(),
+                    key,
+                    state: harness_protocol::messages::FetchStageState::Pending,
+                    detail: None,
+                });
+            }
+            Ok(crate::handler::BranchStage::Refused(why)) => {
+                return error(422, "fetch-branch-refused", &why);
+            }
+            Err(e) => {
+                stage = Some(harness_protocol::messages::MessageFetchStage {
+                    branch: branch.clone(),
+                    key,
+                    state: harness_protocol::messages::FetchStageState::Failed,
+                    detail: Some(enqueue_failure_sentence(&e)),
+                });
+            }
+        }
+    }
+    let admitted = match (&staged, &stage) {
+        (None, None) => deps.store.message_admit(run_id, caller, body).await,
+        (Some(s), None) => {
+            deps.store
+                .message_admit_staged(run_id, caller, body, Some(s.clone()))
+                .await
+        }
+        (_, Some(st)) => {
+            deps.store
+                .message_admit_with_stage(run_id, caller, body, st.clone())
+                .await
+        }
+    };
+    match admitted {
         Ok(a) => {
             let status = match a.outcome {
                 SendOutcome::Accepted => 202,
                 SendOutcome::AlreadyAccepted => 200,
             };
+            // Issue 1393: the answer names the branch staged for the message: this call's, or, for a retry, the one stored with it. Protocol 1.90.0:
+            // of the raise: and the stage of a branch staged off the request path, as the message view carries it (ham shows it pending).
+            let fetch_branch = match staged {
+                Some(s) => Some(s),
+                None if body.fetch_branch.is_some() || body.confirms.is_some() => deps
+                    .store
+                    .message_staged_branch(run_id, &body.message_id)
+                    .await
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            let fetch_stage = a.message.fetch_stage.clone();
             json(
                 status,
                 &SendMessageResponse {
                     outcome: a.outcome,
                     message: a.message,
+                    fetch_branch,
+                    fetch_stage,
                 },
             )
         }
         Err(e) => ledger_reply(&e, engine),
     }
+}
+
+/// Protocol 1.90.0 (issue 1393): the sentence of a stage that could not be asked for (the on-failure path). agentd says it before
+/// the message's text, so it names what failed and not the service's own words.
+fn enqueue_failure_sentence(e: &crate::handler::StoreError) -> String {
+    let why = match e {
+        crate::handler::StoreError::NotSetUp(_) => "this stage names no repo-gateway",
+        _ => "the repo-gateway could not be asked to stage it",
+    };
+    format!("{why}, so the branch was not staged")
+}
+
+/// The commit the run's session started from, which the repo-gateway leaves out of a message's bundle (`^<base>`): the first Turn item's
+/// `baseSha` (the base run-session staged), else the start commit the request required (`requiredBaseSha`). A read that fails is no base:
+/// the bundle then holds the branch's whole history, which is what the session's fetch needs.
+async fn staged_base_of<S: Store, B: Blobs, E: Execution>(
+    run_id: &str,
+    run: &RunItem,
+    deps: &Deps<S, B, E>,
+) -> Option<String> {
+    let first = deps.store.run_usage(run_id).await.ok().and_then(|u| {
+        u.turns
+            .into_iter()
+            .filter(|t| t.agent_id == DIRECT_AGENT_ID)
+            .min_by_key(|t| t.n)
+            .and_then(|t| t.base_sha)
+    });
+    first
+        .or_else(|| run.required_base_sha.clone())
+        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// `GET /v1/runs/{runId}/messages`.
@@ -461,13 +834,16 @@ pub(crate) async fn list<S: Store, B: Blobs, E: Execution>(
     caller: &str,
     deps: &Deps<S, B, E>,
 ) -> Reply {
-    let run = match run_of(&deps.store, run_id, caller).await {
+    let run = match run_of(&deps.store, run_id, deps.caller(caller)).await {
         Ok(r) => r,
         Err(reply) => return reply,
     };
     let engine = crate::handler::engine_name_of(&run);
     match deps.store.message_list(run_id).await {
-        Ok(page) => json(200, &page),
+        Ok(page) => json(
+            200,
+            &shown_page(page, &run.owner_principal_arn, &deps.controllers),
+        ),
         Err(e) => ledger_reply(&e, &engine),
     }
 }
@@ -479,7 +855,7 @@ pub(crate) async fn get<S: Store, B: Blobs, E: Execution>(
     caller: &str,
     deps: &Deps<S, B, E>,
 ) -> Reply {
-    let run = match run_of(&deps.store, run_id, caller).await {
+    let run = match run_of(&deps.store, run_id, deps.caller(caller)).await {
         Ok(r) => r,
         Err(reply) => return reply,
     };
@@ -488,7 +864,12 @@ pub(crate) async fn get<S: Store, B: Blobs, E: Execution>(
         return not_found(&format!("no message {message_id} in run {run_id}"));
     }
     match deps.store.message_get(run_id, message_id).await {
-        Ok(Some(message)) => json(200, &MessageResponse { message }),
+        Ok(Some(message)) => json(
+            200,
+            &MessageResponse {
+                message: shown(message, &run.owner_principal_arn, &deps.controllers),
+            },
+        ),
         Ok(None) => not_found(&format!("no message {message_id} in run {run_id}")),
         Err(e) => ledger_reply(&e, &engine),
     }
@@ -502,7 +883,8 @@ pub(crate) async fn withdraw<S: Store, B: Blobs, E: Execution>(
     caller: &str,
     deps: &Deps<S, B, E>,
 ) -> Reply {
-    let run = match run_of(&deps.store, run_id, caller).await {
+    let who = deps.caller(caller);
+    let run = match run_of(&deps.store, run_id, who).await {
         Ok(r) => r,
         Err(reply) => return reply,
     };
@@ -510,8 +892,20 @@ pub(crate) async fn withdraw<S: Store, B: Blobs, E: Execution>(
     if !is_ulid(message_id) {
         return not_found(&format!("no message {message_id} in run {run_id}"));
     }
-    match deps.store.message_withdraw(run_id, message_id).await {
-        Ok(message) => json(200, &MessageResponse { message }),
+    let reply = match deps.store.message_withdraw(run_id, message_id).await {
+        Ok(message) => json(
+            200,
+            &MessageResponse {
+                message: shown(message, &run.owner_principal_arn, &deps.controllers),
+            },
+        ),
         Err(e) => ledger_reply(&e, &engine),
-    }
+    };
+    // Issue 1396: a controller's withdrawal on another owner's run is one log line under the acting role.
+    with_write_line(
+        reply,
+        who,
+        "POST /v1/runs/{runId}/messages/{messageId}/withdraw",
+        &run,
+    )
 }

@@ -71,10 +71,11 @@ async fn finished_run(fake: &Fake, prompt: &str, model: &str, usage: Usage) -> S
 
 /// The last JSON line of `ham watch <run> --json`, through the library.
 async fn watch_json(fake: &Fake, run: &str, label: &str) -> Value {
+    let downloads = support::scratch(label);
     let opts = WatchOptions {
         interval: Duration::from_millis(20),
         json: true,
-        download_dir: Some(support::scratch(label)),
+        download_dir: Some(downloads.clone()),
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     watch(&api(fake), run, &opts, &mut out, &mut err)
@@ -133,7 +134,7 @@ async fn d21fixfix_pull_json_follows_the_same_rule() {
 // ---- the binary -----------------------------------------------------------------------------------------------------------
 
 struct Home {
-    root: PathBuf,
+    root: support::Scratch,
     downloads: PathBuf,
 }
 

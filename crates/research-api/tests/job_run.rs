@@ -26,6 +26,7 @@ fn canned(_gz: &[u8], _paths: &[String], _limits: &ResearchLimits) -> Result<Fil
             path: "index.js".into(),
             sha256: "ab".repeat(32),
             bytes: 312,
+            norm_sha256: None,
         }],
         dropped: vec![DroppedEntry {
             path: ".github/".into(),

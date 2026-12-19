@@ -163,6 +163,8 @@ async fn b854_recover_copies_a_file_written_after_the_last_stored_copy() {
         brief: None,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     validate_direct_invocation(&d2.req)
         .expect("the arrival check takes the read-back key of an earlier session");

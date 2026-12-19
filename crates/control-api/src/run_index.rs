@@ -16,10 +16,12 @@
 //! of a run (`run-session`) wrote.
 
 use crate::handler::{
-    Blobs, Deps, Execution, Reply, Store, StoreError, V1Request, error, json, run_summary,
+    Blobs, Caller, Deps, Execution, Reply, Store, StoreError, V1Request, error, json, run_summary,
     unavailable,
 };
 use crate::input;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ham_core::run_index::{
     BACKFILL_MAX_PAGES, BACKFILL_MAX_WRITES, BackfillReport, FILTER_FILL, FILTER_MAX_PAGES,
     MESSAGES_QUERY, RowMessages, RunFilter, RunIndexItem, RunRow, RunRowsPage,
@@ -112,15 +114,19 @@ async fn join_items<S: Store>(
 }
 
 /// The rows of a page of runs: each `RunSummary` with the extras of its item. `Err` is the index read that failed; the rows are
-/// then the bare summaries.
+/// then the bare summaries. `owner` is the partition of the caller's own list; `None` (issue 1396: a controller's list of every run of the
+/// stage) joins each run with the items of its own owner's partition, one Query per owner of the page.
 async fn rows_of<S: Store>(
     store: &S,
-    owner: &str,
+    owner: Option<&str>,
     runs: Vec<RunItem>,
 ) -> (Vec<RunRow>, Result<(), StoreError>) {
-    let (items, status) = match join_items(store, owner, &runs).await {
-        Ok(m) => (m, Ok(())),
-        Err(e) => (HashMap::new(), Err(e)),
+    let (items, status) = match owner {
+        Some(owner) => match join_items(store, owner, &runs).await {
+            Ok(m) => (m, Ok(())),
+            Err(e) => (HashMap::new(), Err(e)),
+        },
+        None => join_each_owner(store, &runs).await,
     };
     let rows = runs
         .into_iter()
@@ -130,6 +136,118 @@ async fn rows_of<S: Store>(
         })
         .collect();
     (rows, status)
+}
+
+/// Issue 1396: [`join_items`] for a page of runs of several owners: the runs of each owner joined with that owner's partition. A read that
+/// fails leaves the rows of its owner bare and is the result's `Err`.
+async fn join_each_owner<S: Store>(
+    store: &S,
+    runs: &[RunItem],
+) -> (HashMap<String, RunIndexItem>, Result<(), StoreError>) {
+    let mut owners: Vec<&str> = runs
+        .iter()
+        .map(|r| r.owner_principal_arn.as_str())
+        .collect();
+    owners.sort_unstable();
+    owners.dedup();
+    let mut items = HashMap::new();
+    let mut status = Ok(());
+    for owner in owners {
+        let of_owner: Vec<RunItem> = runs
+            .iter()
+            .filter(|r| r.owner_principal_arn == owner)
+            .cloned()
+            .collect();
+        match join_items(store, owner, &of_owner).await {
+            Ok(m) => items.extend(m),
+            Err(e) => status = Err(e),
+        }
+    }
+    (items, status)
+}
+
+/// Issue 1396: the runs of a controller's list in one page, as `GET /v1/runs` pages a caller's own (GSI1 gives 100 a page).
+pub const STAGE_PAGE: usize = 100;
+
+/// Issue 1396: every run of the stage, newest first (by creation time, then id), for a controller of the stage: every page of the Scan of
+/// index GSI1 (`Store::scan_runs`, which hands them out by owner), read until `deadline`. A scan that has not ended by then is
+/// unavailable, so the caller retries rather than reads a list that lacks runs.
+async fn stage_runs<S: Store>(
+    store: &S,
+    caller: &str,
+    deadline: Instant,
+) -> Result<Vec<RunItem>, StoreError> {
+    let mut all = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let (runs, next) = store.scan_runs(caller, token.as_deref()).await?;
+        all.extend(runs);
+        match next {
+            Some(t) if token.as_deref() != Some(t.as_str()) => token = Some(t),
+            _ => break,
+        }
+        if Instant::now() >= deadline {
+            return Err(StoreError::Unavailable(
+                "the scan of the stage's runs did not end within the list's time".into(),
+            ));
+        }
+    }
+    all.sort_by(|a, b| (&b.created_at, &b.run_id).cmp(&(&a.created_at, &a.run_id)));
+    Ok(all)
+}
+
+/// Issue 1396: the page token of a controller's list: the place in the stage's runs and the caller it was issued to, as base64url JSON.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StageToken {
+    o: String,
+    n: usize,
+}
+
+fn stage_token(caller: &str, at: usize) -> String {
+    let json = serde_json::to_vec(&StageToken {
+        o: caller.to_string(),
+        n: at,
+    })
+    .unwrap_or_default();
+    URL_SAFE_NO_PAD.encode(json)
+}
+
+/// The place a token of [`stage_token`] names, when it was issued to `caller`; a token of another caller, or none of this list, is
+/// [`StoreError::BadCursor`].
+fn stage_place(caller: &str, token: &str) -> Result<usize, StoreError> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(token)
+        .map_err(|_| StoreError::BadCursor)?;
+    let t: StageToken = serde_json::from_slice(&bytes).map_err(|_| StoreError::BadCursor)?;
+    if t.o != caller {
+        return Err(StoreError::BadCursor);
+    }
+    Ok(t.n)
+}
+
+/// One page of the list `who` reads after `token`: the caller's own runs (GSI1 by owner), or (issue 1396) for a controller every run of the
+/// stage, read once per call into `stage` and cut into pages of [`STAGE_PAGE`].
+async fn runs_page<S: Store>(
+    store: &S,
+    who: Caller<'_>,
+    token: Option<&str>,
+    stage: &mut Option<Vec<RunItem>>,
+    deadline: Instant,
+) -> Result<(Vec<RunItem>, Option<String>), StoreError> {
+    if who.controller.is_none() {
+        return store.list_runs(who.arn, token).await;
+    }
+    let at = token
+        .map(|t| stage_place(who.arn, t))
+        .transpose()?
+        .unwrap_or(0);
+    if stage.is_none() {
+        *stage = Some(stage_runs(store, who.arn, deadline).await?);
+    }
+    let all = stage.as_deref().unwrap_or_default();
+    let page: Vec<RunItem> = all.iter().skip(at).take(STAGE_PAGE).cloned().collect();
+    let end = at + page.len();
+    Ok((page, (end < all.len()).then(|| stage_token(who.arn, end))))
 }
 
 /// The interval at which a worker sends the service a heartbeat while its session lives (agentd's flusher), in seconds.
@@ -177,28 +295,78 @@ pub fn session_silent_since(
     (now.saturating_sub(at) >= limit).then(|| heard.to_string())
 }
 
-/// What the run list reads of one active run: the tail of its direct agent's events ([`input::active_tail`]) and its Agent items.
+/// Issue 1350: the summary's `progress` at the service's clock `now` (Unix seconds): the newest event of the run's session (`event_id`, `ts`)
+/// and its age in whole seconds, floored at 0, so a time in the future reads 0. Set only for a row that is `active`, is no probe, is not
+/// delivering and does not wait for the user's answer (`needsInput` of the row: its session waits, and the question is the record), and
+/// only for an event whose id is a ULID and whose `ts` is a UTC time; `None` otherwise. It is set also while [`session_silent_since`] is:
+/// the two are separate observations, and neither says the session is lost.
+pub fn progress_of(
+    row: &harness_protocol::api::v1::RunSummary,
+    newest: Option<(&str, &str)>,
+    now: i64,
+) -> Option<Box<harness_protocol::api::v1::RunProgress>> {
+    use harness_protocol::goal::GoalPhase;
+    if row.status != GoalStatus::Active
+        || row.is_probe()
+        || row.phase == GoalPhase::Delivering
+        || row.needs_input.is_some()
+    {
+        return None;
+    }
+    let (event_id, ts) = newest?;
+    if !harness_protocol::common::is_ulid(event_id)
+        || !harness_protocol::common::is_utc_timestamp(ts)
+    {
+        return None;
+    }
+    let at = parse_utc_unix(ts)?;
+    Some(Box::new(harness_protocol::api::v1::RunProgress {
+        event_id: event_id.to_string(),
+        age_s: u64::try_from(now.saturating_sub(at)).unwrap_or(0),
+    }))
+}
+
+/// What the run list reads of one active run: the tail of its direct agent's events ([`input::active_tail`]), its Agent items and (issue
+/// 1335) its Turn items.
 type ActiveFacts = (
     Result<
         (
             Option<harness_protocol::api::v1::NeedsInputBrief>,
-            Option<String>,
+            Option<input::NewestEvent>,
         ),
         StoreError,
     >,
     Result<Vec<harness_protocol::store::AgentItem>, StoreError>,
+    Result<Vec<harness_protocol::store::TurnItem>, StoreError>,
 );
 
-async fn active_facts<S: Store>(store: &S, run_id: &str) -> ActiveFacts {
-    let tail = input::active_tail(store, run_id).await;
-    let agents = store.list_agents(run_id).await;
-    (tail, agents)
+/// Issue 1335: the share of what is left of a chunk's deadline that the Turn-items read of a row may take: half. The tail and Agent reads,
+/// which run beside it, keep the whole of it, so a late Turn read leaves only `usage` out and never the row's `needsInput` or
+/// `sessionSilentSince`; the other half stays for those reads and the next chunk.
+const TURN_READ_SHARE: u32 = 2;
+
+async fn active_facts<S: Store>(store: &S, run_id: &str, turns_within: Duration) -> ActiveFacts {
+    let turns = async {
+        match tokio::time::timeout(turns_within, store.list_turns(run_id)).await {
+            Ok(read) => read,
+            Err(_) => Err(StoreError::Unavailable(format!(
+                "the Turn-items read passed its share of the time budget ({} ms)",
+                turns_within.as_millis()
+            ))),
+        }
+    };
+    tokio::join!(
+        input::active_tail(store, run_id),
+        store.list_agents(run_id),
+        turns
+    )
 }
 
 /// For each active, non-probe row: the open question (`needsInput`) and the time of the newest event of the direct agent, read from a
 /// tail of its shard, and whether the service finds the run's session silent, from its direct Agent item
-/// ([`session_silent_since`]); [`TAIL_WIDTH`] runs at a time, until `deadline`. A failed read, or a deadline reached, leaves the rows
-/// as they are and adds a diagnostic.
+/// ([`session_silent_since`]), and (issue 1335) the run's tokens so far from its Turn items; [`TAIL_WIDTH`] runs at a time, until
+/// `deadline`. The three reads of a row run together; the Turn read may take [`TURN_READ_SHARE`]'s share of what is left of the deadline,
+/// so a late one leaves only `usage` out. A failed read, or a deadline reached, leaves the rows as they are and adds a diagnostic.
 async fn enrich_active<S: Store>(
     store: &S,
     rows: &mut [RunRow],
@@ -217,7 +385,10 @@ async fn enrich_active<S: Store>(
             .iter()
             .map(|i| rows[*i].summary.run_id.clone())
             .collect();
-        let reads = ids.iter().map(|id| active_facts(store, id)).collect();
+        let reads = ids
+            .iter()
+            .map(|id| active_facts(store, id, left / TURN_READ_SHARE))
+            .collect();
         let results = if left.is_zero() {
             None
         } else {
@@ -231,12 +402,27 @@ async fn enrich_active<S: Store>(
             );
             return;
         };
-        for (i, (tail, agents)) in chunk.iter().copied().zip(results) {
+        for (i, (tail, agents, turns)) in chunk.iter().copied().zip(results) {
+            // Issue 1335: the run's tokens so far; a failed read leaves the member out.
+            match turns {
+                Ok(turns) => {
+                    rows[i].summary.usage = crate::cost::counted_sum(&turns).map(Box::new);
+                }
+                Err(e) => logs.push(format!("usage of run {}: {e}", rows[i].summary.run_id)),
+            }
             let tail_read = tail.is_ok();
             match tail {
                 Ok((brief, newest)) => {
                     rows[i].summary.needs_input = brief.map(Box::new);
-                    if let Some(ts) = newest
+                    // Issue 1350: the newest event of the session and its age, by the service's clock.
+                    rows[i].summary.progress = progress_of(
+                        &rows[i].summary,
+                        newest
+                            .as_ref()
+                            .map(|n| (n.event_id.as_str(), n.ts.as_str())),
+                        input::unix_now(),
+                    );
+                    if let Some(ts) = newest.map(|n| n.ts)
                         && rows[i]
                             .last_activity
                             .as_deref()
@@ -350,8 +536,20 @@ pub async fn list_rows<S: Store, B: Blobs, E: Execution>(
     let mut unindexed_rows = 0u32;
     let since = filter.since.as_deref().and_then(parse_utc_unix);
     let mut pages = 0usize;
+    // Issue 1396: a controller of the stage lists every run of the stage; anyone else its own runs, as before.
+    let who = deps.caller(caller);
+    let own = who.controller.is_none().then_some(caller);
+    let mut stage: Option<Vec<RunItem>> = None;
     loop {
-        let (runs, next) = match store.list_runs(caller, token.as_deref()).await {
+        let page = runs_page(
+            store,
+            who,
+            token.as_deref(),
+            &mut stage,
+            started + budgets.scan,
+        )
+        .await;
+        let (runs, next) = match page {
             Ok(page) => page,
             Err(StoreError::BadCursor) => {
                 return error(400, "bad-request", "nextToken is not valid");
@@ -364,7 +562,7 @@ pub async fn list_rows<S: Store, B: Blobs, E: Execution>(
             runs.iter()
                 .any(|r| parse_utc_unix(&r.created_at).is_some_and(|c| c < s))
         });
-        let (page_rows, joined) = rows_of(store, caller, runs).await;
+        let (page_rows, joined) = rows_of(store, own, runs).await;
         if joined.is_ok() {
             unindexed_rows = unindexed_rows.saturating_add(unindexed(&page_rows));
         }

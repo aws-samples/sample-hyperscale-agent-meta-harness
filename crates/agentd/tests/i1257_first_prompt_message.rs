@@ -145,6 +145,8 @@ async fn i1257_the_first_prompt_of_a_later_machine_claims_nothing_new() {
         brief: Some("The first slice wrote work.txt.".to_string()),
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     validate_direct_invocation(&d2.req).unwrap();
     let store = MemoryStore::new();

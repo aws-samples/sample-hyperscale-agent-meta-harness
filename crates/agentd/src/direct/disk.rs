@@ -45,7 +45,7 @@
 
 use crate::BoxFuture;
 use crate::logging::LogSink;
-use harness_protocol::direct::HARNESS_STOP_PREFIX;
+use harness_protocol::direct::{HARNESS_STOP_PREFIX, MAX_NEEDS_INPUT_QUESTION_CHARS};
 use std::collections::HashSet;
 use std::io::Write as _;
 use std::os::unix::fs::MetadataExt;
@@ -116,6 +116,21 @@ pub trait DiskProbe: Send + Sync + std::fmt::Debug {
     fn root_check(&self) -> BoxFuture<'_, RootCheck> {
         Box::pin(async { RootCheck::default() })
     }
+
+    /// Issue 1346: the folders that hold the space when a disk stop is recorded ([`FolderUse`]), for the question and the notice of the
+    /// stop. Empty (the default) for a probe that has no folders to walk; the words of a stop with none are those of a stop before it.
+    fn folders(&self) -> BoxFuture<'_, Vec<FolderUse>> {
+        Box::pin(async { Vec::new() })
+    }
+}
+
+/// Issue 1346: one folder that holds space on a disk stop, as its question and notice name it: its short name, the MiB it holds, and
+/// whether its walk was cut short (the number is then a lower bound and reads `at least`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderUse {
+    pub name: &'static str,
+    pub mib: u64,
+    pub partial: bool,
 }
 
 /// Issue 1129: what a look at the root volume found ([`DiskProbe::root_check`]). The root volume holds the private repository of the
@@ -216,6 +231,7 @@ impl Limits {
             engine_fault: false,
             storage_refused: false,
             engine: String::new(),
+            folders: Vec::new(),
         }
     }
 
@@ -254,6 +270,9 @@ pub struct DiskFull {
     /// The profile name of the engine that ran, for the question of every stop. The caller sets it; a cause that was given
     /// none names no engine (the question of a stop with room reads "The engine", the two others "the engine").
     pub engine: String,
+    /// Issue 1346: the folders that held the space when the stop was recorded ([`DiskProbe::folders`]). The caller sets it for a stop
+    /// that names the disk; empty, the words are those of a stop before it.
+    pub folders: Vec<FolderUse>,
 }
 
 impl DiskFull {
@@ -262,8 +281,8 @@ impl DiskFull {
         self.root_short || self.workspace_short || self.unwritable || self.signal.is_some()
     }
 
-    /// The engine failed everywhere and nothing names the disk.
-    fn only_engine(&self) -> bool {
+    /// The engine failed everywhere and nothing names the disk. Issue 1346: such a stop names no folder, so the retry loop measures none.
+    pub fn only_engine(&self) -> bool {
         self.engine_fault && !self.disk_cause() && !self.no_space_with_room()
     }
 
@@ -353,12 +372,24 @@ impl DiskFull {
         }
     }
 
-    /// The word of the `notify` event and of the question's reason: `engine_fault` when nothing names the disk, else `disk_full`.
+    /// The word of the question's reason and of the attempt's `retry_class`: `engine_fault` when nothing names the disk, else
+    /// `disk_full` (`harness_protocol::planned::DISK_FULL_REASON`).
     pub fn reason_word(&self) -> &'static str {
         if self.only_engine() {
             "engine_fault"
         } else {
-            "disk_full"
+            harness_protocol::planned::DISK_FULL_REASON
+        }
+    }
+
+    /// Issue 938: the word of the stop's `notify` event: `engine_fault` when nothing names the disk, else `disk_stop`
+    /// (`harness_protocol::planned::DISK_STOP_NOTICE_REASON`), so a reader tells the notice from the question, which keeps
+    /// [`Self::reason_word`].
+    pub fn notice_word(&self) -> &'static str {
+        if self.only_engine() {
+            "engine_fault"
+        } else {
+            harness_protocol::planned::DISK_STOP_NOTICE_REASON
         }
     }
 
@@ -464,10 +495,20 @@ impl DiskFull {
     }
 
     /// The detail of the stop: it begins with [`HARNESS_STOP_PREFIX`], so the run's label says the harness ended the run and why (the first
-    /// sentence is the reason).
+    /// sentence is the reason). Issue 1406: a stop that takes no prompt ([`Self::takes_no_prompt`]) ends with the end of its notice
+    /// (the words of [`Self::question`], which name `ham continue`), so the stored summary and the run record read it as the notice does.
+    /// Issue 1346: those are the words of a stop with no folders, so the folders a stop measured change neither its detail nor its label.
     pub fn detail(&self) -> String {
+        let next = if self.takes_no_prompt() {
+            format!(
+                " {}",
+                crate::engine::direct_words::disk_full_no_room(&self.engine)
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "{HARNESS_STOP_PREFIX} {}. {}{}",
+            "{HARNESS_STOP_PREFIX} {}. {}{}{next}",
             self.line(),
             self.says(),
             self.closing()
@@ -503,17 +544,47 @@ impl DiskFull {
 
     /// What the user can do, for the question of the card and the end of the notice. A stop that takes no prompt
     /// ([`Self::takes_no_prompt`]) asks nothing: its words say that the run ends with what exists and that `ham continue` goes on.
+    /// Issue 1346: a stop that names the disk and measured its folders ([`Self::folders`]) begins with the sentence that names them,
+    /// largest first ([`held_words`]); the smallest folders give way until the question fits [`MAX_NEEDS_INPUT_QUESTION_CHARS`] with its
+    /// commands, and when not one fits, or none was measured, the words are those of a stop with no folders.
     pub fn question(&self) -> String {
-        if self.takes_no_prompt() {
-            crate::engine::direct_words::disk_full_no_room(&self.engine)
+        use crate::engine::direct_words as words;
+        type Plain = fn(&str) -> String;
+        type Held = fn(&str, &str) -> String;
+        let (plain, held): (Plain, Held) = if self.takes_no_prompt() {
+            (words::disk_full_no_room, words::disk_full_no_room_held)
         } else if self.no_space_with_room() {
-            crate::engine::direct_words::storage_refused_question(&self.engine)
+            (words::storage_refused_question, words::storage_refused_held)
         } else if self.only_engine() {
-            crate::engine::direct_words::engine_fault_question(&self.engine)
+            return words::engine_fault_question(&self.engine);
         } else {
-            crate::engine::direct_words::disk_full_question(&self.engine)
+            (words::disk_full_question, words::disk_full_held)
+        };
+        let mut folders = self.folders.clone();
+        // A stable sort: folders of one size keep the order they were measured in.
+        folders.sort_by_key(|f| std::cmp::Reverse(f.mib));
+        while !folders.is_empty() {
+            let q = held(&self.engine, &held_words(&folders));
+            if q.chars().count() <= MAX_NEEDS_INPUT_QUESTION_CHARS {
+                return q;
+            }
+            folders.pop();
         }
+        plain(&self.engine)
     }
+}
+
+/// Issue 1346: the sentence that names the folders holding the space, in the order given: `In use: npm cache 700 MiB, checkout 245 MiB,
+/// /tmp at least 40 MiB.`, `at least` for a walk cut short.
+pub fn held_words(folders: &[FolderUse]) -> String {
+    let parts: Vec<String> = folders
+        .iter()
+        .map(|f| {
+            let at_least = if f.partial { "at least " } else { "" };
+            format!("{} {at_least}{} MiB", f.name, f.mib)
+        })
+        .collect();
+    format!("In use: {}.", parts.join(", "))
 }
 
 /// The title of the question a full disk raises.
@@ -801,6 +872,8 @@ pub struct HostDisk {
     freed: Arc<tokio::sync::Notify>,
     /// Where a measurement that was given up at its limit says so, in one line ([`HostDisk::with_log`]).
     log: Option<Arc<dyn LogSink>>,
+    /// Issue 1346: the folders a disk stop names, each with its short name ([`HostDisk::with_folders`]).
+    folders: Vec<(&'static str, PathBuf)>,
 }
 
 /// Says that the read of a measurement has ended, when the read ends or is given up before it began, and tells a look that waits.
@@ -832,7 +905,18 @@ impl HostDisk {
             out: Arc::new(AtomicBool::new(false)),
             freed: Arc::new(tokio::sync::Notify::new()),
             log: None,
+            folders: Vec::new(),
         }
+    }
+
+    /// Issue 1346: the folders a disk stop names, in this order, each with its short name (a session gives [`stop_folders`]).
+    #[must_use]
+    pub fn with_folders(
+        mut self,
+        folders: impl IntoIterator<Item = (&'static str, PathBuf)>,
+    ) -> Self {
+        self.folders.extend(folders);
+        self
     }
 
     /// The log of the worker. A measurement that is given up at [`MEASURE_LIMIT`] writes one line there, so that a maintainer can read
@@ -931,6 +1015,24 @@ impl DiskProbe for HostDisk {
             })
             .await
             .unwrap_or((None, false))
+        })
+    }
+
+    /// Issue 1346: each folder of [`HostDisk::with_folders`] in its order, walked on a blocking thread with the report's bound per folder
+    /// (`crate::direct::report::room::ROOM_WALK`). The look waits at most [`MEASURE_LIMIT`] and keeps the folders whose walk had ended
+    /// by then; a folder that is missing, is a link, is no folder or cannot be read is left out. Nothing is deleted.
+    fn folders(&self) -> BoxFuture<'_, Vec<FolderUse>> {
+        let folders = self.folders.clone();
+        Box::pin(async move {
+            let found = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let into = found.clone();
+            let walk = tokio::task::spawn_blocking(move || walk_folders(&folders, &into));
+            // A walk that has not ended by the limit goes on alone; what it adds later is never read.
+            let _ = tokio::time::timeout(MEASURE_LIMIT, walk).await;
+            found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
         })
     }
 
@@ -1317,6 +1419,46 @@ async fn dmesg_tail() -> String {
         ),
         Ok(Err(e)) => format!("dmesg: not available ({e})\n"),
         Err(_) => "dmesg: no answer in 3 s\n".to_string(),
+    }
+}
+
+/// Issue 1346: the folders a disk stop names, in a fixed order with the short names its question uses: the checkout (`workspace`, the
+/// folder the probe walks), the npm cache of the engine's session below its home (`<home>/.npm`,
+/// `crate::direct::report::room::engine_caches`), the engine's temp folder and `/tmp`.
+pub fn stop_folders(
+    workspace: &Path,
+    engine_home: &Path,
+    engine_tmp: &Path,
+) -> Vec<(&'static str, PathBuf)> {
+    let mut out = vec![("checkout", workspace.to_path_buf())];
+    out.extend(
+        crate::direct::report::room::engine_caches(engine_home, None)
+            .into_iter()
+            .map(|rel| ("npm cache", engine_home.join(rel))),
+    );
+    out.push(("engine temp", engine_tmp.to_path_buf()));
+    // The shared temp folder, by the name the sandbox gives it (as `memory_words` names it); agentd only reads it here and keeps nothing there.
+    let shared_tmp = crate::sandbox::SHARED_TMP[0];
+    out.push((shared_tmp, PathBuf::from(shared_tmp)));
+    out
+}
+
+/// Issue 1346: walks each of `folders` in order and adds what it holds to `into` as soon as its walk ends. A folder that is missing, is
+/// a link or is no folder is left out, and so is one [`used_bytes`] cannot read.
+fn walk_folders(folders: &[(&'static str, PathBuf)], into: &std::sync::Mutex<Vec<FolderUse>>) {
+    for (name, dir) in folders {
+        if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        if let Some((bytes, whole)) = used_bytes(dir, crate::direct::report::room::ROOM_WALK) {
+            into.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(FolderUse {
+                    name,
+                    mib: whole_mib(bytes),
+                    partial: !whole,
+                });
+        }
     }
 }
 

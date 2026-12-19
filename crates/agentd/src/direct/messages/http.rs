@@ -150,6 +150,12 @@ struct Epochs {
     session_no: u32,
     current: Option<String>,
     claimed: HashMap<String, (String, u32)>,
+    /// Issue 1393: the branch each claimed message carries (`ClaimedMessage::fetch_branch`), by the message id.
+    staged: HashMap<String, harness_protocol::messages::StagedMessageBranch>,
+    /// Protocol 1.90.0 (issue 1393): the stage each claimed message carries (`ClaimedMessage::fetch_stage`), by the message id.
+    stages: HashMap<String, harness_protocol::messages::MessageFetchStage>,
+    /// Issue 1354: the check result each claimed message carried, as its claim gave it.
+    checks: HashMap<String, wire::CheckResult>,
 }
 
 impl std::fmt::Debug for HttpMessageStore {
@@ -370,6 +376,14 @@ impl MessageStore for HttpMessageStore {
         })
     }
 
+    fn staged_branch(&self, id: &str) -> Option<harness_protocol::messages::StagedMessageBranch> {
+        self.epochs().staged.get(id).cloned()
+    }
+
+    fn fetch_stage(&self, id: &str) -> Option<harness_protocol::messages::MessageFetchStage> {
+        self.epochs().stages.get(id).cloned()
+    }
+
     fn held<'a>(&'a self, epoch: &'a str) -> BoxFuture<'a, Result<Vec<Held>, StoreError>> {
         Box::pin(async move {
             let (run_id, agent_id, generation) = self.ids();
@@ -397,6 +411,15 @@ impl MessageStore for HttpMessageStore {
                         .map(|m| {
                             e.claimed
                                 .insert(m.message_id.clone(), (epoch.to_string(), m.attempt));
+                            if let Some(b) = m.fetch_branch.clone() {
+                                e.staged.insert(m.message_id.clone(), b);
+                            }
+                            if let Some(s) = m.fetch_stage.clone() {
+                                e.stages.insert(m.message_id.clone(), s);
+                            }
+                            if let Some(c) = &m.check {
+                                e.checks.insert(m.message_id.clone(), c.clone());
+                            }
                             Held {
                                 current_session: m.epoch_no == current_no,
                                 redelivered,
@@ -451,9 +474,19 @@ impl MessageStore for HttpMessageStore {
                 wire::ClaimResponse::Claimed { messages, .. } => {
                     match messages.into_iter().find(|m| m.message_id == id) {
                         Some(m) => {
-                            self.epochs()
-                                .claimed
+                            let mut e = self.epochs();
+                            e.claimed
                                 .insert(m.message_id.clone(), (epoch.to_string(), m.attempt));
+                            if let Some(b) = m.fetch_branch.clone() {
+                                e.staged.insert(m.message_id.clone(), b);
+                            }
+                            if let Some(s) = m.fetch_stage.clone() {
+                                e.stages.insert(m.message_id.clone(), s);
+                            }
+                            if let Some(c) = &m.check {
+                                e.checks.insert(m.message_id.clone(), c.clone());
+                            }
+                            drop(e);
                             ClaimOutcome::Claimed(Message {
                                 id: m.message_id,
                                 text: m.text,
@@ -506,6 +539,19 @@ impl MessageStore for HttpMessageStore {
         Box::pin(async move { self.outcome(id, wire::MessageOutcome::Released).await })
     }
 
+    /// Protocol 1.90.0 (issue 1393): the outcome `fetch-staged` for the claim's session and attempt.
+    fn fetch_staged<'a>(
+        &'a self,
+        id: &'a str,
+        state: harness_protocol::messages::FetchStageState,
+        detail: Option<String>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.outcome(id, wire::MessageOutcome::FetchStaged { state, detail })
+                .await
+        })
+    }
+
     /// Review of issue 1325: the outcome `not-read` (protocol 1.87.0) with the run's sentence, for the claim's session and attempt.
     fn not_read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async move {
@@ -517,6 +563,16 @@ impl MessageStore for HttpMessageStore {
             )
             .await
         })
+    }
+
+    /// Issue 1354: the check result the claim of `id` carried.
+    fn check_of(&self, id: &str) -> Option<wire::CheckResult> {
+        self.epochs().checks.get(id).cloned()
+    }
+
+    /// Issue 1354: the outcome `check-taken` (protocol 1.90.0), for the claim's session and attempt.
+    fn check_taken<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move { self.outcome(id, wire::MessageOutcome::CheckTaken).await })
     }
 
     fn reject<'a>(

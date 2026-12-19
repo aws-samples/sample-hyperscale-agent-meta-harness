@@ -247,6 +247,7 @@ async fn the_start_posts_the_repository_as_the_target_with_the_commit_the_person
             repo: calc(),
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )
@@ -299,6 +300,7 @@ async fn without_a_head_the_start_leaves_it_to_control_api() {
             repo: calc(),
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )
@@ -387,6 +389,7 @@ async fn i1065_m1_a_follow_up_runs_the_stage_default_it_carries_in_one_request()
                 repo: calc(),
                 engine: engine.clone(),
                 stage_models: ham_core::models::StageModels::of_default_engine(Some(STAGE_MODEL)),
+                start_inputs: None,
             }
         } else {
             Job::StartFollowUp {
@@ -395,6 +398,7 @@ async fn i1065_m1_a_follow_up_runs_the_stage_default_it_carries_in_one_request()
                 head: Some(HEAD.into()),
                 engine: engine.clone(),
                 stage_models: ham_core::models::StageModels::of_default_engine(Some(STAGE_MODEL)),
+                start_inputs: None,
             }
         };
         match perform_with_env(&api, job, &env).await {

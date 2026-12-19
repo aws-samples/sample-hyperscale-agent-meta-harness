@@ -72,6 +72,15 @@ pub fn lines(engine: &str, page: &MessagesPage, view: Option<&RunView>) -> Vec<S
         .collect()
 }
 
+/// Issue 1396: the line of each message a controller of the stage sent to the run (`message <id> sent by the role <arn>`,
+/// `ham_core::acting::message_line`), in the control plane's order; none for the run owner's messages.
+pub fn acting_lines(page: &MessagesPage) -> Vec<String> {
+    page.messages
+        .iter()
+        .filter_map(ham_core::acting::message_line)
+        .collect()
+}
+
 /// The `messages` member: one object for each message, in the control plane's order; `None` for a run with no message.
 pub fn json(engine: &str, page: &MessagesPage, view: Option<&RunView>) -> Option<Value> {
     if page.messages.is_empty() {
@@ -135,8 +144,13 @@ impl WatchMemo {
         let mut out = Vec::new();
         for (m, line) in page.messages.iter().zip(lines(engine, page, Some(view))) {
             if self.told.get(&m.message_id) != Some(&line) {
+                // Issue 1396: the role that sent it, once, after the first line of the message.
+                let first = !self.told.contains_key(&m.message_id);
                 self.told.insert(m.message_id.clone(), line.clone());
                 out.push(line);
+                if first && let Some(acting) = ham_core::acting::message_line(m) {
+                    out.push(acting);
+                }
             }
         }
         out

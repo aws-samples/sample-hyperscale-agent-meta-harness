@@ -144,6 +144,14 @@ where
         cleared: false,
         session_stopped: false,
     };
+    // Issue 1395: a run whose execution ended while it waited at planning for CodeCommit keeps no reason that promises a next try,
+    // whatever its status: a run that control-api cleared (a cancel or a discard writes `cleared` and stops the execution) keeps none either.
+    // An `active` run loses it before the one write that clears it (that write and its version stay as they are).
+    if let Some(run) = deps.store.get_run(run_id).await?
+        && crate::planning_wait::is_wait_reason(run.status_reason.as_deref())
+    {
+        deps.store.drop_wait_reason(run_id).await?;
+    }
     let mut settled = false;
     for _ in 0..CONFLICT_ATTEMPTS {
         let Some(mut run) = deps.store.get_run(run_id).await? else {

@@ -57,8 +57,8 @@ impl Glob {
         }
     }
 
-    /// [`Glob::new`] that never panics: a glob whose program would pass [`GLOB_SIZE_LIMIT`] is refused with the regex crate's reason
-    /// (review of run D761, finding 3: a glob of a risk policy is text of the repository, never trusted to compile).
+    /// [`Glob::new`] that never panics: a glob whose program would pass [`GLOB_SIZE_LIMIT`] is refused with the regex crate's
+    /// reason.
     pub fn try_new(glob: &str) -> Result<Glob, String> {
         regex::RegexBuilder::new(&glob_source(glob))
             .size_limit(GLOB_SIZE_LIMIT)

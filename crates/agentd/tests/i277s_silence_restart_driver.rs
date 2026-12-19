@@ -368,6 +368,7 @@ async fn run(first: Script, later: Vec<Script>, auto: u32, cancel_at: Option<u64
         audit: None,
         log: None,
         review: None,
+        check: None,
     };
     let mut collector = DirectCollector::new(rec.clone());
     let end = run_direct_stages(

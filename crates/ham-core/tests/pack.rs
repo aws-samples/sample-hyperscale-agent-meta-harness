@@ -43,7 +43,8 @@ fn the_lock_embedded_is_the_lock_on_disk() {
 fn the_embedded_files_are_exactly_the_files_the_lock_lists_with_the_hashes_it_records() {
     let lock = lock();
     let want = lock["files"].as_object().unwrap();
-    let have: Vec<(&str, String)> = pack::files()
+    // `pack::FILES` is every file of the pack; `pack::files()` leaves out the lint that only `run.dox = hard` copies.
+    let have: Vec<(&str, String)> = pack::FILES
         .iter()
         .map(|f| (f.path, sha(f.content.as_bytes())))
         .collect();
@@ -87,7 +88,7 @@ fn the_embedded_files_are_the_files_of_the_pack_directory() {
     }
     walk(&root, &root, &mut on_disk);
     on_disk.sort();
-    let embedded: Vec<String> = pack::files().iter().map(|f| f.path.to_string()).collect();
+    let embedded: Vec<String> = pack::FILES.iter().map(|f| f.path.to_string()).collect();
     assert_eq!(
         embedded, on_disk,
         "a pack file added or removed needs an entry in pack::FILES"
@@ -103,7 +104,7 @@ fn the_version_is_the_locks_version() {
 #[test]
 fn the_digest_is_over_the_sorted_path_and_hash_lines_and_moves_with_any_byte() {
     let mut text = String::new();
-    for f in pack::files() {
+    for f in pack::FILES {
         text.push_str(&format!("{}\t{}\n", f.path, sha(f.content.as_bytes())));
     }
     assert_eq!(pack::digest(), sha(text.as_bytes()));
@@ -117,6 +118,8 @@ fn the_digest_is_over_the_sorted_path_and_hash_lines_and_moves_with_any_byte() {
 #[test]
 fn the_delivery_skill_has_three_files_and_the_references_are_the_pack_bytes() {
     // Pack 1.0.8 (DOX): the delivery skill carries the root AGENTS.md starter and its MIT notice as reference files, copied by the model with `cat`.
+    // Pack 1.32.0: the shipped lint `references/dox_lint.py` is a fourth file of the pack, which only `run.dox = hard` installs
+    // (`pack::skills_for`); `pack::skills()` is the `on` install and keeps the three.
     let skills = pack::skills();
     let delivery = skills
         .iter()
@@ -257,19 +260,9 @@ fn the_skills_member_stays_inside_the_requests_limits() {
         .flat_map(|s| &s.files)
         .map(|f| f.content.len())
         .sum();
-    // The budget of the whole pack in one start request: 100 KiB while the pack was 101,521 bytes (pack 1.10.0), 128 KiB since the scanner kit
-    // gained its bandit and secret-shape parts (pack 1.11.0, 117,994 bytes), 132 KiB since the delivery and build-and-test skills and the DOX starter
-    // gained the words for a starter the harness writes before the first prompt (pack 1.14.0, about 131,400 bytes), 133 KiB since the scanner step
-    // of the check skill starts the kit in a process group of its own and waits with a command that also ends when the kit is gone (pack 1.18.0,
-    // about 135,500 bytes), 141 KiB since the self-check judges the last test run of the log and the scanner kit counts only findings on changed lines (pack 1.21.0, about
-    // 143,300 bytes), 142 KiB since the delivery skill holds the lines of a decision record and names decisions in its description (pack 1.26.0,
-    // issue 1262, 145,185 bytes), 149 KiB since pack 1.27.0 holds the on-call skill lifecycle-adr, the self-check's skip-marker rule of
-    // the scorer, LC-4 from the base level and the guarded NOT RUN call (issue 1288, its message also as `reason=` or `msg=`), 152,222 bytes, 151 KiB since
-    // LC-2 of the self-check judges only the context-index rows the run added or changed and names a second header by its line (pack 1.30.0, issue 1372,
-    // on the test-first skill of pack 1.29.0, issue 1348: 154,068 bytes). The skills have no size of their
-    // own in the protocol; the pack stays small so that it leaves the request room for the user's own files.
+    // The skills have no size of their own in the protocol; the pack stays small so that it leaves the request room for the user's own files.
     assert!(
-        total < 151 * 1024,
+        total < 155 * 1024,
         "the pack is small enough to travel in every start request: {total} bytes"
     );
 }

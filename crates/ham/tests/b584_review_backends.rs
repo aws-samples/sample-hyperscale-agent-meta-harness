@@ -227,6 +227,7 @@ async fn follow_up(api: &Api<Backends<Fake>>, label: &str) -> Result<String, Str
             head: None,
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )
@@ -264,6 +265,7 @@ async fn b584_a_follow_up_in_the_terminal_app_starts_on_the_backend_that_holds_t
             repo: "cc:my-service".parse().unwrap(),
             engine: None,
             stage_models: Default::default(),
+            start_inputs: None,
         },
         &env,
     )

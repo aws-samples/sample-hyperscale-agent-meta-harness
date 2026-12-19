@@ -114,7 +114,7 @@ fn direct_refuses_every_option_of_the_multi_agent_line() {
         ("--budget", Some("tokens=5")),
         ("--approvals", Some("relay")),
         ("--residency", Some("us")),
-        ("--context", Some("m=5")),
+        // Issue 16: `--context` is an option of a run again (tests/i16c_context_option.rs), so its entry left this list.
     ] {
         let mut a = vec!["p", "--s3-only", "--direct", "--model", MODEL, flag];
         a.extend(value);

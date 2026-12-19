@@ -184,9 +184,15 @@ async fn the_capability_event_is_posted_once_per_session_by_the_agent() {
         value["harness"]["features"],
         serde_json::json!(["transcript.v1"])
     );
+    // Issue 1393: a message that brings in a branch is the third control of this build; issue 1354 (protocol 1.90.0): `message.check` too.
     assert_eq!(
         value["harness"]["controls"],
-        serde_json::json!(["message.next", "message.now"])
+        serde_json::json!([
+            "message.next",
+            "message.now",
+            "message.fetch-branch",
+            "message.check"
+        ])
     );
 }
 

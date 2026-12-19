@@ -90,6 +90,24 @@ pub trait MessageStore: Send + Sync {
         Box::pin(async move { Ok((self.seal(epoch, mode).await?, None)) })
     }
 
+    /// Issue 1354: the check result the message `id` carries, as the claim of the message gave it; `None` for a message without one, a
+    /// message this store has not handed out, and a store that keeps none. A read of what the claim brought: it calls nothing.
+    fn check_of(&self, id: &str) -> Option<harness_protocol::messages::CheckResult> {
+        let _ = id;
+        None
+    }
+
+    /// Issue 1354: the claimed message carries a check result and agentd took it as one, with no prompt (the outcome `check-taken`,
+    /// protocol 1.90.0): dispatching becomes delivered with no turn. A store without the call refuses it for good.
+    fn check_taken<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        let _ = id;
+        Box::pin(async {
+            Err(StoreError::fatal(
+                "this store cannot take a message as a check result",
+            ))
+        })
+    }
+
     /// The store has learned that it cannot serve this run: the plane has no message routes, or this agentd was fenced (a stale
     /// generation or session). The module stays out of the run from then on and calls nothing more.
     fn unavailable(&self) -> bool {
@@ -106,6 +124,32 @@ pub trait MessageStore: Send + Sync {
             ))
         })
     }
+
+    /// Issue 1393: the branch the repo-gateway staged for a claimed message (`ClaimedMessage::fetch_branch`), which the module fetches into
+    /// the session's clone before the text. The default knows none.
+    fn staged_branch(&self, id: &str) -> Option<harness_protocol::messages::StagedMessageBranch> {
+        let _ = id;
+        None
+    }
+
+    /// Protocol 1.90.0 (issue 1393): what became of the branch of the claimed message `id` (the outcome `fetch-staged`): `ready` when the
+    /// bundle was placed in the clone, `failed` with the reason when the failure text was read. The default tells nobody.
+    fn fetch_staged<'a>(
+        &'a self,
+        id: &'a str,
+        state: harness_protocol::messages::FetchStageState,
+        detail: Option<String>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let _ = (id, state, detail);
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Protocol 1.90.0 (issue 1393): the stage of a claimed message's branch that the repo-gateway stages off the request
+    /// path (`ClaimedMessage::fetch_stage`): the module reads the object at its key before the text. The default knows none.
+    fn fetch_stage(&self, id: &str) -> Option<harness_protocol::messages::MessageFetchStage> {
+        let _ = id;
+        None
+    }
 }
 
 /// The calls a test can make fail or slow down.
@@ -120,6 +164,8 @@ pub enum Op {
     Seal,
     /// Review of issue 1325: the mark of a delivered message the engine never reached (`not-read`).
     NotRead,
+    /// Issue 1354: a check result taken with no prompt (`check-taken`).
+    CheckTaken,
     /// The read of the delivered messages. `fail` makes it fail, `delay` makes it wait; nothing of it can be lost, because it
     /// changes nothing.
     History,
@@ -137,6 +183,7 @@ impl Op {
             Self::Reject => "reject",
             Self::Seal => "seal",
             Self::NotRead => "not-read",
+            Self::CheckTaken => "check-taken",
         }
     }
 }
@@ -169,6 +216,8 @@ struct Item {
     claimed_by: Option<u32>,
     /// Review of issue 1325: the run marked the delivered message not read (`MessageStore::not_read`).
     not_read: bool,
+    /// Issue 1354: the check result the message carries.
+    check: Option<harness_protocol::messages::CheckResult>,
 }
 
 impl Item {
@@ -220,6 +269,14 @@ enum Caller {
 #[derive(Debug)]
 pub struct MemoryStore {
     server: Mutex<Server>,
+    /// Issue 1393: the branch staged for a message, as control-api stores it with the message ([`MemoryStore::stage_branch`]).
+    staged: Mutex<HashMap<String, harness_protocol::messages::StagedMessageBranch>>,
+    /// Protocol 1.90.0 (issue 1393): the stage of a message's branch, as control-api stores it with the message
+    /// ([`MemoryStore::stage_pending`]).
+    stages: Mutex<HashMap<String, harness_protocol::messages::MessageFetchStage>>,
+    /// Protocol 1.90.0 (issue 1393): what the module told this server became of each message's stage (`MessageStore::fetch_staged`).
+    stage_results:
+        Mutex<HashMap<String, (harness_protocol::messages::FetchStageState, Option<String>)>>,
 }
 
 impl MemoryStore {
@@ -237,7 +294,38 @@ impl MemoryStore {
                 history_route: true,
                 last_seal_rejected: None,
             }),
+            staged: Mutex::new(HashMap::new()),
+            stages: Mutex::new(HashMap::new()),
+            stage_results: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Protocol 1.90.0 (issue 1393): what the module told this server became of message `id`'s stage: the state and, for a failure, the reason.
+    pub fn stage_result(
+        &self,
+        id: &str,
+    ) -> Option<(harness_protocol::messages::FetchStageState, Option<String>)> {
+        self.stage_results
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    /// Issue 1393: the branch the repo-gateway staged for message `id`, which each claim of it carries.
+    pub fn stage_branch(&self, id: &str, branch: harness_protocol::messages::StagedMessageBranch) {
+        self.staged
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.to_string(), branch);
+    }
+
+    /// Protocol 1.90.0 (issue 1393): the stage of message `id`'s branch, which each claim of it carries.
+    pub fn stage_pending(&self, id: &str, stage: harness_protocol::messages::MessageFetchStage) {
+        self.stages
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.to_string(), stage);
     }
 
     fn lock(&self) -> MutexGuard<'_, Server> {
@@ -264,6 +352,7 @@ impl MemoryStore {
             history: vec![State::Accepted],
             claimed_by: None,
             not_read: false,
+            check: None,
         };
         match current {
             Some(e) if e != item.msg.epoch => item.set(State::Held),
@@ -271,6 +360,31 @@ impl MemoryStore {
         }
         s.items.push(item);
         Ok(())
+    }
+
+    /// Issue 1354: [`Self::accept`] of a message that carries a check result (`SendMessageRequest.check`).
+    pub fn accept_with_check(
+        &self,
+        msg: Message,
+        check: harness_protocol::messages::CheckResult,
+    ) -> Result<(), RejectReason> {
+        let id = msg.id.clone();
+        self.accept(msg)?;
+        if let Some(i) = self.lock().items.iter_mut().find(|i| i.msg.id == id) {
+            i.check = Some(check);
+        }
+        Ok(())
+    }
+
+    /// Issue 1354: the check result the message `id` carries, as the server holds it.
+    pub fn check(&self, id: &str) -> Option<harness_protocol::messages::CheckResult> {
+        self.lock()
+            .items
+            .iter()
+            .find(|i| i.msg.id == id)
+            // As the production store: the claim brings the result, so a message never claimed has none to read.
+            .filter(|i| i.history.contains(&State::Dispatching))
+            .and_then(|i| i.check.clone())
     }
 
     /// `POST /v1/runs/{id}/messages/{id}/withdraw`: competes with the claim for the same item; the first conditional update wins.
@@ -328,6 +442,7 @@ impl MemoryStore {
             history: vec![State::Accepted],
             claimed_by: None,
             not_read: false,
+            check: None,
         };
         item.set(State::Pending);
         s.items.push(item);
@@ -466,7 +581,8 @@ impl MemoryStore {
             messages: s
                 .items
                 .iter()
-                .filter(|i| matches!(i.state, State::Delivered { .. }) && !i.not_read)
+                // Issue 1354: a check result taken with no prompt (delivered in turn 0 here) reached no engine: no session is told it.
+                .filter(|i| matches!(i.state, State::Delivered { turn } if turn > 0) && !i.not_read)
                 .map(|i| Delivered {
                     id: i.msg.id.clone(),
                     seq: i.msg.seq,
@@ -794,6 +910,7 @@ impl MemoryStore {
                 Call::Release(_) => Some(Op::Release),
                 Call::Reject(..) => Some(Op::Reject),
                 Call::NotRead(_) => Some(Op::NotRead),
+                Call::CheckTaken(_) => Some(Op::CheckTaken),
                 Call::Report(..) | Call::Claim(..) | Call::Seal(..) => None,
             };
             if let Some(d) = outcome.and_then(|op| self.pause(op)) {
@@ -925,6 +1042,27 @@ impl MemoryStore {
                         },
                     )
                     .map(CallDone::Unit),
+                // Issue 1354: only a claimed message that carries a check result is taken as one; it is delivered in no turn (the model
+                // writes turn 0 for "no turn": `State::Delivered` has no form without one).
+                Call::CheckTaken(id) => self
+                    .settle(
+                        caller,
+                        Op::CheckTaken,
+                        format!("check-taken {id}"),
+                        id,
+                        |i, _| match i.state {
+                            State::Dispatching if i.check.is_some() => {
+                                i.set(State::Delivered { turn: 0 });
+                                Ok(())
+                            }
+                            State::Delivered { turn: 0 } if i.check.is_some() => Ok(()),
+                            ref other => Err(StoreError::fatal(format!(
+                                "cannot take a message that is {} as a check result",
+                                other.name()
+                            ))),
+                        },
+                    )
+                    .map(CallDone::Unit),
             }
         })
     }
@@ -939,6 +1077,7 @@ enum Call<'a> {
     Reject(&'a str, RejectReason),
     Seal(&'a str, SealMode),
     NotRead(&'a str),
+    CheckTaken(&'a str),
 }
 
 enum CallDone {
@@ -1037,6 +1176,40 @@ impl<T: Resolve> MessageStore for T {
         Box::pin(async move { self.store().do_delivered().await })
     }
 
+    fn staged_branch(&self, id: &str) -> Option<harness_protocol::messages::StagedMessageBranch> {
+        self.store()
+            .staged
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    fn fetch_staged<'a>(
+        &'a self,
+        id: &'a str,
+        state: harness_protocol::messages::FetchStageState,
+        detail: Option<String>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.store()
+                .stage_results
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(id.to_string(), (state, detail));
+            Ok(())
+        })
+    }
+
+    fn fetch_stage(&self, id: &str) -> Option<harness_protocol::messages::MessageFetchStage> {
+        self.store()
+            .stages
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+    }
+
     fn unavailable(&self) -> bool {
         // a worker generation the control plane replaced is fenced for good (HTTP 409 stale-generation)
         match self.caller() {
@@ -1075,6 +1248,14 @@ impl<T: Resolve> MessageStore for T {
 
     fn not_read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async move { unit(self.store().call(self.caller(), Call::NotRead(id)).await) })
+    }
+
+    fn check_of(&self, id: &str) -> Option<harness_protocol::messages::CheckResult> {
+        self.store().check(id)
+    }
+
+    fn check_taken<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move { unit(self.store().call(self.caller(), Call::CheckTaken(id)).await) })
     }
 
     fn reject<'a>(

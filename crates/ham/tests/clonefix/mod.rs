@@ -47,7 +47,7 @@ pub struct Fixture {
     pub run: String,
     /// `python-calc-<run>-abc1234`, the zip's one top directory.
     pub top: String,
-    pub dir: PathBuf,
+    pub dir: support::Scratch,
     pub zip: PathBuf,
     pub bundle: Vec<u8>,
     pub items: Vec<Item>,

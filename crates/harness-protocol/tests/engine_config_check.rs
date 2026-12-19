@@ -71,7 +71,7 @@ fn i16_d287bfix_context_window_accepts_positive_whole_tokens_or_max_only() {
 }
 
 #[test]
-fn the_cline_table_has_the_six_keys_and_the_other_engines_without_a_table_have_none() {
+fn the_cline_table_has_the_seven_keys_and_the_other_engines_without_a_table_have_none() {
     let paths: Vec<&str> = CLINE_KEYS.iter().map(|r| r.path).collect();
     assert_eq!(
         paths,
@@ -82,6 +82,7 @@ fn the_cline_table_has_the_six_keys_and_the_other_engines_without_a_table_have_n
             "context.compaction_trigger",
             "context.window_tokens",
             "tools.disable",
+            "harness_tools.enabled",
         ]
     );
     assert_eq!(
@@ -116,7 +117,10 @@ fn the_cline_table_has_the_six_keys_and_the_other_engines_without_a_table_have_n
 
     assert_eq!(row("context.window_tokens").kind, KeyKind::PositiveIntOrMax);
     assert_eq!(row("context.window_tokens").default, "max");
-    assert_eq!(keys_for("cline").unwrap().len(), 6);
+    // Issue 603: the harness tool switch, the last row.
+    assert_eq!(row("harness_tools.enabled").kind, KeyKind::FalseOnly);
+    assert_eq!(row("harness_tools.enabled").default, "stage");
+    assert_eq!(keys_for("cline").unwrap().len(), 7);
     for other in ["pi", "kiro", "codex", "", "Cline", "cline "] {
         assert!(keys_for(other).is_none(), "{other:?}");
     }
@@ -176,7 +180,7 @@ fn the_key_table_hash_is_pinned() {
     // frozen contract. These goldens force that edit to be a conscious one.
     assert_eq!(
         key_table_sha256(CLINE_KEYS),
-        "a5cceced53b1ede1c4b85d10cc3021bf61c5a853aa3cb90f6587215b1a8417f9"
+        "46119dc291c754416cc4643a1949d9be40e03eee2c42b4bf73877770c48d2848"
     );
     assert_eq!(
         denied_table_sha256(),
@@ -275,6 +279,10 @@ fn every_key_passes_at_min_and_max_and_fails_one_past_each() {
                     code(nested(r.path, json!([members[0], members[0]]))),
                     "duplicate_value"
                 );
+            }
+            KeyKind::FalseOnly => {
+                check(nested(r.path, json!(false))).unwrap();
+                assert_eq!(code(nested(r.path, json!(true))), "out_of_range");
             }
         }
     }
@@ -569,6 +577,7 @@ fn a_key_of_the_table_is_never_classified_as_denied_because_the_allow_list_comes
             KeyKind::Float { min, .. } => nested(r.path, json!(min)),
             KeyKind::Choice(c) => nested(r.path, json!(c[0])),
             KeyKind::Set(_) => nested(r.path, json!([])),
+            KeyKind::FalseOnly => nested(r.path, json!(false)),
         })
         .unwrap();
     }
@@ -1002,6 +1011,7 @@ fn oracle_accepts(settings: &Map<String, Value>) -> bool {
                         .is_some_and(|s| members.contains(&s) && seen.insert(s))
                 })
             }),
+            KeyKind::FalseOnly => *v == Value::Bool(false),
         }
     }
     settings.iter().all(|(table, inner)| {

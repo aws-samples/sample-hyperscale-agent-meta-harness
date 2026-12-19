@@ -26,7 +26,7 @@ use crate::start::{launch_nonce, start_direct_with_files};
 use crate::tui::{App, DirectSettings};
 use crate::watch::{WatchOptions, exit_of, pulled_json, watch_with_links};
 use ham_core::command::{
-    Command, DirectArgs, Invocation, PullArtifact, TargetArg, parse_with_preview,
+    Command, DirectArgs, Invocation, PullArtifact, TargetArg, parse_with_file,
 };
 use ham_core::config::{Config, download_dir};
 use ham_core::exit::{ERROR, USAGE, exit_code};
@@ -264,10 +264,14 @@ pub async fn main_with(args: &[String]) -> i32 {
         return tui_session(flags.backend).await;
     }
     // Issue 524: `engine.preview` of the config file lets `--engine` name an engine on its way; a file that cannot be read turns none on.
-    let preview = config_cmd::load(&env)
-        .map(|(cfg, _)| ham_core::config::preview_engines(&cfg))
+    // Issue 1350: `run.watch_no_progress_after_minutes` is the threshold of a session watch that gives no `--no-progress-after`.
+    let file = config_cmd::load(&env)
+        .map(|(cfg, _)| ham_core::command::FileInputs {
+            preview: ham_core::config::preview_engines(&cfg),
+            no_progress_after_s: ham_core::config::watch_no_progress_after_s(&cfg),
+        })
         .unwrap_or_default();
-    let inv = match parse_with_preview(args, &preview) {
+    let inv = match parse_with_file(args, &file) {
         Ok(inv) => inv,
         Err(e) => {
             // The parser's words start with `usage: ` already; the object holds them without it.
@@ -458,8 +462,9 @@ async fn placed_by_repo(
 /// other backends whose allowlist holds the repository, so the check names them too (issue 1268).
 ///
 /// Issue 1357: a reason of a `--read` repository (its message starts `refused for --read: `) does not count: the hints name the holders of the
-/// run's own target, which need not hold the read repository.
-fn refused_for_repo(answer: &harness_protocol::api::v1::StartCheckResponse) -> bool {
+/// run's own target, which need not hold the read repository. Issue 1336: a missing base branch (`base-ref`) does not count either: another
+/// backend's allowlist does not make the branch.
+pub fn refused_for_repo(answer: &harness_protocol::api::v1::StartCheckResponse) -> bool {
     use harness_protocol::api::v1::StartCheckRule;
     answer.reasons.iter().any(|r| {
         matches!(
@@ -816,6 +821,27 @@ pub async fn execute<P: ControlPlane>(
             add,
             remove,
         } => commands::cmd_tag(api, run_id, add, remove, json, out).await,
+        // Issue 763: a reviewer's decision on a run's risk report, and the count of the caller's decisions with the gate line.
+        Command::Risk(ham_core::command::RiskCommand::Record {
+            run_id,
+            decision,
+            reason,
+            hotfix_run_id,
+        }) => {
+            crate::risk_cmd::record(
+                api,
+                run_id,
+                *decision,
+                reason.as_deref(),
+                hotfix_run_id.as_deref(),
+                json,
+                out,
+            )
+            .await
+        }
+        Command::Risk(ham_core::command::RiskCommand::Calibration) => {
+            crate::risk_cmd::calibration(api, ctx.cfg, json, out).await
+        }
         Command::Resume {
             run_id,
             all,
@@ -857,11 +883,15 @@ pub async fn execute<P: ControlPlane>(
             next,
             now,
             model,
+            fetch_branch,
+            check_result,
         } => {
             let opts = AnswerOptions {
                 request_id: request_id.clone(),
                 no_wait: *no_wait,
                 model: model.clone(),
+                fetch_branch: fetch_branch.clone(),
+                check_result: check_result.clone(),
                 ..AnswerOptions::default()
             };
             match read_text(text, ctx.stdin) {
@@ -1113,6 +1143,10 @@ pub async fn dispatch(
                 (None, true, _) => crate::session_watch::once(api, &opts, out).await,
                 // Issue 1251: the oldest outstanding transition, once, for a coordinator that acts on one at a time.
                 (None, false, true) => crate::session_watch::oldest(api, &opts, out).await,
+                // Issue 1350: the oldest one of the named kinds or a blocker; the parse refuses --until beside --once, --oldest and --ack.
+                (None, false, false) if !w.until.is_empty() => {
+                    crate::session_watch::until(api, &opts, &w.until, out).await
+                }
                 // The follow over every backend is a large future: it is boxed so the dispatch's own future does not carry it (a test that
                 // polls the dispatch on a thread of 2 MiB overflowed its stack once issue 1283 grew it).
                 (None, false, false) => {
@@ -1723,7 +1757,9 @@ const CONTINUE_NEEDS: &str =
 /// before anything is sent. The target is the one on the line, else the one the source run had: the client reads the run for it before the
 /// editor opens, and a run it cannot read, or whose target the service does not continue, stops the command there (it never falls back to a
 /// zip alone). control-api checks that the run is the caller's and finished, resolves the head it delivered and stores it; the rules and
-/// skills travel as for any run.
+/// skills travel as for any run. Issue 1399: the same one read gives the inputs the source run was started with (`startInputs`), and
+/// `ham_core::continue_inputs::carry` keeps its `--read` repositories and compute choice where the line gives none and writes its sentences
+/// to standard error, `--json` included; with a target on the line the source is read for its inputs too, unless `--no-carry` is given.
 async fn cmd_continue(
     api: &CliApi,
     args: &DirectArgs,
@@ -1743,13 +1779,34 @@ async fn cmd_continue(
         return usage(CONTINUE_NEEDS);
     }
     let source = args.continue_from.clone().unwrap_or_default();
-    args.target = match explicit {
-        Some(t) => t.clone(),
-        None => match source_target(api, &source).await {
+    // Issue 1399: one read of the source run gives its target (when the line names none) and the inputs it was started with
+    // (`startInputs`), which the new run keeps unless the line gives its own or says --no-carry. With a target on the line and --no-carry
+    // nothing of the source is needed, so nothing is read.
+    let summary = if explicit.is_some() && args.no_carry {
+        None
+    } else {
+        match source_summary(api, &source, explicit.is_some()).await {
+            Ok(s) => Some(s),
+            Err(msg) => return fail(msg),
+        }
+    };
+    if let Some(t) = explicit {
+        args.target = t.clone();
+    }
+    if let Some(s) = &summary
+        && explicit.is_none()
+    {
+        args.target = match ham_core::followup::follow_up_target(&s.target, &source) {
             Ok(t) => t,
             Err(msg) => return fail(msg),
-        },
-    };
+        };
+    }
+    // Issue 1399: the inputs are carried now and the sentences wait until the line passed its own checks, so a follow-up that a usage error
+    // stops says nothing about a run that never starts.
+    let carried = summary
+        .as_ref()
+        .map(|s| ham_core::continue_inputs::carry(&mut args, &source, s.start_inputs.as_ref()))
+        .unwrap_or_default();
     // Issue 1193: a follow-up that took its source run's target checks the branches to fetch against that target before anything is sent;
     // issue 1217: and against `main`, where its clone holds the delivered head.
     if let Err(e) = harness_protocol::direct::check_fetch_run(
@@ -1758,6 +1815,9 @@ async fn cmd_continue(
         &args.fetch_branches,
     ) {
         return usage(e);
+    }
+    for line in carried {
+        eprintln!("ham: {line}");
     }
     let note = FollowNote {
         target: serde_json::to_value(ham_core::request::run_target(&args.target))
@@ -1838,14 +1898,26 @@ async fn review_commits(api: &CliApi, run_id: &str) -> Result<(String, String), 
     }
 }
 
-/// The target a follow-up of `run_id` goes to when the line names none: the run's own (`GET /v1/runs/{id}`), as the service continues it.
-async fn source_target(api: &CliApi, run_id: &str) -> Result<TargetArg, String> {
+/// The summary of the run a follow-up of `run_id` continues (`GET /v1/runs/{id}`): its target, for a line that names none, and the inputs
+/// it was started with (issue 1399). A failed read stops the command; the sentence says how to go on without it: a target of its own when
+/// the line has none (the refusal of before), else `--no-carry`.
+async fn source_summary(
+    api: &CliApi,
+    run_id: &str,
+    explicit: bool,
+) -> Result<harness_protocol::api::v1::RunSummary, String> {
     let detail = api.get_run(run_id).await.map_err(|e| {
-        format!(
-            "GET /v1/runs/{run_id}: {e}. A follow-up goes where the run it continues went; to choose the target yourself add --s3-only or --repo cc:<name>."
-        )
+        if explicit {
+            format!(
+                "GET /v1/runs/{run_id}: {e}. A follow-up keeps the --read repositories and the compute choice of the run it continues; to start it without reading that run add --no-carry."
+            )
+        } else {
+            format!(
+                "GET /v1/runs/{run_id}: {e}. A follow-up goes where the run it continues went; to choose the target yourself add --s3-only or --repo cc:<name>."
+            )
+        }
     })?;
-    ham_core::followup::follow_up_target(&detail.summary.target, run_id)
+    Ok(detail.summary)
 }
 
 /// The prompt of a follow-up written in the user's editor (`$VISUAL`, else `$EDITOR`); only on a terminal.
@@ -2003,6 +2075,8 @@ pub fn apply_ui_settings(app: &mut App, env: EnvFn<'_>, cfg: &Config) {
     app.set_copy_limit(ham_core::config::copy_limit_bytes(cfg));
     // Issue 524: the engines `engine.preview` turns on, which the Engine box, `/engine` and the start of the New run screen offer.
     app.set_preview_engines(ham_core::config::preview_engines(cfg));
+    // Issue 1350: a session watch typed in the chat box takes the file's threshold, as the shell does.
+    app.set_watch_no_progress_after_s(ham_core::config::watch_no_progress_after_s(cfg));
 }
 
 /// The mascot's switches for this environment and file (`ui.mascot`, `HAMH_NO_MASCOT`; `tui/head.rs`): the title band and the picture in
@@ -2286,10 +2360,12 @@ async fn cmd_pull<P: ControlPlane>(
     let report = crate::report::summary_of_pulled(&pulled);
     // The flow the run declared, from the same zip: a fact beside the label, shown as the `Flow` row and the `flow` member of `--json`.
     let flow = crate::flow::flow_of_pulled(&pulled);
-    let c = crate::flow::with_flow_of(
+    let mut c = crate::flow::with_flow_of(
         crate::report::with_summary(card(detail.as_ref(), Some(&pulled)), report.as_ref()),
         flow,
     );
+    // Issue 1354: the check of the delivered head, from the same zip: a `Check` row beside the label.
+    c.check = crate::flow::check_line_of_pulled(&pulled);
     // The download link is a bearer capability: the shell prints the card with the whole link, a captured output (the chat panel) shows
     // the link without its signed query and carries the whole link apart for the key press. With `ui.signed_links` off (issue 1236) the
     // shell prints the panel's form too and says once on standard error that `ham link <runId>` prints the whole link.
@@ -2300,9 +2376,11 @@ async fn cmd_pull<P: ControlPlane>(
             obj.insert("runId".into(), json!(run_id));
             obj.insert("prUrl".into(), json!(view.pr_url));
             crate::watch::insert_result(obj, &view);
-            // A run the stage reported no usage for has neither member (never a fake 0); a range adds `usdHigh` (`pull::insert_usage_json`).
+            // A run the stage reported no usage for has neither member (never a fake 0); a range adds `usdHigh`, and the card's `Outside`
+            // row adds `outsidePrompts` (`pull::insert_usage_json`, `pull::insert_outside_json`).
             if let Some(u) = c.usage {
                 crate::pull::insert_usage_json(obj, &u);
+                crate::pull::insert_outside_json(obj, &u, c.outside_prompts);
             }
             if let Some(s) = &report {
                 obj.insert("testReport".into(), json!(s));
@@ -2512,7 +2590,12 @@ async fn cmd_link<P: ControlPlane>(api: &Api<P>, run_id: &str, json: bool, out: 
     match api.download_url(run_id, &a.artifact_id).await {
         Ok(u) => {
             let shell_text = if json {
-                json!({"runId": run_id, "artifactId": a.artifact_id, "url": u.url, "expiresAt": u.expires_at}).to_string()
+                let mut v = json!({"runId": run_id, "artifactId": a.artifact_id, "url": u.url, "expiresAt": u.expires_at});
+                // Issue 54: when the credentials the link was signed with expire, as the stage names it; a stage that names none adds no member.
+                if let Some(c) = &u.credential_expires_at {
+                    v["credentialExpiresAt"] = json!(c);
+                }
+                v.to_string()
             } else {
                 format!("{} (expires {})", u.url, u.expires_at)
             };
@@ -3257,7 +3340,7 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 /// the goal loop's stop (`rule`, and `workFiles` when the tree was counted), each when the row carries it (issue 1235): a queue finds a
 /// stop of the goal loop from the list alone, without the words of the label.
 /// `sessionGap` says that an active run goes on without a session that answers, from the row's own facts
-/// (`ham_core::state::SessionGap::of_summary`): `gap` (`cancelling` or `silent`), `words` (what the line prints after the phase) and
+/// (`ham_core::state::SessionGap::of_summary`): `gap` (`cancelling`, `paused` (issue 1420) or `silent`), `words` (what the line prints after the phase) and
 /// `session` (the row's session) when the row names it. Absent for a run whose session answers and for every run that has ended.
 pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     let mut v = serde_json::to_value(&r.summary).unwrap_or_default();
@@ -3557,6 +3640,11 @@ pub fn runs_line_carried(
     if let Some(words) = stop_words(r) {
         line.push_str("  ");
         line.push_str(&words);
+    }
+    // Issue 1413: a run whose repository delivery failed says so, in the words of `ham watch`.
+    if let Some(p) = &r.delivery_problem {
+        line.push_str("  ");
+        line.push_str(&ham_core::delivery_problem::line(p));
     }
     if let Some(n) = &r.needs_input {
         line.push_str("  needs input: ");

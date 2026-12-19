@@ -454,6 +454,7 @@ fn sfn(r: &StaticReplayClient) -> SfnExecution {
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     }
 }
 
@@ -529,6 +530,7 @@ async fn i1176_the_presigned_put_signs_the_tag() {
         ),
         bucket: "hamh-test-harness-bucket".into(),
         credentials: Some(aws_sdk_s3::config::SharedCredentialsProvider::new(creds)),
+        signer: None,
     };
     let key = "runs/01K6A0000000000000000000S7/input/upload/launch.tgz";
     let hash = "ME7pygW4hl8VKJNSnHbHJNj8BuPluPs0A62F4oVmPv0=";

@@ -145,11 +145,46 @@
       ],
       "type": "object"
     },
+    "DeliveryProblem": {
+      "description": "Why the repository part of a delivered run failed (issue 1413). Written only for a run whose push-pr failed; a run without a pull request\nby design and a run whose pull request opened carry none.",
+      "properties": {
+        "pushedBranch": {
+          "description": "`harness/<runId>` of the run, present only for the step `pull-request`: the branch that reached the repository.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "The failure's reason without the note of the push, on one line, control characters removed, never empty, at most 1,000 characters.",
+          "type": "string"
+        },
+        "step": {
+          "$ref": "#/$defs/DeliveryStep"
+        }
+      },
+      "required": [
+        "step",
+        "reason"
+      ],
+      "type": "object"
+    },
     "DeliveryReadyPayload": {
       "description": "`delivery.ready`.",
       "properties": {
         "artifactId": {
           "type": "string"
+        },
+        "deliveryProblem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliveryProblem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protocol 1.90.0 (issue 1413): why the repository part of the delivery failed, for a run whose push-pr failed; the zip is delivered\nall the same. Absent for every other run, so such an event is byte for byte one of 1.89.0."
         },
         "prUrl": {
           "type": [
@@ -172,6 +207,26 @@
         "sizeBytes"
       ],
       "type": "object"
+    },
+    "DeliveryStep": {
+      "description": "The step of the repository delivery that failed.",
+      "oneOf": [
+        {
+          "const": "push",
+          "description": "The delivery stopped at or before the push of `harness/<runId>`; the branch is not confirmed.",
+          "type": "string"
+        },
+        {
+          "const": "pull-request",
+          "description": "The branch was pushed and a later call (CreatePullRequest, an approval rule, a comment) failed.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "A step a later server names; this build never writes it, and a client shows such a problem with its reason only.",
+          "type": "string"
+        }
+      ]
     },
     "DirectGoalStop": {
       "description": "Protocol 1.78.0 (issue 1174): the goal loop's brake ended the run. A fact the harness recorded, never a claim about the work.",

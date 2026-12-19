@@ -86,6 +86,12 @@ impl Lambdas for World {
                     }
                     GatewayRequest::NewRepo(_) => Ok(json!({"repo": "hamh-e2e-new-20261207"})),
                     GatewayRequest::PushPr(_) => Ok(json!({"url": "https://example.invalid/pr/1"})),
+                    // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
+                    GatewayRequest::BaseExists(_)
+                    | GatewayRequest::FetchBranch(_)
+                    | GatewayRequest::StageMessageBranch(_) => {
+                        panic!("the run machine invokes no base-exists or fetch-branch")
+                    }
                 }
             }
             "bundle-validator" => {

@@ -14,6 +14,8 @@ pub mod catalog;
 pub mod common;
 /// Issue 1262: decisions raised ahead, their record, event, item and route (protocol 1.83.0).
 pub mod decisions;
+/// Issue 1413: why the repository part of a delivered run failed (`deliveryProblem`, protocol 1.90.0) and the note of a pushed branch.
+pub mod delivery_problem;
 pub mod direct;
 pub mod direct_attachments;
 pub mod direct_base_pin;
@@ -51,10 +53,14 @@ pub mod planned;
 pub mod research;
 /// The exact-copy rule for stored third-party files.
 pub mod research_copy;
+/// Protocol 1.90.0: a person's decision on a run's advisory risk report, its routes, item and calibration count.
+pub mod risk_decision;
 pub mod runtime;
 /// The rules of every secret scan of the harness (issue 1342): gitleaks' defaults plus allowlists for the generic rule only.
 pub mod secret_scan;
 pub mod session_watch;
+/// Protocol 1.90.0 (issue 1399): the inputs a run was started with that a follow-up keeps.
+pub mod start_inputs;
 pub mod store;
 pub mod target;
 pub mod test_report;

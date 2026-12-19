@@ -95,11 +95,13 @@ async fn send<E: Execution>(execution: E, req: V1Request) -> (u16, Value, Vec<St
         execution,
         account: "123456789012".into(),
         operators: vec![],
+        controllers: vec![],
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
         workflow_files: false,
+        test_authority: false,
     };
     let (out, logs) = handle_logged(req, &deps).await;
     // Nothing is stored and nothing is read: no item, no object, no call of the object store, no search read.
@@ -475,6 +477,7 @@ async fn b668_the_stage_adapter_answers_off_without_a_helper_and_asks_the_helper
         metrics: None,
         deployment_prefix: "/hamh/live".into(),
         helper: None,
+        gateway: None,
     };
     assert_eq!(
         x.help_prompt(PROMPT).await.unwrap(),
@@ -492,6 +495,7 @@ async fn b668_the_stage_adapter_answers_off_without_a_helper_and_asks_the_helper
     )]);
     let x = SfnExecution {
         helper: Some(helper_over(&r)),
+        gateway: None,
         ..x
     };
     assert_eq!(x.help_prompt(PROMPT).await.unwrap().state, "ok");

@@ -21,6 +21,7 @@ fn total(key: &str, input: u64, usd: f64, write: f64, read: f64) -> CostTotal {
         usd,
         cache_write_usd: Some(write),
         cache_read_usd: Some(read),
+        active: false,
     }
 }
 

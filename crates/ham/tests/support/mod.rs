@@ -76,8 +76,8 @@ pub fn creds() -> Credentials {
     Credentials::new(AKID, SECRET, Some(TOKEN.into()), None, "test")
 }
 
-/// A fresh directory under the workspace temp dir (`TMPDIR`).
-pub fn scratch(label: &str) -> PathBuf {
+/// A fresh directory under the workspace temp dir (`TMPDIR`), held by the guard that is returned.
+pub fn scratch(label: &str) -> Scratch {
     static N: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -90,10 +90,109 @@ pub fn scratch(label: &str) -> PathBuf {
             N.fetch_add(1, Ordering::SeqCst)
         ));
         match std::fs::create_dir(&candidate) {
-            Ok(()) => break candidate,
+            Ok(()) => break Scratch { path: candidate },
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => panic!("{}: {e}", candidate.display()),
         }
+    }
+}
+
+/// The variable that keeps every scratch home for debugging (issue 1415): `1` in the test process's environment.
+pub const KEEP_SCRATCH: &str = "HAMH_TEST_KEEP_SCRATCH";
+
+/// A scratch home of one test (issue 1415). It reads as its path (`dir.join(..)`, `&dir` as a `&Path`, `dir.display()`; `dir.clone()`
+/// is a `PathBuf`, as the guard is no `Clone`). Keep the guard bound for as long as the test uses the folder: a helper that makes one
+/// returns the guard or a value that holds it.
+#[derive(Debug)]
+pub struct Scratch {
+    path: PathBuf,
+}
+
+impl Scratch {
+    /// Takes over a folder that a helper of its own made under the temp folder.
+    pub fn take(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// `path`, a path inside this home, with the guard: a helper that returns a file or folder inside its scratch home returns this, so
+    /// the home stays until the caller drops the value.
+    pub fn hold(self, path: PathBuf) -> Held {
+        assert!(
+            path.starts_with(&self.path),
+            "{} is not inside the scratch home {}",
+            path.display(),
+            self.path.display()
+        );
+        Held { _home: self, path }
+    }
+}
+
+/// A path inside a scratch home together with the home's guard ([`Scratch::hold`]); it reads as the path, as [`Scratch`] does.
+#[derive(Debug)]
+pub struct Held {
+    _home: Scratch,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for Held {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl AsRef<std::path::Path> for &Held {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+/// A borrow of the guard reads as its path; the guard itself is no `AsRef<Path>`, so a parameter `impl AsRef<Path>` cannot take it by value
+/// and drop it (and remove the folder) while the test still uses the folder.
+impl AsRef<std::path::Path> for &Scratch {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for &Scratch {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.path.as_os_str()
+    }
+}
+
+/// Removes the folder when the test returns or while its panic unwinds; a test that nextest ends at its time limit runs no drop and
+/// leaves it. With [`KEEP_SCRATCH`] `1` it removes nothing and names the kept folder on stderr.
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if std::env::var_os(KEEP_SCRATCH).is_some_and(|v| v == "1") {
+            eprintln!(
+                "{KEEP_SCRATCH}=1: kept the scratch home {}",
+                self.path.display()
+            );
+            return;
+        }
+        if let Err(e) = remove_scratch(&self.path) {
+            eprintln!(
+                "the scratch home {} was not removed: {e}",
+                self.path.display()
+            );
+        }
+    }
+}
+
+/// Removes `path` and what it holds; a folder that is gone already is no error.
+fn remove_scratch(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
     }
 }
 
@@ -125,6 +224,12 @@ fn arrived_ms() -> u64 {
 pub struct Inner {
     /// What the helper of prompt help answers; the default is a stage that serves no prompt help.
     pub help: HelpScript,
+    /// Issue 1336: the base branches the repo-gateway's `base-exists` answers as missing, as `<name> <branch>` (`Execution::base_exists`);
+    /// every other branch of a repository exists.
+    pub missing_bases: Vec<String>,
+    /// Protocol 1.90.0 (issue 1393): the repo-gateway stages a message's branch off the request path (`Execution::stage_message_branch`
+    /// answers `Enqueued`). Off by default: the stand-in stages at once, as before.
+    pub stage_later: bool,
     /// The prompts the helper was asked about, in order.
     pub help_asked: Vec<String>,
     /// The stage's deploy lock: what `Execution::deploy_lock` answers. `None` is a stage no deploy holds.
@@ -179,6 +284,8 @@ pub struct Inner {
     /// The engine-reported usage a direct run's one turn recorded, with the model it ran on, by run id
     /// ([`Mem::record_direct_usage`]): what `GET /v1/runs/{id}` prices into `cost`.
     pub direct_usage: BTreeMap<String, (String, Usage)>,
+    /// The tokens of the answered prompts that the direct run's one turn declared, by run id ([`Mem::record_direct_answered`]).
+    pub direct_answered: BTreeMap<String, u64>,
     /// When set, a queued `Instruct` control is taken at once by the simulated agentd: the control is marked delivered and an
     /// `input-received` event of the direct agent follows. Unset, tests append the acknowledgement themselves.
     pub auto_ack_input: bool,
@@ -192,6 +299,10 @@ pub struct Inner {
     pub list_copy: Option<BTreeMap<String, RunItem>>,
     /// Issue 1262: the decision items by run (`RUN#<run>` / `DECISIONS#direct`).
     pub decisions: BTreeMap<String, harness_protocol::decisions::DecisionsItem>,
+    /// Issue 1396: the stage's controller roles (`Deps::controllers`); none by default.
+    pub controllers: Vec<String>,
+    /// Issue 763: the rows of the risk decisions by (run, sort key): the history rows `RISKDEC#...` and the pointers `RISKID#...`.
+    pub risk_rows: BTreeMap<(String, String), harness_protocol::risk_decision::RiskDecisionItem>,
 }
 
 /// A query component with its `%XX` escapes decoded, as API Gateway hands it to the function (a client sends a space as `%20`); a sequence that is
@@ -306,6 +417,42 @@ impl Store for Mem {
             .admit(run_id, principal, req)
             .await
     }
+    /// Issue 1393: the branch stored with a message, over the real ledger.
+    async fn message_staged_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<Option<harness_protocol::messages::StagedMessageBranch>, message_ledger::LedgerError>
+    {
+        Ok(message_ledger::Ledger::new(self.msgs.clone())
+            .message_item(run_id, message_id)
+            .await?
+            .and_then(|m| m.fetch_branch))
+    }
+    /// Issue 1393: the admission of a message whose branch was staged, over the real ledger.
+    async fn message_admit_staged(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &harness_protocol::messages::SendMessageRequest,
+        staged: Option<harness_protocol::messages::StagedMessageBranch>,
+    ) -> Result<message_ledger::Admitted, message_ledger::LedgerError> {
+        message_ledger::Ledger::new(self.msgs.clone())
+            .admit_staged(run_id, principal, req, staged)
+            .await
+    }
+    /// Protocol 1.90.0 (issue 1393): the admission of a message whose branch is staged off the request path, over the real ledger.
+    async fn message_admit_with_stage(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &harness_protocol::messages::SendMessageRequest,
+        stage: harness_protocol::messages::MessageFetchStage,
+    ) -> Result<message_ledger::Admitted, message_ledger::LedgerError> {
+        message_ledger::Ledger::new(self.msgs.clone())
+            .admit_with_stage(run_id, principal, req, None, Some(stage))
+            .await
+    }
     async fn message_get(
         &self,
         run_id: &str,
@@ -397,6 +544,60 @@ impl Store for Mem {
         run_id: &str,
     ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
         Ok(self.inner.lock().unwrap().decisions.get(run_id).cloned())
+    }
+    /// Issue 763: the transaction of the history row and the pointer; a pointer that is there writes nothing.
+    async fn put_risk_decision(
+        &self,
+        run_id: &str,
+        item: &harness_protocol::risk_decision::RiskDecisionItem,
+    ) -> Result<control_api::handler::RiskDecisionWrite, StoreError> {
+        use harness_protocol::store::Keyed;
+        let mut g = self.inner.lock().unwrap();
+        let pointer = (run_id.to_string(), item.pointer_key().sk);
+        if let Some(stored) = g.risk_rows.get(&pointer) {
+            return Ok(control_api::handler::RiskDecisionWrite::Exists(Box::new(
+                stored.clone(),
+            )));
+        }
+        g.risk_rows.insert(pointer, item.clone());
+        g.risk_rows
+            .insert((run_id.to_string(), item.key().sk), item.clone());
+        Ok(control_api::handler::RiskDecisionWrite::Recorded)
+    }
+    async fn risk_decision_by_id(
+        &self,
+        run_id: &str,
+        decision_id: &str,
+    ) -> Result<Option<harness_protocol::risk_decision::RiskDecisionItem>, StoreError> {
+        let sk = harness_protocol::store::keys::risk_decision_id_sk(decision_id);
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .risk_rows
+            .get(&(run_id.to_string(), sk))
+            .cloned())
+    }
+    /// Issue 763: the history rows of the run newest first, at most `limit`.
+    async fn risk_decisions(
+        &self,
+        run_id: &str,
+        limit: Option<i32>,
+    ) -> Result<(Vec<harness_protocol::risk_decision::RiskDecisionItem>, bool), StoreError> {
+        let prefix = harness_protocol::store::keys::RISK_DECISION_PREFIX;
+        let all: Vec<_> = self
+            .inner
+            .lock()
+            .unwrap()
+            .risk_rows
+            .iter()
+            .rev()
+            .filter(|((r, sk), _)| r == run_id && sk.starts_with(prefix))
+            .map(|(_, i)| i.clone())
+            .collect();
+        let cap = limit.map_or(usize::MAX, |l| usize::try_from(l).unwrap_or(usize::MAX));
+        let more = all.len() > cap;
+        Ok((all.into_iter().take(cap).collect(), more))
     }
     async fn queue_for_update(&self, run_id: &str) -> Result<Option<String>, StoreError> {
         let mut g = self.inner.lock().unwrap();
@@ -677,8 +878,14 @@ impl Store for Mem {
         Ok(out)
     }
     async fn run_usage(&self, run_id: &str) -> Result<RunUsage, StoreError> {
-        let Some((model, usage)) = self.inner.lock().unwrap().direct_usage.get(run_id).cloned()
-        else {
+        let (direct, answered) = {
+            let inner = self.inner.lock().unwrap();
+            (
+                inner.direct_usage.get(run_id).cloned(),
+                inner.direct_answered.get(run_id).copied(),
+            )
+        };
+        let Some((model, usage)) = direct else {
             return Ok(RunUsage::default());
         };
         let agent: AgentItem = serde_json::from_value(json!({
@@ -697,7 +904,9 @@ impl Store for Mem {
         Ok(RunUsage {
             agents: vec![agent],
             turns: vec![turn],
-            answered: Default::default(),
+            answered: answered
+                .map(|n| [(("direct".to_string(), 1), n)].into())
+                .unwrap_or_default(),
         })
     }
     async fn list_agents(&self, run_id: &str) -> Result<Vec<AgentItem>, StoreError> {
@@ -1048,6 +1257,8 @@ impl Blobs for Mem {
                 ttl.as_secs()
             ),
             expires_at: control_api::ids::rfc3339(secs),
+            // Issue 54: the signer's session is the credentials' own expiry, which the stage names.
+            credential_expires_at: cap.map(control_api::ids::rfc3339),
         })
     }
 }
@@ -1069,6 +1280,65 @@ pub enum HelpScript {
 }
 
 impl Execution for Mem {
+    /// Issue 1393: the repo-gateway's `fetch-branch`: every branch is staged at the message's key.
+    async fn fetch_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        _repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+    ) -> Result<control_api::handler::BranchStage, StoreError> {
+        Ok(control_api::handler::BranchStage::Staged(
+            harness_protocol::messages::StagedMessageBranch {
+                branch: branch.to_string(),
+                git_ref: format!("refs/heads/{branch}"),
+                sha: "0123456789abcdef0123456789abcdef01234567".into(),
+                key: format!("runs/{run_id}/input/fetch/m-{message_id}.bundle"),
+                size_bytes: 321,
+                sha256: "ab".repeat(32),
+            },
+        ))
+    }
+    /// Protocol 1.90.0 (issue 1393): with `stage_later`, the stage of a message's branch is handed to the repo-gateway and the answer does
+    /// not wait; otherwise it is staged at once, as before.
+    async fn stage_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+        _base: Option<&str>,
+    ) -> Result<control_api::handler::BranchStage, StoreError> {
+        if self.inner.lock().unwrap().stage_later {
+            return Ok(control_api::handler::BranchStage::Enqueued);
+        }
+        self.fetch_message_branch(run_id, message_id, repo, branch)
+            .await
+    }
+    async fn base_exists(
+        &self,
+        repo: &harness_protocol::target::RepoTarget,
+        base_ref: &str,
+    ) -> Result<control_api::handler::BaseRead, StoreError> {
+        let name = match repo {
+            harness_protocol::target::RepoTarget::CodeCommit { name } => name.clone(),
+            other => other.to_string(),
+        };
+        let branch = base_ref.strip_prefix("refs/heads/").unwrap_or(base_ref);
+        let missing = self
+            .inner
+            .lock()
+            .unwrap()
+            .missing_bases
+            .contains(&format!("{name} {branch}"));
+        Ok(if missing {
+            control_api::handler::BaseRead::Missing(format!(
+                "baseRef refs/heads/{branch} does not exist in cc:{name}"
+            ))
+        } else {
+            control_api::handler::BaseRead::Exists
+        })
+    }
     async fn help_prompt(
         &self,
         prompt: &str,
@@ -1512,6 +1782,17 @@ impl Mem {
             .insert(run_id.to_string(), (model_id.to_string(), usage));
     }
 
+    /// Issue 864: the tokens of the prompts that answered, as the stored conversation summary of the direct run's one turn declares them
+    /// (the Turn item's `transcript.answeredTokens`): `GET /v1/runs/{id}` then answers `cost.answeredTokens` for a run with usage
+    /// ([`Self::record_direct_usage`]); a run without this call declares none, as a session of an older worker image.
+    pub fn record_direct_answered(&self, run_id: &str, tokens: u64) {
+        self.inner
+            .lock()
+            .unwrap()
+            .direct_answered
+            .insert(run_id.to_string(), tokens);
+    }
+
     /// The harness side of a direct run that delivered nothing: `goal.blocked`, `blocked` and `run.completed` with the label.
     pub fn block_direct_run(
         &self,
@@ -1577,6 +1858,43 @@ impl Mem {
             .filter(|a| a.run_id == run_id && a.agent_id == "direct")
         {
             a.harness_controls = vec!["message.next".into(), "message.now".into()];
+        }
+    }
+
+    /// Issue 1393: the run's direct agent also takes a message that brings in a branch (`message.fetch-branch`).
+    /// Protocol 1.90.0 (issue 1393): the stage answers a message that brings in a branch at once and stages the branch later.
+    pub fn stage_branches_later(&self) {
+        self.inner.lock().unwrap().stage_later = true;
+    }
+
+    pub fn enable_message_branches(&self, run_id: &str) {
+        let mut g = self.inner.lock().unwrap();
+        for a in g
+            .agent_items
+            .iter_mut()
+            .filter(|a| a.run_id == run_id && a.agent_id == "direct")
+        {
+            a.harness_controls = vec![
+                "message.next".into(),
+                "message.now".into(),
+                "message.fetch-branch".into(),
+            ];
+        }
+    }
+
+    /// Issue 1354: as [`Self::enable_messages`], with `message.check` too: a session of a worker that takes check results.
+    pub fn enable_check_messages(&self, run_id: &str) {
+        let mut g = self.inner.lock().unwrap();
+        for a in g
+            .agent_items
+            .iter_mut()
+            .filter(|a| a.run_id == run_id && a.agent_id == "direct")
+        {
+            a.harness_controls = vec![
+                "message.next".into(),
+                "message.now".into(),
+                harness_protocol::messages::MESSAGE_CHECK_CONTROL.into(),
+            ];
         }
     }
 
@@ -1789,6 +2107,11 @@ pub struct Faults {
     pub ack_route_missing: std::sync::atomic::AtomicBool,
     /// Issue 1262: `GET /v1/decisions` is answered as a stage of a release before the route: 404 `no such route`.
     pub decisions_missing: std::sync::atomic::AtomicBool,
+    /// Issue 763: `POST /v1/runs/{id}/decision` is answered as a stage of a release before the route: 404 `no such route`.
+    pub risk_decision_missing: std::sync::atomic::AtomicBool,
+    /// Issue 763: `POST /v1/runs/{id}/decision`: run the handler, then answer 503 this many times: the decision is stored and its answer is
+    /// lost, so the client tries again with the same `decisionId`.
+    pub risk_decision_drop_after_commit: AtomicU32,
     /// Issue 21: `GET /v1/costs` is answered as a stage of a release before the route: 404 `no such route`.
     pub costs_missing: std::sync::atomic::AtomicBool,
     /// Issue 1315: `POST /v1/tags/edit` is answered as a stage of a release before the route: 404 `no such route`.
@@ -1972,6 +2295,11 @@ impl Fake {
             body: if v1_path == "/v1/direct/runs"
                 || v1_path == "/v1/direct/runs/check"
                 || v1_path == "/v1/tags/edit"
+                // Issue 1393: a message's body, so a test reads what `ham say` posted (its `fetchBranch` and its mode).
+                || (method == Method::POST
+                    && v1_path.starts_with("/v1/runs/")
+                    && v1_path.ends_with("/messages"))
+                || v1_path.ends_with("/decision")
             {
                 body.to_vec()
             } else {
@@ -2041,6 +2369,12 @@ impl Fake {
             return api_error(404, "not-found", "no such route");
         }
         if v1_path == "/v1/decisions" && self.faults.decisions_missing.load(Ordering::SeqCst) {
+            return api_error(404, "not-found", "no such route");
+        }
+        if method == Method::POST
+            && v1_path.ends_with("/decision")
+            && self.faults.risk_decision_missing.load(Ordering::SeqCst)
+        {
             return api_error(404, "not-found", "no such route");
         }
         if v1_path == "/v1/tags/edit" && self.faults.tags_edit_missing.load(Ordering::SeqCst) {
@@ -2219,11 +2553,13 @@ impl Fake {
             execution: self.mem.clone(),
             account: "800000000022".into(),
             operators: vec!["arn:aws:sts::800000000022:assumed-role/Admin/*".into()],
+            controllers: self.mem.inner.lock().unwrap().controllers.clone(),
             repo_names,
             default_model: None,
             default_engine: None,
             opencode_default_model: None,
             workflow_files: false,
+            test_authority: false,
         };
         let out = handle(
             V1Request {
@@ -2248,6 +2584,13 @@ impl Fake {
         if message_route && take(&self.faults.message_drop_after_commit) {
             // The message is stored; its answer is lost.
             panic!("fake: dropping the connection after the message was stored");
+        }
+        if method == Method::POST
+            && v1_path.ends_with("/decision")
+            && take(&self.faults.risk_decision_drop_after_commit)
+        {
+            // Issue 763: the decision is stored; its answer is lost as a 503 of the front door.
+            return api_error(503, "unavailable", "the harness is unavailable; retry");
         }
         let mut answer = (
             StatusCode::from_u16(out.status).unwrap(),

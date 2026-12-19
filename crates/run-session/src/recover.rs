@@ -732,10 +732,18 @@ where
     };
     let whole = async {
         let facts = deps.blobs.head_version(&key, None).await?;
+        // Issue 864: the version the result stores is the one this HEAD checked. When the HEAD and the worker's PUT both name a version
+        // and they differ, another write is current: the object checked is not the copy the worker stored.
+        let same_version = facts.as_ref().is_none_or(|f| {
+            match (f.version_id.as_deref(), copy.version_id.as_deref()) {
+                (Some(seen), Some(put)) => seen == put,
+                _ => true,
+            }
+        });
         let checksum_ok = facts
             .and_then(|f| f.sha256_base64)
             .is_some_and(|sum| sum == copy.bundle_sha256);
-        if !checksum_ok {
+        if !checksum_ok || !same_version {
             return Ok::<bool, RunSessionError>(false);
         }
         let header = deps

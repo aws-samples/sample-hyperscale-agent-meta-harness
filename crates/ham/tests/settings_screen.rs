@@ -184,7 +184,7 @@ fn row_of(app: &App, label: &str) -> String {
 fn goto(app: &mut App, clock: &mut Clock, label: &str) {
     // From the top: the mark may be below the row.
     step(app, clock, KeyCode::Home);
-    // The registry rows, the six of the engine, the locked line and one spare.
+    // The registry rows, the seven of the engine and the locked line.
     for _ in 0..(ROWS.len() + 8) {
         if row_label(&format!(" {}", marked(app))).as_deref() == Some(label) {
             return;
@@ -194,8 +194,8 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
     panic!("the mark never reached {label}:\n{}", screen(app));
 }
 
-/// The fixture that holds the whole list: 74 client rows, 6 engine rows, 6 headings, a locked row, and a title, notice and footer.
-const WHOLE_LIST_ROWS: u16 = 90;
+/// The fixture that holds the whole list: 81 client rows, 7 engine rows, 6 headings, a locked row, and a title, notice and footer.
+const WHOLE_LIST_ROWS: u16 = 98;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -223,13 +223,14 @@ fn screen_text(app: &App, w: u16, h: u16) -> String {
     out
 }
 
-const CLINE_ROWS: [&str; 6] = [
+const CLINE_ROWS: [&str; 7] = [
     "Reasoning effort",
     "Command time limit",
     "Compaction",
     "Compaction trigger",
     "Context window",
     "Tools switched off",
+    "Harness tools",
 ];
 
 /// The value column of a row: the text after the label up to the next wide gap.
@@ -555,7 +556,7 @@ fn the_locked_line_text_equals_the_harness_protocol_table() {
         assert_eq!((client.label, client.reason), (table.label, table.reason));
     }
     // The screen's registry rows are untouched by the new group.
-    assert_eq!(ROWS.len(), 74);
+    assert_eq!(ROWS.len(), 81);
 }
 
 // ---- the OpenCode group -------------------------------------------------------------------------------------------------------
@@ -671,4 +672,38 @@ fn dnew_r45bcov_the_allowed_models_row_opens_a_box_and_writes_the_full_ids() {
         value_of(&app, "Allowed models"),
         "us.anthropic.claude-opus-5-5, global.anthropic.claude-sonnet-5-5"
     );
+}
+
+/// Issue 603: Enter on the Harness tools row toggles the key between unset and `false`; the row reads the stage's setting, then `off`.
+#[test]
+fn i603_settings_screen_enter_toggles_harness_tools_between_unset_and_false() {
+    let w = World::new("eng-harness-tools", Some(OWNER));
+    let (mut app, mut clock) = open(&w);
+    let label = "Harness tools";
+    assert_eq!(value_of(&app, label), "stage setting");
+    assert!(
+        row_of(&app, label).contains("default"),
+        "{}",
+        row_of(&app, label)
+    );
+    goto(&mut app, &mut clock, label);
+    let key = "harness_tools.enabled";
+
+    let effects = step(&mut app, &mut clock, KeyCode::Enter);
+    assert!(feed(&mut app, &w, effects).is_empty());
+    let reading = ham_core::engine_file::read_text(&w.read_engine(), "cline");
+    assert_eq!(
+        reading.config.as_ref().and_then(|c| c.get(key)),
+        Some(&serde_json::json!(false)),
+        "{}",
+        w.read_engine()
+    );
+    assert_eq!(value_of(&app, label), "off");
+    assert!(row_of(&app, label).contains("file"));
+
+    let effects = step(&mut app, &mut clock, KeyCode::Enter);
+    assert!(feed(&mut app, &w, effects).is_empty());
+    assert!(!w.read_engine().contains("enabled"), "{}", w.read_engine());
+    assert_eq!(value_of(&app, label), "stage setting");
+    assert_eq!(w.read(), OWNER);
 }

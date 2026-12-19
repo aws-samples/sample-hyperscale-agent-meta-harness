@@ -28,6 +28,8 @@ fn route_tables_list_every_documented_route() {
         ("GET", "/v1/runs/{runId}/messages/{messageId}"),
         ("POST", "/v1/runs/{runId}/messages/{messageId}/withdraw"),
         ("POST", "/v1/runs/{runId}/watch/ack"),
+        ("POST", "/v1/runs/{runId}/decision"),
+        ("GET", "/v1/risk/calibration"),
         ("GET", "/v1/runs/{runId}/events"),
         ("GET", "/v1/runs/{runId}/artifacts"),
         (
@@ -42,7 +44,7 @@ fn route_tables_list_every_documented_route() {
     ] {
         assert!(v1.contains(&want), "missing {want:?}");
     }
-    assert_eq!(v1.len(), 23);
+    assert_eq!(v1.len(), 25);
     let internal: Vec<&str> = INTERNAL_ROUTES.iter().map(|r| r.path).collect();
     assert_eq!(
         internal,
@@ -71,7 +73,7 @@ fn route_tables_list_every_documented_route() {
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 37, "operation ids are unique");
+    assert_eq!(ids.len(), 39, "operation ids are unique");
 }
 
 #[test]
@@ -129,6 +131,7 @@ fn turn_complete_carries_no_verdict() {
         transcript: None,
         handoff: None,
         output_pins: None,
+        report_owed: None,
     };
     let v = serde_json::to_value(&req).unwrap();
     assert!(v.get("verdict").is_none() && v.get("status").is_none());

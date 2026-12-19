@@ -26,7 +26,7 @@ while any row is owed, so no row is owed on a merged tree.
 | rules placement | the user's rules are placed read-only under the root of the layout and checked before any model call | asserted | asserted | asserted |
 | skills placement | the run's skills are placed read-only under the root of the layout and checked before any model call | asserted | asserted | asserted |
 | skills reach the engine | under the harness's launch the engine is told the folder of the placed skills, reads them there byte for byte, and the engine's user can list and read them | asserted | asserted | asserted |
-| DOX starter reaches the engine | the root AGENTS.md the harness commits before the first prompt is where the engine reads its instructions when its session starts, readable by the engine's user | asserted | exception | asserted |
+| DOX starter reaches the engine | the root AGENTS.md the harness commits before the first prompt is where the engine reads its instructions when its session starts, readable by the engine's user | asserted | asserted | asserted |
 | rules reach the engine | the engine is told to load the placed rules | asserted | asserted | asserted |
 | config protection | the engine user cannot rewrite what the harness placed | asserted | asserted | asserted |
 | locked settings | settings the engine user cannot rewrite | asserted | asserted | asserted |
@@ -56,7 +56,6 @@ while any row is owed, so no row is owed on a merged tree.
 
 ### Exceptions
 
-- DOX starter reaches the engine (opencode): OpenCode 2.2.6 reads no project AGENTS.md while OPENCODE_DISABLE_PROJECT_CONFIG is set (read in its source and seen in a local run of the pinned binary), and its launch sets it to keep a repository's own configuration out, so the starter reaches OpenCode when the delivery skill is opened at the end of the run, not at its first request; the change belongs to the OpenCode arm.
 - command time limit (codex): Codex 0.172.0 has no place for a command time limit: its shell tool takes no timeout and no configuration key holds one (measured with codex debug prompt-input), so nothing is placed and a run on Codex says that the user's limit has no effect.
 - command time limit by effect (cline): Cline's limit is the fork's own code (patch 0015): the model cannot name a limit, and probe FK1 runs the fork's binary with a command past the old limit and with a hung command at every fork build.
 - command time limit by effect (codex): Codex 0.172.0 has no command time limit to judge: row K16-X of its profile waits for a release that reads one, and until then a run on Codex says that the user's limit has no effect.

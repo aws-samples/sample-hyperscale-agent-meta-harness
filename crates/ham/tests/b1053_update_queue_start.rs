@@ -21,7 +21,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use support::{AKID, Fake, REGION, SECRET, TOKEN};
 
@@ -314,7 +314,7 @@ async fn b1053_the_composers_start_hands_the_wait_for_the_update_to_the_screen()
 }
 
 /// A home for the real `ham` program: a config that names the stand-in stage and a `credential_process` profile.
-fn cli_home(fake: &Fake, label: &str) -> PathBuf {
+fn cli_home(fake: &Fake, label: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join("config/ham")).unwrap();
     std::fs::write(

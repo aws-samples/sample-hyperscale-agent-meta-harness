@@ -135,6 +135,8 @@ async fn b842_b823_b841_a_restarted_session_with_a_long_timer_and_a_stop_copy_go
         brief: None,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     validate_direct_invocation(&d.req).expect("the invocation of session 2 is valid");
     let (code, text) = d.post().await;
@@ -251,6 +253,8 @@ async fn b842_b823_b841_a_restarted_session_with_a_long_timer_and_a_stop_copy_go
         brief: None,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     validate_direct_invocation(&d3.req).expect("the invocation of session 3 is valid");
     let (_, resp) = d3.invoke().await;

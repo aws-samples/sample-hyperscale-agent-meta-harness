@@ -275,6 +275,7 @@ impl Blobs for &Fake {
         Ok(DownloadUrlResponse {
             url: format!("https://{BUCKET}.s3.us-west-2.amazonaws.com/{key}?X-Amz-Expires=900"),
             expires_at: "2026-09-25T20:15:00Z".into(),
+            credential_expires_at: None,
         })
     }
 }
@@ -307,11 +308,13 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         execution: f,
         account: "800000000022".into(),
         operators: vec!["arn:aws:sts::800000000022:assumed-role/Admin/*".into()],
+        controllers: vec![],
         repo_names: Default::default(),
         default_model: None,
         default_engine: None,
         opencode_default_model: None,
         workflow_files: false,
+        test_authority: false,
     }
 }
 
@@ -1562,6 +1565,16 @@ fn walk_rows(id: &str, art: &str, msg: &str) -> Vec<WalkRow> {
             vec![],
             json!({"session": "walk", "transitionId": "01M5A2R7K3C9XJ4D8E6FQ0WT1Q"}).to_string(),
         ),
+        // Issue 763: a reviewer's decision on the run's risk report. The walk's run has no report, so the owner is told 409 `no-risk-report`.
+        row(
+            "POST /v1/runs/{id}/decision",
+            "POST /v1/runs/{id}/decision",
+            "POST",
+            format!("/v1/runs/{id}/decision"),
+            vec![],
+            vec![],
+            json!({"decisionId": "01M5A2R7K3C9XJ4D8E6FQ0WT1R", "decision": "accept"}).to_string(),
+        ),
         row(
             "POST /v1/runs/{id}/messages",
             "POST /v1/runs/{id}/messages",
@@ -1617,6 +1630,8 @@ fn walk_rows(id: &str, art: &str, msg: &str) -> Vec<WalkRow> {
         get("GET /v1/costs", "/v1/costs".to_string(), vec![]),
         // Issue 1283: the account's limits and the caller's runs a throttled retry holds back; a stranger's answer names none of the owner's runs.
         get("GET /v1/limits", "/v1/limits".to_string(), vec![]),
+        // Issue 763: the count of the caller's runs with a risk decision; a stranger's count reads none of the owner's runs.
+        get("GET /v1/risk/calibration", "/v1/risk/calibration".to_string(), vec![]),
         get("GET /v1/search", "/v1/search".to_string(), vec![("q", "percent_change")]),
     ]
 }
@@ -1824,6 +1839,7 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
             }
             "GET /v1/costs" => *os == 200 && v["byRun"].as_array().is_some_and(Vec::is_empty),
             "GET /v1/limits" => *os == 200 && v["throttled"].as_array().is_some_and(Vec::is_empty),
+            "GET /v1/risk/calibration" => *os == 200 && v["runsRead"] == 0,
             // A search is partitioned by the caller, not by run id: the stranger gets no hit; a store with no search table answers 503 to both callers.
             "GET /v1/search" => {
                 (*os == 200 && v["hits"].as_array().is_some_and(Vec::is_empty)) || *os == 503
@@ -1849,6 +1865,7 @@ async fn b633_every_run_scoped_route_refuses_a_caller_who_does_not_own_the_run()
                 | "GET /v1/decisions"
                 | "GET /v1/costs"
                 | "GET /v1/limits"
+                | "GET /v1/risk/calibration"
         );
         if run_scoped && (os != gs || mask(ob, &id) != mask(gb, missing)) {
             failures.push(format!(

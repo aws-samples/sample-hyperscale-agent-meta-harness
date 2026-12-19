@@ -137,6 +137,7 @@ async fn run(
         audit: None,
         log: None,
         review: None,
+        check: None,
     };
     let mut collector = DirectCollector::new(rec);
     let end = run_direct_stages(

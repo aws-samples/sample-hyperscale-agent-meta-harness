@@ -15,7 +15,9 @@
 //!   The destination must not exist, and a failed extraction removes what it made.
 
 use crate::direct::research::settings::Settings;
-use harness_protocol::research_copy::{sha256_hex, stored_normalised_sha256};
+use harness_protocol::research_copy::{
+    normalised_sha256_hex, sha256_hex, stored_normalised_sha256,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -66,6 +68,8 @@ pub struct WantedFile {
     /// SHA-256 of the bytes, lower-case hexadecimal.
     pub sha256: String,
     pub bytes: u64,
+    /// Issue 431 (protocol 1.90.0): the manifest's `normSha256`, the SHA-256 of the normalised bytes; when present it is checked too.
+    pub norm_sha256: Option<String>,
 }
 
 /// A file that was written.
@@ -387,6 +391,13 @@ fn extract_into(
         }
         let sha256 = sha256_hex(&body);
         if sha256 != want.sha256 {
+            return Err(ExtractError::Integrity(path));
+        }
+        if want
+            .norm_sha256
+            .as_ref()
+            .is_some_and(|n| *n != normalised_sha256_hex(&body))
+        {
             return Err(ExtractError::Integrity(path));
         }
         let (name, dirs) = segments

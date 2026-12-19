@@ -19,6 +19,7 @@ use crate::head::MAX_EVIDENCE_BYTES;
 use crate::ids::{new_ulid, now_rfc3339, sha256_hex};
 use ham_core::runtag::edit::{TagState, inherit, start_tag_refusal, start_tags};
 use ham_core::tables::group_digits;
+use harness_protocol::api::ApiError;
 use harness_protocol::api::v1::{
     StartCheckAsRepo, StartCheckReason, StartCheckResponse, StartCheckRule, StartDirectRunRequest,
     StartRunResponse,
@@ -205,6 +206,18 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
             ),
         ));
     }
+    // Issue 1354 (protocol 1.90.0): the hold at the last seal for one check result; 0 is dropped below, as for `inputWaitS`.
+    if let Some(s) = r.check_wait_s
+        && s > MAX_INPUT_WAIT_S
+    {
+        return Some(error(
+            400,
+            "bad-request",
+            &format!(
+                "checkWaitS is {s} seconds; the limit is {MAX_INPUT_WAIT_S} (0, or leaving it out, means the run holds for no check result)"
+            ),
+        ));
+    }
     // The seconds one command of the clean-checkout test report may run: the check agentd calls again.
     if let Some(s) = r.report_step_s
         && !report_step_s_ok(s)
@@ -253,6 +266,21 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
                 "providerSilenceS is {s} seconds; it must be {} to {} (leaving it out means the stage's value). It is how long the engine may go without output before the harness cancels the prompt.",
                 harness_protocol::direct::MIN_REQUEST_PROVIDER_SILENCE_S,
                 harness_protocol::direct::MAX_PROVIDER_SILENCE_S
+            ),
+        ));
+    }
+    // Issue 616 (protocol 1.90.0): the run's own command window, the one check `ham` also calls. A good value is stored as sent; agentd takes
+    // it before the stage's `AGENTD_GOAL_COMMAND_WINDOW_S`.
+    if let Some(s) = r.command_window_s
+        && !harness_protocol::direct::command_window_s_ok(s)
+    {
+        return Some(error(
+            422,
+            "invalid-command-window",
+            &format!(
+                "commandWindowS is {s} seconds; it must be 0 or {} to {} (leaving it out means the stage's window, 0 judges each interval alone), and it is how far back the evidence that a command is running reaches.",
+                harness_protocol::direct::MIN_COMMAND_WINDOW_S,
+                harness_protocol::direct::MAX_COMMAND_WINDOW_S
             ),
         ));
     }
@@ -512,7 +540,7 @@ fn continue_target_refusal(r: &StartDirectRunRequest, source: &str) -> Option<St
     }
 }
 
-/// The source of a follow-up run. The run must be the caller's (any other case answers like a missing run, so a run id never
+/// The source of a follow-up run. The run must be the caller's, or any run for a controller of the stage (issue 1396; any other case answers like a missing run, so a run id never
 /// reveals another principal's run), finished, and its verified bundle must name a head on `refs/heads/harness/<runId>`; a head the client
 /// named must be that one. Returns the `continueFrom` to store, with the head control-api resolved, and the status of the source run, or
 /// the reply that refuses the start. Nothing is written here.
@@ -522,7 +550,7 @@ async fn resolve_continue<S: Store, B: Blobs, E: Execution>(
     caller: &str,
     deps: &Deps<S, B, E>,
 ) -> Result<ResolvedContinue, Reply> {
-    let source = match owned(&deps.store, &c.run_id, caller).await {
+    let source = match owned(&deps.store, &c.run_id, deps.caller(caller)).await {
         Ok(Some(run)) => run,
         Ok(None) => return Err(not_found(&format!("no run {} for this caller", c.run_id))),
         Err(e) => return Err(unavailable(&e, RETRY)),
@@ -618,6 +646,7 @@ async fn resolve_continue<S: Store, B: Blobs, E: Execution>(
         },
         status: source.status,
         external_ref: source.external_ref.map(|x| *x),
+        owner: source.owner_principal_arn,
     })
 }
 
@@ -629,6 +658,8 @@ struct ResolvedContinue {
     status: GoalStatus,
     /// Issue 757: the ticket of the source run (its Run item's `externalRef`), which a follow-up that names none carries.
     external_ref: Option<harness_protocol::api::v1::ExternalRef>,
+    /// Issue 1396: the owner of the source run, who owns the follow-up too when a controller of the stage starts it.
+    owner: String,
 }
 
 /// Why a follow-up keeps the lifecycle records of the run it continues in the work tree, or `None` when the worker takes them
@@ -763,12 +794,13 @@ pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
         .as_ref()
         .map(|c| c.run_id.clone());
     let link = linked_to.as_deref().map_or(Link::None, Link::FollowUp);
+    let source_owner = prepared.owner.clone();
     // The client asks to wait in the stage's queue when a deploy holds the stage.
     let wait_during_update = req
         .query
         .get(harness_protocol::direct::DURING_UPDATE_QUERY)
         .is_some_and(|v| v == harness_protocol::direct::DURING_UPDATE_WAIT);
-    start_prepared(
+    let reply = start_prepared(
         &prepared,
         key,
         claim_sha256,
@@ -777,7 +809,18 @@ pub(crate) async fn start_direct_run<S: Store, B: Blobs, E: Execution>(
         deps,
         wait_during_update,
     )
-    .await
+    .await;
+    // Issue 1396: a controller's follow-up of another owner's run is one log line under the acting role.
+    match (linked_to.as_deref(), source_owner.as_deref()) {
+        (Some(source), Some(owner)) => crate::handler::with_write_line_of(
+            reply,
+            deps.caller(caller),
+            "POST /v1/direct/runs",
+            source,
+            owner,
+        ),
+        _ => reply,
+    }
 }
 
 /// Issue 1176: the key of the tag that marks a file of `uploads` by the state of its start (`x-amz-tagging` of the presigned PUT, then a
@@ -981,6 +1024,10 @@ pub(crate) struct Prepared {
     pub(crate) claim: Vec<u8>,
     /// What the checks leave for the log, never for a reply.
     pub(crate) notes: Vec<String>,
+    /// Issue 1396: the owner of the run this start continues (`continueFrom`) or starts again (a retry sets it), `None` for a run that
+    /// continues none. When it is not the caller (a controller of the stage acting on another owner's run), the new run is that owner's
+    /// and names the caller in `actingPrincipalArn`.
+    pub(crate) owner: Option<String>,
 }
 
 /// Every check of a start that needs no write: the request's own limits ([`refusal`]) and, for a follow-up, the source run, its delivered
@@ -996,14 +1043,21 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     if let Some(reply) = refusal(&request) {
         return Err(reply);
     }
-    // Issue 1145: the run a held run waits for is a run of the caller; another caller's run reads as absent, as on every run route. Its
+    // Issue 773: the ask for the stage's test-account access (`testAccount: true`): never a series, only on a stage with the authority and
+    // only for an operator principal, decided before anything is written. `false` asks for nothing and is stored as no member, so the stored
+    // request of a run that does not ask is the one of 1.89.0.
+    if let Some(reply) = crate::test_account::refusal(&request, caller, deps) {
+        return Err(reply);
+    }
+    request.test_account = request.test_account.filter(|on| *on);
+    // Issue 1145: the run a held run waits for is a run of the caller (any run for a controller, issue 1396); another caller's run reads as absent, as on every run route. Its
     // state is the hold's to read: a run that has ended without delivering blocks the held run at the first look, with the reason.
     if let Some(after) = request
         .start_when
         .as_ref()
         .and_then(|w| w.after_run.clone())
     {
-        match owned(&deps.store, &after, caller).await {
+        match owned(&deps.store, &after, deps.caller(caller)).await {
             Ok(Some(_)) => {}
             Ok(None) => return Err(not_found(&format!("no run {after} for this caller"))),
             Err(e) => return Err(unavailable(&e, RETRY)),
@@ -1018,6 +1072,10 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     // member out gets, so an agentd image that predates the member can still parse it.
     if request.input_wait_s == Some(0) {
         request.input_wait_s = None;
+    }
+    // Issue 1354: a hold of 0 is no hold, stored as no member, so the stored request is the one of 1.89.0 and an older image reads it.
+    if request.check_wait_s == Some(0) {
+        request.check_wait_s = None;
     }
     // The block on how the run delivers is on unless the request says `false`. `true` is the default said out loud and is stored as no
     // member, so the stored request of a default run is the one of protocol 1.61.0, which a worker image that predates the member reads.
@@ -1085,9 +1143,11 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     let users_false = route == Route::Start && request.remove_earlier_records == Some(false);
     request.remove_earlier_records = users_false.then_some(false);
     let mut notes: Vec<String> = Vec::new();
+    let mut owner = None;
     // The follow-up's source is read before anything is written; the stored request carries the head resolved here.
     if let Some(c) = request.continue_from.clone() {
         let source = resolve_continue(&c, &request.target, caller, deps).await?;
+        owner = Some(source.owner.clone());
         // `true` is stored only for the start of a follow-up of a run that reported done, by the evidence of that run. A resume is
         // the same request going on and is never asked. In every other case the stored request holds no member, and the reason goes to
         // the log with the source run's id.
@@ -1141,6 +1201,7 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
             canonical,
             claim,
             notes,
+            owner,
         }),
         (Err(e), _) => Err(error(
             400,
@@ -1152,6 +1213,33 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
             "bad-request",
             "StartDirectRunRequest: the request cannot be written",
         )),
+    }
+}
+
+/// The compute choice, the one rule of the start and of its check (issue 1422): `instances` needs the stage's Instances
+/// worker runtime. The stage is asked only for that word, and before anything is written; `microvm`, `auto` and no member are never refused. The
+/// stage decides what `auto` means (run-session). `None` lets the request go on; `Some` is the refusal: 422 `compute-unavailable` for a stage
+/// without the runtime, 422 `compute-not-set-up` for a stage whose setup for it is incomplete, 503 for a lookup that failed.
+async fn compute_refusal<S: Store, B: Blobs, E: Execution>(
+    request: &StartDirectRunRequest,
+    deps: &Deps<S, B, E>,
+) -> Option<Reply> {
+    if !request
+        .compute
+        .as_ref()
+        .is_some_and(|c| c.mode == ComputeMode::Instances)
+    {
+        return None;
+    }
+    match deps.execution.instances_available().await {
+        Ok(true) => None,
+        Ok(false) => Some(error(
+            422,
+            "compute-unavailable",
+            "this stage has no Instances worker runtime; start the run with --compute microvm, or set run.compute to microvm or auto",
+        )),
+        Err(e @ StoreError::NotSetUp(_)) => Some(compute_not_set_up(&e)),
+        Err(e) => Some(unavailable(&e, RETRY)),
     }
 }
 
@@ -1176,7 +1264,12 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         canonical,
         claim: _,
         notes: prepared_notes,
+        owner,
     } = prepared;
+    // Issue 1396: the owner of the new run, and the controller that acts when it starts a run from another owner's run. The claim of the
+    // key stays the caller's own.
+    let owner = owner.as_deref().unwrap_or(caller);
+    let acting = deps.caller(caller).acting_on(owner);
     let fresh = IdempotencyItem {
         principal_arn: caller.to_string(),
         idempotency_key: key.to_string(),
@@ -1194,25 +1287,8 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         Ok(plan) => plan,
         Err(reply) => return reply,
     };
-    // The compute choice: `instances` needs the stage's Instances worker runtime. The stage is asked only for that word, and
-    // before anything is written; `microvm`, `auto` and no member are never refused. The stage decides what `auto` means (run-session).
-    if request
-        .compute
-        .as_ref()
-        .is_some_and(|c| c.mode == ComputeMode::Instances)
-    {
-        match deps.execution.instances_available().await {
-            Ok(true) => {}
-            Ok(false) => {
-                return error(
-                    422,
-                    "compute-unavailable",
-                    "this stage has no Instances worker runtime; start the run with --compute microvm, or set run.compute to microvm or auto",
-                );
-            }
-            Err(e @ StoreError::NotSetUp(_)) => return compute_not_set_up(&e),
-            Err(e) => return unavailable(&e, RETRY),
-        }
+    if let Some(reply) = compute_refusal(request, deps).await {
+        return reply;
     }
     // Issue 1201: a `--new-repo` name outside the two forms is refused before any write, the claim included: the repo-gateway would refuse it when it
     // stages the run, and no later action on the stage makes the name right, so the same key never has to start after it. No allowlist is read.
@@ -1318,8 +1394,9 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
                         linked_to,
                         deployed,
                         update_wait,
+                        acting: acting.clone(),
                     };
-                    match create_run(&run_id, caller, request, canonical, new, deps).await {
+                    match create_run(&run_id, owner, request, canonical, new, deps).await {
                         Ok(run) => run,
                         Err(e) => return unavailable(&e, RETRY),
                     }
@@ -1339,7 +1416,7 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
             &plan.state.off,
             plan.inherited_from.as_deref(),
         );
-        match deps.store.put_run_tags(caller, &run, &spec).await {
+        match deps.store.put_run_tags(owner, &run, &spec).await {
             Ok(()) | Err(StoreError::Conflict) => {}
             Err(e) => {
                 let (resp, mut logs) = unavailable(
@@ -1426,14 +1503,8 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
     // The search item: the run's own `createdAt` addresses it, so a retry reaches the same key and completes a first attempt's miss.
     // A failure is logged and never fails the start; the backfill makes the item later.
     notes.extend(
-        crate::run_index::write_at_start(
-            &deps.store,
-            caller,
-            &run,
-            &request.prompt,
-            &request.model,
-        )
-        .await,
+        crate::run_index::write_at_start(&deps.store, owner, &run, &request.prompt, &request.model)
+            .await,
     );
     // The run waits for the stage's update: the stage queued it, or its own condition came true while a deploy held the stage.
     let waits_for_update = run.start_when.is_some() && run.update_wait.is_some();
@@ -1666,9 +1737,13 @@ async fn target_reasons<S: Store, B: Blobs, E: Execution>(
 }
 
 /// Issue 1201: `POST /v1/direct/runs/check`. The body of a start goes through [`prepare`], every check of a start that needs no write (a 400 stays the
-/// start's 400), and the answer is 200 with every repository reason a start of the same body would get ([`StartCheckResponse`]). The route writes
-/// nothing (no idempotency claim, run, goal, event, object, execution, hold, search item or allowlist entry), needs no Idempotency-Key and reads no
-/// CodeCommit, so it never says whether a repository exists. Its one log line starts with `start check for <target>:`.
+/// start's 400), and the answer is 200 with every repository reason a start of the same body would get ([`StartCheckResponse`]). Issue 1422: the
+/// start's compute rule ([`compute_refusal`]) comes before the repository, as in the start, and its refusal is the start's own reply: an `instances`
+/// start on a stage with no Instances runtime gets the 422 `compute-unavailable` and no repository reason. The route writes
+/// nothing (no idempotency claim, run, goal, event, object, execution, hold, search item or allowlist entry) and needs no Idempotency-Key. It reads
+/// CodeCommit only through the repo-gateway, one ref, and only then (issue 1336, [`base_reason`]): for a `cc:` target that names `baseRef`, once
+/// the target's and the reads' reasons came out empty, so an answer never says whether a repository the caller may not run on exists. Its one log
+/// line starts with `start check for <target>:`.
 pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
     req: &V1Request,
     caller: &str,
@@ -1692,6 +1767,21 @@ pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
         return reply;
     }
     let target = prepared.request.target.clone();
+    let word = match &target {
+        RunTarget::Repo { repo } | RunTarget::NewRepo { repo } => repo.to_string(),
+        RunTarget::S3Only => "s3-only".to_string(),
+    };
+    // Issue 1422: the start's compute rule, in the start's place (after the tags, before the repository): its refusal is the start's own reply,
+    // so a check of an `instances` start on a stage without the runtime is the start's 422 `compute-unavailable`. Its log line is the check's.
+    if let Some((resp, logs)) = compute_refusal(&prepared.request, deps).await {
+        // The sentence of the reply this service just wrote (no request body: the bytes of the answer, named as such) goes in the check's line.
+        let answer: &str = &resp.body;
+        let message = serde_json::from_str::<ApiError>(answer)
+            .map(|e| e.message)
+            .unwrap_or_default();
+        let line = format!("start check for {word}: refused: {message}");
+        return (resp, std::iter::once(line).chain(logs).collect());
+    }
     let (mut reasons, as_repo) = match target_reasons(&target, deps).await {
         Ok(r) => r,
         Err(reply) => return reply,
@@ -1707,10 +1797,26 @@ pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
             Err(reply) => return reply,
         }
     }
-    let word = match &target {
-        RunTarget::Repo { repo } | RunTarget::NewRepo { repo } => repo.to_string(),
-        RunTarget::S3Only => "s3-only".to_string(),
-    };
+    // Issue 1336: a missing base branch that no `--after` run creates.
+    if reasons.is_empty() {
+        let knows_rule = req
+            .query
+            .get(harness_protocol::api::v1::CHECK_BASE_QUERY)
+            .map(String::as_str)
+            == Some(harness_protocol::api::v1::CHECK_BASE_QUERY_VALUE);
+        match base_reason(&prepared.request, caller, deps).await {
+            Ok(None) => {}
+            Ok(Some(_)) if !knows_rule => {
+                return error(
+                    409,
+                    harness_protocol::api::v1::CHECK_BASE_NEEDS_UPDATE_CODE,
+                    harness_protocol::api::v1::CHECK_BASE_NEEDS_UPDATE,
+                );
+            }
+            Ok(Some(reason)) => reasons.push(reason),
+            Err(reply) => return reply,
+        }
+    }
     let line = if reasons.is_empty() {
         format!("start check for {word}: admissible")
     } else {
@@ -1725,6 +1831,66 @@ pub(crate) async fn check_direct_run<S: Store, B: Blobs, E: Execution>(
     };
     let (resp, _) = json(200, &answer);
     (resp, vec![line])
+}
+
+/// Issue 1336: the code of a check whose base branch the repo-gateway could not be asked about (503).
+pub const BASE_REF_UNREAD: &str = "base-ref-unread";
+
+/// Issue 1336: the reason of a start check whose `cc:` target does not hold the request's `baseRef` and whose `--after` run does not create it,
+/// or `None`. Only a run of an existing `cc:` repository that names a base and continues no run is asked about: a follow-up starts from the
+/// head the earlier run delivered, whatever has become of the branch. A base `harness/X` with `startWhen.afterRun` X is the branch run X
+/// creates (`delivery::checks::harness_ref`); when run X, read as [`prepare`] reads it, targets the same `cc:` repository, the base is
+/// admissible with no call. Any other base is asked of the repo-gateway (`Execution::base_exists`, its operation `base-exists`), whose sentence
+/// the reason carries. A call that does not answer is the 503 [`BASE_REF_UNREAD`]; nothing is written.
+async fn base_reason<S: Store, B: Blobs, E: Execution>(
+    r: &StartDirectRunRequest,
+    caller: &str,
+    deps: &Deps<S, B, E>,
+) -> Result<Option<StartCheckReason>, Reply> {
+    let (
+        RunTarget::Repo {
+            repo: repo @ RepoTarget::CodeCommit { .. },
+        },
+        Some(base),
+    ) = (&r.target, &r.base_ref)
+    else {
+        return Ok(None);
+    };
+    if r.continue_from.is_some() {
+        return Ok(None);
+    }
+    if let Some(after) = r.start_when.as_ref().and_then(|w| w.after_run.as_deref()) {
+        let branch = base.strip_prefix("refs/heads/").unwrap_or(base);
+        if branch == format!("harness/{after}") {
+            // Issue 1396: the earlier run is read as the caller may use it (any run for a controller of the stage).
+            match owned(&deps.store, after, deps.caller(caller)).await {
+                Ok(Some(run)) if matches!(&run.target, RunTarget::Repo { repo: other } if other == repo) =>
+                {
+                    return Ok(None);
+                }
+                Ok(_) => {}
+                Err(e) => return Err(unavailable(&e, RETRY)),
+            }
+        }
+    }
+    match deps.execution.base_exists(repo, base).await {
+        Ok(crate::handler::BaseRead::Missing(message)) => Ok(Some(StartCheckReason {
+            rule: StartCheckRule::BaseRef,
+            message,
+        })),
+        Ok(crate::handler::BaseRead::Exists | crate::handler::BaseRead::NotAsked) => Ok(None),
+        Err(e) => {
+            let (resp, _) = error(
+                503,
+                BASE_REF_UNREAD,
+                "the check could not ask whether the base branch exists; check again",
+            );
+            Err((
+                resp,
+                vec![format!("start check: the base read failed ({e})")],
+            ))
+        }
+    }
 }
 
 /// Issue 1365: why a start cannot take its `requiredBaseSha`, in one sentence that names the member, or `None`. The commit is 40 lowercase
@@ -1840,13 +2006,14 @@ async fn plan_start_tags<S: Store, B: Blobs, E: Execution>(
     let mut base = TagState::default();
     let mut inherited_from = None;
     if let Some(parent_id) = link.run_id() {
-        let parent = owned(&deps.store, parent_id, caller)
+        let parent = owned(&deps.store, parent_id, deps.caller(caller))
             .await
             .map_err(|e| unavailable(&e, RETRY))?;
         if let Some(parent) = parent {
+            // Issue 1396: the parent's own owner partition, which is the caller's for its own runs.
             let read = deps
                 .store
-                .get_run_tag_state(caller, &parent)
+                .get_run_tag_state(&parent.owner_principal_arn, &parent)
                 .await
                 .map_err(|e| unavailable(&e, RETRY))?;
             if let Some(read) = read {
@@ -1908,11 +2075,13 @@ struct NewRun<'a> {
     linked_to: Option<&'a str>,
     deployed: crate::handler::DeployedAs,
     update_wait: Option<UpdateWait>,
+    /// Issue 1396: the controller that starts this run from another owner's run (`actingPrincipalArn`).
+    acting: Option<String>,
 }
 
 async fn create_run<S: Store, B: Blobs, E: Execution>(
     run_id: &str,
-    caller: &str,
+    owner: &str,
     request: &StartDirectRunRequest,
     canonical: &[u8],
     new: NewRun<'_>,
@@ -1922,19 +2091,26 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         linked_to,
         deployed,
         update_wait,
+        acting,
     } = new;
     let request_uri = deps.blobs.put(&s3::request_key(run_id), canonical).await?;
     let now = now_rfc3339();
     let backend_version = backend_version_of(&deployed);
     let run = RunItem {
+        // Issue 1396: the controller that started the run from another owner's run; the run is that owner's.
+        acting_principal_arn: acting,
         cancel_requested_at: None,
+        pause_wait: None,
         run_id: run_id.to_string(),
-        owner_principal_arn: caller.to_string(),
+        owner_principal_arn: owner.to_string(),
         prompt_sha256: sha256_hex(request.prompt.as_bytes()),
         target: request.target.clone(),
         base_ref: request.base_ref.clone(),
         // Issue 1365: the commit the run must start from, as the request named it; the summary names it beside `baseRef`.
         required_base_sha: request.required_base_sha.clone(),
+        // Issue 1399 (protocol 1.90.0): the inputs a follow-up keeps, written on every run this stage creates, `{}` for a start without any,
+        // so an absent member means a run stored before 1.90.0. A retry, a resume and a follow-up get the ones of their own request.
+        start_inputs: Some(harness_protocol::start_inputs::StartInputs::of(request)),
         status: GoalStatus::Active,
         phase: GoalPhase::Planning,
         budget: None,
@@ -1947,6 +2123,7 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         runtime_version: None,
         runtime_endpoint: None,
         aborted: None,
+        delivery_problem: None,
         // The id of the source run (a follow-up) or of the blocked run (a retry); the stored request of a follow-up keeps the head control-api
         // resolved beside its own `continueFrom`.
         continue_from: linked_to.map(str::to_string),
@@ -1994,6 +2171,9 @@ async fn create_run<S: Store, B: Blobs, E: Execution>(
         // Issue 757: the ticket the request names, as it named it (checked by `planned::external_ref_refusal`), written once in the
         // creation; the run's summary and the search item carry it. A retry and a resume send the stored request, so they keep it.
         external_ref: request.external_ref.clone().map(Box::new),
+        // Issue 773: the ask for the stage's test-account access, which `prepare` granted (an operator on a stage with the authority); only
+        // `true` is stored. A resume and a retry clear it in the stored request before `prepare`, so a new run asks again.
+        test_account: request.test_account.filter(|on| *on),
     };
     let goal = GoalItem {
         run_id: run_id.to_string(),

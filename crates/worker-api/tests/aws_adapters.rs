@@ -1080,6 +1080,7 @@ fn message_item(
     text: &str,
 ) -> serde_json::Value {
     let item = MessageItem {
+        check: None,
         run_id: run.into(),
         message_id: format!("01M5A2R7K3C9XJ4D8E6F{n:06}"),
         seq: n,
@@ -1101,6 +1102,8 @@ fn message_item(
         updated_at: "2026-10-16T14:02:11Z".into(),
         history: Vec::new(),
         version: 3,
+        fetch_branch: None,
+        fetch_stage: None,
     };
     let mut v = serde_json::to_value(&item).unwrap();
     v["PK"] = serde_json::json!(format!("RUN#{run}"));

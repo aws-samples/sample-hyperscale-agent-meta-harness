@@ -860,6 +860,8 @@ async fn second_session(
         brief: None,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
     });
     d2
 }

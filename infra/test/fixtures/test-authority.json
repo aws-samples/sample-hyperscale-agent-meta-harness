@@ -1,0 +1,31 @@
+{
+  "comment": "The one table of the optional `testAuthority` key of an accounts.json entry (part A of the test-account access). infra/test/i773-test-authority.test.ts runs it through parseTestAuthority and resolveTestAuthority (infra/lib/test-authority.ts) and scripts/tests/test_i773_test_authority.py runs it through the same rules of scripts/lib/aws_target.py, so the two parsers cannot drift apart. Each suite puts its own values in for the symbols: `entry` is the entry's own account or Region, `other` another one. `role` is the entry's role and `stated` the word of HAMH_STAGE_KIND (null: not set). A `refuse` row names the start of the refusal after the entry's place (`accounts.json accounts[<i>]: `); a `synth` row is refused only when the CDK app resolves the key for a stage (resolveTestAuthority), with the reason after `testAuthority `. The key has exactly the keys level, account and region; level is builders.",
+  "wholeRefusal": "testAuthority must be an object with level, account and region, like {\"level\": \"builders\", \"account\": the entry's own account, \"region\": the entry's own Region}",
+  "wholeRefusalComment": "The whole sentence of the refusal of a value that is not an object, after the entry's place, in both parsers. It shows the form of the key in words and holds no angle bracket, so neither parser builds a string that looks like markup.",
+  "accept": [
+    {
+      "why": "a test entry of a stated test stage with its own account and Region",
+      "role": "test",
+      "stated": "test",
+      "testAuthority": {"level": "builders", "account": "entry", "region": "entry"}
+    }
+  ],
+  "refuse": [
+    {"why": "a string, not an object", "role": "test", "testAuthority": "builders", "reason": "testAuthority must be an object with level, account and region"},
+    {"why": "a list", "role": "test", "testAuthority": ["builders"], "reason": "testAuthority must be an object with level, account and region"},
+    {"why": "null", "role": "test", "testAuthority": null, "reason": "testAuthority must be an object with level, account and region"},
+    {"why": "an active entry", "role": "active", "testAuthority": {"level": "builders", "account": "entry", "region": "entry"}, "reason": "testAuthority is for an entry of role test, and this entry's role is active"},
+    {"why": "a history entry", "role": "history", "testAuthority": {"level": "builders", "account": "entry", "region": "entry"}, "reason": "testAuthority is for an entry of role test, and this entry's role is history"},
+    {"why": "another level", "role": "test", "testAuthority": {"level": "stage", "account": "entry", "region": "entry"}, "reason": "testAuthority.level must be builders"},
+    {"why": "no level", "role": "test", "testAuthority": {"account": "entry", "region": "entry"}, "reason": "testAuthority.level must be builders"},
+    {"why": "another account", "role": "test", "testAuthority": {"level": "builders", "account": "other", "region": "entry"}, "reason": "testAuthority.account must be the entry's own account"},
+    {"why": "no account", "role": "test", "testAuthority": {"level": "builders", "region": "entry"}, "reason": "testAuthority.account must be the entry's own account"},
+    {"why": "another Region", "role": "test", "testAuthority": {"level": "builders", "account": "entry", "region": "other"}, "reason": "testAuthority.region must be the entry's own Region"},
+    {"why": "no Region", "role": "test", "testAuthority": {"level": "builders", "account": "entry"}, "reason": "testAuthority.region must be the entry's own Region"},
+    {"why": "an unknown key", "role": "test", "testAuthority": {"level": "builders", "account": "entry", "region": "entry", "image": "x"}, "reason": "testAuthority has the keys level, account and region only"}
+  ],
+  "synth": [
+    {"why": "a stage whose stated kind is official", "role": "test", "stated": "official", "reason": "is for a stage of the kind test, and the kind stated for this stage is official (HAMH_STAGE_KIND)"},
+    {"why": "a stage whose kind is not stated", "role": "test", "stated": null, "reason": "is for a stage of the kind test, and the kind stated for this stage is none (HAMH_STAGE_KIND)"}
+  ]
+}

@@ -111,6 +111,19 @@ pub const V1_ROUTES: &[Route] = &[
         "ackWatchTransition",
         "Record that a reader of the run's watch session acknowledged one transition (issue 1245); the same id again is recorded once",
     ),
+    // Issue 763 (protocol 1.90.0): a person's decision on the run's risk report, and the count of the caller's decisions.
+    route(
+        "POST",
+        "/v1/runs/{runId}/decision",
+        "recordRiskDecision",
+        "Record a reviewer's decision on the run's advisory risk report; the same decisionId again is recorded once; it moves no run",
+    ),
+    route(
+        "GET",
+        "/v1/risk/calibration",
+        "getRiskCalibration",
+        "Count the caller's runs with a risk decision and how many of their newest decisions accept the report; nothing enforces anything",
+    ),
     route(
         "GET",
         "/v1/runs/{runId}/events",

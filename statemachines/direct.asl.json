@@ -43,13 +43,15 @@
     },
     "Prepare": {
       "Type": "Task",
-      "Comment": "Reads the run and its stored request, refuses what can never run (a run that is not active, a model not in models.json) and builds the repository-gateway payloads.",
+      "Comment": "Reads the run and its stored request, refuses what can never run (a run that is not active, a model not in models.json) and builds the repository-gateway payloads. Issue 1395: after StageRepo or CreateRepo caught Throttled or Lambda's throttle (at throttled), it writes the run's statusReason with the throttled call and the time of the next try and answers the pause (wait.pauseS) for PlanningWait; nothing waits inside the call. After the wait it builds the payloads again, and at the run's deadline it blocks the run. A Lambda throttle of this state past its Retry goes to PlanningPause.",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${RunSessionArn}",
         "Payload": {
           "op": "prepare",
-          "runId.$": "$.runId"
+          "runId.$": "$.runId",
+          "state.$": "$",
+          "startedAt.$": "$$.Execution.StartTime"
         }
       },
       "ResultSelector": {
@@ -75,6 +77,13 @@
       "Catch": [
         {
           "ErrorEquals": [
+            "Lambda.TooManyRequestsException"
+          ],
+          "ResultPath": "$.prepThrottled",
+          "Next": "PlanningPause"
+        },
+        {
+          "ErrorEquals": [
             "States.ALL"
           ],
           "ResultPath": "$.failure",
@@ -85,8 +94,13 @@
     },
     "NeedsRepo": {
       "Type": "Choice",
-      "Comment": "A --new-repo run creates its repository first.",
+      "Comment": "An answer of prepare that holds a pause (issue 1395) waits in PlanningWait first; a --new-repo run creates its repository first.",
       "Choices": [
+        {
+          "Variable": "$.prep.result.wait",
+          "IsPresent": true,
+          "Next": "PlanningWait"
+        },
         {
           "Variable": "$.prep.result.newRepo",
           "IsPresent": true,
@@ -97,7 +111,7 @@
     },
     "CreateRepo": {
       "Type": "Task",
-      "Comment": "repo-gateway creates the CodeCommit repository with an empty-tree main.",
+      "Comment": "repo-gateway creates the CodeCommit repository with an empty-tree main. A CodeCommit throttle it could not outlast (Throttled, issue 1395), and Lambda's throttle of the invoke past the Retry, go back to Prepare, which answers the pause that PlanningWait sleeps; the run is not blocked.",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${RepoGatewayArn}",
@@ -124,6 +138,20 @@
       "Catch": [
         {
           "ErrorEquals": [
+            "Throttled"
+          ],
+          "ResultPath": "$.throttled",
+          "Next": "Prepare"
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.TooManyRequestsException"
+          ],
+          "ResultPath": "$.throttled",
+          "Next": "Prepare"
+        },
+        {
+          "ErrorEquals": [
             "Refused",
             "Invalid"
           ],
@@ -142,7 +170,7 @@
     },
     "StageRepo": {
       "Type": "Task",
-      "Comment": "repo-gateway writes runs/<run>/input/repo.bundle and tree.json (an empty base for --s3-only).",
+      "Comment": "repo-gateway writes runs/<run>/input/repo.bundle and tree.json (an empty base for --s3-only). A CodeCommit throttle it could not outlast (Throttled, issue 1395), and Lambda's throttle of the invoke past the Retry, go back to Prepare, which answers the pause that PlanningWait sleeps; the run is not blocked.",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${RepoGatewayArn}",
@@ -169,6 +197,20 @@
       "Catch": [
         {
           "ErrorEquals": [
+            "Throttled"
+          ],
+          "ResultPath": "$.throttled",
+          "Next": "Prepare"
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.TooManyRequestsException"
+          ],
+          "ResultPath": "$.throttled",
+          "Next": "Prepare"
+        },
+        {
+          "ErrorEquals": [
             "Refused",
             "Invalid"
           ],
@@ -184,6 +226,70 @@
         }
       ],
       "Next": "Init"
+    },
+    "PlanningWait": {
+      "Type": "Wait",
+      "Comment": "Issue 1395: the planning wait. Sleeps the pause prepare answered (or PlanningPause wrote), in whole seconds, so no Lambda call waits, then goes back to Prepare, which builds the payloads again or ends the wait at the run's deadline.",
+      "SecondsPath": "$.prep.result.wait.pauseS",
+      "Next": "Prepare"
+    },
+    "PlanningPause": {
+      "Type": "Pass",
+      "Comment": "Issue 1395: Lambda throttled the invoke of Prepare past its Retry, so no function computed a pause: writes the stage's pause of 120 s (the hold's pause between two looks) where PlanningWait reads it, and goes to PlanningLeft, which ends the loop at the run's deadline or when the history has no room for another.",
+      "Result": {
+        "pauseS": 120,
+        "unreachable": true
+      },
+      "ResultPath": "$.prep.result.wait",
+      "Next": "PlanningLeft"
+    },
+    "PlanningLeft": {
+      "Type": "Choice",
+      "Comment": "Issue 1395 part two: the end of the loop in which Lambda throttles Prepare, which no function can end while it lasts. With the waitLimit the last answer of prepare wrote (every answer writes one), the run goes to Blocked once this state is entered at or past the wait's deadline, or when fewer history events are left than one loop writes (the 25,000 events of one execution); otherwise PlanningCount takes one loop's events off the count. Without a waitLimit (Lambda throttled the very first Prepare, before any answer) it goes on to PlanningWait.",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.prep.result.waitLimit.deadline",
+              "IsPresent": true
+            },
+            {
+              "Variable": "$$.State.EnteredTime",
+              "TimestampGreaterThanEqualsPath": "$.prep.result.waitLimit.deadline"
+            }
+          ],
+          "Next": "Blocked"
+        },
+        {
+          "And": [
+            {
+              "Variable": "$.prep.result.waitLimit.eventsLeft",
+              "IsPresent": true
+            },
+            {
+              "Variable": "$.prep.result.waitLimit.eventsLeft",
+              "NumericLessThan": 31
+            }
+          ],
+          "Next": "Blocked"
+        },
+        {
+          "Variable": "$.prep.result.waitLimit",
+          "IsPresent": true,
+          "Next": "PlanningCount"
+        }
+      ],
+      "Default": "PlanningWait"
+    },
+    "PlanningCount": {
+      "Type": "Pass",
+      "Comment": "Issue 1395 part two: takes the events of one loop of a Lambda throttle of Prepare (31: Prepare with every attempt of its Retry, PlanningPause, PlanningLeft, this state and PlanningWait) off the events left in the wait's budget, and keeps the deadline.",
+      "Parameters": {
+        "deadline.$": "$.prep.result.waitLimit.deadline",
+        "eventsLeft.$": "States.MathAdd($.prep.result.waitLimit.eventsLeft, -31)"
+      },
+      "ResultPath": "$.prep.result.waitLimit",
+      "Next": "PlanningWait"
     },
     "Init": {
       "Type": "Pass",
@@ -307,7 +413,8 @@
         "lost.$": "$.Payload.lost",
         "empty.$": "$.Payload.empty",
         "continue.$": "$.Payload.continue",
-        "endReason.$": "$.Payload.endReason"
+        "endReason.$": "$.Payload.endReason",
+        "pauseS.$": "$.Payload.pauseS"
       },
       "ResultPath": "$.loop",
       "TimeoutSeconds": 330,
@@ -339,15 +446,91 @@
     },
     "SliceChoice": {
       "Type": "Choice",
-      "Comment": "Another slice follows: start it. Otherwise the run is delivered.",
+      "Comment": "Another slice follows: with no pause (0 s) it goes through Pause, which waits nothing, to the next start; any pause is waited by PauseCheck, a callback task that holds no Lambda (issue 1420). Otherwise the run is delivered.",
       "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.loop.continue",
+              "BooleanEquals": true
+            },
+            {
+              "Variable": "$.loop.pauseS",
+              "NumericLessThanEquals": 0
+            }
+          ],
+          "Next": "Pause"
+        },
         {
           "Variable": "$.loop.continue",
           "BooleanEquals": true,
-          "Next": "ResetSession"
+          "Next": "PauseCheck"
         }
       ],
       "Default": "Plan"
+    },
+    "PauseCheck": {
+      "Type": "Task",
+      "Comment": "Issue 1420, the callback pause: waits the pause NextSlice wrote as a callback task, holding no Lambda: run-session's pause-wait stores the task token and the pause id on the Run item and returns, and the task's time-out after the pause is its normal end. A cancel ends it at once: the writer of a cancelled run, and control-api's cancel, end it with RunSessionCancelled. Either end goes on to the next start, which reads the cancel flag. Lambda's own errors, and a store failure of pause-wait (RunSessionUnavailable, RunSessionConflict: 2 s doubling, three tries), are tried again, each try with a new token that the store writes over the one before; any other failure leaves the whole pause to Pause.",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${RunSessionArn}",
+        "Payload": {
+          "op": "pause-wait",
+          "runId.$": "$.runId",
+          "taskToken.$": "$$.Task.Token",
+          "loop.$": "$.loop"
+        }
+      },
+      "ResultPath": null,
+      "TimeoutSecondsPath": "$.loop.pauseS",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.TooManyRequestsException",
+            "Lambda.ServiceException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        },
+        {
+          "ErrorEquals": [
+            "RunSessionUnavailable",
+            "RunSessionConflict"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.Timeout",
+            "RunSessionCancelled"
+          ],
+          "ResultPath": null,
+          "Next": "ResetSession"
+        },
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": null,
+          "Next": "Pause"
+        }
+      ],
+      "Next": "ResetSession"
+    },
+    "Pause": {
+      "Type": "Wait",
+      "Comment": "Issue 1402: waits the seconds of the pause NextSlice wrote (0 for none) before the next slice starts: a pause after a slice that never ran or could not restore the work, 30 s after the first such slice and doubling to 900 s. A slice whose session was invoked sets none. Issue 1420: every pause is PauseCheck's; this state waits one only when PauseCheck failed, the whole pause, holding no Lambda. The pause counts against the run's time.",
+      "SecondsPath": "$.loop.pauseS",
+      "Next": "ResetSession"
     },
     "ResetSession": {
       "Type": "Pass",

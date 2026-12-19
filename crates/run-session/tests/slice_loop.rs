@@ -67,6 +67,9 @@ struct SliceWorld {
     builder: tokio::runtime::Handle,
     /// The commit the staging fake reports as the base (a follow-up run is staged at the head an earlier run delivered).
     base: String,
+    /// Issue 1420: the seconds the clock moved in the machine's pause states (the Wait state `Pause` and the wait of the callback task
+    /// `PauseCheck`), and in nothing else.
+    slept_s: u64,
 }
 
 impl SliceWorld {
@@ -79,6 +82,7 @@ impl SliceWorld {
             nonces: vec![],
             builder: tokio::runtime::Handle::current(),
             base: BASE.to_string(),
+            slept_s: 0,
         }
     }
 
@@ -144,6 +148,12 @@ impl Lambdas for SliceWorld {
                     }
                     GatewayRequest::NewRepo(_) => Ok(json!({"repo": "hamh-e2e-new-20261103"})),
                     GatewayRequest::PushPr(_) => Ok(json!({"url": "https://example.invalid/pr/1"})),
+                    // Issues 1336 and 1393: control-api invokes these three; the run machine never does.
+                    GatewayRequest::BaseExists(_)
+                    | GatewayRequest::FetchBranch(_)
+                    | GatewayRequest::StageMessageBranch(_) => {
+                        panic!("the run machine invokes no base-exists or fetch-branch")
+                    }
                 }
             }
             "bundle-validator" => {
@@ -273,6 +283,12 @@ impl Lambdas for SliceWorld {
             }
         }
     }
+
+    /// Issue 1402 review: a pause of the machine's Wait state passes on the run's clock.
+    fn sleep(&mut self, seconds: u64) {
+        self.slept_s += seconds;
+        self.mem.set_now_ms(self.mem.now_ms() + seconds * 1000);
+    }
 }
 
 fn input() -> Value {
@@ -399,10 +415,13 @@ async fn b688_a_session_lost_before_any_snapshot_restarts_from_the_same_work() {
     assert_eq!(mem.run().status, GoalStatus::Complete);
 }
 
+/// Issue 1402: no count of lost sessions ends a run; the run's time does. A run of 4,500 s has time for two more sessions after its
+/// first lost one, and none after the third.
 #[tokio::test(flavor = "multi_thread")]
-async fn b688_three_lost_sessions_in_a_row_deliver_the_last_snapshot_and_the_run_is_stalled() {
+async fn b688_a_run_whose_time_ends_on_its_third_lost_session_delivers_the_last_snapshot_and_is_stalled()
+ {
     let (a, b, c) = (sha('a'), sha('b'), sha('c'));
-    let mem = seeded(8_000);
+    let mem = seeded(4_500);
     let mut w = SliceWorld::new(
         &mem,
         vec![
@@ -530,22 +549,37 @@ async fn b688_the_total_time_ends_the_run_paused_and_delivers_what_it_has() {
     );
 }
 
+/// Issue 1402 and its review (the lead's ruling 1(d)): a session that cannot restore the work is followed by a new one, after a pause
+/// that grows with each such session in a row (30 s, then twice the one before, at most 900 s), while the run has time left; no count of
+/// them ends the run. Each failed restore takes a minute here. In the run of 3,600 s the session after the hand-over ends at 780 s, and
+/// the pauses after the failed restores bring the run to the point where the next pause leaves no session worth starting: the run ends
+/// after the sixth failed restore, on time.
 #[tokio::test(flavor = "multi_thread")]
 async fn b688_a_session_that_cannot_restore_three_times_delivers_the_work_it_was_to_restore() {
     let a = sha('a');
-    let mem = seeded(8_000);
-    let mut w = SliceWorld::new(
-        &mem,
-        vec![
-            Ends::Handoff(a.clone()),
-            Ends::SetupFailed,
-            Ends::SetupFailed,
-            Ends::SetupFailed,
-        ],
-    );
+    let mem = seeded(3_600);
+    let mut script = vec![Ends::Handoff(a.clone())];
+    script.extend(std::iter::repeat_n(Ends::SetupFailed, 6));
+    let mut w = SliceWorld::new(&mem, script);
     let out = walk(&direct_definition(), input(), &mut w);
     assert!(out.failed.is_none(), "{:?}", out.failed);
-    assert_eq!(count(&out.trace, "StartSession"), 4, "{:?}", out.trace);
+    assert_eq!(count(&out.trace, "StartSession"), 7, "{:?}", out.trace);
+    assert_eq!(
+        out.pauses,
+        [0, 30, 60, 120, 240, 480],
+        "no pause after the hand-over, then a growing one after each failed restore"
+    );
+    // Issue 1420, finding 4 of the review of run D1402fixfix: the machine itself waited each pause in full, in its pause states.
+    assert_eq!(
+        w.slept_s,
+        out.pauses.iter().sum::<u64>(),
+        "d1402fixfixfix: the clock moved by the whole of every pause in the pause states: {:?}",
+        out.trace
+    );
+    assert!(
+        (mem.now_ms() - T0) / 1000 <= 3_600,
+        "the run ended within its time"
+    );
     let run = mem.run();
     assert_eq!(run.status, GoalStatus::Stalled);
     assert!(
@@ -722,6 +756,8 @@ fn plan_for(n: u32) -> Vec<u8> {
         brief: None,
         secret_findings: Vec::new(),
         secret_findings_left_out: 0,
+        report_only: false,
+        report_session_ok: false,
         planned_at_ms: T0,
     })
     .unwrap()
@@ -1417,8 +1453,9 @@ async fn b773_a_sixty_second_session_lost_before_any_snapshot_restarts_from_the_
 async fn b842_a_run_that_ends_on_the_work_it_restored_names_the_time_that_copy_was_saved() {
     // Session 1 saved a copy and was lost. Sessions 2 and 3 restored it and were lost before any file changed, so neither left a copy
     // of its own: the run delivers the copy of session 1, and the detail names when it was saved, as for a copy of the last session.
+    // Issue 1402: the run of 4,500 s has no time left after session 3, which is why it ends there.
     let a = sha('a');
-    let mem = seeded(8_000);
+    let mem = seeded(4_500);
     let mut w = SliceWorld::new(
         &mem,
         vec![
@@ -1501,7 +1538,9 @@ async fn b842_b841_the_session_that_starts_for_a_lost_one_keeps_the_copy_interva
         kinds,
         vec![
             (json!("session-lost"), json!(1)),
-            (json!("session-ended"), json!(2))
+            (json!("session-ended"), json!(2)),
+            // Issue 1350: and one that the head session 2 delivers is stored.
+            (json!("artifact-ready"), json!(2))
         ],
         "one event says that session 1 was lost: {lost:?}"
     );

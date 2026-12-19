@@ -81,6 +81,9 @@ DEFAULT_ENGINE=""
 DEFAULT_ENGINE_SET=0
 OPENCODE_DEFAULT_MODEL=""
 OPENCODE_DEFAULT_MODEL_SET=0
+# Issue 1396: the stage's controller roles (--controller-roles ARN[,ARN] or off), comma separated; empty is none.
+CONTROLLER_ROLES=""
+CONTROLLER_ROLES_SET=0
 # The engines --default-engine may name: the engines this release deploys (infra/lib/config.ts RUN_ENGINE_SET; a test holds the two equal).
 SETUP_ENGINES="cline opencode"
 VERBOSE=0
@@ -231,6 +234,22 @@ valid_default_repo() { # cc:<name>, the name made of letters, digits, dot, under
   return 1
 }
 
+setup_controller_role_shape() { # issue 1396: arn:aws:iam::<12 digits>:role/[<path>/]<name>, each part 1 to 64 letters, digits or + = . @ _ -; no wildcard, no comma
+  local rest acct part
+  case $1 in arn:aws:iam::*:role/?*) ;; *) return 1 ;; esac
+  rest=${1#arn:aws:iam::}
+  acct=${rest%%:*}
+  case $acct in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) return 1 ;; esac
+  rest=${rest#*:role/}/
+  while [ -n "$rest" ]; do
+    part=${rest%%/*}
+    rest=${rest#*/}
+    [ -n "$part" ] && [ "${#part}" -le 64 ] || return 1
+    case $part in *[!A-Za-z0-9+=.@_-]*) return 1 ;; esac
+  done
+  [ "${#1}" -le 512 ]
+}
+
 check_repo_names() { # --repo-name: every entry valid, 1 to 10 entries, none twice
   local e n=0 seen=, bad=""
   local -a entries
@@ -317,6 +336,10 @@ Full-setup options:
   --opencode-default-model ID|ALIAS  the model a run of the stage on OpenCode uses when the user picks none (no --model, HAMH_MODEL or
                        default_model). Use an id or short name of an OpenCode row that @CLIENT@ models lists, or off for OpenCode's own default
                        (Claude Sonnet 5.5). An update keeps the stage's setting unless you give this option.
+  --controller-roles ARN[,ARN]  IAM roles of the stage's account (arn:aws:iam::<account>:role/<name>, a path allowed) whose sessions may list,
+                       watch, message, cancel, continue, resume, retry and tag every run of the stage, whoever started it; each such action is
+                       recorded under the role. Separate roles with commas, or give off for none (the default). An update keeps the stage's
+                       setting unless you give this option.
 
 Later life of the system (they read or change this deployment only; --profile, --region and --account-id select it):
   --status        what is deployed, which build runs, what the last setup did, whether the client fits the stage, the research provider
@@ -427,6 +450,7 @@ set_opt() { # option value
     --default-model) DEFAULT_MODEL=$2; DEFAULT_MODEL_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
     --default-engine) DEFAULT_ENGINE=$2; DEFAULT_ENGINE_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
     --opencode-default-model) OPENCODE_DEFAULT_MODEL=$2; OPENCODE_DEFAULT_MODEL_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
+    --controller-roles) CONTROLLER_ROLES=$2; CONTROLLER_ROLES_SET=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
   esac
 }
 
@@ -462,13 +486,13 @@ while [ $# -gt 0 ]; do
     --force-deploy) FORCE_DEPLOY=1 ;;
     --change-operator) CHANGE_OPERATOR=1 ;;
     --preflight-only) PREFLIGHT_ONLY=1; FULL_ONLY=1; FULL_VIA=${FULL_VIA:-$1} ;;
-    --prefix|--endpoint|--profile|--region|--default-repo|--from|--sha256|--build-on|--stage|--azs|--account-id|--revision|--only|--invocation-logging|--repo-name|--default-model|--default-engine|--opencode-default-model|--network-wait-minutes|--wait-for-runs)
+    --prefix|--endpoint|--profile|--region|--default-repo|--from|--sha256|--build-on|--stage|--azs|--account-id|--revision|--only|--invocation-logging|--repo-name|--default-model|--default-engine|--opencode-default-model|--controller-roles|--network-wait-minutes|--wait-for-runs)
       [ $# -ge 2 ] || usage_die "$1 needs a value"
       case $2 in --*) usage_die "$1 needs a value, not the option $2" ;; esac
       set_opt "$1" "$2"
       shift
       ;;
-    --prefix=*|--endpoint=*|--profile=*|--region=*|--default-repo=*|--from=*|--sha256=*|--build-on=*|--stage=*|--azs=*|--account-id=*|--revision=*|--only=*|--invocation-logging=*|--repo-name=*|--default-model=*|--default-engine=*|--opencode-default-model=*|--network-wait-minutes=*|--wait-for-runs=*)
+    --prefix=*|--endpoint=*|--profile=*|--region=*|--default-repo=*|--from=*|--sha256=*|--build-on=*|--stage=*|--azs=*|--account-id=*|--revision=*|--only=*|--invocation-logging=*|--repo-name=*|--default-model=*|--default-engine=*|--opencode-default-model=*|--controller-roles=*|--network-wait-minutes=*|--wait-for-runs=*)
       set_opt "${1%%=*}" "${1#*=}" ;;
     *) usage_die "unknown option: $1" ;;
   esac
@@ -509,6 +533,22 @@ if [ "$DEFAULT_ENGINE_SET" = 1 ]; then # issue 1065: an engine this release depl
   for _de in $SETUP_ENGINES off; do [ "$DEFAULT_ENGINE" = "$_de" ] && _de_known=1; done
   [ "$_de_known" = 1 ] || usage_die "--default-engine '$DEFAULT_ENGINE' is not an engine this release deploys. Use one of: $SETUP_ENGINES, or off."
   [ "$DEFAULT_ENGINE" != off ] || DEFAULT_ENGINE=""
+fi
+if [ "$CONTROLLER_ROLES_SET" = 1 ]; then # issue 1396: role ARNs, comma separated, or off; the account is checked against the target in preflight
+  [ -n "$CONTROLLER_ROLES" ] || usage_die "--controller-roles has an empty value. Give IAM role ARNs of the stage's account (arn:aws:iam::<account>:role/<name>), comma separated, or off."
+  if [ "$CONTROLLER_ROLES" = off ]; then
+    CONTROLLER_ROLES=""
+  else
+    _cr_rest=$CONTROLLER_ROLES,
+    _cr_seen=,
+    while [ -n "$_cr_rest" ]; do
+      _cr=${_cr_rest%%,*}
+      _cr_rest=${_cr_rest#*,}
+      setup_controller_role_shape "$_cr" || usage_die "--controller-roles '$_cr' is not an IAM role ARN. Give arn:aws:iam::<account>:role/<name> (a path allowed, no wildcard), comma separated, or off."
+      case $_cr_seen in *",$_cr,"*) usage_die "--controller-roles lists '$_cr' twice. Remove the duplicate." ;; esac
+      _cr_seen="$_cr_seen$_cr,"
+    done
+  fi
 fi
 if [ -n "$DEFAULT_REPO" ]; then
   if [ -z "$REPO_NAMES" ]; then
@@ -625,6 +665,9 @@ if [ -n "$CMD" ]; then
   if [ "$CMD" != update ] && [ "$OPENCODE_DEFAULT_MODEL_SET" = 1 ]; then
     usage_die "--$CMD does not take --opencode-default-model. --opencode-default-model sets the OpenCode default model of the stage deployed by --full or --update."
   fi
+  if [ "$CMD" != update ] && [ "$CONTROLLER_ROLES_SET" = 1 ]; then
+    usage_die "--$CMD does not take --controller-roles. --controller-roles sets the controller roles of the stage deployed by --full or --update."
+  fi
 else
   if [ "$FULL_ONLY" = 1 ]; then
     if [ "$DEFAULT_MODEL_SET" = 1 ] && [ "$MODE" = client ]; then
@@ -632,6 +675,9 @@ else
     fi
     if [ "$OPENCODE_DEFAULT_MODEL_SET" = 1 ] && [ "$MODE" = client ]; then
       usage_die "--client-only does not take --opencode-default-model. --opencode-default-model sets the OpenCode default model of the stage deployed by the full setup. Set your own with $HAMH_CLIENT_BIN config set default_model <alias>."
+    fi
+    if [ "$CONTROLLER_ROLES_SET" = 1 ] && [ "$MODE" = client ]; then
+      usage_die "--client-only does not take --controller-roles. --controller-roles sets the controller roles of the stage deployed by the full setup."
     fi
     if [ "$DEFAULT_ENGINE_SET" = 1 ] && [ "$MODE" = client ]; then
       usage_die "--client-only does not take --default-engine. --default-engine sets the default engine of the stage deployed by the full setup. Set your own with $HAMH_CLIENT_BIN config set default_engine <name>."

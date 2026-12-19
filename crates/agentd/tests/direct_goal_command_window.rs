@@ -401,7 +401,7 @@ fn the_stage_window_is_cut_to_its_bounds_and_zero_switches_it_off() {
     );
     assert_eq!(
         from(&[("AGENTD_GOAL_COMMAND_WINDOW_S", "99999")]).command_window(),
-        Duration::from_secs(14_400)
+        Duration::from_secs(86_400)
     );
     assert_eq!(
         from(&[("AGENTD_GOAL_COMMAND_WINDOW_S", "0")]).command_window(),
@@ -426,4 +426,28 @@ fn a_stall_window_in_the_request_moves_the_command_window_with_it() {
         ..GoalOptions::switch(true)
     });
     assert_eq!(pinned.command_window(), Duration::from_secs(900));
+}
+
+/// Issue 616, the review of the raised command window: a window of up to 86,400 s (24 hours) sampled every 5 s holds 17,280 intervals, more
+/// than the probe kept for one session before (4,096, about 5 h 40 min at 5 s). A burst of work at the start of a 24-hour window must still
+/// count when the window is 6 hours old: a job that did 10 CPU hours and then waits for a slow step stays active while its rate over the
+/// window holds.
+#[test]
+fn i616_a_burst_at_the_start_of_a_long_window_still_counts_after_more_than_4096_samples() {
+    let r = Rig::new("window-long", 86_400);
+    P::new(10).write(&r.root);
+    r.sample(0);
+    // 10 CPU hours in the first 5 s (a burst the fake clock allows), then nothing.
+    P::new(20).born(1).cpu(3_600_000).write(&r.root);
+    assert!(is_active(r.sample(5)));
+    // Every 5 s for 6 hours: 4,320 samples, past the old cap of 4,096.
+    let mut last = Command::Idle;
+    for k in 2..=4_320u64 {
+        last = r.sample(5 * k);
+    }
+    // 6 hours in: 5 percent of 21,600 s is 1,080 CPU seconds; the burst was 36,000.
+    assert!(
+        is_active(last),
+        "the burst of the first 5 s still counts 6 hours in: {last:?}"
+    );
 }

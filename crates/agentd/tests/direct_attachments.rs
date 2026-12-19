@@ -405,3 +405,35 @@ async fn i1074_a_run_places_a_file_that_is_not_text_and_counts_its_bytes() {
         data_bytes().len()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i439_the_summary_lists_each_placed_file_by_name_and_bytes() {
+    let mut d = Direct::start(Opts::default()).await;
+    with_members(&mut d, json!({"attachments": items()}));
+    let resp = run(&d).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let s = d.summary();
+    let listed: Vec<(String, u64)> = s
+        .placed_attachments
+        .iter()
+        .map(|a| (a.name.clone(), a.bytes))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            ("notes.md".to_string(), NOTES.len() as u64),
+            ("data.csv".to_string(), DATA.len() as u64)
+        ]
+    );
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(!text.contains("page token"), "no file text in the summary");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i439_a_run_without_attachments_writes_no_member() {
+    let d = Direct::start(Opts::default()).await;
+    let resp = run(&d).await;
+    assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    let v = serde_json::to_value(d.summary()).unwrap();
+    assert!(v.get("placedAttachments").is_none(), "{v}");
+}

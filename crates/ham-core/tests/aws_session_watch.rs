@@ -97,6 +97,8 @@ fn i1245_watch_session_parses_to_its_own_command() {
             heartbeat_s: None,
             stale_after_s: None,
             ack: None,
+            until: Vec::new(),
+            no_progress_after_s: None,
         })
     );
     assert_eq!(
@@ -119,6 +121,8 @@ fn i1245_watch_session_parses_to_its_own_command() {
             heartbeat_s: Some(5),
             stale_after_s: Some(30),
             ack: None,
+            until: Vec::new(),
+            no_progress_after_s: None,
         })
     );
     let ack = format!("{RUN}:{T}");
@@ -136,6 +140,8 @@ fn i1245_watch_session_parses_to_its_own_command() {
                 run_id: RUN.into(),
                 transition_id: T.into()
             }),
+            until: Vec::new(),
+            no_progress_after_s: None,
         })
     );
     for args in [

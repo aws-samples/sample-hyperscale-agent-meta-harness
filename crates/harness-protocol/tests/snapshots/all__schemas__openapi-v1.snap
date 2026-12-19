@@ -300,6 +300,13 @@ expression: value
       "CancelRecorded": {
         "description": "A cancel that the service recorded: the member `cancel` of the answer of `POST /v1/runs/{runId}/cancel` and, with a\n`kind`, the payload of the harness's `run.waiting` event of kind [`crate::direct_input::CANCEL_RECORDED_KIND`]. The record stands whatever\nthe run's session does: the run starts no further session and delivers what exists. Three forms, by what the service knew when the cancel\narrived: a session that answers (`sessionLive`), a run that is already delivering (`delivering`), and neither (no session that answers).",
         "properties": {
+          "actingPrincipalArn": {
+            "description": "Protocol 1.90.0 (issue 1396): the controller role (a role ARN the stage names in `CONTROLLER_PRINCIPALS`) whose cancel of another\nowner's run was recorded. Absent for the run owner's cancel and from a service that predates the member.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "delivering": {
             "description": "The run is already delivering what exists: its session has ended and nothing will be called lost. Left out when false.",
             "type": "boolean"
@@ -500,6 +507,57 @@ expression: value
         ],
         "type": "object"
       },
+      "CheckOutcome": {
+        "description": "Protocol 1.90.0 (issue 1354): the outcome of a check round.",
+        "enum": [
+          "passed",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "CheckResult": {
+        "description": "Protocol 1.90.0 (issue 1354): the result of one check round on one head of a run, as its owner sends it in a message. The product runs\nno round: the owner (a coordinator outside the session) runs it on the head the run named and sends the result back. A reader ignores\nmembers it does not know; control-api refuses them on a send.",
+        "properties": {
+          "failingTests": {
+            "description": "The ids of the tests that failed, as the round names them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "headSha": {
+            "description": "The exact head the round checked: 40 lowercase hex characters.",
+            "type": "string"
+          },
+          "logRefs": {
+            "description": "References to the round's private logs, for the owner. They never reach a prompt or an event.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CheckOutcome"
+          },
+          "roundId": {
+            "description": "The round's own id, opaque: compared byte for byte, never parsed.",
+            "type": "string"
+          },
+          "uncoveredLines": {
+            "description": "The changed lines no test covered: a repository-relative path, then `:N` or `:A-B`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "roundId",
+          "headSha",
+          "outcome"
+        ],
+        "type": "object"
+      },
       "ComputeMode": {
         "description": "`run.compute`: which kind of machine the session runs on.",
         "oneOf": [
@@ -658,6 +716,10 @@ expression: value
       "CostTotal": {
         "description": "One row of [`CostsResponse`]: tokens by kind (`usage`) and the US dollars they cost.",
         "properties": {
+          "active": {
+            "description": "Protocol 1.90.0 (issue 1335): the row holds a run that is still working: its status is `active` and one of its Turn items counts a\nlive figure (`TurnItem::live_open`), so its tokens and dollars rise until its session ends. Left out when false, so an answer with no\nsuch run is the answer of 1.89.0.",
+            "type": "boolean"
+          },
           "cacheReadUsd": {
             "description": "The part of `usd` the prompt-cache reads cost, when the stage split it out.",
             "format": "double",
@@ -800,8 +862,59 @@ expression: value
         ],
         "type": "object"
       },
+      "DeliveryProblem": {
+        "description": "Why the repository part of a delivered run failed (issue 1413). Written only for a run whose push-pr failed; a run without a pull request\nby design and a run whose pull request opened carry none.",
+        "properties": {
+          "pushedBranch": {
+            "description": "`harness/<runId>` of the run, present only for the step `pull-request`: the branch that reached the repository.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "The failure's reason without the note of the push, on one line, control characters removed, never empty, at most 1,000 characters.",
+            "type": "string"
+          },
+          "step": {
+            "$ref": "#/components/schemas/DeliveryStep"
+          }
+        },
+        "required": [
+          "step",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "DeliveryStep": {
+        "description": "The step of the repository delivery that failed.",
+        "oneOf": [
+          {
+            "const": "push",
+            "description": "The delivery stopped at or before the push of `harness/<runId>`; the branch is not confirmed.",
+            "type": "string"
+          },
+          {
+            "const": "pull-request",
+            "description": "The branch was pushed and a later call (CreatePullRequest, an approval rule, a comment) failed.",
+            "type": "string"
+          },
+          {
+            "const": "other",
+            "description": "A step a later server names; this build never writes it, and a client shows such a problem with its reason only.",
+            "type": "string"
+          }
+        ]
+      },
       "DownloadUrlResponse": {
         "properties": {
+          "credentialExpiresAt": {
+            "description": "Protocol 1.90.0 (issue 54): when the credentials the URL was signed with expire, RFC 3339 UTC; the URL stops working then, and\n`expiresAt` is never later. Left out when the signing credentials report no expiry (the Lambda environment's own, a stage without\nthe signer role, or one of protocol 1.89.0), so such an answer is byte for byte one of 1.89.0.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "expiresAt": {
             "description": "The presigned URL's true expiry.",
             "type": "string"
@@ -837,7 +950,7 @@ expression: value
           },
           "settings": {
             "additionalProperties": true,
-            "description": "A JSON object of tables and keys, for example `{\"reasoning\": {\"effort\": \"high\"}}`; the key table of the engine decides which are allowed.\nIt is written with every object's keys in sorted order, whatever order it was read in.",
+            "description": "A JSON object of tables and keys, for example `{\"reasoning\": {\"effort\": \"high\"}}`; the key table of the engine decides which are allowed.\nIt is written with every object's keys in sorted order, whatever order it was read in. Since protocol 1.90.0 the Cline table also has\n`harness_tools.enabled`, which takes `false` only and leaves the harness's tool server out of the run.",
             "type": "object"
           }
         },
@@ -1024,6 +1137,26 @@ expression: value
           "key"
         ],
         "type": "object"
+      },
+      "FetchStageState": {
+        "description": "Protocol 1.90.0 (issue 1393): where the stage of a message's branch stands. control-api stores a message that\nbrings in a branch with its stage `pending` and answers at once; the repo-gateway stages it off the request path.",
+        "oneOf": [
+          {
+            "const": "pending",
+            "description": "The repo-gateway was asked to stage the branch and has not written the object at the key yet (as far as the store knows).",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "The bundle is at the key.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The stage failed; `detail` says why. The message's text is still delivered, with one sentence that names the error.",
+            "type": "string"
+          }
+        ]
       },
       "GoalOptions": {
         "additionalProperties": false,
@@ -1408,6 +1541,35 @@ expression: value
         },
         "type": "object"
       },
+      "MessageFetchStage": {
+        "description": "Protocol 1.90.0 (issue 1393): the stage of the branch a message brings in ([`SendMessageRequest::fetch_branch`]),\nas control-api stores it with the message: the branch, the key the repo-gateway writes (`runs/<run>/input/fetch/m-<messageId>.bundle`)\nand the state. The repo-gateway writes at that key a git bundle (ready) or a text that starts [`MESSAGE_STAGE_FAILED_HEAD`]\n([`stage_failure_text`]); agentd reads the object when it takes the message ([`stage_object_of`]). The stored message\n([`MessageItem::fetch_stage`]), the claim ([`ClaimedMessage::fetch_stage`]), the owner's view ([`MessageView::fetch_stage`]) and the\nsend's answer ([`SendMessageResponse::fetch_stage`]) carry it, each leaving it out for a message without a branch.",
+        "properties": {
+          "branch": {
+            "description": "The branch as the user wrote it.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Why the stage failed (one sentence); left out otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "`runs/<run>/input/fetch/m-<messageId>.bundle`.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FetchStageState"
+          }
+        },
+        "required": [
+          "branch",
+          "key",
+          "state"
+        ],
+        "type": "object"
+      },
       "MessageMode": {
         "description": "When a message is delivered.",
         "oneOf": [
@@ -1520,10 +1682,28 @@ expression: value
         "type": "object"
       },
       "MessageView": {
-        "description": "A message as the owner sees it: everything the client needs to draw the pending row, nothing only the server needs (not the principal,\nthe payload digest, the claiming worker or the item version).",
+        "description": "A message as the owner sees it: everything the client needs to draw the pending row, nothing only the server needs (not the payload\ndigest, the claiming worker or the item version). The sender is named only when it is not the run's owner (`actingPrincipalArn`).",
         "properties": {
           "acceptedAt": {
             "type": "string"
+          },
+          "actingPrincipalArn": {
+            "description": "Protocol 1.90.0 (issue 1396): who sent the message when it is not the run's owner: a controller role the stage names in\n`CONTROLLER_PRINCIPALS`, as the caller's principal ARN (`MessageItem.principalArn`). Absent for a message the run's owner sent and from a\nservice that predates the member.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1354): the check result the message carries ([`SendMessageRequest::check`]). Absent for every other message,\nso its view is byte for byte one of 1.89.0. A delivered message with it and no `deliveredTurn` was taken as the result of its round\nand sent to no engine ([`MessageOutcome::CheckTaken`])."
           },
           "confirms": {
             "description": "The id of the held message this one confirms.",
@@ -1560,6 +1740,17 @@ expression: value
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "fetchStage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageFetchStage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1393): the stage of the branch the message brings in ([`MessageFetchStage`]); left out for a message without one."
           },
           "history": {
             "items": {
@@ -2258,6 +2449,204 @@ expression: value
         ],
         "type": "object"
       },
+      "RiskCalibrationResponse": {
+        "description": "The answer of `GET /v1/risk/calibration`: of the caller's runs read, those with at least one decision (`cases`) and the word of each\none's newest decision. Agreement is the share of newest labels that are `accept`; it is not a claim that the report was right, and\nnothing enforces anything from it.",
+        "properties": {
+          "agreed": {
+            "description": "Runs whose newest decision is `accept`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "agreementRate": {
+            "description": "`agreed / cases`, a fraction from 0 to 1; absent at 0 cases.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cases": {
+            "description": "Runs with at least one decision.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "overridden": {
+            "description": "Runs whose newest decision is `override`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "partial": {
+            "description": "Runs were left unread: the pages ran out or a read failed.",
+            "type": "boolean"
+          },
+          "reverted": {
+            "description": "Runs whose newest decision is `revert`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "runsRead": {
+            "description": "The runs read.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cases",
+          "agreed",
+          "overridden",
+          "reverted",
+          "runsRead",
+          "partial"
+        ],
+        "type": "object"
+      },
+      "RiskDecisionHistory": {
+        "description": "The decisions of one run in its detail, newest first by the service's clock.",
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/RiskDecisionView"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "Older decisions exist that this read left out.",
+            "type": "boolean"
+          },
+          "unread": {
+            "description": "The read of the decisions failed; `decisions` is empty.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decisions"
+        ],
+        "type": "object"
+      },
+      "RiskDecisionKind": {
+        "description": "What a reviewer decided beside the report.",
+        "oneOf": [
+          {
+            "const": "accept",
+            "description": "The reviewer agrees with the report's disposition.",
+            "type": "string"
+          },
+          {
+            "const": "override",
+            "description": "The reviewer, with authority, goes against the report's disposition.",
+            "type": "string"
+          },
+          {
+            "const": "revert",
+            "description": "The delivered change was later reverted or hotfixed.",
+            "type": "string"
+          }
+        ]
+      },
+      "RiskDecisionRequest": {
+        "additionalProperties": false,
+        "description": "The body of `POST /v1/runs/{runId}/decision`. `decisionId` is a ULID that `ham` mints once per command and repeats on every retry: the\nsame id with the same request is recorded once. A member the service does not know is refused.",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/RiskDecisionKind"
+          },
+          "decisionId": {
+            "type": "string"
+          },
+          "hotfixRunId": {
+            "description": "The later run of the caller that reverted or hotfixed the change.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "Why the reviewer decided so; required for an `override` and a `revert`, at most\n[`crate::messages::MAX_MESSAGE_TEXT_BYTES`] bytes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "decisionId",
+          "decision"
+        ],
+        "type": "object"
+      },
+      "RiskDecisionResponse": {
+        "description": "The answer of `POST /v1/runs/{runId}/decision`: the stored decision; `recorded` is false when the same `decisionId` was stored before\nand nothing was written.",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/RiskDecisionView"
+          },
+          "recorded": {
+            "type": "boolean"
+          },
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "recorded",
+          "decision"
+        ],
+        "type": "object"
+      },
+      "RiskDecisionView": {
+        "description": "One recorded decision as a reader sees it.",
+        "properties": {
+          "decidedAt": {
+            "description": "The service's clock when it stored the decision, UTC to the millisecond: `YYYY-MM-DDTHH:MM:SS.mmmZ`.",
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/RiskDecisionKind"
+          },
+          "decisionId": {
+            "type": "string"
+          },
+          "hotfixRunId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principalArn": {
+            "description": "The IAM caller the request arrived with; never a member of the request.",
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reportDisposition": {
+            "description": "The report's `disposition` when the decision was recorded.",
+            "type": "string"
+          },
+          "reportHeadSha": {
+            "description": "The report's `headSha`: the commit the report assessed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decisionId",
+          "decision",
+          "principalArn",
+          "decidedAt",
+          "reportDisposition",
+          "reportHeadSha"
+        ],
+        "type": "object"
+      },
       "RoleRefusal": {
         "properties": {
           "reason": {
@@ -2439,6 +2828,17 @@ expression: value
               "null"
             ]
           },
+          "riskDecisions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RiskDecisionHistory"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0: the people's decisions on the run's risk report, newest first; left out when the read succeeded and found\nnone, so such a detail is byte for byte one of 1.89.0."
+          },
           "summary": {
             "$ref": "#/components/schemas/RunSummary"
           },
@@ -2541,6 +2941,46 @@ expression: value
         },
         "type": "object"
       },
+      "RunPause": {
+        "description": "Issue 1420 (protocol 1.90.0): the pause a run waits in before a new session, as the run's summary carries it ([`RunSummary::pause`]).",
+        "properties": {
+          "endsAt": {
+            "description": "When the pause ends at the latest (RFC 3339 UTC).",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session the run starts after the pause.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session",
+          "endsAt"
+        ],
+        "type": "object"
+      },
+      "RunProgress": {
+        "description": "Protocol 1.90.0 (issue 1350): the newest event of a run's session and its age, the member `progress` of [`RunSummary`].",
+        "properties": {
+          "ageS": {
+            "description": "Its age in whole seconds by the service's clock when it answered; 0 for a time in the future.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "eventId": {
+            "description": "The ULID of the event.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "eventId",
+          "ageS"
+        ],
+        "type": "object"
+      },
       "RunSummary": {
         "properties": {
           "aborted": {
@@ -2553,6 +2993,13 @@ expression: value
               }
             ],
             "description": "Why a cleared run ended when its `run` execution ended ABORTED, FAILED or TIMED_OUT before\nthe run finished."
+          },
+          "actingPrincipalArn": {
+            "description": "Protocol 1.90.0 (issue 1396): the controller role (a role ARN the stage names in `CONTROLLER_PRINCIPALS`) that started this run from\nanother owner's run (a follow-up, a resume or a retry), as the Run item stores it. Such a run is that owner's (`ownerPrincipalArn`).\nAbsent for a run its owner started and from a service that predates the member, so the summary of such a run is the one every\nearlier client read. `RunDetail` carries it in its `summary`.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "baseRef": {
             "description": "Protocol 1.75.0 (issue 1114): the branch the run started from, as its start request named it (`baseRef`) and the Run item stores it. Absent\nfor a run whose request named none (it started from the repository's default branch, or from the head an earlier run delivered) and from a\nservice that predates the member, so the summary of such a run is the one every earlier client read. `RunDetail` carries it in its `summary`.",
@@ -2577,6 +3024,17 @@ expression: value
           },
           "createdAt": {
             "type": "string"
+          },
+          "deliveryProblem": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryProblem"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1413): why the repository part of a delivered run failed, as the Run item stores it: the step (`push` or\n`pull-request`), the reason and, for `pull-request`, the branch that was pushed. The run stays `complete` with its zip. Absent for a run\nwhose pull request opened, for a run without a pull request by design and from a stage that predates the member. `RunDetail` carries\nit in its `summary`."
           },
           "engine": {
             "anyOf": [
@@ -2625,8 +3083,30 @@ expression: value
           "ownerPrincipalArn": {
             "type": "string"
           },
+          "pause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunPause"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Issue 1420 (protocol 1.90.0, the callback pause): the pause the run waits in before a new session, from the Run item's\n`pauseWait`, set only while the run is `active` and no cancel is recorded. The start of a session did not run (the account's EC2\ncapacity or vCPU limit, a throttle) and the service waits before it starts the next one. Absent for every other run and from a\nservice that predates the member."
+          },
           "phase": {
             "$ref": "#/components/schemas/GoalPhase"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1350): the newest event the run's session recorded, as the service read it, and its age in whole seconds by the\nservice's clock (a time in the future reads 0). Set only while the run is `active`, is no probe, is not delivering and does not wait\nfor the user's answer, and only when the service's read found an event of the session; set also beside `sessionSilentSince`, a separate\nobservation. A session records nothing while one long command runs, so an old event is no loss. A member that does not parse (or whose\n`eventId` is no ULID) reads as absent. Absent otherwise and from a service that predates the member. `RunDetail` carries it in its\n`summary`."
           },
           "requiredBaseSha": {
             "description": "Protocol 1.89.0 (issue 1365): the commit the run's start request required the tip of `baseRef` to be (`requiredBaseSha`), as the Run\nitem stores it. The commit the run really started from is `baseSha` of the run list (`ham runs --json`). Absent for a run whose request\nnamed none and from a service that predates the member, so the summary of such a run is the one every earlier client read. `RunDetail`\ncarries it in its `summary`.",
@@ -2683,6 +3163,17 @@ expression: value
               "null"
             ]
           },
+          "startInputs": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StartInputs"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1399): the inputs the run's start request named that a follow-up keeps (its `readRepos`, the names of its\nattached files and its compute choice), as the Run item stores them; `ham continue` carries them into the new run. An empty object\nfor a run started without any. Absent for a run stored before the member existed and from a service that predates it, so the summary\nof such a run is the one every earlier client read. `RunDetail` carries it in its `summary`."
+          },
           "startTags": {
             "description": "Protocol 1.84.0: the tags the person gave the run in its start request (`tags`), as they gave them. The summary carried no tag of the\nperson before (the run list's row adds the effective tags of the run's search item as `tags`), so the member has its own name.",
             "items": {
@@ -2729,6 +3220,17 @@ expression: value
               "integer",
               "null"
             ]
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1335): the tokens of the run so far, the sum over its Turn items of the usage each reported at its end, else\nthe newest live figure a heartbeat of its session reported (`TurnItem::counted_usage`). Set on an `active` row of the run list that\nis no probe and in the summary of an active run's detail. Absent on every other row, when no Turn item has a figure, when the read\nfailed or did not finish, and from a service that predates the member."
           },
           "watchAcks": {
             "description": "Protocol 1.82.0 (issue 1245): the transition ids a reader of the session acknowledged for this run (`POST\n/v1/runs/{runId}/watch/ack`), in the order recorded. Empty is left out. The read of one run (`GET /v1/runs/{runId}`) reads the Run\nitem consistently; the list reads an index that can be a moment behind it.",
@@ -2836,6 +3338,17 @@ expression: value
         "additionalProperties": false,
         "description": "`POST /v1/runs/{runId}/messages` (owner only; protocol 1.38.0). The client mints the message id (a ULID): it is the idempotency key,\nso a retry with the same id and the same payload returns the stored message and uses no slot, and the same id with another payload is\n409 `idempotency-conflict`. A confirmation (`confirms`) must repeat the text and mode of the message it replaces.",
         "properties": {
+          "check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1354): the result of a check round the run's owner ran on a head of the run (`ham say <runId> <text>\n--check-result <file>`). The text stays required: it is the prompt of a failed result. [`validate_send`] checks it; control-api refuses\na member the type does not name, and a run whose agentd does not take check results ([`MESSAGE_CHECK_CONTROL`]). Absent (the default)\nis left out, so a message without it is byte for byte one of 1.89.0."
+          },
           "confirms": {
             "anyOf": [
               {
@@ -2844,6 +3357,13 @@ expression: value
               {
                 "type": "null"
               }
+            ]
+          },
+          "fetchBranch": {
+            "description": "Protocol 1.90.0 (issue 1393): a branch of the run's own repository that the session gets as `origin/<branch>` before this message's\ntext (`ham say <runId> '<text>' --fetch-branch <branch>`), held to the start's check of one `--fetch-branch` (`direct::check_fetch_branches`). One branch\nper message, and the message needs its text as every message does. control-api has the repo-gateway stage it and stores the message\nwith the staged branch; a run that is no `cc:` run, an Agent without [`MESSAGE_FETCH_BRANCH_CONTROL`] and a branch the repository does\nnot hold are refused, and nothing is stored. Absent (the default) is left out, so a message without it is byte for byte one of 1.89.0.",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "messageId": {
@@ -2872,6 +3392,28 @@ expression: value
       },
       "SendMessageResponse": {
         "properties": {
+          "fetchBranch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StagedMessageBranch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1393): the branch the repo-gateway staged for the message (`fetchBranch` of the send). Left out for a message\nthat brings in none, so the answer of such a send is byte for byte one of 1.89.0."
+          },
+          "fetchStage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageFetchStage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1393): the stage of the branch the message brings in, pending until the repo-gateway has\nstaged it off the request path ([`MessageFetchStage`]). Left out for a message that brings in none."
+          },
           "message": {
             "$ref": "#/components/schemas/MessageView"
           },
@@ -2944,6 +3486,44 @@ expression: value
           "sha256",
           "size",
           "content"
+        ],
+        "type": "object"
+      },
+      "StagedMessageBranch": {
+        "description": "Protocol 1.90.0 (issue 1393): the branch the repo-gateway staged for a message ([`SendMessageRequest::fetch_branch`]): the bundle\n`runs/<run>/input/fetch/m-<messageId>.bundle` names it at `refs/hamh/fetch/m-<messageId>` ([`message_fetch_ref`]). The stored message\n([`MessageItem::fetch_branch`]), the claim ([`ClaimedMessage::fetch_branch`]) and the answer of the send\n([`SendMessageResponse::fetch_branch`]) carry it.",
+        "properties": {
+          "branch": {
+            "description": "The branch as the session sees it under `refs/remotes/origin/` (the name without `refs/heads/`).",
+            "type": "string"
+          },
+          "key": {
+            "description": "`runs/<run>/input/fetch/m-<messageId>.bundle`.",
+            "type": "string"
+          },
+          "ref": {
+            "description": "The full ref that was fetched (`refs/heads/<branch>`).",
+            "type": "string"
+          },
+          "sha": {
+            "description": "The commit of that ref when it was staged.",
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "sizeBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "branch",
+          "ref",
+          "sha",
+          "key",
+          "sizeBytes",
+          "sha256"
         ],
         "type": "object"
       },
@@ -3044,13 +3624,45 @@ expression: value
             "const": "scheme",
             "description": "A GitHub or GitLab target, which the stage does not serve.",
             "type": "string"
+          },
+          {
+            "const": "base-ref",
+            "description": "Protocol 1.90.0 (issue 1336): the `cc:` target's `baseRef` does not exist in the repository and no `--after` run creates it; the\nperson names an existing branch or the run that makes it. Only a client that sends the query word [`CHECK_BASE_QUERY`] gets it.",
+            "type": "string"
           }
         ]
+      },
+      "StartCompute": {
+        "description": "Protocol 1.90.0 (issue 1399): the kept compute choice, with the members of `ComputeOptions`; it refuses no member it does not know.",
+        "properties": {
+          "containerSignals": {
+            "description": "The container signals the request sent, when they were kept; absent when it sent none or they were left out (`omitted`).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "The mode the request sent (`auto`, `microvm` or `instances` today). A string, not a `ComputeMode`, so a mode a later stage stores\nnever stops a client from reading the summary; [`StartCompute::compute_mode`] reads it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
       },
       "StartDirectRunRequest": {
         "additionalProperties": false,
         "description": "`POST /v1/direct/runs` (with an `Idempotency-Key` header; protocol 1.29.0): the run passes the user's prompt,\nunchanged, to Cline on ONE model, with the user's rules and no planner, roles, gates or evaluator of the harness. Served\nonly by the `direct` stage. A member that is not here is refused, not ignored.",
         "properties": {
+          "allowAttachedSecrets": {
+            "description": "Protocol 1.90.0 (issue 1400): `true` lets a run go on when the scan of its attached files finds a line the delivery's secret scan would\nflag (`ham ... --allow-attached-secrets`). Before the engine starts, agentd scans the files of `attachments` and `uploads` with the\ndelivery's scanner and rules; without the member a finding ends the run \"did not start\" with one sentence that names each file, line\nand rule, never the matched text. With it the scan still runs and its findings are recorded as a notice. `true` is the only value that\nis sent; absent (the default) is left out, so a request without it is byte for byte a request of 1.89.0. A stage that predates the\nmember refuses a request that holds it. The notice is one `turn.progress` event of kind `attachment-secrets`: `findings` (`file`,\n`line`, `rule`) with `allowed: true`, or `notRun` with why the scan did not run, and the optional `notRead` (`file`, `why`: `binary`,\n`larger than 512 MiB`, git's big-file threshold, or `a name the scanner skips`; at most 20, `notReadCount` counts them all), the files\nthe scanner does not read, which are never counted as scanned and never refuse the run. A clean or refused set with such files writes\nthe event with `notRead` alone.",
+            "type": "boolean"
+          },
           "allowedModels": {
             "description": "Protocol 1.86.0 (issue 1281): the models the run may use, as the user approved them (`run.allowed_models`). A model is on the list when\nthe list names it or another route of it (`crate::model_choice::allows`). control-api refuses a start whose model is not on it (422\n`model-not-allowed`, one sentence that names the model and the list) and a message that asks for such a model; the worker leaves every\nroute that is not on it out of the run's failover routes. [`crate::model_choice::check_allowed_models`] is the one check of `ham`,\ncontrol-api (400 `invalid-allowed-models`) and the worker. Empty (the default) approves every model and is left out, so a request\nwithout it is byte for byte one of 1.85.0.",
             "items": {
@@ -3081,6 +3693,24 @@ expression: value
               }
             ],
             "description": "Protocol 1.48.0: the user's switches for the build defaults of the session (cargo without debug information, cargo without\nincremental state, `target/` on the exclude list). Absent means all three are on; `ham` sends only the members the user turned off\n(`false`), so a user who never sets one sends the request of an older client. The request type refuses an unknown member before anything is\nstored."
+          },
+          "checkWaitS": {
+            "description": "Protocol 1.90.0 (issue 1354): the most seconds the run waits, at its last seal, for one check result from its owner (`ham ...\n--check-wait <minutes>`, `run.check_wait_minutes`). The run saves a copy of its candidate head first and names it in a `turn.progress`\nevent of kind `check-wait`; a passed result for that head lets the run deliver it, a failed one returns the run to work. The product\nsubmits no check itself. 1 to [`crate::direct::MAX_INPUT_WAIT_S`] ([`crate::direct::check_wait_s_ok`]); control-api answers 400 for\nanother value and drops 0. Absent (the default, and what every older client sends) means no hold, and the request is byte for byte one\nof 1.89.0. A worker image that predates the member does not read it, and the stage waits for one that does.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "commandWindowS": {
+            "description": "Protocol 1.90.0: how far back the evidence that a command is running reaches for the stop rule of this run, in seconds,\nfrom the user's `run.command_window_minutes`: a job whose CPU comes in bursts still counts as running when it used the stage's rate\nover this time. 0 judges each sample interval alone. Absent (the default, and what every older client sends) means the stage's\n`AGENTD_GOAL_COMMAND_WINDOW_S`, else the longer of the run's stall window and 30 minutes, and is left out of the stored request, so a\nrequest without it is byte for byte a request of 1.89.0. [`crate::direct::command_window_s_ok`] is the one check: 0, or\n[`crate::direct::MIN_COMMAND_WINDOW_S`] to [`crate::direct::MAX_COMMAND_WINDOW_S`]; control-api answers 422 outside it. It is a member of\nthe request, not of `goal`. A worker image that does not read the member (1.89.0) reports it unread and never runs such a run with the\nstage's window: the start waits until the stage serves a worker that reads it, and a run pinned to such an image is refused.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "compute": {
             "anyOf": [
@@ -3417,6 +4047,13 @@ expression: value
           "target": {
             "$ref": "#/components/schemas/RunTarget"
           },
+          "testAccount": {
+            "description": "Protocol 1.90.0: `true` asks for the stage's test-account access for this run (`ham ... --direct --test-account`, or\nthe user's `run.test_account`). control-api accepts it only from a caller that an `OPERATOR_PRINCIPALS` pattern covers (403\n`not-an-operator` otherwise) on a stage whose account-file entry carries `testAuthority` (422 `test-account-not-served` otherwise),\nand refuses it beside `schedule` (400 `invalid-request`), before anything is written; the Run item then stores `testAccount: true`.\n`true` is the only value that is sent and stored: the client sends no member for false, and control-api stores none for `false` or\nabsent, so a request without it is byte for byte a request of 1.89.0. A resume, a retry and a follow-up never copy it: each run asks\nagain. A stage that predates the member refuses a request that holds it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "testCommand": {
             "description": "Protocol 1.69.0: the user's own test command file for the clean-checkout test report of this run (`ham ... --test-command <file>`), sent\nunread in the form of `.ham/test-command` (`setup:` marks an install line, `#` a comment). The worker runs its commands in place of the\ntree's `.ham/test-command` and every other source for that run. Absent (the default) leaves the report's own order and is left out of the stored\nrequest. [`crate::direct::check_test_command`] is the one check of `ham`, control-api (400 `invalid-test-command`) and the worker. A\nstage that predates the member refuses a request that holds it.",
             "type": [
@@ -3454,6 +4091,92 @@ expression: value
           "prompt",
           "target",
           "model"
+        ],
+        "type": "object"
+      },
+      "StartInputs": {
+        "description": "Protocol 1.90.0 (issue 1399): what a run's start request named that a follow-up keeps, as the request named it, within [`MAX_KEPT`] and\n[`MAX_KEPT_BYTES`]. Each member is left out when empty, so the object of a run started without any is `{}`. It refuses no member it does\nnot know.",
+        "properties": {
+          "attachments": {
+            "description": "Protocol 1.90.0 (issue 1399): the file names of the request's `attachments` and then of its `uploads`, in the request's order: the\nfirst [`MAX_KEPT`], each cut at [`MAX_KEPT_BYTES`]. Names only: the content, the size, the hash and the place of a file are never part\nof it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "compute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StartCompute"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1399): the compute choice of the request (`compute`, its mode and container signals) as the request sent it;\nthe signals only when there are at most [`MAX_KEPT`] of at most [`MAX_KEPT_BYTES`] each. Absent when the request left the choice to\nthe stage."
+          },
+          "omitted": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StartOmitted"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.90.0 (issue 1399): how many entries of each list were left out. Absent when nothing was."
+          },
+          "readRepos": {
+            "description": "Protocol 1.90.0 (issue 1399): the repositories the run read besides its own (`readRepos` of the start request), in the request's\norder: of its first [`MAX_KEPT`] entries, each whose words fit in [`MAX_KEPT_BYTES`].",
+            "items": {
+              "$ref": "#/components/schemas/StartReadRepo"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "StartOmitted": {
+        "description": "Protocol 1.90.0 (issue 1399): the counts of what [`StartInputs::of`] left out, each absent when none; it refuses no member it does not\nknow.",
+        "properties": {
+          "attachments": {
+            "description": "The file names after the first [`MAX_KEPT`].",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "containerSignals": {
+            "description": "The container signals of a list that was not kept, all of them.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "readRepos": {
+            "description": "The `readRepos` entries after the first [`MAX_KEPT`], and those that did not fit in [`MAX_KEPT_BYTES`].",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "StartReadRepo": {
+        "description": "Protocol 1.90.0 (issue 1399): one kept entry of `readRepos`, with the members of `ReadRepo`; it refuses no member it does not know.",
+        "properties": {
+          "ref": {
+            "description": "The branch the request named; absent for the repository's default branch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "description": "`cc:<name>`, as the request named it. A string, not a `RepoTarget`, so a scheme a later stage stores never stops a client from\nreading the summary; [`StartReadRepo::read_repo`] reads it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo"
         ],
         "type": "object"
       },
@@ -3803,7 +4526,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.89.0"
+    "version": "1.90.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
@@ -4044,6 +4767,20 @@ expression: value
     "/v1/direct/runs/check": {
       "post": {
         "operationId": "checkDirectRun",
+        "parameters": [
+          {
+            "description": "1: the client reads the start-check rule base-ref. A check without it that would get a base-ref reason is answered 409 base-ref-needs-update (protocol 1.90.0 or later).",
+            "in": "query",
+            "name": "baseRef",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4238,6 +4975,39 @@ expression: value
           }
         ],
         "summary": "The repository allowlist (ham doctor)"
+      }
+    },
+    "/v1/risk/calibration": {
+      "get": {
+        "operationId": "getRiskCalibration",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RiskCalibrationResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sigv4": []
+          }
+        ],
+        "summary": "Count the caller's runs with a risk decision and how many of their newest decisions accept the report; nothing enforces anything"
       }
     },
     "/v1/runs": {
@@ -4471,6 +5241,59 @@ expression: value
           }
         ],
         "summary": "Cancel a run"
+      }
+    },
+    "/v1/runs/{runId}/decision": {
+      "post": {
+        "operationId": "recordRiskDecision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RiskDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RiskDecisionResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sigv4": []
+          }
+        ],
+        "summary": "Record a reviewer's decision on the run's advisory risk report; the same decisionId again is recorded once; it moves no run"
       }
     },
     "/v1/runs/{runId}/events": {

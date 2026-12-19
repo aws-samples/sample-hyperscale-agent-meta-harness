@@ -10,7 +10,7 @@ use std::process::{Output, Stdio};
 use tokio::io::AsyncWriteExt;
 
 pub struct Home {
-    pub root: PathBuf,
+    pub root: support::Scratch,
     pub config: PathBuf,
     pub state: PathBuf,
     pub cache: PathBuf,

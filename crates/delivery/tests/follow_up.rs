@@ -2,7 +2,8 @@
 //! shows only the new work, points where the old run's branch says it should, and links to the old pull request (and back).
 //!
 //! The three cases of the maintainers' sentence, each with real git over the CodeCommit fake's bare repositories:
-//! - the old branch still points at the commit that run delivered: the new pull request targets that branch;
+//! - the old branch still points at the commit that run delivered: the new pull request targets the destination of the old run's pull
+//!   request and the old one is closed after the link (issue 1403; it stacked on the old branch before, which a record of that time still does);
 //! - the old work was merged, or the branch was deleted: it targets the destination branch of the old run's pull request;
 //! - the old branch is alive but moved: a delivery conflict, no pull request, nothing pushed.
 //!
@@ -61,6 +62,7 @@ fn world() -> World {
         gitleaks_bin: common_gitleaks_bin(),
         clock: || AT,
         repo_names: Default::default(),
+        throttle: Default::default(),
     };
     World {
         _tmp: tmp,
@@ -258,7 +260,8 @@ fn nothing_delivered(w: &World) {
 // ---- the three cases --------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn while_the_old_branch_holds_the_delivered_commit_the_new_pull_request_targets_it() {
+async fn while_the_old_branch_holds_the_delivered_commit_the_new_pull_request_targets_main_and_closes_the_old_one()
+ {
     let w = world();
     let d = after_first_delivery(&w).await;
     let out =
@@ -280,48 +283,57 @@ async fn while_the_old_branch_holds_the_delivered_commit_the_new_pull_request_ta
 
     let (pr, info) = pr_of_new_run(&w);
     assert_eq!(pr.source_ref, format!("refs/heads/harness/{RUN}"));
-    assert_eq!(pr.destination_ref, format!("refs/heads/harness/{OLD}"));
+    // Issue 1403: the destination of the old pull request, so one pull request per line of work stays open.
+    assert_eq!(pr.destination_ref, "refs/heads/main");
     assert_eq!(
-        info.destination_commit, d.old_head,
-        "the list of changes starts at the commit the old run delivered"
+        info.destination_commit, d.base,
+        "the list of changes starts at main: the old run's changes and the new ones"
     );
     assert_eq!(info.source_commit, d.new_head);
 
     assert_eq!(
         opened(&out),
         &FollowUpOpened {
-            destination_ref: format!("refs/heads/harness/{OLD}"),
+            destination_ref: "refs/heads/main".into(),
             aim: Aim::OldBranch,
             old_pull_request_id: Some("1".into()),
             old_pull_request_linked: true,
+            old_pull_request_closed: true,
         }
     );
-    // Issue 610: the PR check of the delivery stack starts only for a pull request into main (its event rule matches the destination
-    // refs/heads/main), so a rule on a pull request into the old run's branch could never be met. None is attached, and the note says why.
-    assert!(out.approval_rules.is_empty(), "{:?}", out.approval_rules);
-    assert!(
-        !w.gw
-            .codecommit
-            .rules
-            .lock()
-            .unwrap()
-            .keys()
-            .any(|(id, _)| id == &out.pull_request_id),
-        "no rule on the new pull request"
+    // A pull request into main gets the PR check rule like any other, and no not-main note.
+    assert_eq!(
+        out.approval_rules,
+        vec!["hamh-prcheck-required".to_string()]
     );
-    let notes: Vec<NewComment> = comments_on(&w, &out.pull_request_id)
-        .into_iter()
-        .filter(|c| c.client_request_token == format!("hamh-pr-{RUN}-nocheck"))
-        .collect();
-    assert_eq!(notes.len(), 1, "one note on the new pull request");
-    not_main_note(&notes[0].content);
-    // The old pull request into main keeps its rule.
+    assert!(
+        w.gw.codecommit.rules.lock().unwrap().contains_key(&(
+            out.pull_request_id.clone(),
+            "hamh-prcheck-required".to_string()
+        )),
+        "the rule on the new pull request"
+    );
+    assert_eq!(no_check_note_of(&w, &out.pull_request_id), None);
+    // The old pull request into main keeps its rule, and it is closed.
     assert!(
         w.gw.codecommit
             .rules
             .lock()
             .unwrap()
             .contains_key(&("1".to_string(), "hamh-prcheck-required".to_string()))
+    );
+    assert!(
+        !w.gw
+            .codecommit
+            .prs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, i)| i.pull_request_id == "1")
+            .unwrap()
+            .1
+            .open,
+        "the old pull request is closed"
     );
 }
 
@@ -568,25 +580,40 @@ async fn the_two_pull_requests_link_to_each_other() {
         w.gw.push_pr(&request(RUN, &d.new_head, Some(follow(&d))))
             .await
             .unwrap();
-    // New pull request: the table comment, the note that no check is attached, then a comment that names
-    // the old pull request, the branch it targets and why.
+    // Issue 1403: the new pull request targets main, the destination of the old one, so it carries the check rule and no no-check
+    // note. Its comments: the table comment, then a comment that names the old pull request, the branch it targets and why.
+    assert_eq!(
+        out.approval_rules,
+        vec!["hamh-prcheck-required".to_string()]
+    );
     let on_new = comments_on(&w, &out.pull_request_id);
-    assert_eq!(on_new.len(), 3, "{on_new:?}");
+    assert_eq!(on_new.len(), 2, "{on_new:?}");
     assert_eq!(on_new[0].content, "| table |");
     assert_eq!(
-        on_new[0].before_commit_id, d.old_head,
-        "the table starts at the delivered commit"
+        (
+            on_new[0].before_commit_id.as_str(),
+            on_new[0].after_commit_id.as_str()
+        ),
+        (d.base.as_str(), d.new_head.as_str()),
+        "the table starts at main, where the list of changes starts"
+    );
+    assert!(
+        on_new
+            .iter()
+            .all(|c| c.client_request_token != format!("hamh-pr-{RUN}-nocheck")),
+        "{on_new:?}"
     );
     assert_eq!(
         on_new[1].client_request_token,
-        format!("hamh-pr-{RUN}-nocheck")
+        format!("hamh-pr-{RUN}-follow-up")
     );
-    let note = &on_new[2].content;
+    let note = &on_new[1].content;
     for want in [
         d.old_url.as_str(),
         OLD,
         &format!("harness/{OLD}"),
         &d.old_head[..12],
+        "targets main",
     ] {
         assert!(note.contains(want), "{want} in {note}");
     }
@@ -676,7 +703,19 @@ async fn a_second_delivery_of_the_same_follow_up_posts_nothing_twice() {
         w.gw.codecommit.comments.lock().unwrap().len(),
         comments_after_one
     );
-    assert_eq!(opened(&a), opened(&b));
+    // Issue 1403: the first delivery closed the old pull request; the second reads it CLOSED, closes nothing and answers the rest the same.
+    let (first, second) = (opened(&a), opened(&b));
+    assert!(first.old_pull_request_closed);
+    assert!(!second.old_pull_request_closed);
+    assert_eq!(
+        &FollowUpOpened {
+            old_pull_request_closed: true,
+            ..second.clone()
+        },
+        first
+    );
+    assert_eq!(a.approval_rules, b.approval_rules);
+    assert_eq!(a.comments, b.comments);
 }
 
 // ---- refused before anything is read or pushed -----------------------------------------------------------------------------
@@ -909,15 +948,15 @@ fn the_decision_table() {
         destination_ref: r.to_string(),
         aim,
     };
-    // The branch holds the delivered commit.
+    // The branch holds the delivered commit (issue 1403): the destination of the old pull request, or the old branch when it is gone.
     assert_eq!(
         decide(&facts(Some(h), Some(other), false)),
-        open(&old, Aim::OldBranch)
+        open(&dest, Aim::OldBranch)
     );
     assert_eq!(
         decide(&facts(Some(h), None, false)),
         open(&old, Aim::OldBranch),
-        "the destination is not needed to stack"
+        "a destination that is gone stacks on the old branch"
     );
     // Merged, with the branch kept, moved or deleted.
     assert_eq!(
@@ -1690,7 +1729,7 @@ async fn i455_a_retry_after_the_earlier_pull_request_was_merged_opens_the_pull_r
     let w = world();
     let d = after_first_delivery(&w).await;
     let req = request(RUN, &d.new_head, Some(follow(&d)));
-    // The first attempt opens the pull request into harness/OLD and fails on its first comment (a throttle): `Unavailable`, retried.
+    // The first attempt opens the pull request into main (issue 1403) and fails on its first comment (a throttle): `Unavailable`, retried.
     w.gw.codecommit.fail_next("PostCommentForPullRequest");
     let first = w.gw.push_pr(&req).await;
     assert!(
@@ -1698,18 +1737,15 @@ async fn i455_a_retry_after_the_earlier_pull_request_was_merged_opens_the_pull_r
         "{first:?}"
     );
     let (pr, info) = pr_of_new_run(&w);
-    assert_eq!(pr.destination_ref, format!("refs/heads/harness/{OLD}"));
-    // Before the retry the user merges the earlier pull request: deciding again would now aim at main.
+    assert_eq!(pr.destination_ref, "refs/heads/main");
+    // Before the retry the user merges the earlier pull request: deciding again would now answer the merged aim.
     w.gw.codecommit.merge_pull_request("1", false);
     let out =
         w.gw.push_pr(&req)
             .await
             .expect("the retry opens the pull request of the first attempt");
     assert_eq!(out.pull_request_id, info.pull_request_id);
-    assert_eq!(
-        opened(&out).destination_ref,
-        format!("refs/heads/harness/{OLD}")
-    );
+    assert_eq!(opened(&out).destination_ref, "refs/heads/main");
     assert_eq!(opened(&out).aim, Aim::OldBranch);
     assert_eq!(
         i455_prs_of_new_run(&w),
@@ -1721,7 +1757,7 @@ async fn i455_a_retry_after_the_earlier_pull_request_was_merged_opens_the_pull_r
         .map(|c| c.content)
         .find(|c| c.contains("Follow-up of run"))
         .unwrap();
-    assert!(note.contains(&format!("targets harness/{OLD}")), "{note}");
+    assert!(note.contains("targets main"), "{note}");
 }
 
 #[tokio::test]
@@ -1729,6 +1765,8 @@ async fn i455_a_retry_after_a_failed_create_and_a_moved_destination_asks_for_the
 {
     let w = world();
     let d = after_first_delivery(&w).await;
+    // Issue 1403: the record a gateway before issue 1403 wrote, aimed at harness/OLD; this test is about that record's retry path.
+    i455_seed_old_record(&w, &d);
     let req = request(RUN, &d.new_head, Some(follow(&d)));
     // CreatePullRequest fails transiently on the first attempt (it may or may not have made the pull request).
     w.gw.codecommit.fail_next("CreatePullRequest");
@@ -1765,6 +1803,24 @@ fn i455_record(d: &Delivered) -> FollowUpIntent {
         pr_merged: false,
         in_history: false,
         written_at: "2026-09-25T12:00:00Z".into(),
+    }
+}
+
+/// Issue 1403: `i455_record` is the record a gateway before issue 1403 wrote (aimed at harness/OLD itself), which the gateway no longer
+/// writes and a retry still follows; this seeds it, so a test of that record's retry path keeps testing it.
+fn i455_seed_old_record(w: &World, d: &Delivered) {
+    w.gw.allowlist
+        .intents
+        .lock()
+        .unwrap()
+        .insert(RUN.into(), i455_record(d));
+}
+
+/// Issue 1403: the record the gateway writes now in the same state: aimed at the destination of the earlier pull request, `main`.
+fn i1403_record(d: &Delivered) -> FollowUpIntent {
+    FollowUpIntent {
+        destination_ref: "refs/heads/main".into(),
+        ..i455_record(d)
     }
 }
 
@@ -1806,7 +1862,7 @@ async fn i455_the_first_attempt_writes_the_record_before_the_pull_request_is_cre
             .unwrap();
     assert_eq!(rec.written_at, delivery::credential::rfc3339(AT));
     rec.written_at = i455_record(&d).written_at;
-    assert_eq!(rec, i455_record(&d));
+    assert_eq!(rec, i1403_record(&d));
     assert_eq!(opened(&out).destination_ref, rec.destination_ref);
 }
 
@@ -1879,6 +1935,8 @@ async fn d457fix_a_retry_whose_recorded_old_branch_moved_is_the_moved_branch_con
     // retry answers the conflict a first attempt would have answered, and opens nothing.
     let w = world();
     let d = after_first_delivery(&w).await;
+    // Issue 1403: the record a gateway before issue 1403 wrote, aimed at harness/OLD; this test is about that record's retry path.
+    i455_seed_old_record(&w, &d);
     let req = request(RUN, &d.new_head, Some(follow(&d)));
     w.gw.codecommit.fail_next("CreatePullRequest");
     let first = w.gw.push_pr(&req).await;
@@ -1920,6 +1978,8 @@ async fn d457fix_a_retry_on_a_moved_old_branch_does_not_deny_the_pull_request_th
     // The retry refuses, and its words must not say that no pull request exists: the one the first attempt opened stays open.
     let w = world();
     let d = after_first_delivery(&w).await;
+    // Issue 1403: the record a gateway before issue 1403 wrote, aimed at harness/OLD; this test is about that record's retry path.
+    i455_seed_old_record(&w, &d);
     let req = request(RUN, &d.new_head, Some(follow(&d)));
     w.gw.codecommit.fail_next("PostCommentForPullRequest");
     let first = w.gw.push_pr(&req).await;
@@ -1964,6 +2024,8 @@ async fn d457fix_a_retry_whose_old_branch_moved_onto_this_runs_head_goes_on() {
     // second one, and reports no conflict.
     let w = world();
     let d = after_first_delivery(&w).await;
+    // Issue 1403: the record a gateway before issue 1403 wrote, aimed at harness/OLD; this test is about that record's retry path.
+    i455_seed_old_record(&w, &d);
     let req = request(RUN, &d.new_head, Some(follow(&d)));
     w.gw.codecommit.fail_next("PostCommentForPullRequest");
     let first = w.gw.push_pr(&req).await;
@@ -1995,6 +2057,8 @@ async fn d457fix_a_retry_whose_old_branch_was_reset_behind_the_recorded_commit_i
     // work as this run's change. The retry answers the moved-branch conflict and opens no second pull request.
     let w = world();
     let d = after_first_delivery(&w).await;
+    // Issue 1403: the record a gateway before issue 1403 wrote, aimed at harness/OLD; this test is about that record's retry path.
+    i455_seed_old_record(&w, &d);
     let req = request(RUN, &d.new_head, Some(follow(&d)));
     w.gw.codecommit.fail_next("CreatePullRequest");
     let first = w.gw.push_pr(&req).await;
@@ -2067,6 +2131,8 @@ async fn i455_a_retry_whose_recorded_destination_was_deleted_is_a_delivery_confl
     // first attempt's choice, so it cannot open the pull request anywhere: a refusal that names the branch, not a transient error.
     let w = world();
     let d = after_first_delivery(&w).await;
+    // Issue 1403: the record a gateway before issue 1403 wrote, aimed at harness/OLD; this test is about that record's retry path.
+    i455_seed_old_record(&w, &d);
     let req = request(RUN, &d.new_head, Some(follow(&d)));
     w.gw.codecommit.fail_next("CreatePullRequest");
     let first = w.gw.push_pr(&req).await;

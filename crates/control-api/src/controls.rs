@@ -20,8 +20,8 @@
 
 use crate::body::parse_body;
 use crate::handler::{
-    Blobs, CancelWrite, Deps, Execution, Reply, Store, StoreError, V1Request, error, json,
-    not_found, owned, unavailable,
+    Blobs, Caller, CancelWrite, Deps, Execution, Reply, Store, StoreError, V1Request, error, json,
+    not_found, owned, unavailable, with_write_line,
 };
 use crate::ids::{new_ulid, now_rfc3339, rfc3339};
 use crate::input;
@@ -55,8 +55,8 @@ fn transition(run_id: &str, from: GoalStatus) -> Result<Option<GoalStatus>, Repl
     }
 }
 
-/// The run of the caller, or the reply that ends the request.
-async fn run_of<S: Store>(store: &S, run_id: &str, caller: &str) -> Result<RunItem, Reply> {
+/// The run of the caller (any run for a controller of the stage, issue 1396), or the reply that ends the request.
+async fn run_of<S: Store>(store: &S, run_id: &str, caller: Caller<'_>) -> Result<RunItem, Reply> {
     match owned(store, run_id, caller).await {
         Ok(Some(run)) => Ok(run),
         Ok(None) => Err(not_found(&format!("no run {run_id} for this caller"))),
@@ -113,6 +113,7 @@ pub fn cancel_recorded(run: &RunItem, agents: &[AgentItem], at: &str) -> CancelR
         u64::try_from(lost).ok().map(rfc3339)
     });
     CancelRecorded {
+        acting_principal_arn: None,
         requested_at: at.to_string(),
         session: direct.and_then(|a| a.session_generation),
         session_live,
@@ -165,6 +166,8 @@ async fn record_keep_cancel<S: Store, B: Blobs, E: Execution>(
     let run_id = run.run_id.as_str();
     let now = now_rfc3339();
     let mut recorded = cancel_recorded(run, agents, &now);
+    // Issue 1396: a controller's cancel of another owner's run names the acting role, in the answer and in the event.
+    recorded.acting_principal_arn = deps.caller(caller).acting_on(&run.owner_principal_arn);
     let event = cancel_event(run_id, &recorded);
     let mut write = deps.store.record_cancel(run_id, &now, &event).await;
     if write == Ok(CancelWrite::Busy) {
@@ -172,7 +175,12 @@ async fn record_keep_cancel<S: Store, B: Blobs, E: Execution>(
     }
     match write {
         Ok(CancelWrite::Recorded) => {}
-        Ok(CancelWrite::Already(at)) => recorded.requested_at = at,
+        Ok(CancelWrite::Already(at)) => {
+            // The cancel that stands is the first one: its time, and none of this caller's role (issue 1396). Its own record, the
+            // `cancel-recorded` event, keeps the role of the controller that made it.
+            recorded.requested_at = at;
+            recorded.acting_principal_arn = None;
+        }
         Ok(CancelWrite::NotActive) => return Recording::NotActive,
         Ok(CancelWrite::Busy) => {
             return Recording::Done(unavailable(
@@ -187,6 +195,8 @@ async fn record_keep_cancel<S: Store, B: Blobs, E: Execution>(
     // The run is closed to messages BEFORE the Cancel is queued: with the order reversed agentd could claim a message between the
     // two writes and send it to Cline after the user stopped the run.
     let mut logs = close_messages(deps, run_id).await;
+    // Issue 1420: a run that waits a pause before a new session ends the pause now, after the flag is recorded.
+    logs.extend(end_pause(deps, run_id).await);
     if agents.iter().any(live) {
         let cause = format!("cancelled by {caller}; the work is kept");
         if let Err(e) = stop_run_work(&deps.store, &deps.execution, run_id, &cause, false).await {
@@ -204,6 +214,52 @@ async fn record_keep_cancel<S: Store, B: Blobs, E: Execution>(
         },
     );
     Recording::Done((resp, logs))
+}
+
+/// Issue 1420: the error that ends a run's pause after its cancel, the name the run machine's `PauseCheck` catches into the next start
+/// (which reads the cancel flag and starts nothing). run-session's writer of the pause raises the same error for a cancelled run.
+pub const PAUSE_CANCELLED: &str = "RunSessionCancelled";
+
+/// Issue 1420: how many times a cancel tries to end the pause of its run before it leaves the pause to run out.
+const END_PAUSE_TRIES: usize = 3;
+
+/// Issue 1420 (the callback pause): after the cancel flag is recorded, the Run item is read again (a consistent
+/// read) and the wait of the pause it holds is ended with [`PAUSE_CANCELLED`]. A pause stored before the flag is in that read; run-session
+/// stores none after it (its write holds only while no cancel is recorded). A wait that has ended already is done; a failure is tried
+/// again, at most [`END_PAUSE_TRIES`] times, and then it is one log line: the pause runs out, and the next start reads the flag. The
+/// lines never name the token.
+async fn end_pause<S: Store, B: Blobs, E: Execution>(
+    deps: &Deps<S, B, E>,
+    run_id: &str,
+) -> Vec<String> {
+    let token = match deps.store.get_run(run_id).await {
+        Ok(Some(run)) => match run.pause_wait {
+            Some(p) if run.status == GoalStatus::Active => p.task_token,
+            _ => return Vec::new(),
+        },
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            return vec![format!(
+                "the pause of run {run_id} was not read after the cancel ({e}); it ends at its time"
+            )];
+        }
+    };
+    let cause = format!("run {run_id} was cancelled; the pause before its next session ends now");
+    let mut last = None;
+    for _ in 0..END_PAUSE_TRIES {
+        match deps
+            .execution
+            .end_pause(&token, PAUSE_CANCELLED, &cause)
+            .await
+        {
+            Ok(_) => return Vec::new(),
+            Err(e) => last = Some(e),
+        }
+    }
+    vec![format!(
+        "the pause of run {run_id} was not ended after the cancel ({}); it ends at its time and the next start refuses the run",
+        last.map(|e| e.to_string()).unwrap_or_default()
+    )]
 }
 
 /// What [`stop_run_work`] did.
@@ -253,10 +309,26 @@ pub(crate) async fn cancel<S: Store, B: Blobs, E: Execution>(
     knows_schedules: bool,
     deps: &Deps<S, B, E>,
 ) -> Reply {
-    let mut run = match run_of(&deps.store, run_id, caller).await {
+    let who = deps.caller(caller);
+    let run = match run_of(&deps.store, run_id, who).await {
         Ok(r) => r,
         Err(reply) => return reply,
     };
+    // Issue 1396: a controller's cancel of another owner's run is one log line under the acting role.
+    let reply = cancel_run(run.clone(), caller, discard, knows_schedules, deps).await;
+    with_write_line(reply, who, "POST /v1/runs/{runId}/cancel", &run)
+}
+
+/// [`cancel`] once the run is read.
+async fn cancel_run<S: Store, B: Blobs, E: Execution>(
+    mut run: RunItem,
+    caller: &str,
+    discard: bool,
+    knows_schedules: bool,
+    deps: &Deps<S, B, E>,
+) -> Reply {
+    let run_id = run.run_id.clone();
+    let run_id = run_id.as_str();
     if run.schedule.is_some() && !knows_schedules && run.status == GoalStatus::Active {
         return error(
             409,
@@ -282,7 +354,7 @@ pub(crate) async fn cancel<S: Store, B: Blobs, E: Execution>(
                 Recording::Done(reply) => return reply,
                 Recording::NotActive => {
                     // The run ended between the read above and the write: go on from the status it has now.
-                    run = match run_of(&deps.store, run_id, caller).await {
+                    run = match run_of(&deps.store, run_id, deps.caller(caller)).await {
                         Ok(r) => r,
                         Err(reply) => return reply,
                     };
@@ -457,7 +529,7 @@ pub(crate) async fn answer_input<S: Store, B: Blobs, E: Execution>(
     // The order of the checks is the documented one: the body and the catalog come before the run is read. A refusal of the body names the engine of the
     // run when the caller's run can be read (one more read, only on a refusal) and the default engine otherwise.
     if input::validate(&answer, Engine::DEFAULT.display_name()).is_err() {
-        let name = match run_of(&deps.store, run_id, caller).await {
+        let name = match run_of(&deps.store, run_id, deps.caller(caller)).await {
             Ok(r) => crate::handler::engine_name_of(&r),
             Err(_) => Engine::DEFAULT.display_name().to_string(),
         };
@@ -470,10 +542,23 @@ pub(crate) async fn answer_input<S: Store, B: Blobs, E: Execution>(
     {
         return reply;
     }
-    let run = match run_of(&deps.store, run_id, caller).await {
+    let who = deps.caller(caller);
+    let run = match run_of(&deps.store, run_id, who).await {
         Ok(r) => r,
         Err(reply) => return reply,
     };
+    // Issue 1396: a controller's answer on another owner's run is one log line under the acting role.
+    let reply = answer_run(&answer, &run, deps).await;
+    with_write_line(reply, who, "POST /v1/runs/{runId}/input", &run)
+}
+
+/// [`answer_input`] once the answer is checked and the run is read.
+async fn answer_run<S: Store, B: Blobs, E: Execution>(
+    answer: &InputAnswer,
+    run: &RunItem,
+    deps: &Deps<S, B, E>,
+) -> Reply {
+    let run_id = run.run_id.as_str();
     // The model of a `try_model` answer must be one of the run's own engine.
     if let Some(model) = &answer.model
         && let Err(reply) = input::check_model_for(Engine::or_default(run.engine), model)
@@ -501,7 +586,7 @@ pub(crate) async fn answer_input<S: Store, B: Blobs, E: Execution>(
                 "no-live-session",
                 &format!(
                     "the run has no live {} session to answer",
-                    crate::handler::engine_name_of(&run)
+                    crate::handler::engine_name_of(run)
                 ),
             );
         }
@@ -526,7 +611,7 @@ pub(crate) async fn answer_input<S: Store, B: Blobs, E: Execution>(
             .get_control(run_id, DIRECT_AGENT_ID, &answer.request_id)
             .await
         {
-            Ok(Some(existing)) => resolve(existing, &answer, run_id, now, deps).await,
+            Ok(Some(existing)) => resolve(existing, answer, run_id, now, deps).await,
             Ok(None) => error(
                 410,
                 "request-expired",
@@ -553,13 +638,13 @@ pub(crate) async fn answer_input<S: Store, B: Blobs, E: Execution>(
         delivered_at: None,
     };
     match deps.store.put_control(&control).await {
-        Ok(()) => accepted(run_id, &answer, "queued", 202),
+        Ok(()) => accepted(run_id, answer, "queued", 202),
         Err(StoreError::Conflict) => match deps
             .store
             .get_control(run_id, DIRECT_AGENT_ID, &answer.request_id)
             .await
         {
-            Ok(Some(existing)) => resolve(existing, &answer, run_id, now, deps).await,
+            Ok(Some(existing)) => resolve(existing, answer, run_id, now, deps).await,
             Ok(None) => unavailable(
                 &StoreError::Unavailable("the control conflicted but reads as absent".into()),
                 "retry",

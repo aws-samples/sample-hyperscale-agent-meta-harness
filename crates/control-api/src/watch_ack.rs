@@ -2,7 +2,7 @@
 //! of a run, so later watches of the session leave it out. The stage keeps the acknowledgments on the Run item (`watchAcks`), each id once
 //! and at most [`MAX_WATCH_ACKS`] per run, so they survive the reader: a watch that starts later reads them with the run.
 //!
-//! In order: the owner check of every run route (another caller's run, a missing one and an id that is no ULID answer 404 alike, before
+//! In order: the owner check of every run route (a controller of the stage passes it, issue 1396; another caller's run, a missing one and an id that is no ULID answer 404 alike, before
 //! anything else is read); the body (`WatchAckRequest`, strict); a `session` the rule of [`check_watch_session`] refuses is 400 with the
 //! rule and without the name; a `transitionId` that is no ULID is 400; a run whose `watchSession` is
 //! absent or another name is 409 `not-watched`; then one conditional update of the one attribute ([`Store::record_watch_ack`]). The same id
@@ -12,7 +12,7 @@
 use crate::body::parse_body;
 use crate::handler::{
     Blobs, Deps, Execution, Reply, Store, StoreError, V1Request, error, json, not_found, owned,
-    unavailable,
+    unavailable, with_write_line,
 };
 use harness_protocol::common::is_ulid;
 use harness_protocol::session_watch::{
@@ -48,11 +48,24 @@ pub(crate) async fn ack<S: Store, B: Blobs, E: Execution>(
     caller: &str,
     deps: &Deps<S, B, E>,
 ) -> Reply {
-    let run = match owned(&deps.store, run_id, caller).await {
+    let who = deps.caller(caller);
+    let run = match owned(&deps.store, run_id, who).await {
         Ok(Some(run)) => run,
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, "retry"),
     };
+    // Issue 1396: a controller's acknowledgment on another owner's run is one log line under the acting role.
+    let reply = ack_run(req, &run, deps).await;
+    with_write_line(reply, who, "POST /v1/runs/{runId}/watch/ack", &run)
+}
+
+/// [`ack`] once the run is read.
+async fn ack_run<S: Store, B: Blobs, E: Execution>(
+    req: &V1Request,
+    run: &harness_protocol::store::RunItem,
+    deps: &Deps<S, B, E>,
+) -> Reply {
+    let run_id = run.run_id.as_str();
     let body: WatchAckRequest = match parse_body("WatchAckRequest", &req.body) {
         Ok(b) => b,
         Err(reply) => return reply,

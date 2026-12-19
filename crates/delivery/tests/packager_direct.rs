@@ -101,6 +101,7 @@ fn evidence(outcome: DirectOutcome) -> DirectEvidence {
         flow: None,
         engine: None,
         delivery_note: None,
+        placed_attachments: Vec::new(),
     }
 }
 

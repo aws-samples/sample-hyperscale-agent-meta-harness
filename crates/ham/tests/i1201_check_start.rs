@@ -8,7 +8,7 @@
 #[allow(unused_imports)]
 use crate::support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -25,7 +25,7 @@ const FORK_OFF_LIST: &str = "refused: cc:hamh-e2e-cline-fork is not on the allow
 const MODEL: &str = "us.openai.gpt-6.1-sol";
 
 /// A temp HOME with `~/.config/ham/config.toml` naming the fake, and a `credential_process` profile that prints the test stand-ins.
-fn home(fake: &Fake, label: &str) -> PathBuf {
+fn home(fake: &Fake, label: &str) -> support::Scratch {
     let root = support::scratch(label);
     std::fs::create_dir_all(root.join(".config/ham")).unwrap();
     std::fs::write(
@@ -258,4 +258,115 @@ async fn i1201_a_404_of_the_checks_own_answer_is_not_taken_for_a_stage_without_t
     assert!(err.contains("for this caller"), "{}", said(&o));
     assert!(!err.contains("predates"), "{}", said(&o));
     only_the_check_was_posted(&fake, &o);
+}
+
+// ---- issue 1336: a missing base branch ------------------------------------------------------------------------------------------------
+
+/// The query of the check `ham` sent.
+fn check_query(fake: &Fake) -> String {
+    fake.mem
+        .inner
+        .lock()
+        .unwrap()
+        .seen
+        .iter()
+        .find(|s| s.path == "/v1/direct/runs/check")
+        .map(|s| s.query.clone())
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1336_the_check_sends_the_query_word_and_names_a_missing_base_branch() {
+    let fake = Fake::start_with(false).await;
+    fake.mem.allow_repo("cc:hamh-e2e-hamh");
+    fake.mem
+        .inner
+        .lock()
+        .unwrap()
+        .missing_bases
+        .push("hamh-e2e-hamh release/2".into());
+    let root = home(&fake, "i1336-base");
+    let o = ham(
+        &root,
+        &check_args(&["--repo", "cc:hamh-e2e-hamh"], &["--base", "release/2"]),
+    )
+    .await;
+    assert_eq!(check_query(&fake), "baseRef=1", "{}", said(&o));
+    assert_eq!(
+        o.status.code(),
+        Some(1),
+        "a refusal's exit code\n{}",
+        said(&o)
+    );
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(
+        out.lines().next(),
+        Some("cc:hamh-e2e-hamh: refused"),
+        "{}",
+        said(&o)
+    );
+    assert!(
+        out.lines()
+            .any(|l| l == "  baseRef refs/heads/release/2 does not exist in cc:hamh-e2e-hamh"),
+        "{}",
+        said(&o)
+    );
+    assert_eq!(out.lines().last(), Some(LAST_LINE), "{}", said(&o));
+    // No holder hints: a missing base is no allowlist refusal.
+    assert!(
+        !String::from_utf8_lossy(&o.stderr).contains("allowlist"),
+        "{}",
+        said(&o)
+    );
+    only_the_check_was_posted(&fake, &o);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1336_the_json_check_shows_the_rule_base_ref() {
+    let fake = Fake::start_with(false).await;
+    fake.mem.allow_repo("cc:hamh-e2e-hamh");
+    fake.mem
+        .inner
+        .lock()
+        .unwrap()
+        .missing_bases
+        .push("hamh-e2e-hamh release/2".into());
+    let root = home(&fake, "i1336-json");
+    let o = ham(
+        &root,
+        &check_args(
+            &["--repo", "cc:hamh-e2e-hamh"],
+            &["--base", "release/2", "--json"],
+        ),
+    )
+    .await;
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    let v: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&o.stdout).trim()).unwrap();
+    assert_eq!(v["reasons"][0]["rule"], "base-ref", "{v}");
+}
+
+#[test]
+fn i1336_a_base_ref_reason_is_no_allowlist_refusal_and_check_lines_prints_its_sentence() {
+    use harness_protocol::api::v1::{StartCheckReason, StartCheckResponse, StartCheckRule};
+    let answer = StartCheckResponse {
+        target: harness_protocol::target::RunTarget::Repo {
+            repo: "cc:hamh-e2e-hamh".parse().unwrap(),
+        },
+        admissible: false,
+        reasons: vec![StartCheckReason {
+            rule: StartCheckRule::BaseRef,
+            message: "baseRef refs/heads/release/2 does not exist in cc:hamh-e2e-hamh".into(),
+        }],
+        as_repo: None,
+    };
+    assert!(!ham::cli::refused_for_repo(&answer));
+    assert_eq!(
+        ham::cli::check_lines(&answer),
+        vec![
+            "cc:hamh-e2e-hamh: refused".to_string(),
+            "  baseRef refs/heads/release/2 does not exist in cc:hamh-e2e-hamh".to_string(),
+            LAST_LINE.to_string(),
+        ]
+    );
 }
