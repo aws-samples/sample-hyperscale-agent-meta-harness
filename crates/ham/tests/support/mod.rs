@@ -2100,6 +2100,9 @@ pub struct Faults {
     /// Issue 1315: `POST /v1/direct/runs` with a `tags` member is answered as a stage of a release before tags at start: 400 `bad-request` in
     /// the words of `control-api/src/body.rs`, with the column just after the member's name.
     pub predates_start_tags: std::sync::atomic::AtomicBool,
+    /// Issue 1432: `POST /v1/direct/runs` and `POST /v1/direct/runs/check` with an attachment of no byte are answered as a stage before
+    /// protocol 1.91.0: 400 `invalid-attachments` in the words of `AttachmentError::new(Some(<name>), AttachmentProblem::Empty)`.
+    pub predates_empty_attachments: std::sync::atomic::AtomicBool,
     /// Issue 1315: `POST /v1/direct/runs` with a `tags` member is answered as a stage that declared the member before it served it: 422
     /// `tags-not-served` in the words of `harness_protocol::planned::not_served`.
     pub start_tags_not_served: std::sync::atomic::AtomicBool,
@@ -2340,6 +2343,22 @@ impl Fake {
                     "StartDirectRunRequest: the body has a member this API does not know (line 1, column {column})"
                 ),
             );
+        }
+        if method == Method::POST
+            && (v1_path == "/v1/direct/runs" || v1_path == "/v1/direct/runs/check")
+            && self
+                .faults
+                .predates_empty_attachments
+                .load(Ordering::SeqCst)
+            && let Ok(req) =
+                serde_json::from_slice::<harness_protocol::api::v1::StartDirectRunRequest>(&body)
+            && let Some(a) = req.attachments.iter().find(|a| a.size == 0)
+        {
+            let words = harness_protocol::direct::AttachmentError::new(
+                Some(&a.name),
+                harness_protocol::direct::AttachmentProblem::Empty,
+            );
+            return api_error(400, "invalid-attachments", &words.to_string());
         }
         if method == Method::POST
             && v1_path == "/v1/direct/runs"

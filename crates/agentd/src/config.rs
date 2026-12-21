@@ -89,6 +89,10 @@ pub struct DirectConfig {
     pub failover: bool,
     /// `AGENTD_DIRECT_FAILOVER_RETRIES` (default 1, at most 3): resumes on a fallback route after a transient failure.
     pub failover_retries: u32,
+    /// `AGENTD_DIRECT_SPENT_RETRIES`: resumes in all on a route whose engine already sent the failed request 2 or more
+    /// times itself (ACP `data.attempts`), while the run has another usable route; the route's own budget bounds it, so 3 keeps the counts
+    /// of before. A value that is no whole number is the default.
+    pub spent_retries: u32,
     /// `AGENTD_DIRECT_FAILOVER_DWELL_S` (default 120): how long after the model failed it may be tried again.
     pub failover_dwell: Duration,
     /// `AGENTD_DIRECT_FAILOVER_WAIT_S` (default 30): the first wait with every route down; it grows by half each time.
@@ -150,10 +154,20 @@ pub struct DirectConfig {
     /// user's text in the first prompt of a run's first session that names the file where the harness keeps the request
     /// (`direct::kept_request::first_prompt_line`). The file and its engine variable do not depend on it.
     pub task_line: bool,
+    /// `AGENTD_BASE_TESTS`: the base leg of the clean-checkout
+    /// test report (`direct::report::base`), which runs the report's test plan on the run's base commit while the engine works and names what
+    /// already fails there in the first prompt. The report's own switches (`AGENTD_REPORT_TESTS`, the request's `reportTests: false`) turn
+    /// both legs off; this one turns only the base leg off.
+    pub base_tests: bool,
     /// `AGENTD_DIRECT_TEST_EXTRA_LINE` (default on; `0`, `off`, `false` or `no` switch it off for every run; issue 1275): the line before the
     /// user's text in the first prompt of every session that names a declared Python test extra the session's `python3` lacks and the command
     /// that installs it (`direct::test_extra::first_prompt_line`). Off, no check runs and the first prompt is as before.
     pub test_extra_line: bool,
+    /// `AGENTD_DIRECT_TEST_COMMAND_LINE` (default on; `0`, `off`, `false` or `no` switch it off for every run; issue 1441): the texts that
+    /// name the run's own test command file where the harness keeps it (`direct::kept_test_command`): the paragraph before the user's text
+    /// in the first prompt of every session, the sentence of a fresh session's prompt and the sentence after a compaction. The file and its
+    /// engine variable do not depend on it.
+    pub test_command_line: bool,
     /// `AGENTD_DIRECT_REVIEW_GUARD_S` (default 1200, 60 to 28800): the least time a run must have left for the review round to start. The
     /// request's `review.guardS` replaces it. A value outside the range, or one that is not a whole number, is the default.
     pub review_guard: Duration,
@@ -313,6 +327,9 @@ impl DirectConfig {
             failover_retries: get("AGENTD_DIRECT_FAILOVER_RETRIES")
                 .and_then(|v| v.trim().parse::<u32>().ok())
                 .map_or(1, |n| n.min(3)),
+            spent_retries: get("AGENTD_DIRECT_SPENT_RETRIES")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(crate::direct::failover::DEFAULT_SPENT_RETRIES),
             failover_dwell: secs("AGENTD_DIRECT_FAILOVER_DWELL_S", 120),
             failover_wait: secs("AGENTD_DIRECT_FAILOVER_WAIT_S", 30),
             failover_wait_cap: secs("AGENTD_DIRECT_FAILOVER_WAIT_CAP_S", 300),
@@ -380,7 +397,9 @@ impl DirectConfig {
             marker_owner: crate::direct::marker::TRUSTED_OWNER,
             review_round: on("AGENTD_DIRECT_REVIEW_ROUND"),
             task_line: on("AGENTD_DIRECT_TASK_LINE"),
+            base_tests: on("AGENTD_BASE_TESTS"),
             test_extra_line: on("AGENTD_DIRECT_TEST_EXTRA_LINE"),
+            test_command_line: on("AGENTD_DIRECT_TEST_COMMAND_LINE"),
             review_guard: Duration::from_secs(
                 get("AGENTD_DIRECT_REVIEW_GUARD_S")
                     .and_then(|v| v.trim().parse::<u32>().ok())

@@ -1145,6 +1145,32 @@ pub fn new_session_prompt_for(
     context: &Path,
     engine: &str,
 ) -> String {
+    new_session_prompt_with(
+        task,
+        why,
+        d,
+        user_text,
+        analyzer_notes,
+        context,
+        engine,
+        None,
+    )
+}
+
+/// [`new_session_prompt_for`] with the run's kept test command file (issue 1441, `kept_test_command.rs`): `Some` ends the tail with
+/// [`crate::direct::kept_test_command::fresh_session_sentence`], inside the prompt's budget; `None` is [`new_session_prompt_for`], byte for
+/// byte.
+#[allow(clippy::too_many_arguments)]
+pub fn new_session_prompt_with(
+    task: &str,
+    why: &StopWhy,
+    d: &Digest,
+    user_text: Option<&str>,
+    analyzer_notes: Option<&str>,
+    context: &Path,
+    engine: &str,
+    test_command: Option<&Path>,
+) -> String {
     let task_text = clean_message(task);
     let mut stopped = format!("{}. {}", why.title, why.explain.trim());
     if let Some(o) = &why.stop_outcome {
@@ -1187,11 +1213,18 @@ pub fn new_session_prompt_for(
         .unwrap_or_default();
     let notes_file = context.join(format!("fresh-session-{}.md", why.session));
     let task_file = context.join("task.md");
-    let tail = format!(
+    let mut tail = format!(
         "The full notes are in {} and the full task in {} (outside the repository; read them if you can).\n",
         notes_file.display(),
         task_file.display()
     );
+    // Issue 1441: the run's own test command file, named for a session that starts without the earlier conversation.
+    if let Some(path) = test_command {
+        tail.push_str(&crate::direct::kept_test_command::fresh_session_sentence(
+            path,
+        ));
+        tail.push('\n');
+    }
     let opening = new_session_opening(engine);
     // What the user said to the run after the task, delivered in an earlier session. The user's words, so they come straight after
     // the task and before anything the harness says; the block is bounded where it is kept (`messages::earlier`).

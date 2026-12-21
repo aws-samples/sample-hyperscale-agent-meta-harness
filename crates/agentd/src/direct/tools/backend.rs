@@ -7,13 +7,17 @@
 //!   server's grace (500 ms). A backend that does not is aborted after the grace, so every process it starts must also die when its future is
 //!   dropped (`kill_on_drop`, or a [`GroupGuard`] that is disarmed once the child has been waited for).
 //! - Its failure text is a template: a fixed phrase or a name taken from the tool's own schema, never a value the caller sent, a path, a parser
-//!   message, a panic payload or the text of another process. The server puts the failure word in front, and the text reaches the model.
+//!   message, a panic payload or the text of another process (the web tools of `web.rs` excepted: `result.rs` says what they carry). The
+//!   server puts the failure word in front, and the text reaches the model.
 //! - It does not log the input or the output. The server logs the tool, the result word, the time and the size.
 
 use crate::BoxFuture;
 use crate::direct::tools::stats::Counters;
 use crate::engine::LaunchSpec;
-use harness_protocol::tools::{CodeSearchInput, ToolInputError, ToolName};
+use harness_protocol::tools::{
+    CodeSearchInput, JobWaitInput, RepoDownloadInput, ToolInputError, ToolName, WebFetchInput,
+    WebSearchInput,
+};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -228,6 +232,10 @@ pub trait ToolBackend: Send + Sync {
 pub fn validate_input(tool: ToolName, arguments: &Value) -> Result<(), ToolInputError> {
     match tool {
         ToolName::CodeSearch => CodeSearchInput::from_arguments(arguments).map(|_| ()),
+        ToolName::WebSearch => WebSearchInput::from_arguments(arguments).map(|_| ()),
+        ToolName::WebFetch => WebFetchInput::from_arguments(arguments).map(|_| ()),
+        ToolName::RepoDownload => RepoDownloadInput::from_arguments(arguments).map(|_| ()),
+        ToolName::JobWait => JobWaitInput::from_arguments(arguments).map(|_| ()),
     }
 }
 

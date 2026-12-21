@@ -38,6 +38,8 @@ pub mod output;
 pub mod pull;
 pub mod push;
 pub mod report;
+/// Issue 1349: `ham review <runId>` and `ham review <runId> --findings`, the calls of a review group.
+pub mod review_group;
 /// Issue 763: `ham risk record` and `ham risk calibration`.
 pub mod risk_cmd;
 pub mod rules_cmd;

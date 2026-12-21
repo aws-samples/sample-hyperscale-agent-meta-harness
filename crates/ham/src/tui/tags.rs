@@ -1,16 +1,20 @@
 //! The tag explorer and the `/tag` word. A child module of `app`, so it reads the app's private state.
 //!
 //! **The explorer.** `t` on the Runs list opens an overlay that takes the whole frame and every key. It is built from the rows the screen already
-//! holds (`ham_core::tagexplore`): the table of tags with the number of held runs that hold each, the picks (AND), the find line, and the counts
-//! of the picks. `Space` picks the tag under the cursor, `/` opens the find line, `Enter` applies the picks to the Runs list (with no pick, the
-//! tag under the cursor), `d` removes the tag under the cursor from every held run after a `y/n` question, `r` reads every page of the list, `Esc` and
-//! `t` clear the find and then close the overlay without applying. Nothing is kept on disk and no screen, scenario or key row was added.
+//! holds (`ham_core::tagexplore`): the table of tags with the number of held runs that hold each, the query,
+//! the find line, and the counts of the query. `Space` picks the tag under the cursor (`+`), `x` excludes it (`-`), `o` turns
+//! the picks from all of them to any of them and back, `s` cycles the order of the other rows (runs, newest, name), `h` hides the other tags
+//! used once, `/` opens the find line (where every letter is text), `Enter` applies the whole query to the Runs list (with no pick and no
+//! exclusion, the tag under the cursor), `d` removes the tag under the cursor from every held run after a `y/n` question, `r` reads every page
+//! of the list, `Esc` and `t` clear the find and then close the overlay without applying. The order and the hiding last for the session in
+//! memory. Nothing is kept on disk and no screen, scenario or key row was added.
 //!
 //! * **Counts cover the held rows.** The box title says whether the list was read in full (`all 212 runs loaded at 14:05`) or only its newest page
 //!   (`newest 100 runs only - r loads all`). A timer read that leaves a gap (a newest page with a next token that shares no run with the held list)
 //!   takes the claim back, and `d` is refused until a full read has been applied.
 //! * **Rows change under the overlay.** The 5 s timer lays new tags into the held rows; the index is built again only when a row changed (a
-//!   10,000-row build costs up to 200 ms), the cursor stays on its tag text, or goes to the nearest row when that tag is gone. The picks stay.
+//!   10,000-row build costs up to 200 ms), the cursor stays on its tag text, or goes to the row at its old position when that tag is no longer
+//!   shown (gone, hidden as used once, cut by the find). The query stays, absent tags included.
 //! * **Remove everywhere** sends the held runs that hold the tag in batches of 40 (`Effect::EditTags`, one effect for all batches, run one after
 //!   the other; a failed request stops the rest). A run counts as changed when its answer is `ok` or `unchanged` and its tags no longer hold the
 //!   tag; the held rows take the tags the answers carry. An answer that lands while a timer read is out would be overwritten by that older read, so
@@ -29,7 +33,7 @@ use ham_core::runtag::edit::{TagState, TagWords, apply_edit, parse_tag_words};
 use ham_core::runtag::wire::{
     EditStatus, MAX_EDITS, TagEdit, TagEditRequest, TagEditResponse, TagEditResult,
 };
-use ham_core::tagexplore::{self, Held, TagIndex, View};
+use ham_core::tagexplore::{self, Held, Shape, Table, TagIndex, TagQuery, View};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -88,7 +92,10 @@ pub(crate) struct TagExplorer {
     editing: bool,
     cursor: usize,
     cursor_tag: Option<String>,
-    picks: Vec<String>,
+    /// Picks, exclusions and the mode; Enter gives it to the Runs list.
+    query: TagQuery,
+    /// The sort order and the hiding of tags used once: kept for the session, never written (invariant 5).
+    shape: Shape,
     index: TagIndex,
     /// A hash of the rows the index was built from.
     fingerprint: u64,
@@ -104,6 +111,14 @@ pub(crate) struct TagExplorer {
     /// The tags of the runs an answer changed while a timer read was out, laid over that read when it arrives.
     pinned: HashMap<String, Vec<String>>,
     confirm: Option<Confirm>,
+    /// Issue 569 (`tags.meaning_search`): the explorer reads the caller's tag synonyms on open and on `r`.
+    meaning_on: bool,
+    /// The number of the newest read of the synonyms that was asked; an answer of any other is dropped.
+    synonym_load: u64,
+    /// The synonyms of the last read that arrived whole, by the comparison key of the tag; empty is label-only matching.
+    synonyms: tagexplore::Synonyms,
+    /// Why the last read of the synonyms failed: shown on the note while the find line holds text.
+    synonym_failure: Option<crate::api::SynonymsFailure>,
 }
 
 /// An index entry that holds nothing but the tags the answer of the edit route gave.
@@ -190,13 +205,103 @@ impl App {
         self.now.map(utc_rfc3339).unwrap_or_default()
     }
 
-    fn tags_view(&self) -> View {
-        self.tags
-            .index
-            .view(&self.tags.picks, &self.tags.find, &self.tags_now())
+    fn tags_table(&self) -> Table {
+        self.tags.index.table_with(
+            &self.tags.query,
+            self.tags.shape,
+            &self.tags.find,
+            &self.tags_now(),
+            &self.tags.synonyms,
+        )
     }
 
-    /// Puts the cursor back on its tag after the rows changed; when the tag is gone it goes to the nearest row (or the first, `reset`).
+    // ---- search by meaning ------------------------------------------------------------------------------------------------
+
+    /// `tags.meaning_search`: off drops the synonyms held, so the find line matches the tag text only at once.
+    pub(crate) fn tags_set_meaning_search(&mut self, on: bool) {
+        self.tags.meaning_on = on;
+        if !on {
+            self.tags.synonyms.clear();
+            self.tags.synonym_failure = None;
+            self.tags.synonym_load = self.tags.synonym_load.wrapping_add(1);
+        }
+    }
+
+    /// A read of the synonyms, when the setting is on: the effect, numbered so only the newest read counts. Until it arrives the explorer
+    /// matches with the synonyms it holds (none after the first open).
+    fn tags_load_synonyms(&mut self) -> Option<Effect> {
+        if !self.tags.meaning_on {
+            return None;
+        }
+        self.tags.synonym_load = self.tags.synonym_load.wrapping_add(1);
+        Some(Effect::LoadTagSynonyms {
+            load: self.tags.synonym_load,
+        })
+    }
+
+    /// The answer of a read of the synonyms. Only the newest read asked counts (an older open or a read of another stage is dropped). A
+    /// whole read is swapped in, keyed by the comparison key of each tag; a failed one leaves label-only matching and says why.
+    pub(crate) fn tags_synonyms_read(
+        &mut self,
+        load: u64,
+        result: Result<Vec<(String, Vec<String>)>, crate::api::SynonymsFailure>,
+    ) {
+        if load != self.tags.synonym_load || !self.tags.meaning_on {
+            return;
+        }
+        match result {
+            Ok(entries) => {
+                self.tags.synonyms = entries
+                    .into_iter()
+                    .map(|(tag, phrases)| (ham_core::runtag::grammar::key_of(&tag), phrases))
+                    .collect();
+                self.tags.synonym_failure = None;
+            }
+            Err(failure) => {
+                self.tags.synonyms.clear();
+                self.tags.synonym_failure = Some(failure);
+            }
+        }
+        if self.tags.open {
+            self.tags_resync(false);
+        }
+    }
+
+    /// Issue 569, review finding 1: a read that some backends served. Their merged synonyms are swapped in, as a whole read's are, and
+    /// the note says which backends gave none while the find line holds text.
+    pub(crate) fn tags_synonyms_partial(
+        &mut self,
+        load: u64,
+        entries: Vec<(String, Vec<String>)>,
+        partial: crate::api::SynonymsFailure,
+    ) {
+        if load != self.tags.synonym_load || !self.tags.meaning_on {
+            return;
+        }
+        self.tags.synonyms = entries
+            .into_iter()
+            .map(|(tag, phrases)| (ham_core::runtag::grammar::key_of(&tag), phrases))
+            .collect();
+        self.tags.synonym_failure = Some(partial);
+        if self.tags.open {
+            self.tags_resync(false);
+        }
+    }
+
+    /// The synonyms of a held tag, as the find line reads them.
+    fn tags_synonyms_of(&self, tag: &str) -> &[String] {
+        self.tags
+            .synonyms
+            .get(&ham_core::runtag::grammar::key_of(tag))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn tags_view(&self) -> View {
+        self.tags_table().view
+    }
+
+    /// Puts the cursor back on its tag after the rows changed; when the tag is not shown (gone, hidden or cut by the find) it goes to the
+    /// row at its old position, kept inside the table (or the first, `reset`), and to no row when the table is empty.
     fn tags_resync(&mut self, reset: bool) {
         let view = self.tags_view();
         if view.rows.is_empty() {
@@ -301,12 +406,12 @@ impl App {
         self.tags.editing = false;
         self.tags.ask = None;
         self.tags.note = None;
-        self.tags.picks = self.runs_filter.tags().to_vec();
+        self.tags.query = self.runs_filter.query().clone();
         self.tags_rebuild(true);
         self.tags.cursor = 0;
         self.tags.cursor_tag = None;
         self.tags_resync(true);
-        vec![]
+        self.tags_load_synonyms().into_iter().collect()
     }
 
     pub(crate) fn tags_close(&mut self) {
@@ -317,16 +422,20 @@ impl App {
         self.tags.note = None;
     }
 
-    /// `Enter`: the Runs list narrows to the picks (with no pick, to the tag under the cursor) and the overlay closes.
+    /// `Enter`: the Runs list takes the whole query (picks, exclusions and the mode), even when no row is shown, and the overlay closes. With
+    /// no pick and no exclusion it takes the tag under the cursor as a pick, and with no cursor row it changes nothing.
     pub(crate) fn tags_apply(&mut self) {
-        let picks = if self.tags.picks.is_empty() {
-            self.tags.cursor_tag.clone().into_iter().collect()
+        let query = if self.tags.query.is_empty() {
+            self.tags
+                .cursor_tag
+                .clone()
+                .map(|t| TagQuery::picks_only(vec![t]))
         } else {
-            self.tags.picks.clone()
+            Some(self.tags.query.clone())
         };
         self.tags_close();
-        if !picks.is_empty() {
-            self.change_runs_filter(|f| f.set_tags(picks));
+        if let Some(query) = query {
+            self.change_runs_filter(|f| f.set_query(query));
         }
     }
 
@@ -359,15 +468,21 @@ impl App {
         self.tags_move(isize::try_from(lines.signum()).unwrap_or(0));
     }
 
+    /// `Space`: a `+` row drops its pick; any other row is picked, and an exclusion of its tag goes.
     fn tags_toggle_pick(&mut self) {
         let Some(tag) = self.tags.cursor_tag.clone() else {
             return;
         };
-        if let Some(at) = self.tags.picks.iter().position(|p| p == &tag) {
-            self.tags.picks.remove(at);
-        } else {
-            self.tags.picks.push(tag);
-        }
+        self.tags.query.toggle_pick(&tag);
+        self.tags_resync(false);
+    }
+
+    /// `x`: a `-` row drops its exclusion; any other row is excluded, and a pick of its tag goes.
+    fn tags_toggle_exclusion(&mut self) {
+        let Some(tag) = self.tags.cursor_tag.clone() else {
+            return;
+        };
+        self.tags.query.toggle_exclusion(&tag);
         self.tags_resync(false);
     }
 
@@ -405,6 +520,19 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') if plain => self.tags_move(-1),
             KeyCode::Down | KeyCode::Char('j') if plain => self.tags_move(1),
             KeyCode::Char(' ') if plain => self.tags_toggle_pick(),
+            KeyCode::Char('x') if plain => self.tags_toggle_exclusion(),
+            KeyCode::Char('o') if plain => {
+                self.tags.query.toggle_mode();
+                self.tags_resync(false);
+            }
+            KeyCode::Char('s') if plain => {
+                self.tags.shape.sort = self.tags.shape.sort.next();
+                self.tags_resync(false);
+            }
+            KeyCode::Char('h') if plain => {
+                self.tags.shape.hide_once = !self.tags.shape.hide_once;
+                self.tags_resync(false);
+            }
             KeyCode::Char('/') if plain => self.tags.editing = true,
             KeyCode::Enter => self.tags_apply(),
             KeyCode::Char('d') if plain => self.tags_remove_start(),
@@ -412,7 +540,10 @@ impl App {
                 if self.tags.sent.is_some() {
                     self.tags.note = Some("wait for the removal that is running".to_string());
                 } else {
-                    return vec![Effect::LoadRuns];
+                    // Issue 569: `r` reads the synonyms again too; the list timer never does.
+                    let mut effects = vec![Effect::LoadRuns];
+                    effects.extend(self.tags_load_synonyms());
+                    return effects;
                 }
             }
             _ => {}
@@ -589,13 +720,13 @@ impl App {
             }
         }
         self.tags_take(updates);
-        // A picked tag that no held run holds any more would leave the Runs list empty with nothing to show why.
+        // A picked or excluded tag that no held run holds any more would narrow the Runs list with nothing to show why.
         if !self
             .tags_held()
             .iter()
             .any(|h| h.tags.iter().any(|t| t == tag))
         {
-            self.tags.picks.retain(|p| p != tag);
+            self.tags.query.forget(tag);
             self.tags_resync(false);
         }
         let shown = sanitize_line(tag);
@@ -839,7 +970,8 @@ impl App {
                 .style(Style::default().add_modifier(Modifier::BOLD)),
             split.title_over(title),
         );
-        let view = self.tags_view();
+        let table = self.tags_table();
+        let view = &table.view;
         let snapshot = match &self.tags.loaded {
             Some(at) => format!(
                 "all {} {} loaded at {at}",
@@ -865,9 +997,9 @@ impl App {
             map.push(body, Target::Scroll(TAGS_PANE), "\u{2191}\u{2193}");
         }
         if inner.width > 0 && inner.height > 0 {
-            self.draw_tags_table(f, inner, &view);
+            self.draw_tags_table(f, inner, view);
         }
-        let note_text = self.tags_note(&view);
+        let note_text = self.tags_note(&table);
         f.render_widget(
             Paragraph::new(clip(&note_text, usize::from(note.width))),
             note,
@@ -878,14 +1010,14 @@ impl App {
             let col = u16::try_from(Span::raw(text).width()).unwrap_or(u16::MAX);
             f.set_cursor_position((help.x + col.min(help.width.saturating_sub(1)), help.y));
         } else {
-            let line = self.tags_help(&view);
+            let line = self.tags_help(view, usize::from(help.width));
             f.render_widget(Paragraph::new(clip(&line, usize::from(help.width))), help);
             self.push_chips(&line, help);
         }
     }
 
-    /// The line under the table: the question, a one-key answer, or the counts of the picks.
-    fn tags_note(&self, view: &View) -> String {
+    /// The line under the table: the question, a one-key answer, or the counts of the query with its mode, order and hiding.
+    fn tags_note(&self, table: &Table) -> String {
         if let Some(ask) = &self.tags.ask {
             return format!(
                 "Remove {} from {} {}? y/n",
@@ -897,22 +1029,55 @@ impl App {
         if let Some(note) = &self.tags.note {
             return sanitize_line(note);
         }
-        let mut text = tagexplore::note_text(view, &self.tags.picks);
+        let mut text = tagexplore::query_note(table, &self.tags.query);
         if !self.tags.find.trim().is_empty() {
             text.push_str(&format!(
                 " \u{b7} find \"{}\"",
                 sanitize_line(&self.tags.find)
             ));
+            // Issue 569: a read of the synonyms that failed says why, after the counts (the find matches the tag text only). A read that some
+            // backends served names the others and still says which synonym the cursor's row matched.
+            let partial = matches!(
+                self.tags.synonym_failure,
+                Some(crate::api::SynonymsFailure::Partial(_))
+            );
+            if let Some(failure) = &self.tags.synonym_failure {
+                text.push_str(&format!(" \u{b7} {}", sanitize_line(&failure.words())));
+            }
+            // The cursor's row passes the find only through a synonym: the note says which.
+            if (partial || self.tags.synonym_failure.is_none())
+                && let Some(tag) = &self.tags.cursor_tag
+                && let Some(synonym) =
+                    tagexplore::matched_by_meaning(tag, self.tags_synonyms_of(tag), &self.tags.find)
+            {
+                text.push_str(&format!(
+                    " \u{b7} matched by meaning: {}",
+                    sanitize_line(&synonym)
+                ));
+            }
         }
         text
     }
 
-    /// The key line under the note.
-    fn tags_help(&self, view: &View) -> String {
+    /// The key line under the note, `width` cells wide: the Esc item is kept first and whole, and whole items with their separators are cut
+    /// from the right of the others until the line fits.
+    fn tags_help(&self, view: &View, width: usize) -> String {
+        const KEYS: [&str; 9] = [
+            "Space pick",
+            "x not",
+            "Enter show runs",
+            "/ find",
+            "d remove",
+            "r reload",
+            "o any",
+            "s sort",
+            "h once",
+        ];
+        const SEP: &str = " \u{b7} ";
         if self.tags.ask.is_some() {
             return "y remove \u{b7} n cancel".to_string();
         }
-        if view.rows.is_empty() && self.tags.find.trim().is_empty() && self.tags.picks.is_empty() {
+        if view.rows.is_empty() && self.tags.find.trim().is_empty() && self.tags.query.is_empty() {
             return "Esc back".to_string();
         }
         let last = if self.tags.find.trim().is_empty() {
@@ -920,12 +1085,23 @@ impl App {
         } else {
             "Esc clears the find"
         };
-        format!(
-            "Space pick \u{b7} Enter show runs \u{b7} / find \u{b7} d remove \u{b7} r reload \u{b7} {last}"
-        )
+        let cells = |text: &str| Span::raw(text).width();
+        let mut room = width.saturating_sub(cells(last));
+        let mut kept: Vec<&str> = Vec::new();
+        for key in KEYS {
+            let need = cells(key) + cells(SEP);
+            if need > room {
+                break;
+            }
+            room -= need;
+            kept.push(key);
+        }
+        kept.push(last);
+        kept.join(SEP)
     }
 
-    /// The header and the rows of the table in `inner` (the box without its border), the cursor row marked and the pick marks.
+    /// The header and the rows of the table in `inner` (the box without its border), the cursor row marked and the marks of the query: `+`
+    /// for a pick, `-` for an exclusion.
     fn draw_tags_table(&self, f: &mut Frame, inner: Rect, view: &View) {
         let width = usize::from(inner.width);
         let show_last = f.area().width >= LAST_FROM;
@@ -969,12 +1145,14 @@ impl App {
         let mut map = self.hits.borrow_mut();
         for (i, row) in view.rows.iter().enumerate().skip(skip).take(capacity) {
             let at_cursor = i == self.tags.cursor;
-            let picked = self.tags.picks.iter().any(|p| p == &row.tag);
-            let prefix = format!(
-                "{}{} ",
-                if at_cursor { "\u{25b6}" } else { " " },
-                if picked { "+" } else { " " }
-            );
+            let mark = if self.tags.query.is_picked(&row.tag) {
+                "+"
+            } else if self.tags.query.is_excluded(&row.tag) {
+                "-"
+            } else {
+                " "
+            };
+            let prefix = format!("{}{mark} ", if at_cursor { "\u{25b6}" } else { " " });
             let text = line_of(&prefix, &row.tag, &row.runs.to_string(), &row.last);
             let style = if at_cursor { bold } else { Style::default() };
             lines.push(Line::styled(text, style));
@@ -996,10 +1174,18 @@ impl App {
         f.render_widget(Paragraph::new(lines), inner);
     }
 
-    /// What the table says when it has no row: no tag anywhere (design 9.3), or no tag that the find line lets through.
+    /// What the table says when it has no row: every tag hidden as used once, no tag anywhere (design 9.3), or no tag that the find line lets
+    /// through.
     fn tags_empty_lines(&self, width: usize) -> Vec<Line<'static>> {
         let say = |text: &str| Line::from(clip(&format!("{}{text}", " ".repeat(PREFIX)), width));
-        if self.tags.picks.is_empty() && self.tags.find.trim().is_empty() {
+        let unsigned = self.tags.query.is_empty() && self.tags.find.trim().is_empty();
+        if unsigned && self.tags.shape.hide_once && self.tags_table().hidden > 0 {
+            return vec![
+                Line::from(""),
+                say("Every tag here is used once and hidden: h shows them."),
+            ];
+        }
+        if unsigned {
             vec![
                 Line::from(""),
                 say("No tags yet."),

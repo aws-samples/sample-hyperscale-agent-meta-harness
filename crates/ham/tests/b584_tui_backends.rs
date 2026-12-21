@@ -156,6 +156,7 @@ fn b584_a_client_with_one_backend_shows_no_column_no_banner_and_no_box() {
 #[test]
 fn b584_the_composer_tabs_through_the_backend_box_and_the_arrows_pick_a_backend() {
     let mut app = app(None);
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(app.screen(), Screen::Composer);
     let text = screen(&app, 150, 50);

@@ -6,6 +6,64 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.76] - 2026-12-21
+
+### Added
+
+- `latest` (any letter case) is a reserved model name that `--model`, `HAMH_MODEL` and `default_model` take, not a row in the model list. At each start, `ham` resolves it to the default model of the run's engine and names the concrete model id in the request. A typed `--model latest` beats `HAMH_MODEL` and `default_model` in the shell and the terminal app; `run.allowed_models` and `ham say --model` do not take `latest`.
+
+- `ham review <runId>` starts a group of reviews for a delivered run, one lane per `## <name>` section of the built-in four-question spec or of `--spec FILE`, where a `## skeptic` section replaces the skeptics' question instead. Repeating the command starts a skeptic for each delivered review that has no skeptic yet. The terminal app's `/review <runId>` shows a preview first, and a second Enter runs `ham review`. `ham review <runId> --findings` starts nothing, lists findings with quotation checks and verdicts, and exits 1 with `INCOMPLETE` and the reasons if the group is incomplete; `ham review` takes `--json` with and without `--findings`.
+
+- The tag explorer on Runs (`t`) filters by all picked tags by default; `o` switches between all and any, `x` excludes a tag, and Enter applies the query to Runs. `s` cycles the other tags through run count, newest run and name, and `h` hides or shows tags used once without hiding picks or exclusions.
+
+- The tag explorer matches tag synonyms only on a stage that stores them, reading them through `GET /v1/tags/synonyms` when it opens and on `r`. No stage stores synonyms yet, so for now the find line matches tag text. `tags.meaning_search` is on by default; `ham config set tags.meaning_search off` keeps text-only search.
+
+- Every worker image family includes `lsof` and the `openssl` command.
+
+- The tool layer offers `web_search`, `web_fetch`, `repo_download` and `job_wait` alongside `code_search` when research is on for the run. The web tools use the same research service as `ham-research`; fetched pages and repositories go into the run's context folder. `research.enabled = false` leaves out the web tools, the worker setting `AGENTD_TOOLS_DISABLE` leaves out single tools by name, and the stage setting `HAMH_TOOLS_MODE` turns the whole layer on or off (off by default).
+
+- `--test-command <file>` keeps the file byte for byte as `test-command` outside the work tree in each session; `HAMH_TEST_COMMAND_FILE` names it and `.ham/test-command` stays unchanged. The session prompts name the file so the engine can run the same commands as the report; `AGENTD_DIRECT_TEST_COMMAND_LINE=off` turns off those notices but keeps the file and variable.
+
+- With the clean-checkout test report on, a session with a base commit starts a low-priority test run on a clean checkout of that commit while the engine works. A repository whose Compose file declares a database or a broker gets no base run. The first prompt names `base-tests/report.md` under `HAMH_ENGINE_CONFIG_ROOT`, where the engine can see which tests already fail; the base results do not change delivery or the report on the delivered head. `AGENTD_BASE_TESTS=off` turns off only the base leg, and `ham config set report_tests off` turns off both.
+
+### Changed
+
+- The New run screen opens on the prompt by default, with a line naming the engine, model and target. Tab shows the full form without changing your text or settings; `ham config set ui.new_run_layout form` opens on the form next time, and `prompt` restores the default.
+
+- The default rules from `ham rules init` ask the engine to use `ham__code_search` or `ham_code_search` for file contents when listed. They ask it to use `rg` otherwise, for multiline patterns, for files over 2 MiB, or when the tool cuts its results short and more matches are needed.
+
+- On a disk with room, before the engine starts, the session checks only the checksums of a kept pack, its index and its reverse index if present, without running Git or limiting pack size. A failed check removes the pack and logs why; a check that takes more than 60 seconds is given up, and no pack is written again in that private repository.
+
+- Failover uses equal jitter: retry and outage pauses are random waits between half and all of their scheduled length, with a 5-second floor for outage waits and a provider retry-after floor capped at 120 seconds for retries. After a transient failure, a route the engine already tried at least twice gets no resume by default while another usable route remains. `AGENTD_DIRECT_SPENT_RETRIES` can allow resumes up to the route's usual budget; without another usable route, that budget is unchanged.
+
+- A stopped goal loop sends the open numbered checks from the goal card on its first continue after an aborted round, when the card has checks, and that continue does not count toward the limit. After `AGENTD_GOAL_KICKS_MAX` continues without a file change (0 to 5, default 2), the loop sends the numbered checks or repeats the goal instead of ending the run; 0 sends them at the first stop. The run's events name the cause of each aborted round when known.
+
+- The package proxy log adds the requested path after the package prefix to the 404 line of every routed package request, for example npm, PyPI or Go: `agentd: pkgproxy <kind> 404 <bytes> <ms> <path>`. The path does not include a query.
+
+- The lifecycle pack is 1.33.0. `lifecycle-research` asks for 2 or 3 comparable projects in an empty or harness-only checkout when research is on, a check of what would make the chosen option wrong, and a small runtime probe when the decision depends on behavior the session can safely test. `lifecycle-loop` keeps the supplied goal order; otherwise it puts the failing reproduction first for a fix or the thinnest working path first for a new build with several parts.
+
+- In the lifecycle self-check, LC-7 notes a missing root `README.md` or one that gives no run command rather than failing on it when a goal check limits changed paths, leaves the file out, and the run leaves it untouched. LC-4 does not count deleted fixture data or a test file moved under the same name as a deleted test.
+
+- Forward event reads stop at a gap in a shard's sequence numbers. For workers that handle the refusal, an event batch with a new event at or below the shard's stored tail and no already stored event gets HTTP 409 `event-behind-shard`; the worker assigns new event IDs and retries, and questions remain answerable.
+
+- While every try at a repeatable command-line call fails to resolve the stage address, the call keeps trying for up to `api_endpoint_lookup_wait_seconds` seconds counted from the first try, with no fewer than its usual tries. The setting ranges from 0 seconds to one hour, default 120 seconds. Setting it to 0 keeps the usual five tries, as does the terminal app regardless of the setting. The final error gives the lookup count and the elapsed time after repeated lookup failures.
+
+- The end commit leaves out untracked files that match the root `.hamignore` at the run's base, using `.gitignore` syntax; tracked or staged files and the run's records stay. The files left out stay in the saved end copy, and the run card names the first file and the count. A session without saved copies leaves nothing out, and if the end copy cannot be saved the harness tries to commit the files after all.
+
+- When no test command is named for a workspace with two or more members, the test report adds a whole-workspace `cargo test` and marks it `NOT RUN` by default, without starting it or counting it as a failure. Explicit commands in `.ham/test-command` or `--test-command <file>` still run; `AGENTD_REPORT_GUESS_WORKSPACE=on` restores the guess.
+
+- When the goal loop quotes your messages, it asks for one line per message in the engine's final reply. At the end, the run screen names messages with no answer line and messages the engine says it did not act on, without changing the outcome; a line before the review round counts if the final reply has none for that message. `AGENTD_GOAL_MESSAGE_ANSWERS=off` turns off the request and notices, and a cancel or session deadline produces no such notices.
+
+- In `auto` mode (the default), `scripts/node.sh` runs `node`, `npm`, `npx` and `pnpm` on the machine when its Node and `pnpm` versions match `host_node` and `pnpm` in `tools.lock`, and in the container otherwise. `NODE_SH_MODE` also takes `container` to always use the container or `direct` to use the machine and exit 1 when the versions differ; `cdk` always runs in the container.
+
+### Fixed
+
+- A blocked reason shows each AgentCore error message once without the SDK debug text, which stays in the log. Replies without an error code, and unrecognized throttle or server error replies, include the HTTP status, such as `(HTTP 429)`.
+
+- If every start of a run fails before its session is invoked and the run then reaches its time or session limit, the run ends blocked with `stopped_setup_failed` and says the engine did not start, rather than reporting a lost session. The reason names the limit reached and why the last start did not run.
+
+- `--attach` accepts a zero-byte file and places it as an empty file, which `INDEX.md` marks as empty. If an older stage refuses it, `ham` reports `empty-attachments-needs-update` and does not retry without the file.
+
 ## [5.75] - 2026-12-19
 
 ### Added

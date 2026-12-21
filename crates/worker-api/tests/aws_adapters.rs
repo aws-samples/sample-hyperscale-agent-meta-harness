@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
+use crate::i309_support::{Fake, Hook};
 use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
 use aws_smithy_types::body::SdkBody;
 use harness_protocol::api::internal::PendingControl;
@@ -150,170 +151,215 @@ fn envelope(i: u32) -> Envelope {
     }
 }
 
-/// The ids of the events a replay client recorded, one per request, in the order the requests were sent: every request is a
-/// `BatchWriteItem` of exactly one put. (worker-api's role holds `dynamodb:BatchWriteItem` and not `dynamodb:PutItem`; one put in a
-/// `BatchWriteItem` is committed on its own, like a `PutItem`.)
-fn single_put_ids(client: &StaticReplayClient) -> Vec<String> {
-    bodies(client)
+/// The puts of the events of every TransactWriteItems the stand-in table took, in the order they were sent: (id, SEQ) of each, and the
+/// number of transactions. Issue 309: every batch goes through the shard's append point, one transaction per chunk: the head update and
+/// one put per event carrying its SEQ.
+fn transact_puts(fake: &Fake) -> (Vec<(String, u64)>, usize) {
+    let tx: Vec<serde_json::Value> = fake
+        .log()
+        .into_iter()
+        .filter(|(op, _)| op == "TransactWriteItems")
+        .map(|(_, b)| b)
+        .collect();
+    let puts = tx
         .iter()
-        .map(|b| {
-            let writes = b["RequestItems"]["hamh-live-harness"]
-                .as_array()
-                .unwrap_or_else(|| panic!("not a BatchWriteItem request: {b}"));
-            assert_eq!(writes.len(), 1, "one event per request: {b}");
-            writes[0]["PutRequest"]["Item"]["SK"]["S"]
-                .as_str()
-                .unwrap()
-                .to_string()
+        .flat_map(|b| b["TransactItems"].as_array().unwrap().clone())
+        .filter_map(|a| a.get("Put").cloned())
+        .map(|p| {
+            (
+                p["Item"]["SK"]["S"].as_str().unwrap().to_string(),
+                p["Item"]["SEQ"]["N"].as_str().unwrap().parse().unwrap(),
+            )
         })
+        .collect();
+    (puts, tx.len())
+}
+
+fn fake_store(fake: &Fake) -> DynamoStore {
+    DynamoStore {
+        client: fake.client(),
+        table: "hamh-live-harness".into(),
+    }
+}
+
+fn agent_pk() -> String {
+    harness_protocol::store::keys::event_pk(
+        "R1",
+        harness_protocol::store::event_shard(Authority::Agent, Some("a1")),
+    )
+}
+
+/// What a reader can see of the shard, in sort-key order: (id, SEQ) of each stored event.
+fn visible(fake: &Fake) -> Vec<(String, u64)> {
+    fake.events(&agent_pk())
+        .into_iter()
+        .map(|(id, seq)| (id, seq.unwrap()))
         .collect()
 }
 
 #[tokio::test]
-async fn a_backlog_is_batched_by_25_with_its_keys_and_unprocessed_items_retried() {
-    // More events than one request may carry one at a time (a backlog after an outage): the BatchWriteItem path, as it always was.
+async fn a_backlog_is_appended_in_transactions_of_99_events_with_its_keys_and_seq() {
+    // A backlog after an outage (130 events) goes through the append point like every batch: a transaction holds the head update and 99
+    // puts at most (100 actions), and each put carries its SEQ.
     let events: Vec<Envelope> = (0..130).map(envelope).collect();
-    let unprocessed = r#"{"UnprocessedItems": {"hamh-live-harness": [{"PutRequest": {"Item": {"PK": {"S": "EVT#R1#01"}, "SK": {"S": "x"}}}}]}}"#;
-    let client = replay(vec![
-        (200, unprocessed),
-        (200, "{}"),
-        (200, "{}"),
-        (200, "{}"),
-        (200, "{}"),
-        (200, "{}"),
-        (200, "{}"),
-    ]);
-    ddb(&client).put_events("R1", "a1", &events).await.unwrap();
-    let b = bodies(&client);
-    assert_eq!(b.len(), 7);
-    assert_eq!(
-        b[0]["RequestItems"]["hamh-live-harness"]
-            .as_array()
-            .unwrap()
-            .len(),
-        25
-    );
-    assert_eq!(
-        b[1]["RequestItems"]["hamh-live-harness"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1,
-        "the retry carries only the unprocessed item"
-    );
-    assert_eq!(
-        b[6]["RequestItems"]["hamh-live-harness"]
-            .as_array()
-            .unwrap()
-            .len(),
-        5
-    );
-    let first = &b[0]["RequestItems"]["hamh-live-harness"][0]["PutRequest"]["Item"];
+    let fake = Fake::new();
+    fake_store(&fake)
+        .put_events("R1", "a1", &events)
+        .await
+        .unwrap();
+    let (puts, n) = transact_puts(&fake);
+    assert_eq!(n, 2);
+    assert_eq!(puts.len(), 130);
+    let first = fake
+        .log()
+        .into_iter()
+        .find(|(op, _)| op == "TransactWriteItems")
+        .unwrap()
+        .1;
+    let first = &first["TransactItems"][1]["Put"]["Item"];
     assert!(first["PK"]["S"].as_str().unwrap().starts_with("EVT#R1#"));
     assert_eq!(first["SK"]["S"], serde_json::json!(envelope(0).event_id));
+    assert_eq!(first["SEQ"]["N"], "1");
+    assert!(!fake.ops().iter().any(|op| op == "BatchWriteItem"));
 }
 
 #[tokio::test]
 async fn a_backlog_goes_out_in_chunks_that_are_sorted_by_id() {
-    // Posted in a shuffled order, the chunks still hold the ids in order: a chunk is committed whole before the next one starts.
+    // Posted in a shuffled order, the chunks still hold the ids in order and SEQ follows them: a chunk is committed whole before the next
+    // one starts.
     let mut events: Vec<Envelope> = (0..130).map(envelope).collect();
     events.reverse();
-    let client = replay(vec![(200, "{}"); 6]);
-    ddb(&client).put_events("R1", "a1", &events).await.unwrap();
-    let sent: Vec<String> = bodies(&client)
-        .iter()
-        .flat_map(|b| {
-            b["RequestItems"]["hamh-live-harness"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|w| {
-                    w["PutRequest"]["Item"]["SK"]["S"]
-                        .as_str()
-                        .unwrap()
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let fake = Fake::new();
+    fake_store(&fake)
+        .put_events("R1", "a1", &events)
+        .await
+        .unwrap();
+    let (puts, _) = transact_puts(&fake);
+    let sent: Vec<String> = puts.iter().map(|(id, _)| id.clone()).collect();
     let mut sorted = sent.clone();
     sorted.sort();
     assert_eq!(sent, sorted, "ascending across all chunks");
     assert_eq!(sent.len(), 130);
+    assert_eq!(
+        puts.iter().map(|(_, q)| *q).collect::<Vec<_>>(),
+        (1..=130).collect::<Vec<u64>>()
+    );
 }
 
-// ---- EVT1: the events of a batch are committed one at a time, in id order -----------------------------------------------------
-
 #[tokio::test]
-async fn a_batch_is_written_one_event_per_request_in_ascending_id_order() {
-    // A BatchWriteItem of several puts performs them in parallel, so a reader can see a later id before an earlier one of the same
-    // batch and then never return to it. 371 of 2,875 agent events on the testacct stage were committed after a larger id. One event per
-    // request, each awaited, in id order makes the events a reader can see always a prefix of the batch.
+async fn a_batch_is_one_transaction_with_its_events_in_ascending_id_and_seq_order() {
+    // A BatchWriteItem of several puts performs them in parallel, so a reader could see a later id before an earlier one of the same
+    // batch and then never return to it (371 of 2,875 agent events on a stage were committed after a larger id). One transaction commits
+    // the batch whole, and the store gives each event its SEQ in id order.
     let mut events: Vec<Envelope> = (0..10).map(envelope).collect();
     events.swap(1, 7);
     events.swap(3, 9);
-    let client = replay(vec![(200, "{}"); 10]);
-    ddb(&client).put_events("R1", "a1", &events).await.unwrap();
-    let ids = single_put_ids(&client);
-    let expected: Vec<String> = (0..10).map(|i| envelope(i).event_id).collect();
-    assert_eq!(ids, expected);
-    for b in bodies(&client) {
-        let item = &b["RequestItems"]["hamh-live-harness"][0]["PutRequest"]["Item"];
-        assert!(item["PK"]["S"].as_str().unwrap().starts_with("EVT#R1#"));
+    let fake = Fake::new();
+    fake_store(&fake)
+        .put_events("R1", "a1", &events)
+        .await
+        .unwrap();
+    let (puts, n) = transact_puts(&fake);
+    assert_eq!(n, 1);
+    let expected: Vec<(String, u64)> = (0..10)
+        .map(|i| (envelope(i).event_id, u64::from(i) + 1))
+        .collect();
+    assert_eq!(puts, expected);
+    assert_eq!(visible(&fake), expected);
+    for (_, b) in fake
+        .log()
+        .into_iter()
+        .filter(|(op, _)| op == "TransactWriteItems")
+    {
+        for a in b["TransactItems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a.get("Put"))
+        {
+            assert!(
+                a["Item"]["PK"]["S"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("EVT#R1#")
+            );
+        }
     }
 }
 
 #[tokio::test]
-async fn an_unprocessed_event_is_retried_before_the_next_one_is_sent() {
-    // The order holds when the service throttles one event: the retry of event 1 comes before event 2 is sent.
-    let unprocessed = r#"{"UnprocessedItems": {"hamh-live-harness": [{"PutRequest": {"Item": {"PK": {"S": "EVT#R1#01"}, "SK": {"S": "x"}}}}]}}"#;
-    let client = replay(vec![
-        (200, "{}"),
-        (200, unprocessed),
-        (200, "{}"),
-        (200, "{}"),
-    ]);
+async fn a_failed_transaction_stores_nothing_of_its_chunk_and_the_retry_stores_it_whole() {
+    // The order holds when the service throttles the write: nothing of the chunk is stored, and the retry of the post stores it whole.
+    let fake = Fake::new();
+    let mut first = true;
+    fake.hook(move |op, _, _| {
+        if op == "TransactWriteItems" && first {
+            first = false;
+            return Hook::Answer(400, serde_json::json!({"__type": "com.amazonaws.dynamodb.v20120810#ThrottlingException", "message": "x"}));
+        }
+        Hook::Pass
+    });
     let events: Vec<Envelope> = (0..3).map(envelope).collect();
-    ddb(&client).put_events("R1", "a1", &events).await.unwrap();
-    let b = bodies(&client);
+    let r = fake_store(&fake).put_events("R1", "a1", &events).await;
+    assert!(matches!(r, Err(StoreError::Unavailable(_))), "{r:?}");
+    assert!(visible(&fake).is_empty(), "nothing of the chunk");
+    fake_store(&fake)
+        .put_events("R1", "a1", &events)
+        .await
+        .unwrap();
     assert_eq!(
-        b.len(),
-        4,
-        "event 0, event 1, the retry of event 1, event 2"
+        visible(&fake),
+        (0..3)
+            .map(|i| (envelope(i).event_id, u64::from(i) + 1))
+            .collect::<Vec<_>>()
     );
-    let sk = |i: usize| {
-        b[i]["RequestItems"]["hamh-live-harness"][0]["PutRequest"]["Item"]["SK"]["S"].clone()
-    };
-    assert_eq!(sk(0), serde_json::json!(envelope(0).event_id));
-    assert_eq!(sk(1), serde_json::json!(envelope(1).event_id));
-    assert_eq!(
-        sk(2),
-        serde_json::json!("x"),
-        "the retry carries the unprocessed item"
-    );
-    assert_eq!(sk(3), serde_json::json!(envelope(2).event_id));
 }
 
 #[tokio::test]
-async fn the_largest_batch_that_is_written_one_event_at_a_time_is_100_events() {
+async fn a_batch_of_100_events_is_two_transactions_because_the_head_takes_one_action() {
     let events: Vec<Envelope> = (0..100).map(envelope).collect();
-    let client = replay(vec![(200, "{}"); 100]);
-    ddb(&client).put_events("R1", "a1", &events).await.unwrap();
-    assert_eq!(single_put_ids(&client).len(), 100);
+    let fake = Fake::new();
+    fake_store(&fake)
+        .put_events("R1", "a1", &events)
+        .await
+        .unwrap();
+    let (puts, n) = transact_puts(&fake);
+    assert_eq!(puts.len(), 100);
+    assert_eq!(n, 2, "99 events and the head, then 1");
 }
 
 #[tokio::test]
 async fn a_request_that_fails_stops_the_batch_so_what_was_stored_is_a_prefix() {
-    let missing = r#"{"__type": "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException", "message": "x"}"#;
-    let client = replay(vec![(200, "{}"), (200, "{}"), (400, missing), (200, "{}")]);
-    let events: Vec<Envelope> = (0..6).rev().map(envelope).collect();
-    let r = ddb(&client).put_events("R1", "a1", &events).await;
+    // 150 events offered newest first: the first transaction (the 99 smallest ids) commits, the second fails, and nothing after it is
+    // sent. What a reader sees is the prefix SEQ 1 to 99.
+    let fake = Fake::new();
+    let mut n = 0;
+    fake.hook(move |op, _, _| {
+        if op == "TransactWriteItems" {
+            n += 1;
+            if n == 2 {
+                return Hook::Answer(400, serde_json::json!({"__type": "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException", "message": "x"}));
+            }
+        }
+        Hook::Pass
+    });
+    let events: Vec<Envelope> = (0..150).rev().map(envelope).collect();
+    let r = fake_store(&fake).put_events("R1", "a1", &events).await;
     assert!(matches!(r, Err(StoreError::Unavailable(_))), "{r:?}");
-    let ids = single_put_ids(&client);
     assert_eq!(
-        ids,
-        (0..3).map(|i| envelope(i).event_id).collect::<Vec<_>>(),
-        "ids 0 and 1 were stored, id 2 failed, nothing after it was sent"
+        visible(&fake),
+        (0..99)
+            .map(|i| (envelope(i).event_id, u64::from(i) + 1))
+            .collect::<Vec<_>>(),
+        "ids 0 to 98 were stored, the chunk of 99 to 149 failed"
+    );
+    assert_eq!(
+        fake.ops()
+            .iter()
+            .filter(|op| *op == "TransactWriteItems")
+            .count(),
+        2,
+        "nothing after it was sent"
     );
 }
 

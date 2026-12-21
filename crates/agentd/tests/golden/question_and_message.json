@@ -369,7 +369,7 @@
     },
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.90.0"
+      "protocol": "1.91.0"
     }
   },
   "wire": [

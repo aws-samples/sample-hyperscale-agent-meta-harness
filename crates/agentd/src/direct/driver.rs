@@ -25,7 +25,7 @@ use crate::direct::hooks::{
 use crate::direct::input::{
     Ask, AssessFacts, Assessment, DigestSource, DigestSources, InputPolicy, RunInputState,
     ShapeCounters, StopWhy, TreeSource, Window, assess, digest, digest_for, is_decision,
-    needs_input_payload_of, new_session_prompt_for, reason_word_of,
+    needs_input_payload_of, new_session_prompt_with, reason_word_of,
 };
 use crate::direct::recorder::StopContext;
 use crate::direct::retry::{
@@ -1123,7 +1123,7 @@ where
                 }
                 // Issue 1354: every module voted at the run's last seal that the run is over (the seal after the review round when one
                 // runs, else the only seal). With `checkWaitS` the run holds here for one check result from its owner. The review round's
-                // own seal comes first: a round still due is asked before the hold. Ruling 1 of the review: only that vote opens the hold;
+                // own seal comes first: a round still due is asked before the hold. Only that vote opens the hold;
                 // `None` (no module was asked: an unanswered prompt, a setup error, the user's cancel, no time left) ends as on the base.
                 Some(TurnVote::Done) if holds => {
                     if let Some(c) = check {
@@ -1226,8 +1226,20 @@ where
             if why.is_none()
                 && let Watched::Done(Ok(done)) = &raw.watched
             {
-                let (prompt, started_round) =
-                    begin_round(rp, &*m.w.tree, &raw, done.clone(), files, &inner, tree).await;
+                let base_dir = m.w.context.path().parent().map(|agent_data| {
+                    crate::direct::report::base::dir_for(agent_data, &plan.engine)
+                });
+                let (prompt, started_round) = begin_round(
+                    rp,
+                    base_dir.as_deref(),
+                    &*m.w.tree,
+                    &raw,
+                    done.clone(),
+                    files,
+                    &inner,
+                    tree,
+                )
+                .await;
                 m.w.rec.record(
                     EventType::TurnProgress,
                     json!({
@@ -1653,7 +1665,7 @@ where
     let cancelled = || plan.cancel.as_ref().is_some_and(|c| *c.borrow());
     let left = deadline.saturating_duration_since(Instant::now());
     let window = c.hold.window(left, c.margin);
-    // Finding 4 of the review: a last seal that closed admission (a spent allowance, too little time left) admits no result.
+    // Issue 1354: a last seal that closed admission (a spent allowance, too little time left) admits no result.
     if window.is_zero() || cancelled() || c.hold.is_sealed() {
         return CheckHeld::Done;
     }
@@ -1716,7 +1728,7 @@ where
             }
             _ => {}
         }
-        // A pass for the candidate, or a seal of the hold that closed admission (finding 4 of the review): nothing more can come.
+        // A pass for the candidate, or a seal of the hold that closed admission (issue 1354): nothing more can come.
         if c.hold.released() || c.hold.is_sealed() {
             break CheckHeld::Done;
         }
@@ -1741,7 +1753,7 @@ where
         }
     };
     // The deadline, a closed admission or the session's end (the engine's pipe closed) with no pass for the candidate: `no-result`. Its
-    // `waitS` is how long the hold waited: the bound at the deadline, the time it held when it ended before (review of issue 1354), so the
+    // `waitS` is how long the hold waited: the bound at the deadline, the time it held when it ended before (issue 1354), so the
     // watch's "No check result arrived within N min" names the wait there was.
     if matches!(outcome, CheckHeld::Done | CheckHeld::Ended(_))
         && !c.hold.released()
@@ -1951,6 +1963,13 @@ where
     }
     // The modules and the recorder see the text as it was asked; the wire gets it through the engine's guard (none for most engines).
     let wire = client.wire_text(text).into_owned();
+    // Issue 590: the harness notes of the first prompt (`DirectHook::first_prompt_note`) go behind it on the wire, until a prompt that carried
+    // them is answered; the modules saw the prompt as asked.
+    let first_notes = hooks.first_prompt_notes();
+    let wire = match &first_notes {
+        Some(n) => format!("{wire}\n\n{n}"),
+        None => wire,
+    };
     // Issue 1301: after an answer that reported a compaction, the prompt names the file that keeps the request, on the wire only: a
     // module knows its own prompt by its text.
     let note = collector.compaction_note();
@@ -1992,6 +2011,9 @@ where
     }
     let p = reply?;
     collector.prompt_answered(note.is_some());
+    if first_notes.is_some() {
+        hooks.first_prompt_notes_sent();
+    }
     // Issue 1289: the compactions the engine did in this prompt come with its answer; each is said as a notice of the run.
     if crate::direct::compaction::say(collector, &p) {
         collector.note_compaction();
@@ -2202,8 +2224,10 @@ struct Round {
 }
 
 /// The facts of the work tree, the prompt made from them, and the round's starting point.
+#[allow(clippy::too_many_arguments)]
 async fn begin_round(
     rp: &ReviewPlan,
+    base_tests_dir: Option<&std::path::Path>,
     w_tree: &dyn TreeSource,
     raw: &RawEnd,
     done: PromptDone,
@@ -2216,11 +2240,15 @@ async fn begin_round(
         None => (Vec::new(), files.unwrap_or(0)),
     };
     let top = rp.repo.base_top_level().await;
+    // Issue 590: the base leg's report, when the run has one: under the engine's configuration root of the run whose stage loop keeps its
+    // context folder in the run's agent data folder.
+    let base_tests = base_tests_dir.and_then(crate::direct::report::base::Facts::read);
     let facts = facts_text(&FactsInput {
         paths: &paths,
         total,
         base_top_level: top.as_deref(),
         untracked: rp.repo.untracked().await,
+        base_tests: base_tests.as_ref(),
     });
     let round = Round {
         started: Instant::now(),
@@ -2720,7 +2748,7 @@ impl Machine {
             engine,
         )
         .for_decision(is_decision(reason, facts), engine);
-        let prompt = new_session_prompt_for(
+        let prompt = new_session_prompt_with(
             &self.w.task,
             &why,
             &d,
@@ -2728,6 +2756,7 @@ impl Machine {
             analyzer_notes.as_deref(),
             self.w.context.path(),
             engine,
+            self.w.context.named_test_command(),
         );
         // The harness's word on how the run delivers comes first in every session, this one included.
         let prompt = crate::direct::delivery_word::with_block_all(

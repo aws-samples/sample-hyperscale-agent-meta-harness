@@ -225,6 +225,16 @@ pub struct World {
     pub tag_gap: Mutex<VecDeque<UpdateSpec>>,
     /// Every `UpdateSpec` `put_run_tags` received, as sent, with the owner it was sent for and the run.
     pub tag_writes: Mutex<Vec<(String, String, UpdateSpec)>>,
+    /// Issue 569: the synonym items by (owner ARN, tag), each with its four phrases.
+    pub synonyms: Mutex<BTreeMap<(String, String), Vec<String>>>,
+    /// Issue 569: the items one page of `list_tag_synonyms` holds; 0 is all of them (one page).
+    pub synonym_page: AtomicUsize,
+    /// Issue 569: the stage names the run-session function, so a tag edit asks for synonyms (`Execution::request_tag_synonyms`).
+    pub synonym_dispatch_on: AtomicBool,
+    /// Issue 569: the run ids of every synonym request sent, one list per request.
+    pub synonym_dispatches: Mutex<Vec<Vec<String>>>,
+    /// Issue 569: the synonym request fails with this error (after it is recorded).
+    pub synonym_dispatch_fails: Mutex<Option<StoreError>>,
     /// The tag state read and the tag write fail like a throttled table.
     pub tag_read_down: AtomicBool,
     pub tag_write_down: AtomicBool,
@@ -313,6 +323,9 @@ pub struct World {
     pub risk_not_set_up: AtomicBool,
     /// Issue 763: a Query page of the risk decisions holds at most this many rows and then has a next key (0: no bound).
     pub risk_page: AtomicUsize,
+    /// Issue 309: what `events_page` answers instead of the default (a page cut by a SEQ gap, its cursor and its log line). `None` (the
+    /// default) reads `events` as the trait's default does.
+    pub events_page: Mutex<Option<control_api::handler::EventsPage>>,
 }
 
 impl World {
@@ -341,6 +354,29 @@ impl World {
     }
     pub fn add_run(&self, run: RunItem) {
         self.runs.lock().unwrap().insert(run.run_id.clone(), run);
+    }
+    /// Issue 569: the synonym item of `tag` in the partition of `owner`, as a fill of run-session left it.
+    pub fn add_synonyms(&self, owner: &str, tag: &str, phrases: &[&str]) {
+        self.synonyms.lock().unwrap().insert(
+            (owner.to_string(), tag.to_string()),
+            phrases.iter().map(|p| (*p).to_string()).collect(),
+        );
+    }
+    /// Issue 569: one page of the synonym read holds `n` items.
+    pub fn set_synonym_page_size(&self, n: usize) {
+        self.synonym_page.store(n, Ordering::SeqCst);
+    }
+    /// Issue 569: the stage names the run-session function.
+    pub fn enable_synonym_dispatch(&self) {
+        self.synonym_dispatch_on.store(true, Ordering::SeqCst);
+    }
+    /// Issue 569: the synonym request fails with `e`.
+    pub fn fail_synonym_dispatch(&self, e: StoreError) {
+        *self.synonym_dispatch_fails.lock().unwrap() = Some(e);
+    }
+    /// Issue 569: the run ids of every synonym request sent.
+    pub fn synonym_dispatches(&self) -> Vec<Vec<String>> {
+        self.synonym_dispatches.lock().unwrap().clone()
     }
     pub fn add_events(&self, events: impl IntoIterator<Item = Envelope>) {
         self.events.lock().unwrap().extend(events);
@@ -784,6 +820,28 @@ impl Store for &World {
         out.truncate(limit);
         Ok(out)
     }
+    async fn events_page(
+        &self,
+        run_id: &str,
+        shard: u8,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<control_api::handler::EventsPage, StoreError> {
+        if let Some(page) = self.events_page.lock().unwrap().clone() {
+            self.log(format!("events_page {run_id} {shard}"));
+            return Ok(page);
+        }
+        let events = self.events(run_id, shard, after, limit).await?;
+        let next_after = events
+            .last()
+            .map(|e| e.event_id.clone())
+            .or_else(|| after.map(str::to_string));
+        Ok(control_api::handler::EventsPage {
+            events,
+            next_after,
+            logs: Vec::new(),
+        })
+    }
     /// One event by its exact key (DynamoDB `GetItem`): the run, the shard and the event id.
     async fn get_event(
         &self,
@@ -1092,6 +1150,54 @@ impl Store for &World {
             unreadable,
         }))
     }
+    /// Issue 569: one page of the caller's synonym items, the spec of the route checked against what DynamoDB refuses. The token is the
+    /// adapter's: bound to the caller and to the `TSYN#` prefix, and refused otherwise.
+    async fn list_tag_synonyms(
+        &self,
+        owner: &str,
+        next: Option<&str>,
+    ) -> Result<control_api::tag_synonyms::SynonymPage, StoreError> {
+        self.log("list_tag_synonyms");
+        let spec = ham_core::runtag::dynamo::synonyms_query(&owner_pk(owner));
+        if let Some(reason) = expr_rejects(&spec) {
+            panic!("DynamoDB would refuse this Query: {reason}\n{spec:?}");
+        }
+        let after = match next {
+            None => None,
+            Some(token) => Some(control_api::tag_synonyms::decode_token(owner, token)?),
+        };
+        let all: Vec<(String, String, Vec<String>)> = self
+            .synonyms
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((o, _), _)| o == owner)
+            .map(|((_, tag), syn)| {
+                (
+                    ham_core::runtag::dynamo::synonyms_sk(tag),
+                    (tag.clone(), syn.clone()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(sk, (tag, syn))| (sk, tag, syn))
+            .filter(|(sk, _, _)| after.as_ref().is_none_or(|a| sk > &a.1))
+            .collect();
+        let size = match self.synonym_page.load(Ordering::SeqCst) {
+            0 => usize::MAX,
+            n => n,
+        };
+        let more = all.len() > size;
+        let page: Vec<_> = all.into_iter().take(size).collect();
+        let next_token = match (more, page.last()) {
+            (true, Some((sk, _, _))) => Some(control_api::tag_synonyms::encode_token(owner, sk)),
+            _ => None,
+        };
+        Ok(control_api::tag_synonyms::SynonymPage {
+            entries: page.into_iter().map(|(_, tag, syn)| (tag, syn)).collect(),
+            next_token,
+        })
+    }
     /// One `UpdateItem` of the tag writers. See the header of this file for what the fake refuses and how it reads the spec.
     async fn put_run_tags(
         &self,
@@ -1231,7 +1337,7 @@ fn right_side(spec: &UpdateSpec, image: &Image, text: &str) -> Value {
 }
 
 /// Applies `spec` to the item at `key` when its condition holds; `false` when it does not (nothing changes).
-fn apply_spec(
+pub(crate) fn apply_spec(
     index: &mut BTreeMap<(String, String), RunIndexItem>,
     key: &(String, String),
     spec: &UpdateSpec,
@@ -1611,6 +1717,21 @@ impl Execution for &World {
                 "baseRef refs/heads/{branch} does not exist in cc:{name}"
             ))
         })
+    }
+    /// Issue 569: the one asynchronous invoke of run-session's op `tag-synonyms`; `false` when the stage names no function.
+    async fn request_tag_synonyms(&self, run_ids: &[String]) -> Result<bool, StoreError> {
+        if !self.synonym_dispatch_on.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        self.log(format!("request_tag_synonyms {}", run_ids.len()));
+        self.synonym_dispatches
+            .lock()
+            .unwrap()
+            .push(run_ids.to_vec());
+        match self.synonym_dispatch_fails.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(true),
+        }
     }
     async fn start(&self, name: &str, _: &Value) -> Result<(), StoreError> {
         self.log(format!("start {name}"));

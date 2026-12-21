@@ -82,7 +82,8 @@ fn each_new_table_parses_into_typed_fields() {
             update_notice: None,
             signed_links: None,
             deprecation_notices: None,
-            keyboard_enhancement: None
+            keyboard_enhancement: None,
+            new_run_layout: None
         })
     );
     // A table with one key leaves the others unset, and the dotted form is the same table.

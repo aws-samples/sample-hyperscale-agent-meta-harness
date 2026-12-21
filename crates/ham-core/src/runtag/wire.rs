@@ -1,4 +1,5 @@
-//! The wire types of `POST /v1/tags/edit`: one batch of at most 40 edits, one result for each in request order.
+//! The wire types of `POST /v1/tags/edit`: one batch of at most 40 edits, one result for each in request order; and of
+//! `GET /v1/tags/synonyms`: one page of the caller's tag synonyms.
 //!
 //! These are `ham-core` types, not part of the frozen protocol (`harness-protocol` and `schemas/` do not change): the route and the
 //! client both depend on `ham-core`, like the run row. The route reads the owner from the authenticated caller; the request never
@@ -159,4 +160,15 @@ impl TagEditResult {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagEditResponse {
     pub results: Vec<TagEditResult>,
+}
+
+/// The body of `GET /v1/tags/synonyms`: one page of the caller's synonym dictionary, each tag to its four search phrases,
+/// and the token of the next page when there is one. A stage that keeps no synonyms answers an empty map. Like the edit route's, these are
+/// `ham-core` types and no part of the frozen protocol.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagSynonymsResponse {
+    pub synonyms: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_token: Option<String>,
 }

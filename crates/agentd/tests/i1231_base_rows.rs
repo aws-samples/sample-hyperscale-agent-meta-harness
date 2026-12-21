@@ -362,6 +362,7 @@ async fn i1231_a_run_whose_base_log_holds_every_row_reports_no_command() {
         budget: std::time::Duration::from_secs(60),
         step: std::time::Duration::from_secs(30),
         tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+        guess_workspace: true,
         guess_build: None,
     };
     let hooks = Hooks::new(vec![

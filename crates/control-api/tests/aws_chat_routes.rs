@@ -141,7 +141,16 @@ async fn events_before_is_a_reverse_consistent_query_below_the_cursor_returned_o
     let b = bodies(&r);
     assert_eq!(b.len(), 1);
     assert_eq!(b[0]["TableName"], "hamh-direct-harness");
-    assert_eq!(b[0]["KeyConditionExpression"], "PK = :pk AND SK < :before");
+    // Issue 309: one sort-key bound per key condition, so the read below the cursor is `SK BETWEEN "0" AND :before` (the head and
+    // the pointers sort below "0"), with one more item asked for: the cursor's own item, which is dropped.
+    assert_eq!(
+        b[0]["KeyConditionExpression"],
+        "PK = :pk AND SK BETWEEN :floor AND :before"
+    );
+    assert_eq!(
+        b[0]["ExpressionAttributeValues"][":floor"],
+        json!({"S": "0"})
+    );
     assert_eq!(
         b[0]["ExpressionAttributeValues"][":before"],
         json!({"S": event_id(10)})
@@ -152,18 +161,19 @@ async fn events_before_is_a_reverse_consistent_query_below_the_cursor_returned_o
     );
     assert_eq!(b[0]["ScanIndexForward"], false);
     assert_eq!(b[0]["ConsistentRead"], true);
-    assert_eq!(b[0]["Limit"], 3);
+    assert_eq!(b[0]["Limit"], 4, "three and the cursor's own item");
 }
 
 #[tokio::test]
-async fn without_a_cursor_the_query_has_no_sort_key_condition() {
+async fn without_a_cursor_the_query_bounds_the_sort_key_at_the_floor_only() {
     let r = replay(vec![json_ok(
         json!({"Items": [event_item(&event_id(2)), event_item(&event_id(1))]}),
     )]);
     let got = ddb(&r).events_before(RUN, shard(), None, 5).await.unwrap();
     assert_eq!(got.len(), 2);
     let b = bodies(&r);
-    assert_eq!(b[0]["KeyConditionExpression"], "PK = :pk");
+    // Issue 309: `SK >= "0"`: the head and the re-mint pointers sort below it.
+    assert_eq!(b[0]["KeyConditionExpression"], "PK = :pk AND SK >= :floor");
     assert!(b[0]["ExpressionAttributeValues"].get(":before").is_none());
 }
 
@@ -189,6 +199,49 @@ async fn a_one_megabyte_page_does_not_end_the_read_early() {
     assert_eq!(b[0]["Limit"], 4);
     assert_eq!(b[1]["Limit"], 2);
     assert_eq!(b[1]["ExclusiveStartKey"], lek(&event_id(8)));
+}
+
+/// Issue 309: below a cursor the first page asks one more item, the cursor's own, which is dropped. A later page after a 1 MB cut
+/// asks only what is still missing, so the read never returns more than `limit` events.
+#[tokio::test]
+async fn i309_below_a_cursor_a_cut_page_never_brings_more_than_the_limit() {
+    let r = replay(vec![
+        // The first page holds the cursor's own item and one event, then the service cut it at 1 MB.
+        json_ok(
+            json!({"Items": [event_item(&event_id(10)), event_item(&event_id(9))], "LastEvaluatedKey": lek(&event_id(9))}),
+        ),
+        json_ok(
+            json!({"Items": [event_item(&event_id(8)), event_item(&event_id(7)), event_item(&event_id(6))]}),
+        ),
+    ]);
+    let got = ddb(&r)
+        .events_before(RUN, shard(), Some(&event_id(10)), 3)
+        .await
+        .unwrap();
+    let ids: Vec<String> = got.iter().map(|e| e.event_id.clone()).collect();
+    assert_eq!(
+        ids,
+        vec![event_id(7), event_id(8), event_id(9)],
+        "the newest three below the cursor"
+    );
+    let b = bodies(&r);
+    assert_eq!(b[0]["Limit"], 4, "three and the cursor's own item");
+    assert_eq!(b[1]["Limit"], 2, "only what is still missing");
+}
+
+/// Issue 309: a cursor whose own item is not stored (an id from another shard, a stale client) gets the extra item as an event;
+/// the read still answers at most `limit` events, the newest.
+#[tokio::test]
+async fn i309_below_a_cursor_that_is_not_stored_the_read_keeps_to_its_limit() {
+    let r = replay(vec![json_ok(json!({"Items": [
+        event_item(&event_id(9)), event_item(&event_id(8)), event_item(&event_id(7)), event_item(&event_id(6))
+    ]}))]);
+    let got = ddb(&r)
+        .events_before(RUN, shard(), Some(&event_id(10)), 3)
+        .await
+        .unwrap();
+    let ids: Vec<String> = got.iter().map(|e| e.event_id.clone()).collect();
+    assert_eq!(ids, vec![event_id(7), event_id(8), event_id(9)]);
 }
 
 #[tokio::test]

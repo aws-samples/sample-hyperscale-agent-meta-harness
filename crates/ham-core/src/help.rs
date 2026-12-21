@@ -267,6 +267,9 @@ const OPT_REF_URL: &str =
 const OPT_CONTINUE_REF: &str = "In place of the run id: continue the newest delivered run of this ticket (a key such as PROJ-123, or jira:PROJ-123), passing over review runs. With none delivered nothing starts, and ham names the runs it found.";
 const OPT_RESUME_ALL: &str =
     "Resume every paused and stalled run in your list that has not been resumed already.";
+const ABOUT_REVIEW: &str = "A review group reads the change a delivered run made: one review run per lane of a spec, each of which writes its findings and changes nothing. The built-in spec has four lanes: fixture-reachability, effects-on-existing, behaviour-and-mutation and goals-and-scope. Each run is a zip-only run of its own, started without being followed. Run the same line again once a lane has delivered: it starts that lane's skeptic, which checks the lane's findings against the source, and starts nothing twice. A group was started with other rules, skills or settings when its key is refused; nothing more starts then. With --findings, ham downloads every lane's and skeptic's zip and prints one list of the findings with their quotations and verdicts, or INCOMPLETE with every reason; the list is evidence for your own review, not an approval. The command needs a ham of this release.";
+const OPT_REVIEW_SPEC: &str = "Use the lanes of this Markdown file in place of the built-in spec: each line ## <name> opens a lane, the lines under it are its question, and a ## skeptic section replaces the skeptic's question. ham sends each question as written.";
+const OPT_REVIEW_FINDINGS: &str = "Start nothing: download the zips of the group and print its findings with the skeptics' verdicts. Exit 0 when every lane and skeptic delivered a readable report, 1 when the list is INCOMPLETE.";
 const OPT_RESUME_DRY_RUN: &str =
     "Print which runs would be resumed and which would be left, and start nothing.";
 const ABOUT_WATCH: &str = "Omit the run id to follow your newest run. The command downloads the zip on completion and returns the run's exit code. In scripts, --no-download follows without the download, --once reads the run once and returns, and --events prints the run's events so far and returns.";
@@ -556,6 +559,10 @@ fn forms(name: &str) -> Vec<String> {
             "ham resume <runId> [--dry-run]",
             "ham resume --all [--dry-run]",
         ]),
+        "review" => fixed(&[
+            "ham review <runId> [--spec FILE]",
+            "ham review <runId> --findings [--spec FILE]",
+        ]),
         "update" => fixed(&[
             "ham update --check [--json]",
             "ham update [--yes] [--no-wait | --wait <minutes>]",
@@ -591,6 +598,7 @@ fn about(name: &str) -> &'static str {
         "finish" => ABOUT_FINISH,
         "continue" => ABOUT_CONTINUE,
         "resume" => ABOUT_RESUME,
+        "review" => ABOUT_REVIEW,
         "lifecycle" => ABOUT_LIFECYCLE,
         "update" => ABOUT_UPDATE,
         _ => "",
@@ -631,6 +639,10 @@ fn sections(name: &str) -> Vec<Section> {
             ("--ack <runId>:<transitionId>", OPT_WATCH_ACK),
         ]),
         "resume" => with_json(&[("--all", OPT_RESUME_ALL), ("--dry-run", OPT_RESUME_DRY_RUN)]),
+        "review" => with_json(&[
+            ("--spec FILE", OPT_REVIEW_SPEC),
+            ("--findings", OPT_REVIEW_FINDINGS),
+        ]),
         "update" => with_json(&[
             ("--check", OPT_UPDATE_CHECK),
             ("--yes, -y", OPT_UPDATE_YES),

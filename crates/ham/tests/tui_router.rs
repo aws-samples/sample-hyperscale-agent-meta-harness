@@ -202,6 +202,12 @@ fn ready(with_question: bool) -> App {
     ready_on("cline", with_question)
 }
 
+/// [`ready`] with the New run screen opening on the whole form, for the tests of a start line that
+/// fills the form.
+fn ready_form() -> App {
+    crate::formfx::on_form(ready(false))
+}
+
 /// [`ready`] for a run whose session started on `engine`.
 fn ready_on(engine: &str, with_question: bool) -> App {
     let mut app = App::new_direct("n".into(), None, DirectSettings::default());
@@ -810,7 +816,7 @@ fn slash_help_with_a_word_explains_that_command() {
 
 #[test]
 fn a_start_form_typed_in_the_box_opens_the_new_run_form_filled_in_and_starts_nothing() {
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     let effects = send(
         &mut app,
@@ -1324,7 +1330,7 @@ fn a_push_without_its_url_is_no_longer_refused_it_asks_for_the_url() {
 
 #[test]
 fn a_start_line_with_a_repository_a_base_a_model_and_odd_file_names_fills_the_form() {
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     send(
         &mut app,
@@ -1344,7 +1350,7 @@ fn a_start_line_with_a_repository_a_base_a_model_and_odd_file_names_fills_the_fo
 
 #[test]
 fn a_start_line_for_a_new_repository_and_a_file_name_with_an_apostrophe() {
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     send(
         &mut app,
@@ -1362,7 +1368,7 @@ fn a_start_line_for_a_new_repository_and_a_file_name_with_an_apostrophe() {
 fn a_start_line_with_a_machine_choice_fills_the_options_box_and_the_form_sends_it() {
     // Every word, `auto` too: an explicit `--compute auto` wins over `run.compute` of the file, so the form must keep it.
     for word in ["auto", "microvm", "instances"] {
-        let mut app = ready(false);
+        let mut app = ready_form();
         let mut clock = Clock::new();
         let effects = send(
             &mut app,
@@ -1397,7 +1403,7 @@ fn a_start_line_with_a_machine_choice_fills_the_options_box_and_the_form_sends_i
 #[test]
 fn a_start_line_with_a_skills_choice_fills_the_options_box_and_the_form_sends_it() {
     // Issue 654: the typed line `--skills <dir>` or `--no-skills` opened the form without the word, so Ctrl-S sent the default skills.
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     let effects = send(
         &mut app,
@@ -1415,7 +1421,7 @@ fn a_start_line_with_a_skills_choice_fills_the_options_box_and_the_form_sends_it
     assert_eq!(args.skills.as_deref(), Some("my skills"));
     assert!(!args.no_skills);
 
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     let effects = send(
         &mut app,
@@ -1982,7 +1988,7 @@ async fn c_c_and_slash_cancel_prepare_the_same_command_and_make_the_same_signed_
 
 #[test]
 fn b688_a_start_form_typed_with_a_total_time_keeps_it_in_the_form_and_the_request() {
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     let effects = send(
         &mut app,
@@ -2003,7 +2009,7 @@ fn b688_a_start_form_typed_with_a_total_time_keeps_it_in_the_form_and_the_reques
 // issue 1072: a start line with the window of the stall rule for one run keeps it in the form and in the request.
 #[test]
 fn i1072_a_start_form_typed_with_a_stall_window_keeps_it_in_the_form_and_the_request() {
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     let effects = send(
         &mut app,
@@ -2027,7 +2033,7 @@ fn i1072_a_start_form_typed_with_a_stall_window_keeps_it_in_the_form_and_the_req
 // issue 1355, review: a start line with the run's own silence limit keeps it in the form's Options box (`option_text`) and in the request.
 #[test]
 fn d1355fix_a_start_form_typed_with_a_silence_limit_keeps_it_in_the_form_and_the_request() {
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     let effects = send(
         &mut app,
@@ -2048,7 +2054,7 @@ fn d1355fix_a_start_form_typed_with_a_silence_limit_keeps_it_in_the_form_and_the
 // issue 1165: a start line with the container signals of one run keeps them in the form and in the request; the setting is not touched.
 #[test]
 fn i1165_a_start_form_typed_with_container_signals_keeps_them_in_the_form_and_the_request() {
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     let effects = send(
         &mut app,
@@ -2212,7 +2218,7 @@ fn i1079_a_typed_watch_with_once_or_no_download_goes_to_the_runner_and_opens_not
 // Issue 1157, point 6: a start line with --keep-uploads fills the Options box with it, and the form sends it.
 #[test]
 fn i1157_a_start_line_with_keep_uploads_fills_the_options_box_and_the_form_sends_it() {
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     let effects = send(
         &mut app,
@@ -2234,7 +2240,7 @@ fn i1157_a_start_line_with_keep_uploads_fills_the_options_box_and_the_form_sends
 // Issue 1400: a start line with --allow-attached-secrets fills the Options box with it, and the form sends it.
 #[test]
 fn i1400_a_start_line_with_allow_attached_secrets_fills_the_options_box_and_the_form_sends_it() {
-    let mut app = ready(false);
+    let mut app = ready_form();
     let mut clock = Clock::new();
     let effects = send(
         &mut app,

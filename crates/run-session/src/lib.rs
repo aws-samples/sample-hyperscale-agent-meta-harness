@@ -55,6 +55,7 @@ pub mod stage_reads;
 pub mod stage_values;
 pub mod start_session;
 pub mod tag_run;
+pub mod tag_synonyms;
 pub mod text;
 pub mod utility;
 pub mod wiring;

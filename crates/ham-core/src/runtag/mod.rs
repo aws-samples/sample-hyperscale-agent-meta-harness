@@ -10,8 +10,9 @@
 //! - [`vocab`]: the person's recent topic and tech tags with counts, the reuse hints the model sees.
 //! - [`judge`]: the prompt, the Converse request, the reply parser and the judge that keeps only tags that pass the grammar.
 //! - [`edit`]: the person's edits (`/tag`) and what a follow-up inherits.
-//! - [`wire`]: the types of `POST /v1/tags/edit`.
-//! - [`dynamo`]: the DynamoDB expressions of the tag writers and the check that a fake rejects what DynamoDB rejects.
+//! - [`wire`]: the types of `POST /v1/tags/edit` and `GET /v1/tags/synonyms`.
+//! - [`dynamo`]: the DynamoDB expressions of the tag writers and of the synonym dictionary, and the check that a fake rejects what DynamoDB
+//!   rejects.
 //!
 //! A tag is display and search text. It never reaches an S3 key, a branch, a zip name, a pull-request title or a process argument.
 
@@ -20,6 +21,7 @@ pub mod edit;
 pub mod effective;
 pub mod grammar;
 pub mod judge;
+pub mod synonyms;
 pub mod vocab;
 pub mod wire;
 

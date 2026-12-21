@@ -366,14 +366,15 @@ fn a_retry_after_from_the_provider_raises_the_wait_up_to_two_minutes() {
 }
 
 #[test]
-fn a_jittered_wait_stays_within_a_fifth_above_the_plain_one() {
+fn a_jittered_wait_is_between_half_and_all_of_the_plain_one() {
+    // Issue 295: equal jitter.
     let p = RetryPolicy::standard(3, Duration::from_secs(5));
     let e = rpc("Internal error: The operation timed out.", None);
     for n in 1..=3 {
         let plain = p.pause_before(n, &e);
         for _ in 0..50 {
             let j = p.jittered(plain);
-            assert!(j >= plain && j <= plain + plain / 5, "{plain:?} -> {j:?}");
+            assert!(j >= plain / 2 && j <= plain, "{plain:?} -> {j:?}");
         }
     }
     assert_eq!(

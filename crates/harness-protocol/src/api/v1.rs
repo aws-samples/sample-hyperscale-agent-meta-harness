@@ -122,7 +122,7 @@ pub struct StartDirectRunRequest {
     pub third_party: Option<crate::research::ThirdPartyMode>,
     /// Protocol 1.38.0: files of the user's own that Cline reads as context, written by agentd read-only into
     /// `context/attachments/` outside the work tree. No limit on the number of items or their size; [`crate::direct::check_attachments`] is the one
-    /// validator of `ham`, control-api and agentd. The request as a whole is held to [`crate::direct::MAX_REQUEST_BYTES`]. Empty (the default, and what an old client sends) is left out of the stored request.
+    /// validator of `ham`, control-api and agentd. The request as a whole is held to [`crate::direct::MAX_REQUEST_BYTES`]. An item of no byte is valid (protocol 1.91.0, issue 1432). Empty (the default, and what an old client sends) is left out of the stored request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::direct::Attachment>,
     /// Protocol 1.90.0 (issue 1400): `true` lets a run go on when the scan of its attached files finds a line the delivery's secret scan would
@@ -317,8 +317,8 @@ pub struct StartDirectRunRequest {
     /// Protocol 1.74.0: the files of `--attach` that do not fit in one request (issue 1146). `ham` puts each one at
     /// [`crate::store::s3::upload_key`] before the run starts, and the stage starts the run only when every one is there with its size; agentd
     /// checks each SHA-256 and places the files read-only with the attachments. [`crate::direct::check_uploads`] is the one check of `ham`,
-    /// control-api (400 `invalid-attachments`) and agentd. Empty (the default) is left out, so a request without it is byte for byte the request
-    /// of 1.71.0. A stage that predates the member refuses a request that holds it.
+    /// control-api (400 `invalid-attachments`) and agentd; a file of size 0 is valid (protocol 1.91.0, issue 1432). Empty (the default) is left
+    /// out, so a request without it is byte for byte the request of 1.71.0. A stage that predates the member refuses a request that holds it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uploads: Vec<crate::direct::Upload>,
     /// Protocol 1.75.0 (issue 1114): where the pull request of a run that started from another branch than `main` points (`run.pr_into_base`). The

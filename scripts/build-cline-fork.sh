@@ -46,6 +46,10 @@
 # dot directory under $HOME, or this repository. git, bun and docker run with HOME, TMPDIR and
 # an empty git config from the run dir, so the caller's home config is never read or written.
 #
+# The upstream copy (issue 1452): HAMH_UPSTREAM_CACHE, an absolute folder (else exit 2), makes the clone read the tag from
+# <folder>/cline/<tag>.git.tar and never from upstream.url: the tar is unpacked by scripts/lib/upstream_copy.py into <run>/copy, which refuses
+# any member but a directory or a regular file under upstream.git/, and the tag is cloned from there. Unset or empty: the clone of the URL.
+#
 # Exit codes: 0 pass; 2 usage or unsafe environment; 3 invalid lock or patch set; 4 patch
 # SHA-256 mismatch; 5 upstream commit mismatch; 6 clone or git am failure; 7 tree mismatch
 # (series or test-only); 8 toolchain fetch or SHA-256 mismatch; 9 build failure; 10 gate
@@ -153,6 +157,15 @@ retry_pause() { # <failed attempt n>: the n-th value of RETRY_PAUSES, or its las
   printf '%s' "$pause"
 }
 [ "$MODE" = verify-only ] || retry_settings
+
+# The clone then reads only that copy and never the lock's URL; a missing or refused copy fails with exit 6. Unset or empty: the clone of the
+# lock's URL, as before.
+UPSTREAM_CACHE="${HAMH_UPSTREAM_CACHE:-}"
+if [ -n "$UPSTREAM_CACHE" ]; then
+  case $UPSTREAM_CACHE in /*) ;; *) die 2 "HAMH_UPSTREAM_CACHE must be an absolute path to a folder (got '$UPSTREAM_CACHE')" ;; esac
+  [ -d "$UPSTREAM_CACHE" ] || die 2 "HAMH_UPSTREAM_CACHE names no folder: $UPSTREAM_CACHE"
+  UPSTREAM_CACHE=${UPSTREAM_CACHE%/}
+fi
 
 case $(uname -m) in
   x86_64 | amd64) HOST_ARCH=x64 ;;
@@ -425,7 +438,7 @@ fi
 
 mkdir -p "$RUN_DIR/home" "$RUN_DIR/tmp"
 cleanup() {
-  if [ "$KEEP_SRC" = 0 ]; then rm -rf "$SRC" "$RUN_DIR/ctmp"; fi
+  if [ "$KEEP_SRC" = 0 ]; then rm -rf "$SRC" "$RUN_DIR/ctmp" "$RUN_DIR/copy"; fi
 }
 trap cleanup EXIT
 STARTED_UTC=$(utc_now)
@@ -440,13 +453,38 @@ git_isolated() {
 
 # ---- upstream commit, series, tree ------------------------------------------------------------
 
-say "cloning $L_upstream_url tag $L_upstream_tag"
-git_isolated clone --quiet --depth 1 --branch "$L_upstream_tag" "$L_upstream_url" "$SRC" \
-  >"$RUN_DIR/clone.log" 2>&1 ||
-  die 6 "git clone of tag $L_upstream_tag from $L_upstream_url failed: $(tail -n 3 "$RUN_DIR/clone.log" | tr '\n' ' ')"
-actual_commit=$(git_isolated -C "$SRC" rev-parse HEAD)
-[ "$actual_commit" = "$L_upstream_commit" ] ||
-  die 5 "commit mismatch: lock upstream.commit $L_upstream_commit, tag $L_upstream_tag resolves to $actual_commit"
+FROM_COPY=""
+if [ -z "$UPSTREAM_CACHE" ]; then
+  say "cloning $L_upstream_url tag $L_upstream_tag"
+  git_isolated clone --quiet --depth 1 --branch "$L_upstream_tag" "$L_upstream_url" "$SRC" \
+    >"$RUN_DIR/clone.log" 2>&1 ||
+    die 6 "git clone of tag $L_upstream_tag from $L_upstream_url failed: $(tail -n 3 "$RUN_DIR/clone.log" | tr '\n' ' ')"
+  actual_commit=$(git_isolated -C "$SRC" rev-parse HEAD)
+  [ "$actual_commit" = "$L_upstream_commit" ] ||
+    die 5 "commit mismatch: lock upstream.commit $L_upstream_commit, tag $L_upstream_tag resolves to $actual_commit"
+else
+  # Issue 1452: the tag from the stored copy; github.com is never tried.
+  COPY_FILE="$UPSTREAM_CACHE/cline/$L_upstream_tag.git.tar"
+  [ -f "$COPY_FILE" ] ||
+    die 6 "no upstream copy $COPY_FILE for tag $L_upstream_tag commit ${L_upstream_commit:0:12}; fill it with scripts/fleet/fill-upstream-cache.sh"
+  say "cloning tag $L_upstream_tag from the upstream copy $COPY_FILE"
+  set +eu
+  # shellcheck source=lib/python.sh
+  . "$HERE/lib/python.sh"
+  set -eu
+  [ -n "${py:-}" ] || die 6 "the upstream copy $COPY_FILE needs a Python 3.8+ interpreter to unpack it (set HAMH_PYTHON)"
+  rm -rf "$RUN_DIR/copy"
+  mkdir "$RUN_DIR/copy"
+  "$py" "$HERE/lib/upstream_copy.py" extract "$COPY_FILE" "$RUN_DIR/copy" >"$RUN_DIR/copy.log" 2>&1 ||
+    die 6 "the upstream copy $COPY_FILE was refused: $(tail -n 2 "$RUN_DIR/copy.log" | tr '\n' ' ')"
+  git_isolated clone --quiet --depth 1 --branch "$L_upstream_tag" "file://$RUN_DIR/copy/upstream.git" "$SRC" \
+    >"$RUN_DIR/clone.log" 2>&1 ||
+    die 6 "git clone of tag $L_upstream_tag from the upstream copy $COPY_FILE failed: $(tail -n 3 "$RUN_DIR/clone.log" | tr '\n' ' ')"
+  actual_commit=$(git_isolated -C "$SRC" rev-parse HEAD)
+  [ "$actual_commit" = "$L_upstream_commit" ] ||
+    die 5 "commit mismatch: lock upstream.commit $L_upstream_commit, tag $L_upstream_tag in the upstream copy $COPY_FILE resolves to $actual_commit"
+  FROM_COPY=" (from the upstream copy $COPY_FILE)"
+fi
 say "ok commit $actual_commit"
 
 git_am() { # <patch>
@@ -463,7 +501,7 @@ for ((i = 0; i < PATCH_COUNT; i++)); do
       die 6 "git am of ${TDD_FILES[t]} failed: $(tail -n 5 "$RUN_DIR/am.log" | tr '\n' ' ')"
     tdd_tree=$(git_isolated -C "$SRC" rev-parse 'HEAD^{tree}')
     [ "$tdd_tree" = "${TDD_TREES[t]}" ] ||
-      die 7 "test-only tree mismatch for ${TDD_FILES[t]}: lock ${TDD_TREES[t]}, applied gives $tdd_tree"
+      die 7 "test-only tree mismatch for ${TDD_FILES[t]}: lock ${TDD_TREES[t]}, applied gives $tdd_tree$FROM_COPY"
     git_isolated -C "$SRC" checkout -q harness-series
     git_isolated -C "$SRC" branch -q -D "tdd-check-$i"
     say "ok tdd ${TDD_FILES[t]} tree $tdd_tree"
@@ -476,7 +514,7 @@ applied=$(git_isolated -C "$SRC" rev-list --count "$L_upstream_commit..HEAD")
 actual_tree=$(git_isolated -C "$SRC" rev-parse 'HEAD^{tree}')
 series_head=$(git_isolated -C "$SRC" rev-parse HEAD)
 [ "$actual_tree" = "$L_series_tree" ] ||
-  die 7 "tree mismatch: lock series.tree $L_series_tree, applied series gives $actual_tree"
+  die 7 "tree mismatch: lock series.tree $L_series_tree, applied series gives $actual_tree$FROM_COPY"
 say "ok tree $actual_tree ($PATCH_COUNT patches applied, head $series_head)"
 
 # ---- metadata --------------------------------------------------------------------------------

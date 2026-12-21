@@ -70,7 +70,7 @@ fn state_of(events: Vec<Envelope>) -> RunState {
     s
 }
 
-const SENTENCE: &str = "The delivery check refused the work for what its secret scan flagged, so the harness started session 2 to remove it: rule generic-api-key at docs/lifecycle/GOAL.md line 3, and 4 more places. Its outcome is the repair session's, and the final tree is delivered as one new commit, scanned again.";
+const SENTENCE: &str = "The delivery check refused the work for what its secret scan flagged, so the harness started session 2 to remove it: rule generic-api-key at docs/lifecycle/GOAL.md line 3, and 4 more places. Its outcome is the repair session's. The harness then delivers the run's commits with each flagged string replaced, or the final tree as one new commit, scanned again.";
 
 #[test]
 fn b458_client_the_conversation_shows_the_secret_repair_notice() {

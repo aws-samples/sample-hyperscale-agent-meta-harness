@@ -1,7 +1,7 @@
 import { App, Stack, Tags } from "aws-cdk-lib";
 import {
   ACCOUNT, TARGET, checkResearchProvider, DEFAULT_RESEARCH_PROVIDER, KEEP_TAG_EXCEPTIONS, KEEP_TAGS, OWNER, PROJECT, REGION, type ResearchProvider, resolveComputeInstances, resolveTestStorageRefusal, resolveToolsMode, resolveUtilityModel,
-  resolveResearchAlarms, resolveStageSettings, resolveUtilityPurposes, STAGE_KIND, statedStageKind, type Stage, type StageSettingsRaw, stageConfig,
+  resolveResearchAlarms, resolveStageSettings, resolveUtilityPurposes, resolveWorkTreeEfs, STAGE_KIND, statedStageKind, type Stage, type StageSettingsRaw, stageConfig,
 } from "./config.ts";
 import { ControlStack } from "./stacks/control.ts";
 import { resolveTestAuthority } from "./test-authority.ts";
@@ -42,7 +42,7 @@ export interface BuildOptions {
    */
   utilityModel?: string;
   /**
-   * The purposes of the utility model the stage runs, as `HAMH_UTILITY_PURPOSES` states it: a comma list of `run-name`, `run-tags` and `prompt-help`. Unset or blank
+   * The purposes of the utility model the stage runs, as `HAMH_UTILITY_PURPOSES` states it: a comma list of `run-name`, `run-tags`, `prompt-help` and `tag-synonyms`. Unset or blank
    * means every purpose the row holds a smoke record for. A word that is no purpose, or a purpose with no record, throws (`resolveUtilityPurposes`).
    */
   utilityPurposes?: string;
@@ -62,6 +62,11 @@ export interface BuildOptions {
    * `resolveTestStorageRefusal`).
    */
   testStorageRefusal?: string;
+  /**
+   * The EFS work tree of a test stage (issue 1049), as `HAMH_WORK_TREE_EFS` states it: `off` or `on` in any letter case. Unset or blank means `off`. `on` is for a stage whose
+   * stated kind is `test` (`HAMH_STAGE_KIND=test`) in an account entry of the role `test`, and throws for any other; any other word throws (lib/config.ts `resolveWorkTreeEfs`).
+   */
+  workTreeEfs?: string;
   /**
    * The stage settings that were constants: `HAMH_LOG_RETENTION_DAYS`, `HAMH_PR_CHECK_MINUTES`, `HAMH_PR_CHECK_COMPUTE` and the five instance words, as the deploy was
    * given them. A member left out keeps the old value; a value outside its range throws and names its variable (`resolveStageSettings`).
@@ -98,6 +103,8 @@ export function buildApp(opts: BuildOptions): App {
   // Issue 773: the stage's test-account authority from the entry's `testAuthority`, resolved before any stack exists by the same rule: the key stops the synth
   // unless the kind test is stated for the stage (HAMH_STAGE_KIND). Without the key it is false and every template is what it was.
   const testAuthority = resolveTestAuthority(TARGET, statedStageKind());
+  // Issue 1049: the EFS work tree, resolved before any stack exists: `on` stops the synth unless the kind test is stated for the stage and the entry's role is test.
+  const workTreeEfs = resolveWorkTreeEfs(opts.workTreeEfs, statedStageKind(), TARGET.role);
   const app = new App(opts.outdir ? { outdir: opts.outdir } : {});
   const env = { account: ACCOUNT, region: REGION };
   const stack = (name: string) => ({ env, stackName: `${cfg.prefix}-${name}`, cfg });
@@ -109,7 +116,7 @@ export function buildApp(opts: BuildOptions): App {
     ...stack("control"), network, security, data, lambdaDir: opts.lambdaDir ?? FIXTURE_LAMBDA_DIR, researchProvider, researchAlarms, testAuthority,
   });
   const runtimes = new RuntimesStack(app, `${cfg.prefix}-runtimes`, {
-    ...stack("runtimes"), network, security, workerImage: opts.workerImage, workerRevision: opts.workerRevision ?? 0, packages, toolsMode, computeInstances, testStorageRefusal,
+    ...stack("runtimes"), network, security, workerImage: opts.workerImage, workerRevision: opts.workerRevision ?? 0, packages, toolsMode, computeInstances, testStorageRefusal, workTreeEfs,
     ...(opts.liveVersions === undefined ? {} : { liveVersions: opts.liveVersions }),
   });
   // The runtimes name the Go module store (a bucket of the packages stack) by convention, with no CloudFormation reference,

@@ -16,7 +16,8 @@
 //! - reads the observer's rounds log and the state file at every vote and feeds the pure rules of [`machine`]: a done claim counts when
 //!   the round that made it ended with a message and a quiet moment passed; `BLOCKED:` twice, a text-only stall and rounds that change
 //!   no file end the run; a loop that stopped gets one "continue" ([`TurnVote::Prompt`], sent through the driver's one sender, so it
-//!   never overlaps a user's message) and the run ends when continues change nothing;
+//!   never overlaps a user's message), and after the continues the stage allows changed nothing the numbered checks of the goal card
+//!   ([`checks_prompt`]); a dead loop ends no run while the goal is open (issue 1439);
 //! - ends a run by clearing the state file, letting the round in flight finish for a bounded time and voting [`TurnVote::Stop`]; for the
 //!   brakes of [`asks_first`] the vote is [`TurnVote::StopUnlessAsked`], so a run with an answer window whose stage changed
 //!   no file asks its question first (issue 1338: and a `blocked-twice` line that names options asks also after changed files), and the goal is set again after the person's answer (the pinned plugin's `beforeRun` claims the
@@ -58,9 +59,9 @@ use command::{CommandProbe, ProcProbe};
 use files::place_plugins;
 use harness_protocol::api::v1::{RuleFile, StartDirectRunRequest};
 use harness_protocol::common::Usage;
-use harness_protocol::direct::{DIRECT_TURN, DirectGoalStop, check_goal};
+use harness_protocol::direct::{DIRECT_TURN, DirectGoalStop, DirectOutcome, check_goal};
 use harness_protocol::envelope::EventType;
-use machine::{Brake, Decision, Fp, Limits, Machine, Obs, Rule};
+use machine::{Brake, Cancel, Decision, Fp, Limits, Machine, Obs, Rule};
 use rounds::{RoundLine, RoundsReader};
 use serde_json::{Value, json};
 use settings::GoalSettings;
@@ -90,6 +91,128 @@ pub fn kick_prompt(outside_note: bool) -> String {
     } else {
         settings::strip_outside_note(KICK_PROMPT)
     }
+}
+
+/// Issue 1439: the sentence of [`KICK_PROMPT`] that asks for a `BLOCKED:` line; the prompt of the checks ends with it too.
+const BLOCKED_SENTENCE: &str = "If you cannot make progress, end your final message with a line that starts with BLOCKED: and says what is missing.";
+
+/// Issue 1439: the first sentence of the prompt of [`machine::Decision::Checks`].
+pub const CHECKS_FIRST: &str =
+    "The goal is not met yet, and the goal loop stopped with no change to the files.";
+
+/// Issue 1439: the prompt of [`machine::Decision::Checks`], sent in the same session when the loop stopped again after the continues the stage
+/// allows (`AGENTD_GOAL_KICKS_MAX`) changed nothing. It names the goal card at `card` (relative to `repo`; `None` when the run's records are
+/// off) and quotes its numbered check lines, whole and in order: a trimmed line that starts with digits and a `.`, as the clean-checkout
+/// report finds them (`report::plan`, `goal_commands`). The quoted lines take at most [`settings::MAX_GOAL_TEXT`] bytes (the bound of a
+/// goal text), cut at a line end. The card is the engine user's file: it is read only through `report::plan::read_source`, which follows
+/// no link out of the tree. With no card, an unreadable one or no numbered line, the prompt says so and gives `goal` in their place. The
+/// sentence about work outside the checkout ends it unless `outside_note` is false.
+pub fn checks_prompt(
+    repo: &std::path::Path,
+    card: Option<&str>,
+    goal: &str,
+    outside_note: bool,
+) -> String {
+    let root = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let found = card_checks(&root, card);
+    let body = match found {
+        Some((rel, lines, cut)) => format!(
+            "{CHECKS_FIRST} These are the numbered checks of this task's goal card ({rel}):\n{lines}{}Run each check now, work on every check that does not pass, and answer from their output.",
+            if cut { CUT_NOTE } else { "" }
+        ),
+        None => format!(
+            "{CHECKS_FIRST} The harness found no numbered checks of a goal card, so here is the goal in their place:\n{}\nWork on what is left of it, run the checks it names, and answer from their output.",
+            goal.trim()
+        ),
+    };
+    let whole = format!(
+        "{body} {BLOCKED_SENTENCE} {}",
+        settings::OUTSIDE_CHECKOUT_NOTE
+    );
+    if outside_note {
+        whole
+    } else {
+        settings::strip_outside_note(&whole)
+    }
+}
+
+/// Issue 1439: the first sentence of [`abort_checks_prompt`].
+pub const ABORT_CHECKS_FIRST: &str = "The last round ended aborted (the engine's turn did not end on its own), and the goal is not met yet.";
+
+/// Issue 1439: the prompt a continue after a round that ended aborted is sent as: the open checks of the goal
+/// card at `card` (relative to `repo`; `None` when the run's records are off), the same numbered lines as the prompt of
+/// [`machine::Decision::Checks`] quotes ([`checks_prompt`]: read only through `report::plan::read_source`, whole lines in order, at most
+/// [`settings::MAX_GOAL_TEXT`] bytes cut at a line end), then the asks of that prompt. `None` when there is no card, it cannot be read or it
+/// has no numbered line: there are no open checks to quote, and the module sends the plain continue ([`KICK_PROMPT`]).
+pub fn abort_checks_prompt(
+    repo: &std::path::Path,
+    card: Option<&str>,
+    outside_note: bool,
+) -> Option<String> {
+    let root = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let (rel, lines, cut) = card_checks(&root, card)?;
+    let whole = format!(
+        "{ABORT_CHECKS_FIRST} These are the open checks of this task's goal card ({rel}):\n{lines}{}Run each check now, work on every check that does not pass, and answer from their output. {BLOCKED_SENTENCE} {}",
+        if cut { CUT_NOTE } else { "" },
+        settings::OUTSIDE_CHECKOUT_NOTE
+    );
+    Some(if outside_note {
+        whole
+    } else {
+        settings::strip_outside_note(&whole)
+    })
+}
+
+/// The line a prompt of the checks adds when the card holds more numbered checks than the bound lets it quote.
+const CUT_NOTE: &str =
+    "The card holds more numbered checks than this prompt quotes: read the card for the rest.\n";
+
+/// The numbered checks of the goal card at `card` under `root` ([`numbered_checks`]), read only through `report::plan::read_source`; `None`
+/// with no card, an unreadable one or no numbered line.
+fn card_checks<'a>(
+    root: &std::path::Path,
+    card: Option<&'a str>,
+) -> Option<(&'a str, String, bool)> {
+    let rel = card?;
+    let text = crate::direct::report::plan::read_source(root, rel)?;
+    let (lines, cut) = numbered_checks(&text);
+    (!lines.is_empty()).then_some((rel, lines, cut))
+}
+
+/// The numbered check lines of a goal card, trimmed, each with its line end, in order, as many as fit in [`settings::MAX_GOAL_TEXT`] bytes;
+/// `true` when a line was left out for the bound.
+fn numbered_checks(card: &str) -> (String, bool) {
+    let mut out = String::new();
+    for line in card.lines() {
+        let line = line.trim();
+        let digits = line.chars().take_while(char::is_ascii_digit).count();
+        if digits == 0 || !line[digits..].starts_with('.') {
+            continue;
+        }
+        if out.len() + line.len() + 1 > settings::MAX_GOAL_TEXT {
+            return (out, true);
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    (out, false)
+}
+
+/// Issue 1439: the text of a `round` event: `ends` rounds ended, the last one `status`, then the number and cause of each round of `aborted`
+/// (the rounds that ended aborted since the last round event, [`machine::Machine::take_new_causes`]). The client builds its line from the event's
+/// `rounds` and `status`; the causes are in the text of the run's events.
+pub fn round_event_text(ends: u64, status: &str, aborted: &[(u64, String)]) -> String {
+    // Issue 885: one round in the singular, as the run screen says it.
+    let noun = if ends == 1 { "round" } else { "rounds" };
+    if aborted.is_empty() {
+        return format!("Goal loop: {ends} {noun} ended, the last one {status}.");
+    }
+    let causes = aborted
+        .iter()
+        .map(|(n, cause)| format!("round {n}: {cause}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("Goal loop: {ends} {noun} ended, the last one {status} ({causes}).")
 }
 
 /// The one prompt of the last turn: sent in the same session, by the driver, after the brake inside a round fired and the engine is
@@ -435,6 +558,11 @@ struct Core {
     unclaimed_since: Option<Instant>,
     last_round_event: Option<Instant>,
     noted_ends: u64,
+    /// Issue 1439: the prompt of the checks of the goal card this module voted, until the driver reports it sent (`PromptSent`).
+    checks_text: Option<String>,
+    /// Issue 1439: the prompt of the open checks of the goal card this module voted for a continue after a round that ended
+    /// aborted ([`abort_checks_prompt`]), until the driver reports it sent.
+    abort_checks_text: Option<String>,
     fallback_noted: bool,
     /// The loop the harness drives: rounds counted so far.
     rounds: u64,
@@ -461,6 +589,8 @@ struct Core {
     /// Issue 1155: those messages that are part of the goal, oldest first (issue 1163: an earlier machine's in the server's order, each
     /// with the mark of a delivery that is not confirmed).
     heard: Vec<heard::Heard>,
+    /// Issue 1410: the notes of the messages the engine's last message left unanswered were written (once per run).
+    answers_noted: bool,
     /// Issue 1155, the loop the harness drives: the round in flight began with this message of the user.
     after_message: Option<usize>,
     /// Issue 1155, the loop the harness drives: the round in flight began with this message, which ends the loop.
@@ -812,9 +942,11 @@ impl GoalHook {
             for m in messages {
                 c.messages += 1;
                 if !(cfg.stop_messages && heard::is_stop_message(&m.text)) {
+                    let told = c.messages;
                     c.heard.push(heard::Heard {
                         text: m.text.clone(),
                         unconfirmed: m.unconfirmed,
+                        told,
                     });
                     n += 1;
                 }
@@ -877,7 +1009,10 @@ impl GoalHook {
             c.messages += 1;
             let n = c.messages;
             if !stop && cfg.quote_messages {
-                c.heard.push(heard::Heard::delivered(text));
+                c.heard.push(heard::Heard {
+                    told: n,
+                    ..heard::Heard::delivered(text)
+                });
             }
             if harness {
                 if stop {
@@ -916,7 +1051,7 @@ impl GoalHook {
             format!(
                 "Goal loop: your message {n} is taken; the goal stays the fixed goal text, so the goal prompts do not quote it."
             )
-        } else if heard::fits(text) {
+        } else if heard::fits_with(text, self.asks_answers(&cfg)) {
             format!(
                 "Goal loop: your message {n} is part of the goal now; {label}'s goal prompts after it quote it."
             )
@@ -934,10 +1069,78 @@ impl GoalHook {
         self.note_with("message", &words, fields);
     }
 
-    /// The goal text the loop quotes now: the run's goal text and the user's later messages under it (issue 1155).
+    /// The goal text the loop quotes now: the run's goal text and the user's later messages under it (issue 1155), ended with the answer
+    /// rule while the stage asks for it (issue 1410).
     fn goal_now(&self) -> String {
         let heard = lock(&self.core).heard.clone();
-        heard::goal_with_heard(&self.cfg().goal_text, &heard)
+        let cfg = self.cfg();
+        heard::goal_with_heard(&cfg.goal_text, &heard, self.asks_answers(cfg))
+    }
+
+    /// Issue 1410: whether the goal asks the engine for one line per quoted message, and the run's end checks those lines: the stage's
+    /// `AGENTD_GOAL_MESSAGE_ANSWERS` is on and the goal follows and quotes the user's messages.
+    fn asks_answers(&self, cfg: &GoalSettings) -> bool {
+        cfg.answer_messages && cfg.follow_messages && cfg.quote_messages
+    }
+
+    /// Issue 1410: at the run's end, one `goal-loop` note for each message of the goal that the engine's last message (`last`) and the
+    /// message before the review round (`before`) give no line for (phase `unanswered`) or say it did not act on (phase `not-acted`). A
+    /// note names the user's number ([`heard::Heard::told`]); the lines name the goal's. Nothing while the stage's switch or the user's
+    /// switch keeps the rule out of the goal, when the loop never ran, after the user's cancel, or a second time. Nothing either when the
+    /// session ended on its deadline (`outcome` `StoppedTimeout`, every slice that hands the run over among them): the engine had no
+    /// chance to write its last message, and the next session of the run quotes the same messages and checks them at its end.
+    fn note_answers(&self, outcome: DirectOutcome, last: Option<&str>, before: Option<&str>) {
+        let cfg = self.cfg();
+        if outcome == DirectOutcome::StoppedTimeout
+            || !self.asks_answers(cfg)
+            || self.user_cancelled()
+        {
+            return;
+        }
+        let heard = {
+            let mut c = lock(&self.core);
+            if matches!(c.phase, Phase::Off) || c.answers_noted {
+                return;
+            }
+            c.answers_noted = true;
+            c.heard.clone()
+        };
+        if heard.is_empty() {
+            return;
+        }
+        let texts: Vec<&str> = [last, before].into_iter().flatten().collect();
+        let label = self.engine.label;
+        for (i, (m, d)) in heard
+            .iter()
+            .zip(heard::dispositions(heard.len(), &texts))
+            .enumerate()
+        {
+            let n = if m.told > 0 { m.told } else { i + 1 };
+            let fields = json!({ "message": n });
+            match d {
+                heard::Disposition::Acted => {}
+                heard::Disposition::Missing => self.note_with(
+                    "unanswered",
+                    &format!(
+                        "Goal loop: {label}'s last message has no line for your message {n}; the run does not say whether it acted on it."
+                    ),
+                    fields,
+                ),
+                heard::Disposition::NotActed(reason) => {
+                    let reason = reason.trim_end_matches(['.', ' ']);
+                    let words = if reason.trim().is_empty() {
+                        format!(
+                            "Goal loop: {label} says it did not act on your message {n} and gives no reason."
+                        )
+                    } else {
+                        format!(
+                            "Goal loop: {label} says it did not act on your message {n}: {reason}."
+                        )
+                    };
+                    self.note_with("not-acted", &words, fields);
+                }
+            }
+        }
     }
 
     /// Gives the open records of the plugin's state file the goal text of now ([`state::with_goal`]); writes nothing when they hold it
@@ -1049,6 +1252,8 @@ impl GoalHook {
                 unclaimed_since: None,
                 last_round_event: None,
                 noted_ends: 0,
+                checks_text: None,
+                abort_checks_text: None,
                 fallback_noted: false,
                 rounds: 0,
                 verifying: false,
@@ -1060,6 +1265,7 @@ impl GoalHook {
                 note_on_write: None,
                 messages: 0,
                 heard: Vec::new(),
+                answers_noted: false,
                 after_message: None,
                 stop_message: None,
                 last_was_stop: false,
@@ -1716,6 +1922,8 @@ impl GoalHook {
             lock(&rw.watch).helper_reset(at);
             return None;
         }
+        // Issue 1439: this module's cancel of the wait is the cause of the round it ended, when that round ends aborted.
+        lock(&self.core).machine.cancel_seen(Cancel::Helpers);
         let count = self.helper_stalls.fetch_add(1, Ordering::Relaxed) + 1;
         if count > HELPER_STALLS_MAX {
             let brake = {
@@ -1985,7 +2193,12 @@ impl GoalHook {
             if promoted {
                 c.phase = Phase::Running;
             }
-            let round_note = self.round_note(&mut c, at);
+            let decision = c.machine.decide(at);
+            // Issue 1439: a vote that ends the loop (a done claim, a brake) writes the causes the spacing of round events
+            // still holds back, in one last round event with no spacing, so none is dropped.
+            let last = matches!(decision, Decision::Done { .. } | Decision::Brake(_))
+                && c.machine.causes_pending();
+            let round_note = self.round_note(&mut c, at, !last);
             let waiting = c
                 .armed_at
                 .is_some_and(|a| at.saturating_duration_since(a) >= OBSERVER_WAIT);
@@ -1996,13 +2209,7 @@ impl GoalHook {
                     c.fallback_noted = true;
                     FALLBACK_WORDS
                 });
-            (
-                c.machine.decide(at),
-                round_note,
-                fallback_note,
-                c.owner,
-                promoted,
-            )
+            (decision, round_note, fallback_note, c.owner, promoted)
         };
         if promoted {
             self.note(
@@ -2052,7 +2259,37 @@ impl GoalHook {
             Decision::Kick => {
                 // Issue 1163: the note is written when the continue goes out (`on_event`, `PromptSent`); a message of the user that takes
                 // its place at this turn end leaves no note.
-                TurnVote::Prompt(self.cfg().kick_prompt())
+                // Issue 1439: the first continue after a round that ended aborted is the open checks of the goal card,
+                // when the card has numbered checks; the text is kept so that its `PromptSent` is known.
+                let follows_abort = lock(&self.core).machine.continue_follows_abort();
+                let card = follows_abort
+                    .then(|| {
+                        abort_checks_prompt(
+                            &paths.repo,
+                            goal_card(paths).as_deref(),
+                            self.cfg().outside_note,
+                        )
+                    })
+                    .flatten();
+                match card {
+                    Some(text) => {
+                        lock(&self.core).abort_checks_text = Some(text.clone());
+                        TurnVote::Prompt(text)
+                    }
+                    None => TurnVote::Prompt(self.cfg().kick_prompt()),
+                }
+            }
+            Decision::Checks => {
+                // Issue 1439: the loop stopped again after the continues the stage allows: the numbered checks of the goal card, in the same
+                // session; the run goes on. The text is kept so that its `PromptSent` is known (it tells the machine and writes the note).
+                let text = checks_prompt(
+                    &paths.repo,
+                    goal_card(paths).as_deref(),
+                    &self.goal_now(),
+                    self.cfg().outside_note,
+                );
+                lock(&self.core).checks_text = Some(text.clone());
+                TurnVote::Prompt(text)
             }
             Decision::Brake(brake) => {
                 // The engine's own loop is told to stop first; the round in flight may finish before the run ends.
@@ -2076,14 +2313,19 @@ impl GoalHook {
         }
     }
 
-    /// The words of a round event, at most one per `events_every`.
-    fn round_note(&self, c: &mut Core, at: Instant) -> Option<(String, u64, String)> {
+    /// The words of a round event, at most one per `events_every`. Issue 1439: the event names the cause of every round that ended aborted
+    /// since the last round event, so a cause the spacing of events held back is named by the next event; the next event comes at the next
+    /// look after the spacing; a vote that ends the loop (a done claim, a brake) writes one at once before its own event, and the shutdown
+    /// at the end of every run writes one for what is left ([`Self::flush_causes`]), so the spacing drops no cause.
+    /// `spaced` false writes one with no spacing.
+    fn round_note(&self, c: &mut Core, at: Instant, spaced: bool) -> Option<(String, u64, String)> {
         let ends = c.machine.ends();
         if ends == c.noted_ends {
             return None;
         }
-        if c.last_round_event
-            .is_some_and(|t| at.saturating_duration_since(t) < self.settings.events_every)
+        if spaced
+            && c.last_round_event
+                .is_some_and(|t| at.saturating_duration_since(t) < self.settings.events_every)
         {
             return None;
         }
@@ -2094,13 +2336,25 @@ impl GoalHook {
             .last_end()
             .map_or("unknown", |e| e.status.as_str())
             .to_string();
-        // Issue 885: one round in the singular, as the run screen says it.
-        let noun = if ends == 1 { "round" } else { "rounds" };
-        Some((
-            format!("Goal loop: {ends} {noun} ended, the last one {status}."),
-            ends,
-            status,
-        ))
+        // The causes no round event named yet ([`Machine::take_new_causes`]); a new machine has its own.
+        let new = c.machine.take_new_causes();
+        Some((round_event_text(ends, &status, &new), ends, status))
+    }
+
+    /// Issue 1439: the engine is gone ([`DirectHook::on_shutdown`], reached at every end of a run: a done claim, a brake,
+    /// the user's stop or cancel, the deadline): when a round that ended aborted has a cause no round event named yet, one last round event
+    /// names it, with no spacing.
+    fn flush_causes(&self, at: Instant) {
+        let note = {
+            let mut c = lock(&self.core);
+            if !c.machine.causes_pending() {
+                return;
+            }
+            self.round_note(&mut c, at, false)
+        };
+        if let Some((text, rounds, status)) = note {
+            self.note_with("round", &text, json!({"rounds": rounds, "status": status}));
+        }
     }
 
     /// A look while the user's stop ends the loop ([`Phase::Stopping`]): the engine's rounds are read as the drain reads them; while one is
@@ -2226,6 +2480,13 @@ fn records_base(p: &Paths) -> Option<String> {
     crate::direct::records::Records::read_in(&p.repo, folder)
         .base()
         .map(str::to_string)
+}
+
+/// Issue 1439: the goal card of the run, relative to the repository: `<records>/lifecycle/GOAL.md` of the records folder the run chose when
+/// it started, as its locator reads now (`Records::goal`); `None` when the locator says `off` or the repository holds both folders.
+fn goal_card(p: &Paths) -> Option<String> {
+    let folder = p.records?;
+    crate::direct::records::Records::read_in(&p.repo, folder).goal()
 }
 
 /// The paths the engine's profile says agentd moves aside at launch (`dir/**` and plain relative paths).
@@ -2357,16 +2618,60 @@ impl DirectHook for GoalHook {
             // wrote for a stall or the deadline is not final (the ladder may resume once, the deadline ends the run by itself), so the loop
             // is left alone.
             Event::Cancel { .. } if self.user_cancelled() => self.stop_loop(),
+            // Issue 1439: any other cancel agentd wrote (the driver's at a stall, or the one a module's interrupt wrote, which that module's
+            // turn end names) is a cause of the round it ends, when that round ends aborted.
+            Event::Cancel { .. } => lock(&self.core).machine.cancel_seen(Cancel::Harness),
+            // Issue 1439: the open checks of the goal card went out after a round that ended aborted: told to the machine as a
+            // continue (the first after that round counts toward no stop), with its own note.
+            Event::PromptSent(p)
+                if p.origin == Some(self.name())
+                    && lock(&self.core).abort_checks_text.as_deref() == Some(p.text) =>
+            {
+                let mut c = lock(&self.core);
+                c.abort_checks_text = None;
+                c.machine.kicked(now());
+                c.note_on_write = Some((
+                    p.no,
+                    "Goal loop: the loop stopped; the open checks of the goal card are sent. It follows a round that ended aborted, so it counts toward no stop."
+                        .to_string(),
+                    json!({}),
+                ));
+            }
             // Issue 1163: the continue is this module's prompt by its origin; a message of the user with the same words is the user's.
             // Its note waits for the write.
             Event::PromptSent(p)
                 if p.origin == Some(self.name()) && p.text == self.cfg().kick_prompt() =>
             {
                 let mut c = lock(&self.core);
+                // Issue 1439: the first continue after a round that ended aborted counts toward no stop, and its note says so.
+                let after_abort = c.machine.continue_follows_abort();
                 c.machine.kicked(now());
+                let words = if after_abort {
+                    "Goal loop: the loop stopped; one continue is sent. It follows a round that ended aborted, so it counts toward no stop."
+                } else {
+                    "Goal loop: the loop stopped; one continue is sent."
+                };
+                c.note_on_write = Some((p.no, words.to_string(), json!({})));
+            }
+            // Issue 1439: the numbered checks of the goal card went out: the machine starts its wait and its count of continues again.
+            Event::PromptSent(p)
+                if p.origin == Some(self.name())
+                    && lock(&self.core).checks_text.as_deref() == Some(p.text) =>
+            {
+                let mut c = lock(&self.core);
+                c.checks_text = None;
+                let stops = c.machine.kicks().saturating_add(1);
+                c.machine.checks_sent(now());
+                let times = if stops == 1 {
+                    "once".to_string()
+                } else {
+                    format!("{stops} times")
+                };
                 c.note_on_write = Some((
                     p.no,
-                    "Goal loop: the loop stopped; one continue is sent.".to_string(),
+                    format!(
+                        "Goal loop: the loop stopped {times} with no change while the goal is open; the checks of the goal card are sent."
+                    ),
                     json!({}),
                 ));
             }
@@ -2429,6 +2734,9 @@ impl DirectHook for GoalHook {
     }
 
     fn on_shutdown<'a>(&'a self, _end: &'a Shutdown<'a>) -> BoxFuture<'a, ()> {
+        // Issue 1439: the engine is gone, however the run ended (a user's cancel or the deadline reaches no seal): a
+        // cause of an aborted round that the machine holds and no round event named yet is written here.
+        self.flush_causes(now());
         self.watch_done();
         Box::pin(std::future::ready(()))
     }
@@ -2461,8 +2769,15 @@ impl DirectHook for GoalHook {
     }
 
     /// Issue 1110: the rounds of the goal loop, after the read at the run's end (`usage_outside_prompts` comes before this hook).
+    /// Issue 1410: the notes of the user's messages the engine's last message left unanswered, recorded before `turn.ended`; none for a
+    /// session that ended on its deadline.
     fn on_summary<'a>(&'a self, ctx: SummaryCtx<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            self.note_answers(
+                ctx.classified.outcome,
+                ctx.summary.cline_message.as_deref(),
+                ctx.summary.message_before_review.as_deref(),
+            );
             ctx.summary.goal_rounds = lock(&self.seen).listed();
             // Issue 1174: the brake whose stop this module voted, with the files of the work outside the records. A summary whose run another
             // end replaced (a conflict, a summary that could not be written) still names the stop the module voted: run-session reads it only

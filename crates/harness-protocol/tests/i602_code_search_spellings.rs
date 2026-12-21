@@ -233,7 +233,8 @@ fn i602_no_alias_is_shown_and_the_shown_members_are_the_allowed_ones() {
 #[test]
 fn i602_the_tools_list_canonical_text_is_the_bases() {
     // Written from `canonical(&tools_list_result())` of the base commit. A later
-    // change of the tool text that re-pins `TOOLS_LIST_SHA256` in `tests/tools_table.rs` rewrites this fixture with it.
+    // change of the tool text that re-pins `TOOLS_LIST_SHA256` in `tests/tools_table.rs` rewrites this fixture with it. Issue 514 did: the
+    // fixture is the five-tool list of protocol 1.91.0, whose `code_search` entry is byte for byte the base's.
     let base = include_str!("fixtures/i602-tools-list-base.json");
     let now = serde_json::to_string(&canonical(&tools_list_result())).unwrap();
     assert_eq!(now, base);

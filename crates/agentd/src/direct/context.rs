@@ -3,7 +3,8 @@
 //! prompt (`task.md`, byte for byte) and the digest of the earlier session (`fresh-session-<n>.md`, at most
 //! [`harness_protocol::direct::DIGEST_BUDGET_BYTES`] bytes), for a new engine session to read. A copy of each digest is uploaded
 //! under the run's `agents/direct/` prefix for audit; it is not delivered. Issue 1301: `task.md` is written in the first session too, before
-//! the engine starts, so the engine can re-read the request after it compacts the conversation (`kept_request.rs`).
+//! the engine starts, so the engine can re-read the request after it compacts the conversation (`kept_request.rs`). Issue 1441: the test
+//! command file the run's request sent is kept beside it as `test-command`, in every session (`kept_test_command.rs`).
 //!
 //! agentd runs as root and the engine owns the work tree: the directory is created by root with mode 0755 and its files with
 //! mode 0644, so the engine reads them and cannot change them. A path that already exists as a link, or as anything but a
@@ -41,6 +42,8 @@ pub struct DigestFile {
 #[derive(Clone, Debug)]
 pub struct ContextDir {
     dir: PathBuf,
+    /// Issue 1441: the kept test command file a fresh session's prompt names ([`Self::with_named_test_command`]); `None` names none.
+    named_test_command: Option<PathBuf>,
 }
 
 fn io(e: std::io::Error) -> String {
@@ -66,11 +69,26 @@ impl ContextDir {
             Err(e) => return Err(io(e)),
         }
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).map_err(io)?;
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            named_test_command: None,
+        })
     }
 
     pub fn path(&self) -> &Path {
         &self.dir
+    }
+
+    /// Issue 1441: the kept test command file that the prompt of a fresh session names (`kept_test_command::fresh_session_sentence`).
+    /// The run gives it only when the file was kept and the stage's line is on; `None` names none, and the prompt is as before.
+    pub fn with_named_test_command(mut self, path: Option<PathBuf>) -> Self {
+        self.named_test_command = path;
+        self
+    }
+
+    /// The kept test command file a fresh session's prompt names, if any ([`Self::with_named_test_command`]).
+    pub fn named_test_command(&self) -> Option<&Path> {
+        self.named_test_command.as_deref()
     }
 
     pub fn task_path(&self) -> PathBuf {
@@ -105,6 +123,12 @@ impl ContextDir {
     /// Writes `task.md`: the prompt the run started with, byte for byte (mode 0644).
     pub fn write_task(&self, task: &str) -> Result<PathBuf, String> {
         self.write_file(TASK_FILE, task.as_bytes())
+    }
+
+    /// Issue 1441: writes `test-command` (mode 0644): the test command file the run's request sent, byte for byte
+    /// (`kept_test_command.rs`).
+    pub fn write_test_command(&self, text: &str) -> Result<PathBuf, String> {
+        self.write_file(crate::direct::kept_test_command::FILE, text.as_bytes())
     }
 
     /// Writes `user-messages.json` (mode 0644): the messages of the user that were delivered to an engine of this run,

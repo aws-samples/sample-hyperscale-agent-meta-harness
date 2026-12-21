@@ -709,6 +709,7 @@ async fn report_with(root: &Path, bin: &Path) -> TestReport {
         budget: Duration::from_secs(60),
         step: Duration::from_secs(30),
         tail: 4096,
+        guess_workspace: true,
         guess_build: None,
     };
     let progress = Progress::new(EventRecorder::new("R1", "direct"));

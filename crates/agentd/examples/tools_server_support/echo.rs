@@ -1,8 +1,9 @@
 //! The echo backend of the tool server's tests and of the conformance example.
 //!
-//! It is the one tool of the protocol table (`code_search`) with a body that does what a test asks, so that the server can be driven without
-//! `rg`: the `pattern` member says what to do. The tests include this file with `#[path]` and the example `tools_server` does the same, so the
-//! two exercise one backend.
+//! It serves a tool of the protocol table (`code_search` by default, any tool with [`Echo::for_tool`]) with a body that does what a test asks, so
+//! that the server can be driven without `rg` or the research loopback: the `pattern` member says what to do (a web tool, whose input has no
+//! `pattern`, answers `echo: ` and its arguments). The tests include this file with `#[path]` and the example `tools_server` does the same, so
+//! the two exercise one backend.
 //!
 //! | `pattern` | answer |
 //! |---|---|
@@ -18,6 +19,7 @@
 //! | `stubborn:<secs>` | the same child but ignores the cancel signal (only the abort or a drop stops it) |
 //! | `gate` | waits until the test calls `EchoState::release` |
 //! | `hang` | never answers |
+//! | `heed` | waits for the cancel signal, then answers `heeded` at once (a backend whose answer is ready when the cancel fires) |
 //! | `panic` | panics |
 
 #![allow(dead_code, clippy::unwrap_used)]
@@ -57,19 +59,31 @@ impl EchoState {
 
 pub struct Echo {
     pub state: Arc<EchoState>,
+    tool: ToolName,
 }
 
 impl Echo {
-    /// The backend, boxed as the server takes it, and the state the caller reads back.
+    /// The backend of `code_search`, boxed as the server takes it, and the state the caller reads back.
     #[allow(clippy::new_ret_no_self)]
     pub fn new() -> (Box<dyn ToolBackend>, Arc<EchoState>) {
+        Self::for_tool(ToolName::CodeSearch)
+    }
+
+    /// The backend of `tool`, and its state.
+    pub fn for_tool(tool: ToolName) -> (Box<dyn ToolBackend>, Arc<EchoState>) {
         let state = Arc::new(EchoState::default());
         (
             Box::new(Echo {
                 state: state.clone(),
+                tool,
             }),
             state,
         )
+    }
+
+    /// One backend for every tool of the table, in table order: a server over them lists the table's own `tools/list` result.
+    pub fn every_tool() -> Vec<Box<dyn ToolBackend>> {
+        ToolName::ALL.iter().map(|t| Self::for_tool(*t).0).collect()
     }
 }
 
@@ -83,7 +97,7 @@ fn word(s: &str) -> FailureWord {
 
 impl ToolBackend for Echo {
     fn name(&self) -> ToolName {
-        ToolName::CodeSearch
+        self.tool
     }
 
     fn call<'a>(
@@ -94,6 +108,9 @@ impl ToolBackend for Echo {
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             self.state.entered.fetch_add(1, Ordering::SeqCst);
+            if input.get("pattern").is_none() {
+                return ToolOutput::text(format!("echo: {input}"));
+            }
             let pattern = input
                 .get("pattern")
                 .and_then(Value::as_str)
@@ -128,6 +145,10 @@ impl ToolBackend for Echo {
                     ToolOutput::text("released")
                 }
                 "hang" => std::future::pending().await,
+                "heed" => {
+                    cancel.cancelled().await;
+                    ToolOutput::text("heeded")
+                }
                 "panic" => panic!("the echo backend was told to panic"),
                 "echo" => ToolOutput::text(format!("echo: {rest}")),
                 _ => ToolOutput::text(format!("echo: {pattern}")),

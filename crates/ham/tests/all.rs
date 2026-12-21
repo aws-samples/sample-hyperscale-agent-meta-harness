@@ -9,6 +9,8 @@ mod chatfx;
 
 mod clonefix;
 
+mod formfx;
+
 mod home;
 
 mod packagerfx;
@@ -231,6 +233,8 @@ mod d1302fix_review;
 
 mod d1315hfix_run_on_no_backend;
 
+mod d569qfix_synonyms_backends;
+
 mod d1315hfix_tag_unknown_run;
 
 mod d1325bfix_not_read_record;
@@ -256,6 +260,10 @@ mod d1402fixfixfix_paused_rows;
 mod d21fix_costs_cli;
 
 mod d21fixfix_cost_json;
+
+mod d520bfix_prompt_view_keys;
+
+mod d520bfix_support_crates;
 
 mod d524pfix_preview_review;
 
@@ -453,6 +461,8 @@ mod i1331_prompt_file_start;
 
 mod i1332_doctor_rows;
 
+mod i1349_review_group;
+
 mod i1350_watch_until;
 
 mod i1354_check_result_say;
@@ -515,6 +525,8 @@ mod i1423_watch_card_resume;
 
 mod i1437_review_start_commit;
 
+mod i1432_empty_attach_start;
+
 mod i21_costs_cli;
 
 mod i277v_other_vendor_start;
@@ -525,17 +537,29 @@ mod i524g_codex_choice;
 
 mod i524h_engine_preview;
 
+mod i518_latest_composer;
+
+mod i518_latest_config;
+
+mod i520_new_run_layout;
+
 mod i524_model_note_paths;
 
 mod i540_story_cmd;
 
 mod i567b_tag_at_start;
 
+mod i568_tag_explorer;
+
+mod i569_tags_by_meaning;
+
 mod i578_rules_dox;
 
 mod i603_harness_tools_edit;
 
 mod i683b_tests_line;
+
+mod i683s_tests_line;
 
 mod i757_ticket_cli;
 
@@ -876,3 +900,11 @@ mod watch_skills;
 mod ws;
 
 mod i1335_runs_json_usage;
+
+mod i1459_cli_lookup_wait;
+
+mod i1459_stage_lookup_wait;
+
+mod i1462_one_period;
+
+mod i1459_dashboard_tries;

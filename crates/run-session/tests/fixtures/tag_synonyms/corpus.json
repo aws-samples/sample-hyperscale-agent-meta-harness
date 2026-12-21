@@ -1,0 +1,87 @@
+[
+ {
+  "id": "plain-topics",
+  "tags": [
+   "topic:log-parsing",
+   "topic:retry-logic",
+   "topic:csv-export"
+  ]
+ },
+ {
+  "id": "tech-only",
+  "tags": [
+   "tech:rust",
+   "tech:aws-s3",
+   "tech:postgresql"
+  ]
+ },
+ {
+  "id": "project-and-topic",
+  "tags": [
+   "project:billing-export",
+   "topic:invoice-rounding"
+  ]
+ },
+ {
+  "id": "one-tag",
+  "tags": [
+   "topic:rate-limiting"
+  ]
+ },
+ {
+  "id": "mixed-six",
+  "tags": [
+   "project:calc",
+   "topic:unit-tests",
+   "topic:input-validation",
+   "tech:python",
+   "tech:pytest",
+   "tech:github-actions"
+  ]
+ },
+ {
+  "id": "short-words",
+  "tags": [
+   "tech:go",
+   "tech:js",
+   "topic:ci"
+  ]
+ },
+ {
+  "id": "three-words",
+  "tags": [
+   "topic:user-session-timeout",
+   "topic:dark-mode-toggle",
+   "tech:aws-step-functions"
+  ]
+ },
+ {
+  "id": "data-work",
+  "tags": [
+   "topic:schema-migration",
+   "tech:dynamodb",
+   "topic:backfill"
+  ]
+ },
+ {
+  "id": "front-end",
+  "tags": [
+   "tech:react",
+   "tech:typescript",
+   "topic:form-validation",
+   "topic:accessibility"
+  ]
+ },
+ {
+  "id": "full-run",
+  "tags": [
+   "project:shop",
+   "topic:checkout-flow",
+   "topic:payment-retry",
+   "topic:order-history",
+   "tech:java",
+   "tech:spring-boot",
+   "tech:kafka"
+  ]
+ }
+]

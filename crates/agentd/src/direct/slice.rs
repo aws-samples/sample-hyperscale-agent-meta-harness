@@ -294,8 +294,8 @@ pub async fn bring_copy(repo: &Path, bundle: &Path) -> Result<String, String> {
 }
 
 /// Issue 1148, root invariant 9: puts into the work tree of `repo` the files that the copy `copy` (a commit in the repository's objects)
-/// adds to the restored head `head`, untracked: the files an earlier session's end commit left out because the secret scan flags them,
-/// which only that session's copy of the end holds. HEAD, the index and every file the work tree holds stay as they are.
+/// adds to the restored head `head`, untracked: the files an earlier session's end commit left out because the secret scan flags them or
+/// (issue 1456) they match `.hamignore` at the run's base, which only that session's copy of the end holds. HEAD, the index and every file the work tree holds stay as they are.
 ///
 /// A copy that is the head, or adds nothing to it, carries nothing; a copy that is not on top of exactly the head carries nothing either.
 /// Everything is checked before the first file is written: an added entry that is no regular file or symbolic link (a submodule's commit),

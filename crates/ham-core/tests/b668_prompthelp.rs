@@ -339,7 +339,12 @@ fn b668_the_purpose_has_its_word_its_caps_and_a_request_the_service_takes() {
     assert_eq!(UtilityPurpose::from_word("Prompt-Help"), None);
     assert_eq!(
         UtilityPurpose::ALL,
-        [UtilityPurpose::RunName, UtilityPurpose::RunTags, p]
+        [
+            UtilityPurpose::RunName,
+            UtilityPurpose::RunTags,
+            p,
+            UtilityPurpose::TagSynonyms
+        ]
     );
     assert_eq!(p.max_output_tokens(), MAX_TOKENS);
     assert_eq!(MAX_TOKENS, 1_200);

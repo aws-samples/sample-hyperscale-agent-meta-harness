@@ -38,7 +38,9 @@ use harness_protocol::direct::{
     MAX_DIRECT_SWITCHES,
 };
 use serde_json::{Value, json};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
@@ -185,7 +187,9 @@ pub struct RetryPolicy {
     max_transient: u32,
     max_permanent: u32,
     base_pause: Duration,
-    jitter_pct: u32,
+    /// Each wait is a random wait between half and all of the plain wait ([`equal_jitter`]), so that runs that failed together do not
+    /// retry together; `false` waits the plain wait (the tests' policy).
+    jitter: bool,
     /// One line per retry for the runtime log (CloudWatch).
     log: Option<Arc<dyn LogSink>>,
     /// The measurement of the session's two disks; `None` measures nothing.
@@ -212,7 +216,7 @@ impl RetryPolicy {
             max_transient: max_retries,
             max_permanent: max_retries.min(1),
             base_pause,
-            jitter_pct: 0,
+            jitter: false,
             log: None,
             disk: None,
             storage: None,
@@ -221,10 +225,11 @@ impl RetryPolicy {
         }
     }
 
-    /// The policy of a real run: the waits are spread by up to a fifth so runs that failed together do not retry together.
+    /// The policy of a real run: each wait is a random wait between half and all of the plain wait, so that runs that failed together do
+    /// not retry together.
     pub fn standard(max_retries: u32, base_pause: Duration) -> Self {
         Self {
-            jitter_pct: 20,
+            jitter: true,
             ..Self::new(max_retries.min(MAX_CONFIGURED_RETRIES), base_pause)
         }
     }
@@ -302,18 +307,53 @@ impl RetryPolicy {
         }
     }
 
-    /// `d` plus up to the jitter share of itself; `d` when the policy has none.
+    /// A random wait between half and all of `d` ([`equal_jitter`] with a fresh draw); `d` when the policy has no jitter.
     pub fn jittered(&self, d: Duration) -> Duration {
-        if self.jitter_pct == 0 || d.is_zero() {
-            return d;
-        }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |t| u64::from(t.subsec_nanos()));
-        let extra_permille = nanos % (u64::from(self.jitter_pct) * 10 + 1);
-        let d_nanos = u64::try_from(d.as_nanos()).unwrap_or(u64::MAX / 1000);
-        d + Duration::from_nanos(d_nanos.saturating_mul(extra_permille) / 1000)
+        self.jittered_with(d, random_u64())
     }
+
+    /// [`RetryPolicy::jittered`] with the draw given: `equal_jitter(d, draw)` on a policy with jitter, `d` on one without.
+    pub fn jittered_with(&self, d: Duration, draw: u64) -> Duration {
+        if self.jitter {
+            equal_jitter(d, draw)
+        } else {
+            d
+        }
+    }
+
+    /// [`RetryPolicy::jittered`], never shorter than the wait the provider asked for in `err` (its `retryAfterS`, at most
+    /// [`MAX_RETRY_AFTER`]): only the ask is capped, never the whole wait.
+    pub fn jittered_after(&self, d: Duration, err: &AcpError) -> Duration {
+        self.jittered_after_with(d, err, random_u64())
+    }
+
+    /// [`RetryPolicy::jittered_after`] with the draw given.
+    pub fn jittered_after_with(&self, d: Duration, err: &AcpError, draw: u64) -> Duration {
+        self.jittered_with(d, draw)
+            .max(retry_after(err).map_or(Duration::ZERO, |asked| asked.min(MAX_RETRY_AFTER)))
+    }
+}
+
+/// Equal jitter: a wait between half and all of `d`, `d/2 + draw/u64::MAX * d/2` in nanoseconds. `draw` 0 gives the lower half (an odd
+/// count of nanoseconds rounds it down) and `u64::MAX` gives `d`; zero stays zero. A `d` of more than `u64::MAX` nanoseconds (about 584
+/// years) is returned as it is.
+pub fn equal_jitter(d: Duration, draw: u64) -> Duration {
+    let n = d.as_nanos();
+    if n > u128::from(u64::MAX) {
+        return d;
+    }
+    let lo = n / 2;
+    let span = n - lo;
+    let nanos = lo + span * u128::from(draw) / u128::from(u64::MAX);
+    // `nanos` is at most `n`, which fits a u64 here.
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+}
+
+/// A random number from the standard library: the hash of a counter under the random keys of a [`RandomState`], which the standard library
+/// seeds from the system's randomness. The counter makes each draw differ within one process.
+fn random_u64() -> u64 {
+    static DRAWS: AtomicU64 = AtomicU64::new(0);
+    RandomState::new().hash_one(DRAWS.fetch_add(1, Ordering::Relaxed))
 }
 
 /// The seconds the provider asked to wait (`data.retryAfterS` and its spellings), when it is a number.
@@ -495,12 +535,10 @@ pub fn classify_failure(err: &AcpError) -> RetryClass {
     if is_idle_timeout(message) {
         return RetryClass::Transient;
     }
-    let field = |k: &str| data.and_then(|d| d.get(k));
-    let flag = field("isRetryable").and_then(Value::as_bool);
-    let status = field("statusCode")
-        .or_else(|| field("status"))
-        .and_then(Value::as_u64);
-    let name = error_name(data).map(|n| n.to_lowercase().trim_end_matches("exception").to_string());
+    let flag = data
+        .and_then(|d| d.get("isRetryable"))
+        .and_then(Value::as_bool);
+    let (status, name) = status_and_name(data);
     // Issue 277: a refused signature or credential (an authentication name, or HTTP 401) gets no resume and no switch. A token that
     // expired is renewed by agentd and stays transient, also at 401.
     let expired = name.as_deref().is_some_and(|n| EXPIRED_NAMES.contains(&n));
@@ -525,6 +563,60 @@ pub fn classify_failure(err: &AcpError) -> RetryClass {
         return RetryClass::Unavailable;
     }
     RetryClass::Permanent
+}
+
+/// The HTTP status (`statusCode`, else `status`) and the provider's error name ([`error_name`], lower case, without the `Exception`
+/// suffix) of a -32603's `data`, as [`classify_failure`] and [`is_throttle`] read them.
+fn status_and_name(data: Option<&serde_json::Map<String, Value>>) -> (Option<u64>, Option<String>) {
+    let field = |k: &str| data.and_then(|d| d.get(k));
+    let status = field("statusCode")
+        .or_else(|| field("status"))
+        .and_then(Value::as_u64);
+    let name = error_name(data).map(|n| n.to_lowercase().trim_end_matches("exception").to_string());
+    (status, name)
+}
+
+/// Issue 295: how many times the engine sent the failed request itself: the whole number in `data.attempts` of an error -32603. Fork patch
+/// 0009 writes it only from the AI SDK's `RetryError`, an exhausted chain (6 for a 503 the chain gave up on, 3 for a compaction call).
+/// `None` for another code, no data, no such field, or a value that is no whole number (a string, a fraction, a negative number).
+pub fn engine_attempts(err: &AcpError) -> Option<u64> {
+    let AcpError::Rpc {
+        code: -32603,
+        data: Some(data),
+        ..
+    } = err
+    else {
+        return None;
+    };
+    data.get("attempts").and_then(Value::as_u64)
+}
+
+/// Issue 295: the engine sent the request more than once on this route before it gave up ([`engine_attempts`] 2 or more), in any phase:
+/// another resume here replays the whole history through the same chain again.
+pub fn route_spent(err: &AcpError) -> bool {
+    engine_attempts(err).is_some_and(|n| n >= 2)
+}
+
+/// Issue 295: a -32603 that is a throttle: status 429, or the error name `throttling` or `toomanyrequests` (read as
+/// [`classify_failure`] reads them). It only picks the words of the log line of a spent route; it changes no count.
+pub fn is_throttle(err: &AcpError) -> bool {
+    let AcpError::Rpc {
+        code: -32603, data, ..
+    } = err
+    else {
+        return false;
+    };
+    let (status, name) = status_and_name(data.as_ref().and_then(Value::as_object));
+    status == Some(429) || name.is_some_and(|n| n == "throttling" || n == "toomanyrequests")
+}
+
+/// Issue 295: the log line of a failure whose spent route the ladder gave fewer resumes ([`crate::direct::failover::Ladder::spent_lowered`]).
+fn spent_line(err: &AcpError, allowed: u32, route: &str) -> String {
+    let n = engine_attempts(err).unwrap_or_default();
+    let throttle = if is_throttle(err) { ", a throttle" } else { "" };
+    format!(
+        "direct turn route spent: the engine sent the request {n} times itself{throttle}; {allowed} resumes on {route} before the next route"
+    )
 }
 
 /// The progress event of a retry and the log line share these words.
@@ -863,13 +955,14 @@ fn region_stop(
     }
 }
 
-/// The wake-up spread of an outage wait: up to a tenth above the plain wait, and at least 5 s.
+/// The wake-up spread of an outage wait: a random wait between half and all of the scheduled one, and at least 5 s.
 fn outage_wait(plain: Duration) -> Duration {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |t| u64::from(t.subsec_nanos()));
-    let extra = Duration::from_secs_f64(plain.as_secs_f64() * (nanos % 101) as f64 / 1000.0);
-    (plain + extra).max(Duration::from_secs(5))
+    outage_wait_with(plain, random_u64())
+}
+
+/// [`outage_wait`] with the draw given: `equal_jitter(plain, draw)`, at least 5 s.
+pub fn outage_wait_with(plain: Duration, draw: u64) -> Duration {
+    equal_jitter(plain, draw).max(Duration::from_secs(5))
 }
 
 /// How long a stretch with every route down lasts before the run says so once (the signed ladder's `alarmAfterS`).
@@ -1350,6 +1443,13 @@ where
         }
         let mut decision =
             ladder.failed(class, &err_for_wait, tokio::time::Instant::now().into_std());
+        // Issue 295: the engine spent its own retries on the route, and the ladder gave the route fewer resumes for it.
+        if ladder.spent_lowered()
+            && let Some(log) = &policy.log
+        {
+            let (_, allowed) = ladder.retry_progress();
+            log.line(&spent_line(&err_for_wait, allowed, &model_now));
+        }
         // Issue 1151: a model the content filter blocked stays out for the session's later prompts, also when no switch follows.
         record.keep_blocked(ladder.blocked());
         if class == RetryClass::ContentFilter
@@ -1427,7 +1527,8 @@ where
                     }
                 }
                 Next::Retry { wait } => {
-                    let wait = policy.jittered(wait);
+                    // Issue 295: the spread never shortens the wait the provider asked for.
+                    let wait = policy.jittered_after(wait, &err_for_wait);
                     if let Some(a) = attempts.last_mut() {
                         a.backoff_s = Some(wait.as_secs());
                     }
@@ -1586,7 +1687,12 @@ where
                         a.backoff_s = Some(wait.as_secs());
                     }
                     loop {
-                        let w = outage_wait(wait);
+                        // Issue 295: a policy with jitter spreads the wait (a real run); one without waits the scheduled wait.
+                        let w = if policy.jitter {
+                            outage_wait(wait)
+                        } else {
+                            wait.max(Duration::from_secs(5))
+                        };
                         let why_waiting = if ladder.holding() {
                             format!(
                                 "switching is on hold after {} prompts and {} switches that achieved nothing, so only the route you chose is asked, once per answered test request; {detail}",

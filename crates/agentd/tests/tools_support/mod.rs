@@ -210,6 +210,28 @@ impl Rig {
         Self::with(7_500, Limits::default(), false).await
     }
 
+    /// The echo backend for every tool of the table: `code_search` first, whose state the rig reads back, then one per web tool.
+    /// The server's `tools/list` is then the table's own result.
+    pub async fn every_tool() -> Self {
+        let mut rig = Self::with(7_500, Limits::default(), false).await;
+        if let Some(h) = rig.handle.take() {
+            h.stop().await;
+        }
+        let (first, echo) = Echo::new();
+        let mut backends = vec![first];
+        backends.extend(Echo::every_tool().into_iter().skip(1));
+        let ctx = ToolContext::for_directory(rig.work.clone(), Counters::new());
+        rig.shared = Shared::with_limits(backends, ctx, rig.log.clone(), 7_500, Limits::default());
+        let handle = server::start(
+            super::common::reachable_tokio_listener(),
+            rig.shared.clone(),
+        );
+        rig.addr = handle.addr();
+        rig.handle = Some(handle);
+        rig.echo = echo;
+        rig
+    }
+
     pub async fn with(cap: usize, limits: Limits, with_echo: bool) -> Self {
         let work = super::common::scratch("tools-work");
         let log = MemoryLog::new();

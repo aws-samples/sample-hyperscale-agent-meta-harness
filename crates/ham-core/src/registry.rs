@@ -473,6 +473,18 @@ pub const ENTRIES: &[Entry] = &[
         NoRun,
         0,
     ),
+    // Issue 1349: the start form starts billable review runs and, in the chat box, runs as a child `ham review` that has the terminal (as
+    // `continue` does); the findings form downloads zips.
+    sub(
+        "review",
+        "<runId> [--spec FILE] [--findings]",
+        "Start review lanes of a delivered run and their skeptics, or list their findings",
+        Fx::BILLABLE
+            .union(Fx::TERMINAL_HANDOFF)
+            .union(Fx::LOCAL_WRITE),
+        Required,
+        1,
+    ),
     sub(
         "lifecycle",
         "init <dir> [--kiro] | story <file>",
@@ -816,6 +828,12 @@ pub fn effects_of(command: &Command) -> Effects {
         // A follow-up costs money and runs as a child `ham continue` that has the terminal: with no text the editor needs it, and with
         // text the in-process runner of the box could not follow the new run, which the child does until it ends.
         Command::Continue(..) => Effects::BILLABLE.union(Effects::TERMINAL_HANDOFF),
+        // Issue 1349: the start form starts billable review runs and hands the terminal to a child `ham review`, as `continue` does; the
+        // findings form starts nothing and downloads zips into the download directory.
+        Command::Review {
+            findings: false, ..
+        } => Effects::BILLABLE.union(Effects::TERMINAL_HANDOFF),
+        Command::Review { findings: true, .. } => Effects::LOCAL_WRITE,
         Command::Resume { dry_run, .. } => {
             if *dry_run {
                 Effects::NONE

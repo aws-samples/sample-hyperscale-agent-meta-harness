@@ -2,22 +2,132 @@
 //! the service's `RetryableConflictException`, and `DeleteCapacityProviderSession`, the call that ends an Instances session. Each call
 //! is one request and its error mapping.
 
-use aws_sdk_bedrockagentcore::error::DisplayErrorContext;
+use aws_sdk_bedrockagentcore::config::http::HttpResponse;
+use aws_sdk_bedrockagentcore::error::{
+    DisplayErrorContext, ErrorMetadata, ProvideErrorMetadata, SdkError,
+};
 use aws_sdk_bedrockagentcore::primitives::Blob;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AwsError {
+    /// `message` is the short text a person reads ([`sdk_error_text`], issue 1463); `detail` is the whole text the SDK gives
+    /// (`DisplayErrorContext`, with its debug view of the reply), kept for the log ([`AwsError::detail`]) and never shown by `Display`.
     #[error("{op}: {message}")]
-    Call { op: &'static str, message: String },
+    Call {
+        op: &'static str,
+        message: String,
+        detail: String,
+    },
     /// AgentCore's qualifier is an endpoint name; a bare version never leaves.
     #[error("{op}: qualifier {qualifier:?} is not an endpoint name ([a-zA-Z][a-zA-Z0-9_]{{0,47}})")]
     Qualifier { op: &'static str, qualifier: String },
 }
 
-fn call<E: std::error::Error>(op: &'static str) -> impl Fn(E) -> AwsError {
+impl AwsError {
+    /// The whole text of the error for the log (issue 1463): `<op>: <detail>` of a call, the `Display` of a refused qualifier.
+    pub fn detail(&self) -> String {
+        match self {
+            AwsError::Call { op, detail, .. } => format!("{op}: {detail}"),
+            AwsError::Qualifier { .. } => self.to_string(),
+        }
+    }
+
+    /// A call error whose words are written here, not by the SDK: the message is also its detail.
+    fn written(op: &'static str, message: impl Into<String>) -> AwsError {
+        let message = message.into();
+        AwsError::Call {
+            op,
+            detail: message.clone(),
+            message,
+        }
+    }
+}
+
+/// The most characters of the short text of an AgentCore error (issue 1463). The Run item keeps 1,000 characters of a blocked reason
+/// (`BLOCKED_REASON_CHARS` of run-session's `finalize`); around the service's words of a capacity block stand `CAPACITY_REASON` (179),
+/// " The service said: " (19), the plan's reason (43), the brackets, the full stop and the space before the note (5),
+/// "InvokeAgentRuntime: " (20) and a snapshot note of up to about 170, which leaves about 565. 500 is 2.7 times the longest AgentCore
+/// message on record (181 characters).
+pub const MESSAGE_CHARS: usize = 500;
+
+/// The words of `e` a person reads (issue 1463): the `Display` text of `e` and of each `source()`, trimmed, joined with ": ", leaving
+/// out a link whose text is empty or already in the text built so far. An `ErrorMetadata` link (the source of an error the SDK's model
+/// does not name) gives its message alone. No `Debug` view is written. A text longer than [`MESSAGE_CHARS`] characters keeps its first
+/// `MESSAGE_CHARS - 3`, cut on a character boundary, and ends with "...".
+pub fn error_text(e: &dyn std::error::Error) -> String {
+    chain_text(e, "")
+}
+
+/// [`error_text`] of an SDK error; a reply that carries no modeled error code keeps its HTTP status after the first message, as
+/// ` (HTTP <code>)`. A reply that names no code (`code()` is none) always keeps it; one that names a code the SDK's model does not know
+/// (the unhandled kind, whose chain holds an `ErrorMetadata` link) keeps it when a later try may pass (429 or 5xx), since its code says
+/// the rest. `slices::start_failure` of run-session reads `(http 429)` as throttled.
+pub fn sdk_error_text<E>(e: &SdkError<E, HttpResponse>) -> String
+where
+    E: std::error::Error + ProvideErrorMetadata + 'static,
+{
+    let status = match e.raw_response() {
+        Some(raw)
+            if e.code().is_none() || (holds_metadata(e) && may_pass(raw.status().as_u16())) =>
+        {
+            format!(" (HTTP {})", raw.status().as_u16())
+        }
+        _ => String::new(),
+    };
+    chain_text(e, &status)
+}
+
+/// A status a later try may pass (a throttle, a fault of the service): the status of an unmodeled code a reader of the words needs.
+fn may_pass(status: u16) -> bool {
+    status == 429 || status >= 500
+}
+
+/// Whether a link of `e`'s chain is an `ErrorMetadata`: the source of an error whose code the SDK's model does not name.
+fn holds_metadata(e: &dyn std::error::Error) -> bool {
+    let mut link = e.source();
+    while let Some(err) = link {
+        if err.is::<ErrorMetadata>() {
+            return true;
+        }
+        link = err.source();
+    }
+    false
+}
+
+fn chain_text(e: &dyn std::error::Error, first_note: &str) -> String {
+    let mut text = format!("{}{first_note}", e.to_string().trim());
+    let mut link = e.source();
+    while let Some(err) = link {
+        let words = match err.downcast_ref::<ErrorMetadata>() {
+            Some(meta) => meta.message().unwrap_or_default().to_string(),
+            None => err.to_string(),
+        };
+        let words = words.trim();
+        if !words.is_empty() && !text.contains(words) {
+            if !text.is_empty() {
+                text.push_str(": ");
+            }
+            text.push_str(words);
+        }
+        link = err.source();
+    }
+    if text.chars().count() > MESSAGE_CHARS {
+        let mut cut: String = text.chars().take(MESSAGE_CHARS - 3).collect();
+        cut.push_str("...");
+        cut
+    } else {
+        text
+    }
+}
+
+fn call<E>(op: &'static str) -> impl Fn(SdkError<E, HttpResponse>) -> AwsError
+where
+    E: std::error::Error + ProvideErrorMetadata + 'static,
+{
     move |e| AwsError::Call {
         op,
-        message: DisplayErrorContext(&e).to_string(),
+        message: sdk_error_text(&e),
+        detail: DisplayErrorContext(&e).to_string(),
     }
 }
 
@@ -88,10 +198,11 @@ pub async fn invoke_at(
             Err(e) => return Err(call("InvokeAgentRuntime")(e)),
         }
     };
-    let body = out.response.collect().await.map_err(|e| AwsError::Call {
-        op: "InvokeAgentRuntime",
-        message: e.to_string(),
-    })?;
+    let body = out
+        .response
+        .collect()
+        .await
+        .map_err(|e| AwsError::written("InvokeAgentRuntime", e.to_string()))?;
     Ok(body.into_bytes().to_vec())
 }
 
@@ -146,10 +257,10 @@ pub async fn delete_capacity_provider_session(
 ) -> Result<bool, AwsError> {
     const OP: &str = "DeleteCapacityProviderSession";
     if !crate::ids::is_capacity_provider_id(capacity_provider_id) {
-        return Err(AwsError::Call {
-            op: OP,
-            message: "the capacity provider id is not a capacity provider id".into(),
-        });
+        return Err(AwsError::written(
+            OP,
+            "the capacity provider id is not a capacity provider id",
+        ));
     }
     let session_ok = !session_id.is_empty()
         && session_id.len() <= 256
@@ -157,10 +268,10 @@ pub async fn delete_capacity_provider_session(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'));
     if !session_ok {
-        return Err(AwsError::Call {
-            op: OP,
-            message: "the session id is not a runtime session id".into(),
-        });
+        return Err(AwsError::written(
+            OP,
+            "the session id is not a runtime session id",
+        ));
     }
     match agentcore
         .delete_capacity_provider_session()

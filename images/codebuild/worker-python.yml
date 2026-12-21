@@ -106,6 +106,22 @@ phases:
       - docker run --rm --entrypoint /usr/bin/bwrap "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" --version
       - test "$(docker run --rm --entrypoint stat "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" -c '%U:%G %a' /usr/bin/bwrap)" = "root:root 755"
       - docker run --rm --entrypoint /usr/bin/python3.12 "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" -c 'import os, sys; sys.exit("security.capability" in os.listxattr("/usr/bin/bwrap"))'
+      # lsof (issue 1438) is on the PATH of every family's image: a repository's own tests measure a TCP port with it.
+      - docker run --rm --entrypoint bash "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" -c 'command -v lsof >/dev/null'
+      # The openssl command (issue 1446) makes the pkgproxy test rig's keys and certificates (crates/pkgproxy/tests/common/mod.rs) in every family's image,
+      # as an unprivileged uid in a fresh folder (an assignment of its own, so -e stops on a failed mktemp); -e fails the step on any failed call, and verify proves the leaf chains to the CA.
+      - >-
+        docker run --rm --user 65534:65534 --entrypoint /bin/sh "$REPO_URI:${IMAGE_TAG:-$SOURCE_SHA}" -euc 'd=$(mktemp -d); cd "$d";
+        printf "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=pkgproxy-test-ca\n[v3_ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n" > ca.cnf;
+        printf "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=pkgproxy-test-leaf\n" > leaf.cnf;
+        printf "[ext]\nsubjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature\n" > ext.cnf;
+        openssl ecparam -name prime256v1 -genkey -noout -out ca.key;
+        openssl req -x509 -new -key ca.key -sha256 -days 2 -config ca.cnf -extensions v3_ca -out ca.pem;
+        openssl ecparam -name prime256v1 -genkey -noout -out leaf.sec1;
+        openssl pkcs8 -topk8 -nocrypt -in leaf.sec1 -out leaf.key;
+        openssl req -new -key leaf.key -sha256 -config leaf.cnf -out leaf.csr;
+        openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -sha256 -out leaf.pem -days 2 -extfile ext.cnf -extensions ext;
+        openssl verify -CAfile ca.pem leaf.pem'
       # The direct family's toolchains run in the image, at the pinned versions, and the families' gate tools are not in it.
       - >-
         if [ "$LANG_FAMILY" = direct ]; then
@@ -113,7 +129,7 @@ phases:
         docker run --rm --entrypoint $L/go "$T" version | grep -q 'go1.27.1 linux/arm64'
         && docker run --rm --entrypoint $L/java "$T" -version 2>&1 | grep -q 'Corretto-21.0.12.12.1'
         && docker run --rm -e PATH=$L:/usr/local/bin:/usr/bin:/bin --entrypoint mvn "$T" -v | grep -q 'Apache Maven 3.9.16'
-        && docker run --rm --entrypoint bash "$T" -c 'command -v curl >/dev/null && command -v unzip >/dev/null && command -v git >/dev/null && command -v cc >/dev/null && command -v ld >/dev/null && command -v diff >/dev/null && command -v patch >/dev/null && command -v jq >/dev/null && command -v pip >/dev/null && ! test -e /opt/harness/gate-tools/lang/bin/golangci-lint && ! test -e /opt/harness/gate-tools/lang/bin/gradle && ! test -e /opt/harness/gate-tools/lang/bin/cargo-llvm-cov && ! ls /opt/harness/gate-tools/lang/rust/lib/rustlib/*/bin/llvm-profdata'
+        && docker run --rm --entrypoint bash "$T" -c 'command -v curl >/dev/null && command -v unzip >/dev/null && command -v git >/dev/null && command -v cc >/dev/null && command -v ld >/dev/null && command -v diff >/dev/null && command -v patch >/dev/null && command -v jq >/dev/null && command -v openssl >/dev/null && command -v pip >/dev/null && ! test -e /opt/harness/gate-tools/lang/bin/golangci-lint && ! test -e /opt/harness/gate-tools/lang/bin/gradle && ! test -e /opt/harness/gate-tools/lang/bin/cargo-llvm-cov && ! ls /opt/harness/gate-tools/lang/rust/lib/rustlib/*/bin/llvm-profdata'
         && docker run --rm --entrypoint erl "$T" -noshell -eval 'io:format("~s~n", [erlang:system_info(otp_release)]), halt().' | grep -qx 26
         && docker run --rm --entrypoint test "$T" -x /opt/harness/services/rabbitmq/sbin/rabbitmq-server
         && docker run --rm --user agent --entrypoint /opt/harness/bin/ham-services "$T" status | grep -q 'postgres stopped'

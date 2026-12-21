@@ -118,7 +118,7 @@ fn the_first_new_key_opens_the_door_once_and_unset_returns_the_original_bytes() 
 
 #[test]
 fn every_key_sets_and_unsets_back_to_the_bytes_before_it() {
-    let values: [(&str, &str); 80] = [
+    let values: [(&str, &str); 83] = [
         (
             "api_endpoint",
             "https://x.execute-api.us-east-1.amazonaws.com/direct",
@@ -202,6 +202,9 @@ fn every_key_sets_and_unsets_back_to_the_bytes_before_it() {
         ("run.test_account", "on"),
         ("run.watch_no_progress_after_minutes", "20"),
         ("run.dox", "hard"),
+        ("ui.new_run_layout", "form"),
+        ("api_endpoint_lookup_wait_seconds", "30"),
+        ("tags.meaning_search", "off"),
     ];
     // `run.copy_every_seconds` is not in the list: it cannot be set beside `run.copy_every_minutes` (tests/b823_copy_seconds_key.rs).
     assert_eq!(values.len() + 1, KEYS.len());
@@ -378,7 +381,7 @@ fn a_bad_key_a_bad_value_and_a_hostile_value_change_nothing() {
         panic!("an unknown key");
     };
     assert_eq!(key, "nokey");
-    assert!(known.contains(&"run.goal".to_string()) && known.len() == 81);
+    assert!(known.contains(&"run.goal".to_string()) && known.len() == 84);
     assert!(matches!(
         plan_unset(OWNER, "nokey"),
         Err(PlanError::Config(ConfigError::UnknownKey { .. }))

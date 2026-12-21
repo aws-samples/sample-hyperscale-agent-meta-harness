@@ -209,18 +209,40 @@ async fn tools_list_holds_only_the_backends_given() {
     assert!(empty.shared.listed().is_empty());
     empty.stop().await;
 
-    let rig = Rig::start().await;
+    // One backend, `code_search`: the list holds that tool alone.
+    let one = Rig::start().await;
+    let r = rpc(one.addr, &request(json!(1), "tools/list", json!({}))).await;
+    let tools = r.json()["result"]["tools"].as_array().unwrap().clone();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "code_search");
+    assert_eq!(one.shared.listed(), vec!["code_search"]);
+    one.stop().await;
+
+    // A backend for every tool of the table.
+    let rig = Rig::every_tool().await;
     let r = rpc(rig.addr, &request(json!(1), "tools/list", json!({}))).await;
     let result = r.json()["result"].clone();
     let tools = result["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
+    assert_eq!(tools.len(), TOOLS.len());
+    assert_eq!(tools.len(), 5);
     // The name, the description and the input schema are the table's, word for word.
-    assert_eq!(tools[0]["name"], "code_search");
-    assert_eq!(tools[0]["description"], TOOLS[0].description);
-    assert_eq!(tools[0]["inputSchema"], (TOOLS[0].input_schema)());
+    for (listed, spec) in tools.iter().zip(TOOLS) {
+        assert_eq!(listed["name"], spec.name.as_str());
+        assert_eq!(listed["description"], spec.description);
+        assert_eq!(listed["inputSchema"], (spec.input_schema)());
+    }
     // With every table tool served, the answer is the table's own result byte for byte.
     assert_eq!(result, tools_list_result());
-    assert_eq!(rig.shared.listed(), vec!["code_search"]);
+    assert_eq!(
+        rig.shared.listed(),
+        vec![
+            "code_search",
+            "web_search",
+            "web_fetch",
+            "repo_download",
+            "job_wait"
+        ]
+    );
     // A cursor is ignored: the list is one page.
     let r = rpc(
         rig.addr,
@@ -1101,7 +1123,8 @@ async fn the_protocol_version_header_is_counted_and_never_a_gate() {
 
 #[tokio::test]
 async fn the_recorded_sequence_of_the_engine_is_served() {
-    let rig = Rig::start().await;
+    // Every tool of the table is served, so the list is the table's own result.
+    let rig = Rig::every_tool().await;
     let h = [
         ("User-Agent", "Bun/1.4.2"),
         ("Mcp-Protocol-Version", "2025-11-25"),

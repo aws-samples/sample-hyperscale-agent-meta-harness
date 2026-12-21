@@ -137,6 +137,15 @@ fn samples() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
                 vec!["01M5A2R7K3C9XJ4D8E6FQ0WT1N"],
             ],
         ),
+        // Issue 1349: the start form starts billable review runs; the findings form downloads zips.
+        (
+            "review",
+            vec![
+                vec![RUN],
+                vec![RUN, "--spec", "lanes.md"],
+                vec![RUN, "--findings"],
+            ],
+        ),
         (
             "lifecycle",
             vec![

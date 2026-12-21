@@ -89,19 +89,19 @@ fn one_working(ago: i64) -> Vec<RunRow> {
 #[test]
 fn i1264_the_ask_setting_is_the_last_row_of_the_registry() {
     let key = Key::lookup("run.runway_ask_hours").expect("the registry knows run.runway_ask_hours");
-    assert_eq!(Key::ALL.len(), 81);
-    assert_eq!(ROWS.len(), 81);
-    assert_eq!(KEYS.len(), 81);
+    assert_eq!(Key::ALL.len(), 84);
+    assert_eq!(ROWS.len(), 84);
+    assert_eq!(KEYS.len(), 84);
     // The row of the same ticket follows it, then the row of the watch session (issue 1304), the row of the approved model list
     // (issue 1281) and the row of the workflow files (issue 1319), the newest.
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 15],
+        Key::ALL[Key::ALL.len() - 17],
         key,
         "the fourth row before the newest"
     );
-    assert_eq!(ROWS[ROWS.len() - 15].key, key);
+    assert_eq!(ROWS[ROWS.len() - 17].key, key);
     assert_eq!(
-        KEYS[KEYS.len() - 15],
+        KEYS[KEYS.len() - 17],
         ("run.runway_ask_hours", "run.runway_ask_hours")
     );
     let row = key.row();

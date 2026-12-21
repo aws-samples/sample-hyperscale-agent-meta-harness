@@ -50,10 +50,16 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   the TUI accept. `crates/ham-core/tests/models.rs` pins the aliases and the default. A name is 1 to 24 characters of lower-case letters, digits, `-` and `.`; it starts
   and ends with a letter or a digit and holds no two dots in a row, so it can carry a version (`sol-6.1`). A name is used once in an engine's list and is never a model id
   or an alternate route id of that list (`ham_core::models`, `crates/ham-core/tests/b862_names.rs`).
-- A row has one name. `sol` and `astra` are the names of GPT-6.2 Sol and GPT-6.2 Astra. GPT-6.1 Sol and GPT-6 Astra keep their rows, records and ids and are
-  `sol-6.1` and `astra-6` in the rows of both engines; their Cline rows carry a `note` that says so (`An earlier Sol model. The name sol now selects GPT-6.2 Sol;
-  sol-6.1 selects this model.`, and the same for Astra), with no release number and no date. `crates/ham-core/tests/b862_rows.rs` pins the names, the notes, the
-  order of the rows and each new row to its record files.
+- A row has one name. `sol` and `astra` are the names of GPT-6.2 Sol and GPT-6.2 Astra. GPT-6.1 Sol and GPT-6 Astra keep their rows, records and ids and are `sol-6.1` and
+  `astra-6` in the rows of both engines; their Cline rows carry a `note` that says so (`An earlier Sol model. The name sol now selects GPT-6.2 Sol; sol-6.1 selects this model.`,
+  and the same for Astra), with no release number and no date. `crates/ham-core/tests/b862_rows.rs` pins the names, the notes, the order of the rows and each new row to its
+  record files.
+- `latest` is reserved: `ham_core::models` refuses it, in any case, as the id, alias or alternate route id of a row of any engine's list. Typed to
+  `--model`, `HAMH_MODEL` or `default_model`, it names the model a run on that engine gets when nothing is set: the stage's default model of the engine
+  when the stage serves one, else the row of that engine marked `"default": true`. `ham config set default_model latest` stores the word. Re-evaluate the default
+  row of an engine's list whenever a row is added to that list or a smoke record changes: moving the mark changes the model of every user who sets
+  nothing or sets `latest`. `ham` resolves `latest` at each new start and sends the concrete id; it never reads the word from a run record
+  (`Models::find` and `Models::check` do not know it). `crates/ham-core/tests/i518_latest.rs` holds these rules.
 - A row may carry `note`, one line that `ham models` prints under the table and `GET /v1/direct/models` returns. The GLM 5.3 row has
   one: it reasons at high effort by default, a long reasoning turn can take many minutes at high and can end without an answer at xhigh, and it
   stays selectable but is not recommended for a first run. `crates/ham-core/tests/models.rs` pins which rows have a note and what it says.

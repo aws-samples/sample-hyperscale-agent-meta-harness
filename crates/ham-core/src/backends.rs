@@ -143,6 +143,10 @@ pub enum Route<'a> {
     Start,
     /// `POST /v1/tags/edit`: edits that name run ids in the body.
     Tags,
+    /// `GET /v1/tags/synonyms`: the caller's tag synonyms, which every backend keeps for itself in its own owner partition. Like
+    /// [`Route::List`], `Api` reads it from every backend (one call aimed at each) and merges the answers; a call that names no backend goes
+    /// to the default backend.
+    Synonyms,
     /// Everything else (`whoami`, `models`, `repos`, `search`, repository admin): one backend answers.
     Other,
 }
@@ -157,6 +161,7 @@ pub fn route_of<'a>(method: &str, path: &'a str) -> Route<'a> {
         ("GET", "/v1/runs") => Route::List,
         ("POST", "/v1/direct/runs") => Route::Start,
         ("POST", "/v1/tags/edit") => Route::Tags,
+        ("GET", "/v1/tags/synonyms") => Route::Synonyms,
         (_, r) => match r.strip_prefix("/v1/runs/") {
             Some(rest) => match rest
                 .split('/')

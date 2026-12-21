@@ -47,7 +47,7 @@ while any row is owed, so no row is owed on a merged tree.
 | egress allowlist | the network source names the hosts the firewall drops, and no engine profile points at one | asserted | asserted | asserted |
 | hidden paths | the engine's own config files are hidden from the work (the hiddenPaths of its profile) | asserted | asserted | asserted |
 | delivery refusal of the config file | the delivery validator refuses every config file of the engine | asserted | asserted | exception |
-| harness tool server (code_search) | the harness's tool server is registered with the engine | asserted | asserted | asserted |
+| harness tool server (code_search and the web tools) | the harness's tool server is registered with the engine | asserted | asserted | asserted |
 | ripgrep | the engine is told to search with rg | asserted | asserted | asserted |
 | provider data sharing agreement | a model that needs provider data sharing carries the mark on the rows of every engine that lists it, so a run that did not agree is refused before any call | asserted | asserted | exception |
 | AgentCore MCP gateway tools | tools of the AgentCore MCP gateway | exception | exception | exception |

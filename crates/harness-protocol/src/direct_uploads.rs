@@ -10,7 +10,7 @@
 //! same rows in the attachments index. Nothing of it is in the work tree, so nothing of it reaches a saved copy, the zip or a pull request.
 //!
 //! [`check_uploads`] is the one check of `ham`, control-api (400 `invalid-attachments`) and agentd. One file holds at most [`MAX_UPLOAD_BYTES`],
-//! the most S3 stores from one PUT. There is no count of its own: the request as a whole is held to [`crate::direct::MAX_REQUEST_BYTES`].
+//! the most S3 stores from one PUT, and may hold no byte (protocol 1.91.0, issue 1432). There is no count of its own: the request as a whole is held to [`crate::direct::MAX_REQUEST_BYTES`].
 
 use crate::direct_attachments::{
     Attachment, AttachmentError, AttachmentProblem, is_reserved_attachment_name,
@@ -32,7 +32,7 @@ pub const MAX_UPLOAD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 pub struct Upload {
     /// The file's own name, by the rule of an attachment's name.
     pub name: String,
-    /// The file's length in bytes, 1 to [`MAX_UPLOAD_BYTES`].
+    /// The file's length in bytes, 0 to [`MAX_UPLOAD_BYTES`] (0 since protocol 1.91.0, issue 1432).
     pub size: u64,
     /// The lowercase hex SHA-256 of the file's bytes.
     pub sha256: String,
@@ -73,7 +73,7 @@ pub struct UploadTarget {
     pub expires_at: String,
 }
 
-/// The one check of `uploads`, with the attachments of the same request: each item in turn (name, reserved name, empty, size, hash), then a name
+/// The one check of `uploads`, with the attachments of the same request: each item in turn (name, reserved name, size, hash; a size of 0 is valid since protocol 1.91.0, issue 1432), then a name
 /// used twice among the uploads and the attachments together (compared without case). The first problem names the item.
 pub fn check_uploads(items: &[Upload], attachments: &[Attachment]) -> Result<(), AttachmentError> {
     let mut seen: HashSet<String> = attachments
@@ -87,9 +87,6 @@ pub fn check_uploads(items: &[Upload], attachments: &[Attachment]) -> Result<(),
         }
         if is_reserved_attachment_name(&u.name) {
             return fail(AttachmentProblem::ReservedName);
-        }
-        if u.size == 0 {
-            return fail(AttachmentProblem::Empty);
         }
         if u.size > MAX_UPLOAD_BYTES {
             return fail(AttachmentProblem::UploadTooLarge {

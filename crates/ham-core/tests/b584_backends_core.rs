@@ -42,6 +42,11 @@ fn b584_routes_name_what_a_call_is_about() {
     );
     assert_eq!(route_of("POST", "/v1/direct/runs"), Route::Start);
     assert_eq!(route_of("POST", "/v1/tags/edit"), Route::Tags);
+    assert_eq!(route_of("GET", "/v1/tags/synonyms"), Route::Synonyms);
+    assert_eq!(
+        route_of("GET", "/v1/tags/synonyms?nextToken=abc"),
+        Route::Synonyms
+    );
     for p in ["/v1/whoami", "/v1/models", "/v1/repos", "/v1/search?q=x"] {
         assert_eq!(route_of("GET", p), Route::Other, "{p}");
     }

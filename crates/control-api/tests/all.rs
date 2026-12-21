@@ -5,6 +5,9 @@
 
 mod chat_support;
 
+#[path = "../../worker-api/tests/i309_support/mod.rs"]
+mod i309_support;
+
 mod support;
 
 // Test files: one module each.
@@ -89,7 +92,15 @@ mod d1329c_stage_values;
 
 mod d1329cfix_stage_start;
 
+mod d309qfix_reader;
+
+mod d309qfixfix_reader;
+
 mod d1402fixfixfix_cancel_pause;
+
+mod d569qfix_event_timeout;
+
+mod d569qfix_synonyms_coverage;
 
 mod direct;
 
@@ -200,19 +211,29 @@ mod i1413_summary;
 
 mod i1422_check_compute;
 
+mod i1432_empty_attachments;
+
 mod i21_costs_route;
 
 mod i21_tiers;
 
+mod i309_append_and_read;
+
 mod i567_not_served;
 
 mod i567b_tag_at_start;
+
+mod i646_owner_stores;
 
 mod i603_harness_tools_start;
 
 mod i763_risk_decision;
 
 mod i763_risk_decision_aws;
+
+mod i569_tag_synonyms_aws;
+
+mod i569_tag_synonyms_routes;
 
 mod i859_label_guard;
 

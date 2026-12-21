@@ -317,9 +317,15 @@ async fn the_counters_and_log_lines_describe_every_answer_and_never_a_secret() {
         "bytes counts the body bytes sent to the client: {s:?}"
     );
 
+    // A 404 line ends with the requested path after the prefix; every other line has five fields.
     let re = |l: &str| {
         let parts: Vec<&str> = l.split(' ').collect();
-        parts.len() == 5
+        let shape_ok = if parts.get(2) == Some(&"404") {
+            parts.len() == 6 && parts[5] == "/missing"
+        } else {
+            parts.len() == 5
+        };
+        shape_ok
             && parts[0] == "pkgproxy"
             && ["pypi", "npm", "maven", "go", "-"].contains(&parts[1])
             && parts[2].parse::<u16>().is_ok()

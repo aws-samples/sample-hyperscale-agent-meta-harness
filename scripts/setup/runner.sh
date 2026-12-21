@@ -1370,6 +1370,7 @@ rn_lease_take() {
     # at the same moment (rn_lock_hangup): after a closed terminal bash 5.2 ends without running its EXIT handler.
     RN_LOCK_MAYBE=1
     trap rn_lock_on_exit EXIT
+    # shellcheck disable=SC2064  # the variable holds the handler's command; its text is read now on purpose
     trap "$RN_LOCK_HANGUP_TRAP" HUP
     if rn_lock_put "$(rn_lock_value "")" take; then
       # issue 1329, part c: the copy in the lock item comes right after the create, before anything else; a copy that failed gives the lock back and refuses
@@ -1382,6 +1383,7 @@ rn_lease_take() {
       RN_LOCK_MAYBE=0
       RN_LOCK_OPEN=0
       [ "$RN_LOCK_DEPLOYS" != no ] || RN_LOCK_OPEN=1
+      # shellcheck disable=SC2064  # the variable holds the handler's command; its text is read now on purpose
       trap "$RN_LOCK_INTERRUPTED_TRAP" INT TERM
       log_line "took the deploy lock $(rn_lock_name) for commit $SRC_COMMIT"
       return 0
@@ -1420,6 +1422,7 @@ rn_lease_take_soft() {
   # the two handlers and the mark stand before the create, as in rn_lease_take
   RN_LOCK_MAYBE=1
   trap rn_lock_on_exit EXIT
+  # shellcheck disable=SC2064  # the variable holds the handler's command; its text is read now on purpose
   trap "$RN_LOCK_HANGUP_TRAP" HUP
   if rn_lock_put "$(rn_lock_value "")" take; then
     if [ "$RN_ITEM_OK" != 1 ]; then
@@ -2145,6 +2148,7 @@ rn_start() {
     [ "${SETUP_CLIENT_ONLY:-0}" != 1 ] || over="$over name=SETUP_CLIENT_ONLY,value=1,type=PLAINTEXT"
     [ "${SETUP_FORCE_DEPLOY:-0}" != 1 ] || over="$over name=SETUP_FORCE_DEPLOY,value=1,type=PLAINTEXT"
     rn_lock_verify
+    # shellcheck disable=SC2064  # the variable holds the handler's command; its text is read now on purpose
     [ "$RN_LOCK_HELD" != 1 ] || trap "$RN_LOCK_INTERRUPTED_TRAP" INT TERM
   fi
   # RN_STARTING: the build of the lock may have started, so a run that ends now leaves its lock to it. The build that prints the bootstrap template takes
@@ -2359,6 +2363,7 @@ rn_follow() {
   RN_RUNNER_PHASE=""
   RN_STARTED_AT=$(setup_epoch)
   RN_LAST_SAID=$RN_STARTED_AT
+  # shellcheck disable=SC2064  # the variable holds the handler's command; its text is read now on purpose
   trap "$RN_INTERRUPTED_TRAP" INT TERM
   RN_TEMPLATE_STARTING=0
   while :; do

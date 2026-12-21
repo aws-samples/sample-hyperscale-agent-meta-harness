@@ -100,13 +100,15 @@ pub struct PurposeRecord {
 /// refused (the derived reader of a struct would take an empty list for an empty object). `run-name` may be repeated here only as an exact
 /// copy of the row's top-level record, because the TypeScript readers of the infra (`infra/lib/config.ts`) split the records:
 /// `resolveUtilityModel`, the model reader, reads the top-level record (the run-name one) and each alternate route's record to admit the
-/// model, and `resolveUtilityPurposes`, the purposes reader, reads this object for the other records (`run-tags`, `prompt-help`) and counts
+/// model, and `resolveUtilityPurposes`, the purposes reader, reads this object for the other records (`run-tags`, `prompt-help`, `tag-synonyms`) and counts
 /// `run-name` as served by the top-level record.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PurposeRecords {
     pub run_name: Option<PurposeRecord>,
     pub run_tags: Option<PurposeRecord>,
     pub prompt_help: Option<PurposeRecord>,
+    /// Issue 569: the record of the tag synonyms (`UtilityPurpose::TagSynonyms`).
+    pub tag_synonyms: Option<PurposeRecord>,
     /// Issue 762: the record of risk scoring, the pinned prompt of `run-session`'s op `score-risk` ([`RISK_SCORE_KEY`], [`risk_score`]). It
     /// is no [`UtilityPurpose`] (see [`RISK_SCORE_KEY`] for why); the op is served only by a row that holds this record
     /// ([`UtilityModel::selectable_for_risk`]), and the record must name the SHA-256 of the system text this build sends.
@@ -168,7 +170,13 @@ pub mod risk_score {
 impl<'de> Deserialize<'de> for PurposeRecords {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         use serde::de::{Error, MapAccess, Visitor};
-        const WORDS: &[&str] = &["run-name", "run-tags", "prompt-help", RISK_SCORE_KEY];
+        const WORDS: &[&str] = &[
+            "run-name",
+            "run-tags",
+            "prompt-help",
+            "tag-synonyms",
+            RISK_SCORE_KEY,
+        ];
         struct Records;
         impl<'de> Visitor<'de> for Records {
             type Value = PurposeRecords;
@@ -183,6 +191,7 @@ impl<'de> Deserialize<'de> for PurposeRecords {
                             "run-name" => ("run-name", &mut out.run_name),
                             "run-tags" => ("run-tags", &mut out.run_tags),
                             "prompt-help" => ("prompt-help", &mut out.prompt_help),
+                            "tag-synonyms" => ("tag-synonyms", &mut out.tag_synonyms),
                             RISK_SCORE_KEY => (RISK_SCORE_KEY, &mut out.risk_score),
                             other => return Err(A::Error::unknown_field(other, WORDS)),
                         };
@@ -248,6 +257,11 @@ impl UtilityModel {
                 .prompt_help
                 .as_ref()
                 .map(|r| r.smoke_record_id.as_str()),
+            UtilityPurpose::TagSynonyms => self
+                .purposes
+                .tag_synonyms
+                .as_ref()
+                .map(|r| r.smoke_record_id.as_str()),
         }
     }
 
@@ -263,6 +277,11 @@ impl UtilityModel {
             UtilityPurpose::PromptHelp => self
                 .purposes
                 .prompt_help
+                .as_ref()
+                .map(|r| r.smoked_at.as_str()),
+            UtilityPurpose::TagSynonyms => self
+                .purposes
+                .tag_synonyms
                 .as_ref()
                 .map(|r| r.smoked_at.as_str()),
         }
@@ -389,6 +408,10 @@ fn check_purposes(m: &UtilityModel) -> Result<(), UtilityCatalogError> {
         (UtilityPurpose::RunName, m.purposes.run_name.as_ref()),
         (UtilityPurpose::RunTags, m.purposes.run_tags.as_ref()),
         (UtilityPurpose::PromptHelp, m.purposes.prompt_help.as_ref()),
+        (
+            UtilityPurpose::TagSynonyms,
+            m.purposes.tag_synonyms.as_ref(),
+        ),
     ];
     let given = given
         .into_iter()
@@ -796,14 +819,18 @@ pub enum UtilityPurpose {
     RunTags,
     /// A clearer wording of a prompt, suggested before a run starts and sent only when a person chose it.
     PromptHelp,
+    /// Four synonyms of a tag, written once per owner and tag when the tag is first seen, so the tag explorer's find line can match a tag
+    /// by what it means.
+    TagSynonyms,
 }
 
 impl UtilityPurpose {
     /// The purposes the build knows.
-    pub const ALL: [UtilityPurpose; 3] = [
+    pub const ALL: [UtilityPurpose; 4] = [
         UtilityPurpose::RunName,
         UtilityPurpose::RunTags,
         UtilityPurpose::PromptHelp,
+        UtilityPurpose::TagSynonyms,
     ];
 
     /// The word logs, metrics, the `purposes` object of the catalog and the setting `UTILITY_PURPOSES` carry.
@@ -812,6 +839,7 @@ impl UtilityPurpose {
             UtilityPurpose::RunName => "run-name",
             UtilityPurpose::RunTags => "run-tags",
             UtilityPurpose::PromptHelp => "prompt-help",
+            UtilityPurpose::TagSynonyms => "tag-synonyms",
         }
     }
 
@@ -822,12 +850,14 @@ impl UtilityPurpose {
 
     /// The most characters the user turn may hold (`runname::MAX_USER_TEXT_CHARS`; for tags the 40 vocabulary lines and the longest
     /// escaped excerpt, 3,007 characters that are all `&`, about 16,900 in all; for prompt help the longest prompt the helper reads,
-    /// `prompthelp::HELPER_INPUT_MAX_CHARS` characters that are all `&`, and its two tags).
+    /// `prompthelp::HELPER_INPUT_MAX_CHARS` characters that are all `&`, and its two tags; for the tag synonyms
+    /// `runtag::synonyms::MAX_USER_TEXT_CHARS`, the most tags of one call at the longest length the explorer counts).
     pub fn max_input_chars(self) -> usize {
         match self {
             UtilityPurpose::RunName => 12_100,
             UtilityPurpose::RunTags => 17_500,
             UtilityPurpose::PromptHelp => 10_100,
+            UtilityPurpose::TagSynonyms => crate::runtag::synonyms::MAX_USER_TEXT_CHARS,
         }
     }
 
@@ -837,13 +867,16 @@ impl UtilityPurpose {
             UtilityPurpose::RunName => 64,
             UtilityPurpose::RunTags => crate::runtag::judge::MAX_TOKENS,
             UtilityPurpose::PromptHelp => crate::prompthelp::MAX_TOKENS,
+            UtilityPurpose::TagSynonyms => crate::runtag::synonyms::MAX_TOKENS,
         }
     }
 
-    /// The most attempts at one call (one retry for a transient fault; none for prompt help, where a person waits for the answer).
+    /// The most attempts at one call (one retry for a transient fault; none for prompt help, where a person waits for the answer). The tag
+    /// synonyms take the attempts and the attempt time of the run tags: the call has the same shape (one short JSON answer about a run's
+    /// tags, read by nobody who waits).
     pub fn attempts(self) -> u32 {
         match self {
-            UtilityPurpose::RunName | UtilityPurpose::RunTags => 2,
+            UtilityPurpose::RunName | UtilityPurpose::RunTags | UtilityPurpose::TagSynonyms => 2,
             UtilityPurpose::PromptHelp => 1,
         }
     }
@@ -854,16 +887,21 @@ impl UtilityPurpose {
             UtilityPurpose::RunName | UtilityPurpose::RunTags | UtilityPurpose::PromptHelp => {
                 Duration::from_secs(6)
             }
+            // Issue 569: the time of a run-tags attempt; the call has the same shape.
+            UtilityPurpose::TagSynonyms => UtilityPurpose::RunTags.attempt_timeout(),
         }
     }
 
     /// The time the whole operation may take, retries included. The tag branch runs beside the name branch inside the 30 seconds of the
-    /// `name-run` operation, so its own budget is 20. Prompt help answers a person who waits: 8.
+    /// `name-run` operation, so its own budget is 20. Prompt help answers a person who waits: 8. The tag synonyms run after
+    /// the join of the name and tag branches, never beside them, so their 30 come after the 30 of `name-run` and take nothing from the tag
+    /// branch; the function's own limit is 300 seconds and nothing waits on the op.
     pub fn op_deadline(self) -> Duration {
         match self {
             UtilityPurpose::RunName => Duration::from_secs(30),
             UtilityPurpose::RunTags => Duration::from_secs(20),
             UtilityPurpose::PromptHelp => Duration::from_secs(8),
+            UtilityPurpose::TagSynonyms => Duration::from_secs(30),
         }
     }
 }

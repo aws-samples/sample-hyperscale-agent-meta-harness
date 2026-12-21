@@ -1324,9 +1324,17 @@ impl ScratchRepo {
         std::fs::set_permissions(&git_dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
         let gd: &Path = &git_dir;
         let parent = git_dir.parent().unwrap_or(Path::new("/"));
+        // On a repository that an earlier worker made with git's default (SHA-1), git takes the same flag as a reinit of the
+        // same format.
         git_with_env(
             parent,
-            &["init", "-q", "--bare", gd.to_str().unwrap_or_default()],
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "--object-format=sha1",
+                gd.to_str().unwrap_or_default(),
+            ],
             &[],
         )
         .await
@@ -2097,6 +2105,28 @@ impl Snapshotter {
         prime: Option<Duration>,
         free: Option<u64>,
     ) -> Result<Self, String> {
+        Self::new_primed_with_kept_reader(
+            agent_data,
+            repo,
+            base,
+            prime,
+            free,
+            kept_checksums_reader(),
+        )
+        .await
+    }
+
+    /// Issue 947: [`Self::new_primed_with_free`] with the read of the checksums of the pack an earlier worker kept given
+    /// ([`KeptReader`]; [`kept_checksums_reader`] in the product). Tests: a read that holds past the start's limit cannot be had
+    /// from a real disk.
+    pub async fn new_primed_with_kept_reader(
+        agent_data: &Path,
+        repo: &Path,
+        base: &str,
+        prime: Option<Duration>,
+        free: Option<u64>,
+        reader: KeptReader,
+    ) -> Result<Self, String> {
         let git_dir = agent_data.join("snapshot.git");
         // Root invariant 9 wins over the keep at a worker's start too, before the start writes anything into the private
         // repository. The pack an earlier worker kept is looked at first, and it does not stay on a disk that has less free than
@@ -2193,7 +2223,8 @@ impl Snapshotter {
         if made.keep.run_off {
             made.drop_kept();
         }
-        made.check_kept(prime.unwrap_or(KEPT_CHECK_LIMIT)).await;
+        made.check_kept(prime.unwrap_or(KEPT_CHECK_LIMIT), &reader)
+            .await;
         made.keep.tried = made
             .keep
             .kept
@@ -3215,13 +3246,14 @@ const PACKS_READ_OUTSTANDING: &str =
 /// The longest the git of one keep may run before it is given up; whatever starts the next look ends it sooner. It is the
 /// least the git work of a look has ([`COPY_GIT_FLOOR`]).
 pub const KEEP_LIMIT: Duration = COPY_GIT_FLOOR;
-/// The longest git's own check of a pack that an earlier worker kept may run ([`Snapshotter::check_kept`]) before it is
-/// given up and the pack is removed. The check runs where the first reading of the tree runs, before the engine starts, and has
-/// that reading's limit: [`PRIME_LIMIT`] in a session, and the limit a caller of [`Snapshotter::new_primed`] names.
+/// The longest the check of the checksums of a pack that an earlier worker kept may run ([`Snapshotter::check_kept`])
+/// before it is given up and the pack is removed. The check runs where the first reading of the tree runs, before the engine
+/// starts, and has that reading's limit: [`PRIME_LIMIT`] in a session, and the limit a caller of [`Snapshotter::new_primed`]
+/// names. No size of a pack decides it.
 pub const KEPT_CHECK_LIMIT: Duration = PRIME_LIMIT;
-/// The mark, a file in the folder [`KEPT_DIR`], that switches the keep off for the rest of the run: git's check of a kept
-/// pack did not end within its limit when a worker started ([`Snapshotter::check_kept`]). A pack that cannot be checked within the
-/// limit is never kept twice, whatever its size.
+/// The mark, a file in the folder [`KEPT_DIR`], that switches the keep off for the rest of the run: the check of the
+/// checksums of a kept pack did not end within its limit when a worker started ([`Snapshotter::check_kept`]). A pack that cannot
+/// be checked within the limit is never kept twice, whatever its size.
 const KEPT_OFF: &str = "off";
 
 /// Which bundle a look wrote ([`Snapshotter::write_bundle`]).
@@ -3323,7 +3355,7 @@ struct KeepState {
     /// stands, no keep at once follows any look ([`Snapshotter::keep_at_once_may_follow`]): a keep at once that was missed,
     /// was cut or was refused for a short disk is tried once and not again until a keep is kept. The keep after a second
     /// look of the same head does not ask the mark, and when it ends as kept it clears it. So between two kept packs at most
-    /// one keep at once is missed, cut or refused. Ruling 45 (c) of the lead: a keep that found nothing to pack leaves the
+    /// one keep at once is missed, cut or refused. A keep that found nothing to pack leaves the
     /// mark as it was before that keep; it read no loose object of the run, and costs two git calls.
     at_once_spent: bool,
     /// The look that starts next is one that a keep at once may follow: the timer or a tool call started it, and
@@ -3378,7 +3410,7 @@ struct KeepState {
     /// question in order, the last one for every question after it; without one the disk is read
     /// ([`Snapshotter::set_keep_free_bytes`], [`Snapshotter::set_keep_free_answers`]); tests.
     free: Vec<u64>,
-    /// The size of the pack an earlier worker kept and how long git's check of it ran when this repository was opened
+    /// The size of the pack an earlier worker kept and how long the check of its checksums ran when this repository was opened
     /// ([`Snapshotter::check_kept`]), until the caller has taken them ([`Snapshotter::take_kept_check`]).
     checked: Option<(u64, Duration)>,
     /// This run keeps no pack any more: the private repository carries the mark [`KEPT_OFF`].
@@ -3681,6 +3713,157 @@ pub fn pack_index_has(idx: &Path, id: &str) -> Result<bool, String> {
 /// that answers slowly, [`Snapshotter::set_engine_packs_reader`]).
 pub type PacksReader = Arc<dyn Fn(&Path) -> Result<String, String> + Send + Sync>;
 
+/// Issue 947: what reads the checksums of the pack an earlier worker kept when a worker starts, given the pack file and its index
+/// ([`Snapshotter::new_primed_with_kept_reader`]; a test gives a read that holds). `Ok` when the files pass; the error says
+/// which checksum did not. The start stops the read by dropping its future.
+pub type KeptReader =
+    Arc<dyn Fn(PathBuf, PathBuf) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+
+/// Issue 947: the bytes one read of [`kept_checksums`] takes from a file before it looks whether the read was stopped: the
+/// buffer of the read, no limit of it.
+const KEPT_READ_CHUNK: usize = 1 << 20;
+
+/// Issue 947: the product's [`KeptReader`]: [`kept_checksums`] on one of the runtime's blocking threads. When the start drops the
+/// future (its limit has come), the read is told to stop and stops before its next chunk.
+pub fn kept_checksums_reader() -> KeptReader {
+    Arc::new(|pack, index| Box::pin(read_kept_checksums(pack, index)))
+}
+
+/// Sets its flag when it is dropped: the read of [`read_kept_checksums`] is to stop.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Issue 947: [`kept_checksums`] of `pack` and `index`, off the runtime's worker threads.
+async fn read_kept_checksums(pack: PathBuf, index: PathBuf) -> Result<(), String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let _stops = StopOnDrop(stop.clone());
+    tokio::task::spawn_blocking(move || kept_checksums(&pack, &index, &stop))
+        .await
+        .unwrap_or_else(|e| Err(format!("snapshot: the read of the checksums ended: {e}")))
+}
+
+/// Issue 947: the file at `path`, opened as the module opens a controlled file ([`read_regular_nofollow`]: no link followed, a
+/// regular file only, a non-blocking open), with its size from `fstat`.
+fn open_regular_nofollow(path: &Path) -> Result<(std::fs::File, u64), String> {
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| io(e.into()))?;
+    let st = fstat(&fd).map_err(|e| io(e.into()))?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return Err(format!("snapshot: {} is no regular file", path.display()));
+    }
+    let size = u64::try_from(st.st_size).map_err(|e| format!("snapshot: {e}"))?;
+    Ok((std::fs::File::from(fd), size))
+}
+
+/// Issue 947: the SHA-1 of the first `n` bytes of `file`, read in chunks of [`KEPT_READ_CHUNK`]; between two chunks the read
+/// ends when `stop` is set. `after_read` is called after each read with the bytes of `file` read so far ([`kept_checksums_with_hook`]).
+fn sha1_of_head(
+    file: &mut std::fs::File,
+    n: u64,
+    stop: &AtomicBool,
+    after_read: &dyn Fn(u64),
+) -> Result<[u8; 20], String> {
+    use sha1::{Digest, Sha1};
+    // nosemgrep: insecure-hashes -- git names a pack's trailer and its index by SHA-1, and this only checks that a file it wrote is whole against that trailer, so this SHA-1 guards no secret and no trust decision
+    let mut hash = Sha1::new();
+    let mut buf = vec![0_u8; KEPT_READ_CHUNK];
+    let mut left = n;
+    while left > 0 {
+        if stop.load(Ordering::SeqCst) {
+            return Err("snapshot: the read of the checksums was stopped".to_string());
+        }
+        let want = usize::try_from(left.min(KEPT_READ_CHUNK as u64)).unwrap_or(KEPT_READ_CHUNK);
+        let got = file.read(&mut buf[..want]).map_err(io)?;
+        if got == 0 {
+            return Err("snapshot: the file ended before its size".to_string());
+        }
+        hash.update(&buf[..got]);
+        left -= got as u64;
+        after_read(n - left);
+    }
+    Ok(hash.finalize().into())
+}
+
+/// Issue 947: the only check of a pack an earlier worker kept when a worker starts ([`Snapshotter::check_kept`]): its checksums.
+/// (a) The last 20 bytes of the pack are the SHA-1 of every byte of the pack before them. (b) The last 40 bytes of the index are
+/// the pack's 20-byte trailer followed by the SHA-1 of every byte of the index before its own last 20. (c) When the reverse index
+/// (`.rev` beside the pack) stands, its last 40 bytes are the same: git reads it when it writes a bundle from the pack, and a
+/// wrong one fails every bundle beside the pack ("bad offset for revindex"); release 5.74's `git index-pack --verify` checked
+/// it. A pack without one is checked by (a) and (b), and git then computes the order itself. A file too short to hold its
+/// checksums fails. Nothing else is read: no object is inflated, no object id is computed, nothing of the engine's store is
+/// opened and no git process starts. SHA-1, because the private repository is made with that object format named
+/// (`git init --bare --object-format=sha1` in [`ScratchRepo::open`]), so neither git's default nor the environment can make it
+/// another; a repository an earlier worker made with git's default is SHA-1 too, and the same init opens it. Between two chunks
+/// of a read the check ends when `stop` is set. The error names
+/// what did not pass: `the pack's trailer`, `the index's record of the pack`, `the index's trailer`, `the reverse index's
+/// record of the pack`, `the reverse index's trailer`, or the read that failed.
+pub fn kept_checksums(pack: &Path, index: &Path, stop: &AtomicBool) -> Result<(), String> {
+    kept_checksums_with_hook(pack, index, stop, &|_| {})
+}
+
+/// Issue 947: [`kept_checksums`] with a hook that is called after each read of a file with the bytes of that file read so far, before
+/// the read looks at `stop` again. The product passes a hook that does nothing; a test holds the read in it (after its first chunk) and
+/// sets `stop` meanwhile, so the stop between two chunks is seen without a timing window.
+pub fn kept_checksums_with_hook(
+    pack: &Path,
+    index: &Path,
+    stop: &AtomicBool,
+    after_read: &dyn Fn(u64),
+) -> Result<(), String> {
+    use std::os::unix::fs::FileExt;
+    let (mut file, size) = open_regular_nofollow(pack)?;
+    if size < 20 {
+        return Err(format!("the pack's trailer: the pack has {size} bytes"));
+    }
+    let body = sha1_of_head(&mut file, size - 20, stop, after_read)?;
+    let mut trailer = [0_u8; 20];
+    file.read_exact_at(&mut trailer, size - 20).map_err(io)?;
+    if body != trailer {
+        return Err("the pack's trailer".to_string());
+    }
+    trailed_by_the_pack(index, "the index", &trailer, stop, after_read)?;
+    let rev = pack.with_extension("rev");
+    match std::fs::symlink_metadata(&rev) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => trailed_by_the_pack(&rev, "the reverse index", &trailer, stop, after_read),
+    }
+}
+
+/// Issue 947: the check of a file git writes beside a pack (its index, its reverse index): its last 40 bytes are the pack's
+/// trailer `pack` and the SHA-1 of every byte of the file before its own last 20. `what` names the file in the error.
+fn trailed_by_the_pack(
+    path: &Path,
+    what: &str,
+    pack: &[u8; 20],
+    stop: &AtomicBool,
+    after_read: &dyn Fn(u64),
+) -> Result<(), String> {
+    use std::os::unix::fs::FileExt;
+    let (mut file, size) = open_regular_nofollow(path)?;
+    if size < 40 {
+        return Err(format!("{what}'s trailer: {what} has {size} bytes"));
+    }
+    let body = sha1_of_head(&mut file, size - 20, stop, after_read)?;
+    let mut tail = [0_u8; 40];
+    file.read_exact_at(&mut tail, size - 40).map_err(io)?;
+    if tail[..20] != pack[..] {
+        return Err(format!("{what}'s record of the pack"));
+    }
+    if tail[20..] != body {
+        return Err(format!("{what}'s trailer"));
+    }
+    Ok(())
+}
+
 /// A [`PacksReader`] as a member of [`ScratchRepo`]. `set` says that a test set the reader
 /// ([`Snapshotter::set_engine_packs_reader`]): such a reader answers one string and names no pack, so the form is off.
 struct PacksQuestion {
@@ -3713,8 +3896,8 @@ impl std::fmt::Debug for GitDirQuestion {
     }
 }
 
-/// What a worker finds when it opens the private repository at `git_dir` that an earlier worker left (ruling 12 of the
-/// lead's rulings on the build brief). Everything in the folder a keep writes into is removed: a keep that was cut before its marker
+/// What a worker finds when it opens the private repository at `git_dir` that an earlier worker left.
+/// Everything in the folder a keep writes into is removed: a keep that was cut before its marker
 /// stood left it. Of the packs whose marker carries the worker's own line, the one with the newest marker that has its pack and its
 /// index is the kept pack; one that lacks a file (a keep that was cut after its marker stood) and every older one (a keep that was
 /// cut while the pack before was replaced) are removed. A pack with another marker, or with none, is not the worker's: it stays.
@@ -3883,66 +4066,56 @@ impl Snapshotter {
         self.keep.kept.as_ref().map_or(0, |kept| kept.bytes)
     }
 
-    /// Git's own check of the pack an earlier worker kept ([`kept_at_open`]), before this worker adopts it: `git index-pack
-    /// --verify`, the cheapest command of git that reads every object of a pack. It inflates each object, hashes it against the
-    /// pack's index, and hashes the whole file against its trailer. git copies the bytes of a packed object into a bundle without
-    /// reading them, so a look beside a pack with wrong bytes stored a copy that no reader could fetch. A pack that fails the
-    /// check is removed: the looks are then those of release 5.25, the head is kept again at its next rest, and
-    /// [`Self::take_kept_note`] says why, once.
+    /// Issue 947: the check of the pack an earlier worker kept ([`kept_at_open`]) before this worker adopts it: its checksums only, read
+    /// through `reader` ([`kept_checksums`] in the product). The pack's trailer is the SHA-1 of every byte of the pack before it, and the
+    /// index (and the reverse index, when one stands) ends with that trailer and with the SHA-1 of every byte of it before its own. No git
+    /// process starts, no object is inflated, and no file of the engine's store is opened. The cost is one read of the two files on the
+    /// worker's own disk, and no size limits it. A pack that fails the check is removed: the looks are those of release 5.25, the head is
+    /// kept again at its next rest, and [`Self::take_kept_note`] says why, once.
     ///
-    /// A check that has not ended after `limit` is given up, with its git ended. The pack is removed, and the keep is switched
-    /// off for the rest of the run by a mark in the private repository ([`KEPT_OFF`]): a later worker would keep the same
-    /// commits again and pay the same check at its start, so a pack that cannot be checked within the limit is not kept twice.
-    /// [`Self::take_kept_note`] says so, once. How long the check ran is kept for the caller's log ([`Self::take_kept_check`]).
-    ///
-    /// The check is given an object folder that holds nothing (the folder a keep writes into, which the open has just cleared).
-    /// With the objects of this repository at hand git would compare every object of the pack with the copy the repository
-    /// holds, and the engine's store on the session's storage holds each of them. So the check reads the pack and its index on
-    /// the worker's own disk and nothing else. It runs once, when the repository is opened, before the engine starts.
-    async fn check_kept(&mut self, limit: Duration) {
+    /// A check that has not ended after `limit` is given up: its read is stopped (the future is dropped, and the read stops
+    /// before its next chunk). The pack is removed, and the keep is switched off for the rest of the run by a mark in the
+    /// private repository ([`KEPT_OFF`]): a later worker would keep the same commits again and pay the same check at its start,
+    /// so a pack that cannot be checked within the limit is not kept twice. [`Self::take_kept_note`] says so, once. How long the
+    /// check ran is kept for the caller's log ([`Self::take_kept_check`]). It runs once, when the repository is opened, before
+    /// the engine starts.
+    async fn check_kept(&mut self, limit: Duration, reader: &KeptReader) {
         let Some(kept) = &self.keep.kept else {
             return;
         };
         let bytes = kept.bytes;
         let folder = self.git_dir.join(KEPT_DIR);
         let pack = folder.join("pack").join(format!("{}.pack", kept.name));
-        let nothing = folder.join("incoming");
-        let gd: &Path = &self.git_dir;
+        let index = pack.with_extension("idx");
         let began = Instant::now();
-        let give_up = GiveUp::at(Some(tokio::time::Instant::now() + limit));
-        let checked = git_with_env_until(
-            self.git_dir.parent().unwrap_or(Path::new("/")),
-            &["index-pack", "--verify", pack.to_str().unwrap_or_default()],
-            &[("GIT_DIR", gd), ("GIT_OBJECT_DIRECTORY", &nothing)],
-            &give_up,
-        )
-        .await;
+        let checked = tokio::time::timeout(limit, reader(pack, index)).await;
         let took = began.elapsed();
         self.keep.checked = Some((bytes, took));
-        if let Err(e) = checked {
-            self.keep.note = Some(if took >= limit {
+        let note = match checked {
+            Ok(Ok(())) => return,
+            Err(_) => {
                 self.keep.run_off = true;
                 let marked = std::fs::write(
                     folder.join(KEPT_OFF),
-                    "agentd keeps no pack in this run: git's check of a kept pack did not end within its limit\n",
+                    "agentd keeps no pack in this run: the check of the checksums of a kept pack did not end within its \
+                     limit\n",
                 );
                 format!(
-                    "git's check of the pack an earlier worker kept did not end in {} s; the pack was removed and no pack is \
-                     kept for the rest of this run{}",
+                    "the check of the checksums of the pack an earlier worker kept did not end in {} s; the pack was removed \
+                     and no pack is kept for the rest of this run{}",
                     limit.as_secs(),
                     marked.err().map_or(String::new(), |e| format!(
                         " (the mark that says so could not be written: {})",
                         io(e)
                     ))
                 )
-            } else {
-                format!(
-                    "the pack an earlier worker kept did not pass git's check and was removed: {}",
-                    ws(e)
-                )
-            });
-            self.drop_kept();
-        }
+            }
+            Ok(Err(why)) => format!(
+                "the pack an earlier worker kept did not pass the check of its checksums and was removed: {why}"
+            ),
+        };
+        self.keep.note = Some(note);
+        self.drop_kept();
     }
 
     /// Why the pack an earlier worker kept was not adopted when this repository was opened ([`Self::check_kept`]), once;
@@ -3951,9 +4124,9 @@ impl Snapshotter {
         self.keep.note.take()
     }
 
-    /// The size of the pack an earlier worker kept and how long git's check of it ran when this repository was opened
-    /// ([`Self::check_kept`]), once; `None` when the repository held no kept pack, so that nothing was checked. The caller logs
-    /// it in the line of the first reading of the tree: it is what the start of a turn pays for a kept pack.
+    /// The size of the pack an earlier worker kept and how long the check of its checksums ran when this repository was
+    /// opened ([`Self::check_kept`]), once; `None` when the repository held no kept pack, so that nothing was checked. The caller
+    /// logs it in the line of the first reading of the tree: it is what the start of a turn pays for a kept pack.
     pub fn take_kept_check(&mut self) -> Option<(u64, Duration)> {
         self.keep.checked.take()
     }
@@ -4066,9 +4239,8 @@ impl Snapshotter {
     }
 
     /// The look that starts next is one that the spacing places (`yes`): the timer or a tool call started it, and
-    /// agentd was not asked to end before. These are the looks a keep at once may follow (ruling 43 (d) of the lead: also the
-    /// look after a tool call; when a burst of commits ends while the copy task waits for its tick, the first look after it
-    /// is the tool call's). The copy task says so before each of its looks; a look that nobody announced is none, and
+    /// agentd was not asked to end before. These are the looks a keep at once may follow.
+    /// The copy task says so before each of its looks; a look that nobody announced is none, and
     /// neither is the look that a request to end asks for or a look that tries the copy of a stop again.
     pub fn look_is_spaced(&mut self, yes: bool) {
         self.keep.spaced_look = yes;
@@ -4098,8 +4270,8 @@ impl Snapshotter {
     }
 
     /// Whether a keep at once may follow the look that just stored its copy ([`Self::keep_at_once`]): the look left the
-    /// timer, it read the engine's head and its packs when it started, it read no kept pack (ruling 37 (c) of the lead), no
-    /// keep at once was missed, cut or refused since the last kept pack (rulings 43 (b) and 45 (c), the mark
+    /// timer, it read the engine's head and its packs when it started, it read no kept pack, no
+    /// keep at once was missed, cut or refused since the last kept pack (the mark
     /// `at_once_spent`; one that found nothing to pack does not count), no keep is due by the
     /// rule of the second look, and a keep is wanted for that head. No git call and no file call is made for the answer.
     ///
@@ -4126,7 +4298,7 @@ impl Snapshotter {
                 .is_some_and(|head| self.keep_wanted(head))
     }
 
-    /// Rule B of the lead's ruling 32: the keep at once. A look of the timer or of a tool call (ruling 43 (d)) that
+    /// The keep at once. A look of the timer or of a tool call that
     /// left the timer ([`Self::look_left_the_timer`]) is followed by looks that the spacing holds back, and until a pack is kept every one of
     /// them reads each loose object of the run's commits again. The copy task calls this in the wait that follows such a look,
     /// right before [`Self::keep_commits`]: after the copy of the look is stored and the look is counted, never between a copy
@@ -4136,7 +4308,7 @@ impl Snapshotter {
     /// its start. That shows that no commit landed and nothing was packed while the look ran; it does not show that the engine
     /// is at rest, and the keep does not need it ([`Self::keep_commits`]).
     ///
-    /// Ruling 37 (a) of the lead: none of these questions is a call under the flag of a look's file calls
+    /// None of these questions is a call under the flag of a look's file calls
     /// ([`ScratchRepo::on_tree`]). What `.git` is and what the packs are is one call under the flag of the packs' read
     /// ([`ScratchRepo::engine_packs_if_own`]), and the head is a git call that ends with this future. So a question that has not
     /// returned when the next look starts, also the look that a request to end asks for, refuses that look no file call
@@ -4147,8 +4319,8 @@ impl Snapshotter {
     /// is wanted for the head ([`Self::keep_at_once_may_follow`]). A keep at once that does not end as kept (missed, cut,
     /// refused for a short disk, nothing to pack) leaves the head unmarked, so the keep after a second look of the same
     /// head follows as it always did, once. One that was missed, was cut or was refused for a short disk leaves the mark
-    /// of ruling 43 (b) behind ([`Self::keep_commits`]): no keep at once follows any look until a keep has ended as kept.
-    /// One that found nothing to pack leaves the mark as it was (ruling 45 (c)).
+    /// behind ([`Self::keep_commits`]): no keep at once follows any look until a keep has ended as kept.
+    /// One that found nothing to pack leaves the mark as it was.
     pub async fn keep_at_once(&mut self, give_up: &GiveUp) {
         let may = self.keep_at_once_may_follow();
         self.keep.left_timer = false;
@@ -4160,7 +4332,7 @@ impl Snapshotter {
             return;
         }
         self.scratch.give_up = Some(give_up.clone());
-        // Ruling 37 (a) of the lead: no question of the keep at once is asked under the flag of a look's file calls. What the
+        // No question of the keep at once is asked under the flag of a look's file calls. What the
         // engine's `.git` is and what its packs are is one call under the flag of the packs' read; the head is one git call,
         // which ends with this future.
         let still = matches!(
@@ -4259,7 +4431,7 @@ impl Snapshotter {
         }
     }
 
-    /// The keep of the run's commits (decisions 1 to 4 of the build brief, rulings 8 to 13 of the lead). The caller calls it
+    /// The keep of the run's commits. The caller calls it
     /// after a look that the timer started has stored its
     /// copy, never before the store and never inside a look, and drops it when
     /// the next look starts, which a request to end brings at
@@ -4282,19 +4454,19 @@ impl Snapshotter {
     /// ([`Self::keep_at_once`]) is not that one try unless it ends as kept: after one that was missed, was cut or found nothing
     /// to pack, the keep after a second look of the same head is still tried, once.
     ///
-    /// Ruling 43 (b) of the lead: a keep at once that starts here sets the mark `at_once_spent`, before its first call, so
+    /// A keep at once that starts here sets the mark `at_once_spent`, before its first call, so
     /// that one whose future is dropped in the middle leaves it too. A keep that ends as kept, at once or after a second
     /// look, clears it. While it stands no keep at once follows any look ([`Self::keep_at_once_may_follow`]); the keep after
     /// a second look of the same head never asks it.
     ///
-    /// Ruling 45 (c) of the lead: a keep that found nothing to pack leaves the mark as it was before that keep. The mark
+    /// A keep that found nothing to pack leaves the mark as it was before that keep. The mark
     /// bounds the keeps at once that can read every loose object of the run before they fail; one that finds nothing has
     /// read none and costs two git calls. So a keep at once in a store that the engine has packed does not take the keep
     /// at once from a later burst that nothing packs
     /// (`b932_a_burst_after_a_keep_at_once_that_found_nothing_to_pack_gets_its_keep_at_once`), and nothing to pack never
     /// clears a mark that stands (`b932_a_keep_that_found_nothing_to_pack_leaves_a_mark_that_stands`).
     ///
-    /// Ruling 43 (e) of the lead: a keep whose first read of the engine's packs is refused because an earlier read has not
+    /// A keep whose first read of the engine's packs is refused because an earlier read has not
     /// returned ([`ScratchRepo::off_the_looks_flag`]) is no try. No git ran and the storage was not asked again, so both
     /// marks are set back to what they were: the head stays unmarked, and the keep after the next look of the timer that
     /// finds that head is tried. Before, a read that one slow call left outstanding spent the head's one try, and a head
@@ -4320,7 +4492,7 @@ impl Snapshotter {
         if !self.keep_wanted(&head) {
             return Keep::NotDue;
         }
-        // Ruling 43 (e): what the marks were, for a keep that turns out to have tried nothing.
+        // What the marks were, for a keep that turns out to have tried nothing.
         let marks = (self.keep.tried.clone(), self.keep.at_once_spent);
         if at_once {
             self.keep.at_once_spent = true;
@@ -4363,7 +4535,7 @@ impl Snapshotter {
             }
             Ok(None) => {
                 self.drop_kept();
-                // Ruling 45 (c) of the lead: nothing to pack leaves the mark as it was.
+                // Nothing to pack leaves the mark as it was.
                 self.keep.at_once_spent = marks.1;
                 Keep::Nothing
             }

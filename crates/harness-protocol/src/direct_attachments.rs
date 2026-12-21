@@ -8,6 +8,9 @@
 //! `content` is the standard base64 of the file's bytes, and `size` and `sha256` describe those bytes. A run's tests may need such a file (a small
 //! data file from a host that the run's network allowlist blocks); the user downloads it and attaches it. A text item has no `encoding`, so a
 //! request with text files only is byte for byte the request of 1.68.0, and a service of 1.68.0 or earlier refuses an item that has one.
+//! A file of no byte is an item like any other (protocol 1.91.0, issue 1432): `size` 0, `content` "" and the SHA-256 of no bytes. A review loop
+//! attaches the diff since the previous review, which is empty when a round changed nothing; agentd places it as an empty file. A stage before
+//! 1.91.0 refuses such an item with the words of [`AttachmentProblem::Empty`].
 //! The request is stored as `runs/<run>/input/request.json`, so the invocation body does not change. The text of the user's prompt is never
 //! changed: the engine learns that the files exist from the context directory, the environment variable `HAMH_ATTACHMENTS_DIR` and the rules.
 //!
@@ -46,7 +49,7 @@ pub enum AttachmentEncoding {
 /// One attachment of the `attachments` member of `StartDirectRunRequest` (protocol 1.38.0). `name` is a plain file name: a letter or a digit,
 /// then letters, digits, `.`, `_` or `-`, at most [`MAX_ATTACHMENT_NAME_BYTES`] bytes, with no directory part; `INDEX.md` and `INDEX.json` are reserved, whatever the letter case. Without
 /// `encoding`, `content` is UTF-8 text with no NUL byte; with `encoding: "base64"` (protocol 1.69.0) it is the standard base64 of the file's bytes.
-/// The file holds at least one byte; `size` is its length in bytes and `sha256` is the lowercase hex SHA-256 of those bytes.
+/// The file may hold no byte (protocol 1.91.0, issue 1432: `size` 0 and `content` ""); `size` is its length in bytes and `sha256` is the lowercase hex SHA-256 of those bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Attachment {
@@ -119,7 +122,8 @@ pub enum AttachmentProblem {
     ReservedName,
     /// Two attachments have one name (compared without case: the Mac folds case, the VM does not).
     DuplicateName,
-    /// The attachment holds no byte.
+    /// The attachment holds no byte. No check of this protocol returns it (a zero-byte attachment is valid since 1.91.0, issue 1432): these are
+    /// the words a stage before this protocol answers an empty file with, and `ham` reads them to tell the user that such a stage needs an update.
     Empty,
     /// Read from a disk: the file is longer than a whole request can be (`max` is [`crate::direct::MAX_REQUEST_BYTES`]). [`check_attachments`] never
     /// returns it: the size of the request as a whole is judged by [`crate::direct::check_request`].
@@ -283,8 +287,8 @@ pub fn is_reserved_attachment_name(name: &str) -> bool {
 /// Checks a set of attachments and returns the first problem. Pure: it reads nothing but the items. No count and no size is judged here:
 /// the request as a whole is held to [`crate::direct::MAX_REQUEST_BYTES`] by [`crate::direct::check_request`].
 ///
-/// Order: each item in turn (name, reserved name, base64, empty, size field, NUL of a text item, hash, duplicate name). The size, the hash and
-/// the empty rule judge the file's bytes: the decoded `content` of a base64 item.
+/// Order: each item in turn (name, reserved name, base64, size field, NUL of a text item, hash, duplicate name). The size and the hash judge the
+/// file's bytes: the decoded `content` of a base64 item. A file of no byte is valid (protocol 1.91.0, issue 1432).
 pub fn check_attachments(items: &[Attachment]) -> Result<(), AttachmentError> {
     let mut seen: std::collections::HashSet<String> =
         std::collections::HashSet::with_capacity(items.len());
@@ -300,9 +304,6 @@ pub fn check_attachments(items: &[Attachment]) -> Result<(), AttachmentError> {
             Ok(b) => b,
             Err(p) => return fail(p),
         };
-        if bytes.is_empty() {
-            return fail(AttachmentProblem::Empty);
-        }
         if a.size != bytes.len() as u64 {
             return fail(AttachmentProblem::SizeMismatch);
         }

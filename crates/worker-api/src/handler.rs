@@ -24,6 +24,7 @@ use harness_protocol::transcript::TranscriptSummary;
 use message_ledger::LedgerError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 use std::future::Future;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -33,6 +34,10 @@ pub enum StoreError {
     Conflict,
     #[error("store unavailable: {0}")]
     Unavailable(String),
+    /// Issue 309: the batch holds an event whose id is below one already stored in its shard, and no event of the batch is stored:
+    /// nothing was written. Answered 409 `event-behind-shard`; agentd re-mints the batch above the shard's tail and posts it again.
+    #[error("an event id of the batch is below one already stored in its shard")]
+    Behind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -64,6 +69,20 @@ pub trait Store: Send + Sync {
         agent: &str,
         events: &[Envelope],
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// Issue 309: [`put_events`](Self::put_events) that also returns the id each event of the batch the append point re-minted is stored
+    /// under, by the id the writer gave (this request's re-mints and those an earlier request made of the same events). The answer of
+    /// `/internal/events` names them (`EventsBatchResponse::reminted`). Defaults to `put_events` and no re-mint: a store that re-mints nothing.
+    fn put_events_reminted(
+        &self,
+        run: &str,
+        agent: &str,
+        events: &[Envelope],
+    ) -> impl Future<Output = Result<BTreeMap<String, String>, StoreError>> + Send {
+        async move {
+            self.put_events(run, agent, events).await?;
+            Ok(BTreeMap::new())
+        }
+    }
     /// Issue 308: the newest stored event id of `EVT#<run>#<shard>` (the largest sort key), `None` for a shard that holds no event. The
     /// heartbeat answer carries it as `shardTail`, so a new session's agentd seeds its event id generator with it. Defaults to none: a
     /// store that cannot read the shard leaves the member out, and the heartbeat is answered as before.
@@ -341,6 +360,11 @@ fn store_failure(e: &StoreError) -> InternalResponse {
         StoreError::Unavailable(_) => {
             error(503, "store_unavailable", "the harness store is unavailable")
         }
+        StoreError::Behind => error(
+            409,
+            harness_protocol::store::append::EVENT_BEHIND_SHARD,
+            "an event id of the batch is below one already stored in its shard; nothing of the batch was stored",
+        ),
     }
 }
 
@@ -888,13 +912,14 @@ async fn events<S: Store, M: Minter, C: Callbacks>(
     if let Err(e) = validate_events_batch(&req) {
         return error(400, "bad_batch", &e.to_string());
     }
-    if let Err(e) = deps
+    let reminted = match deps
         .store
-        .put_events(&req.run_id, &req.agent_id, &req.events)
+        .put_events_reminted(&req.run_id, &req.agent_id, &req.events)
         .await
     {
-        return store_failure(&e);
-    }
+        Ok(r) => r,
+        Err(e) => return store_failure(&e),
+    };
     // Issue 1262: the newest `decision.records` of the batch is kept as the run's decision item, beside the events. The event moves no run; a
     // payload that is no record set is stored as an event and nothing else, and a failed write of the item is a diagnostic: the events are stored.
     if let Some(item) = newest_decisions(&req)
@@ -913,6 +938,7 @@ async fn events<S: Store, M: Minter, C: Callbacks>(
             &EventsBatchResponse {
                 accepted: u32::try_from(req.events.len()).unwrap_or(u32::MAX),
                 pending: vec![],
+                reminted,
             },
         );
     }
@@ -975,11 +1001,14 @@ async fn events<S: Store, M: Minter, C: Callbacks>(
     if controls_read {
         pending.extend(notices.into_iter().map(PendingControl::Message));
     }
+    // Issue 309: the events the append point re-minted are named in the answer's member `reminted` (empty, and so absent, when none was), so
+    // agentd maps an answer to the stored id onto the id its open window waits on.
     json(
         200,
         &EventsBatchResponse {
             accepted: u32::try_from(req.events.len()).unwrap_or(u32::MAX),
             pending,
+            reminted,
         },
     )
 }

@@ -92,6 +92,13 @@ export class ControlStack extends Stack {
           Statement: [
             { Sid: "HarnessTable", Effect: "Allow", Action: ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:BatchWriteItem", "dynamodb:Query"],
               Resource: `arn:aws:dynamodb:${region}:${ACCOUNT}:table/${names.table(cfg)}` },
+            // Issue 309: the events go through the shard's one append point, a TransactWriteItems whose event puts IAM authorizes as PutItem:
+            // on the event partitions only. A run on an older worker image has a behind event stored with one create-only PutItem, in the
+            // same partitions. BatchWriteItem above stays for this release: a worker-api of the earlier release writes events with it until
+            // the deploy replaces it.
+            { Sid: "EventAppend", Effect: "Allow", Action: ["dynamodb:PutItem"],
+              Resource: `arn:aws:dynamodb:${region}:${ACCOUNT}:table/${names.table(cfg)}`,
+              Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["EVT#*"] } } },
             { Sid: "DataKeyThroughDynamoDb", Effect: "Allow", Action: ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"],
               Resource: security.dataKeyArn, Condition: { StringEquals: { "kms:ViaService": `dynamodb.${region}.amazonaws.com` } } },
             { Sid: "MintWorkerSessions", Effect: "Allow", Action: ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"],
@@ -368,7 +375,9 @@ export class ControlStack extends Stack {
               Resource: [runStateMachineArn, `arn:aws:states:${region}:${ACCOUNT}:stateMachine:${names.stateMachine(cfg, "hold")}`] },
             // POST /v1/prompt-help asks the helper model through the run-session function (its op `help-prompt`), in that
             // function's role; this role gets no grant on a model. IAM cannot hold an invoke to one op, so the grant is the function, and the
-            // adapter sends that op alone (crates/control-api/src/aws.rs, help_prompt_payload). The ARN is unqualified: the adapter names no version.
+            // adapter sends two ops: `help-prompt` (help_prompt_payload, a synchronous invoke) and, after a tag edit that added tags, `tag-synonyms`.
+            // The ARN is
+            // unqualified: the adapter names no version.
             { Sid: "HelpPromptThroughRunSession", Effect: "Allow", Action: ["lambda:InvokeFunction"], Resource: runSessionFunctionArn },
             // Issue 1336 (option A of the issue's design note): POST /v1/direct/runs/check asks whether a base branch exists through the
             // repo-gateway's read-only operation `base-exists`, which reads the repository under the gateway's own GitPull grant; this role gets
@@ -389,6 +398,10 @@ export class ControlStack extends Stack {
             // The run index. The start and the backfill write the start fields of a run's search item with an UpdateItem that
             // keeps every field already set (the outcome and the end time are run-session's). The item sits under OWNER#<hash of the
             // caller>, outside the run partitions and outside GSI1 (it has no ownerPrincipalArn); reads use the table-wide GetItem and Query.
+            // Issue 309: run.created, the cancel and the status update put their event through shard 0's one append point: the update of
+            // the shard head (#HEAD in EVT#<run>#00) joins each transaction. The event partitions only.
+            { Sid: "EventHead", Effect: "Allow", Action: ["dynamodb:UpdateItem"],
+              Resource: table, Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["EVT#*"] } } },
             { Sid: "RunIndex", Effect: "Allow", Action: ["dynamodb:UpdateItem"],
               Resource: table, Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["OWNER#*"] } } },
             // Run control updates only the fields it owns on run items (status, version, budget, cancelRequestedAt, and the

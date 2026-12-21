@@ -723,14 +723,22 @@ fn a_continue_that_starts_a_round_lets_the_next_dead_loop_be_kicked_again_until_
     assert_eq!(m.decide(c.at(24)), Decision::Kick, "the second continue");
     m.kicked(c.at(24));
     round(&mut m, &c, 25, 3, "aborted", 5, "", Fp::Same);
-    let b = brake(m.decide(c.at(28)));
+    // Issue 1439: the continues after the rounds that ended aborted count toward no stop, so the loop is asked again and never braked.
     assert_eq!(
-        b.rule,
-        Rule::DeadLoop,
-        "no third continue: the loop stopped twice with no change"
+        m.decide(c.at(28)),
+        Decision::Kick,
+        "a third continue: the two continues after aborted rounds counted for nothing"
     );
-    assert!(b.detail.contains("2 times in a row"), "{}", b.detail);
-    assert!(b.detail.contains("aborted"), "{}", b.detail);
+    assert_eq!(
+        m.kicks(),
+        1,
+        "only the continue after the completed round counts"
+    );
+    assert_eq!(
+        m.abort_cause(3).as_deref(),
+        Some("the engine's round record gives no cause"),
+        "the aborted round's cause is kept"
+    );
 }
 
 #[test]
@@ -779,7 +787,8 @@ fn a_continue_with_no_round_after_it_is_asked_again_after_the_quiet_time_and_cou
     assert_eq!(m.decide(c.at(29)), Decision::Wait);
     assert_eq!(m.decide(c.at(30)), Decision::Kick);
     m.kicked(c.at(30));
-    assert_eq!(brake(m.decide(c.at(45))).rule, Rule::DeadLoop);
+    // Issue 1439: past the continues the stage allows, the checks of the goal card, never the dead-loop brake.
+    assert_eq!(m.decide(c.at(45)), Decision::Checks);
 }
 
 // ---- the state file ------------------------------------------------------------------------------------------------------------------

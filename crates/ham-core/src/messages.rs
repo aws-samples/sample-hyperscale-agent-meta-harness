@@ -52,6 +52,15 @@ pub fn with_model(
     model: &str,
 ) -> Result<SendMessageRequest, String> {
     let models = crate::models::builtin();
+    // Issue 518: a switch to `latest` mid-run is not offered yet; the word keeps the refusal of a name the list does not know, and nothing is sent.
+    if crate::models::is_latest(model) {
+        return Err(crate::models::ModelError::Unknown {
+            input: model.to_string(),
+            from: crate::models::ModelSource::Given,
+            known: models.choices(),
+        }
+        .to_string());
+    }
     let resolved = crate::models::resolve_given(models, model).map_err(|e| e.to_string())?;
     request.model = Some(resolved.model.id.clone());
     Ok(request)

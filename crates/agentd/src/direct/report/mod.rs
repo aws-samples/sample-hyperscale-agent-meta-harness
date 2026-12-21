@@ -26,7 +26,14 @@
 //! by the same time. `AGENTD_REPORT_BUDGET_S` is off unless a stage sets it (issue 1296): the commands then share no time of the report's own.
 //! The steps get a short `TMPDIR` made for the report ([`make_scratch`], issue 1294). While it works the module writes `turn.progress`
 //! events of kind `report` ([`progress`]) so the screen can say what the harness is doing and the report records the limit each command was given.
+//!
+//! Issue 590, the base leg ([`base`]): at `on_startup` of a session whose run has a base commit, with the report on for the stage and the run and
+//! the stage's `AGENTD_BASE_TESTS` on (`DirectConfig::base_tests`), the module runs the same plan on a clean checkout of the base commit in
+//! the background and writes what already fails there under the engine's configuration root; the first prompt names it
+//! ([`DirectHook::first_prompt_note`]). The leg is stopped at `on_shutdown` and again at the start of `on_report`; the end report never waits
+//! for it and shares no folder with it.
 
+pub mod base;
 pub mod command;
 pub mod parse;
 pub mod plan;
@@ -40,14 +47,14 @@ use crate::direct::TEST_REPORT_OBJECT;
 use crate::direct::classify::{
     not_replaced_text, scrub_detail, upload_conflict_payload, upload_conflict_text,
 };
-use crate::direct::hooks::{DirectHook, HookEnv, Report, StartupCtx};
+use crate::direct::hooks::{DirectHook, HookEnv, Report, Shutdown, StartupCtx};
 use crate::s3::{PutNew, S3Objects};
 use crate::time::{format_rfc3339, now_unix};
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
     DEADLINE_BETWEEN_REASON, DEADLINE_NOT_STARTED, DEADLINE_REASON, DEFAULT_REPORT_STEP_S,
     DEFAULT_REPORT_TAIL_BYTES, DirectOutcome, MAX_REPORT_BYTES, MAX_REPORT_STEP_S,
-    MAX_REPORT_TAIL_BYTES, NEEDS_PREFIX, NO_TIME_FOR_CHOICE, OWN_LIMIT_REASON,
+    MAX_REPORT_TAIL_BYTES, NEEDS_PREFIX, NO_TIME_FOR_CHOICE, OWN_LIMIT_REASON, PLAN_NOTE_COMMAND,
     REPORT_SKIPPED_NO_TIME, REST_OF_TIME_REASON, STAGE_TIME_BETWEEN_REASON, STAGE_TIME_NOT_STARTED,
     STOPPED_CHOICE, TestCommandSource, TestReport, TestReportStatus, TestStep, TestStepRole,
     announces_tests, check_test_command, in_place_line, left_out_line_of, ran_in_line,
@@ -163,6 +170,13 @@ pub struct Settings {
     pub step: Duration,
     /// `AGENTD_REPORT_TAIL_KIB` (default 256, 4 to 4096): the bytes of the end of a step's output that the report keeps, as bytes.
     pub tail: usize,
+    /// `AGENTD_REPORT_GUESS_WORKSPACE`: whether the report
+    /// runs the `cargo test` it guessed from the manifests of a Cargo workspace of two or more members when nothing names a test command. Off,
+    /// that guess is listed as not run at once with [`run::GUESS_WORKSPACE_NOT_RUN`] and uses no time. It is off because every recorded case
+    /// of it built for the whole limit of a command and reported nothing. The rule is the member count
+    /// ([`plan::detected_workspace_members`]), not a guessed time. A user runs the command by naming it (`.ham/test-command`, `--test-command`);
+    /// a guess for a single package and the guesses of other languages run either way.
+    pub guess_workspace: bool,
     /// `AGENTD_REPORT_GUESS_BUILD_S` (off unless set; 1 to 27,900 turns it on): how long a test command the report guessed from the manifests
     /// of the tree may build before a test begins. A guess whose runner announces its tests (`cargo`) and whose every line so far
     /// is build work is stopped then and listed as not run; a command the repository names keeps the step limit. `None` (unset, blank, `0`,
@@ -200,6 +214,12 @@ impl Settings {
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .filter(|k| (4..=MAX_REPORT_TAIL_BYTES / 1024).contains(k))
                 .map_or(DEFAULT_REPORT_TAIL_BYTES, |k| k * 1024),
+            guess_workspace: get("AGENTD_REPORT_GUESS_WORKSPACE").is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "on" | "true" | "yes"
+                )
+            }),
             guess_build: guess_build_of(get("AGENTD_REPORT_GUESS_BUILD_S").as_deref()),
         }
     }
@@ -258,6 +278,13 @@ struct Startup {
     earlier_records_commit: Option<String>,
 }
 
+/// Issue 590: the base leg of this session, and the paragraph the first prompt carries about it.
+#[derive(Debug, Default)]
+struct BaseState {
+    leg: Option<Arc<base::BaseLeg>>,
+    note: Option<String>,
+}
+
 /// The test command file the run's request sent (`StartDirectRunRequest.testCommand`), checked again with the one check of `ham` and
 /// control-api ([`check_test_command`]): `Ok(None)` when the request holds none, and `Err` with the reason when the text breaks the check;
 /// the module then logs the reason and plans as if no file was sent.
@@ -274,6 +301,12 @@ pub fn sent_test_command(
 #[derive(Debug)]
 pub struct ReportHook {
     settings: Settings,
+    /// Issue 590: the stage's `AGENTD_BASE_TESTS` (`DirectConfig::base_tests`): the base leg may run.
+    base_tests: bool,
+    /// How long `on_startup` waits for the base leg's plan: [`base::PLAN_WAIT`], or half the shared startup limit when that is less
+    /// ([`DirectHook::startup_limit`]), so a slow checkout of the base never makes the run fail to start.
+    base_wait: Mutex<Duration>,
+    base: Mutex<BaseState>,
     startup: Mutex<Option<Startup>>,
     /// What the module asks the driver for in `on_report`: set at startup. With no overall time of the report's own (issue 1296) it is all the run has
     /// left; a stage that turned an overall time on keeps the driver's 480 s unless the request carried a step limit that differs from the stage's.
@@ -284,18 +317,41 @@ impl ReportHook {
     pub fn new(settings: Settings) -> Self {
         Self {
             settings,
+            base_tests: false,
+            base_wait: Mutex::new(base::PLAN_WAIT),
+            base: Mutex::new(BaseState::default()),
             startup: Mutex::new(None),
             ceiling: Mutex::new(None),
+        }
+    }
+
+    /// Issue 590: the module with the base leg on (`true`) or off for the stage. [`ReportHook::new`] leaves it off; [`hook`] reads the stage.
+    #[must_use]
+    pub fn with_base_tests(mut self, on: bool) -> Self {
+        self.base_tests = on;
+        self
+    }
+
+    /// Issue 590: how long `on_startup` waits for the base leg's plan.
+    pub fn plan_wait(&self) -> Duration {
+        self.base_wait.lock().map_or(base::PLAN_WAIT, |w| *w)
+    }
+
+    async fn stop_base(&self) {
+        let leg = self.base.lock().ok().and_then(|mut b| b.leg.take());
+        if let Some(leg) = leg {
+            leg.stop().await;
         }
     }
 }
 
 /// The module, or `None` while it is switched off for the stage. `Hooks::standard` calls it once per run.
-pub fn hook(_env: &HookEnv) -> Option<Arc<dyn DirectHook>> {
+pub fn hook(env: &HookEnv) -> Option<Arc<dyn DirectHook>> {
     let settings = Settings::from_vars(&|k| std::env::var(k).ok());
-    settings
-        .enabled
-        .then(|| Arc::new(ReportHook::new(settings)) as Arc<dyn DirectHook>)
+    settings.enabled.then(|| {
+        Arc::new(ReportHook::new(settings).with_base_tests(env.cfg.direct.base_tests))
+            as Arc<dyn DirectHook>
+    })
 }
 
 fn skips(outcome: DirectOutcome) -> bool {
@@ -338,8 +394,41 @@ impl DirectHook for ReportHook {
             *slot = (settings.overall().is_none() || settings != self.settings)
                 .then(|| ceiling_for(&settings));
         }
+        let report_tests = ctx.request.report_tests != Some(false);
+        // Issue 590: the base leg's input, when the stage and the run leave it on and the run has a base commit.
+        let leg_input = (self.base_tests && report_tests)
+            .then_some(())
+            .and(ctx.run_base.clone())
+            .map(|base_commit| base::LegInput {
+                run_id: ctx.env.run_id.clone(),
+                base: base_commit,
+                repo: ctx.repo.to_path_buf(),
+                dir: ctx
+                    .engine_env
+                    .get(crate::engine::layout::CONFIG_ROOT_ENV)
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        crate::engine::layout::config_layout(&ctx.env.engine, ctx.config_dir).root
+                    })
+                    .join(base::BASE_DIR),
+                agent_data: ctx.env.agent_data.clone(),
+                data_root: ctx.env.cfg.data_root.clone(),
+                path: ctx.env.cfg.engine_path.clone(),
+                settings,
+                engine_uid: ctx.engine_uid,
+                sandbox: ctx.sandbox.clone(),
+                engine_env: ctx
+                    .engine_env
+                    .iter()
+                    .filter(|(k, _)| run::passes_to_steps(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                engine_home: ctx.home.to_path_buf(),
+                cargo_config: ctx.cargo_config.map(str::to_string),
+                test_command: test_command.clone(),
+            });
         let kept = Startup {
-            report_tests: ctx.request.report_tests != Some(false),
+            report_tests,
             settings,
             engine_uid: ctx.engine_uid,
             sandbox: ctx.sandbox.clone(),
@@ -358,7 +447,45 @@ impl DirectHook for ReportHook {
         if let Ok(mut slot) = self.startup.lock() {
             *slot = Some(kept);
         }
-        Box::pin(async { Ok(()) })
+        let log = ctx.env.log.clone();
+        Box::pin(async move {
+            // A leg of an earlier session of this machine is stopped before a new one starts.
+            self.stop_base().await;
+            if let Ok(mut b) = self.base.lock() {
+                b.note = None;
+            }
+            if let Some(input) = leg_input {
+                let (dir, base_commit) = (input.dir.clone(), input.base.clone());
+                let started = base::BaseLeg::start(input, self.plan_wait(), log).await;
+                if let Ok(mut b) = self.base.lock() {
+                    match started {
+                        base::Started::Running(leg) => {
+                            b.leg = Some(leg);
+                            b.note = Some(base::note(&dir, &base_commit));
+                        }
+                        base::Started::Kept => b.note = Some(base::note(&dir, &base_commit)),
+                        base::Started::Nothing => {}
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn startup_limit(&self, shared: Duration) -> Duration {
+        // The base leg's wait is a part of the module's own startup: at most half of the limit the driver cuts it off at.
+        if let Ok(mut w) = self.base_wait.lock() {
+            *w = base::PLAN_WAIT.min(shared / 2);
+        }
+        shared
+    }
+
+    fn first_prompt_note(&self) -> Option<String> {
+        self.base.lock().ok().and_then(|b| b.note.clone())
+    }
+
+    fn on_shutdown<'a>(&'a self, _end: &'a Shutdown<'a>) -> BoxFuture<'a, ()> {
+        Box::pin(self.stop_base())
     }
 
     fn report_time(&self) -> Option<Duration> {
@@ -367,6 +494,8 @@ impl DirectHook for ReportHook {
 
     fn on_report<'a>(&'a self, r: &'a Report<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            // Issue 590: a base leg that still runs is stopped first; the end report never waits for it.
+            self.stop_base().await;
             let kept = self.startup.lock().ok().and_then(|mut s| s.take());
             let Some(kept) = kept else {
                 return;
@@ -742,6 +871,31 @@ fn elapsed_ms(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// The place in `steps` of the whole-workspace `cargo test` the report leaves out, decided once before any command
+/// starts: the `cargo test` the report guessed from the manifests (plan source 4, nothing named a test command) in a Cargo workspace of two or
+/// more members, while the stage has not turned the guess on ([`Settings::guess_workspace`]).
+/// Never a step the report added behind the model's own commands (from `chosen_from` on) and never a step that runs in place of focused rows
+/// of the lifecycle log: those keep running. `None` leaves every step to run as before.
+fn workspace_guess_to_leave_out(
+    steps: &[PlannedStep],
+    notes: &PlanNotes,
+    chosen_from: usize,
+    cwd: &Path,
+    settings: &Settings,
+) -> Option<usize> {
+    if settings.guess_workspace {
+        return None;
+    }
+    plan::detected_workspace_members(steps, cwd)?;
+    (0..steps.len().min(chosen_from)).find(|&i| {
+        let s = &steps[i];
+        s.role == TestStepRole::Test
+            && s.source == TestCommandSource::Detected
+            && s.command == PLAN_NOTE_COMMAND
+            && !notes.stand_ins.iter().any(|(at, _)| *at == i)
+    })
+}
+
 /// Runs the planned steps one after the other within the shared budget. A setup step that fails ends the run of steps, and the steps behind it
 /// are listed as not run with the setup step that stopped them, so the report names the step and counts no test as failed for want of
 /// it; a step that hits the time limit ends the run of steps too. An install the report added ([`Install`]) stops only the test steps that
@@ -762,6 +916,7 @@ pub async fn run_steps(
         env,
         steps,
         all,
+        None,
         cwd,
         settings,
         TimeEnd::StageTime,
@@ -778,11 +933,14 @@ pub async fn run_steps(
 /// report read as timed out: the model's own commands have run by then, and their result stands. One that is stopped at its limit is
 /// listed as not run with [`STOPPED_CHOICE`] and the limit, one that the report's time leaves no room for with [`NO_TIME_FOR_CHOICE`],
 /// and the report stays `ran`. An install among them that is stopped leaves the steps that need it not run, like one that failed.
+/// The step at `skip` is never started: it is listed as not run with
+/// [`run::GUESS_WORKSPACE_NOT_RUN`] and the plan note, uses no time, and the steps behind it run as they come.
 #[allow(clippy::too_many_arguments)]
 async fn run_steps_from(
     env: &RunEnv,
     steps: &[PlannedStep],
     chosen_from: usize,
+    skip: Option<usize>,
     cwd: &Path,
     settings: &Settings,
     end: TimeEnd,
@@ -838,6 +996,20 @@ async fn run_steps_from(
                 TestReportStatus::TimedOut,
                 Some(end.between_reason().into()),
             );
+        }
+        // Issue 683: the whole-workspace guess the plan decided to leave out is not started. It is listed as not run with its reason and the
+        // plan note of the workspace, and the steps behind it run as they come.
+        if skip == Some(i) {
+            let mut step = TestStep::not_run(
+                planned.role,
+                planned.source,
+                &redact(&planned.command),
+                run::GUESS_WORKSPACE_NOT_RUN,
+                planned.logged,
+            );
+            run::set_plan_note(&mut step, members, settings.tail);
+            done.push(step);
+            continue;
         }
         // A test step whose install failed runs the command the log wrote when it has one, else it is listed as not run.
         let as_written: PlannedStep;
@@ -1040,10 +1212,12 @@ async fn run_planned_until(
     secrets: &[String],
 ) -> (Vec<TestStep>, TestReportStatus, Option<String>) {
     let chosen_from = notes.chosen_from.unwrap_or(steps.len());
+    let skip = workspace_guess_to_leave_out(steps, notes, chosen_from, cwd, settings);
     let (mut done, status, reason) = run_steps_from(
         env,
         steps,
         chosen_from,
+        skip,
         cwd,
         settings,
         end,

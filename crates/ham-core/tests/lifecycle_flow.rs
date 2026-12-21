@@ -130,8 +130,8 @@ const OLD_CHECK_SKILL_1_23_0: &str =
 const PINS: [(LifecycleFlow, usize, &str); 3] = [
     (
         LifecycleFlow::Full,
-        10527,
-        "c85b0b90f6c137bcc1cb0e64c4119b03a2053eba96571b4d9a904437d45c8387",
+        10672,
+        "bedbd175bb8008cbe751039d0b8643bbcb941691bca4d95472e8e1820aba4218",
     ),
     (
         LifecycleFlow::Quick,
@@ -140,8 +140,8 @@ const PINS: [(LifecycleFlow, usize, &str); 3] = [
     ),
     (
         LifecycleFlow::Auto,
-        13183,
-        "22a004977623fff0a4643d04724484195e222817760b83cf0eddb5922af3566b",
+        13328,
+        "67b4a11eb011fb2b1e4176d77f0b2ba9a34ba40caa74caa22191e36845c1b840",
     ),
 ];
 
@@ -191,9 +191,9 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_final_message_row() {
-    assert_eq!(Key::ALL.len(), 81);
-    assert_eq!(ROWS.len(), 81);
-    assert_eq!(KEYS.len(), 81);
+    assert_eq!(Key::ALL.len(), 84);
+    assert_eq!(ROWS.len(), 84);
+    assert_eq!(KEYS.len(), 84);
     assert_eq!(Key::ALL[21], Key::RunFinalMessage);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     let row = Key::RunLifecycleFlow.row();
@@ -389,10 +389,11 @@ fn the_texts_differ_and_stay_inside_their_caps() {
         pack::contract_text(LifecycleFlow::Quick),
     );
     assert!(auto != full && auto != quick && full != quick);
-    // Pack 1.29.0 (issue 1348) raised each cap for the rule that a test a run adds passes without the .ham records and the git history.
-    assert!(full.len() <= 10600, "{}", full.len());
+    // Pack 1.29.0 (issue 1348) raised each cap for the rule that a test a run adds passes without the .ham records and the git history;
+    // pack 1.33.0 (issue 1442) raised the caps of `full` and `auto` for the sentence that a goal check that limits the changed paths leaves the records out.
+    assert!(full.len() <= 10700, "{}", full.len());
     assert!(quick.len() <= 7400, "{}", quick.len());
-    assert!(auto.len() <= 13200, "{}", auto.len());
+    assert!(auto.len() <= 13400, "{}", auto.len());
     // Rendering is a pure function of the setting: the same word, the same bytes.
     for flow in LifecycleFlow::ALL {
         assert_eq!(pack::contract_text(flow), pack::contract_text(flow));
@@ -598,8 +599,8 @@ fn the_pack_is_version_1_27_0_and_its_contract_is_the_auto_text() {
     // Pack 1.27.0 adds the skill lifecycle-adr, the skip-marker rule of the scorer and LC-4 from the base level with the
     // guarded NOT RUN call (issue 1288); the contract texts are those of 1.26.0. Pack 1.28.0 (issue 1301) sends a lost item of the request to
     // the file the harness keeps it in. Pack 1.29.0 (issue 1348): a test a run adds passes without the .ham records and the git history. Pack 1.32.0
-    // keeps the contract texts.
-    assert_eq!(pack::version(), "1.32.0");
+    // keeps the contract texts; pack 1.33.0 (issue 1442) ends the Records paragraph with the path-limit sentence.
+    assert_eq!(pack::version(), "1.33.0");
     let lock: serde_json::Value = serde_json::from_str(pack::LOCK).unwrap();
     assert_eq!(
         lock["files"]["AGENTS.md"].as_str(),
@@ -1392,8 +1393,8 @@ const OLD_DELIVERY_SKILL_1_25_0: &str =
 fn i1262_rules_init_replaces_an_unedited_1_25_0_copy_and_keeps_an_edited_one() {
     // Pack 1.27.0 changes no contract text and no delivery skill of 1.26.0, so the 1.25.0 texts are still the earlier
     // texts this case reads; pack 1.28.0 (issue 1301) adds the 1.27.0 texts and keeps them, and 1.29.0 (issue 1348) the 1.28.0 texts; 1.32.0
-    // keeps them all.
-    assert_eq!(pack::version(), "1.32.0");
+    // and 1.33.0 keep them all.
+    assert_eq!(pack::version(), "1.33.0");
     for (label, old) in [("auto", OLD_AUTO_1_25_0), ("full", OLD_FULL_1_25_0)] {
         assert_eq!(
             History::pack().earlier_version("AGENTS.md", old.as_bytes()),
@@ -1469,8 +1470,8 @@ const OLD_QUICK_1_27_0: &str =
 
 #[test]
 fn d1301fix_rules_init_replaces_an_unedited_1_27_0_copy_and_keeps_an_edited_one() {
-    // Issue 1301: the 1.27.0 texts joined the history by hash only, and this case feeds them through it (packs 1.29.0 to 1.32.0 keep them).
-    assert_eq!(pack::version(), "1.32.0");
+    // Issue 1301: the 1.27.0 texts joined the history by hash only, and this case feeds them through it (packs 1.29.0 to 1.33.0 keep them).
+    assert_eq!(pack::version(), "1.33.0");
     for (label, old, digest) in [
         (
             "auto",
@@ -1585,9 +1586,10 @@ const OLD_TDD_SKILL_1_28_0: &str =
 
 #[test]
 fn i1348_rules_init_replaces_an_unedited_1_28_0_copy_and_keeps_an_edited_one() {
-    // Pack 1.30.0 (issue 1372) changes the self-check and its skill only, pack 1.31.0 the skill lifecycle-adr only, and pack 1.32.0
-    // the self-check and the check and delivery skills, so these texts are still the 1.28.0 ones.
-    assert_eq!(pack::version(), "1.32.0");
+    // Pack 1.30.0 (issue 1372) changes the self-check and its skill only, pack 1.31.0 the skill lifecycle-adr only, pack 1.32.0
+    // the self-check and the check and delivery skills, and pack 1.33.0 the contract, the
+    // self-check and the check, delivery, research and loop skills, so these texts are still the 1.28.0 ones.
+    assert_eq!(pack::version(), "1.33.0");
     for (label, old) in [
         ("auto", OLD_AUTO_1_28_0),
         ("full", OLD_FULL_1_28_0),

@@ -31,6 +31,8 @@ in your last message. Never edit the gate, its allow list, a docs AGENTS.md or .
    session gave you a goal text, the card keeps its wording. Context and constraints go in ACHIEVABLE, not in a check. A requirement
    that needs something outside this checkout (another repository, a deployment, credentials, a person) goes on the
    ACHIEVABLE line as out of scope, not in a check; your last message lists it as a NOT DONE line (the contract, Outside this checkout).
+   Keep a supplied goal text's order too. When you choose the order: for a bug fix, check 1 is its failing reproduction (lifecycle-tdd); for a new build with more than one part, check 1 runs its thinnest working path (one input through every part in scope to its output, in this session) and later checks widen it.
+   Add a module, dependency, service or layer only when a check of the goal needs it. An idea the request did not ask for gets no check and no file: list it as `Idea: <one line>` with the work not done in your last message (lifecycle-delivery, step 7).
 3. Run each check before you build and record the result. A check for new behavior must fail now. A check that already passes
    stays as a regression guard, with a note in the card saying what it protects.
 4. Repeat test-first work (lifecycle-tdd) and build-and-test (lifecycle-build-test). A cycle is one change followed by a full

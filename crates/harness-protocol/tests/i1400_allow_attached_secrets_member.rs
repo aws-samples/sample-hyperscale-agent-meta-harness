@@ -57,7 +57,7 @@ fn i1400_the_image_row_of_1_90_0_reads_the_member_and_the_row_of_1_89_0_reports_
             .expect("TRIGGER: the start request takes allowAttachedSecrets"),
     )
     .unwrap();
-    assert_eq!(this_build().protocol, "1.90.0");
+    assert_eq!(this_build().protocol, "1.91.0");
     assert!(
         unread_request(&stored, this_build()).is_empty(),
         "{:?}",
@@ -78,7 +78,7 @@ fn i1400_the_schema_names_the_member_and_the_issue() {
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.90.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.91.0");
     let start = &docs["openapi-v1.json"]["components"]["schemas"]["StartDirectRunRequest"];
     let text = start["properties"]["allowAttachedSecrets"]["description"]
         .as_str()

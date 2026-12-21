@@ -134,6 +134,7 @@ fn runs_app() -> App {
 
 fn composer_app() -> App {
     let mut app = runs_app();
+    crate::formfx::form_layout(&mut app);
     ch(&mut app, 'n');
     assert_eq!(app.screen(), Screen::Composer);
     app

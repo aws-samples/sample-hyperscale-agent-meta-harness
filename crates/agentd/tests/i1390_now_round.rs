@@ -145,11 +145,18 @@ fn i1390_an_interrupted_round_that_ended_completed_counts_toward_no_brake_in_bot
 }
 
 #[test]
-fn i1390_without_the_interrupt_the_same_rounds_still_brake_dead_loop() {
+fn i1390_without_the_interrupt_the_same_rounds_get_the_checks_of_the_goal_card() {
+    // Issue 1439: the dead-loop rule ends no run while the goal is open. Without the interrupt the same rounds still count: the round
+    // the cancel ended is followed by a completed round with no change, so both continues count and the loop gets the checks of the goal
+    // card, where the person's interrupt gives a plain continue.
     for order in ORDERS {
-        let b = brake(continue_now_continue(order, false, "aborted"));
-        assert_eq!(b.rule, Rule::DeadLoop, "{order:?}: the rule holds");
-        assert!(b.detail.contains("2 times in a row"), "{}", b.detail);
+        let d = continue_now_continue(order, false, "aborted");
+        assert_eq!(d, Decision::Checks, "{order:?}: the rule holds");
+        assert_ne!(
+            continue_now_continue(order, true, "aborted"),
+            Decision::Checks,
+            "{order:?}: with the interrupt the same rounds get a plain continue"
+        );
     }
 }
 

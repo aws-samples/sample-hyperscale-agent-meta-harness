@@ -22,6 +22,7 @@ use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::time::Duration;
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
@@ -116,6 +117,35 @@ impl MascotMode {
             Self::Auto => "auto",
             Self::Ascii => "ascii",
             Self::Off => "off",
+        }
+    }
+}
+
+/// The `ui.new_run_layout` setting: how the New run screen of the terminal app opens. `Prompt` shows the prompt box with one
+/// line that names the engine, the model and the target (Tab shows every field); `Form` shows every field at once, as before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewRunLayout {
+    #[default]
+    Prompt,
+    Form,
+}
+
+impl NewRunLayout {
+    /// The layout a word names: `prompt` or `form`. Any case, surrounding space ignored. No other word is one.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "prompt" => Some(Self::Prompt),
+            "form" => Some(Self::Form),
+            _ => None,
+        }
+    }
+
+    /// The word `ham config get ui.new_run_layout` prints and the file holds.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::Form => "form",
         }
     }
 }
@@ -454,6 +484,9 @@ pub struct UiTable {
     /// support; on unless this says `false`, which sends no question. No flag and no environment variable take part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard_enhancement: Option<bool>,
+    /// Issue 520: how the New run screen opens: `prompt` unless this says `form`. No flag and no environment variable take part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_run_layout: Option<NewRunLayout>,
 }
 
 /// The keys of `[engine]`.
@@ -477,6 +510,16 @@ pub struct RiskTable {
     /// The least share of newest decisions that accept the report the gate asks for, in whole percent, 0 to 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_min_agreement_percent: Option<u32>,
+}
+
+/// The keys of `[tags]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagsTable {
+    /// Whether the tag explorer reads the owner's tag synonyms and its find line matches a tag by what it means; on unless this says
+    /// `false`, which reads no synonym and keeps label-only matching. No flag and no environment variable take part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meaning_search: Option<bool>,
 }
 
 /// One `[[backend]]` table: a stage in another AWS account that the client reads and starts runs on. The three top-level keys
@@ -563,6 +606,14 @@ pub struct Config {
     /// Whether the `default` backend may receive a run marked as customer content; absent means no.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub customer_content: Option<bool>,
+    /// Issue 1459: the seconds a line command keeps trying a call while the stage address does not resolve, counted from the first try
+    /// (0 to [`MAX_LOOKUP_WAIT_S`]); `None` means [`DEFAULT_LOOKUP_WAIT_S`]. [`api_endpoint_lookup_wait`] is its reader.
+    #[serde(
+        default,
+        alias = "api_endpoint_lookup_wait_seconds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub api_endpoint_lookup_wait_seconds: Option<u32>,
     /// `[run]`, `[research]` and `[ui]` come after every top-level key, which the file format needs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunTable>,
@@ -576,6 +627,9 @@ pub struct Config {
     /// `[risk]`: the activation gate of `ham risk calibration`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<RiskTable>,
+    /// `[tags]`: the switch of the search by meaning in the tag explorer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<TagsTable>,
     /// The `[[backend]]` tables, in file order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<Vec<BackendTable>>,
@@ -597,7 +651,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 81] = [
+pub const KEYS: [(&str, &str); 84] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -669,6 +723,7 @@ pub const KEYS: [(&str, &str); 81] = [
     ("run.wait_for_stage_update", "run.wait_for_stage_update"),
     ("run.keep_uploads", "run.keep_uploads"),
     ("run.secret_repair", "run.secret_repair"),
+    ("ui.new_run_layout", "ui.new_run_layout"),
     ("ui.signed_links", "ui.signed_links"),
     ("run.runway_ask_hours", "run.runway_ask_hours"),
     ("run.same_ticket", "run.same_ticket"),
@@ -691,6 +746,11 @@ pub const KEYS: [(&str, &str); 81] = [
         "run.watch_no_progress_after_minutes",
     ),
     ("run.dox", "run.dox"),
+    (
+        "apiEndpointLookupWaitSeconds",
+        "api_endpoint_lookup_wait_seconds",
+    ),
+    ("tags.meaning_search", "tags.meaning_search"),
 ];
 
 /// Issue 1350: the threshold of `no_progress` transitions from the file, in seconds: `run.watch_no_progress_after_minutes`; `None` when unset.
@@ -720,6 +780,23 @@ pub fn wait_for_stage_update(cfg: &Config) -> bool {
         .as_ref()
         .and_then(|r| r.wait_for_stage_update)
         .unwrap_or(true)
+}
+
+/// The default of `api_endpoint_lookup_wait_seconds` (issue 1459): a command keeps trying a call for 120 s while the stage address does not
+/// resolve. The miss of issue 1459 lasted at least about 37 s and at most about 85 s.
+pub const DEFAULT_LOOKUP_WAIT_S: u32 = 120;
+
+/// The largest value of `api_endpoint_lookup_wait_seconds`: the bound of the other key of seconds, `run.copy_every_seconds`.
+pub const MAX_LOOKUP_WAIT_S: u32 = 3600;
+
+/// Issue 1459: how long a line command keeps trying a call while every try fails its lookup of the stage address, counted from the first try:
+/// `api_endpoint_lookup_wait_seconds` of the file, [`DEFAULT_LOOKUP_WAIT_S`] when unset; zero keeps the five tries of `Retry::default()`.
+pub fn api_endpoint_lookup_wait(cfg: &Config) -> Duration {
+    Duration::from_secs(u64::from(
+        cfg.api_endpoint_lookup_wait_seconds
+            .unwrap_or(DEFAULT_LOOKUP_WAIT_S)
+            .min(MAX_LOOKUP_WAIT_S),
+    ))
 }
 
 /// The default of `run.prompt_help`: prompt help is on.
@@ -775,6 +852,7 @@ fn normalize(cfg: &mut Config) {
     cfg.ui = cfg.ui.take().filter(|t| *t != UiTable::default());
     cfg.engine = cfg.engine.take().filter(|t| *t != EngineTable::default());
     cfg.risk = cfg.risk.take().filter(|t| *t != RiskTable::default());
+    cfg.tags = cfg.tags.take().filter(|t| *t != TagsTable::default());
     cfg.backend = cfg.backend.take().filter(|b| !b.is_empty());
     if version_wanted(cfg) {
         cfg.config_version.get_or_insert(CONFIG_VERSION);
@@ -807,7 +885,7 @@ fn on_off(word: &str) -> Option<bool> {
 }
 
 /// `cfg` with the key set. `default_model` takes a model id or alias and stores the id (a model that is unknown or has no passing smoke
-/// record is refused, with the choices); a switch takes on or off; every other value must be one line of visible text.
+/// record is refused, with the choices), or `latest`, which it stores as the word; a switch takes on or off; every other value must be one line of visible text.
 pub fn set_key(cfg: &Config, key: &str, value: &str) -> Result<Config, ConfigError> {
     let key = canonical(key)?;
     let row = key.row();
@@ -862,6 +940,12 @@ pub fn set_key(cfg: &Config, key: &str, value: &str) -> Result<Config, ConfigErr
             *slot = Some(
                 MascotMode::parse(value)
                     .ok_or_else(|| invalid(format!("takes auto, ascii or off, got {value:?}")))?,
+            );
+        }
+        (Kind::NewRunLayout, Slot::NewRunLayout(slot)) => {
+            *slot = Some(
+                NewRunLayout::parse(value)
+                    .ok_or_else(|| invalid(format!("takes prompt or form, got {value:?}")))?,
             );
         }
         (Kind::Flow, Slot::Flow(slot)) => {
@@ -926,11 +1010,14 @@ pub fn set_key(cfg: &Config, key: &str, value: &str) -> Result<Config, ConfigErr
                     models.choices().join(", ")
                 )));
             }
-            *slot = Some(
+            // Issue 518: `latest` is stored as the word, so it follows the default of the run's engine; every other value is stored as the full id.
+            *slot = Some(if crate::models::is_latest(value) {
+                crate::models::LATEST.to_string()
+            } else {
                 crate::models::resolve_given(models, value)
                     .map(|r| r.model.id.clone())
-                    .map_err(|e| invalid(e.to_string()))?,
-            );
+                    .map_err(|e| invalid(e.to_string()))?
+            });
         }
         (Kind::Text, Slot::Text(slot)) => {
             let v = value.trim();
@@ -1047,12 +1134,29 @@ pub fn mascot_motion_on(cfg: &Config) -> bool {
         .unwrap_or(true)
 }
 
+/// How the New run screen opens. No flag and no environment variable take part.
+pub fn new_run_layout(cfg: &Config) -> NewRunLayout {
+    cfg.ui
+        .as_ref()
+        .and_then(|u| u.new_run_layout)
+        .unwrap_or_default()
+}
+
 /// Whether the terminal session asks the terminal for the keyboard enhancement flags: on unless `ui.keyboard_enhancement` says
 /// `false`. No flag and no environment variable take part.
 pub fn keyboard_enhancement_on(cfg: &Config) -> bool {
     cfg.ui
         .as_ref()
         .and_then(|u| u.keyboard_enhancement)
+        .unwrap_or(true)
+}
+
+/// Whether the tag explorer searches tags by meaning: on unless `tags.meaning_search` says `false`. Off, the explorer reads no
+/// synonym and its find line matches the tag text only. No flag and no environment variable take part.
+pub fn meaning_search_on(cfg: &Config) -> bool {
+    cfg.tags
+        .as_ref()
+        .and_then(|t| t.meaning_search)
         .unwrap_or(true)
 }
 
@@ -1450,6 +1554,7 @@ enum Stored {
     Bool(bool),
     Mouse(MouseMode),
     Mascot(MascotMode),
+    NewRunLayout(NewRunLayout),
     Flow(LifecycleFlow),
     Dox(DoxMode),
     Review(ReviewMode),
@@ -1469,6 +1574,10 @@ fn check(row: &Row, value: &DeValue<'_>) -> Result<Stored, (Code, String)> {
         )
     };
     match (row.kind, value) {
+        // Issue 518: a `default_model` of `latest` in any case is read as the word.
+        (Kind::Model, DeValue::String(s)) if crate::models::is_latest(s) => {
+            Ok(Stored::Text(crate::models::LATEST.to_string()))
+        }
         (Kind::Text | Kind::Model | Kind::Engine, DeValue::String(s)) => {
             Ok(Stored::Text(s.to_string()))
         }
@@ -1489,6 +1598,13 @@ fn check(row: &Row, value: &DeValue<'_>) -> Result<Stored, (Code, String)> {
         }
         .ok_or_else(|| bad("\"auto\", \"ascii\" or \"off\"")),
         (Kind::Mascot, _) => Err(bad("\"auto\", \"ascii\" or \"off\"")),
+        (Kind::NewRunLayout, DeValue::String(s)) => if matches!(s.as_ref(), "prompt" | "form") {
+            NewRunLayout::parse(s).map(Stored::NewRunLayout)
+        } else {
+            None
+        }
+        .ok_or_else(|| bad("\"prompt\" or \"form\"")),
+        (Kind::NewRunLayout, _) => Err(bad("\"prompt\" or \"form\"")),
         (Kind::Flow, DeValue::String(s)) => if matches!(s.as_ref(), "auto" | "full" | "quick") {
             LifecycleFlow::parse(s).map(Stored::Flow)
         } else {
@@ -1594,6 +1710,7 @@ fn assign(cfg: &mut Config, key: Key, value: Stored) {
         (Slot::Bool(slot), Stored::Bool(v)) => *slot = Some(v),
         (Slot::Mouse(slot), Stored::Mouse(v)) => *slot = Some(v),
         (Slot::Mascot(slot), Stored::Mascot(v)) => *slot = Some(v),
+        (Slot::NewRunLayout(slot), Stored::NewRunLayout(v)) => *slot = Some(v),
         (Slot::Flow(slot), Stored::Flow(v)) => *slot = Some(v),
         (Slot::Dox(slot), Stored::Dox(v)) => *slot = Some(v),
         (Slot::Review(slot), Stored::Review(v)) => *slot = Some(v),
@@ -2196,9 +2313,13 @@ pub fn render_config(cfg: &Config) -> String {
 }
 
 /// Issue 1281: the models of `run.allowed_models`, ids or aliases separated by commas, as the full ids of the model list joined by `, `. A name
-/// the list does not know, an empty entry and a model named twice are refused with words that name them.
+/// the list does not know, an empty entry and a model named twice are refused with words that name them. Issue 518: `latest` is refused before
+/// any entry is resolved, because the list names fixed models.
 pub fn models_setting(value: &str) -> Result<String, String> {
     let models = crate::models::builtin();
+    if value.split(',').any(crate::models::is_latest) {
+        return Err(ALLOWED_MODELS_NO_LATEST.to_string());
+    }
     let mut ids: Vec<String> = Vec::new();
     for entry in value.split(',').map(str::trim) {
         if entry.is_empty() {
@@ -2217,6 +2338,9 @@ pub fn models_setting(value: &str) -> Result<String, String> {
     harness_protocol::model_choice::check_allowed_models(&ids).map_err(|e| e.to_string())?;
     Ok(ids.join(", "))
 }
+
+/// Issue 518: the refusal of `latest` in `run.allowed_models` (`ham config set` and the file read).
+pub const ALLOWED_MODELS_NO_LATEST: &str = "run.allowed_models names fixed models; latest moves with each release, so name the model's id or alias";
 
 /// Issue 1281: the approved model list of `cfg` (`run.allowed_models`), the full ids in the file's order; empty when unset.
 pub fn allowed_models(cfg: &Config) -> Vec<String> {

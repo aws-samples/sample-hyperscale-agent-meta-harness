@@ -7,7 +7,7 @@
 //! `TimeoutSecondsPath` is the pause. Its function is the op `pause-wait` ([`pause_wait`]): it stores the task token and the pause id (the
 //! session the pause comes before, with the pause's end) on the Run item and returns at once. The task then waits with no Lambda running;
 //! its `States.Timeout` is the normal end of the pause, and the machine goes on to `ResetSession` and the next `start-session`. The store
-//! holds the token only while the run is `active` and no cancel is recorded (one conditional write, ruling 2); otherwise the op raises
+//! holds the token only while the run is `active` and no cancel is recorded (one conditional write); otherwise the op raises
 //! [`crate::error::RunSessionError::Cancelled`] and the pause ends at once. control-api's cancel records the flag, reads the Run item and
 //! ends the wait of the token it holds with the same error. Each retry of the task (Lambda's own errors, and a store failure of this op,
 //! `RunSessionUnavailable` or `RunSessionConflict`, three tries 2 s doubling) issues a new token, and the write replaces the stored one; the `start-session` of the session the pause names removes it, and only when it still names that

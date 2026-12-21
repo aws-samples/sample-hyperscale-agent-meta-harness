@@ -221,7 +221,8 @@ fn bad_cases(dir: &Path) -> Vec<(&'static str, Vec<String>)> {
             "a name that is not a plain file name",
             vec![write(dir, ".env", b"X=1\n")],
         ),
-        ("an empty file", vec![write(dir, "empty.md", b"")]),
+        // Issue 1432 (protocol 1.91.0): an empty file is sent, so it is no case of this list
+        // (`i1432_both_call_sites_send_an_empty_file_and_control_api_stores_it`).
         (
             // Longer than one upload can be (issue 1146: a file longer than a request is uploaded, and one upload holds at most S3's single
             // PUT): refused before it is read, so a file of holes is as good as one of text.
@@ -504,4 +505,30 @@ async fn the_command_line_and_the_composer_send_the_same_attachments_for_the_sam
         "the command line sent both files: {cli}"
     );
     assert_eq!(cli["attachments"], composer["attachments"]);
+}
+
+// Issue 1432 (protocol 1.91.0): an empty file is an attachment like any other; both call sites send it and control-api stores it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1432_both_call_sites_send_an_empty_file_and_control_api_stores_it() {
+    let fake = Fake::start_with(true).await;
+    let h = home(&fake, "attach-empty");
+    let notes = write(&h.root, "docs/notes.md", NOTES.as_bytes());
+    let empty = write(&h.root, "docs/empty.md", b"");
+    let files = [notes.clone(), empty];
+    let want = serde_json::json!([
+        {"name": file_name(&notes), "sha256": sha(NOTES.as_bytes()), "size": NOTES.len(), "content": NOTES},
+        {"name": "empty.md", "sha256": sha(b""), "size": 0, "content": ""},
+    ]);
+    let o = ham(&h, &start_line(&files)).await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
+    let msg = composer_submit(&api(&fake), &files, "attach-empty").await;
+    let Msg::Started(Ok(started)) = msg else {
+        panic!("the run did not start: {msg:?}");
+    };
+    assert_eq!(body_of(&fake, 0)["attachments"], want);
+    assert_eq!(body_of(&fake, 1)["attachments"], want);
+    for run in [first["runId"].as_str().unwrap(), started.run_id.as_str()] {
+        assert_eq!(fake.mem.stored_request_of(run)["attachments"], want);
+    }
 }

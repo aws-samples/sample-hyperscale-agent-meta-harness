@@ -89,6 +89,7 @@ async fn run_all(root: &Path, planned: &[PlannedStep]) -> Vec<TestStep> {
         budget: Duration::from_secs(60),
         step: Duration::from_secs(30),
         tail: 4096,
+        guess_workspace: true,
         guess_build: None,
     };
     let progress = Progress::new(EventRecorder::new("R1", "direct"));
@@ -308,6 +309,7 @@ async fn i1371_no_shell_starts_for_the_marked_rows() {
         budget: Duration::from_secs(60),
         step: Duration::from_secs(30),
         tail: 4096,
+        guess_workspace: true,
         guess_build: None,
     };
     let progress = Progress::new(EventRecorder::new("R1", "direct"));

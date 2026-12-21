@@ -1,5 +1,5 @@
-//! Protocol 1.40.0, wire B of the tool layer (trimmed to `code_search`): the table of the tools the harness's own tool server offers to an
-//! engine. These tests pin the names (no engine word, the prefixed form under 64 characters), the descriptions (at most 400 characters, and
+//! Protocol 1.40.0, wire B of the tool layer:
+//! the table of the tools the harness's own tool server offers to an engine. These tests pin the names (no engine word, the prefixed form under 64 characters), the descriptions (at most 400 characters, and
 //! pinned by hash because the engine sends every description with every model request), the model-facing input schema, and the committed
 //! `schemas/tools.schema.json`, which carries the descriptors and the failure words.
 #![allow(clippy::unwrap_used)]
@@ -34,14 +34,22 @@ fn committed(name: &str) -> String {
 /// The pinned SHA-256 of the canonical (sorted keys, compact) JSON of `tools_list_result()`: the bytes a model is sent for the tool block,
 /// less the engine's own prefix. Changing a description, a parameter text or a limit changes this value, and the token cost of the tool
 /// block changes with it: read the size of the new text (`tool_block_bytes_are_reported` prints it) before you re-pin.
-const TOOLS_LIST_SHA256: &str = "a9f8f1cad8fe67f9b9e9b2a711964266c2ecf76a215d08e9014c6f09833796f8";
+const TOOLS_LIST_SHA256: &str = "c24ab3ba1f64572822f1878dc280fcf1194fa996e05374c40fd7cc2c2ea317d6";
 
+/// Issue 514 (protocol 1.91.0): the four web tools joined `code_search`, in this order. This test replaces the one-tool test of the earlier
+/// window (`the_released_tool_set_is_code_search`).
 #[test]
-fn the_released_tool_set_is_code_search() {
+fn i514_the_released_tool_set_is_code_search_and_the_four_web_tools() {
     let names: Vec<&str> = TOOLS.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(
         names,
-        ["code_search"],
+        [
+            "code_search",
+            "web_search",
+            "web_fetch",
+            "repo_download",
+            "job_wait"
+        ],
         "a tool joins the table with its window and a protocol bump"
     );
     let all: Vec<&str> = ToolName::ALL.iter().map(|n| n.as_str()).collect();
@@ -54,9 +62,9 @@ fn the_released_tool_set_is_code_search() {
         Some(ToolName::CodeSearch)
     );
     assert_eq!(ToolName::CodeSearch.as_str(), "code_search");
+    // `web_search` left this list when it joined the table; the other names stay refused.
     for not_a_tool in [
         "",
-        "web_search",
         "semantic_search",
         "ham__code_search",
         "Code_Search",
@@ -160,14 +168,35 @@ fn descriptions_are_at_most_400_characters_and_pinned() {
     );
 }
 
-/// The size of the block is printed so a person who changes the text sees the cost.
+/// The size of the block is printed so a person who changes the text sees the cost. Issue 514 added the four web tools (the block was 1,621 bytes
+/// with `code_search` alone, 4,347 with the five): each web tool's entry is at most 800 bytes and the whole block at most 4,400, so a change of
+/// any word shows here as well as in the pin.
 #[test]
 fn tool_block_bytes_are_reported() {
-    let compact = serde_json::to_string(&tools_list_result()).unwrap();
+    let list = tools_list_result();
+    let compact = serde_json::to_string(&list).unwrap();
     println!("TOOL-BLOCK-BYTES {}", compact.len());
+    let entry = |name: &str| {
+        let t = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap();
+        serde_json::to_string(t).unwrap().len()
+    };
     assert!(
-        compact.len() <= 2_200,
-        "the stub measured 1,831 bytes for the same tool; this block is {} bytes",
+        entry("code_search") <= 2_200,
+        "the stub measured 1,831 bytes for the same tool; its entry is {} bytes",
+        entry("code_search")
+    );
+    for name in ["web_search", "web_fetch", "repo_download", "job_wait"] {
+        println!("TOOL-ENTRY-BYTES {name} {}", entry(name));
+        assert!(entry(name) <= 800, "{name}: {} bytes", entry(name));
+    }
+    assert!(
+        compact.len() <= 4_400,
+        "the five tools measured 4,347 bytes; this block is {} bytes",
         compact.len()
     );
 }

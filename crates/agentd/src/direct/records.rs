@@ -262,25 +262,30 @@ impl Records {
 /// started, never a locator the run wrote later. Every other path counts: the project's own `.ham/test-command`, and `docs/lifecycle` of a
 /// run whose locator does not name `docs`.
 pub fn work_files(paths: &[String], records: &Records) -> u32 {
+    let n = paths.iter().filter(|p| !is_record(p, records)).count();
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Whether `path` (a path in the repository) is one of the harness's own records, as [`work_files`] leaves them out: a path in the
+/// `lifecycle/`, `research/` or `context/` folder of `.ham`, of `.cah` or of the folder a locator names, or a locator file. The default `.ham`
+/// and `.cah` folders count whatever `records` says. Issue 1456: the end commit never leaves a record out by `.hamignore`.
+pub fn is_record(path: &str, records: &Records) -> bool {
     let mut bases: Vec<&str> = vec![DEFAULT_BASE, EARLIER_BASE];
     if let Records::Moved(dir) = records {
         bases.push(dir);
     }
-    let folders: Vec<String> = bases
+    [DEFAULT_BASE, EARLIER_BASE]
         .iter()
-        .flat_map(|b| STATE_DIRS.iter().map(move |d| format!("{b}/{d}")))
-        .collect();
-    let locators = [DEFAULT_BASE, EARLIER_BASE].map(|b| format!("{b}/records"));
-    let record = |p: &str| {
-        locators.iter().any(|l| p == l)
-            || folders.iter().any(|d| {
-                p == d
-                    || p.strip_prefix(d.as_str())
+        .any(|b| path == format!("{b}/records"))
+        || bases.iter().any(|b| {
+            STATE_DIRS.iter().any(|d| {
+                let dir = format!("{b}/{d}");
+                path == dir
+                    || path
+                        .strip_prefix(dir.as_str())
                         .is_some_and(|rest| rest.starts_with('/'))
             })
-    };
-    let n = paths.iter().filter(|p| !record(p)).count();
-    u32::try_from(n).unwrap_or(u32::MAX)
+        })
 }
 
 /// The folder that stands for `.ham` in the repository at `tree` (COMPAT-CAH-DATA): `.cah` when only it holds state, else `.ham`; the words of the

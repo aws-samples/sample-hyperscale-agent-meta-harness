@@ -107,3 +107,17 @@ fn b458_repair_prompt_allows_a_rename_and_a_named_constant_for_a_false_positive_
         "the old sentence that left no fix for code is gone: {p}"
     );
 }
+
+/// Issue 1340: the prompt says what the delivery after the repair does: it replaces each flagged string in the earlier commits and
+/// delivers the run's commits in order, scanned again, or, when it cannot, the final tree as one new commit; what a flagged place held
+/// does not leave, and a credential still in the tree keeps the delivery refused.
+#[test]
+fn i1340_repair_prompt_says_the_runs_commits_are_kept_with_each_flagged_string_replaced() {
+    let p = secret_repair_prompt(&[finding(3)], 0);
+    let sentence = "When you are done, the harness replaces each flagged string in the earlier commits with REDACTED and delivers the run's commits in order, scanned again; when it cannot, it delivers the final tree as one new commit, scanned again. Either way what a flagged place held does not leave, and a credential still in the tree keeps the delivery refused.";
+    assert!(p.contains(sentence), "missing {sentence:?} in:\n{p}");
+    assert!(
+        !p.contains("the harness delivers the final tree as one new commit and scans it again"),
+        "the sentence of the flattened export alone is gone: {p}"
+    );
+}

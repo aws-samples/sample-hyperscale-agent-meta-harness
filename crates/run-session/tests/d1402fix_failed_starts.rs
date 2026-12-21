@@ -727,3 +727,785 @@ async fn i1395_a_pass_whose_session_never_ran_counts_as_a_slice_toward_max_slice
     );
     assert!((mem.now_ms() - T0) / 1000 < u64::from(harness_protocol::direct::MAX_MAX_RUN_S));
 }
+
+// ---- issue 1463: the reason of a blocked run says the service's words once ----------------------------------------------------------
+
+use run_session::finalize::CAPACITY_REASON;
+use support::agentcore_replay::{VCPU_MESSAGE, adapter_error, error_body};
+
+/// What the SDK's debug view of an error and its raw reply writes; none of it belongs in a reason a person reads.
+const I1463_DEBUG_MARKERS: [&str; 7] = [
+    "raw",
+    "Response",
+    "headers",
+    "SdkBody",
+    "ErrorMetadata",
+    "retryable",
+    "__type",
+];
+
+fn i1463_markers(text: &str) -> Vec<&'static str> {
+    I1463_DEBUG_MARKERS
+        .iter()
+        .copied()
+        .filter(|m| text.contains(m))
+        .collect()
+}
+
+/// An Instances run of `max_run_s` in all, on a stage whose sessions last 600 s.
+fn i1463_instances_run(max_run_s: u32) -> Mem {
+    let mem = Mem::default();
+    mem.set_now_ms(T0);
+    mem.set_slice_deadline(SLICE_S);
+    mem.seed_with_members(
+        RunTarget::S3Only,
+        "Add percent_change(a, b) with tests",
+        MODEL,
+        json!({"maxRunS": max_run_s, "compute": {"mode": "instances"}}),
+    );
+    mem.instances_stage(run_session::compute::ComputePolicy::Microvm, Some(4));
+    mem
+}
+
+/// The Run item's `statusReason`.
+fn i1463_status_reason(mem: &Mem) -> String {
+    mem.run().status_reason.unwrap_or_default()
+}
+
+/// The case of issue 1463: every start of an Instances run meets the account's vCPU limit, with the error the adapter makes of the real
+/// reply, until the run's time is used. The run ends blocked; its reason leads with `CAPACITY_REASON` and says the service's words once,
+/// and the `goal.blocked` event, the line `ham watch` prints and the Run item say the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1463_a_run_at_the_vcpu_limit_ends_blocked_with_the_service_words_once() {
+    let mem = i1463_instances_run(6_000);
+    let e = adapter_error(424, &error_body("RuntimeClientError", VCPU_MESSAGE)).await;
+    assert_eq!(e.error_type(), "RunSessionUnavailable", "{e}");
+    fail_invokes(&mem, 10_000, &e);
+    let mut w = World::new(&mem, vec![]);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert!(
+        mem.invocations().is_empty(),
+        "TRIGGER PRESENT: no session ever ran"
+    );
+    assert_eq!(mem.run().status, GoalStatus::Blocked, "nothing was saved");
+    let reason = goal_blocked_reason(&mem);
+    let stored = i1463_status_reason(&mem);
+    eprintln!("BLOCKED-REASON {reason}");
+    eprintln!("STATUS-REASON {stored}");
+    assert!(reason.starts_with(CAPACITY_REASON), "{reason}");
+    assert_eq!(
+        reason.matches(VCPU_MESSAGE).count(),
+        1,
+        "the service's words once: {reason}"
+    );
+    assert_eq!(i1463_markers(&reason), Vec::<&str>::new(), "{reason}");
+    assert_eq!(stored, format!("blocked: {reason}"), "the Run item");
+    assert_eq!(
+        stored,
+        format!("blocked: {}", ham_core::sanitize::sanitize_line(&reason)),
+        "the line ham watch prints"
+    );
+}
+
+/// A refused first start with the adapter's error of a runtime that answered 400: the reason holds the refusal's words once, and the Run
+/// item says the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1463_a_refused_first_start_ends_blocked_with_its_words_once() {
+    let mem = seeded(8_000);
+    let e = adapter_error(400, &error_body("RuntimeClientError", REFUSAL)).await;
+    assert_eq!(e.error_type(), "RunSessionInvalid", "{e}");
+    fail_invokes(&mem, 300, &e);
+    let mut w = World::new(&mem, vec![]);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert_eq!(count(&out, "StartSession"), 1, "{:?}", out.trace);
+    assert_eq!(mem.run().status, GoalStatus::Blocked);
+    let reason = goal_blocked_reason(&mem);
+    assert_eq!(reason.matches(REFUSAL).count(), 1, "{reason}");
+    assert_eq!(i1463_markers(&reason), Vec::<&str>::new(), "{reason}");
+    assert_eq!(
+        i1463_status_reason(&mem).strip_prefix("blocked: "),
+        Some(reason.as_str())
+    );
+}
+
+/// A vCPU-limit message of 3,000 characters: `CAPACITY_REASON` still leads, and the whole reason fits the 1,000 characters the Run item
+/// keeps, so the Run item says the same as the `goal.blocked` event.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1463_a_long_vcpu_limit_message_keeps_the_capacity_sentence_and_fits_the_run_item() {
+    let mem = i1463_instances_run(6_000);
+    let mut long = format!("{VCPU_MESSAGE} ");
+    while long.chars().count() < 3_000 {
+        long.push_str("The account has no room left. ");
+    }
+    let long: String = long.chars().take(3_000).collect();
+    let e = adapter_error(424, &error_body("RuntimeClientError", &long)).await;
+    fail_invokes(&mem, 10_000, &e);
+    let mut w = World::new(&mem, vec![]);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert_eq!(mem.run().status, GoalStatus::Blocked);
+    let reason = goal_blocked_reason(&mem);
+    assert!(reason.starts_with(CAPACITY_REASON), "{reason}");
+    assert!(
+        reason.chars().count() <= 1_000,
+        "{} characters: {reason}",
+        reason.chars().count()
+    );
+    assert_eq!(
+        i1463_status_reason(&mem).strip_prefix("blocked: "),
+        Some(reason.as_str())
+    );
+}
+
+// ---- issue 1464: a run whose starts never ran is a start that failed before the prompt ------------------------------------------
+
+/// The first words of the blocked reason of a run whose starts never ran until its time ended (`plan_delivery::NEVER_STARTED_TIME`).
+const NEVER_STARTED_TIME: &str = "no session of the run started within the run's time";
+/// The words of the reason of a run that ends with nothing saved after a session that ran: never said of a run whose starts never ran.
+const NOTHING_SAVED: &str = "the session ended before any work was saved";
+
+/// The plan `plan-delivery` stored (`runs/<run>/evidence/direct.json`).
+fn stored_plan(mem: &Mem) -> Value {
+    serde_json::from_slice(&mem.blob(&s3::evidence_key(RUN)).expect("the evidence file")).unwrap()
+}
+
+/// The last `run.completed` event of the run.
+fn last_completed(mem: &Mem) -> Value {
+    mem.events()
+        .into_iter()
+        .filter(|(t, _)| t == "run.completed")
+        .map(|(_, v)| v)
+        .next_back()
+        .unwrap_or_else(|| panic!("a run.completed event: {:?}", mem.event_types()))
+}
+
+/// The trigger of issue 1464: no session was ever invoked, and the loop ended the run after the last start that did not run for `end`.
+fn assert_trigger(mem: &Mem, end: &str) {
+    assert!(
+        mem.invocations().is_empty(),
+        "TRIGGER PRESENT: no session ever ran"
+    );
+    let last = session_lost_events(mem)
+        .pop()
+        .expect("a word about the last start");
+    assert_eq!(last["endReason"], json!(end), "TRIGGER PRESENT: {last}");
+}
+
+/// The outcome and label of the stored plan and of the last `run.completed` event.
+fn assert_outcome(mem: &Mem, outcome: &str, label: &str) {
+    let plan = stored_plan(mem);
+    assert_eq!(plan["outcome"], json!(outcome), "{plan}");
+    assert_eq!(plan["label"], json!(label), "{plan}");
+    let completed = last_completed(mem);
+    assert_eq!(completed["outcome"], json!(outcome), "{completed}");
+    assert_eq!(completed["label"], json!(label), "{completed}");
+}
+
+/// The detail of the plan of a run whose starts never ran: no session started, and why the start of the last session did not run.
+fn assert_never_started_detail(mem: &Mem, session: u32, cause: &str) {
+    let want = format!(
+        "no session of the run started; the start of session {session} did not run: {cause}"
+    );
+    let plan = stored_plan(mem);
+    assert_eq!(plan["detail"], json!(want), "{plan}");
+    assert_eq!(last_completed(mem)["detail"], json!(want));
+}
+
+/// The reason of a run whose starts never ran says so and names the cause, never a lost session.
+fn assert_never_started_reason(reason: &str, head: &str, cause: &str) {
+    assert!(reason.contains(head), "{reason}");
+    assert!(
+        reason.contains(&format!("did not run: {cause}")),
+        "{reason}"
+    );
+    assert!(!reason.contains(NOTHING_SAVED), "{reason}");
+    assert!(!reason.contains("session was lost"), "{reason}");
+}
+
+/// Issue 1464: every start of the run is throttled before the runtime is invoked, until the run's time ends. No session ran and the
+/// engine never got the prompt: the run is a start that failed before the prompt, and the reason says that no session started and why.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1464_starts_that_never_ran_until_the_time_ended_say_cline_did_not_start() {
+    let mem = seeded(6_000);
+    fail_invokes(&mem, 10_000, &throttle());
+    let mut w = World::new(&mem, vec![]);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert_trigger(&mem, ham_core::lost_session::END_TIME);
+    assert_outcome(&mem, "stopped_setup_failed", "Cline did not start");
+    assert_eq!(mem.run().status, GoalStatus::Blocked);
+    let reason = goal_blocked_reason(&mem);
+    eprintln!("BLOCKED-REASON {reason}");
+    assert!(reason.starts_with(NEVER_STARTED_TIME), "{reason}");
+    assert_never_started_reason(&reason, NEVER_STARTED_TIME, "throttled");
+    assert_never_started_detail(&mem, 9, "throttled");
+}
+
+/// Issue 1464: the same for an OpenCode run, whose label carries its own engine's name.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1464_an_opencode_run_whose_starts_never_ran_says_opencode_did_not_start() {
+    let mem = Mem::default();
+    mem.set_now_ms(T0);
+    mem.set_slice_deadline(SLICE_S);
+    mem.seed_with_members(
+        RunTarget::S3Only,
+        "Add percent_change(a, b) with tests",
+        MODEL,
+        json!({"maxRunS": 6_000, "engine": "opencode"}),
+    );
+    mem.set_run_engine(harness_protocol::common::Engine::OPENCODE);
+    fail_invokes(&mem, 10_000, &throttle());
+    let mut w = World::new(&mem, vec![]);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert_trigger(&mem, ham_core::lost_session::END_TIME);
+    assert_outcome(&mem, "stopped_setup_failed", "OpenCode did not start");
+    assert_eq!(mem.run().status, GoalStatus::Blocked);
+    let reason = goal_blocked_reason(&mem);
+    eprintln!("BLOCKED-REASON {reason}");
+    assert!(reason.starts_with(NEVER_STARTED_TIME), "{reason}");
+    assert_never_started_reason(&reason, NEVER_STARTED_TIME, "throttled");
+    assert_never_started_detail(&mem, 9, "throttled");
+}
+
+/// Issue 1464: a run of 30 days whose starts never ran ends at the session cap (as
+/// `i1395_a_pass_whose_session_never_ran_counts_as_a_slice_toward_max_slices`), and is told as a start that failed before the prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1464_starts_that_never_ran_until_the_session_cap_say_cline_did_not_start() {
+    let mem = seeded(harness_protocol::direct::MAX_MAX_RUN_S);
+    fail_invokes(&mem, 100_000, &throttle());
+    let mut w = World::new(&mem, vec![]);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert_trigger(&mem, ham_core::lost_session::END_SESSION_CAP);
+    assert_outcome(&mem, "stopped_setup_failed", "Cline did not start");
+    assert_eq!(mem.run().status, GoalStatus::Blocked);
+    let reason = goal_blocked_reason(&mem);
+    eprintln!("BLOCKED-REASON {reason}");
+    let head = format!("no session of the run started in its {MAX_SLICES} sessions");
+    assert!(reason.starts_with(&head), "{reason}");
+    assert!(
+        reason.contains(&format!("the start of session {MAX_SLICES} did not run")),
+        "{reason}"
+    );
+    assert_never_started_reason(&reason, &head, "throttled");
+    assert_never_started_detail(&mem, MAX_SLICES, "throttled");
+}
+
+/// Issue 1464: an Instances run whose every start meets the account's vCPU limit until its time ends: the label is the one of a start
+/// that failed before the prompt, and the capacity sentence still leads the reason (`finalize::blocked_reason`).
+#[tokio::test(flavor = "multi_thread")]
+async fn i1464_an_instances_run_without_ec2_capacity_until_its_time_ended_keeps_the_capacity_sentence_first()
+ {
+    let mem = Mem::default();
+    mem.set_now_ms(T0);
+    mem.set_slice_deadline(SLICE_S);
+    mem.seed_with_members(
+        RunTarget::S3Only,
+        "Add percent_change(a, b) with tests",
+        MODEL,
+        json!({"maxRunS": 6_000, "compute": {"mode": "instances"}}),
+    );
+    mem.instances_stage(run_session::compute::ComputePolicy::Microvm, Some(4));
+    fail_invokes(
+        &mem,
+        10_000,
+        &RunSessionError::Unavailable(VCPU_LIMIT.into()),
+    );
+    let mut w = World::new(&mem, vec![]);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert_trigger(&mem, ham_core::lost_session::END_TIME);
+    assert_outcome(&mem, "stopped_setup_failed", "Cline did not start");
+    assert_eq!(mem.run().status, GoalStatus::Blocked);
+    let reason = goal_blocked_reason(&mem);
+    eprintln!("BLOCKED-REASON {reason}");
+    assert!(
+        reason.starts_with(run_session::finalize::CAPACITY_REASON),
+        "{reason}"
+    );
+    assert_never_started_reason(&reason, NEVER_STARTED_TIME, "no EC2 capacity or vCPU limit");
+    assert_never_started_detail(&mem, 9, "no EC2 capacity or vCPU limit");
+}
+
+/// Issue 1464, a control: session 1 was invoked and lost, and every later start is throttled until the time ends. A session ran, so the
+/// run keeps the end of a lost session.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1464_a_run_whose_session_ran_and_was_lost_keeps_the_session_was_lost() {
+    let mem = seeded(6_000);
+    mem.pass("invoke");
+    fail_invokes(&mem, 10_000, &throttle());
+    let mut w = World::new(&mem, vec![Ends::Lost(sha('a'))]);
+    let out = walk(&direct_definition(), json!({"runId": RUN}), &mut w);
+    assert!(out.failed.is_none(), "{:?}", out.failed);
+    assert_eq!(mem.invocations().len(), 1, "TRIGGER PRESENT: session 1 ran");
+    let last = session_lost_events(&mem).pop().unwrap();
+    assert_eq!(
+        last["endReason"],
+        json!(ham_core::lost_session::END_TIME),
+        "{last}"
+    );
+    assert_outcome(
+        &mem,
+        "stopped_session_lost",
+        "Cline stopped: the session was lost",
+    );
+}
+
+/// Issue 1464, a control: `plan-delivery` called with a failed start and no decision of the loop (no Turn item, no end record of the
+/// slice) keeps the end of a lost session.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1464_a_plan_without_the_loops_end_record_keeps_a_lost_session() {
+    let mem = seeded(6_000);
+    let op: Op = serde_json::from_value(json!({
+        "op": "plan-delivery", "runId": RUN, "staged": staged(),
+        "session": {"failure": {"Error": "RunSessionUnavailable", "Cause": "Received error (429) from runtime: throttled"}},
+    }))
+    .unwrap();
+    let p = handle(&mem.deps(), &op).await.unwrap();
+    assert!(mem.turn_n(1).is_none(), "TRIGGER PRESENT: no Turn item");
+    assert!(
+        mem.blob(&format!("runs/{RUN}/slices/1-end.json")).is_none(),
+        "TRIGGER PRESENT: no end record"
+    );
+    assert_eq!(p["outcome"], json!("stopped_session_lost"), "{p}");
+    assert_eq!(
+        p["label"],
+        json!("Cline stopped: the session was lost"),
+        "{p}"
+    );
+}
+
+async fn plan_after(error: &str, end: Option<Value>) -> Value {
+    let mem = seeded(6_000);
+    if let Some(members) = end {
+        let mut record = json!({"slice": 1, "kind": "lost", "continue": false, "lost": 1, "empty": 0, "decidedAtMs": T0});
+        for (k, v) in members.as_object().unwrap() {
+            record[k] = v.clone();
+        }
+        mem.put_blob(
+            &format!("runs/{RUN}/slices/1-end.json"),
+            serde_json::to_vec(&record).unwrap(),
+        );
+    }
+    let op: Op = serde_json::from_value(json!({
+        "op": "plan-delivery", "runId": RUN, "staged": staged(),
+        "session": {"failure": {"Error": error, "Cause": "Received error (429) from runtime: throttled"}},
+    }))
+    .unwrap();
+    assert!(mem.turn_n(1).is_none(), "no session was invoked");
+    handle(&mem.deps(), &op).await.unwrap()
+}
+
+/// Issue 1464: only the loop's own end of a lost slice at the run's time or its session cap, after a start that failed before the
+/// invoke, is a start that failed before the prompt. A missed heartbeat or the task's time limit (names that come only after the
+/// invoke), an end record without the loop's end word, and a slice the loop went on from keep their own outcomes.
+#[tokio::test]
+async fn i1464_only_the_loops_own_end_after_a_start_that_did_not_run_says_cline_did_not_start() {
+    for word in [
+        ham_core::lost_session::END_TIME,
+        ham_core::lost_session::END_SESSION_CAP,
+    ] {
+        let p = plan_after("RunSessionUnavailable", Some(json!({"loopEnd": word}))).await;
+        assert_eq!(
+            p["outcome"],
+            json!("stopped_setup_failed"),
+            "TRIGGER PRESENT ({word}): {p}"
+        );
+        assert_eq!(p["label"], json!("Cline did not start"), "{p}");
+    }
+    for (error, end, want) in [
+        (
+            "States.HeartbeatTimeout",
+            json!({"loopEnd": "time"}),
+            "stopped_session_lost",
+        ),
+        (
+            "States.Timeout",
+            json!({"loopEnd": "time"}),
+            "stopped_timeout",
+        ),
+        ("RunSessionUnavailable", json!({}), "stopped_session_lost"),
+        (
+            "RunSessionUnavailable",
+            json!({"loopEnd": "time", "continue": true}),
+            "stopped_session_lost",
+        ),
+        (
+            "RunSessionUnavailable",
+            json!({"loopEnd": "time", "kind": "done"}),
+            "stopped_session_lost",
+        ),
+        (
+            "RunSessionUnavailable",
+            json!({"loopEnd": "time", "refusedStart": true}),
+            "stopped_session_lost",
+        ),
+    ] {
+        let p = plan_after(error, Some(end.clone())).await;
+        assert_eq!(p["outcome"], json!(want), "{error} with {end}: {p}");
+    }
+}
+
+/// A heartbeat (`lastHeartbeatAt`) or the worker's notice of its end (`endedAt`) in the slice's end record is the session's own record:
+/// the engine may have had the prompt, so the run keeps the end of a lost session, never "Cline did not start".
+#[tokio::test]
+async fn i1464fix_a_slice_with_a_heartbeat_but_no_invoked_at_keeps_the_session_was_lost() {
+    for word in [
+        ham_core::lost_session::END_TIME,
+        ham_core::lost_session::END_SESSION_CAP,
+    ] {
+        for own in [
+            json!({"lastHeartbeatAt": "2026-12-19T10:00:00Z"}),
+            json!({"endedAt": "2026-12-19T10:00:00Z"}),
+            json!({"lastHeartbeatAt": "2026-12-19T10:00:00Z", "endedAt": "2026-12-19T10:00:05Z"}),
+        ] {
+            let mut end = own;
+            end["loopEnd"] = json!(word);
+            let p = plan_after("RunSessionUnavailable", Some(end.clone())).await;
+            assert_eq!(
+                p["outcome"],
+                json!("stopped_session_lost"),
+                "TRIGGER PRESENT (no invokedAt, end record {end}): {p}"
+            );
+            assert_eq!(
+                p["label"],
+                json!("Cline stopped: the session was lost"),
+                "{end}: {p}"
+            );
+        }
+    }
+}
+
+/// The time the fake worker-api records as the last heartbeat of session 1.
+const HEARTBEAT_AT: &str = "2026-12-19T10:00:00Z";
+
+/// `op` of the run-session Lambda, from its JSON form.
+async fn run_op(mem: &Mem, v: Value) -> Result<Value, RunSessionError> {
+    let op: Op = serde_json::from_value(v).unwrap();
+    handle(&mem.deps(), &op).await
+}
+
+/// The session sends a heartbeat, the run's time is then used, and `next-slice` ends the loop at the run's time with the heartbeat in its
+/// end record. The engine may have had the prompt, so `plan-delivery` keeps the end of a lost session.
+#[tokio::test]
+async fn i1464fix_a_start_whose_invoke_ran_unrecorded_and_sent_a_heartbeat_keeps_the_session_was_lost()
+ {
+    let mem = seeded(6_000);
+    for _ in 0..2 {
+        mem.fail(
+            "mark_turn_invoked",
+            RunSessionError::Unavailable("the function ended".into()),
+        );
+    }
+    let e = run_op(
+        &mem,
+        json!({"op": "start-session", "runId": RUN, "taskToken": "t1", "staged": staged(), "slice": 1}),
+    )
+    .await
+    .expect_err("the start ends in an error");
+    assert_eq!(e.error_type(), "RunSessionUnavailable", "{e:?}");
+    assert_eq!(mem.invocations().len(), 1, "TRIGGER PRESENT: session 1 ran");
+    assert!(
+        mem.turn_n(1).unwrap().invoked_at.is_none(),
+        "TRIGGER PRESENT: no invokedAt"
+    );
+    mem.0
+        .agents
+        .lock()
+        .unwrap()
+        .get_mut("direct")
+        .unwrap()
+        .heartbeat_at = Some(HEARTBEAT_AT.into());
+    mem.set_now_ms(T0 + 7_000_000);
+    let session =
+        json!({"failure": {"Error": "RunSessionUnavailable", "Cause": "the function ended"}});
+    let answer = run_op(
+        &mem,
+        json!({"op": "next-slice", "runId": RUN, "staged": staged(), "session": session, "loop": {"slice": 1}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer["continue"], json!(false), "{answer}");
+    let end: Value = serde_json::from_slice(
+        &mem.blob(&format!("runs/{RUN}/slices/1-end.json"))
+            .expect("the end record of slice 1"),
+    )
+    .unwrap();
+    assert_eq!(
+        end["loopEnd"],
+        json!(ham_core::lost_session::END_TIME),
+        "TRIGGER PRESENT: {end}"
+    );
+    assert_eq!(
+        end["lastHeartbeatAt"],
+        json!(HEARTBEAT_AT),
+        "TRIGGER PRESENT: {end}"
+    );
+    let p = run_op(
+        &mem,
+        json!({"op": "plan-delivery", "runId": RUN, "staged": staged(), "session": session, "loop": answer}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p["outcome"], json!("stopped_session_lost"), "{p}");
+    assert_eq!(
+        p["label"],
+        json!("Cline stopped: the session was lost"),
+        "{p}"
+    );
+}
+
+/// Issue 1464 and root invariant 1: the not-started outcome reads the end record of EVERY slice of the run, not only the last one's.
+/// Session 1 ran unrecorded (no Turn item says it was invoked) and left a heartbeat in its end record, and the loop went on (`continue`
+/// true); the later starts are throttled before the runtime is invoked, and the loop ends the last of them at the run's time. The engine
+/// may have had the prompt in session 1, so the run keeps the end of a lost session, never "Cline did not start".
+#[tokio::test]
+async fn i1464_an_earlier_session_with_a_heartbeat_keeps_the_session_was_lost() {
+    let control = earlier_slices_plan(false).await;
+    assert_eq!(
+        control["label"],
+        json!("Cline did not start"),
+        "the same records without the heartbeat are a run whose starts never ran: {control}"
+    );
+    let p = earlier_slices_plan(true).await;
+    assert_eq!(
+        p["outcome"],
+        json!("stopped_session_lost"),
+        "TRIGGER PRESENT, slice 1 holds a heartbeat: {p}"
+    );
+    assert_eq!(
+        p["label"],
+        json!("Cline stopped: the session was lost"),
+        "{p}"
+    );
+}
+
+async fn earlier_slices_plan(heartbeat: bool) -> Value {
+    let mem = seeded(6_000);
+    let last = 3;
+    for k in 1..=last {
+        let mut record = json!({"slice": k, "kind": "lost", "continue": k < last, "lost": k, "empty": 0, "decidedAtMs": T0});
+        if k == 1 && heartbeat {
+            record["lastHeartbeatAt"] = json!(HEARTBEAT_AT);
+        } else if k == last {
+            record["loopEnd"] = json!(ham_core::lost_session::END_TIME);
+        }
+        mem.put_blob(
+            &format!("runs/{RUN}/slices/{k}-end.json"),
+            serde_json::to_vec(&record).unwrap(),
+        );
+    }
+    for k in 1..=last {
+        assert!(
+            mem.turn_n(k).is_none_or(|t| t.invoked_at.is_none()),
+            "TRIGGER PRESENT: no Turn item of slice {k} says it was invoked"
+        );
+    }
+    let session = json!({"failure": {"Error": "RunSessionUnavailable", "Cause": "Received error (429) from runtime: throttled"}});
+    run_op(
+        &mem,
+        json!({"op": "plan-delivery", "runId": RUN, "staged": staged(), "session": session,
+               "loop": {"slice": last, "lost": last, "empty": 0, "continue": false, "endReason": null}}),
+    )
+    .await
+    .unwrap()
+}
+
+/// Issue 1420 and issue 1464: the label of a refused later start reads the same records. Session 1 ran unrecorded (no Turn item says it
+/// was invoked) and left a heartbeat in its end record; the start of session 2 is refused before any invoke (`refusedStart`). Session 1
+/// may have had the prompt, so the run is the harness's end of a run whose engine started, never "Cline did not start"; without the
+/// heartbeat the same records are a start that failed before the prompt.
+#[tokio::test]
+async fn i1464_an_earlier_session_with_a_heartbeat_keeps_the_harness_end_of_a_refused_start() {
+    let control = refused_after_slice_one(false).await;
+    assert_eq!(
+        control["outcome"],
+        json!("stopped_setup_failed"),
+        "{control}"
+    );
+    let p = refused_after_slice_one(true).await;
+    assert_eq!(
+        p["outcome"],
+        json!("stopped_other"),
+        "TRIGGER PRESENT, slice 1 holds a heartbeat: {p}"
+    );
+    assert!(
+        p["label"].as_str().unwrap_or_default().starts_with(
+            "Cline stopped: the harness ended the run (the start of session 2 was refused"
+        ),
+        "{p}"
+    );
+}
+
+/// No Turn item says a session was invoked.
+async fn refused_after_slice_one(heartbeat: bool) -> Value {
+    let mem = seeded(8_000);
+    let mut first = json!({"slice": 1, "kind": "lost", "continue": true, "lost": 1, "empty": 0, "decidedAtMs": T0});
+    if heartbeat {
+        first["lastHeartbeatAt"] = json!(HEARTBEAT_AT);
+    }
+    let second = json!({"slice": 2, "kind": "lost", "continue": false, "lost": 2, "empty": 0, "decidedAtMs": T0, "refusedStart": true});
+    for (k, record) in [(1, first), (2, second)] {
+        mem.put_blob(
+            &format!("runs/{RUN}/slices/{k}-end.json"),
+            serde_json::to_vec(&record).unwrap(),
+        );
+    }
+    assert!(
+        mem.turn_n(1).is_none() && mem.turn_n(2).is_none(),
+        "TRIGGER PRESENT: no Turn item"
+    );
+    let session = json!({"failure": {"Error": "RunSessionInvalid", "Cause": REFUSAL}});
+    run_op(
+        &mem,
+        json!({"op": "plan-delivery", "runId": RUN, "staged": staged(), "session": session,
+               "loop": {"slice": 2, "lost": 2, "empty": 0, "continue": false, "endReason": null}}),
+    )
+    .await
+    .unwrap()
+}
+
+/// The `///` lines above `async fn <name>` in `source`, in order: the doc comment of the function, past any attribute between them.
+fn doc_block<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = source.lines().map(str::trim_start).collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains(&format!("async fn {name}<")) && !l.starts_with("//"))
+        .unwrap_or_else(|| panic!("plan_delivery.rs defines async fn {name}"));
+    let mut block: Vec<&str> = lines[..at]
+        .iter()
+        .rev()
+        .skip_while(|l| l.starts_with("#["))
+        .take_while(|l| l.starts_with("///"))
+        .copied()
+        .collect();
+    block.reverse();
+    block
+}
+
+/// Review of issue 1464: each helper of `plan-delivery` that reads the Turn items keeps its own doc comment. The block directly above
+/// `started_after_cancel` names its own parameter `cancel_at`; the block above `any_session_invoked` names its own `upto` and no parameter
+/// it does not take.
+#[test]
+fn i1464fix_each_turn_helper_of_plan_delivery_keeps_its_own_doc_comment() {
+    let source = repo_text("crates/run-session/src/plan_delivery.rs");
+    let cancel = doc_block(&source, "started_after_cancel").join("\n");
+    assert!(
+        cancel.contains("`cancel_at`"),
+        "started_after_cancel has its doc comment: {cancel:?}"
+    );
+    check_invoked_block(&doc_block(&source, "any_session_invoked").join("\n"));
+}
+
+/// What the doc comment of `any_session_invoked` must hold (issue 1464): its own parameter `upto` and no parameter it does not take.
+fn check_invoked_block(invoked: &str) {
+    assert!(invoked.contains("`upto`"), "{invoked:?}");
+    assert!(
+        !invoked.contains("`cancel_at`"),
+        "any_session_invoked takes no cancel_at: {invoked:?}"
+    );
+}
+
+/// Whether `sentence` names an issue by its number, the kind of sentence the public export drops
+/// from a doc comment when it cannot keep it without the number.
+fn names_an_issue(sentence: &str) -> bool {
+    let low = sentence.to_lowercase();
+    low.match_indices("issue").any(|(at, _)| {
+        let rest = low[at + "issue".len()..].trim_start_matches('s');
+        rest.starts_with(' ') && rest.trim_start().starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
+/// Issue 1464 on the public tree: the export drops the sentences of a doc comment that name an issue by its number, and the doc comment of
+/// `any_session_invoked` still names its own `upto` without them (release 5.76's export check failed when it did not).
+#[test]
+fn i1464fix_the_doc_comment_check_holds_on_the_public_shape() {
+    let source = repo_text("crates/run-session/src/plan_delivery.rs");
+    let block: Vec<String> = doc_block(&source, "any_session_invoked")
+        .iter()
+        .map(|l| l.trim_start_matches("///").trim().to_string())
+        .collect();
+    let joined = block.join(" ");
+    let public: Vec<&str> = joined.split(". ").filter(|s| !names_an_issue(s)).collect();
+    assert!(
+        public.len() < joined.split(". ").count(),
+        "TRIGGER PRESENT: the comment holds a sentence that names an issue: {joined:?}"
+    );
+    check_invoked_block(&public.join(". "));
+    assert!(names_an_issue("Issues 1420, 1464 and 864 set these rules"));
+    assert!(names_an_issue("issue 864: `invokedAt` is written"));
+    assert!(!names_an_issue(
+        "Every slice is read, not only the last one's (root invariant 1)"
+    ));
+}
+
+/// Review of issue 1464: the crate's contract of the rule names the two members of the end record that keep a session that ran off the
+/// not-started end, each a member of `SliceEnd`, and the family of the review's tests, which exists in the test file.
+#[test]
+fn i1464fix_the_crate_contract_names_the_end_record_members_of_the_rule() {
+    let contract = repo_text("crates/run-session/AGENTS.md");
+    let line = contract
+        .lines()
+        .find(|l| l.contains("issue 1464"))
+        .expect("crates/run-session/AGENTS.md names issue 1464");
+    let slices = repo_text("crates/run-session/src/slices.rs");
+    for (cited, field) in [
+        ("`lastHeartbeatAt`", "pub last_heartbeat_at:"),
+        ("`endedAt`", "pub ended_at:"),
+    ] {
+        assert!(line.contains(cited), "the contract cites {cited}: {line}");
+        assert!(slices.contains(field), "SliceEnd has {field}");
+    }
+    assert!(line.contains("`i1464fix_*`"), "{line}");
+    assert!(
+        repo_text("crates/run-session/tests/d1402fix_failed_starts.rs")
+            .contains("async fn i1464fix_"),
+        "the family exists"
+    );
+}
+
+/// A file of the repository, read from the crate's own checkout.
+fn repo_text(rel: &str) -> String {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+/// Issue 1464: the user guide's label table says which label a run whose starts never ran gets: its row of "Cline did not start" and
+/// of "Cline stopped: the session was lost" each names the issue; the wording is the page's own. The crate's contract names the symbols
+/// of the rule, and each exists in `plan_delivery.rs`. The architecture page is not read here: the public export leaves it out.
+#[test]
+fn i1464_the_label_table_and_the_crate_contract_name_the_rule() {
+    let rel = "docs/user-guide.md";
+    let text = repo_text(rel);
+    for row in [
+        "| Cline did not start |",
+        "| Cline stopped: the session was lost |",
+    ] {
+        let line = text
+            .lines()
+            .find(|l| l.starts_with(row))
+            .unwrap_or_else(|| panic!("{rel} has no row {row}"));
+        assert!(line.contains("issue 1464"), "{rel}: {line}");
+    }
+    let contract = repo_text("crates/run-session/AGENTS.md");
+    let line = contract
+        .lines()
+        .find(|l| l.contains("issue 1464"))
+        .expect("crates/run-session/AGENTS.md names issue 1464");
+    let source = repo_text("crates/run-session/src/plan_delivery.rs");
+    for (cited, defined) in [
+        ("`plan_delivery::NeverStarted`", "pub struct NeverStarted"),
+        ("`NEVER_STARTED_TIME`", "pub const NEVER_STARTED_TIME"),
+        ("`never_started_cap`", "pub fn never_started_cap"),
+    ] {
+        assert!(line.contains(cited), "the contract cites {cited}: {line}");
+        assert!(
+            source.contains(defined),
+            "plan_delivery.rs defines {defined}"
+        );
+    }
+    assert!(line.contains("`tests/d1402fix_failed_starts.rs`"), "{line}");
+}

@@ -3,7 +3,6 @@ source: crates/ham/tests/tui_settings.rs
 expression: "screen_text(&app, 80, 24)"
 ---
 ham · Settings · config.toml
-   Memory guard         on                                default  next run
    Memory floor         1024 MiB                          default  next run
    Memory interval      100 ms                            default  next run
    Idle retries         1 retry                           default  next run
@@ -23,6 +22,7 @@ ham · Settings · config.toml
    Default backend      none                              default  restart
    Customer content     no                                default  restart
    Update source        https://github.com/aws-samples/…  default  now
+   Address lookup wait  120 seconds                       default  restart
  ▶ Locked by the harness  credentials · provider · telemetry · +4 more
 
 Enter show why · e edit the file · Esc back · q quit

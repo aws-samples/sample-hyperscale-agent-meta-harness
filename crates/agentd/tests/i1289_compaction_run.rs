@@ -168,6 +168,7 @@ impl agentd::events::EventSink for Posted {
             Ok(harness_protocol::api::internal::EventsBatchResponse {
                 accepted: n,
                 pending: vec![],
+                reminted: Default::default(),
             })
         })
     }

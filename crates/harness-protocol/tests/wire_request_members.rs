@@ -235,15 +235,13 @@ fn the_size_and_the_sha256_must_describe_the_content() {
 }
 
 #[test]
-fn a_nul_byte_and_an_empty_file_are_refused() {
+fn a_nul_byte_is_refused_and_an_empty_file_passes() {
     assert_eq!(
         problem(&[Attachment::new("n.txt", "a\0b")]),
         AttachmentProblem::Nul
     );
-    assert_eq!(
-        problem(&[Attachment::new("e.txt", "")]),
-        AttachmentProblem::Empty
-    );
+    // Issue 1432 (protocol 1.91.0): a zero-byte attachment is valid.
+    assert_eq!(check_attachments(&[Attachment::new("e.txt", "")]), Ok(()));
 }
 
 #[test]

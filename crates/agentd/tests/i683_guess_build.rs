@@ -442,9 +442,11 @@ async fn d683bfix_a_guess_cut_by_the_run_deadline_advises_the_runs_longest_time(
         ..Opts::default()
     })
     .await;
-    let hooks = Hooks::new(vec![
-        Arc::new(ReportHook::new(settings(&[]))) as Arc<dyn DirectHook>
-    ]);
+    let hooks = Hooks::new(vec![Arc::new(ReportHook::new(settings(&[(
+        // Issue 683: a guess of a workspace runs only where the stage turns it on; this test pins how one that runs is cut by the deadline.
+        "AGENTD_REPORT_GUESS_WORKSPACE",
+        "on",
+    )]))) as Arc<dyn DirectHook>]);
     let deps = Deps {
         hooks: Some(hooks),
         ..Deps::default()

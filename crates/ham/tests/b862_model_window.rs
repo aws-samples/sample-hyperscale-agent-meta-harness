@@ -145,6 +145,7 @@ fn composer() -> App {
             no_rules: true,
         },
     );
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     for _ in 0..5 {
         press(&mut app, KeyCode::Tab); // target, repository, base ref, options, model
@@ -375,6 +376,7 @@ fn b862_with_the_backend_box_the_list_gives_up_rows_and_the_prompt_keeps_its_own
         },
     );
     with_two_backends(&mut app);
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     let total = ham_core::models::builtin().models().len();
     let picked = ham_core::models::builtin()
@@ -426,6 +428,7 @@ fn b862_with_the_backend_box_the_list_gives_up_rows_and_the_prompt_keeps_its_own
         },
     );
     with_two_backends(&mut app);
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     for _ in 0..6 {
         press(&mut app, KeyCode::Tab); // target, repository, base ref, options, backend, model
@@ -468,6 +471,7 @@ fn composer_over(models: &'static Models) -> App {
             no_rules: true,
         },
     );
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     app
 }

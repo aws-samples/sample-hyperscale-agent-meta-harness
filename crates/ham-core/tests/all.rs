@@ -272,6 +272,8 @@ mod d21fix_costs_render;
 
 mod d524pfix_panel_rows;
 
+mod d569qfix_synonym_spec_coverage;
+
 mod d762fix_risk_score_record;
 
 mod deprecation_notices_key;
@@ -452,6 +454,8 @@ mod i1324_unfinished_claim_card;
 
 mod i1331_prompt_reader;
 
+mod i1340_repair_words;
+
 mod i1331_prompt_source_box_help;
 
 mod i1331_prompt_source_conflicts;
@@ -461,6 +465,8 @@ mod i1331_prompt_source_parse;
 mod i1332_codex_rows;
 
 mod i1332_unavailable_engine_rows;
+
+mod i1349_review_group;
 
 mod i1350_watch_until;
 
@@ -498,6 +504,8 @@ mod i1399_continue_carry;
 
 mod i1402_lost_sessions;
 
+mod i1410_answer_notes;
+
 mod i1396_acting_line;
 
 mod i1413_delivery_line;
@@ -507,6 +515,10 @@ mod i16c_context_option;
 mod i1423_goal_card_resume;
 
 mod i1437_review_start;
+
+mod i1459_lookup_wait_key;
+
+mod i1432_empty_attach_read;
 
 mod i21_costs_render;
 
@@ -518,6 +530,8 @@ mod i277v_content_filter_other_vendor_key;
 
 mod i454_keyboard_enhancement_key;
 
+mod i518_latest;
+
 mod i524g_codex_catalog;
 
 mod i524g_codex_choice;
@@ -528,9 +542,21 @@ mod i540_story;
 
 mod i567b_tag_option;
 
+mod i568_tag_query;
+
+mod i569_purpose_word;
+
+mod i569_synonym_judge;
+
+mod i569_synonym_matching;
+
+mod i569_synonym_store;
+
 mod i577_retry_request;
 
 mod i578_dox_setting;
+
+mod i600_code_search_rule;
 
 mod i603_harness_tools_texts;
 
@@ -729,3 +755,5 @@ mod utility_purposes;
 mod utility_seams;
 
 mod i1335_costs_active;
+
+mod i590_report_tests_row;

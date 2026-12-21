@@ -314,7 +314,12 @@ fn i16c_the_composer_with_the_option_and_with_a_refusal_at_three_sizes() {
 /// and the form's Ctrl-S sends them. The keys come at a calm pace (one every 50 ms), so no key reads as a paste.
 #[test]
 fn i16c_a_start_line_typed_in_the_message_box_keeps_the_option_in_the_form_and_the_request() {
-    let mut app = App::new_direct("i16c".into(), None, DirectSettings::default());
+    // Issue 520: the New run screen opens on the whole form here, as it did before the prompt view.
+    let mut app = crate::formfx::on_form(App::new_direct(
+        "i16c".into(),
+        None,
+        DirectSettings::default(),
+    ));
     app.open_run("01K6A0000000000000000000R1");
     let base = std::time::Instant::now();
     let mut ms = 0u64;

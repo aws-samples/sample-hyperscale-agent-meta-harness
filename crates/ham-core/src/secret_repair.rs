@@ -87,7 +87,7 @@ impl SecretRepair {
         };
         format!(
             "The delivery check refused the work for what its secret scan flagged, so the harness started session {} to remove it{}{more}. \
-             Its outcome is the repair session's, and the final tree is delivered as one new commit, scanned again.",
+             Its outcome is the repair session's. The harness then delivers the run's commits with each flagged string replaced, or the final tree as one new commit, scanned again.",
             self.session,
             first.unwrap_or_default()
         )

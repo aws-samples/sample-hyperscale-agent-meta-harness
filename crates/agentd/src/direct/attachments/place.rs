@@ -15,6 +15,9 @@
 //! base64 text, and its row in both indexes says so (`"binary": true` in `INDEX.json`, "not text: use the file by its path" in `INDEX.md`),
 //! so the engine points a test at the file and does not read it as context.
 //!
+//! A file of no byte (issue 1432, protocol 1.91.0) is placed as an empty regular file, 0444, like any other: its `INDEX.json` row has
+//! `"bytes": 0` and its `INDEX.md` row says "empty: the file holds no byte" (in place of the words of a file that is not text or a large one).
+//!
 //! Rules: a link or a file where the directory belongs is refused and never followed; a directory that is there without the marker is not
 //! agentd's, so it is never written into or removed ("already there"); a directory with the marker is what an earlier attempt of this run
 //! placed, so it is replaced (a second invocation of the same run on the same VM starts from what the first one found). Every file is created
@@ -268,7 +271,10 @@ fn write_all(
         "| Origin | Date read | sha256 | Licence | Why it matters |\n| --- | --- | --- | --- | --- |\n",
     );
     for p in &placed {
-        let use_it = if p.binary {
+        // Issue 1432: a file of no byte is text whatever its encoding, so its row says it is empty and nothing else.
+        let use_it = if p.bytes == 0 {
+            "; empty: the file holds no byte"
+        } else if p.binary {
             "; not text: use the file by its path, do not read it as text"
         } else if p.uploaded {
             "; a large file: use it by its path, do not read it whole"

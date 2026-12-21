@@ -101,25 +101,42 @@ impl Gap {
 
 /// The entry `<top>/<rel>` of the zip at `path`, at most `limit` bytes; `None` when the zip has none or it cannot be read.
 fn zip_entry(path: &Path, rel: &str, limit: u64) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
-    let name = (0..zip.len()).find_map(|i| {
-        let entry = zip.by_index_raw(i).ok()?;
-        let name = entry.name().ok()?;
-        let (top, inner) = name.split_once('/')?;
-        (!top.is_empty() && inner == rel).then(|| name.into_owned())
-    })?;
-    let entry = zip.by_name(&name).ok()?;
+    zip_entry_or_why(path, rel, limit).ok()
+}
+
+/// [`zip_entry`] with the reason when there is no entry to give: the zip cannot be read, holds no such entry, or the entry is over `limit`.
+pub(crate) fn zip_entry_or_why(path: &Path, rel: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("the zip cannot be opened: {e}"))?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
+        .map_err(|e| format!("the zip cannot be read: {e}"))?;
+    let name = (0..zip.len())
+        .find_map(|i| {
+            let entry = zip.by_index_raw(i).ok()?;
+            let name = entry.name().ok()?;
+            let (top, inner) = name.split_once('/')?;
+            (!top.is_empty() && inner == rel).then(|| name.into_owned())
+        })
+        .ok_or_else(|| format!("the zip holds no {rel}"))?;
+    let entry = zip
+        .by_name(&name)
+        .map_err(|e| format!("{rel} cannot be read: {e}"))?;
+    let over = || format!("{rel} is over the limit of {limit} bytes");
     if entry.size() > limit {
-        return None;
+        return Err(over());
     }
     let mut body = Vec::new();
-    entry.take(limit + 1).read_to_end(&mut body).ok()?;
-    (u64::try_from(body.len()).ok()? <= limit).then_some(body)
+    entry
+        .take(limit + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("{rel} cannot be read: {e}"))?;
+    if u64::try_from(body.len()).map_err(|_| over())? > limit {
+        return Err(over());
+    }
+    Ok(body)
 }
 
 /// The zip of the run: the delivered zip, else the partial zip.
-async fn pull_zip<P: ControlPlane>(
+pub(crate) async fn pull_zip<P: ControlPlane>(
     api: &Api<P>,
     run_id: &str,
     dir: &Path,

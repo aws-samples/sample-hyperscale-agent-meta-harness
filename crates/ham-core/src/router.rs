@@ -358,7 +358,7 @@ fn one_line(rest: &str) -> Result<&str, &'static str> {
 }
 
 /// The shell options that take a value; their value is not a positional word.
-const VALUED_OPTIONS: [&str; 18] = [
+const VALUED_OPTIONS: [&str; 19] = [
     "--artifact",
     "--read-back",
     "--before-refusal",
@@ -377,6 +377,7 @@ const VALUED_OPTIONS: [&str; 18] = [
     "--goal",
     "--attach",
     "--provider-sharing",
+    "--spec",
 ];
 
 /// How many positional words `args` holds: not an option and not the value of one. A lone `-` is a word.
@@ -780,7 +781,8 @@ fn run_id_of(command: &Command) -> Option<&str> {
         | Command::Say { run_id, .. }
         | Command::NewSession { run_id, .. }
         | Command::TryModel { run_id, .. }
-        | Command::Finish { run_id, .. } => Some(run_id),
+        | Command::Finish { run_id, .. }
+        | Command::Review { run_id, .. } => Some(run_id),
         _ => None,
     }
 }
@@ -1011,6 +1013,15 @@ fn preview_of(inv: &Invocation) -> Preview {
             clip(which.as_deref().unwrap_or("your rules file"), 60)
         )),
         Command::Continue(..) => plain(continue_preview_text(inv, None).unwrap_or_default()),
+        // Issue 1349: the start form of a review group starts billable runs.
+        Command::Review {
+            run_id,
+            findings: false,
+            ..
+        } => plain(format!(
+            "This starts the billable review runs of run {} that are due: one per lane, and the skeptic of each lane that delivered.",
+            clip(run_id, 40)
+        )),
         _ => plain(format!("Run ham {}.", clip(&inv.to_argv().join(" "), 160))),
     }
 }

@@ -13,7 +13,7 @@ use harness_protocol::api::internal::{
 };
 use harness_protocol::direct::{InstructAction, InstructOrigin};
 use harness_protocol::direct_input::{
-    PROGRESS_INPUT_CLOSED, PROGRESS_INPUT_RECEIVED, PROGRESS_NEEDS_INPUT,
+    PROGRESS_INPUT_CLOSED, PROGRESS_INPUT_IGNORED, PROGRESS_INPUT_RECEIVED, PROGRESS_NEEDS_INPUT,
 };
 use harness_protocol::envelope::{
     Authority, Envelope, EventType, MAX_INLINE_PAYLOAD_BYTES, Payload, SCHEMA_VERSION,
@@ -27,6 +27,15 @@ use tokio::task::JoinHandle;
 
 /// Events kept while the internal API is unreachable; older ones are dropped first.
 const MAX_BUFFERED: usize = 2000;
+
+use harness_protocol::store::append::EVENT_BEHIND_SHARD;
+
+/// Issue 309: the error text of [`EventSink::post_events`] when worker-api refused the batch with 409 `event-behind-shard`: an event id
+/// of the batch is below one already stored in the agent's shard, and nothing of the batch was stored. [`HttpEventSink`] reads the code.
+pub const BEHIND_SHARD_POST_ERROR: &str = "/internal/events returned 409 event-behind-shard";
+
+/// Issue 309: how often one post is re-minted and sent again after a refusal before the flush treats it as a failed post.
+pub const BEHIND_SHARD_REMINTS_MAX: u32 = 3;
 
 pub trait EventSink: Send + Sync {
     fn post_events<'a>(
@@ -101,6 +110,13 @@ impl HttpEventSink {
             )
             .await
             .map_err(|e| e.to_string())?;
+        if resp.status == 409
+            && path == "/internal/events"
+            && serde_json::from_slice::<harness_protocol::api::ApiError>(&resp.body)
+                .is_ok_and(|e| e.code == EVENT_BEHIND_SHARD)
+        {
+            return Err(BEHIND_SHARD_POST_ERROR.to_string());
+        }
         if resp.status != 200 {
             return Err(format!("{path} returned {}", resp.status));
         }
@@ -200,6 +216,8 @@ pub struct EventRecorder {
     question_open: AtomicBool,
     /// The milliseconds between two beats of a quiet session ([`EventRecorder::beat_when_quiet`]); 0 while the recorder writes none.
     beat_ms: AtomicU64,
+    /// Issue 309: the new id of each event re-minted after a refusal `event-behind-shard`, with the id it was first made with.
+    reminted: Mutex<std::collections::HashMap<String, String>>,
     /// Issue 1335: what the session counts of the open turn's usage so far, for the plain heartbeats ([`EventRecorder::live_usage`]).
     live: Mutex<LiveFigure>,
 }
@@ -269,6 +287,7 @@ impl EventRecorder {
             question_open: AtomicBool::new(false),
             beat_ms: AtomicU64::new(0),
             live: Mutex::new(LiveFigure::default()),
+            reminted: Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -406,7 +425,19 @@ impl EventRecorder {
             );
             buf.minted_tail.clone_from(&event_id);
         }
-        let value = build(&event_id);
+        let mut value = build(&event_id);
+        // Issue 309: the driver names a question by the id it made it with, and the stored question names the id it was re-minted to. The
+        // events that say the question was answered, ignored or closed name the stored id too, or the run's fold keeps it open.
+        if matches!(event_type, EventType::TurnProgress)
+            && matches!(
+                value.get("kind").and_then(Value::as_str),
+                Some(PROGRESS_INPUT_RECEIVED | PROGRESS_INPUT_CLOSED | PROGRESS_INPUT_IGNORED)
+            )
+            && let Some(asked) = value.get("requestId").and_then(Value::as_str)
+            && let Some(stored) = self.stored_id_of(asked)
+        {
+            value["requestId"] = Value::String(stored);
+        }
         // A blocking question opens the wait for the user's answer; its acknowledgement, its closing and the end of the turn
         // end it (`waits_for_answer`).
         match (event_type, value.get("kind").and_then(Value::as_str)) {
@@ -463,6 +494,72 @@ impl EventRecorder {
 
     pub fn drain(&self) -> Vec<Envelope> {
         std::mem::take(&mut self.buf.lock().unwrap_or_else(|p| p.into_inner()).events)
+    }
+
+    /// Issue 309: gives each of `events` a new id from this recorder's generator, in their order, inside the lock of the append: after a
+    /// seed from the shard's tail every new id sorts above every stored one. Payloads stay as they were (a question's `requestId` too).
+    ///
+    /// A payload whose `requestId` is the event's own old id (a question: its event id IS its request id) names the new id, so the stored
+    /// question can be answered; the recorder keeps each new id with the old one ([`reminted_from`](Self::reminted_from)), so an answer
+    /// to the new id reaches the window that opened with the old one ([`TurnControls::follow_reminted`]).
+    fn remint(&self, events: &mut [Envelope]) {
+        let mut buf = self.buf.lock().unwrap_or_else(|p| p.into_inner());
+        let mut moved = self.reminted.lock().unwrap_or_else(|p| p.into_inner());
+        for e in events {
+            let id = (self.mint)();
+            debug_assert!(buf.minted_tail.is_empty() || id > buf.minted_tail);
+            buf.minted_tail.clone_from(&id);
+            if let Payload::Inline { value } = &mut e.payload
+                && value.get("requestId").and_then(Value::as_str) == Some(e.event_id.as_str())
+            {
+                value["requestId"] = Value::String(id.clone());
+            }
+            // The id a caller first knew: a second re-mint of the same event still maps to the id it was made with.
+            let first = moved
+                .remove(&e.event_id)
+                .unwrap_or_else(|| e.event_id.clone());
+            moved.insert(id.clone(), first);
+            e.event_id = id;
+        }
+    }
+
+    /// The id an event was first made with, when `id` is the new id of a re-minted event.
+    pub fn reminted_from(&self, id: &str) -> Option<String> {
+        self.reminted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    /// Issue 309: the id the event first made with `first` is stored under now, when it was re-minted (by agentd or by worker-api).
+    fn stored_id_of(&self, first: &str) -> Option<String> {
+        self.reminted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .find(|(_, f)| f.as_str() == first)
+            .map(|(stored, _)| stored.clone())
+    }
+
+    /// Issue 309: notes that worker-api stored the event this recorder gave the id `given` under the id `stored` (it re-minted the event on
+    /// its success path and named it in its answer), the same way [`remint`](Self::remint) notes a re-mint of its own: an answer to `stored`
+    /// then reaches the window that opened with the id the event was first made with ([`TurnControls::follow_reminted`]).
+    ///
+    /// The map keeps one entry per first id, the id the event is stored under: when `given` is itself a re-mint of this recorder (the
+    /// chain case: agentd re-minted the event after a refusal, then worker-api re-minted it again), its entry moves to `stored`, as
+    /// [`remint`](Self::remint) moves one, so [`stored_id_of`](Self::stored_id_of) finds the one stored id.
+    pub fn note_reminted(&self, given: &str, stored: &str) {
+        if given == stored {
+            return;
+        }
+        let mut moved = self.reminted.lock().unwrap_or_else(|p| p.into_inner());
+        if moved.contains_key(stored) {
+            // Noted before (a later answer that names the pair again): the entry is in place.
+            return;
+        }
+        let first = moved.remove(given).unwrap_or_else(|| given.to_string());
+        moved.insert(stored.to_string(), first);
     }
 
     fn requeue(&self, mut events: Vec<Envelope>) {
@@ -569,6 +666,8 @@ pub struct TurnControls {
     activity: OnceLock<Arc<Activity>>,
     /// The first read of the user's cancel.
     cancel_read: OnceLock<CancelRead>,
+    /// Issue 309: the recorder whose re-minted ids an answer may name ([`follow_reminted`](Self::follow_reminted)).
+    reminted: OnceLock<Arc<EventRecorder>>,
 }
 
 impl TurnControls {
@@ -587,6 +686,7 @@ impl TurnControls {
             hooks: std::sync::OnceLock::new(),
             activity: OnceLock::new(),
             cancel_read: OnceLock::new(),
+            reminted: OnceLock::new(),
         }
     }
 
@@ -600,6 +700,12 @@ impl TurnControls {
     /// when. The run writes its log line once, at its end.
     pub fn cancel_read(&self) -> Option<CancelRead> {
         self.cancel_read.get().copied()
+    }
+
+    /// Issue 309: an answer that names the new id of a question this recorder re-minted is delivered under the id the question was made
+    /// with, the id the driver's open window waits on. Once: a second call changes nothing.
+    pub fn follow_reminted(&self, rec: &Arc<EventRecorder>) {
+        let _ = self.reminted.set(rec.clone());
     }
 
     /// Shows every later batch of controls to these modules, whatever the kind, while the turn holds them. Once: a second call changes nothing.
@@ -662,8 +768,13 @@ impl TurnControls {
             else {
                 continue;
             };
+            let request_id = self
+                .reminted
+                .get()
+                .and_then(|rec| rec.reminted_from(request_id))
+                .unwrap_or_else(|| request_id.clone());
             let instruct = Instruct {
-                request_id: request_id.clone(),
+                request_id,
                 action: *action,
                 text: text.clone(),
                 model: model.clone(),
@@ -694,6 +805,7 @@ async fn flush(
     pending: &mut Vec<PendingControl>,
     final_flush: bool,
     controls: &TurnControls,
+    turn: u32,
 ) {
     let events = rec.drain();
     // An idle turn still polls, so controls arrive during long tool calls; the final
@@ -704,10 +816,11 @@ async fn flush(
     // A backlog goes out in posts of at most MAX_POST_BYTES, in order, so that no number of large events makes one post too big for the
     // internal API (a Lambda function takes 6 MB). With nothing recorded there is still one post, empty: it is how a turn polls for controls.
     let mut rest = events;
+    let mut remints = 0u32;
     loop {
         let take = post_len(&rest);
         let tail = rest.split_off(take);
-        let sent = std::mem::replace(&mut rest, tail);
+        let mut sent = std::mem::replace(&mut rest, tail);
         let n = sent.len();
         let batch = EventsBatchRequest {
             run_id: rec.run_id.clone(),
@@ -715,8 +828,36 @@ async fn flush(
             events: sent.clone(),
             take_controls: final_flush.then_some(false),
         };
-        match sink.post_events(batch).await {
+        let answer = sink.post_events(batch).await;
+        // Issue 309: worker-api stored nothing of a refused batch. The generator is raised above the shard's tail and the batch and the
+        // rest of the drain get new ids in their order, so each event is posted once more under an id above every stored one.
+        if let Err(e) = &answer
+            && e == BEHIND_SHARD_POST_ERROR
+            && remints < BEHIND_SHARD_REMINTS_MAX
+        {
+            remints += 1;
+            log.line(&format!(
+                "events post refused ({n} events): {EVENT_BEHIND_SHARD}; the ids are made again above the shard's newest stored id"
+            ));
+            seed_from_shard_tail(rec, sink, turn, SHARD_TAIL_WAIT, log).await;
+            sent.append(&mut rest);
+            rec.remint(&mut sent);
+            rest = sent;
+            continue;
+        }
+        match answer {
             Ok(resp) => {
+                // Issue 309: the events worker-api re-minted on its success path (the answer's member `reminted`) are noted before the
+                // answer's controls are delivered, so an answer to a stored id that comes in this very answer reaches the window too. Only
+                // ids this post gave are taken, and a pair whose stored id is empty or the id given is no re-mint.
+                for (given, stored) in &resp.reminted {
+                    if !stored.is_empty()
+                        && stored != given
+                        && sent.iter().any(|e| &e.event_id == given)
+                    {
+                        rec.note_reminted(given, stored);
+                    }
+                }
                 let report = controls.deliver(&resp.pending);
                 if report.dropped > 0 {
                     log.line(&format!(
@@ -910,6 +1051,7 @@ pub fn spawn_flusher_ending(
                     &mut pending,
                     false,
                     &controls,
+                    turn,
                 )
                 .await;
                 let req = HeartbeatRequest {
@@ -942,11 +1084,11 @@ pub fn spawn_flusher_ending(
             };
             tokio::select! {
                 _ = &mut stopped => {
-                    flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, true, &controls).await;
+                    flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, true, &controls, turn).await;
                     return pending;
                 }
-                _ = tick.tick() => flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls).await,
-                _ = rec.nudge.notified() => flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls).await,
+                _ = tick.tick() => flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls, turn).await,
+                _ = rec.nudge.notified() => flush(&rec, sink.as_ref(), log.as_ref(), &mut pending, false, &controls, turn).await,
                 _ = beat.tick() => {
                     let req = HeartbeatRequest { run_id: rec.run_id.clone(), agent_id: rec.agent_id.clone(), turn, ending: None, usage: rec.live_usage() };
                     if let Err(e) = sink.heartbeat(req).await {

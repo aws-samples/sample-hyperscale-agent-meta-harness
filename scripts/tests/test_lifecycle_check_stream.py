@@ -96,6 +96,13 @@ LC4_CHANGED = {
     "pytest.skip and t.Skip calls that report NOT RUN",
     "with a named base the run ends below the base level",
     "guarded NOT RUN skipTest call in a base test",
+    # Issue 1431: a move under a test folder and a deleted fixture copy are no deleted test (pack 1.32.0).
+    "fixture servers moved to new snapshot folders in one commit",
+    "test file deleted and added in a new folder in the next commit",
+    "with a named base a test file added in a new folder and the old one deleted next",
+    "fixture copy of an earlier script added and deleted",
+    "test file deleted and its copy added by a test-fix commit",
+    "two test files of one name deleted and one copy added",
 }
 
 # Pack 1.30.0 changed LC-2 on purpose (issue 1372: a header equal to the first is skipped, a header unlike it is named by its line, and with a named base a
@@ -108,12 +115,24 @@ LC2_CHANGED = {
     "context table with a second header unlike the first",
 }
 
-# Pack 1.31.0 changed LC-7 on purpose.
-# On these variants the two scripts differ in the LC-7 line, and in the summary line and exit code when the verdict moved, and agree on every other line.
-LC7_CHANGED = {
+# Pack 1.31.0 changed LC-7 on purpose,
+# and so did the path-limit note of issue 1442 (a goal check that limits the changed paths makes the problem of a README.md the run left alone
+# a note). On these variants the two scripts differ in the LC-7 line, and in the summary line and exit code when the verdict moved, and agree on every other line.
+LC7_OWN_ROOT = {
     "with a named base the user's own root AGENTS.md is unchanged and names no build or test command",
     "with a named base the user's own root AGENTS.md is unchanged and the README gives no run command",
 }
+LC7_PATH_LIMIT = {
+    "path-limited card (git diff --name-only) and a README without a run command the run left alone",
+    "path-limited card (git diff --name-status) and a README the run left alone",
+    "path-limited card (git -C kit diff --name-only) and a README the run left alone",
+    "path-limited card and no README at all",
+    "path-limited card and the run touches kit/README.md and docs/readme.md only",
+    "path-limited card that bans AGENTS.md and a README the run left alone",
+    "path-limited card and a last commit without a body",
+    "path-limited card and three other delivery problems",
+}
+LC7_CHANGED = LC7_OWN_ROOT | LC7_PATH_LIMIT
 
 # Pack 1.21.0 also names the run that LC-5's PASS line reports: "last test run green" where pack 1.19.0 printed "last run green". The
 # earlier output is read with that one change of the LC-5 line; every other byte must be the same.
@@ -398,7 +417,7 @@ class SameVerdictsCase(unittest.TestCase):
                 self.differs_in_check_2_alone(name, repo)
                 continue
             if name in LC7_CHANGED:
-                self.differs_in_check_7_alone(name, repo)
+                self.differs_in_check_alone("LC-7 ", name, repo)
                 continue
             out = self.same(name, repo)
             self.assertIn("LC-4 tests-kept ", out, name)
@@ -469,9 +488,26 @@ class SameVerdictsCase(unittest.TestCase):
 
     def test_i507_the_variants_of_lc_7_differ_from_pack_1_19_0_in_check_7_alone(self) -> None:
         cases = dict([(name, mutation) for name, (mutation, _check) in BROKEN.items()] + list(HARMLESS.items()))
-        self.assertTrue(LC7_CHANGED <= set(cases), sorted(LC7_CHANGED - set(cases)))
-        for name in sorted(LC7_CHANGED):
+        self.assertTrue(LC7_OWN_ROOT <= set(cases), sorted(LC7_OWN_ROOT - set(cases)))
+        for name in sorted(LC7_OWN_ROOT):
             self.differs_in_check_7_alone(name, build(self.fresh(), cases[name]))
+
+    def differs_in_check_alone(self, prefix: str, name: str, repo: Path) -> None:
+        old = run(EARLIER, repo)
+        new = run(SCRIPT, repo)
+        def check(out: str) -> list:
+            return [line for line in out.split("\n") if line.startswith(prefix)]
+        self.assertNotEqual(check(new[1]), check(old[1]), name)
+        def others(out: str) -> list:
+            return [line for line in renamed_pass(out).split("\n") if not line.startswith((prefix, "LIFECYCLE-CHECK "))]
+        self.assertEqual(others(new[1]), others(old[1]), name)
+        self.assertEqual(new[2], old[2], name)
+
+    def test_i1442_the_variants_of_lc_7_differ_from_pack_1_19_0_in_check_7_alone(self) -> None:
+        cases = dict([(name, mutation) for name, (mutation, _check) in BROKEN.items()] + list(HARMLESS.items()))
+        self.assertTrue(LC7_PATH_LIMIT <= set(cases), sorted(LC7_PATH_LIMIT - set(cases)))
+        for name in sorted(LC7_PATH_LIMIT):
+            self.differs_in_check_alone("LC-7 ", name, build(self.fresh(), cases[name]))
 
     def test_i1133_unusual_histories_give_the_output_of_pack_1_19_0(self) -> None:
         for name, hook in unusual_histories().items():

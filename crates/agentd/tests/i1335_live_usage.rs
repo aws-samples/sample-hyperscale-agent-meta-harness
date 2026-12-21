@@ -213,6 +213,7 @@ mod flusher {
                 Ok(EventsBatchResponse {
                     accepted: n,
                     pending: Vec::new(),
+                    reminted: Default::default(),
                 })
             })
         }

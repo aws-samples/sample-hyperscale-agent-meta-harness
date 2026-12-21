@@ -10,7 +10,7 @@ commit = "1a5c3f84e0933268a9dba14a55a6383a6578414d"
 
 [series]
 # `git rev-parse HEAD^{tree}` after `git am` of every patch below onto the commit.
-tree = "8122a9c38fd7d3c63e6457c90267ae027e44a113"
+tree = "ab6fa72d7368e247c1ba0d6e59e96384fd347cab"
 
 [[patches]]
 file = "0001-feat-llms-route-Bedrock-Mantle-models-through-SigV4-.patch"
@@ -83,6 +83,10 @@ sha256 = "9f051aa5b893d94696edba671115a4a4336e1c0cf5c50b22bc5a0ad60cb82904"
 [[patches]]
 file = "0018-feat-acp-offer-a-per-session-effort-option-of-catego.patch"
 sha256 = "5e118767aa371e6fb6256fa844cc8fdabc93a02acd090d8b48326f7c068b88aa"
+
+[[patches]]
+file = "0019-fix-core-keep-the-matching-line-in-ripgrep-search-re.patch"
+sha256 = "4ee79ac970b12e051b1121c814a1399244eb9d8cf0772440ac37cdf94c8f8f03"
 
 # Test-only patches: the failing-test commit of each built patch,
 # exported from the fork checkout's harness/series branch. `tree` is HEAD^{tree} after
@@ -197,6 +201,12 @@ sha256 = "f7af1408332214bba24e638503d07b460b6ea0c2c91d40576c99f44106dee47b"
 commit = "e6a4f498b26613273cb38ab4fe53fd063435f211"
 parent = "6225329bf1d933839c5f49c89bfa36bc4eb4a301"
 tree = "5cef86e46bb94de7d4ec24ad0a3fece591fb5335"
+[[tdd]]
+file = "tdd/0019-test-only.patch"
+sha256 = "7fe6f01777b4b5fdd9da52d60a87ef8076c9203f7bda28b35bff5e8e99fdb43a"
+commit = "fbe772dd9bca9a8110dd123fb78a9eaddf132448"
+parent = "77f1ec060d2f78185ebcc37b2ce5564f5da2e550"
+tree = "89d7636b86acd148525f0f8bcb8c3882e53482e0"
 
 [toolchain]
 # Release zips from https://github.com/oven-sh/bun/releases/tag/bun-v1.4.2 (SHASUMS256.txt); upstream cli-v3.0.71 declares packageManager bun@1.4.2.

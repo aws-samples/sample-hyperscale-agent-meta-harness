@@ -686,7 +686,7 @@ fn fetch_failure(life: Life, prefix: &'static str, e: &FetchErr) -> Response<Out
     resp
 }
 
-async fn dispatch(sh: &Shared, life: Life, req: Request<Incoming>) -> Response<OutBody> {
+async fn dispatch(sh: &Shared, mut life: Life, req: Request<Incoming>) -> Response<OutBody> {
     let (parts, _body) = req.into_parts();
     if parts.method != Method::GET && parts.method != Method::HEAD {
         return refuse(
@@ -743,6 +743,8 @@ async fn dispatch(sh: &Shared, life: Life, req: Request<Incoming>) -> Response<O
             true,
         );
     };
+    // From here on the request is routed: a 404 the client receives names the path it asked for.
+    life.path(routed.rest);
     if up.prefix == Prefix::Go && routed.query.is_some() {
         // The module protocol has no query; a bucket would answer `?list-type=2`, `?acl` and `?versionId=` on the same path.
         return refuse(

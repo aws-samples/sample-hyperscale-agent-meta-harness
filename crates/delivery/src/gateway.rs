@@ -1748,7 +1748,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         };
         let work = scratch(&self.work_root, "push-pr-")?;
         // Issue 470: a run whose history the validator flattened pushes the export it published: one commit whose only parent is the
-        // verified target base.
+        // verified target base. Issue 1340: a run whose commits the validator kept pushes the rewritten tip, on the plan's base.
         // Issue 1223: the verified bundle is downloaded once; the probe for an export and the load read the same file.
         let downloaded =
             crate::bundle::download_verified(&self.blobs, &self.bucket, work.path(), &r.run_id)

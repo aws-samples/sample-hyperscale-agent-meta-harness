@@ -3,6 +3,8 @@
 //! goal plugin (`goal.json` of the `goal_question_*` scenarios; the first prompt is served by `gave_up_no_change`, a turn that ends with a
 //! message and changes no file). The brakes `blocked-twice`, `text-only-stall`, `no-progress` and `dead-loop` hand such a stop to the
 //! driver's own question rule (`input::assess`); with no answer window, with a changed file and for `round-no-progress` the run ends as before.
+//! Issue 1439: the machine no longer takes `dead-loop` (a dead loop gets two continues and then the checks of the goal card), so the scenario
+//! `goal_question_dead_loop` now ends on `no-progress`: the rounds those prompts start are the fourth and fifth in a row with no change.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -247,11 +249,13 @@ async fn i461_rounds_with_tool_calls_and_no_change_ask_before_the_no_progress_br
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn i461_a_loop_that_stopped_with_a_question_asks_before_the_dead_loop_brake_ends_the_run() {
+async fn i461_a_loop_that_stopped_with_a_question_asks_before_the_no_progress_brake_ends_the_run() {
     let d = start("goal_question_dead_loop", Some(2)).await;
     run_goal(&d).await;
     assert_one_question(&d, PLAIN_QUESTION);
-    assert_eq!(brakes(&d)[0]["rule"], "dead-loop", "{:?}", brakes(&d));
+    // Issue 1439: the loop that stopped gets its continues and the checks of the goal card; the rounds they start change nothing, so the
+    // run ends on `no-progress`, never on `dead-loop`.
+    assert_eq!(brakes(&d)[0]["rule"], "no-progress", "{:?}", brakes(&d));
 }
 
 // ---- the window expires, the person finishes: the brake's end as with no window --------------------------------------------------------
@@ -462,7 +466,8 @@ async fn i461_with_no_window_each_brake_of_a_no_change_stop_ends_the_run_as_befo
         ("goal_question_blocked", "blocked-twice"),
         ("goal_question_plain", "text-only-stall"),
         ("goal_question_no_progress", "no-progress"),
-        ("goal_question_dead_loop", "dead-loop"),
+        // Issue 1439: the dead loop gets two continues and the checks of the goal card; their rounds end the run on `no-progress`.
+        ("goal_question_dead_loop", "no-progress"),
     ] {
         let d = start(scenario, None).await;
         run_goal(&d).await;
@@ -480,7 +485,9 @@ async fn i461_with_no_window_each_brake_of_a_no_change_stop_ends_the_run_as_befo
         assert!(
             prompts[1..]
                 .iter()
-                .all(|p| p == agentd::direct::goal::KICK_PROMPT),
+                .all(|p| p == agentd::direct::goal::KICK_PROMPT
+                    || (scenario == "goal_question_dead_loop"
+                        && p.starts_with(agentd::direct::goal::CHECKS_FIRST))),
             "{scenario}: {prompts:?}"
         );
         assert_eq!(state(&d), cleared(), "{scenario}");
@@ -580,12 +587,14 @@ async fn i461_with_no_window_the_end_and_the_events_are_the_bases() {
             "blocked-twice",
             &["on", "brake"],
         ),
+        // Issue 1439: the dead loop gets two continues and the checks of the goal card (three `kick` notes); the rounds they start end the
+        // run on `no-progress`, no longer on `dead-loop` as on the base.
         (
             "goal_question_dead_loop",
-            "The harness ended the run: the goal loop stopped 2 times in a row with no change to the files in between (the last round ended completed). Rule: dead-loop.",
-            "Cline stopped: the harness ended the run (the goal loop stopped 2 times in a row with no change to the files in between (the last round ended completed))",
-            "dead-loop",
-            &["on", "kick", "kick", "brake"],
+            "The harness ended the run: 5 rounds in a row changed no file. Rule: no-progress.",
+            "Cline stopped: the harness ended the run (5 rounds in a row changed no file)",
+            "no-progress",
+            &["on", "kick", "kick", "kick", "brake"],
         ),
         (
             "goal_question_no_progress",
@@ -922,7 +931,8 @@ async fn d461fix_the_modules_vote_per_rule_at_the_consult_and_at_the_seal() {
         ("goal_question_blocked", "blocked-twice"),
         ("goal_question_plain", "text-only-stall"),
         ("goal_question_no_progress", "no-progress"),
-        ("goal_question_dead_loop", "dead-loop"),
+        // Issue 1439: the dead loop's scenario ends on `no-progress` after its continues and the checks of the goal card.
+        ("goal_question_dead_loop", "no-progress"),
     ] {
         for wait in [None, Some(1)] {
             let d = start(scenario, wait).await;
@@ -934,9 +944,10 @@ async fn d461fix_the_modules_vote_per_rule_at_the_consult_and_at_the_seal() {
             run_modules(&d, vec![spy.clone() as Arc<dyn DirectHook>]).await;
             let seen = spy.seen.lock().unwrap().clone();
             let (k, words) = kinds(&seen);
-            // `dead-loop` gives its two continues first (the loop stopped; the rule fires when they changed nothing)
-            let kicks: &[(bool, &str)] = if rule == "dead-loop" {
-                &[(false, "prompt"), (false, "prompt")]
+            // the dead loop gives its two continues and the checks of the goal card first (issue 1439: the loop stopped; `no-progress` fires
+            // when the rounds they start changed nothing)
+            let kicks: &[(bool, &str)] = if scenario == "goal_question_dead_loop" {
+                &[(false, "prompt"), (false, "prompt"), (false, "prompt")]
             } else {
                 &[]
             };

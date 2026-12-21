@@ -150,7 +150,7 @@ async fn every_bad_attachment_is_400_with_the_validators_words_and_nothing_is_wr
             "duplicate_name",
             Box::new(|a| a[1].name = "API-NOTES.md".into()),
         ),
-        ("empty", Box::new(|a| a[0] = Attachment::new("e.md", ""))),
+        // Issue 1432 (protocol 1.91.0): an empty file is valid, so it is no case of this list.
         ("sha_mismatch", Box::new(|a| a[0].sha256 = "00".repeat(32))),
         ("size_mismatch", Box::new(|a| a[0].size += 1)),
         ("nul", Box::new(|a| a[0] = Attachment::new("n.md", "a\0b"))),

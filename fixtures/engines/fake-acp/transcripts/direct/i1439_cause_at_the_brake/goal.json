@@ -1,0 +1,37 @@
+{
+  "transcripts": "writes_files",
+  "rounds": [
+    {
+      "tools": [
+        {
+          "title": "run_commands: python -m pytest -q",
+          "kind": "execute"
+        }
+      ],
+      "delay_ms": 2000,
+      "status": "aborted",
+      "error": "Stream ended: the model response was cut off",
+      "iterations": 3
+    },
+    {
+      "text": "I cannot reach the package index.\nBLOCKED: the registry cannot be reached",
+      "tools": [
+        {
+          "title": "run_commands: pip install pytest",
+          "kind": "execute"
+        }
+      ],
+      "iterations": 3
+    },
+    {
+      "text": "I tried again.\nBLOCKED: the registry cannot be reached",
+      "tools": [
+        {
+          "title": "run_commands: pip install pytest",
+          "kind": "execute"
+        }
+      ],
+      "iterations": 3
+    }
+  ]
+}

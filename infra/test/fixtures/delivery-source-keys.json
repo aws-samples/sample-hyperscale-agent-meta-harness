@@ -16,11 +16,16 @@
     { "id": "rules-evidence", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/evidence/rules.json", "roles": ["packager"], "producer": "store::s3::rules_evidence_key: rulesUri of the package" },
     { "id": "evidence-object", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/evidence/roles/role-doc-t1.md", "roles": ["packager"], "producer": "store::s3::evidence_prefix + name: every object the packager lists under evidence/ goes into the zip" },
     { "id": "research-item-manifest", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/agents/direct/research/items/i-0001/manifest.json", "roles": ["bundle-validator"], "producer": "harness_protocol::research::s3::manifest_key: the third-party copy rule (delivery::third_party) reads the manifest of every item the run stored" },
+    { "id": "secret-spans-record", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/secret-spans.json", "roles": ["bundle-validator"], "producer": "delivery::rewrite::spans_key: the flatten call reads where the refusal found each flagged string (issue 1340)" },
+    { "id": "keep-attempt-marker", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/keep-attempt.json", "roles": ["bundle-validator"], "producer": "delivery::rewrite::attempt_key: the flatten call reads the marker of an earlier keep attempt (issue 1340)" },
+    { "id": "export-record", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/export.json", "roles": ["packager"], "producer": "delivery::export::export_key: the counts and the reason EVIDENCE.md names (issue 1340)" },
     { "id": "research-item-body", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/agents/direct/research/items/i-0001/body.tar.gz", "roles": ["bundle-validator"], "producer": "harness_protocol::research::s3::body_key: the same rule reads the stored page or archive the manifest names" }
   ],
   "writes": [
     { "id": "write-verified-bundle", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/verified.bundle", "roles": ["bundle-validator"], "producer": "store::s3::verified_bundle_key" },
     { "id": "write-change-record", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/changes.json", "roles": ["bundle-validator"], "producer": "delivery::changes::changes_key" },
+    { "id": "write-secret-spans-record", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/secret-spans.json", "roles": ["bundle-validator"], "producer": "delivery::rewrite::spans_key (issue 1340)" },
+    { "id": "write-keep-attempt-marker", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/keep-attempt.json", "roles": ["bundle-validator"], "producer": "delivery::rewrite::attempt_key (issue 1340)" },
     { "id": "write-zip", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/hamh-e2e-ntier-hid12et214822a1-20261009-01M4HA6ZFWNP2PFSF6CBJ2MYC9-7313033.zip", "roles": ["packager"], "producer": "store::s3::deliverable_key" },
     { "id": "write-partial-zip", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/hamh-e2e-ntier-hid12et214822a1-20261009-01M4HA6ZFWNP2PFSF6CBJ2MYC9-7313033-partial.zip", "roles": ["packager"], "producer": "store::s3::partial_deliverable_key" },
     { "id": "write-evidence-zip", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/hamh-e2e-ntier-hid12et214822a1-20261009-01M4HA6ZFWNP2PFSF6CBJ2MYC9-7313033-evidence.zip", "roles": ["packager"], "producer": "store::s3::evidence_archive_key" },

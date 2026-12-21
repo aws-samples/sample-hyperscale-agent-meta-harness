@@ -108,6 +108,10 @@ the workspace.
 - Counters (`StatsSnapshot`): `requests` and `statuses` count every answer; `by_prefix` counts requests that reached a configured
   prefix; `refused` counts answers the proxy decided itself (400, 401, 403, 405, 503, a refused redirect, text it cannot rewrite);
   `bytes` counts body bytes sent to clients. Log lines are `pkgproxy <prefix|-> <status> <bytes> <ms>`, written when the body ends.
+  An answer the client receives as 404 (the client's status, not the upstream's) adds one field: `pkgproxy <prefix> 404 <bytes> <ms> <path>`,
+  where `<path>` is the requested path after the prefix exactly as sent (still percent-encoded, `/` for a bare prefix), never a redirect
+  target, a query, an upstream host or base path, a header or the token.
+  Retry lines and the counters are the same for a 404 as for any other status.
 - Modules: `server.rs` (listener, connection loop, request path, the upstream retry), `cargo.rs` (the paths of the cargo prefix and the `config.json` rewrite), `target.rs` (request-target checks), `redirect.rs`
   (Location policy), `rewrite.rs` (link rewrite), `net.rs` (resolver, TLS, pooled client, error classes), `body.rs` (bodies,
   per-request bookkeeping), `stats.rs`.

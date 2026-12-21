@@ -254,7 +254,7 @@ impl GoalHook {
             if let Some(summary) = claim {
                 c.machine.observe(at, Obs::Candidate { summary });
             }
-            (c.machine.decide(at), self.round_note(&mut c, at))
+            (c.machine.decide(at), self.round_note(&mut c, at, true))
         };
         if let Some((text, rounds, status)) = note {
             self.note_with("round", &text, json!({"rounds": rounds, "status": status}));
@@ -288,7 +288,7 @@ impl GoalHook {
                 self.note_with("brake", &brake.detail, json!({"rule": brake.rule.word()}));
                 self.stop_for(&brake)
             }
-            Decision::Wait | Decision::Kick => {
+            Decision::Wait | Decision::Kick | Decision::Checks => {
                 let cfg = self.cfg();
                 let goal = self.goal_now();
                 let (text, again) = if asked {

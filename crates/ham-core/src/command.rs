@@ -49,6 +49,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "finish",
     "continue",
     "resume",
+    "review",
     "lifecycle",
     "update",
 ];
@@ -264,6 +265,15 @@ pub enum Command {
         run_id: String,
         request_id: Option<String>,
         no_wait: bool,
+    },
+    /// Issue 1349: `ham review <runId> [--spec FILE]` starts the review group of the run (`crate::review_group`): one read-only review run per
+    /// lane of the spec and, on a repeat, the skeptic of each lane that delivered. With `findings` (`--findings`) it starts nothing and prints
+    /// the group's findings with the skeptics' verdicts, or INCOMPLETE. `spec` is the path `--spec` names; the client reads it, the parser
+    /// does not.
+    Review {
+        run_id: String,
+        spec: Option<String>,
+        findings: bool,
     },
 }
 
@@ -1832,6 +1842,9 @@ pub const DECISIONS_USAGE: &str = "ham decisions [--json] [--download <file>] li
 /// Issue 21: the form of `ham costs`, the text of every refusal of its arguments.
 pub const COSTS_USAGE: &str = "ham costs [--by run|model|day] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] prints the cost totals of your runs; --since is not after --until and no other word or option is taken";
 
+/// Issue 1349: the refusal of a `ham review` line that names no run id.
+pub const REVIEW_USAGE: &str = "ham review takes the id of a delivered run (26 characters, as ham runs shows it): ham review <runId> [--spec FILE] [--findings]";
+
 /// A UTC day as `ham costs` takes it: `YYYY-MM-DD` of a day the calendar has.
 fn is_utc_day(value: &str) -> bool {
     let b = value.as_bytes();
@@ -2881,6 +2894,22 @@ fn parse_sub(name: &str, a: Args) -> Result<Command, ParseError> {
         "engine" => parse_engine_cmd(a)?,
         "say" if status_switch(&a.tokens) => parse_message_status(a)?,
         "say" | "new-session" | "try-model" | "finish" => parse_answer(name, a)?,
+        "review" => {
+            // Issue 1349: the spec named twice is refused before `scan`, which would keep the last one.
+            if a.tokens[a.pos..].iter().filter(|t| *t == "--spec").count() > 1 {
+                return err("--spec is given twice; a review group has one spec");
+            }
+            let s = scan(name, a, &["--spec"], &["--findings"], 1)?;
+            let run_id = s.positional.first().cloned().unwrap_or_default();
+            if !harness_protocol::common::is_ulid(&run_id) {
+                return err(REVIEW_USAGE);
+            }
+            Command::Review {
+                run_id,
+                spec: s.opt("--spec"),
+                findings: s.has("--findings"),
+            }
+        }
         other => return err(format!("unknown command {other:?}")),
     })
 }
@@ -3045,7 +3074,7 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 35] = [
+pub const VALUE_OPTIONS: [&str; 36] = [
     "--read",
     "--tag",
     "--fetch-branch",
@@ -3081,6 +3110,7 @@ pub const VALUE_OPTIONS: [&str; 35] = [
     "--ref",
     "--ref-url",
     "--q",
+    "--spec",
 ];
 
 /// For each word of `args`: true when it stands as the value of the option before it. `--skills` is a switch of `ham rules init --pack ..`
@@ -3772,6 +3802,19 @@ impl Invocation {
             } => {
                 push(&["finish", run_id]);
                 push_answer_options(&mut push, request_id.as_deref(), *no_wait);
+            }
+            Command::Review {
+                run_id,
+                spec,
+                findings,
+            } => {
+                push(&["review", run_id]);
+                if let Some(s) = spec {
+                    push(&["--spec", s]);
+                }
+                if *findings {
+                    push(&["--findings"]);
+                }
             }
         }
         if self.json {

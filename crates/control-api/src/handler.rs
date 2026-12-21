@@ -6,9 +6,10 @@
 //! (`crate::chat_events`), its artifacts and their download URLs, the download of its snapshot (`crate::snapshot`),
 //! `POST /v1/runs/{runId}/cancel` and `POST /v1/runs/{runId}/input` (`crate::controls`, `crate::input`), the messages to a running Cline
 //! (`crate::messages`: send, list, read and withdraw), `GET /v1/models`, `GET /v1/repos`,
-//! `POST /v1/admin/repos` and `GET /v1/whoami`, the edit of a run's tags (`crate::tags`: `POST /v1/tags/edit`), and a reviewer's decision on a
-//! run's advisory risk report with the count of the caller's decisions,
-//! which the run detail lists.
+//! `POST /v1/admin/repos` and `GET /v1/whoami`, the edit of a run's tags (`crate::tags`: `POST /v1/tags/edit`), the caller's tag synonyms,
+//! and a reviewer's decision on a run's advisory risk report with the count of
+//! the caller's decisions, which the run
+//! detail lists.
 
 use crate::body::parse_body;
 use crate::controls;
@@ -121,6 +122,16 @@ pub enum StoreError {
     /// done the work.
     #[error("refused: {0}")]
     Refused(String),
+}
+
+/// Issue 309: one forward page of a shard's events.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventsPage {
+    pub events: Vec<Envelope>,
+    /// The sort key of the last item of the page's consecutive `SEQ` run (a malformed item counts); the cursor with an empty run.
+    pub next_after: Option<String>,
+    /// Lines for the Lambda's log: `{"event":"event-seq-gap","shard":<n>,"expected":<seq>,"found":<seq>}` when a gap ended the page.
+    pub logs: Vec<String>,
 }
 
 pub trait Store: Send + Sync {
@@ -255,6 +266,29 @@ pub trait Store: Send + Sync {
         after: Option<&str>,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<Envelope>, StoreError>> + Send;
+    /// Issue 309: the forward page of `GET /v1/runs/{runId}/events`: the events after the cursor, the cursor that follows them
+    /// (`nextAfter`) and the log lines of the read. The AWS store advances only along consecutive store-assigned `SEQ` (`aws.rs`). The
+    /// default reads [`events`](Self::events) and takes the cursor from the last event, as before.
+    fn events_page(
+        &self,
+        run_id: &str,
+        shard: u8,
+        after: Option<&str>,
+        limit: usize,
+    ) -> impl Future<Output = Result<EventsPage, StoreError>> + Send {
+        async move {
+            let events = self.events(run_id, shard, after, limit).await?;
+            let next_after = events
+                .last()
+                .map(|e| e.event_id.clone())
+                .or_else(|| after.map(str::to_string));
+            Ok(EventsPage {
+                events,
+                next_after,
+                logs: Vec::new(),
+            })
+        }
+    }
     /// The run's `ART#` items in `artifactId` order.
     fn list_artifacts(
         &self,
@@ -425,6 +459,20 @@ pub trait Store: Send + Sync {
         async {
             Err(StoreError::Unavailable(
                 "this store holds no search items".into(),
+            ))
+        }
+    }
+    /// Issue 569: one page of `owner`'s synonym items (`crate::tag_synonyms`): one `Query` of the owner's partition with the sort key
+    /// beginning `TSYN#` (`ham_core::runtag::dynamo::synonyms_query`), from the page `next` names. A token that was not issued to `owner`
+    /// for this dictionary is `Err(StoreError::BadCursor)`.
+    fn list_tag_synonyms(
+        &self,
+        _owner: &str,
+        _next: Option<&str>,
+    ) -> impl Future<Output = Result<crate::tag_synonyms::SynonymPage, StoreError>> + Send {
+        async {
+            Err(StoreError::Unavailable(
+                "this store holds no tag synonyms".into(),
             ))
         }
     }
@@ -1113,6 +1161,16 @@ pub trait Execution: Send + Sync {
         let _ = prompt;
         async { Ok(crate::prompt_help::off()) }
     }
+    /// Issue 569: asks run-session for the synonyms of the tags the runs `run_ids` gained in a tag edit: one asynchronous invoke
+    /// (`InvocationType` `Event`) of the op `tag-synonyms` (`crate::tag_synonyms::request_payload`), which nothing waits on. `Ok(false)`
+    /// when the stage names no function, so nothing is sent; `Err` is an invoke that did not go through. Defaults to `Ok(false)`.
+    fn request_tag_synonyms(
+        &self,
+        run_ids: &[String],
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let _ = run_ids;
+        async { Ok(false) }
+    }
     /// Issue 1145: starts the hold execution `name` of a held run (the stage's `hold` machine, which starts the run machine when the
     /// run's condition holds); a start of a name that already has one, running or closed, is a success. Defaults to a refusal: an
     /// execution client without the hold machine holds no run.
@@ -1391,6 +1449,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         }
         (["v1", "search"], "GET") => crate::search::get_search(&req, &caller, deps).await,
         (["v1", "tags", "edit"], "POST") => crate::tags::edit(&req, &caller, deps).await,
+        (["v1", "tags", "synonyms"], "GET") => crate::tag_synonyms::list(&req, &caller, deps).await,
         (["v1", "prompt-help"], "POST") => crate::prompt_help::help(&req, deps).await,
         (["v1", "runs", id, "snapshot", "download-url"], "POST") => {
             crate::snapshot::download_url(&req, id, &caller, deps).await
@@ -1470,7 +1529,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
                 "v1",
                 "models" | "whoami" | "repos" | "search" | "decisions" | "costs",
             ]
-            | ["v1", "tags", "edit"]
+            | ["v1", "tags", "edit" | "synonyms"]
             | ["v1", "prompt-help"]
             | ["v1", "admin", "repos"]
             | ["v1", "admin", "runs"]

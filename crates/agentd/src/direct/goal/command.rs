@@ -253,6 +253,8 @@ pub struct ProcProbe {
     /// The identity helper stands in front of the engine ([`with_helper_in_front`](Self::with_helper_in_front)): the process whose id the
     /// selection holds is the helper, and the engine is its one child.
     helper_in_front: bool,
+    /// Issue 590: the processes of the report's base leg, which are never a command of the engine ([`with_base_leg`](Self::with_base_leg)).
+    base_leg: crate::direct::report::base::LegPids,
     inner: Mutex<Inner>,
 }
 
@@ -303,6 +305,7 @@ impl ProcProbe {
             cpu_pct: u64::from(cpu_pct.clamp(1, 100)),
             window: Duration::ZERO,
             helper_in_front: false,
+            base_leg: crate::direct::report::base::LegPids::global(),
             inner: Mutex::new(Inner::default()),
         }
     }
@@ -323,6 +326,14 @@ impl ProcProbe {
     /// ([`for_engine_family`](Self::for_engine_family)) reads it; `false` reads the started process as the engine, as before.
     pub fn with_helper_in_front(mut self, helper: bool) -> Self {
         self.helper_in_front = helper;
+        self
+    }
+
+    /// Issue 590: the probe leaves the processes of `leg` out of every scan (the base leg of the clean-checkout test report runs as the
+    /// engine's user while the engine works, and its commands are no command the model waits for). By default the set of every base leg of
+    /// this agentd ([`LegPids::global`](crate::direct::report::base::LegPids::global)); a test names its own.
+    pub fn with_base_leg(mut self, leg: crate::direct::report::base::LegPids) -> Self {
+        self.base_leg = leg;
         self
     }
 
@@ -357,10 +368,14 @@ impl ProcProbe {
             .filter_map(Result::ok)
             .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
             .collect();
-        let procs = match &self.select {
+        let mut procs: Vec<Proc> = match &self.select {
             Select::Uid(_) => pids.iter().filter_map(|pid| self.read(*pid)).collect(),
             Select::Below(engine) => self.below(engine.load(Ordering::SeqCst), &pids)?,
         };
+        // Issue 590: a process of the report's base leg is never the engine's.
+        if !self.base_leg.is_empty() {
+            procs.retain(|p| !self.base_leg.holds(p.key.0, p.key.1));
+        }
         Ok(Scan { up, procs })
     }
 

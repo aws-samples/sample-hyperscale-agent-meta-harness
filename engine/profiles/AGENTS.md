@@ -38,8 +38,8 @@ validates profiles.
   fact in four places
   and requires a release with the `/goal` command (2.2.1 or later).
 - `hiddenPaths` are repo-relative; `agentd` hides the union across every profile.
-- The optional `[mcp]` table says how the engine learns of the harness's tool server, which serves the `ham` tools (`code_search`
-  today). `via = "file"` names the settings file the engine reads its tool servers from (`path`, under `{dataDir}` or `{configDir}`), the
+- The optional `[mcp]` table says how the engine learns of the harness's tool server, which serves the `ham` tools.
+  `via = "file"` names the settings file the engine reads its tool servers from (`path`, under `{dataDir}` or `{configDir}`), the
   registration `template` (under `templates/` here) that agentd fills with `{toolsName}` and `{toolsUrl}` once it has bound the port, `maxResultChars`
   (1,000 to 16,000) and `shadow`, the engine built-ins to switch off once their use is counted. `via = "none"` takes nothing else. A profile with no
   table gets no tools. `cline.toml` has the table: `{dataDir}/settings/cline_mcp_settings.json`, `templates/mcp-cline.json`, 7,500 characters (Cline

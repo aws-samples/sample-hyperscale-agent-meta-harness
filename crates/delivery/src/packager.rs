@@ -310,6 +310,71 @@ pub struct Flattened {
     pub judged_base: Option<String>,
     /// Whether `repo.bundle` holds [`Self::judged_base`].
     pub judged_in_bundle: bool,
+    /// Issue 1340: the run's commits were kept, each flagged string replaced (`kind: rewritten`); `None` for a flattened export.
+    pub kept: Option<Kept>,
+    /// Issue 1340: for a flattened export, the reason word the delivery record names for the run's commits that were not kept
+    /// (`historyNotKept`); `None` when it names none or could not be read.
+    pub not_kept: Option<String>,
+}
+
+/// Issue 1340: what EVIDENCE.md says of a rewritten export: the counts of the delivery record and one row per delivered commit, read
+/// from the trailers in the bundle being packaged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// How many distinct flagged strings were replaced (`replaced` of the record), when the record could be read.
+    pub replaced: Option<u64>,
+    /// How many commits had their tree changed (`changedCommits`), when the record could be read.
+    pub changed_commits: Option<u64>,
+    /// The delivered commits from the base up: the new commit, the commit it was rewritten from, the subject.
+    pub rows: Vec<(String, String, String)>,
+    /// How many delivered commits the rows leave out (past [`MOST_KEPT_ROWS`]).
+    pub more: usize,
+}
+
+/// The most rows `## Rewritten history` lists.
+pub const MOST_KEPT_ROWS: usize = 200;
+
+/// Issue 1340: the section `## Rewritten history` of a rewritten export.
+fn kept_lines(r: &PackageRequest, f: &Flattened, k: &Kept) -> Vec<String> {
+    let on = match &r.base_sha {
+        Some(b) => format!("on Base `{b}`"),
+        None => "from the empty tree".to_string(),
+    };
+    let strings = match k.replaced {
+        Some(1) => "1 string".to_string(),
+        Some(n) => format!("{n} strings"),
+        None => "the strings".to_string(),
+    };
+    let commits = match k.changed_commits {
+        Some(1) => " in 1 commit".to_string(),
+        Some(n) => format!(" in {n} commits"),
+        None => String::new(),
+    };
+    let mut out = vec![
+        format!(
+            "The harness kept the run's commits: it replaced {strings} that the secret scan flagged with `REDACTED`{commits} and \
+             delivered every commit in order {on}, scanned again. The final tree of `{}` is the tree of `{}`, the head the run's tests ran \
+             on. Each commit names the commit it was rewritten from in its trailer `Harness-Rewritten-From`; the run's snapshot keeps the \
+             originals (`ham pull {} --snapshot`).",
+            r.head_sha, f.source_head, r.run_id
+        ),
+        String::new(),
+        "| Commit | Rewritten from | Subject |".to_string(),
+        "| --- | --- | --- |".to_string(),
+    ];
+    for (new, old, subject) in &k.rows {
+        out.push(format!(
+            "| `{}` | `{}` | {} |",
+            &new[..new.len().min(12)],
+            &old[..old.len().min(12)],
+            cell(subject)
+        ));
+    }
+    if k.more > 0 {
+        out.push(String::new());
+        out.push(format!("{} more commits are not listed.", k.more));
+    }
+    out
 }
 
 /// The section `## Flattened history` of a flattened export ([`Flattened`]).
@@ -370,8 +435,13 @@ fn flattened_lines(r: &PackageRequest, f: &Flattened) -> Vec<String> {
         String::new(),
         format!(
             "The secret scan refused content of earlier commits, so `repo.bundle` holds none of the run's own commits, and no comparison \
-             with them is made here; the run's snapshot keeps them (`ham pull {} --snapshot`).",
-            r.run_id
+             with them is made here; the run's snapshot keeps them (`ham pull {} --snapshot`).{}",
+            r.run_id,
+            // Issue 1340: why the run's commits were not kept, when the delivery record names a reason.
+            f.not_kept
+                .as_deref()
+                .map(|w| format!(" {}", crate::rewrite::reason_sentence(w)))
+                .unwrap_or_default()
         ),
     ]
 }
@@ -768,9 +838,14 @@ pub fn render_evidence_lockfiles(
         line(String::new());
     }
     if let Some(f) = flat {
-        line("## Flattened history".into());
+        // Issue 1340: a rewritten export keeps the run's commits and says so in its own section.
+        let (heading, lines) = match &f.kept {
+            Some(k) => ("## Rewritten history", kept_lines(r, f, k)),
+            None => ("## Flattened history", flattened_lines(r, f)),
+        };
+        line(heading.into());
         line(String::new());
-        for l in flattened_lines(r, f) {
+        for l in lines {
             line(l);
         }
         line(String::new());
@@ -821,6 +896,10 @@ pub fn render_evidence_lockfiles(
         r.head_sha
     );
     let history = match flat {
+        Some(Flattened { kept: Some(_), .. }) => format!(
+            "`repo.bundle`: full history of `refs/heads/harness/{}`, the run's commits with each flagged string replaced",
+            r.run_id
+        ),
         Some(_) => format!(
             "`repo.bundle`: `refs/heads/harness/{}`, the one commit of the flattened export",
             r.run_id
@@ -875,7 +954,7 @@ pub fn render_evidence_lockfiles(
         line(format!(
             "This zip holds no source. `src/` (`git archive` of `{}`) and `repo.bundle` ({} `refs/heads/harness/{}`) are in the source zip `{}.zip`.",
             r.head_sha,
-            if flat.is_some() {
+            if flat.is_some_and(|f| f.kept.is_none()) {
                 "the one commit of the flattened export at"
             } else {
                 "full history of"
@@ -1358,18 +1437,27 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         .await?;
         let flattened;
         let source_head = r.head_sha.clone();
-        let has_parent = export.as_ref().map(Option::is_some);
+        use crate::export::Delivered;
+        // Issue 1340: a rewritten export keeps the plan's base and the run's commits; it has a parent unless the run had no base.
+        let has_parent = export.as_ref().map(|e| match e {
+            Delivered::Flattened(parent) => parent.is_some(),
+            Delivered::Rewritten => r.base_sha.is_some(),
+        });
+        let rewritten = matches!(export, Some(Delivered::Rewritten));
         // Review of issue 1223: the commit the export was judged from. A pull-request export's parent is the validator's `baseSha`; a zip
         // export is a root commit, judged from the plan's `judgedBaseSha` (the empty tree without one), which differs from the staged
-        // `baseSha` for a follow-up judged from an earlier run's base.
+        // `baseSha` for a follow-up judged from an earlier run's base. Issue 1340: a rewritten export was judged from the plan's base.
         let judged_base = match &export {
-            Some(Some(parent)) => Some(parent.clone()),
+            Some(Delivered::Flattened(Some(parent))) => Some(parent.clone()),
+            Some(Delivered::Rewritten) => r.judged_base_sha.clone().or(r.base_sha.clone()),
             _ => r.judged_base_sha.clone(),
         };
-        let r = if let Some(parent) = export {
+        let r = if let Some(delivered) = export {
             let mut copy = r.clone();
             copy.head_sha = head;
-            copy.base_sha = parent.or(copy.base_sha);
+            if let Delivered::Flattened(parent) = delivered {
+                copy.base_sha = parent.or(copy.base_sha);
+            }
             flattened = copy;
             &flattened
         } else {
@@ -1401,6 +1489,17 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
                     None => false,
                 },
                 judged_base: judged_base.clone(),
+                kept: match rewritten {
+                    true => Some(self.kept(repo, r, &work.path().join("export.json")).await),
+                    false => None,
+                },
+                not_kept: match rewritten {
+                    true => None,
+                    false => {
+                        self.not_kept(&r.run_id, &work.path().join("export.json"))
+                            .await
+                    }
+                },
             }),
             None => None,
         };
@@ -1624,6 +1723,80 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         })
     }
 
+    /// Issue 1340: the delivery record the validator stored beside the bundle (`export.json`), read into `file`; `None` when it is missing
+    /// or cannot be read (EVIDENCE.md then names no count and no reason).
+    async fn export_record(
+        &self,
+        run_id: &str,
+        file: &Path,
+    ) -> Option<crate::export::ExportRecord> {
+        match self
+            .blobs
+            .get_to_file(&crate::export::export_key(run_id), file)
+            .await
+        {
+            Ok(Some(_)) => serde_json::from_slice(&std::fs::read(file).ok()?).ok(),
+            Ok(None) => None,
+            Err(e) => {
+                eprintln!(
+                    "packager: run {run_id}: the delivery record was not read, so EVIDENCE.md names none of it: {e}"
+                );
+                None
+            }
+        }
+    }
+
+    /// Issue 1340: the reason word the delivery record of a flattened export names (`historyNotKept`).
+    async fn not_kept(&self, run_id: &str, file: &Path) -> Option<String> {
+        self.export_record(run_id, file)
+            .await
+            .and_then(|e| e.history_not_kept)
+    }
+
+    /// Issue 1340: what EVIDENCE.md says of a rewritten export: the record's counts and the delivered commits with the commit each was
+    /// rewritten from, read from the trailers in the bundle being packaged. A read that fails lists no commit and never fails the package.
+    async fn kept(&self, repo: &Path, r: &PackageRequest, file: &Path) -> Kept {
+        let record = self.export_record(&r.run_id, file).await;
+        let range = match &r.base_sha {
+            Some(b) => format!("{b}..{}", r.head_sha),
+            None => r.head_sha.clone(),
+        };
+        let mut rows = match self
+            .git
+            .trailers_in_order(
+                repo,
+                &range,
+                crate::rewrite::REWRITTEN_TRAILER
+                    .trim_end()
+                    .trim_end_matches(':'),
+                crate::copy_differs::SUBJECT_CHARS,
+            )
+            .await
+        {
+            Ok(rows) => rows
+                .into_iter()
+                .map(|(new, from, subject)| {
+                    (new, from.into_iter().next().unwrap_or_default(), subject)
+                })
+                .collect(),
+            Err(e) => {
+                eprintln!(
+                    "packager: run {}: the rewritten commits were not read, so EVIDENCE.md lists none: {e}",
+                    r.run_id
+                );
+                Vec::new()
+            }
+        };
+        let more = rows.len().saturating_sub(MOST_KEPT_ROWS);
+        rows.truncate(MOST_KEPT_ROWS);
+        Kept {
+            replaced: record.as_ref().and_then(|e| e.replaced),
+            changed_commits: record.as_ref().and_then(|e| e.changed_commits),
+            rows,
+            more,
+        }
+    }
+
     /// Issue 761: the advisory risk report of the change this package delivers ([`crate::risk`]), by the policy of the base commit, with the
     /// commands the harness ran in the clean checkout (`evidence/test-report.json`), as the bytes of `RISK.md` and `evidence/risk.json`.
     /// The base is the commit the validator judged from: the export's parent, else `judgedBaseSha`, else `baseSha` (run-session sends
@@ -1690,7 +1863,7 @@ impl<B: Blobs, T: Artifacts> Packager<B, T> {
         }
         if flat.is_some() {
             eprintln!(
-                "packager: run {}: the delivered copy is a flattened export without the engine's commits, so EVIDENCE.md names no file that differs",
+                "packager: run {}: the delivered copy is an export of the harness (flattened, or rewritten after a secret repair), so EVIDENCE.md names no file that differs",
                 r.run_id
             );
             return Some(CopyDiffers::Unknown);

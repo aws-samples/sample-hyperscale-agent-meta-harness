@@ -124,7 +124,7 @@ fn i1393_the_claimed_and_stored_message_carry_the_staged_branch_only_when_staged
 #[test]
 fn i1393_the_control_is_in_the_row_of_1_90_0_and_in_no_row_before() {
     assert_eq!(MESSAGE_FETCH_BRANCH_CONTROL, "message.fetch-branch");
-    assert_eq!(this_build().protocol, "1.90.0");
+    assert_eq!(this_build().protocol, "1.91.0");
     assert_eq!(
         this_build().controls,
         // Issue 1354's `message.check` follows it in the same 1.90.0 row.
@@ -135,7 +135,11 @@ fn i1393_the_control_is_in_the_row_of_1_90_0_and_in_no_row_before() {
             harness_protocol::messages::MESSAGE_CHECK_CONTROL
         ]
     );
-    for row in ROWS.iter().filter(|r| r.protocol != "1.90.0") {
+    // Issue 514 (protocol 1.91.0) keeps the controls of 1.90.0.
+    for row in ROWS
+        .iter()
+        .filter(|r| r.protocol != "1.90.0" && r.protocol != "1.91.0")
+    {
         assert!(
             !row.controls.contains(&MESSAGE_FETCH_BRANCH_CONTROL),
             "{}",

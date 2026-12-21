@@ -294,6 +294,13 @@ pub async fn main_with(args: &[String]) -> i32 {
         return usage(e);
     }
     let inv = inv;
+    // Issue 1349: the spec of `ham review` is read and checked now, before any configuration, credential or network, so a spec that cannot be
+    // read or has no lane is a usage error with nothing sent.
+    if let Command::Review { spec, .. } = &inv.command
+        && let Err(why) = crate::review_group::read_spec(spec.as_deref())
+    {
+        return usage(why);
+    }
     // The rules commands, `ham config` and `ham models` read and write local files and the compiled-in model list only: no config
     // file, network or credentials. The one exception is the stage's default engine for the texts that name the next run's engine,
     // read only where such a text is printed (issue 1161).
@@ -330,8 +337,12 @@ pub async fn main_with(args: &[String]) -> i32 {
         Ok(c) => c,
         Err(e) => return usage(e),
     };
+    // Issue 1459: a line command keeps trying a call while the stage address does not resolve, for up to `api_endpoint_lookup_wait_seconds`, and
+    // says so once on standard error. `connect` itself keeps the policy of before, for the terminal app and `ham-admin`.
     let api = match connect(&cfg, &shown).await {
-        Ok(a) => a,
+        Ok(a) => a
+            .with_lookup_wait(ham_core::config::api_endpoint_lookup_wait(&cfg))
+            .with_lookup_notice(crate::api::LookupNotice::stderr()),
         Err(e) => return fail(e),
     };
     // Issue 757: `ham continue --ref <key>` continues the newest delivered run of the ticket; the run is found first (one list read, every
@@ -368,16 +379,19 @@ pub async fn main_with(args: &[String]) -> i32 {
     let (continues, waits_for) = match &inv.command {
         Command::StartDirect(a) | Command::CheckStart(a) => (None, after(a)),
         Command::Continue(a, _) => (a.continue_from.clone(), after(a)),
+        // Issue 1349: a review group follows the reviewed run (its lanes' runs and their skeptics are on the same backend), in both forms.
+        Command::Review { run_id, .. } => (Some(run_id.clone()), None),
         _ => (None, None),
     };
     let kind = match &inv.command {
         // Issue 1201: the check asks the backend a start of the same line would start on.
-        Command::StartDirect(_) | Command::CheckStart(_) | Command::Continue(..) => {
-            crate::backends::Aim::of_start(ham_core::backends::Followed {
-                continues: continues.as_deref(),
-                waits_for: waits_for.as_deref(),
-            })
-        }
+        Command::StartDirect(_)
+        | Command::CheckStart(_)
+        | Command::Continue(..)
+        | Command::Review { .. } => crate::backends::Aim::of_start(ham_core::backends::Followed {
+            continues: continues.as_deref(),
+            waits_for: waits_for.as_deref(),
+        }),
         _ => crate::backends::Aim::Other,
     };
     // Issue 1269: a `--repo cc:<name>` start or check that names no backend and follows no run goes to the backend whose allowlist holds it. Such a
@@ -784,6 +798,35 @@ pub async fn execute<P: ControlPlane>(
             run_id,
             artifact: PullArtifact::Findings,
         } => crate::findings::pull_findings(api, run_id, json, ctx.downloads, ctx.chunk, out).await,
+        // Issue 1349: the review group of a delivered run: its starts, or its findings list.
+        Command::Review {
+            run_id,
+            spec,
+            findings,
+        } => {
+            let spec = match crate::review_group::read_spec(spec.as_deref()) {
+                Ok(s) => s,
+                Err(why) => return not_here(out, &why),
+            };
+            if *findings {
+                Box::pin(crate::review_group::findings(
+                    api,
+                    run_id,
+                    &spec,
+                    json,
+                    ctx.downloads,
+                    ctx.chunk,
+                    out,
+                ))
+                .await
+            } else {
+                let prepare = review_prepare(api, ctx.cfg, ctx.env, run_id, out);
+                Box::pin(crate::review_group::start(
+                    api, run_id, &spec, json, out, prepare,
+                ))
+                .await
+            }
+        }
         Command::Pull { run_id, artifact } => cmd_pull(api, run_id, artifact, json, ctx, out).await,
         Command::Clone { run_id, dir } => {
             cmd_clone(
@@ -1494,30 +1537,12 @@ async fn cmd_start_direct(
         }
     }
     // Issue 1146: the files that do not fit in one request; the start PUTs each one before the run starts, and says so first.
-    let files = inputs.uploads.clone();
-    let request = match resolved.request(inputs) {
-        Ok(r) => r,
-        Err(e) => return fail(e),
-    };
-    // Issue 1209: a review run names the head it reviews, so the start is refused when that is not the run's delivered head.
-    let mut request = request;
-    if let (Some(head), Some(from)) = (
-        follows.and_then(|n| n.head.as_deref()),
-        request.continue_from.as_mut(),
-    ) {
-        from.head_sha = Some(head.to_string());
-    }
-    // Issue 1157: a file that fits beside the files before it but not beside the prompt, the rules and the skills is uploaded, not refused.
     let (request, files) =
-        match ham_core::attachments::fit_request(request, files, &resolved.args.attach) {
-            Ok(placed) => placed,
-            Err(e) => return fail(e),
+        match finish_request(&resolved, inputs, follows.and_then(|n| n.head.as_deref())) {
+            Ok(built) => built,
+            Err(RequestStop::Fail(e)) => return fail(e),
+            Err(RequestStop::Usage(e)) => return usage(e),
         };
-    // Issue 1331: the request a new run or a follow-up built (the prompt beside the rules, the skills and the continue file, whatever the
-    // prompt's source) is refused here when no request can carry it, with its size and the limit; the files of --attach were placed first.
-    if let Err(code) = request_fits(&request) {
-        return code;
-    }
     let mut request = request;
     if let Some((runs, name)) = &earlier {
         request.attachments.push(runs.file(name));
@@ -1732,6 +1757,71 @@ async fn cmd_start_direct(
     follow_run(api, &started.run_id, follow, json, dir, cfg).await
 }
 
+/// Issue 1349: the settings of the starts of `ham review <runId>` resolved and their rules, nudge, skills and engine file read once, as
+/// [`cmd_start_direct`] resolves and reads them for `ham continue <runId> --review --no-follow`; a setting or a file that stops a start stops the
+/// command here, with the same words, before anything is sent.
+async fn review_prepare<P: ControlPlane>(
+    api: &Api<P>,
+    cfg: &Config,
+    env: EnvFn<'_>,
+    run_id: &str,
+    out: &Output,
+) -> crate::review_group::Prepared {
+    let args = crate::review_group::start_args(run_id);
+    let served = if wants_stage_model(cfg, env, &args) || wants_stage_engine_of(cfg, &args) {
+        api.direct_models().await.ok()
+    } else {
+        None
+    };
+    let resolved = resolve_run_settings_with_stage_list(cfg, env, &args, false, served.as_ref())
+        .map_err(|e| fail_out(out, e))?;
+    match crate::rules_cmd::direct_inputs_for(env, &resolved.args) {
+        Ok(inputs) => Ok((resolved, inputs)),
+        Err(e @ crate::rules_cmd::InputsError::EngineFile(_)) => {
+            out.err_line(format!("ham: {e}"));
+            crate::json_error::write(out, &JsonError::usage(&e));
+            Err(USAGE)
+        }
+        Err(e) => Err(fail_out(out, e)),
+    }
+}
+
+/// Why [`finish_request`] built no request: a failure (exit 1) or a request no start can carry (exit 2).
+pub(crate) enum RequestStop {
+    Fail(String),
+    Usage(String),
+}
+
+/// The request of a start from what [`cmd_start_direct`] resolved and read: the request of the inputs, `continueFrom.headSha` set to `head` when
+/// the start is bound to one (issue 1209: control-api refuses it when that is not the run's delivered head), the files of `--attach` placed
+/// (issue 1157: a file that fits beside the files before it but not beside the prompt, the rules and the skills is uploaded, not refused), and
+/// the size of the whole refused when no request can carry it (issue 1331). Returns the request and the files the start uploads.
+pub(crate) fn finish_request(
+    resolved: &ham_core::request::ResolvedRun,
+    inputs: ham_core::request::DirectInputs,
+    head: Option<&str>,
+) -> Result<
+    (
+        harness_protocol::api::v1::StartDirectRunRequest,
+        Vec<ham_core::attachments::LocalUpload>,
+    ),
+    RequestStop,
+> {
+    let files = inputs.uploads.clone();
+    let mut request = resolved
+        .request(inputs)
+        .map_err(|e| RequestStop::Fail(e.to_string()))?;
+    if let (Some(head), Some(from)) = (head, request.continue_from.as_mut()) {
+        from.head_sha = Some(head.to_string());
+    }
+    let (request, files) =
+        ham_core::attachments::fit_request(request, files, &resolved.args.attach)
+            .map_err(|e| RequestStop::Fail(e.to_string()))?;
+    harness_protocol::direct::check_request(&request)
+        .map_err(|e| RequestStop::Usage(e.to_string()))?;
+    Ok((request, files))
+}
+
 /// The layer that named the watch session of a start (issue 1304): `--session` of the line, else `run.watch_session` of the file.
 fn watch_source(resolved: &ham_core::request::ResolvedRun) -> ham_core::request::Origin {
     resolved
@@ -1877,11 +1967,10 @@ async fn cmd_continue_review(
 /// The base and the delivered head a review of `run_id` is bound to, from the run's head route, or the sentence that says why there are none.
 async fn review_commits(api: &CliApi, run_id: &str) -> Result<(String, String), String> {
     use ham_core::head::{ChangeBase, Changes};
-    let head = api.delivered_head(run_id).await.map_err(|e| {
-        format!(
-            "GET /v1/runs/{run_id}/head: {e}. A review run starts only from a run that delivered its work; nothing was started."
-        )
-    })?;
+    let head = api
+        .delivered_head(run_id)
+        .await
+        .map_err(|e| review_head_read_failed(run_id, &e.to_string()))?;
     match &head.changes {
         Changes::Recorded(list) => {
             let base = match &list.base {
@@ -1906,18 +1995,40 @@ async fn source_summary(
     run_id: &str,
     explicit: bool,
 ) -> Result<harness_protocol::api::v1::RunSummary, String> {
-    let detail = api.get_run(run_id).await.map_err(|e| {
-        if explicit {
-            format!(
-                "GET /v1/runs/{run_id}: {e}. A follow-up keeps the --read repositories and the compute choice of the run it continues; to start it without reading that run add --no-carry."
-            )
-        } else {
-            format!(
-                "GET /v1/runs/{run_id}: {e}. A follow-up goes where the run it continues went; to choose the target yourself add --s3-only or --repo cc:<name>."
-            )
-        }
-    })?;
+    let detail = api
+        .get_run(run_id)
+        .await
+        .map_err(|e| follow_up_read_failed(run_id, &e.to_string(), explicit))?;
     Ok(detail.summary)
+}
+
+/// The error text of a failed read with one trailing period dropped, so the next sentence follows after exactly one (issue 1462: the words of
+/// an unresolved stage address end in a period).
+fn without_period(error: &str) -> &str {
+    error.strip_suffix('.').unwrap_or(error)
+}
+
+/// Issue 1462: the sentence of a follow-up of `run_id` whose read of that run failed with `error`: what a follow-up takes from the run it
+/// continues and how to go on without the read (`explicit`: the line named its own target, so `--no-carry`; else a target of its own).
+pub fn follow_up_read_failed(run_id: &str, error: &str, explicit: bool) -> String {
+    let error = without_period(error);
+    if explicit {
+        format!(
+            "GET /v1/runs/{run_id}: {error}. A follow-up keeps the --read repositories and the compute choice of the run it continues; to start it without reading that run add --no-carry."
+        )
+    } else {
+        format!(
+            "GET /v1/runs/{run_id}: {error}. A follow-up goes where the run it continues went; to choose the target yourself add --s3-only or --repo cc:<name>."
+        )
+    }
+}
+
+/// Issue 1462: the sentence of a review of `run_id` whose read of the run's delivered head failed with `error`.
+pub fn review_head_read_failed(run_id: &str, error: &str) -> String {
+    let error = without_period(error);
+    format!(
+        "GET /v1/runs/{run_id}/head: {error}. A review run starts only from a run that delivered its work; nothing was started."
+    )
 }
 
 /// The prompt of a follow-up written in the user's editor (`$VISUAL`, else `$EDITOR`); only on a terminal.
@@ -2038,6 +2149,8 @@ async fn follow_run(
 }
 
 async fn tui_dashboard(api: &CliApi, run_id: &str, dir: PathBuf, cfg: &Config) -> i32 {
+    // Issue 1459: the dashboard is the terminal app, which keeps the tries of before and says nothing on standard error.
+    let api = &api.clone().without_lookup_wait();
     let nonce = match nonce() {
         Ok(n) => n,
         Err(e) => return fail(e),
@@ -2060,18 +2173,21 @@ async fn tui_dashboard(api: &CliApi, run_id: &str, dir: PathBuf, cfg: &Config) -
 
 /// The switches of `[ui]` on the app: a run that starts to wait while the window is not in front is announced with a terminal
 /// notification when `HAMH_NOTIFY` is on (or, with the variable unset, `ui.notify`), the bell rings unless `ui.bell` is `false`, the mascot
-/// follows `ui.mascot` and `HAMH_NO_MASCOT`, its smoke moves unless `ui.mascot_motion` is `false`, and a copy to the clipboard carries up to
-/// `ui.copy_limit_kib` KiB (64 by default).
+/// follows `ui.mascot` and `HAMH_NO_MASCOT`, its smoke moves unless `ui.mascot_motion` is `false`, the New run screen opens on the layout of
+/// `ui.new_run_layout` (the prompt view by default), and a copy to the clipboard carries up to `ui.copy_limit_kib` KiB (64 by default).
 pub fn apply_ui_settings(app: &mut App, env: EnvFn<'_>, cfg: &Config) {
     app.set_notify(ham_core::config::notify_on(env, cfg));
     app.set_bell(ham_core::config::bell_on(cfg));
     // Prompt help belongs to the New run form of the app; no command reads it.
     app.set_prompt_help(ham_core::config::prompt_help_on(cfg));
+    app.set_meaning_search(ham_core::config::meaning_search_on(cfg));
     app.set_mascot(
         ham_core::config::mascot_mode(env, cfg),
         crate::tui::mascot::look_from_env(|key| env(key)),
     );
     app.set_mascot_motion(ham_core::config::mascot_motion_on(cfg));
+    // Issue 520: how the New run screen opens.
+    app.set_new_run_layout(ham_core::config::new_run_layout(cfg));
     app.set_copy_limit(ham_core::config::copy_limit_bytes(cfg));
     // Issue 524: the engines `engine.preview` turns on, which the Engine box, `/engine` and the start of the New run screen offer.
     app.set_preview_engines(ham_core::config::preview_engines(cfg));

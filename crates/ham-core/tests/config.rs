@@ -58,6 +58,7 @@ fn config_round_trips_and_holds_only_the_documented_keys() {
         default_model: Some("global.anthropic.claude-sonnet-5-5".into()),
         default_engine: None,
         update_source: None,
+        api_endpoint_lookup_wait_seconds: None,
         input_wait_minutes: Some(5),
         mouse: Some(MouseMode::Off),
         report_tests: Some(false),
@@ -67,6 +68,7 @@ fn config_round_trips_and_holds_only_the_documented_keys() {
         backend: None,
         engine: None,
         risk: None,
+        tags: None,
         run: Some(RunTable {
             goal: Some(false),
             rules: Some(true),
@@ -87,6 +89,7 @@ fn config_round_trips_and_holds_only_the_documented_keys() {
             signed_links: None,
             deprecation_notices: None,
             keyboard_enhancement: None,
+            new_run_layout: None,
         }),
     };
     let text = render_config(&cfg);

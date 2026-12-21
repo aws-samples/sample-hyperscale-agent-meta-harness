@@ -32,8 +32,8 @@ fn problem(items: &[Attachment]) -> Option<AttachmentProblem> {
 }
 
 #[test]
-fn i1074_the_protocol_is_1_90_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.90.0");
+fn i1074_the_protocol_is_1_91_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.91.0");
 }
 
 #[test]
@@ -114,9 +114,10 @@ fn i1074_size_and_hash_of_a_binary_item_are_those_of_the_decoded_bytes() {
 }
 
 #[test]
-fn i1074_an_empty_binary_item_is_refused_and_a_text_item_keeps_the_nul_rule() {
+fn i1074_an_empty_binary_item_passes_and_a_text_item_keeps_the_nul_rule() {
+    // Issue 1432 (protocol 1.91.0): a zero-byte attachment is valid, a base64 item of no byte too.
     let empty = Attachment::binary("data.parquet", &[]);
-    assert_eq!(problem(&[empty]), Some(AttachmentProblem::Empty));
+    assert_eq!(problem(&[empty]), None);
     let mut nul = Attachment::new("notes.md", "ab");
     nul.content = "a\0".to_string();
     assert_eq!(problem(&[nul]), Some(AttachmentProblem::Nul));
@@ -170,6 +171,6 @@ fn i1074_the_contract_file_describes_the_member() {
     );
     let att = &v1["components"]["schemas"]["Attachment"]["properties"];
     assert!(att.get("encoding").is_some(), "{att}");
-    assert_eq!(v1["info"]["version"], "1.90.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.90.0");
+    assert_eq!(v1["info"]["version"], "1.91.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.91.0");
 }

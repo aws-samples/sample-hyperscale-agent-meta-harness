@@ -650,6 +650,32 @@ export function resolveTestStorageRefusal(setting: string | undefined, stated: S
 }
 
 /**
+ * The EFS work tree of a test stage: `HAMH_WORK_TREE_EFS=on` makes the runtimes stack of a
+ * stage with a worker image hold one EFS file system with one access point, a mount target in each zone of the stage and the TCP 2049 rules, and the microVM worker runtime mounts
+ * the access point at `WORK_TREE_EFS_MOUNT` beside its session storage and keeps its work trees there (`AGENTD_WORKSPACE_ROOT`). A settings record keeps the word, so a deploy
+ * without it keeps the file system; an explicit `off` deletes it with every tree on it. One file system and one access point serve every session of the stage, and the engine user
+ * is the same uid in every session, so a run's engine can read and write another run's folder: `on` throws, so a synth stops, unless both the kind `test` is stated for the stage
+ * (`statedStageKind`) and the selected account entry has the role `test`. Independent of `HAMH_TEST_STORAGE_REFUSAL`. Unset, empty, blank and `off` leave every template as it was.
+ */
+export const WORK_TREE_EFS_WORDS = ["off", "on"] as const;
+export const DEFAULT_WORK_TREE_EFS = "off";
+export const WORK_TREE_EFS_MOUNT = "/mnt/durable";
+
+/** Resolves `HAMH_WORK_TREE_EFS` for a stage whose stated kind is `stated` (`statedStageKind`) in an account entry of the role `role`: whether the stage has the file system. */
+export function resolveWorkTreeEfs(setting: string | undefined, stated: StageKind | undefined, role: Target["role"]): boolean {
+  const word = trimSetting(setting ?? "").toLowerCase();
+  if (word === "" || word === "off") return false;
+  if (word !== "on") {
+    throw new Error(`HAMH_WORK_TREE_EFS="${setting}" is not one of ${WORK_TREE_EFS_WORDS.join(", ")} (unset or empty means ${DEFAULT_WORK_TREE_EFS})`);
+  }
+  if (stated !== "test" || role !== "test") {
+    throw new Error("HAMH_WORK_TREE_EFS=on is for a test stage in an account entry of the role test: one file system serves every run of the stage. "
+      + `The kind stated for this stage is ${stated ?? "none"} (HAMH_STAGE_KIND); the entry's role is ${role}`);
+  }
+  return true;
+}
+
+/**
  * The stage setting of the Instances compute type: `HAMH_COMPUTE_INSTANCES`. Off (the default), the stage has the one microVM worker runtime
  * it always had. On, the runtimes stack also creates a capacity provider (EC2 machines in the stage's own VPC) and a second worker runtime on the same image that runs on it,
  * the security stack creates the provider's operator role, and run-session may start and end sessions on that runtime. Like `HAMH_TOOLS_MODE`, the word is per deploy and
@@ -803,9 +829,11 @@ export function resolveUtilityModel(setting: string | undefined, region: string,
  * The purposes of the utility model, in the order of `UtilityPurpose::ALL` (`crates/ham-core/src/utility.rs`; `test/utility-purposes.test.ts` holds the two
  * lists equal). Each purpose has its own prompt and so its own smoke record: the top-level record of a catalog row is the run name's, and the
  * `purposes` object of the row holds the others. `prompt-help` is the suggestion of a clearer prompt before a run starts; the
- * committed row holds a record for each of the three, so a stage that sets no list serves them all.
+ * committed row holds a record for each of the three, so a stage that sets no list serves them all. `tag-synonyms` is the four search
+ * phrases of each tag of the tag explorer; it is served only where the row holds its record, which the committed row does not hold yet, so an unset
+ * list leaves it out until its smoke run is recorded, and a list without the word stops new synonyms (the route still serves the ones stored).
  */
-export const UTILITY_PURPOSE_WORDS = ["run-name", "run-tags", "prompt-help"] as const;
+export const UTILITY_PURPOSE_WORDS = ["run-name", "run-tags", "prompt-help", "tag-synonyms"] as const;
 export type UtilityPurposeWord = (typeof UTILITY_PURPOSE_WORDS)[number];
 /**
  * Issue 762: the word of risk scoring (`ham_core::utility::RISK_SCORE_KEY`). It is no purpose of `UtilityPurpose`, but a catalog row may hold its
@@ -905,6 +933,9 @@ export function resolveUtilityPurposes(setting: string | undefined, model: Resol
  *    both steps, 0 to 899 (0: no tries inside the call; 900, the function's timeout, and more are refused). Unset is 480, the repo-gateway's own default
  *    (crates/delivery/src/throttle.rs `DEFAULT_THROTTLE_WAIT_S`); the value goes to the repo-gateway function as `HAMH_DELIVERY_THROTTLE_WAIT_S` only when it
  *    differs from 480, so a stage that keeps the default has the template of the release before.
+ *  - `HAMH_SECRET_REPAIR_HISTORY` (issue 1340): what a delivery after a secret repair does with the run's commits: `keep`, the default, keeps them with each
+ *    flagged string replaced when it can; `flatten` delivers the final tree as one new commit. The value goes to the bundle-validator function as
+ *    `HAMH_SECRET_REPAIR_HISTORY` only when it is flatten (crates/delivery/src/lambda.rs `Config::from_lookup`).
  *  - `HAMH_RELEASE_LABEL_READ_MS`: how long control-api waits for the release label of the stage before it reports its compiled version,
  *    100 to 5,000 ms. Unset leaves control-api's own 500 ms; the value goes to the control-api function as `RELEASE_LABEL_READ_MS`
  *    (crates/control-api/src/version.rs `READ_TIMEOUT_VARIABLE`, `READ_TIMEOUT_MS_BOUNDS`).
@@ -931,6 +962,9 @@ export const DEFAULT_DELIVERY_WORKFLOW_FILES = "off";
 export const DELIVERY_TIMEOUT_S = 900;
 /** The default of `HAMH_DELIVERY_THROTTLE_WAIT_S` (issue 1413): the length of the one throttle measured in the stage's account and Region (issue 1395). */
 export const DEFAULT_DELIVERY_THROTTLE_WAIT_S = 480;
+/** The words of `HAMH_SECRET_REPAIR_HISTORY` (issue 1340) and its default. */
+export const SECRET_REPAIR_HISTORY_WORDS = ["keep", "flatten"] as const;
+export const DEFAULT_SECRET_REPAIR_HISTORY = "keep";
 /** The bounds of control-api's `RELEASE_LABEL_READ_MS` (`READ_TIMEOUT_MS_BOUNDS` of crates/control-api/src/version.rs). */
 export const MIN_RELEASE_LABEL_READ_MS = 100;
 export const MAX_RELEASE_LABEL_READ_MS = 5_000;
@@ -960,6 +994,8 @@ export interface StageSettingsRaw {
   deliveryWorkflowFiles?: string;
   /** `HAMH_DELIVERY_THROTTLE_WAIT_S` (issue 1413): whole seconds, 0 to 899. */
   deliveryThrottleWaitS?: string;
+  /** `HAMH_SECRET_REPAIR_HISTORY` (issue 1340): `keep` or `flatten`. */
+  secretRepairHistory?: string;
   prCheckMinutes?: string;
   prCheckCompute?: string;
   instancesTypes?: string;
@@ -986,6 +1022,8 @@ export interface StageSettings {
   deliveryWorkflowFiles?: true;
   /** Issue 1413: the seconds a push-pr call may pause for throttling; absent is the repo-gateway's own 480. */
   deliveryThrottleWaitS?: number;
+  /** Issue 1340: a delivery after a secret repair flattens the run's commits; absent is keep. */
+  secretRepairHistory?: "flatten";
   prCheck: PrCheckConfig;
   instances: Partial<Pick<InstancesConfig, "instanceTypes" | "vcpus" | "rootFreeGiB" | "workspaceGiB" | "maxLifetimeS" | "idleInstanceTimeoutS">>;
 }
@@ -1080,6 +1118,10 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
   if (wait !== undefined && !(wait >= 0 && wait < DELIVERY_TIMEOUT_S)) {
     throw new Error(`HAMH_DELIVERY_THROTTLE_WAIT_S="${raw.deliveryThrottleWaitS}" is not a whole number of seconds from 0 to ${DELIVERY_TIMEOUT_S - 1}, below the repo-gateway function's timeout of ${DELIVERY_TIMEOUT_S} seconds (unset or empty means ${DEFAULT_DELIVERY_THROTTLE_WAIT_S})`);
   }
+  const repairWord = trimSetting(raw.secretRepairHistory ?? "").toLowerCase();
+  if (repairWord !== "" && !(SECRET_REPAIR_HISTORY_WORDS as readonly string[]).includes(repairWord)) {
+    throw new Error(`HAMH_SECRET_REPAIR_HISTORY="${raw.secretRepairHistory}" is not one of ${SECRET_REPAIR_HISTORY_WORDS.join(", ")} (unset or empty means ${DEFAULT_SECRET_REPAIR_HISTORY})`);
+  }
   const types = instanceTypesOf(raw.instancesTypes);
   const root = settingNumber(raw.instancesRootFreeGiB, "HAMH_INSTANCES_ROOT_FREE_GIB", 1, MAX_INSTANCES_DISK_GIB, `a whole number of GiB from 1 to ${MAX_INSTANCES_DISK_GIB}`);
   const workspace = settingNumber(raw.instancesWorkspaceGiB, "HAMH_INSTANCES_WORKSPACE_GIB", 1, MAX_INSTANCES_DISK_GIB, `a whole number of GiB from 1 to ${MAX_INSTANCES_DISK_GIB}`);
@@ -1097,6 +1139,7 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
     ...(labelRead === undefined ? {} : { releaseLabelReadMs: labelRead }),
     ...(workflowWord === "on" ? { deliveryWorkflowFiles: true as const } : {}),
     ...(wait === undefined || wait === DEFAULT_DELIVERY_THROTTLE_WAIT_S ? {} : { deliveryThrottleWaitS: wait }),
+    ...(repairWord === "flatten" ? { secretRepairHistory: "flatten" as const } : {}),
     prCheck: { buildMinutes: minutes ?? DEFAULT_PR_CHECK_MINUTES, compute: word === "" ? DEFAULT_PR_CHECK_COMPUTE : (word as PrCheckCompute) },
     instances: {
       ...(types === undefined ? {} : { instanceTypes: types.types, vcpus: types.vcpus }),
@@ -1197,6 +1240,8 @@ export interface StageConfig {
   deliveryWorkflowFiles?: true;
   /** `HAMH_DELIVERY_THROTTLE_WAIT_S` (issue 1413): the repo-gateway function's bound of the pauses of a throttled push-pr call; absent leaves its own 480. */
   deliveryThrottleWaitS?: number;
+  /** `HAMH_SECRET_REPAIR_HISTORY` (issue 1340): the bundle-validator function's stage setting; present gives it the variable `flatten`, absent is keep. */
+  secretRepairHistory?: "flatten";
   /** The pull request check (delivery stack): its build time and ARM machine; `HAMH_PR_CHECK_MINUTES` and `HAMH_PR_CHECK_COMPUTE`. */
   prCheck: PrCheckConfig;
   worker: WorkerLifecycle;
@@ -1221,6 +1266,7 @@ export function stageConfig(stage: Stage, settings: StageSettings = resolveStage
     ...(settings.releaseLabelReadMs === undefined ? {} : { releaseLabelReadMs: settings.releaseLabelReadMs }),
     ...(settings.deliveryWorkflowFiles ? { deliveryWorkflowFiles: true as const } : {}),
     ...(settings.deliveryThrottleWaitS === undefined ? {} : { deliveryThrottleWaitS: settings.deliveryThrottleWaitS }),
+    ...(settings.secretRepairHistory ? { secretRepairHistory: "flatten" as const } : {}),
     worker: { maxLifetimeS: 28_800, idleTimeoutS: 1_800 },
     instances: {
       instanceTypes: [...DEFAULT_INSTANCE_TYPES], vcpus: 16, rootFreeGiB: 100, workspaceGiB: 150, volumeName: "workspace", mountPath: "/mnt/workspace",

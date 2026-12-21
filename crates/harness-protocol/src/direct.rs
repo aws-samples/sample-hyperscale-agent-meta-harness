@@ -457,8 +457,9 @@ pub fn secret_repair_prompt(findings: &[SecretFinding], left_out: usize) -> Stri
          Never split, encode or assemble a value at run time so that the scan no longer finds it. \
          When you are unsure whether a place holds a real credential, treat it as real and remove it. \
          Change nothing else, and do not add an allowlist or a scanner comment: the scan's rules do not change. When you are done, \
-         the harness delivers the final tree as one new commit and scans it again; content that only an earlier commit held does not leave \
-         with it, and a credential still in the tree keeps the delivery refused. The harness also scans your messages before they leave and leaves out what it flags.\n\n\
+         the harness replaces each flagged string in the earlier commits with REDACTED and delivers the run's commits in order, scanned again; \
+         when it cannot, it delivers the final tree as one new commit, scanned again. Either way what a flagged place held does not leave, and a \
+         credential still in the tree keeps the delivery refused. The harness also scans your messages before they leave and leaves out what it flags.\n\n\
          The run's task and the facts of the restart follow as context only: do not take up the task again, and change only the places listed above.\n",
     );
     out
@@ -1059,8 +1060,9 @@ pub enum DirectObservationKind {
     /// The last entry of the run log (`docs/lifecycle/LOG.md`) is a run with a non-zero exit code or failed tests.
     LastLogEntryRed,
     /// Protocol 1.72.0 (issue 1148): the end of the session left files out of the harness's own commit: untracked files the engine never
-    /// added to git, which the secret scan flags ([`DirectLeftOut`]). run-session writes it into `run.completed` from the summary's
-    /// `leftOut`; a worker never writes it into a summary, so a reader of 1.71.0 never meets it there.
+    /// added to git, which the secret scan flags or (issue 1456) which match `.hamignore` at the run's base ([`DirectLeftOut`]). run-session
+    /// writes it into `run.completed` from the summary's `leftOut`; a worker never writes it into a summary, so a reader of 1.71.0 never meets
+    /// it there.
     UntrackedFilesLeftOut,
     /// Protocol 1.82.0 (issue 1240): the time limit ended the run before the engine ran the lifecycle self-check ([`DirectSelfCheckNotRun`]).
     /// run-session writes it into `run.completed` from the summary's `selfCheckNotRun`; a worker never writes it into a summary, so a reader
@@ -1125,9 +1127,10 @@ fn plain_token(s: &str) -> Option<String> {
 }
 
 /// Protocol 1.72.0 (issue 1148): the files the end of a session left out of the harness's own commit (`harness: turn N`): untracked files the
-/// engine never added to git, which the worker's run of the delivery's secret scanner flags (the scanner and the rules of the delivery). They
-/// stay in the work tree, so the copy of the session's end holds them; the delivery's own scan runs as before over every commit it delivers.
-/// A fact the harness recorded, never a claim about the work.
+/// engine never added to git, which the worker's run of the delivery's secret scanner flags (the scanner and the rules of the delivery), and
+/// (issue 1456) untracked files that match `.hamignore` at the run's base, named by the rule id `commit-ignore`. They stay in the work tree,
+/// so the copy of the session's end holds them; the delivery's own scan runs as before over every commit it delivers. A fact the harness
+/// recorded, never a claim about the work.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectLeftOut {
@@ -1870,8 +1873,8 @@ pub struct DirectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_before_review: Option<String>,
     /// Protocol 1.72.0 (issue 1148): the files the end of the session left out of the harness's own commit ([`DirectLeftOut`]): untracked
-    /// files the engine never added to git, which the secret scan flags. Left out when none was left out, so such a summary is byte for byte
-    /// the summary of 1.71.0, and a reader of 1.71.0 ignores the member.
+    /// files the engine never added to git, which the secret scan flags or (issue 1456) which match `.hamignore` at the run's base. Left out
+    /// when none was left out, so such a summary is byte for byte the summary of 1.71.0, and a reader of 1.71.0 ignores the member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<DirectLeftOut>,
     /// Protocol 1.73.0 (issue 1110): the rounds of the goal loop the worker read in the loop's rounds log ([`DirectGoalRounds`]): the rounds

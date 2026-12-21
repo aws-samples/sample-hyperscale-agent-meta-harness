@@ -400,8 +400,13 @@ pub fn effective(cfg: &Config, env: Env<'_>, key: Key) -> Effective {
                 )
             }),
             Key::DefaultModel => var.as_ref().map(|v| {
-                let shown = ham_core::models::resolve_given(builtin(), v)
-                    .map_or_else(|_| v.clone(), |r| r.model.id.clone());
+                // Issue 518: `latest` is shown as the word; it names no model of its own.
+                let shown = if ham_core::models::is_latest(v) {
+                    ham_core::models::LATEST.to_string()
+                } else {
+                    ham_core::models::resolve_given(builtin(), v)
+                        .map_or_else(|_| v.clone(), |r| r.model.id.clone())
+                };
                 (shown, Origin::Env(answered_by(env, row.env)))
             }),
             _ => var

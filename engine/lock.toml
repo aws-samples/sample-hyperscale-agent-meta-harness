@@ -6,16 +6,17 @@
 schema = "1"
 
 [cline]
-# The series is cli-v3.0.71 with 18 patches (tag, commit and tree below follow engine/cline/lock.toml); the binary
-# below is the promoted linux-arm64 build of exactly that tree (engine/cline/AGENTS.md, "Promoting a series").
+# The series is cli-v3.0.71 with 19 patches (tag, commit and tree below follow engine/cline/lock.toml); the binary
+# below is the promoted linux-arm64 build of the first 18 patches (tree c6151fe14536), until patch 0019 is built and
+# promoted (engine/cline/AGENTS.md, "Promoting a series").
 tag = "cli-v3.0.71"
 commit = "1a5c3f84e0933268a9dba14a55a6383a6578414d"
-tree = "8122a9c38fd7d3c63e6457c90267ae027e44a113"
+tree = "ab6fa72d7368e247c1ba0d6e59e96384fd347cab"
 seriesLock = "engine/cline/lock.toml"
 target = "linux-arm64"
 binarySha256 = "4f11152fefdd6bc3ad8ba2d581c3d7aab0e8133dcf896947323dcd73a88d9613"
 artifact = "s3://cah-live-harness-700000000011/engine/cline/4f11152fefdd6bc3ad8ba2d581c3d7aab0e8133dcf896947323dcd73a88d9613/cline"
-# FORK-BUILD PASS series=18 tree=8122a9c38fd7 bin=4f11152fefdd telemetry=off leaks=0
+# FORK-BUILD PASS series=18 tree=c6151fe14536 bin=4f11152fefdd telemetry=off leaks=0
 builtBy = "CodeBuild ARM build of the pinned source"
 
 [opencode]

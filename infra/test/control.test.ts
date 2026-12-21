@@ -148,14 +148,16 @@ describe("control stack", () => {
     expect(text).toContain("kms:EncryptionContextKeys");
   });
 
-  // i479: the worker-api role's DynamoDB actions, exactly. BatchWriteItem can put and delete items in a batch; worker-api's
-  // code uses it only to store the run's events (crates/worker-api/src/aws.rs, `put_events`). infra/AGENTS.md states the same list in the
-  // sentence "worker-api's table actions are ...": a new action fails here until the role and that sentence agree.
-  test("i479: the worker-api role holds exactly GetItem, UpdateItem, BatchWriteItem and Query on the table", () => {
+  // i479: the worker-api role's DynamoDB actions, exactly. Issue 309: worker-api's code stores the run's events through the
+  // shard's append point, a TransactWriteItems whose puts IAM authorizes as PutItem, on the event partitions only (the EventAppend
+  // statement, infra/test/i309-event-seq.test.ts); BatchWriteItem, which can put and delete items in a batch, stays for this release
+  // because a worker-api of the earlier release stores events with it until the deploy replaces it. infra/AGENTS.md states the same list
+  // in the sentence "worker-api's table actions are ...": a new action fails here until the role and that sentence agree.
+  test("i479: the worker-api role holds exactly GetItem, UpdateItem, BatchWriteItem, Query and PutItem on the table", () => {
     const roles = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any);
     const stmts = roles.find((r) => r.RoleName === "hamh-direct-worker-api").Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     const dynamo = stmts.flatMap((s: any) => [s.Action].flat()).filter((a: string) => a.startsWith("dynamodb:")).sort();
-    expect(dynamo).toEqual(["dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem"]);
+    expect(dynamo).toEqual(["dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"]);
     const listOf = (text: string) => {
       const m = /worker-api's table actions are ([A-Za-z:`, ]+)\./.exec(text);
       return m === null ? null : m[1].split(/,? and |, /).map((a) => `dynamodb:${a.replace(/`/g, "").replace(/^dynamodb:/, "")}`).sort();
@@ -173,10 +175,11 @@ describe("control stack", () => {
   });
 
   // Message control. The ledger writes with UpdateItem (worker-api, run-session) and PutItem (control-api creates a
-  // message and the owner's counter). worker-api's role has no PutItem and no DeleteItem statement; its BatchWriteItem (the i479 case
-  // above) can put and delete items in a batch, and the code uses it only to store the run's events. What keeps the agent's side from
-  // making a message is that no worker-api route creates a message item, which this case cannot see: it checks the statements only.
-  test("message control: worker-api has no PutItem or DeleteItem statement, control-api writes messages only where it must", () => {
+  // message and the owner's counter). worker-api's role has PutItem on the event partitions only
+  // and no DeleteItem statement; its BatchWriteItem (the i479 case above) can put and delete items in a batch, and the code of the
+  // earlier release uses it only to store the run's events. What keeps the agent's side from making a message is that no worker-api
+  // route creates a message item, which this case cannot see: it checks the statements only.
+  test("message control: worker-api has PutItem on the event partitions only and no DeleteItem statement, control-api writes messages only where it must", () => {
     const roles = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any);
     const statements = (name: string) =>
       roles.find((r) => r.RoleName === name).Policies.flatMap((p: any) => p.PolicyDocument.Statement);
@@ -184,9 +187,14 @@ describe("control stack", () => {
     const worker = statements("hamh-direct-worker-api");
     const workerActions = worker.flatMap(actions);
     for (const a of ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Query"]) expect(workerActions, a).toContain(a);
-    // PutItem makes an item and DeleteItem removes one. worker-api needs neither: the first write of the control item is
-    // an UpdateItem guarded by attribute_not_exists(PK).
-    expect(workerActions).not.toContain("dynamodb:PutItem");
+    // PutItem makes an item and DeleteItem removes one. worker-api needs PutItem only for the events and DeleteItem not at
+    // all: the first write of the control item is an UpdateItem guarded by attribute_not_exists(PK).
+    const workerPuts = worker.filter((s: any) => actions(s).includes("dynamodb:PutItem"));
+    expect(workerPuts.map((s: any) => s.Sid)).toEqual(["EventAppend"]);
+    for (const s of workerPuts) {
+      expect(actions(s)).toEqual(["dynamodb:PutItem"]);
+      expect(s.Condition).toEqual({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["EVT#*"] } });
+    }
     expect(workerActions).not.toContain("dynamodb:DeleteItem");
     const control = statements("hamh-direct-control-api");
     const writes = (action: string) => control.filter((s: any) => actions(s).includes(action));
@@ -198,7 +206,8 @@ describe("control stack", () => {
       const keys: string[] = s.Condition?.["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"] ?? [];
       expect(keys.length, s.Sid).toBeGreaterThan(0);
       // OWNER# is the run index; the messages need only RUN#. QUEUE# is the stage's queue of starts during an update, one item.
-      for (const k of keys) expect(["RUN#", "OWNER#", "REPOALLOW#", "HEALTH#", "QUEUE#"].some((p) => k.startsWith(p)), `${s.Sid}: ${k}`).toBe(true);
+      // EVT# is the shard head of the events' append point.
+      for (const k of keys) expect(["RUN#", "OWNER#", "REPOALLOW#", "HEALTH#", "QUEUE#", "EVT#"].some((p) => k.startsWith(p)), `${s.Sid}: ${k}`).toBe(true);
     }
     for (const s of writes("dynamodb:DeleteItem")) {
       expect(s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], s.Sid).toEqual(["REPOALLOW#*"]);
@@ -661,7 +670,7 @@ describe("control stack", () => {
       .find((r) => r.RoleName === "hamh-direct-control-api");
     const stmts = role.Policies.flatMap((p: any) => p.PolicyDocument.Statement);
     expect(stmts.map((x: any) => x.Sid).sort()).toEqual([
-      "AssumeDownloadSigner", "BaseRefThroughRepoGateway", "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "EndPause", "FailedStageText", "HarnessTable", "HelpPromptThroughRunSession", "ImageProtocols", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OperatorRunList", "OwnLogs",
+      "AssumeDownloadSigner", "BaseRefThroughRepoGateway", "CancelRun", "DataKeyThroughDynamoDbAndS3", "DeployLockParameter", "DeploymentParameters", "EndPause", "EventHead", "FailedStageText", "HarnessTable", "HelpPromptThroughRunSession", "ImageProtocols", "InstancesRuntimeArnParameter", "ListDeliveredHead", "ListRunUploads", "ListSnapshot", "ListTranscriptPrefix", "OperatorRunList", "OwnLogs",
       "PresignArtifacts", "ReadModelQuotas", "ReadQuotaUse", "ReadRunRequests", "ReadSessionQuotas", "ReadTranscriptChunks", "RepositoryAllowlist", "RouteHealthRead", "RouteHealthReset", "RunControl", "RunIndex", "RunRequests",
       "RunsByOwner", "SnapshotDownload", "StartRun", "TagRunUploads", "Tracing", "UpdateQueue", "UploadRunFiles", "VerifyRouteLadder",
     ]);

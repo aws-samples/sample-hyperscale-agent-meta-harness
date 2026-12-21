@@ -19,6 +19,8 @@ Nothing here resolves a branch or a tag to a newer commit except `update`; a fet
 with an isolated environment (no system or global config, no hooks, no prompts, no filters or end-of-line conversion; blobs are read with
 `git cat-file`). A download is verified before it is read, and an archive member is read by name, never extracted by a pattern.
 
+The variable is not read under the test hook ENGINE_FETCH_ALLOW_LOCAL=1; unset or empty keeps the download.
+
 Exit codes (one table, tested): 0 ok; 2 usage; 3 transport (the host, the reference or the object is not reachable); 4 moved (a tag or a commit is
 not what the file pins); 5 hash (a blob, a file, an archive, a patch or a tree differs from its pin); 6 output (a built file differs from the plugin
 lock, or an extra file is present); 7 lint (a source file or a cross-file agreement is wrong); 8 rebase (the patch series no longer applies, or a patched
@@ -253,13 +255,16 @@ class Fetcher:
     """The adapters. `registry` maps source names to Source (an [[inputs]] table names another source); `root` is the repository root."""
 
     def __init__(self, root: Path, registry: Dict[str, es.Source], allow_local: bool = False, git_bin: str = "git",
-                 opener: Optional[Callable[..., Any]] = None, sleep: Callable[[float], None] = time.sleep, log: Callable[[str], None] = print):
+                 opener: Optional[Callable[..., Any]] = None, sleep: Callable[[float], None] = time.sleep, log: Callable[[str], None] = print,
+                 upstream_cache: Optional[Path] = None):
         self.root = Path(root)
         self.registry = registry
         self.allow_local = allow_local
         self.git_bin = git_bin
         self.opener = opener
         self.sleep = sleep
+        # Issue 1452: the folder of the upstream copy (HAMH_UPSTREAM_CACHE); a release asset is then read from it and never downloaded.
+        self.upstream_cache = Path(upstream_cache) if upstream_cache is not None else None
         self.log = log
 
     # ---- helpers ----------------------------------------------------------------------------
@@ -421,6 +426,23 @@ class Fetcher:
 
     # ---- release-asset ----------------------------------------------------------------------
 
+    def asset_from_copy(self, a: Dict[str, Any], archive: Path) -> int:
+        """Issue 1452: the asset from the upstream copy, `<upstream_cache>/assets/<sha256>/<last segment of the URL>`, checked against the same
+        SHA-256 as a download. A missing copy is a transport error that names it and the fill command; no URL is tried."""
+        assert self.upstream_cache is not None
+        name = str(a["url"]).rsplit("/", 1)[-1]
+        copy = self.upstream_cache / "assets" / str(a["sha256"]) / name
+        if not copy.is_file():
+            raise FetchError(TRANSPORT, "no upstream copy %s of %s; fill it with scripts/fleet/fill-upstream-cache.sh" % (copy, name))
+        got = sha256_file(copy)
+        if got != a["sha256"]:
+            raise FetchError(HASH, "sha256 of the upstream copy %s is %s, the source file pins %s" % (copy, got, a["sha256"]))
+        shutil.copyfile(str(copy), str(archive))
+        if sha256_file(archive) != a["sha256"]:
+            archive.unlink()
+            raise FetchError(HASH, "the upstream copy %s changed while it was read" % copy)
+        return archive.stat().st_size
+
     def release_asset(self, src: es.Source, dest: Path, platform: Optional[str] = None) -> Dict[str, Any]:
         plat = platform or platform_default()
         a = src.asset(plat)
@@ -428,7 +450,10 @@ class Fetcher:
             raise FetchError(LINT, "%s has no asset for platform %s" % (src.name, plat))
         with staged(dest) as out, self.scratch() as home:
             archive = home / "asset"
-            size = download(a["url"], archive, a["sha256"], allow_local=self.allow_local, opener=self.opener, sleep=self.sleep)
+            if self.upstream_cache is not None:
+                size = self.asset_from_copy(a, archive)
+            else:
+                size = download(a["url"], archive, a["sha256"], allow_local=self.allow_local, opener=self.opener, sleep=self.sleep)
             if "member" in a:
                 data, executable = member_bytes(archive, a["member"])
                 got = sha256_bytes(data)
@@ -765,13 +790,25 @@ def build_parser() -> argparse.ArgumentParser:
 COMMANDS = {"list": cmd_list, "fetch": cmd_fetch, "build": cmd_build, "verify": cmd_verify, "update": cmd_update, "check": cmd_check}
 
 
+def upstream_cache_from_env() -> Optional[Path]:
+    """Issue 1452: HAMH_UPSTREAM_CACHE, the folder of the upstream copy a CI round fills; unset or empty is None (the downloads of today). A value
+    that is not an absolute path to a folder is a usage error. main() does not read it under the test hook ENGINE_FETCH_ALLOW_LOCAL=1."""
+    value = os.environ.get("HAMH_UPSTREAM_CACHE", "")
+    if not value:
+        return None
+    path = Path(value)
+    if not path.is_absolute() or not path.is_dir():
+        raise FetchError(USAGE, "HAMH_UPSTREAM_CACHE must be an absolute path to a folder (got %r)" % value[:200])
+    return path
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     root = Path(args.root).resolve()
     allow_local = os.environ.get("ENGINE_FETCH_ALLOW_LOCAL") == "1"
     try:
         registry = load_registry(root, Path(args.sources) if args.sources else None, allow_local)
-        fetcher = Fetcher(root, registry, allow_local=allow_local, log=say)
+        fetcher = Fetcher(root, registry, allow_local=allow_local, log=say, upstream_cache=None if allow_local else upstream_cache_from_env())
         return COMMANDS[args.cmd](args, root, registry, fetcher)
     except FetchError as e:
         print("ENGINE-FETCH FAIL %s: %s" % (CLASS.get(e.code, str(e.code)), e.message), file=sys.stderr)

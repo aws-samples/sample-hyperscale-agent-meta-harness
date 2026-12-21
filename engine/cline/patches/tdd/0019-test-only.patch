@@ -1,0 +1,644 @@
+From fbe772dd9bca9a8110dd123fb78a9eaddf132448 Mon Sep 17 00:00:00 2001
+From: cline-fork-rebase <cline-fork-rebase@localhost>
+Date: Fri, 18 Dec 2026 12:00:00 +0000
+X-Harness-Test-Only: commit=fbe772dd9bca9a8110dd123fb78a9eaddf132448 parent=77f1ec060d2f78185ebcc37b2ce5564f5da2e550 tree=89d7636b86acd148525f0f8bcb8c3882e53482e0
+Subject: [PATCH] test(core): ripgrep search results keep the matching line
+
+Test files only: the failing tests of the fork patch that keeps the matching line, marked >, in each ripgrep result of search_codebase, with its own file's context. search.ripgrep.test.ts is upstream's (cline/cline pull request 14748, commit bafff4a3d17a); search.ripgrep.edge.test.ts adds the recorded rg events of the generated tree, an eight-file comparison with the fallback scan and the edge cases. Without the patch they fail.
+---
+ .../executors/search.ripgrep.edge.test.ts     | 439 ++++++++++++++++++
+ .../tools/executors/search.ripgrep.test.ts    | 176 +++++++
+ 2 files changed, 615 insertions(+)
+ create mode 100644 sdk/packages/core/src/extensions/tools/executors/search.ripgrep.edge.test.ts
+ create mode 100644 sdk/packages/core/src/extensions/tools/executors/search.ripgrep.test.ts
+
+diff --git a/sdk/packages/core/src/extensions/tools/executors/search.ripgrep.edge.test.ts b/sdk/packages/core/src/extensions/tools/executors/search.ripgrep.edge.test.ts
+new file mode 100644
+index 0000000..fe111d8
+--- /dev/null
++++ b/sdk/packages/core/src/extensions/tools/executors/search.ripgrep.edge.test.ts
+@@ -0,0 +1,439 @@
++import { EventEmitter } from "node:events";
++import * as fs from "node:fs/promises";
++import * as os from "node:os";
++import * as path from "node:path";
++import type { AgentToolContext } from "@cline/shared";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { MAX_LINE_CHARS } from "./output-limits";
++
++// Edge cases of the ripgrep result formatter: every result keeps its own
++// matching line, marked ">", inside its own file's context window, the same
++// block the fallback scan prints for the same file.
++
++const { spawn, getFileIndex } = vi.hoisted(() => ({
++	spawn: vi.fn(),
++	getFileIndex: vi.fn(),
++}));
++
++vi.mock("node:child_process", () => ({ spawn }));
++vi.mock("../../../services/workspace", () => ({ getFileIndex }));
++
++const ctx: AgentToolContext = {
++	agentId: "agent-1",
++	conversationId: "conv-1",
++	iteration: 1,
++};
++
++// The stdout of `rg --json --context=2 --max-count=1 -i ZEBRA_NEEDLE_7`
++// (ripgrep 14.1.1) in a generated tree of 10,000 files, byte for byte.
++const RECORDED_NEEDLE_7 = String.raw`{"type":"begin","data":{"path":{"text":"src/pkg79/mod014_01479.py"}}}
++{"type":"context","data":{"path":{"text":"src/pkg79/mod014_01479.py"},"lines":{"text":"class SchemaSchema:  # format wrapper\n"},"line_number":57,"absolute_offset":2421,"submatches":[]}}
++{"type":"context","data":{"path":{"text":"src/pkg79/mod014_01479.py"},"lines":{"text":"    return {'project': 280, 'loader': 'gather'}\n"},"line_number":58,"absolute_offset":2459,"submatches":[]}}
++{"type":"match","data":{"path":{"text":"src/pkg79/mod014_01479.py"},"lines":{"text":"MARKER = 'ZEBRA_NEEDLE_7'\n"},"line_number":59,"absolute_offset":2507,"submatches":[{"match":{"text":"ZEBRA_NEEDLE_7"},"start":10,"end":24}]}}
++{"type":"context","data":{"path":{"text":"src/pkg79/mod014_01479.py"},"lines":{"text":"    return {'prepend': 334, 'append': 'verify'}\n"},"line_number":60,"absolute_offset":2533,"submatches":[]}}
++{"type":"context","data":{"path":{"text":"src/pkg79/mod014_01479.py"},"lines":{"text":"class VerifyCollect:  # queue wrapper\n"},"line_number":61,"absolute_offset":2581,"submatches":[]}}
++{"type":"end","data":{"path":{"text":"src/pkg79/mod014_01479.py"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":33508,"human":"0.000034s"},"searches":1,"searches_with_match":1,"bytes_searched":0,"bytes_printed":1066,"matched_lines":1,"matches":1}}}
++{"data":{"elapsed_total":{"human":"0.013980s","nanos":13979515,"secs":0},"stats":{"bytes_printed":1066,"bytes_searched":0,"elapsed":{"human":"0.000034s","nanos":33508,"secs":0},"matched_lines":1,"matches":1,"searches":1,"searches_with_match":1}},"type":"summary"}
++`;
++
++const NEEDLE_7_BLOCK = [
++	"src/pkg79/mod014_01479.py:59:11",
++	"  57: class SchemaSchema:  # format wrapper",
++	"  58:     return {'project': 280, 'loader': 'gather'}",
++	"> 59: MARKER = 'ZEBRA_NEEDLE_7'",
++	"  60:     return {'prepend': 334, 'append': 'verify'}",
++	"  61: class VerifyCollect:  # queue wrapper",
++].join("\n");
++
++type RgEvent = { type: string; data: Record<string, unknown> };
++
++function fakeChild() {
++	const child = Object.assign(new EventEmitter(), {
++		stdout: new EventEmitter(),
++		stderr: new EventEmitter(),
++		killed: false,
++		kill: vi.fn(() => {
++			child.killed = true;
++			return true;
++		}),
++	});
++	return child;
++}
++
++// rg answers `--version` and then prints `stdout` for the search, in the
++// given chunks (end offsets), and exits 0.
++function mockRipgrep(stdout: string, chunkEnds: number[] = []) {
++	spawn.mockImplementation((_command: string, args: string[]) => {
++		const child = fakeChild();
++		queueMicrotask(() => {
++			if (args.includes("--json")) {
++				let at = 0;
++				for (const end of [...chunkEnds, stdout.length]) {
++					child.stdout.emit("data", stdout.slice(at, end));
++					at = end;
++				}
++			}
++			child.emit("close", 0);
++		});
++		return child;
++	});
++}
++
++// No rg on the PATH: every spawn fails, so the executor scans by itself.
++function mockNoRipgrep() {
++	spawn.mockImplementation(() => {
++		const child = fakeChild();
++		queueMicrotask(() => {
++			child.emit(
++				"error",
++				Object.assign(new Error("spawn rg ENOENT"), { code: "ENOENT" }),
++			);
++		});
++		return child;
++	});
++}
++
++// A fresh module per executor: the module caches whether rg is available.
++async function loadSearch() {
++	vi.resetModules();
++	return (await import("./search")).createSearchExecutor;
++}
++
++function expectRipgrepPath(contextLines: number, query: string) {
++	expect(spawn).toHaveBeenCalledWith(
++		"rg",
++		["--json", `--context=${contextLines}`, "--max-count=1", "-i", query],
++		expect.anything(),
++	);
++	expect(getFileIndex).not.toHaveBeenCalled();
++}
++
++function expectFallbackPath() {
++	for (const call of spawn.mock.calls) {
++		expect(call[1]).not.toContain("--json");
++	}
++	expect(getFileIndex).toHaveBeenCalled();
++}
++
++function splitKeepEnds(content: string): string[] {
++	return content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
++}
++
++// What `rg --json --context=N --max-count=1` prints for files with one
++// matching line each: begin, leading context, the match, trailing context,
++// end per file, then the summary.
++function rgJson(
++	files: Array<[string, string]>,
++	pattern: RegExp,
++	contextLines: number,
++): string {
++	const events: RgEvent[] = [];
++	for (const [file, content] of files) {
++		const lines = splitKeepEnds(content);
++		const hit = lines.findIndex((line) => pattern.test(line));
++		if (hit < 0) continue;
++		const filePath = { text: file };
++		events.push({ type: "begin", data: { path: filePath } });
++		const first = Math.max(0, hit - contextLines);
++		const last = Math.min(lines.length - 1, hit + contextLines);
++		for (let index = first; index <= last; index++) {
++			const text = lines[index] ?? "";
++			const found = index === hit ? pattern.exec(text) : null;
++			events.push({
++				type: index === hit ? "match" : "context",
++				data: {
++					path: filePath,
++					lines: { text },
++					line_number: index + 1,
++					submatches: found
++						? [
++								{
++									match: { text: found[0] },
++									start: found.index,
++									end: found.index + found[0].length,
++								},
++							]
++						: [],
++				},
++			});
++		}
++		events.push({ type: "end", data: { path: filePath } });
++	}
++	events.push({ type: "summary", data: {} });
++	return `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
++}
++
++// The result blocks after the header, one per match, keyed "file:line:col".
++function resultBlocks(result: string): string[] {
++	return result
++		.split("\n\n")
++		.slice(1)
++		.map((block) => block.replace(/\n$/, ""))
++		.filter((block) => /^\S+:\d+:\d+(\n|$)/.test(block))
++		.sort();
++}
++
++// Every block shows ordered lines around its match with exactly one ">" line,
++// the line its header names.
++function expectOneMarkedLine(block: string) {
++	const [header, ...shown] = block.split("\n");
++	const line = Number(header?.split(":")[1]);
++	const marked = shown.filter((entry) => entry.startsWith(">"));
++	expect(marked).toEqual([expect.stringMatching(new RegExp(`^> ${line}: `))]);
++	const numbers = shown.map((entry) => Number(entry.slice(2).split(":")[0]));
++	numbers.forEach((value, index) => {
++		if (index > 0) expect(value).toBe((numbers[index - 1] ?? 0) + 1);
++	});
++	expect(numbers).toContain(line);
++}
++
++let tree: string | undefined;
++
++async function writeTree(files: Array<[string, string]>): Promise<string> {
++	tree = await fs.mkdtemp(path.join(os.tmpdir(), "search-rg-edge-"));
++	for (const [file, content] of files) {
++		const target = path.join(tree, file);
++		await fs.mkdir(path.dirname(target), { recursive: true });
++		await fs.writeFile(target, content);
++	}
++	return tree;
++}
++
++function filler(seed: number, count: number): string[] {
++	const words = ["alpha", "router", "parser", "buffer", "stream", "worker"];
++	return Array.from(
++		{ length: count },
++		(_, index) =>
++			`    ${words[(seed + index) % words.length]} = value_${seed}_${index}`,
++	);
++}
++
++describe("createSearchExecutor ripgrep results keep the matching line", () => {
++	beforeEach(() => {
++		spawn.mockReset();
++		getFileIndex.mockReset();
++		getFileIndex.mockRejectedValue(new Error("Unexpected fallback scan"));
++	});
++
++	afterEach(async () => {
++		if (tree) await fs.rm(tree, { recursive: true, force: true });
++		tree = undefined;
++	});
++
++	it("shows the matching line of the recorded rg events, as the fallback scan does", async () => {
++		mockRipgrep(RECORDED_NEEDLE_7);
++		const search = await loadSearch();
++		const result = await search()("ZEBRA_NEEDLE_7", "/workspace", ctx);
++		expectRipgrepPath(2, "ZEBRA_NEEDLE_7");
++		expect(result).toBe(
++			`Found 1 result for pattern: ZEBRA_NEEDLE_7\n\n${NEEDLE_7_BLOCK}\n`,
++		);
++
++		// The same lines on disk, scanned without rg, give the same block.
++		const recorded = RECORDED_NEEDLE_7.trim()
++			.split("\n")
++			.map((line) => JSON.parse(line) as RgEvent)
++			.filter((event) => event.type === "match" || event.type === "context")
++			.map(
++				(event) =>
++					(event.data as { lines: { text: string } }).lines.text.replace(
++						/\n$/,
++						"",
++					),
++			);
++		const lines = [...filler(7, 56), ...recorded, ...filler(8, 20)];
++		const file = "src/pkg79/mod014_01479.py";
++		const root = await writeTree([[file, `${lines.join("\n")}\n`]]);
++		spawn.mockReset();
++		mockNoRipgrep();
++		getFileIndex.mockReset();
++		getFileIndex.mockResolvedValue([file]);
++		const scan = await (await loadSearch())()("ZEBRA_NEEDLE_7", root, ctx);
++		expectFallbackPath();
++		expect(resultBlocks(scan)).toEqual([NEEDLE_7_BLOCK]);
++	});
++
++	it("gives every result of an eight-file tree its matching line, the blocks of the fallback scan", async () => {
++		const positions = [1, 2, 5, 11, 17, 23, 27, 28];
++		const files: Array<[string, string]> = positions.map((at, k) => {
++			const lines = filler(k, 30);
++			lines.splice(at - 1, 1, `MARKER = 'ZEBRA_NEEDLE_${k}'`);
++			return [
++				`src/pkg0${k}/mod00${k}_0000${k}.py`,
++				`${lines.join("\n")}\n`,
++			] as [string, string];
++		});
++		mockRipgrep(rgJson(files, /zebra_needle/i, 2));
++		const rgResult = await (await loadSearch())()(
++			"zebra_needle",
++			"/workspace",
++			ctx,
++		);
++		expectRipgrepPath(2, "zebra_needle");
++		expect(rgResult).toContain("Found 8 results for pattern: zebra_needle");
++		positions.forEach((at, k) => {
++			expect(rgResult).toContain(`\n> ${at}: MARKER = 'ZEBRA_NEEDLE_${k}'\n`);
++		});
++		const rgBlocks = resultBlocks(rgResult);
++		expect(rgBlocks).toHaveLength(8);
++		for (const block of rgBlocks) {
++			expectOneMarkedLine(block);
++			expect(block).toMatch(/\n> \d+: MARKER = 'ZEBRA_NEEDLE_\d'/);
++		}
++
++		const root = await writeTree(files);
++		spawn.mockReset();
++		mockNoRipgrep();
++		getFileIndex.mockReset();
++		getFileIndex.mockResolvedValue(files.map(([file]) => file));
++		const scan = await (await loadSearch())()("zebra_needle", root, ctx);
++		expectFallbackPath();
++		expect(scan).toContain("Found 8 results for pattern: zebra_needle");
++		expect(rgBlocks).toEqual(resultBlocks(scan));
++	});
++
++	it("keeps a match on the first line and on a last line with no final newline", async () => {
++		const files: Array<[string, string]> = [
++			["first.txt", "needle top\nb\nc\nd\n"],
++			["last.txt", "a\nb\nc\nneedle bottom"],
++		];
++		mockRipgrep(rgJson(files, /needle/i, 2));
++		const result = await (await loadSearch())()("needle", "/workspace", ctx);
++		expectRipgrepPath(2, "needle");
++		expect(result).toBe(
++			[
++				"Found 2 results for pattern: needle",
++				"",
++				"first.txt:1:1",
++				"> 1: needle top",
++				"  2: b",
++				"  3: c",
++				"",
++				"last.txt:4:1",
++				"  2: b",
++				"  3: c",
++				"> 4: needle bottom",
++				"",
++			].join("\n"),
++		);
++	});
++
++	it("gives adjacent matches with overlapping windows each their own window and one > line", async () => {
++		const filePath = { text: "alpha.txt" };
++		const events: RgEvent[] = [
++			{ type: "begin", data: { path: filePath } },
++			...["a\n", "needle one\n", "needle two\n", "d\n", "e\n"].map(
++				(text, index) => ({
++					type: text.startsWith("needle") ? "match" : "context",
++					data: {
++						path: filePath,
++						lines: { text },
++						line_number: index + 1,
++						submatches: text.startsWith("needle")
++							? [{ match: { text: "needle" }, start: 0, end: 6 }]
++							: [],
++					},
++				}),
++			),
++			{ type: "end", data: { path: filePath } },
++		];
++		mockRipgrep(`${events.map((event) => JSON.stringify(event)).join("\n")}\n`);
++		const result = await (await loadSearch())()("needle", "/workspace", ctx);
++		expectRipgrepPath(2, "needle");
++		const blocks = resultBlocks(result);
++		expect(blocks).toEqual([
++			"alpha.txt:2:1\n  1: a\n> 2: needle one\n  3: needle two\n  4: d",
++			"alpha.txt:3:1\n  1: a\n  2: needle one\n> 3: needle two\n  4: d\n  5: e",
++		]);
++		blocks.forEach(expectOneMarkedLine);
++	});
++
++	it("keeps each file's own lines when two files match at the same line numbers", async () => {
++		const files: Array<[string, string]> = ["ALPHA", "BETA"].map((name) => [
++			`${name.toLowerCase()}.py`,
++			[1, 2, 3, 4, 5]
++				.map((n) => (n === 3 ? `${name} needle` : `${name}-SENTINEL-${n}`))
++				.join("\n")
++				.concat("\n"),
++		] as [string, string]);
++		mockRipgrep(rgJson(files, /needle/i, 2));
++		const result = await (await loadSearch())()("needle", "/workspace", ctx);
++		expectRipgrepPath(2, "needle");
++		expect(resultBlocks(result)).toEqual([
++			"alpha.py:3:7\n  1: ALPHA-SENTINEL-1\n  2: ALPHA-SENTINEL-2\n> 3: ALPHA needle\n  4: ALPHA-SENTINEL-4\n  5: ALPHA-SENTINEL-5",
++			"beta.py:3:6\n  1: BETA-SENTINEL-1\n  2: BETA-SENTINEL-2\n> 3: BETA needle\n  4: BETA-SENTINEL-4\n  5: BETA-SENTINEL-5",
++		]);
++	});
++
++	it("keeps the first result's trailing context and no second result at maxResults 1", async () => {
++		const files: Array<[string, string]> = ["alpha", "beta"].map((name) => [
++			`${name}.py`,
++			`${name} 1\n${name} 2\n${name} needle\n${name} 4\n${name} 5\n`,
++		] as [string, string]);
++		mockRipgrep(rgJson(files, /needle/i, 2));
++		const result = await (await loadSearch())({ maxResults: 1 })(
++			"needle",
++			"/workspace",
++			ctx,
++		);
++		expectRipgrepPath(2, "needle");
++		expect(resultBlocks(result)).toEqual([
++			"alpha.py:3:7\n  1: alpha 1\n  2: alpha 2\n> 3: alpha needle\n  4: alpha 4\n  5: alpha 5",
++		]);
++		expect(result).toContain("Found 1 result for pattern: needle");
++		expect(result).toContain("Showing first 1 results");
++		expect(result).not.toContain("beta");
++	});
++
++	it("leaves no carriage return in any line of a CRLF file", async () => {
++		const files: Array<[string, string]> = [
++			["crlf.txt", "one\r\ntwo\r\nneedle three\r\nfour\r\nfive\r\n"],
++		];
++		mockRipgrep(rgJson(files, /needle/i, 2));
++		const result = await (await loadSearch())()("needle", "/workspace", ctx);
++		expectRipgrepPath(2, "needle");
++		expect(result).not.toContain("\r");
++		expect(resultBlocks(result)).toEqual([
++			"crlf.txt:3:1\n  1: one\n  2: two\n> 3: needle three\n  4: four\n  5: five",
++		]);
++	});
++
++	it("cuts a line over MAX_LINE_CHARS, the matching line included", async () => {
++		const long = "x".repeat(MAX_LINE_CHARS + 500);
++		const match = `needle ${"y".repeat(MAX_LINE_CHARS + 500)}`;
++		const files: Array<[string, string]> = [
++			["long.txt", `${long}\n${match}\nshort\n`],
++		];
++		mockRipgrep(rgJson(files, /needle/i, 2));
++		const result = await (await loadSearch())()("needle", "/workspace", ctx);
++		expectRipgrepPath(2, "needle");
++		expect(resultBlocks(result)).toEqual([
++			[
++				"long.txt:2:1",
++				`  1: ${"x".repeat(MAX_LINE_CHARS)}`,
++				`> 2: needle ${"y".repeat(MAX_LINE_CHARS - 7)}`,
++				"  3: short",
++			].join("\n"),
++		]);
++	});
++
++	it("keeps the complete results before a stdout cut inside an event", async () => {
++		const files: Array<[string, string]> = ["alpha", "beta"].map((name) => [
++			`${name}.py`,
++			`${name} 1\n${name} 2\n${name} needle\n${name} 4\n${name} 5\n`,
++		] as [string, string]);
++		const stdout = rgJson(files, /needle/i, 2);
++		const cut = stdout.indexOf('"beta needle') + 5;
++		expect(cut).toBeGreaterThan(5);
++		const kept = stdout.slice(0, cut);
++		// Delivered in chunks that also split events, the last one cut mid-event.
++		mockRipgrep(kept, [17, Math.floor(cut / 2)]);
++		const result = await (await loadSearch())()("needle", "/workspace", ctx);
++		expectRipgrepPath(2, "needle");
++		expect(result).toContain("Found 1 result for pattern: needle");
++		expect(resultBlocks(result)).toEqual([
++			"alpha.py:3:7\n  1: alpha 1\n  2: alpha 2\n> 3: alpha needle\n  4: alpha 4\n  5: alpha 5",
++		]);
++		expect(result).not.toContain("beta needle");
++	});
++});
+diff --git a/sdk/packages/core/src/extensions/tools/executors/search.ripgrep.test.ts b/sdk/packages/core/src/extensions/tools/executors/search.ripgrep.test.ts
+new file mode 100644
+index 0000000..a541ad3
+--- /dev/null
++++ b/sdk/packages/core/src/extensions/tools/executors/search.ripgrep.test.ts
+@@ -0,0 +1,176 @@
++import { EventEmitter } from "node:events";
++import type { AgentToolContext } from "@cline/shared";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import { MAX_LINE_CHARS, MAX_SEARCH_OUTPUT_CHARS } from "./output-limits";
++import { createSearchExecutor } from "./search";
++
++const { spawn, getFileIndex } = vi.hoisted(() => ({
++	spawn: vi.fn(),
++	getFileIndex: vi.fn(),
++}));
++
++vi.mock("node:child_process", () => ({ spawn }));
++vi.mock("../../../services/workspace", () => ({ getFileIndex }));
++
++const ctx: AgentToolContext = {
++	agentId: "agent-1",
++	conversationId: "conv-1",
++	iteration: 1,
++};
++
++// Match and context events carry separate lines, between per-file begin/end events.
++function fileEvents(file: string, lines: string[]) {
++	const path = { text: file };
++	return [
++		{ type: "begin", data: { path } },
++		...lines.map((text, index) => {
++			const start = text.indexOf("needle");
++			return {
++				type: start < 0 ? "context" : "match",
++				data: {
++					path,
++					line_number: index + 1,
++					lines: { text },
++					submatches:
++						start < 0
++							? []
++							: [{ match: { text: "needle" }, start, end: start + 6 }],
++				},
++			};
++		}),
++		{ type: "end", data: { path } },
++	];
++}
++
++function mockRipgrep(events: ReturnType<typeof fileEvents>) {
++	spawn.mockImplementation((_command: string, args: string[]) => {
++		const child = Object.assign(new EventEmitter(), {
++			stdout: new EventEmitter(),
++			stderr: new EventEmitter(),
++			killed: false,
++			kill: vi.fn(() => {
++				child.killed = true;
++				return true;
++			}),
++		});
++		queueMicrotask(() => {
++			if (args.includes("--json")) {
++				child.stdout.emit(
++					"data",
++					`${events.map((event) => JSON.stringify(event)).join("\n")}\n`,
++				);
++			}
++			child.emit("close", 0);
++		});
++		return child;
++	});
++}
++
++describe("createSearchExecutor ripgrep results", () => {
++	beforeEach(() => {
++		spawn.mockReset();
++		getFileIndex.mockReset();
++		getFileIndex.mockRejectedValue(new Error("Unexpected fallback scan"));
++	});
++
++	it.each([
++		"\n",
++		"\r\n",
++		"",
++	])("includes the full matching line with no context (line ending %j)", async (ending) => {
++		mockRipgrep(fileEvents("alpha.txt", [`  needle value  ${ending}`]));
++		const result = await createSearchExecutor({ contextLines: 0 })(
++			"needle",
++			"/workspace",
++			ctx,
++		);
++		expect(result).toBe(
++			"Found 1 result for pattern: needle\n\nalpha.txt:1:3\n> 1:   needle value  \n",
++		);
++	});
++
++	it("keeps leading, matching, and trailing lines with their own file", async () => {
++		mockRipgrep(
++			["alpha", "beta"].flatMap((name) =>
++				fileEvents(`${name}.txt`, [
++					`${name} before\n`,
++					`${name} needle\n`,
++					`${name} after\n`,
++				]),
++			),
++		);
++		const result = await createSearchExecutor({ contextLines: 1 })(
++			"needle",
++			"/workspace",
++			ctx,
++		);
++		expect(result.split("\n\n").slice(1)).toEqual([
++			"alpha.txt:2:7\n  1: alpha before\n> 2: alpha needle\n  3: alpha after",
++			"beta.txt:2:6\n  1: beta before\n> 2: beta needle\n  3: beta after\n",
++		]);
++	});
++
++	it("retains trailing context at the result limit without including the next file", async () => {
++		mockRipgrep(
++			["alpha", "beta"].flatMap((name) =>
++				fileEvents(`${name}.txt`, [
++					`${name} before\n`,
++					`${name} needle\n`,
++					`${name} after\n`,
++				]),
++			),
++		);
++		const result = await createSearchExecutor({
++			contextLines: 1,
++			maxResults: 1,
++		})("needle", "/workspace", ctx);
++		expect(result).toContain(
++			"alpha.txt:2:7\n  1: alpha before\n> 2: alpha needle\n  3: alpha after",
++		);
++		expect(result).toContain("Found 1 result");
++		expect(result).toContain("Showing first 1 results");
++		expect(result).not.toContain("beta");
++	});
++
++	it("bounds long matching lines when context windows overlap", async () => {
++		mockRipgrep(
++			fileEvents(
++				"large.txt",
++				Array.from({ length: 30 }, () => `needle ${"x".repeat(100_000)}\n`),
++			),
++		);
++		const result = await createSearchExecutor({ contextLines: 30 })(
++			"needle",
++			"/workspace",
++			ctx,
++		);
++		expect(result).toContain("Found 30 results");
++		expect(result).toContain(`> 1: needle ${"x".repeat(MAX_LINE_CHARS - 7)}\n`);
++		expect(result).toContain("search output truncated");
++		expect(result.length).toBeLessThan(MAX_SEARCH_OUTPUT_CHARS + 200);
++	});
++
++	it.each([
++		1, 2,
++	])("uses adjacent matches as context within each line range (limit %i)", async (maxResults) => {
++		// rg can emit adjacent match events even with --max-count=1.
++		mockRipgrep(
++			fileEvents("alpha.txt", ["before\n", "needle one\n", "needle two\n"]),
++		);
++		const result = await createSearchExecutor({ contextLines: 1, maxResults })(
++			"needle",
++			"/workspace",
++			ctx,
++		);
++		expect(result.split("\n\n")[1]).toBe(
++			"alpha.txt:2:1\n  1: before\n> 2: needle one\n  3: needle two",
++		);
++		if (maxResults === 2) {
++			expect(result.split("\n\n")[2]).toBe(
++				"alpha.txt:3:1\n  2: needle one\n> 3: needle two",
++			);
++		} else {
++			expect(result).not.toContain("alpha.txt:3:1");
++		}
++	});
++});
+-- 
+2.50.1
+

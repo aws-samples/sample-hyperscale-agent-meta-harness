@@ -118,6 +118,10 @@ fn every_subcommand_typed_either_way_is_what_the_shell_parses() {
             plain(vec!["rules", "init", "--pack", "lifecycle"]),
             plain(vec!["update", "--check"]),
             plain(vec!["update", "--yes"]),
+            // Issue 1349: the start form and the findings form of a review group.
+            plain(vec!["review", RUN]),
+            plain(vec!["review", RUN, "--spec", "lanes.md"]),
+            plain(vec!["review", RUN, "--findings"]),
         ];
         v.push((
             vec!["say", RUN, "hello"],

@@ -1,4 +1,6 @@
 //! The real tool server of agentd with the echo backend, for the conformance probe.
+//! It serves one echo backend per tool of the table,
+//! so its `tools/list` is the contract file's list.
 //!
 //! ```text
 //! tools_server [--port N]        serves 127.0.0.1:N (0, the default, takes any free port)
@@ -52,16 +54,14 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    // `code_search` first, whose state reports the children; then one echo backend per other tool of the table.
     let (backend, state) = echo::Echo::new();
+    let mut backends = vec![backend];
+    backends.extend(echo::Echo::every_tool().into_iter().skip(1));
     // nosemgrep: temp-dir -- the conformance example only needs a scratch directory for its tool context, and no security decision reads what is written there
     let work = std::env::temp_dir();
     let ctx = ToolContext::for_directory(work, Counters::new());
-    let shared = Shared::new(
-        vec![backend],
-        ctx,
-        Arc::new(StderrLog),
-        DEFAULT_RESULT_CHARS,
-    );
+    let shared = Shared::new(backends, ctx, Arc::new(StderrLog), DEFAULT_RESULT_CHARS);
     let handle = server::start(listener, shared.clone());
     say(&format!("TOOLS-SERVER READY http://{}/mcp", handle.addr()));
 

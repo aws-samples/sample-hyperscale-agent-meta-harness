@@ -118,8 +118,9 @@ pub struct Upstream {
     pub auth: Auth,
 }
 
-/// One line per request goes here (`pkgproxy <prefix> <status> <bytes> <ms>`); agentd adapts its log sink. No
-/// header, query or token is ever passed to it.
+/// One line when each answer ends, plus a retry line for each retry, goes here (`pkgproxy <prefix> <status> <bytes> <ms>`, and for an answer the client receives as 404
+/// `pkgproxy <prefix> 404 <bytes> <ms> <path>`, the requested path after the prefix as the client sent it); agentd adapts its log
+/// sink. No header, query, upstream host or token is ever passed to it.
 pub trait Log: Send + Sync {
     fn line(&self, text: &str);
 }

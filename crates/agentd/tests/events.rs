@@ -36,6 +36,7 @@ impl EventSink for FakeSink {
                 Ok(EventsBatchResponse {
                     accepted: n,
                     pending: vec![PendingControl::Cancel],
+                    reminted: Default::default(),
                 })
             }
         })

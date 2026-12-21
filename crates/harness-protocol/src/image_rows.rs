@@ -16,6 +16,10 @@ use serde_json::Value;
 /// The oldest protocol version of the table: the protocol of release 5.54, the oldest release a test stage stayed on (issue 1247).
 pub const OLDEST: &str = "1.76.0";
 
+/// The protocol from which an image takes a zero-byte attachment or upload (issue 1432); an image of an older row refuses such an item, so
+/// [`unread_request`] names it.
+pub const EMPTY_ITEMS_FROM: &str = "1.91.0";
+
 /// The code of the older-worker words (design (b)): what a run records when a session needs a member its image does not read.
 pub const OLDER_WORKER_CODE: &str = "older-worker";
 
@@ -731,6 +735,14 @@ pub const ROWS: &[Row] = &[
         controls: CONTROLS_1_90,
         ..row_with("1.90.0", INVOCATION_1_90, SLICE_1_90, REQUEST_1_90)
     },
+    // 1.91.0: the four web tools of the tool table (`schemas/tools.schema.json`) and the answer member
+    // `EventsBatchResponse.reminted` are no member of the three strict types, so the invocation, the slice, the request list and the controls
+    // are those of 1.90.0.
+    // Issue 1432 makes a zero-byte attachment valid from this row on ([`EMPTY_ITEMS_FROM`]) and changes no member either.
+    Row {
+        controls: CONTROLS_1_90,
+        ..row_with("1.91.0", INVOCATION_1_90, SLICE_1_90, REQUEST_1_90)
+    },
 ];
 
 /// The row of `protocol`; `None` for a version the table does not hold (older than [`OLDEST`], or newer than this build).
@@ -767,10 +779,37 @@ pub fn unread_invocation(body: &Value, row: &Row) -> Vec<String> {
 }
 
 /// The members of a stored request (its wire form) that `row`'s image does not read, sorted. Empty: the image reads the request.
+///
+/// Issue 1432: an image older than [`EMPTY_ITEMS_FROM`] refuses an item of no byte, so for such a row a request with an attachment of
+/// `"size": 0` also names `attachments.empty`, and one with an upload of `"size": 0` names `uploads.empty`.
 pub fn unread_request(request: &Value, row: &Row) -> Vec<String> {
     let mut out = unread_members(request, row.request, "");
+    if older(row.protocol, EMPTY_ITEMS_FROM) {
+        for member in ["attachments", "uploads"] {
+            if has_empty_item(request, member) {
+                out.push(format!("{member}.empty"));
+            }
+        }
+    }
     out.sort();
     out
+}
+
+/// Whether the list `member` of `request` holds an item whose `size` is 0.
+fn has_empty_item(request: &Value, member: &str) -> bool {
+    request
+        .get(member)
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items
+                .iter()
+                .any(|i| i.get("size").and_then(Value::as_u64) == Some(0))
+        })
+}
+
+/// Whether the protocol `a` is older than the protocol `b` (two versions of the form of [`is_protocol`]).
+fn older(a: &str, b: &str) -> bool {
+    matches!((parts(a), parts(b)), (Some(x), Some(y)) if x < y)
 }
 
 /// The words a run records when a session needs `what` and its image does not read it (design (b), code [`OLDER_WORKER_CODE`]).

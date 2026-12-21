@@ -11,12 +11,18 @@
 //! 2. the `HAMH_MODEL` environment variable,
 //! 3. `default_model` in `config.toml` (`ham config set default_model <id|alias>`, or the TUI's "save as default"),
 //! 4. the stage's own default model, when its operator chose one:
-//!    `ham` asks the stage only when none of the layers above is set
-//!    ([`wants_stage_default`], [`resolve_with_stage`], [`StageModels`], [`resolve_on_engine`]),
+//!    `ham` asks the stage only when none of the layers above is set or the strongest
+//!    one that is set names [`LATEST`] ([`wants_stage_default`], [`resolve_with_stage`], [`StageModels`], [`resolve_on_engine`]),
 //! 5. the built-in default, Claude Sonnet 5.5 ([`DEFAULT_MODEL_ID`]).
 //!
 //! An empty or blank environment or config value is unset. A value that is set and wrong is an error that names its source: it
 //! never falls through to a weaker layer, so a typo in `HAMH_MODEL` cannot silently run another model.
+//!
+//! Issue 518: the reserved name [`LATEST`] (any case, white space around it) names the model a run on the engine gets when nothing is set: the
+//! stage's default model of that engine (layer 4), else the row of the list marked `"default": true`. A layer that names it stops the weaker
+//! layers as any set value does; the chosen model keeps the source of that layer (`Stage` when the stage's default answered). The word is no
+//! id, alias or route id of any list ([`Models::parse`] refuses it), [`Models::find`] and [`Models::check`] do not know it (a run record never
+//! replays it as today's model), and a start request carries the concrete id.
 
 pub use harness_protocol::api::v1::{ModelList, ModelQuota, ModelRow, QuotaState};
 use harness_protocol::common::{Engine, Protocol};
@@ -29,6 +35,19 @@ const MODELS_JSON: &str = include_str!("../../../engine/catalog/models.json");
 /// The model a run uses when the user sets nothing: Claude Sonnet 5.5. The row with `"default": true` in `models.json` must be
 /// this one (pinned by `tests/models.rs`).
 pub const DEFAULT_MODEL_ID: &str = "global.anthropic.claude-sonnet-5-5";
+
+/// Issue 518: the reserved model name that names the default model of the run's engine (the stage's, else the list's default row). It is never a
+/// row's id, alias or route id ([`Models::parse`] refuses it with [`LATEST_RESERVED`]), and a request never carries it.
+pub const LATEST: &str = "latest";
+
+/// The refusal of a model list that names [`LATEST`] as an id, an alias or an alternate route id.
+pub const LATEST_RESERVED: &str =
+    "the name latest is reserved: it names the default model of the list";
+
+/// Whether `input` is [`LATEST`]: any letter case, white space around it ignored.
+pub fn is_latest(input: &str) -> bool {
+    input.trim().eq_ignore_ascii_case(LATEST)
+}
 
 /// The other inference profile of a listed model (`us.` <-> `global.`), with its own passing smoke record. A run never names it
 /// (`Models::check` accepts the model's own `id` only); it is a route agentd may switch to when the model's own route fails.
@@ -414,6 +433,17 @@ impl Models {
             return Err(ModelsError::Invalid("the file lists no models".into()));
         }
         let invalid = |m: String| Err(ModelsError::Invalid(m));
+        // Issue 518: the reserved name is no id, alias or alternate route id of any list, in any case.
+        for m in &doc.models {
+            let names = std::iter::once(m.id.as_str())
+                .chain(m.alias.as_deref())
+                .chain(m.alternate_routes.iter().map(|a| a.id.as_str()));
+            for name in names {
+                if is_latest(name) {
+                    return invalid(format!("model {}: {LATEST_RESERVED}", m.id));
+                }
+            }
+        }
         let mut seen: Vec<&str> = Vec::new();
         for m in &doc.models {
             if m.id.trim().is_empty() || m.id.chars().any(char::is_whitespace) {
@@ -1181,11 +1211,24 @@ pub fn resolve<'a>(
     lookup(models, input, source)
 }
 
-/// Whether nothing the user set chooses the model: no `--model`, and `HAMH_MODEL` and `default_model` unset or blank. Only then does the stage's
-/// own default model decide (issue 1065), and only then does `ham` ask the stage for it before a start.
+/// Whether nothing the user set chooses the model: no `--model`, and `HAMH_MODEL` and `default_model` unset or blank; or the strongest set value is
+/// [`LATEST`], which names the default path. Only then does the stage's own default model decide (issue 1065), and only then does `ham`
+/// ask the stage for it before a start.
 pub fn wants_stage_default(flag: Option<&str>, prefs: &ModelPrefs) -> bool {
-    let set = |v: &Option<String>| v.as_ref().is_some_and(|s| !s.trim().is_empty());
-    flag.is_none() && !set(&prefs.env) && !set(&prefs.config)
+    strongest_set(flag, prefs).is_none_or(|s| is_latest(&s))
+}
+
+/// Issue 518: whether the strongest set layer (`--model`, else a non-blank `HAMH_MODEL`, else a non-blank `default_model`) names [`LATEST`].
+pub fn names_latest(flag: Option<&str>, prefs: &ModelPrefs) -> bool {
+    strongest_set(flag, prefs).is_some_and(|s| is_latest(&s))
+}
+
+/// The value of the strongest layer that is set: `--model` (even an empty one), else a non-blank `HAMH_MODEL`, else a non-blank `default_model`.
+fn strongest_set(flag: Option<&str>, prefs: &ModelPrefs) -> Option<String> {
+    let set = |v: &Option<String>| v.as_ref().filter(|s| !s.trim().is_empty()).cloned();
+    flag.map(str::to_string)
+        .or_else(|| set(&prefs.env))
+        .or_else(|| set(&prefs.config))
 }
 
 /// [`resolve`] with the stage's own default model (`stage`, the `default` of `GET /v1/direct/models`; issue 1065) as the layer after `default_model`
@@ -1285,6 +1328,8 @@ pub fn resolve_on_engine<'a>(
     }
 }
 
+/// The selection behind [`resolve`], [`resolve_with_stage`], [`resolve_on_engine`] and [`resolve_given`]: an id or an alias of `models`, or [`LATEST`],
+/// which is the list's default row.
 fn lookup<'a>(
     models: &'a Models,
     input: String,
@@ -1293,7 +1338,12 @@ fn lookup<'a>(
     if input.trim().is_empty() {
         return Err(ModelError::Empty { from: source });
     }
-    match models.find(&input) {
+    let found = if is_latest(&input) {
+        Some(models.default_model().ok_or(ModelError::NoDefault)?)
+    } else {
+        models.find(&input)
+    };
+    match found {
         Some(model) if model.selectable() => Ok(Resolved { model, source }),
         Some(model) => Err(ModelError::NotSmoked {
             input,

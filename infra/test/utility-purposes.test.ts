@@ -61,7 +61,7 @@ describe("the words", () => {
   test("the purposes the infra knows are the purposes the Rust build knows, in the same order", () => {
     const rust = readFileSync(new URL("../../crates/ham-core/src/utility.rs", import.meta.url), "utf8");
     const words = [...rust.matchAll(/UtilityPurpose::\w+ => "([a-z-]+)"/g)].map((m) => m[1]);
-    expect(words).toEqual(["run-name", "run-tags", "prompt-help"]);
+    expect(words).toEqual(["run-name", "run-tags", "prompt-help", "tag-synonyms"]);
     expect([...UTILITY_PURPOSE_WORDS]).toEqual(words);
   });
 });

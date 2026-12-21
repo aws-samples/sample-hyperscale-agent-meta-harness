@@ -1,6 +1,5 @@
 {
   "transcripts": "writes_files",
-  "repeat_last": true,
   "rounds": [
     {
       "text": "Working.",
@@ -15,6 +14,23 @@
     {
       "status": "aborted",
       "iterations": 5
+    },
+    {
+      "status": "aborted",
+      "iterations": 5
+    },
+    {
+      "status": "aborted",
+      "iterations": 5
+    },
+    {
+      "status": "aborted",
+      "iterations": 5
+    },
+    {
+      "text": "Goal marked complete.",
+      "complete": "all done",
+      "iterations": 2
     }
   ]
 }

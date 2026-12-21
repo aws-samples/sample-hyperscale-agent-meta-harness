@@ -3,9 +3,6 @@
 //! shows the same words as the command line when the user submits a model that needs sharing while the setting is off.
 #![allow(clippy::unwrap_used)]
 
-#[allow(unused_imports)]
-use crate::support;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ham::tui::{App, DirectSettings, Effect, Screen};
 use ham_core::command::{Command, DirectArgs, parse};
@@ -64,6 +61,7 @@ fn composer(models: &'static Models) -> App {
             no_rules: true,
         },
     );
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     app
 }

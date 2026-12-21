@@ -22,6 +22,7 @@
 //! | [`DirectHook::on_seal_before_round`] | the same question when the review round follows it unless a module ends the run there (issue 1360); the default is `on_seal` | the next prompt |
 //! | [`DirectHook::on_resume`] | the retry ladder is about to send its resume sentence, the next prompt of a retry chain (issue 1233) | words sent after the sentence in the same prompt |
 //! | [`DirectHook::on_first_prompt`] | the run's first prompt is about to go out, in turn 1 only (issue 1257) | words sent after the prompt in the same prompt |
+//! | [`DirectHook::first_prompt_note`] | the first prompt of a machine is about to go out, after [`DirectHook::on_first_prompt`] | nothing; a harness note every live module adds after the prompt on the wire |
 //! | [`DirectHook::round_open`] | the user's cancel is up and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard), at the first stop of a run or of a fresh session or, at a later stop, beside a hold that was not the engine at work, about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun in the engine process that runs now, started from the highest run of [`DirectHook::highest_run`] when a fresh session kept the process (issue 1035) | nothing; a `true` makes the stop the user's |
 //! | [`DirectHook::before_decision_question`] | the driver is about to record a question with the reason word `decision` (issue 1338) | nothing; a module posts its events now |
 //! | [`DirectHook::highest_run`] | a fresh session keeps the engine process (issue 1035): the highest run number of the engine's runs the module sees, which starts the count the question about an open round is put with | nothing |
@@ -135,7 +136,7 @@ pub struct HookEnv {
     pub ctl: DriverCtl,
     /// Issue 1354: the check state of the run, shared by the driver, which holds the last seal when the request carries `checkWaitS`
     /// (above 0, [`crate::direct::check_hold::CheckHold::asked`]), and the message module, which takes the results on every run of this
-    /// build (review of issue 1354, ruling 2). `None` only where a test builds the environment by hand without one.
+    /// build (issue 1354). `None` only where a test builds the environment by hand without one.
     pub checks: Option<Arc<crate::direct::check_hold::CheckHold>>,
 }
 
@@ -1030,6 +1031,15 @@ pub trait DirectHook: Send + Sync {
         ready(None)
     }
 
+    /// Issue 590: a harness note for the first prompt of this machine (the report module's paragraph about the base leg), or `None`.
+    /// Unlike [`Self::on_first_prompt`] nothing is claimed and every live module is heard: [`Hooks::first_prompt`] keeps the notes, in
+    /// module order, and the prompt goes out on the wire with each after a blank line, behind the prompt and any claimed words, until a
+    /// prompt that carried them is answered. The modules see the prompt as asked ([`Event::PromptSent`]), so a module that claimed words
+    /// still knows its prompt by its text. Synchronous and read-only; a panic switches the module off and counts as `None`.
+    fn first_prompt_note(&self) -> Option<String> {
+        None
+    }
+
     /// Whether a round of the engine's own loop is open right now, as far as this module can see: the engine started a round by itself, with no prompt open, and that round has not ended. The driver asks at the first stop of a run, and of a fresh session, when the user's cancel is up and no
     /// vote came back: no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard. It asks at a later stop too where it held the run, at that stop or the one before, for nothing but waits that were not the engine at work
     /// ([`TurnVote::WaitIdle`]), or where such a wait was voted at that stop and came back after the cancel, and nowhere else at a later stop. It asks only about a prompt that the engine answered by itself and that no cancel was written to. `_prompts_begun` is the count of `session/prompt`s
@@ -1198,6 +1208,8 @@ struct Inner {
     /// one per message (a later request for the same message replaces it), at most [`MAX_REQUESTED`]. The driver takes the one of the
     /// message its next prompt carries ([`Hooks::take_requested_model`]).
     requested: std::sync::Mutex<std::collections::VecDeque<(String, String)>>,
+    /// Issue 590: the harness notes of the first prompt ([`Hooks::first_prompt_notes`]) until a prompt that carried them is answered.
+    first_notes: std::sync::Mutex<Option<String>>,
 }
 
 /// Issue 1281: the most switch requests the hook set keeps for messages that have not gone out (a run admits at most 100 messages); the
@@ -1315,6 +1327,7 @@ impl Hooks {
                 prompt_by: std::sync::Mutex::new(None),
                 sent_no: std::sync::atomic::AtomicU32::new(0),
                 requested: std::sync::Mutex::new(std::collections::VecDeque::new()),
+                first_notes: std::sync::Mutex::new(None),
             }),
         }
     }
@@ -1689,10 +1702,12 @@ impl Hooks {
     }
 
     /// Issue 1257: the run's first prompt: `prompt` itself, or [`first_prompt_with`] the words of the first module that answers
-    /// [`DirectHook::on_first_prompt`]. With no module it awaits nothing.
+    /// [`DirectHook::on_first_prompt`]. With no module it awaits nothing. Issue 590: then every live module's
+    /// [`DirectHook::first_prompt_note`] is asked, in module order, and the notes are kept for the wire ([`Hooks::first_prompt_notes`]).
     pub async fn first_prompt(&self, prompt: &str, time_left: Duration) -> String {
         let i = &self.inner;
         let ask = FirstPromptAsk { prompt, time_left };
+        let mut asked = prompt.to_string();
         for slot in i.live() {
             match i
                 .call("on_first_prompt", i.limits.decision, || {
@@ -1700,12 +1715,39 @@ impl Hooks {
                 })
                 .await
             {
-                Ok(Some(words)) => return first_prompt_with(prompt, &words),
+                Ok(Some(words)) => {
+                    asked = first_prompt_with(prompt, &words);
+                    break;
+                }
                 Ok(None) => {}
                 Err(why) => i.disable(slot, &why),
             }
         }
-        prompt.to_string()
+        let mut notes: Vec<String> = Vec::new();
+        for slot in i.live() {
+            match catch_unwind(AssertUnwindSafe(|| slot.hook.first_prompt_note())) {
+                Ok(Some(note)) if !note.trim().is_empty() => notes.push(note),
+                Ok(_) => {}
+                Err(_) => i.disable(slot, "panicked in first_prompt_note"),
+            }
+        }
+        if let Ok(mut kept) = i.first_notes.lock() {
+            *kept = (!notes.is_empty()).then(|| notes.join("\n\n"));
+        }
+        asked
+    }
+
+    /// Issue 590: the harness notes of the first prompt ([`DirectHook::first_prompt_note`], joined by blank lines) while no prompt that
+    /// carried them was answered; `None` when there are none.
+    pub fn first_prompt_notes(&self) -> Option<String> {
+        self.inner.first_notes.lock().ok().and_then(|n| n.clone())
+    }
+
+    /// Issue 590: a prompt that carried the notes was answered: they are not sent again.
+    pub fn first_prompt_notes_sent(&self) {
+        if let Ok(mut n) = self.inner.first_notes.lock() {
+            *n = None;
+        }
     }
 
     pub async fn turn_end(&self, end: &TurnEnd<'_>) -> TurnVote {

@@ -81,6 +81,7 @@ async fn run_with_upload(order: Order) -> (Direct, Vec<u8>) {
         budget: Duration::from_secs(120),
         step: Duration::from_secs(30),
         tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+        guess_workspace: true,
         guess_build: None,
     }));
     let modules = match order {

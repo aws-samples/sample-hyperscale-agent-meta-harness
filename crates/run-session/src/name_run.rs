@@ -23,6 +23,7 @@ use crate::error::RunSessionError;
 use crate::ops::Deps;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::tag_run::{TagBudget, TagDeps, TagReport, tag_run};
+use crate::tag_synonyms::{SynonymBudget, SynonymDeps, SynonymReport, fill_synonyms, run_tags};
 use crate::utility::{UtilityCall, UtilityClient};
 use ham_core::runname::{self, Reason};
 use ham_core::utility::{
@@ -81,6 +82,9 @@ pub struct Namer {
     pub tag_budget: TagBudget,
     /// Issue 762: the limits of `score-risk` ([`crate::risk_model`]).
     pub risk_budget: crate::risk_model::RiskBudget,
+    /// Issue 569: the limits of the tag synonyms ([`crate::tag_synonyms`]), the step after the join of the two branches and the op
+    /// `tag-synonyms`.
+    pub synonym_budget: SynonymBudget,
     pub log: LogSink,
 }
 
@@ -92,6 +96,7 @@ impl Namer {
             budget: NameBudget::production(),
             tag_budget: TagBudget::production(),
             risk_budget: crate::risk_model::RiskBudget::production(),
+            synonym_budget: SynonymBudget::production(),
             log: stdout_sink(),
         }
     }
@@ -103,6 +108,7 @@ impl Namer {
             budget: NameBudget::production(),
             tag_budget: TagBudget::production(),
             risk_budget: crate::risk_model::RiskBudget::production(),
+            synonym_budget: SynonymBudget::production(),
             log: stdout_sink(),
         }
     }
@@ -114,6 +120,7 @@ impl fmt::Debug for Namer {
             .field("client", &self.client)
             .field("budget", &self.budget)
             .field("tag_budget", &self.tag_budget)
+            .field("synonym_budget", &self.synonym_budget)
             .finish_non_exhaustive()
     }
 }
@@ -298,13 +305,68 @@ where
     if let Some(tags) = &tags {
         (deps.namer.log)(&tags.line(run_id));
     }
+    // Issue 569: the synonyms of the run's effective tags, after the join of the two branches (the tags the branch just wrote are among
+    // them) and under their own limit, so they take nothing from the 20 s of the tag branch. They run whatever the tag branch did, and
+    // also when `run-tags` is off; a store error of the name branch still fails the op afterwards, and the repeat finds the items.
+    let synonyms = synonym_step(deps, run_id).await;
+    if let Some(synonyms) = &synonyms {
+        (deps.namer.log)(&synonyms.line("name-run", run_id));
+    }
     result?;
     let mut answer = report.answer();
     if let Some(tags) = &tags {
         answer["tagged"] = json!(tags.outcome);
         answer["tagReason"] = json!(tags.reason);
     }
+    if let Some(synonyms) = &synonyms {
+        answer["synonyms"] = json!(synonyms.outcome);
+        answer["synonymReason"] = json!(synonyms.reason);
+    }
     Ok(answer)
+}
+
+/// Issue 569: the synonym step of `name-run`. `None` when the purpose is not served here (no read, no call, no line). Otherwise the run
+/// is read again (the branches' reads are their own) with its search item, and its effective tags are filled under the run's owner.
+async fn synonym_step<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+) -> Option<SynonymReport>
+where
+    S: Store,
+    T: Tokens,
+    M: Minter,
+    R: Sessions,
+    B: Blobs,
+    P: PackageTokens,
+{
+    use crate::tag_synonyms::{outcome, why};
+    if !deps.cfg.serves(UtilityPurpose::TagSynonyms) {
+        return None;
+    }
+    let (Some(model), Some(client)) = (deps.cfg.utility.as_ref(), deps.namer.client.as_ref())
+    else {
+        return Some(SynonymReport::ended(outcome::OFF, why::DISABLED));
+    };
+    let syn = SynonymDeps {
+        store: &deps.store,
+        client: client.as_ref(),
+        model,
+        now_ms: deps.cfg.now_ms(),
+        budget: deps.namer.synonym_budget,
+    };
+    if !model.selectable_for(UtilityPurpose::TagSynonyms) {
+        return Some(fill_synonyms(&syn, "", &[]).await);
+    }
+    let run = match deps.store.get_run(run_id).await {
+        Ok(Some(run)) => run,
+        Ok(None) => return Some(SynonymReport::ended(outcome::SKIPPED, why::NO_RUN)),
+        Err(_) => return Some(SynonymReport::ended(outcome::NONE, why::STORE_ERROR)),
+    };
+    let tags = match run_tags(&deps.store, &run).await {
+        Ok(tags) => tags,
+        Err(_) => return Some(SynonymReport::ended(outcome::NONE, why::STORE_ERROR)),
+    };
+    Some(fill_synonyms(&syn, &run.owner_principal_arn, &tags).await)
 }
 
 /// The reads both branches share fail: the name branch (if it is on) makes the op fail, as it always did; a function that serves only the

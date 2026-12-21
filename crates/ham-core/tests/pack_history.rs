@@ -129,6 +129,34 @@ const OLD_ADR_SKILL_1_30_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.30.0-lifecycle-adr-SKILL.md.txt");
 const OLD_CHECK_1_30_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.30.0-lifecycle_check.py.txt");
+const OLD_RESEARCH_1_31_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.31.0-lifecycle-research-SKILL.md.txt");
+const OLD_LOOP_1_31_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.31.0-lifecycle-loop-SKILL.md.txt");
+// The texts of pack 1.31.0 that pack 1.32.0 and pack 1.33.0 (issue 1442) changed: the `auto` and `full` contract texts
+// (changed by 1.33.0; release 5.75's pack 1.32.0 shipped them unchanged), the self-check script and the delivery skill.
+const OLD_AUTO_1_31_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.31.0-AGENTS.md.txt");
+const OLD_FULL_1_31_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.31.0-AGENTS-full.md.txt");
+const OLD_CHECK_1_31_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.31.0-lifecycle_check.py.txt");
+const OLD_DELIVERY_1_31_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.31.0-lifecycle-delivery-SKILL.md.txt");
+// The texts of release 5.75's pack 1.32.0 that pack 1.33.0 changed: the `auto` and `full` contract texts, the self-check
+// script, the delivery, research and loop skills.
+const OLD_AUTO_1_32_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.32.0-AGENTS.md.txt");
+const OLD_FULL_1_32_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.32.0-AGENTS-full.md.txt");
+const OLD_CHECK_1_32_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.32.0-lifecycle_check.py.txt");
+const OLD_DELIVERY_1_32_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.32.0-lifecycle-delivery-SKILL.md.txt");
+const OLD_RESEARCH_1_32_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.32.0-lifecycle-research-SKILL.md.txt");
+const OLD_LOOP_1_32_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.32.0-lifecycle-loop-SKILL.md.txt");
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -946,8 +974,9 @@ fn b766_the_starter_tells_when_to_fill_the_project_part_and_still_holds_no_build
 #[test]
 fn the_pack_is_version_1_27_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
     // Pack 1.32.0: LC-7 and an own root, run.dox, the shipped DOX lint and the self-check line, LC-4 and fixture copies;
-    // the contract is unchanged.
-    assert_eq!(pack::version(), "1.32.0");
+    // the contract is unchanged. Pack 1.33.0: the research and loop habits, a goal path limit in the Records paragraph and
+    // LC-7, fenced code in LC-1; the records stay in the hidden folder.
+    assert_eq!(pack::version(), "1.33.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1792,4 +1821,211 @@ fn i507_the_history_names_the_1_30_0_script_and_an_install_replaces_it() {
         .unwrap(),
         Installed::KeptEdited
     );
+}
+
+// Pack 1.32.0 adds rules to the skills lifecycle-research (comparable projects, a challenge to the chosen option, a run-time probe) and
+// lifecycle-loop (the thinnest working path first, a component only when a check needs it, ideas named in the last message). A machine that holds
+// the unedited 1.31.0 text of either gets the new one from `ham rules init`, a second install leaves it as it is, and an edited copy is kept byte for byte.
+// Release 5.75's own pack 1.32.0 shipped both texts unchanged, so since the pack 1.33.0 fold the history names 1.32.0, the last lock that held them.
+#[test]
+fn i504_the_history_names_the_1_31_0_research_and_loop_skills_and_an_install_replaces_them_and_keeps_an_edited_one()
+ {
+    for (skill, old) in [
+        ("lifecycle-research", OLD_RESEARCH_1_31_0),
+        ("lifecycle-loop", OLD_LOOP_1_31_0),
+    ] {
+        let pack_path = format!(".agents/skills/{skill}/SKILL.md");
+        assert_eq!(
+            History::pack().earlier_version(&pack_path, old.as_bytes()),
+            Some("1.32.0"),
+            "{pack_path}"
+        );
+        let new = pack_text(&pack_path);
+        assert_ne!(old, new, "{pack_path}");
+        let skills = scratch(&format!("i504-{skill}"));
+        let file = skills.join(skill).join("SKILL.md");
+        write(&file, old);
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, "SKILL.md", new).unwrap(),
+            Installed::Updated {
+                was: "1.32.0".to_string()
+            },
+            "{pack_path}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), new, "{pack_path}");
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, "SKILL.md", new).unwrap(),
+            Installed::Same,
+            "{pack_path}: a second install is stable"
+        );
+        let edited = format!("{old}\n# my own line\n");
+        write(&file, &edited);
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, "SKILL.md", new).unwrap(),
+            Installed::KeptEdited,
+            "{pack_path}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            edited,
+            "{pack_path}: the edited copy is kept byte for byte"
+        );
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, "SKILL.md", new).unwrap(),
+            Installed::KeptEdited,
+            "{pack_path}: a second install keeps it too"
+        );
+    }
+}
+
+// Pack 1.33.0 (issue 1442) changed the `auto` and `full` contract texts (the Records paragraph says a goal check that limits the changed paths leaves the
+// records out), the self-check script (LC-7 notes a README.md outside such a limit) and the delivery skill (step 4). A machine that holds an unedited
+// 1.31.0 text of any of them gets the new one from `ham rules init`, and an edited copy is kept.
+#[test]
+fn i1442_the_history_names_the_1_31_0_texts_and_an_install_replaces_them() {
+    // At least 1.32.0: a later version keeps the 1.31.0 entries of the history.
+    let version: Vec<u32> = pack::version()
+        .split('.')
+        .map(|n| n.parse().unwrap())
+        .collect();
+    assert!(version >= vec![1, 32, 0], "{version:?}");
+    // Release 5.75's own pack 1.32.0 shipped the 1.31.0 contract texts unchanged, so since the pack 1.33.0 fold the history names 1.32.0 for them; the
+    // script and the skill changed in 1.32.0 and keep 1.31.0.
+    for (label, old) in [("auto", OLD_AUTO_1_31_0), ("full", OLD_FULL_1_31_0)] {
+        assert_eq!(
+            History::pack().earlier_version("AGENTS.md", old.as_bytes()),
+            Some("1.32.0"),
+            "{label}"
+        );
+        assert!(
+            !old.contains("The records are the harness's own"),
+            "{label}"
+        );
+    }
+    let rule = scratch("i1442-contract");
+    write(&rule.join(pack::CONTRACT_RULE), OLD_AUTO_1_31_0);
+    assert_eq!(
+        pack::install_rule(&rule, pack::CONTRACT_RULE, pack::CONTRACT).unwrap(),
+        Installed::Updated {
+            was: "1.32.0".to_string()
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(rule.join(pack::CONTRACT_RULE)).unwrap(),
+        pack::CONTRACT
+    );
+    write(
+        &rule.join(pack::CONTRACT_RULE),
+        &format!("{OLD_AUTO_1_31_0}\n- my own line\n"),
+    );
+    assert_eq!(
+        pack::install_rule(&rule, pack::CONTRACT_RULE, pack::CONTRACT).unwrap(),
+        Installed::KeptEdited
+    );
+    for (skill, path, old) in [
+        (
+            "lifecycle-check",
+            "scripts/lifecycle_check.py",
+            OLD_CHECK_1_31_0,
+        ),
+        ("lifecycle-delivery", "SKILL.md", OLD_DELIVERY_1_31_0),
+    ] {
+        let pack_path = format!(".agents/skills/{skill}/{path}");
+        assert_eq!(
+            History::pack().earlier_version(&pack_path, old.as_bytes()),
+            Some("1.31.0"),
+            "{pack_path}"
+        );
+        assert_ne!(old, pack_text(&pack_path), "{pack_path}");
+        let skills = scratch(&format!("i1442-{skill}"));
+        let file = skills.join(skill).join(path);
+        write(&file, old);
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+            Installed::Updated {
+                was: "1.31.0".to_string()
+            },
+            "{pack_path}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            pack_text(&pack_path)
+        );
+        write(&file, &format!("{old}\n# my own line\n"));
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+            Installed::KeptEdited,
+            "{pack_path}"
+        );
+    }
+}
+
+// Pack 1.33.0 changed the research and loop skills, the `auto` and `full`
+// contract texts and the delivery skill (issue 1442), and the self-check script (issues 1442 and 1447: the path-limit note of LC-7 and fenced code in
+// LC-1). A machine that holds an unedited 1.32.0 text of any of them gets the new one from `ham rules init`, and an edited copy is kept.
+#[test]
+fn i1447_the_history_names_the_1_32_0_texts_and_an_install_replaces_them() {
+    assert_eq!(pack::version(), "1.33.0");
+    for (label, old) in [("auto", OLD_AUTO_1_32_0), ("full", OLD_FULL_1_32_0)] {
+        assert_eq!(
+            History::pack().earlier_version("AGENTS.md", old.as_bytes()),
+            Some("1.32.0"),
+            "{label}"
+        );
+    }
+    let rule = scratch("i1447-contract");
+    write(&rule.join(pack::CONTRACT_RULE), OLD_AUTO_1_32_0);
+    assert_eq!(
+        pack::install_rule(&rule, pack::CONTRACT_RULE, pack::CONTRACT).unwrap(),
+        Installed::Updated {
+            was: "1.32.0".to_string()
+        }
+    );
+    write(
+        &rule.join(pack::CONTRACT_RULE),
+        &format!("{OLD_AUTO_1_32_0}\n- my own line\n"),
+    );
+    assert_eq!(
+        pack::install_rule(&rule, pack::CONTRACT_RULE, pack::CONTRACT).unwrap(),
+        Installed::KeptEdited
+    );
+    assert!(!OLD_CHECK_1_32_0.contains("def unfenced"));
+    for (skill, path, old) in [
+        (
+            "lifecycle-check",
+            "scripts/lifecycle_check.py",
+            OLD_CHECK_1_32_0,
+        ),
+        ("lifecycle-delivery", "SKILL.md", OLD_DELIVERY_1_32_0),
+        ("lifecycle-research", "SKILL.md", OLD_RESEARCH_1_32_0),
+        ("lifecycle-loop", "SKILL.md", OLD_LOOP_1_32_0),
+    ] {
+        let pack_path = format!(".agents/skills/{skill}/{path}");
+        assert_eq!(
+            History::pack().earlier_version(&pack_path, old.as_bytes()),
+            Some("1.32.0"),
+            "{pack_path}"
+        );
+        assert_ne!(old, pack_text(&pack_path), "{pack_path}");
+        let skills = scratch(&format!("i1447-{skill}"));
+        let file = skills.join(skill).join(path);
+        write(&file, old);
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+            Installed::Updated {
+                was: "1.32.0".to_string()
+            },
+            "{pack_path}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            pack_text(&pack_path)
+        );
+        write(&file, &format!("{old}\n# my own line\n"));
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+            Installed::KeptEdited,
+            "{pack_path}"
+        );
+    }
 }

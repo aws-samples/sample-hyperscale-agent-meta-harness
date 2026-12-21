@@ -7,6 +7,10 @@
 //! a file the engine staged or committed is judged as before, and the file stays in the work tree, so the copy of the session's end holds it
 //! (root invariant 9).
 //!
+//! Issue 1456: the end commit also leaves out each such untracked file that matches `.hamignore` at the repository's root as the run's base
+//! commit holds it (gitignore syntax, matched by git itself; [`CommitIgnore`], [`Ignored`]). Those files take the same path: they stay in the
+//! tree and in the copy of the end, and the summary records them with the rule id [`COMMIT_IGNORE`]. The scanner never reads them.
+//!
 //! The scan reads what `add -A` staged, never the tree a second time: the staged entries of those paths go into a candidate commit on top of
 //! HEAD in a bare repository of agentd's own under its data directory, with the engine's objects as an alternate. That repository has no work
 //! tree, so no attribute, filter, hook or setting of the engine's repository reaches the git that the scanner starts. The scanner runs as the
@@ -14,11 +18,66 @@
 //! scanner's working directory and passed with `--config`; issue 1342), `--ignore-gitleaks-allow`, `--redact`, an empty working
 //! directory and an environment of `PATH`, `HOME` and the settings that switch off the system and global git configuration.
 
+use crate::direct::records::Records;
 use crate::workspace::{WsError, git_plumbing, git_plumbing_fed, output_in_own_group};
 use harness_protocol::secret_scan::{RULES_FILE_NAME, RULES_TOML};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+/// Issue 1456: the file at the repository's root whose patterns (gitignore syntax) name the untracked files the end commit leaves out. It is
+/// read from the run's base commit, never from the work tree.
+pub const HAMIGNORE: &str = ".hamignore";
+
+/// Issue 1456: the rule id the summary's `leftOut` carries for files that matched [`HAMIGNORE`].
+pub const COMMIT_IGNORE: &str = "commit-ignore";
+
+/// Issue 1456: what the end commit leaves out by [`HAMIGNORE`].
+#[derive(Clone, Copy, Debug)]
+pub struct CommitIgnore<'a> {
+    /// The bytes of `.hamignore` as the run's base commit holds it.
+    pub patterns: &'a [u8],
+    /// agentd's own data directory: the pattern file and the list of names are written there and removed afterwards.
+    pub scratch: &'a Path,
+    /// The run's records ([`crate::direct::records::is_record`]): a record is never left out.
+    pub records: &'a Records,
+}
+
+/// Issue 1456: what [`HAMIGNORE`] did in the end commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ignored {
+    /// No `.hamignore` was given, or it matched no untracked file.
+    Nothing,
+    /// These untracked files matched it and were left out of the commit (their names as git gives them, in git's order). `entries` names
+    /// them for the log: a folder `name/` when every untracked file under it was left out, else each file.
+    LeftOut {
+        files: Vec<String>,
+        entries: Vec<String>,
+    },
+    /// The patterns could not be applied: the commit holds every file, and the text says why.
+    NotApplied(String),
+}
+
+/// Issue 1456: the one value of the end sequence for everything after the commit: the files `.hamignore` matched and the files the scan
+/// flagged, together, in git's order, with the scanner's rules and [`COMMIT_IGNORE`] (sorted) when the patterns left a file out. Without a
+/// file left out by the patterns it is the scan's own result.
+pub fn left_out_of(scanned: &Scanned, ignored: &Ignored) -> Scanned {
+    let Ignored::LeftOut { files: matched, .. } = ignored else {
+        return scanned.clone();
+    };
+    let (flagged, mut rules) = match scanned {
+        Scanned::LeftOut { files, rules } => (files.clone(), rules.clone()),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let mut files: Vec<String> = matched.iter().chain(flagged.iter()).cloned().collect();
+    files.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    files.dedup();
+    if !rules.iter().any(|r| r == COMMIT_IGNORE) {
+        rules.push(COMMIT_IGNORE.to_string());
+    }
+    rules.sort();
+    Scanned::LeftOut { files, rules }
+}
 
 /// Where the worker image installs the pinned gitleaks (`images/worker-python`, `/opt/harness/gate-tools`): the delivery's scanner and
 /// version. `AGENTD_GITLEAKS_BIN` names another; an empty value switches the scan off.
@@ -163,7 +222,7 @@ fn within(limit: std::time::Duration) -> String {
 }
 
 /// A name of agentd's scratch folders that no other call of this process uses.
-fn fresh_name(what: &str) -> String {
+pub(crate) fn fresh_name(what: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     format!(
         "left-out-{}-{}.{what}",

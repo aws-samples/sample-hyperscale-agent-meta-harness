@@ -184,14 +184,21 @@ async fn a_lost_claim_returns_the_stored_claim_read_consistently() {
 
 #[tokio::test]
 async fn create_run_writes_the_run_goal_and_event_in_one_transaction() {
-    let r = replay(vec![(200, "{}")]);
+    // Issue 309: `run.created` goes through shard 0's append point: the head and the tail are read first (none), and the head update
+    // joins the transaction.
+    let r = replay(vec![
+        (200, "{}"),
+        (200, r#"{"Count": 0, "Items": []}"#),
+        (200, "{}"),
+    ]);
     ddb(&r)
         .create_run(&run_item(), &goal_item(), &created())
         .await
         .unwrap();
-    let b = &bodies(&r)[0];
+    let b = &bodies(&r)[2];
     let items = b["TransactItems"].as_array().unwrap();
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4, "run, goal, the head, the event");
+    assert_eq!(items[2]["Update"]["Key"]["SK"]["S"], "#HEAD");
     let run = &items[0]["Put"];
     assert_eq!(run["TableName"], "hamh-live-harness");
     assert_eq!(run["Item"]["PK"]["S"], format!("RUN#{RUN}"));
@@ -203,18 +210,21 @@ async fn create_run_writes_the_run_goal_and_event_in_one_transaction() {
     let goal = &items[1]["Put"];
     assert_eq!(goal["Item"]["SK"]["S"], "GOAL#root");
     assert_eq!(goal["ConditionExpression"], "attribute_not_exists(PK)");
-    let event = &items[2]["Put"];
+    let event = &items[3]["Put"];
     assert_eq!(event["Item"]["PK"]["S"], format!("EVT#{RUN}#00"));
     assert_eq!(event["Item"]["SK"]["S"], "01K5ZQ4T8M3N6P7R9S0V1W2X40");
     assert_eq!(event["Item"]["envelope"]["M"]["type"]["S"], "run.created");
+    assert_eq!(event["Item"]["SEQ"]["N"], "1");
 }
 
 #[tokio::test]
 async fn a_transaction_cancelled_by_a_condition_is_a_conflict_and_other_failures_are_unavailable() {
+    // Issue 309: the transaction holds the run, the goal, the shard head and the event, after the reads of the head and the tail.
     let cancelled = r#"{"__type":"com.amazonaws.dynamodb.v20120810#TransactionCanceledException",
-      "message":"Transaction cancelled, please refer cancellation reasons for specific reasons [ConditionalCheckFailed, None, None]",
-      "CancellationReasons":[{"Code":"ConditionalCheckFailed","Message":"The conditional request failed"},{"Code":"None"},{"Code":"None"}]}"#;
-    let r = replay(vec![(400, cancelled)]);
+      "message":"Transaction cancelled, please refer cancellation reasons for specific reasons [ConditionalCheckFailed, None, None, None]",
+      "CancellationReasons":[{"Code":"ConditionalCheckFailed","Message":"The conditional request failed"},{"Code":"None"},{"Code":"None"},{"Code":"None"}]}"#;
+    let empty = r#"{"Count": 0, "Items": []}"#;
+    let r = replay(vec![(200, "{}"), (200, empty), (400, cancelled)]);
     let e = ddb(&r)
         .create_run(&run_item(), &goal_item(), &created())
         .await
@@ -222,9 +232,9 @@ async fn a_transaction_cancelled_by_a_condition_is_a_conflict_and_other_failures
     assert_eq!(e, StoreError::Conflict);
 
     let throttled = r#"{"__type":"com.amazonaws.dynamodb.v20120810#TransactionCanceledException",
-      "message":"Transaction cancelled [ThrottlingError, None, None]",
-      "CancellationReasons":[{"Code":"ThrottlingError"},{"Code":"None"},{"Code":"None"}]}"#;
-    let r = replay(vec![(400, throttled)]);
+      "message":"Transaction cancelled [ThrottlingError, None, None, None]",
+      "CancellationReasons":[{"Code":"ThrottlingError"},{"Code":"None"},{"Code":"None"},{"Code":"None"}]}"#;
+    let r = replay(vec![(200, "{}"), (200, empty), (400, throttled)]);
     let e = ddb(&r)
         .create_run(&run_item(), &goal_item(), &created())
         .await
@@ -340,14 +350,16 @@ async fn events_query_one_shard_after_the_cursor_consistently() {
             .is_empty()
     );
     let b = bodies(&r);
-    assert_eq!(b[0]["KeyConditionExpression"], "PK = :pk");
+    // Issue 309: from the start the key is bounded at SK >= "0" (the head and the pointers sort below it); with a cursor the read is
+    // `SK >= :after`, one more than the page, because the cursor's own item gives its SEQ and is dropped.
+    assert_eq!(b[0]["KeyConditionExpression"], "PK = :pk AND SK >= :floor");
     assert_eq!(
         b[0]["ExpressionAttributeValues"][":pk"]["S"],
         format!("EVT#{RUN}#00")
     );
     assert_eq!(b[0]["ConsistentRead"], true);
-    assert_eq!(b[0]["Limit"], 500);
-    assert_eq!(b[1]["KeyConditionExpression"], "PK = :pk AND SK > :after");
+    assert_eq!(b[0]["Limit"], 501);
+    assert_eq!(b[1]["KeyConditionExpression"], "PK = :pk AND SK >= :after");
     assert_eq!(
         b[1]["ExpressionAttributeValues"][":pk"]["S"],
         format!("EVT#{RUN}#07")

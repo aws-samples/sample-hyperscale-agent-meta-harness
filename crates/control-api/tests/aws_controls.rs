@@ -64,6 +64,24 @@ fn bodies(r: &StaticReplayClient) -> Vec<Value> {
         .collect()
 }
 
+/// Issue 309: the answers of the two reads before a write that appends to shard 0 holding no event: the head (`GetItem`, none) and the
+/// newest stored key (`Query`, none).
+const HEAD: (u16, &str) = (200, "{}");
+const TAIL: (u16, &str) = (200, r#"{"Count": 0, "Items": []}"#);
+
+/// The bodies of the `TransactWriteItems` requests and of every request that is no read of the shard head or tail.
+fn writes(r: &StaticReplayClient) -> Vec<Value> {
+    bodies(r)
+        .into_iter()
+        .filter(|b| {
+            b["Key"]["SK"] != json!({"S": "#HEAD"})
+                && !b["KeyConditionExpression"]
+                    .as_str()
+                    .is_some_and(|k| k.contains(":floor"))
+        })
+        .collect()
+}
+
 fn run_item(version: u64) -> RunItem {
     serde_json::from_value(json!({
         "runId": RUN, "ownerPrincipalArn": OWNER, "promptSha256": "cd".repeat(32),
@@ -101,15 +119,17 @@ fn status_event() -> Envelope {
 #[tokio::test]
 async fn a_run_update_sets_the_run_and_goal_fields_at_their_versions_and_the_event_in_one_transaction()
  {
-    let r = replay(vec![(200, "{}"), (200, "{}")]);
+    // Issue 309: the status event goes through shard 0's append point: the head is read first and its update joins the transaction.
+    let r = replay(vec![HEAD, TAIL, (200, "{}"), (200, "{}")]);
     let s = ddb(&r);
     s.update_run(&run_item(5), Some(&goal_item(8)), Some(&status_event()))
         .await
         .unwrap();
     s.update_run(&run_item(6), None, None).await.unwrap();
-    let b = bodies(&r);
+    let b = writes(&r);
     let items = b[0]["TransactItems"].as_array().unwrap();
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4, "run, goal, the head, the event");
+    assert_eq!(items[2]["Update"]["Key"]["SK"], json!({"S": "#HEAD"}));
     // Updates of the fields control-api owns, never a whole-item Put: run-tasks keeps its run
     // machine on the root Goal and dispatch its runtime pins on the Run item (live 2026-09-27: a
     // Put on pause erased `runMachine`, and the run blocked at integrate in "phase none").
@@ -142,9 +162,10 @@ async fn a_run_update_sets_the_run_and_goal_fields_at_their_versions_and_the_eve
     assert_eq!(goal["ExpressionAttributeValues"][":v"]["N"], "7");
     assert_eq!(goal["ExpressionAttributeValues"][":next"]["N"], "8");
     assert_eq!(goal["ExpressionAttributeValues"][":status"]["S"], "paused");
-    let event = &items[2]["Put"];
+    let event = &items[3]["Put"];
     assert_eq!(event["Item"]["PK"]["S"], format!("EVT#{RUN}#00"));
     assert_eq!(event["Item"]["envelope"]["M"]["type"]["S"], "goal.status");
+    assert_eq!(event["Item"]["SEQ"]["N"], "1");
     assert_eq!(event["ConditionExpression"], "attribute_not_exists(PK)");
     // Without a goal or an event the transaction holds the Run item alone.
     assert_eq!(b[1]["TransactItems"].as_array().unwrap().len(), 1);
@@ -246,12 +267,13 @@ async fn b853_record_cancel_against_the_table() {
             value: json!({"kind": "cancel-recorded", "requestedAt": AT, "sessionLive": true}),
         },
     };
+    // Issue 309: the transaction holds the Run item, the shard head and the event.
     let failed_condition = r#"{"__type":"com.amazonaws.dynamodb.v20120810#TransactionCanceledException",
-      "message":"Transaction cancelled [ConditionalCheckFailed, None]",
-      "CancellationReasons":[{"Code":"ConditionalCheckFailed"},{"Code":"None"}]}"#;
+      "message":"Transaction cancelled [ConditionalCheckFailed, None, None]",
+      "CancellationReasons":[{"Code":"ConditionalCheckFailed"},{"Code":"None"},{"Code":"None"}]}"#;
     let conflict = r#"{"__type":"com.amazonaws.dynamodb.v20120810#TransactionCanceledException",
-      "message":"Transaction cancelled [TransactionConflict, None]",
-      "CancellationReasons":[{"Code":"TransactionConflict"},{"Code":"None"}]}"#;
+      "message":"Transaction cancelled [TransactionConflict, None, None]",
+      "CancellationReasons":[{"Code":"TransactionConflict"},{"Code":"None"},{"Code":"None"}]}"#;
     let throttled = r#"{"__type":"com.amazonaws.dynamodb.v20120810#ThrottlingException","message":"slow down"}"#;
     // The Run item as the table returns it to the consistent read that follows a failed condition.
     let stored = |status: &str, cancel: Option<&str>| {
@@ -269,15 +291,28 @@ async fn b853_record_cancel_against_the_table() {
     let recorded_before = stored("active", Some("2026-11-16T07:01:00Z"));
     let cleared = stored("cleared", None);
     let active_without = stored("active", None);
+    // Issue 309: each cancel reads the shard head and tail first.
     let r = replay(vec![
+        HEAD,
+        TAIL,
         (200, "{}"),
+        HEAD,
+        TAIL,
         (400, failed_condition),
         (200, recorded_before.as_str()),
+        HEAD,
+        TAIL,
         (400, failed_condition),
         (200, cleared.as_str()),
+        HEAD,
+        TAIL,
         (400, conflict),
+        HEAD,
+        TAIL,
         (400, failed_condition),
         (200, active_without.as_str()),
+        HEAD,
+        TAIL,
         (400, throttled),
     ]);
     let s = ddb(&r);
@@ -311,13 +346,14 @@ async fn b853_record_cancel_against_the_table() {
         Err(StoreError::Unavailable(_))
     ));
 
-    let b = bodies(&r);
+    let b = writes(&r);
     let items = b[0]["TransactItems"].as_array().unwrap();
     assert_eq!(
         items.len(),
-        2,
-        "the Run item and the event, one transaction"
+        3,
+        "the Run item, the shard head and the event, one transaction"
     );
+    assert_eq!(items[1]["Update"]["Key"]["SK"], json!({"S": "#HEAD"}));
     let run = &items[0]["Update"];
     assert_eq!(
         run["Key"],
@@ -336,7 +372,7 @@ async fn b853_record_cancel_against_the_table() {
         run["ExpressionAttributeValues"],
         json!({":at": {"S": AT}, ":active": {"S": "active"}})
     );
-    let put = &items[1]["Put"];
+    let put = &items[2]["Put"];
     assert_eq!(put["Item"]["PK"]["S"], format!("EVT#{RUN}#00"));
     assert_eq!(put["Item"]["envelope"]["M"]["type"]["S"], "run.waiting");
     assert_eq!(put["ConditionExpression"], "attribute_not_exists(PK)");
@@ -347,4 +383,9 @@ async fn b853_record_cancel_against_the_table() {
     );
     assert_eq!(b[2]["ConsistentRead"], true);
     assert_eq!(b.len(), 9);
+    assert_eq!(
+        bodies(&r).len(),
+        9 + 2 * 6,
+        "each of the six cancels read the head and the tail"
+    );
 }

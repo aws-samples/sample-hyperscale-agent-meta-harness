@@ -554,6 +554,8 @@ pub struct ProcFs {
     unstarted: Arc<Mutex<BTreeSet<u32>>>,
     /// The pid of the worker ([`ProcFs::with_worker`]): 0 when it is not known. Nothing below it is read as left to process 1.
     worker: u32,
+    /// Issue 590: the processes of the report's base leg, never in a look's table ([`ProcFs::with_base_leg`]).
+    base_leg: crate::direct::report::base::LegPids,
 }
 
 impl Default for ProcFs {
@@ -578,6 +580,7 @@ impl ProcFs {
             own,
             unstarted: Arc::default(),
             worker: 0,
+            base_leg: crate::direct::report::base::LegPids::global(),
         }
     }
 
@@ -586,6 +589,15 @@ impl ProcFs {
     #[must_use]
     pub fn with_worker(mut self, worker: u32) -> Self {
         self.worker = worker;
+        self
+    }
+
+    /// Issue 590: a look leaves the processes of `leg` out of its table: the base leg of the clean-checkout test report runs as the engine's
+    /// user while the engine works, and none of its processes is a command or an orphan of the engine. By default the set of every base leg
+    /// of this agentd ([`LegPids::global`](crate::direct::report::base::LegPids::global)); a test names its own.
+    #[must_use]
+    pub fn with_base_leg(mut self, leg: crate::direct::report::base::LegPids) -> Self {
+        self.base_leg = leg;
         self
     }
 
@@ -604,6 +616,9 @@ impl Scanner for ProcFs {
                 .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
                 .filter_map(|pid| {
                     let (state, ppid, flags, start) = self.stat(pid)?;
+                    if self.base_leg.holds(pid, start) {
+                        return None;
+                    }
                     if flags & PF_FORKNOEXEC != 0 {
                         unstarted.insert(pid);
                     }

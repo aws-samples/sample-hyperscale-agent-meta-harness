@@ -5,7 +5,8 @@ use crate::creds::MintPlan;
 use crate::handler::{
     CallbackError, Callbacks, MintError, Minter, Store, StoreError, TokenContext,
 };
-use aws_sdk_dynamodb::types::{AttributeValue, PutRequest, WriteRequest};
+use aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError;
+use aws_sdk_dynamodb::types::{AttributeValue, Put, TransactWriteItem, Update};
 use harness_protocol::api::internal::{PendingControl, ProcessCredentials};
 use harness_protocol::common::Usage;
 use harness_protocol::envelope::Envelope;
@@ -14,10 +15,14 @@ use harness_protocol::messages::{
     ClaimRequest, ClaimResponse, HistoryResponse, MessageNotice, OutcomeRequest, OutcomeResponse,
     SealRequest, SealResponse, SessionAck, SessionReport,
 };
+use harness_protocol::store::append::{
+    Cancelled, Chunk, Offer, Reserve, ShardHead, event_item_bytes, plan_append,
+};
 use harness_protocol::store::{AgentItem, ControlItem, EventItem, Keyed, TurnItem, keys};
 use harness_protocol::transcript::TranscriptSummary;
 use message_ledger::dynamo::DynamoTable;
 use message_ledger::{Ledger, LedgerError};
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
@@ -49,14 +54,112 @@ fn put_attrs<T: serde::Serialize + Keyed>(
 /// Query pages read per `take_controls` call; an agent has at most a few controls per turn.
 const MAX_CONTROL_PAGES: usize = 10;
 
-/// A batch of this many events or fewer is written one event per request, in ascending id order. A `BatchWriteItem` of several
-/// puts performs them in parallel, so a reader that polls while a batch is being committed can see a later id before an earlier one of the same
-/// batch; it keeps the largest id it has read and never asks for the earlier one again. On a test stage, 371 of 2,875 agent events (12.9
-/// percent) were committed after a larger id, and no agent shard was in id order. One event per request makes what a reader can see always a
-/// prefix of the batch. Each request costs one round trip (about 6 ms inside the Region); 100 events take well under the function's 15 s. A
-/// larger batch is a backlog after an outage (agentd buffers up to 2,000 events): it goes out in sorted `BatchWriteItem` chunks of 25, as
-/// before, because 2,000 sequential requests would not fit the timeout and a retry would write the same prefix again.
-pub const SEQUENTIAL_EVENTS_MAX: usize = 100;
+/// Issue 309: the most times one batch reads the shard head again after another writer appended first (or found an offered event
+/// stored) before the append gives up as unavailable. Each pass commits at least one transaction or learns something new of the shard.
+const APPEND_PASSES_MAX: usize = 16;
+/// The most pages of one Query of the append point (the stored ids among an offered range, a page of at most 1 MB of sort keys).
+const APPEND_QUERY_PAGES_MAX: usize = 50;
+
+/// Issue 309: the newest worker image protocol whose agentd does not handle the refusal `event-behind-shard`: the protocol of the newest
+/// release without that handling (release 5.75's images are 1.90.0). The images that handle the refusal are 1.91.0, above it, so a run whose
+/// recorded image is newer than this gets the refusal. A later release that raises the protocol leaves this as it is.
+const REFUSAL_AFTER_PROTOCOL: &str = "1.90.0";
+
+/// Whether the protocol version `v` is newer than `than`; a text that is no protocol version is not.
+fn protocol_newer(v: &str, than: &str) -> bool {
+    let parts = |x: &str| -> Option<(u64, u64, u64)> {
+        if !harness_protocol::image_rows::is_protocol(x) {
+            return None;
+        }
+        let mut it = x.split('.').map(|p| p.parse::<u64>().ok());
+        Some((it.next()??, it.next()??, it.next()??))
+    };
+    matches!((parts(v), parts(than)), (Some(a), Some(b)) if a > b)
+}
+
+/// Issue 309: the head an item `#HEAD` holds.
+fn head_of(item: &HashMap<String, AttributeValue>) -> ShardHead {
+    let text = |k: &str| match item.get(k) {
+        Some(AttributeValue::S(v)) => Some(v.clone()),
+        _ => None,
+    };
+    ShardHead {
+        seq: match item.get("SEQ") {
+            Some(AttributeValue::N(n)) => n.parse().unwrap_or(0),
+            _ => 0,
+        },
+        last: text("LAST"),
+        base: text("BASE"),
+        exists: true,
+    }
+}
+
+/// Issue 309: the update of the shard head for one chunk: `SET SEQ, LAST` (and `BASE` once), conditioned on the head's SEQ as read.
+fn head_update(table: &str, pk: &str, chunk: &Chunk) -> Result<TransactWriteItem, StoreError> {
+    let mut expr = "SET #seq = :seq, #last = :last".to_string();
+    let mut u = Update::builder()
+        .table_name(table)
+        .key("PK", s(pk))
+        .key("SK", s(keys::EVENT_HEAD_SK))
+        .expression_attribute_names("#seq", "SEQ")
+        .expression_attribute_names("#last", "LAST")
+        .expression_attribute_values(":seq", AttributeValue::N(chunk.seq.to_string()))
+        .expression_attribute_values(":last", s(&chunk.last));
+    if let Some(base) = &chunk.base {
+        expr.push_str(", #base = :base");
+        u = u
+            .expression_attribute_names("#base", "BASE")
+            .expression_attribute_values(":base", s(base));
+    }
+    u = match chunk.expect_seq {
+        Some(old) => u
+            .condition_expression("#seq = :old")
+            .expression_attribute_values(":old", AttributeValue::N(old.to_string())),
+        None => u.condition_expression("attribute_not_exists(#seq)"),
+    };
+    let update = u.update_expression(expr).build().map_err(unavailable)?;
+    Ok(TransactWriteItem::builder().update(update).build())
+}
+
+/// Issue 309: the rule of agentd's own re-mint (`EventRecorder::remint`) for an event the append point re-mints to `new_id`: an
+/// inline payload whose `requestId` equals the offered id names the new id. A question's event id IS its request id, and control-api admits
+/// an answer only while they are equal, so the stored question stays answerable. Any other payload stays as it was.
+fn remint_request_id(e: &mut Envelope, new_id: &str) {
+    if let harness_protocol::envelope::Payload::Inline { value } = &mut e.payload
+        && value.get("requestId").and_then(serde_json::Value::as_str) == Some(e.event_id.as_str())
+    {
+        value["requestId"] = serde_json::Value::String(new_id.to_string());
+    }
+}
+
+/// Issue 309: what the append point found of one offered event: stored already, and when it was found by its `#MINT#` pointer, the id the
+/// pointer names (the id it was re-minted to).
+#[derive(Clone, Debug, Default)]
+struct Found {
+    stored: bool,
+    minted_to: Option<String>,
+}
+
+/// A put that holds only while no item has its key.
+fn create_only(
+    table: &str,
+    item: HashMap<String, AttributeValue>,
+) -> Result<TransactWriteItem, StoreError> {
+    let put = Put::builder()
+        .table_name(table)
+        .set_item(Some(item))
+        .condition_expression("attribute_not_exists(PK)")
+        .build()
+        .map_err(unavailable)?;
+    Ok(TransactWriteItem::builder().put(put).build())
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
 
 pub(crate) fn now_rfc3339() -> String {
     let secs = std::time::SystemTime::now()
@@ -89,66 +192,6 @@ impl DynamoStore {
         Ledger::new(DynamoTable::new(self.client.clone(), self.table.clone()))
     }
 
-    /// BatchWriteItem puts of `items` with their keys, 25 at a time; items the service returns
-    /// unprocessed (throttling) are retried with backoff.
-    async fn batch_put<T: serde::Serialize + Keyed>(
-        &self,
-        items: &[T],
-        what: &str,
-    ) -> Result<(), StoreError> {
-        for chunk in items.chunks(25) {
-            let mut writes = Vec::with_capacity(chunk.len());
-            for item in chunk {
-                let put = PutRequest::builder()
-                    .set_item(Some(put_attrs(item)?))
-                    .build()
-                    .map_err(unavailable)?;
-                writes.push(WriteRequest::builder().put_request(put).build());
-            }
-            let mut pending = HashMap::from([(self.table.clone(), writes)]);
-            for attempt in 0..5u32 {
-                let out = self
-                    .client
-                    .batch_write_item()
-                    .set_request_items(Some(pending))
-                    .send()
-                    .await
-                    .map_err(unavailable)?;
-                match out.unprocessed_items {
-                    Some(left) if !left.is_empty() => {
-                        pending = left;
-                        tokio::time::sleep(std::time::Duration::from_millis(50 << attempt)).await;
-                    }
-                    _ => {
-                        pending = HashMap::new();
-                        break;
-                    }
-                }
-            }
-            if !pending.is_empty() {
-                return Err(StoreError::Unavailable(format!(
-                    "unprocessed {what} after retries"
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// Each item in a `BatchWriteItem` request of its own, one at a time in the order given: an item is stored (a throttled one is retried,
-    /// see [`batch_put`](Self::batch_put)) before the next one is sent, so a failure leaves the items before it stored and none after it.
-    /// One put in a `BatchWriteItem` is committed on its own, like a `PutItem`; the role holds `dynamodb:BatchWriteItem` and not
-    /// `dynamodb:PutItem` (infra/test/control.test.ts pins that). The caller sorts.
-    async fn put_in_order<T: serde::Serialize + Keyed>(
-        &self,
-        items: &[T],
-        what: &str,
-    ) -> Result<(), StoreError> {
-        for item in items {
-            self.batch_put(std::slice::from_ref(item), what).await?;
-        }
-        Ok(())
-    }
-
     /// True when this call set `deliveredAt`; false when another call already had.
     async fn mark_delivered(&self, c: &ControlItem) -> Result<bool, StoreError> {
         let key = c.key();
@@ -170,6 +213,330 @@ impl DynamoStore {
                     .is_some_and(|se| se.is_conditional_check_failed_exception()) =>
             {
                 Ok(false)
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
+    /// Issue 309: the newest stored sort key of an event partition (consistent, newest first, one item, the key alone), bounded at
+    /// `SK >= "0"` so that the head and the pointers are not counted. `None` for a partition without events.
+    async fn newest_key(&self, pk: &str) -> Result<Option<String>, StoreError> {
+        let out = self
+            .client
+            .query()
+            .table_name(&self.table)
+            .consistent_read(true)
+            .key_condition_expression("PK = :pk AND SK >= :floor")
+            .expression_attribute_values(":pk", s(pk))
+            .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
+            .scan_index_forward(false)
+            .limit(1)
+            .projection_expression("SK")
+            .send()
+            .await
+            .map_err(unavailable)?;
+        Ok(out
+            .items
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .and_then(|mut item| match item.remove("SK") {
+                Some(AttributeValue::S(id)) => Some(id),
+                _ => None,
+            }))
+    }
+
+    /// Issue 309: the shard's head (a consistent GetItem of `#HEAD`); for a shard without one, `LAST` and `BASE` from its newest stored key.
+    async fn read_head(&self, pk: &str) -> Result<ShardHead, StoreError> {
+        let out = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("PK", s(pk))
+            .key("SK", s(keys::EVENT_HEAD_SK))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(unavailable)?;
+        match out.item {
+            Some(item) if item.contains_key("SEQ") => Ok(head_of(&item)),
+            _ => Ok(ShardHead::from_tail(self.newest_key(pk).await?)),
+        }
+    }
+
+    /// Issue 309: the sort keys stored in `pk` between `lo` and `hi` (both included), consistent, each with its attribute `ID` when it has
+    /// one (a re-mint pointer names the id stored there), the key and `ID` alone.
+    async fn keys_between(
+        &self,
+        pk: &str,
+        lo: &str,
+        hi: &str,
+    ) -> Result<BTreeMap<String, Option<String>>, StoreError> {
+        let mut found = BTreeMap::new();
+        let mut start: Option<HashMap<String, AttributeValue>> = None;
+        for _ in 0..APPEND_QUERY_PAGES_MAX {
+            let out = self
+                .client
+                .query()
+                .table_name(&self.table)
+                .consistent_read(true)
+                .key_condition_expression("PK = :pk AND SK BETWEEN :lo AND :hi")
+                .expression_attribute_values(":pk", s(pk))
+                .expression_attribute_values(":lo", s(lo))
+                .expression_attribute_values(":hi", s(hi))
+                .expression_attribute_names("#id", "ID")
+                .projection_expression("SK, #id")
+                .set_exclusive_start_key(start.take())
+                .send()
+                .await
+                .map_err(unavailable)?;
+            for item in out.items.unwrap_or_default() {
+                if let Some(AttributeValue::S(sk)) = item.get("SK") {
+                    let id = match item.get("ID") {
+                        Some(AttributeValue::S(id)) => Some(id.clone()),
+                        _ => None,
+                    };
+                    found.insert(sk.clone(), id);
+                }
+            }
+            match out.last_evaluated_key {
+                Some(k) if !k.is_empty() => start = Some(k),
+                _ => return Ok(found),
+            }
+        }
+        Err(StoreError::Unavailable(
+            "the stored event ids need too many pages".into(),
+        ))
+    }
+
+    /// Issue 309: which offered events are stored already, and for each one found by its `#MINT#` pointer the id it is stored under. Only
+    /// an id at or below `LAST` can be stored, and only such an id can have a pointer (LAST only grows), so the shard is read only for those,
+    /// with two range queries.
+    async fn find_stored(
+        &self,
+        pk: &str,
+        head: &ShardHead,
+        items: &[EventItem],
+    ) -> Result<Vec<Found>, StoreError> {
+        let none = || vec![Found::default(); items.len()];
+        let Some(last) = head.last.as_deref() else {
+            return Ok(none());
+        };
+        let low: Vec<&str> = items
+            .iter()
+            .map(|i| i.envelope.event_id.as_str())
+            .filter(|id| *id <= last)
+            .collect();
+        let (Some(lo), Some(hi)) = (low.iter().min(), low.iter().max()) else {
+            return Ok(none());
+        };
+        let ids = self.keys_between(pk, lo, hi).await?;
+        let minted = self
+            .keys_between(pk, &keys::event_mint_sk(lo), &keys::event_mint_sk(hi))
+            .await?;
+        Ok(items
+            .iter()
+            .map(|i| {
+                let id = i.envelope.event_id.as_str();
+                if id > last {
+                    return Found::default();
+                }
+                let pointer = minted.get(&keys::event_mint_sk(id));
+                let own = ids.contains_key(id);
+                Found {
+                    stored: own || pointer.is_some(),
+                    // An event stored under its own id was not re-minted, whatever else the shard holds.
+                    minted_to: pointer.cloned().flatten().filter(|_| !own),
+                }
+            })
+            .collect())
+    }
+
+    /// Issue 309: one chunk of the plan as one TransactWriteItems: the head update (conditioned on the SEQ the plan read), then each
+    /// event's put with its SEQ and, for a re-minted event, its pointer. Every put is create-only, so the first stored copy wins.
+    async fn write_chunk(
+        &self,
+        pk: &str,
+        chunk: &Chunk,
+        items: &[EventItem],
+    ) -> Result<Option<Cancelled>, StoreError> {
+        let mut tx = self
+            .client
+            .transact_write_items()
+            .transact_items(head_update(&self.table, pk, chunk)?);
+        for p in &chunk.events {
+            let mut item = items[p.index].clone();
+            if p.minted_from.is_some() {
+                remint_request_id(&mut item.envelope, &p.id);
+            }
+            item.envelope.event_id.clone_from(&p.id);
+            let mut attrs = put_attrs(&item)?;
+            attrs.insert("SEQ".into(), AttributeValue::N(p.seq.to_string()));
+            tx = tx.transact_items(create_only(&self.table, attrs)?);
+            if let Some(offered) = &p.minted_from {
+                let pointer = HashMap::from([
+                    ("PK".to_string(), s(pk)),
+                    ("SK".to_string(), s(keys::event_mint_sk(offered))),
+                    ("ID".to_string(), s(&p.id)),
+                ]);
+                tx = tx.transact_items(create_only(&self.table, pointer)?);
+            }
+        }
+        match tx.send().await {
+            Ok(_) => Ok(None),
+            Err(e) => match e.as_service_error() {
+                Some(TransactWriteItemsError::TransactionCanceledException(t)) => {
+                    let reasons: Vec<Option<&str>> =
+                        t.cancellation_reasons().iter().map(|r| r.code()).collect();
+                    match chunk.cancelled(0, &reasons) {
+                        Cancelled::Other => {
+                            Err(unavailable(aws_sdk_dynamodb::error::DisplayErrorContext(e)))
+                        }
+                        c => Ok(Some(c)),
+                    }
+                }
+                _ => Err(unavailable(aws_sdk_dynamodb::error::DisplayErrorContext(e))),
+            },
+        }
+    }
+
+    /// Issue 309: the append of one shard's events. The whole batch is classified before the first chunk is written: a batch that holds a
+    /// behind event and no stored event is refused ([`StoreError::Behind`]) with nothing written. Once a chunk of this request committed
+    /// (or an event of the batch was stored before), a behind event is re-minted with a `#MINT#` pointer, so a 409 always means nothing of
+    /// the batch is stored. A head that moved under a chunk is read again and the rest planned again. Returns the id each re-minted event
+    /// of the batch is stored under, by the id the writer gave: those this request re-minted and those an earlier request did (found by
+    /// their pointer), so agentd learns them also from the retry of a post whose answer was lost.
+    ///
+    /// Issue 309: a run whose worker image predates the refusal ([`Self::run_takes_refusal`]) gets none. Its behind events are stored
+    /// without `SEQ`, one create-only PutItem each, as a writer of the earlier release stored them (the reader passes an item without
+    /// `SEQ`), and the rest of the batch is appended. Its agentd would requeue a refused batch at the front of every later post.
+    async fn append(
+        &self,
+        run: &str,
+        pk: &str,
+        items: &[EventItem],
+    ) -> Result<BTreeMap<String, String>, StoreError> {
+        let mut reminted = BTreeMap::new();
+        if items.is_empty() {
+            return Ok(reminted);
+        }
+        let mut committed = false;
+        let mut known_stored = vec![false; items.len()];
+        let mut takes_refusal: Option<bool> = None;
+        for _ in 0..APPEND_PASSES_MAX {
+            let head = self.read_head(pk).await?;
+            let found = self.find_stored(pk, &head, items).await?;
+            for (i, f) in items.iter().zip(&found) {
+                if let Some(to) = &f.minted_to {
+                    reminted.insert(i.envelope.event_id.clone(), to.clone());
+                }
+            }
+            let offers: Vec<Offer> = items
+                .iter()
+                .zip(found.iter().zip(&known_stored))
+                .map(|(i, (f, k))| Offer {
+                    id: i.envelope.event_id.clone(),
+                    bytes: event_item_bytes(i),
+                    stored: f.stored || *k,
+                })
+                .collect();
+            let plan = plan_append(&head, &offers, now_millis(), Reserve::default());
+            if !plan.behind.is_empty() {
+                let takes = match takes_refusal {
+                    Some(t) => t,
+                    None => *takes_refusal.insert(self.run_takes_refusal(run).await?),
+                };
+                if !takes {
+                    for &i in &plan.behind {
+                        self.put_unsequenced(&items[i]).await?;
+                        known_stored[i] = true;
+                    }
+                    continue;
+                }
+            }
+            if !committed && plan.refuses() {
+                return Err(StoreError::Behind);
+            }
+            let mut again = false;
+            for chunk in &plan.chunks {
+                match self.write_chunk(pk, chunk, items).await? {
+                    None => {
+                        committed = true;
+                        for p in &chunk.events {
+                            known_stored[p.index] = true;
+                            if let Some(offered) = &p.minted_from {
+                                reminted.insert(offered.clone(), p.id.clone());
+                            }
+                        }
+                    }
+                    Some(Cancelled::Stored(found)) => {
+                        for i in found {
+                            known_stored[i] = true;
+                        }
+                        again = true;
+                        break;
+                    }
+                    Some(_) => {
+                        again = true;
+                        break;
+                    }
+                }
+            }
+            if !again {
+                return Ok(reminted);
+            }
+        }
+        Err(StoreError::Unavailable(
+            "the shard head kept moving under the append".into(),
+        ))
+    }
+
+    /// Issue 309: whether the run's worker image handles the refusal `event-behind-shard` (its agentd seeds, re-mints
+    /// and posts again). The image is the one the Run item records (`imageProtocol`, issue 1247, one consistent GetItem of that attribute):
+    /// only an image of a protocol newer than [`REFUSAL_AFTER_PROTOCOL`] does. Release 5.75's images are 1.90.0 and the images that handle
+    /// the refusal are 1.91.0, so every image the record names up to 1.90.0 (or a Run item that records none) is served as the earlier
+    /// release served it. A run without a Run item keeps this build's rule, as `image_rows::row_for(None)` reads an unrecorded image as this
+    /// build.
+    async fn run_takes_refusal(&self, run: &str) -> Result<bool, StoreError> {
+        let out = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run)))
+            .key("SK", s(keys::META))
+            .consistent_read(true)
+            .projection_expression("#image")
+            .expression_attribute_names("#image", "imageProtocol")
+            .send()
+            .await
+            .map_err(unavailable)?;
+        let Some(item) = out.item else {
+            return Ok(true);
+        };
+        Ok(match item.get("imageProtocol") {
+            Some(AttributeValue::S(p)) => protocol_newer(p, REFUSAL_AFTER_PROTOCOL),
+            _ => false,
+        })
+    }
+
+    /// Issue 309: one event stored without `SEQ`, create-only, as a writer of the earlier release stored it; an item
+    /// stored under its id meanwhile stays (the first stored copy wins).
+    async fn put_unsequenced(&self, item: &EventItem) -> Result<(), StoreError> {
+        let res = self
+            .client
+            .put_item()
+            .table_name(&self.table)
+            .set_item(Some(put_attrs(item)?))
+            .condition_expression("attribute_not_exists(PK)")
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|se| se.is_conditional_check_failed_exception()) =>
+            {
+                Ok(())
             }
             Err(e) => Err(unavailable(e)),
         }
@@ -348,51 +715,46 @@ impl Store for DynamoStore {
 
     async fn put_events(
         &self,
-        _run: &str,
-        _agent: &str,
+        run: &str,
+        agent: &str,
         events: &[Envelope],
     ) -> Result<(), StoreError> {
-        let mut items: Vec<EventItem> = events
-            .iter()
-            .map(|e| EventItem {
+        self.put_events_reminted(run, agent, events)
+            .await
+            .map(|_| ())
+    }
+
+    async fn put_events_reminted(
+        &self,
+        run: &str,
+        _agent: &str,
+        events: &[Envelope],
+    ) -> Result<BTreeMap<String, String>, StoreError> {
+        // Issue 309: every batch goes through the one append point of its shard (one shard per agent; the handler checked that every event
+        // is the caller's), in transactions that give each event its SEQ. What a reader can see is always a prefix in SEQ order. Why (EVT1):
+        // a reader keeps the largest id it has read and never asks for a smaller one again, and the order of the ids was the writers' own.
+        // On a test stage, 371 of 2,875 agent events (12.9 percent) were committed after a larger id, when a BatchWriteItem of several
+        // events stored them out of order.
+        // puts performed them in parallel; the store now assigns and enforces the order.
+        let mut shards: BTreeMap<String, Vec<EventItem>> = BTreeMap::new();
+        for e in events {
+            let item = EventItem {
                 envelope: e.clone(),
-            })
-            .collect();
-        // Ascending ids whatever order the batch arrived in (agentd posts its buffer in append order, which is id order, but a requeued
-        // batch is prepended to newer events and the sort does not depend on that).
-        items.sort_by(|a, b| a.envelope.event_id.cmp(&b.envelope.event_id));
-        if items.len() <= SEQUENTIAL_EVENTS_MAX {
-            self.put_in_order(&items, "events").await
-        } else {
-            self.batch_put(&items, "events").await
+            };
+            shards.entry(item.key().pk).or_default().push(item);
         }
+        let mut reminted = BTreeMap::new();
+        for (pk, items) in shards {
+            reminted.append(&mut self.append(run, &pk, &items).await?);
+        }
+        Ok(reminted)
     }
 
     /// Issue 308: one consistent `Query` of the shard's partition, newest sort key first, one item, projecting the sort key alone: the
-    /// event id is the sort key, so the first item is the shard's newest stored id. The role holds `dynamodb:Query` on the table.
+    /// event id is the sort key, so the first item is the shard's newest stored id. Issue 309: the key is bounded at `SK >= "0"`, so the
+    /// head and the re-mint pointers (`#...`) are never the tail. The role holds `dynamodb:Query` on the table.
     async fn shard_tail(&self, run: &str, shard: u8) -> Result<Option<String>, StoreError> {
-        let out = self
-            .client
-            .query()
-            .table_name(&self.table)
-            .consistent_read(true)
-            .key_condition_expression("PK = :pk")
-            .expression_attribute_values(":pk", s(keys::event_pk(run, shard)))
-            .scan_index_forward(false)
-            .limit(1)
-            .projection_expression("SK")
-            .send()
-            .await
-            .map_err(unavailable)?;
-        Ok(out
-            .items
-            .unwrap_or_default()
-            .into_iter()
-            .next()
-            .and_then(|mut item| match item.remove("SK") {
-                Some(AttributeValue::S(id)) => Some(id),
-                _ => None,
-            }))
+        self.newest_key(&keys::event_pk(run, shard)).await
     }
 
     async fn put_decisions(

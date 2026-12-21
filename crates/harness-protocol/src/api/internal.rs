@@ -7,6 +7,7 @@ use crate::messages::MessageNotice;
 use crate::runtime::TurnOutcome;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 
 pub use crate::common::ApprovalDecision;
@@ -384,6 +385,35 @@ pub struct EventsBatchResponse {
     pub accepted: u32,
     #[serde(default, deserialize_with = "lenient_pending")]
     pub pending: Vec<PendingControl>,
+    /// Protocol 1.91.0: the id each event of the batch is stored under, by the id agentd gave it, for the events worker-api's
+    /// append point re-minted on its success path (now or for an earlier post of the same events). agentd maps an answer to the stored id
+    /// onto the window that waits on the id it made. Empty, and absent from the text, when nothing was re-minted, and from a worker-api
+    /// that predates the member; such an answer is the text it always was. A member this build cannot read (no object, or a value that is
+    /// no string) is read as none of its pairs (`lenient_reminted`), so it never fails the batch.
+    #[serde(
+        default,
+        deserialize_with = "lenient_reminted",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub reminted: BTreeMap<String, String>,
+}
+
+/// `deserialize_with` for [`EventsBatchResponse::reminted`]: an object's members whose value is a string; any other member
+/// value, and a member that is no object (`null` included), give none.
+pub fn lenient_reminted<'de, D>(d: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Object(map) => map
+            .into_iter()
+            .filter_map(|(given, stored)| match stored {
+                serde_json::Value::String(s) => Some((given, s)),
+                _ => None,
+            })
+            .collect(),
+        _ => BTreeMap::new(),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

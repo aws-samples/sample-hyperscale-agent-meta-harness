@@ -1636,7 +1636,9 @@ fn delivery_code_never_reads_tags() {
                 "src/aws.rs",
                 "src/tag_run.rs",
                 "src/ports.rs",
-                "src/name_run.rs"
+                "src/name_run.rs",
+                // Issue 569: the synonym fill reads a run's tags to write their search synonyms, never a branch, a zip or a key.
+                "src/tag_synonyms.rs"
             ]
             .contains(&f.as_str()),
             "{f} reads or writes tags through the store"

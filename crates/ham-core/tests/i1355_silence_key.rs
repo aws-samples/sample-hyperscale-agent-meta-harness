@@ -129,11 +129,11 @@ fn i1355_the_settings_row_has_its_wire_member_and_flag() {
 }
 
 #[test]
-fn i1355_the_key_is_the_72nd_after_the_workflow_files_key() {
-    assert_eq!(Key::ALL.len(), 81);
-    assert_eq!(Key::ALL[70], Key::RunDeliveryWorkflowFiles);
-    assert_eq!(Key::ALL.get(71).copied(), Key::lookup(KEY));
-    assert_eq!(ham_core::config::KEYS.get(71).copied(), Some((KEY, KEY)));
+fn i1355_the_key_is_the_73rd_after_the_workflow_files_key() {
+    assert_eq!(Key::ALL.len(), 84);
+    assert_eq!(Key::ALL[71], Key::RunDeliveryWorkflowFiles);
+    assert_eq!(Key::ALL.get(72).copied(), Key::lookup(KEY));
+    assert_eq!(ham_core::config::KEYS.get(72).copied(), Some((KEY, KEY)));
 }
 
 #[test]

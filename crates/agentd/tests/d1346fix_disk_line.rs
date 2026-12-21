@@ -226,12 +226,18 @@ async fn d1346fix_a_detected_cargo_test_of_a_workspace_that_runs_out_of_disk_kee
         panic!("no steps");
     };
     let progress = Progress::new(EventRecorder::new("R1", "direct"));
+    // Issue 683: a guess of a workspace runs only where the stage turns it on; this test pins the DISK line of one that runs.
+    let with_guess = Settings::from_vars(&|k: &str| match k {
+        "AGENTD_REPORT_TAIL_KIB" => Some("4".to_string()),
+        "AGENTD_REPORT_GUESS_WORKSPACE" => Some("on".to_string()),
+        _ => None,
+    });
     let (done, _, _) = run_planned(
         &env,
         &steps,
         &notes,
         &root,
-        &small_tail(),
+        &with_guess,
         Instant::now(),
         &progress,
         &[],

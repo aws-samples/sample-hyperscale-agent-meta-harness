@@ -207,7 +207,8 @@ fn read(paths: &[String], uploads: bool) -> Result<Files, AttachmentsError> {
             .map_err(|e| error(Some(shown), Why::Unreadable(e.kind().to_string())))?;
         let size = bytes.len() as u64;
         let item = Attachment::from_bytes(&name, bytes);
-        // The rules of one item (name, empty, size), so the error names the path that broke them.
+        // The rules of one item (name, size; a file of no byte is valid since protocol 1.91.0, issue 1432), so the error names the path
+        // that broke them.
         check_attachments(std::slice::from_ref(&item))
             .map_err(|e| error(Some(shown), Why::Invalid(e.problem)))?;
         // A file that is not text fits as bytes and may not as base64: it is uploaded, with the hash of the bytes that were read.

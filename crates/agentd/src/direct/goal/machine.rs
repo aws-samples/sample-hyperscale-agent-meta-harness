@@ -6,7 +6,10 @@
 //! There is no cap on rounds or tokens: every brake is a stall. The numbers are [`Limits`].
 //!
 //! Order of the answer: a done claim, then BLOCKED twice, then a text-only stall, then rounds that change nothing, then a round in flight
-//! (wait), then a goal that left the state file, then a dead loop (continue, or end the run after too many continues with nothing changed).
+//! (wait), then a goal that left the state file, then a dead loop (a continue, or, after [`Limits::kicks_max`] continues with nothing
+//! changed, the numbered checks of the goal card: issue 1439, the dead loop ends no run while the goal is open). The first continue after a
+//! round that ended aborted counts toward no stop ([`Machine::continue_follows_abort`]: the goal module sends it as the open checks of the
+//! goal card), and the machine keeps the cause of each round that ended aborted ([`Machine::abort_causes`]).
 //! A brake that fired stays the answer.
 //!
 //! The detail of a brake names its rule word in a sentence of its own after the first (issue 1104), and the quote of the engine's `BLOCKED:`
@@ -31,7 +34,8 @@ pub struct Limits {
     pub kick_after: Duration,
     /// How long after a round that ended aborted or failed (the plugin queues nothing after those) the loop counts as dead.
     pub dead_grace: Duration,
-    /// Continues allowed with no change of the tree between them.
+    /// Continues with no change of the tree between them before the loop gets the numbered checks of the goal card instead (issue 1439: no
+    /// value ends the run; 0 sends the checks at the first dead loop). The first continue after a round that ended aborted is not counted.
     pub kicks_max: u32,
     /// How long a done claim waits for a new round that would take its place.
     pub settle: Duration,
@@ -91,7 +95,8 @@ pub enum Rule {
     TextOnly,
     /// Rounds with no change.
     NoProgress,
-    /// The loop stopped again and again and nothing changed.
+    /// The loop stopped again and again and nothing changed. Issue 1439: the machine no longer takes this brake (a dead loop gets the checks
+    /// of the goal card); the word stays for the summaries of earlier workers and the readers of the stop.
     DeadLoop,
     /// The model called the completion tool but its round did not end completed with a message (issue 1324: the stop names the round's
     /// own error, else its status, else that it had no message).
@@ -190,6 +195,72 @@ pub enum Decision {
     Brake(Brake),
     /// The loop is dead: send "continue" ([`Machine::kicked`] after it was sent).
     Kick,
+    /// Issue 1439: the loop is dead and the continues before changed nothing: send the numbered checks of the goal card
+    /// ([`Machine::checks_sent`] after it was sent). The run goes on.
+    Checks,
+}
+
+/// Issue 1439: a cancel agentd sent while a round was open, one of the causes of a round that ended aborted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cancel {
+    /// A person's message that could not wait (`ham say --now`).
+    Person,
+    /// The goal module's own cancel of a stalled wait for helper agents.
+    Helpers,
+    /// Any other `session/cancel` agentd wrote that is not the user's (the driver's cancel at a stall).
+    Harness,
+}
+
+impl Cancel {
+    /// The words of the cause.
+    fn words(self) -> &'static str {
+        match self {
+            Self::Person => "a person's ham say --now message cancelled it",
+            Self::Helpers => "the harness cancelled a stalled wait for helper agents",
+            Self::Harness => "the harness cancelled the prompt at a stall",
+        }
+    }
+}
+
+/// Issue 1439: the words for a round that ended aborted with no cancel of agentd and no error in its record.
+pub const NO_ABORT_CAUSE: &str = "the engine's round record gives no cause";
+
+/// Issue 1439: what is known of one round that ended aborted.
+#[derive(Clone, Debug)]
+struct Aborted {
+    /// The round's number as [`Machine::ends`] counts it.
+    round: u64,
+    cancels: Vec<Cancel>,
+    /// The quotable words of the round's own error ([`round_error_words`]).
+    error: Option<String>,
+}
+
+impl Aborted {
+    /// The cause in words: the cancels of agentd first (a module's own cancel stands for the `session/cancel` it wrote), then the engine's
+    /// error, else [`NO_ABORT_CAUSE`].
+    fn cause(&self) -> String {
+        let module = self
+            .cancels
+            .iter()
+            .any(|c| matches!(c, Cancel::Person | Cancel::Helpers));
+        let mut parts: Vec<String> = Vec::new();
+        for c in &self.cancels {
+            if module && *c == Cancel::Harness {
+                continue;
+            }
+            let w = c.words().to_string();
+            if !parts.contains(&w) {
+                parts.push(w);
+            }
+        }
+        if let Some(e) = &self.error {
+            parts.push(format!("the engine's error: \"{e}\""));
+        }
+        if parts.is_empty() {
+            return NO_ABORT_CAUSE.to_string();
+        }
+        parts.join(" and ")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -213,6 +284,9 @@ pub struct Machine {
     idle: u32,
     kicks: u32,
     kicked: Option<Kicked>,
+    /// Issue 1439: the number of rounds ended ([`Self::ends`]) when the loop's last prompt was sent (a continue or the checks of
+    /// the goal card); `None` before the first.
+    prompted_at_end: Option<u64>,
     candidate: Option<(Instant, Option<String>)>,
     last_line: Option<Instant>,
     /// The goal was last read as active (`true`) or missing since the given time.
@@ -220,6 +294,13 @@ pub struct Machine {
     brake: Option<Brake>,
     /// Issue 1390: the round open when a person's `--now` message cancelled the prompt; its end adds to no count of no change.
     excused: bool,
+    /// Issue 1439: the cancels agentd sent that no round end has been read for yet. The rounds log is read at the module's looks, so a
+    /// round can be open in the log and not yet here; a cancel is kept for the next round end read, whatever its status.
+    cancels: Vec<Cancel>,
+    /// Issue 1439: the rounds that ended aborted, oldest first.
+    aborted: Vec<Aborted>,
+    /// Issue 1439: how many of them [`Self::take_new_causes`] has handed out.
+    causes_taken: usize,
 }
 
 impl Machine {
@@ -236,11 +317,15 @@ impl Machine {
             idle: 0,
             kicks: 0,
             kicked: None,
+            prompted_at_end: None,
             candidate: None,
             last_line: None,
             goal_missing_since: None,
             brake: None,
             excused: false,
+            cancels: Vec::new(),
+            aborted: Vec::new(),
+            causes_taken: 0,
         }
     }
 
@@ -300,13 +385,90 @@ impl Machine {
         self.kicks
     }
 
-    /// A continue was sent at `at`.
+    /// A continue was sent at `at`: the wait before the next one starts again. Issue 1439: a continue that follows a round that ended
+    /// `aborted` (the engine's turn did not end on its own) counts toward no stop, but only the first one after that round
+    /// ([`Self::continue_follows_abort`]): a continue that starts no round is counted, as is a continue after any other round or before the
+    /// first, so a loop whose prompts start no round still reaches the checks of the goal card.
     pub fn kicked(&mut self, at: Instant) {
-        self.kicks += 1;
+        if !self.continue_follows_abort() {
+            self.kicks += 1;
+        }
+        self.prompted_at_end = Some(self.ends);
         self.kicked = Some(Kicked {
             at,
             starts: self.starts,
         });
+    }
+
+    /// Issue 1439: the stop to answer now follows a round that ended aborted, and no prompt of the loop (a continue, the checks of
+    /// the goal card) was sent since that round ended. The goal module answers such a continue with the open checks of the goal card.
+    pub fn continue_follows_abort(&self) -> bool {
+        self.last_end
+            .as_ref()
+            .is_some_and(|(e, _)| e.status == "aborted")
+            && self.prompted_at_end != Some(self.ends)
+    }
+
+    /// Issue 1439: a round that ended aborted has a cause that no round event named yet ([`Self::take_new_causes`]).
+    pub fn causes_pending(&self) -> bool {
+        self.causes_taken < self.aborted.len()
+    }
+
+    /// Issue 1439: the prompt of [`Decision::Checks`] was sent at `at`. The wait starts again as after a continue, and the count of
+    /// continues with no change starts from 0, so the next stops get plain continues again before the checks are sent again.
+    pub fn checks_sent(&mut self, at: Instant) {
+        self.kicks = 0;
+        self.prompted_at_end = Some(self.ends);
+        self.kicked = Some(Kicked {
+            at,
+            starts: self.starts,
+        });
+    }
+
+    /// Issue 1439: agentd cancelled the engine's prompt; `cancel` says whose cancel it was. A cancel of the harness (the `session/cancel` the
+    /// driver wrote, seen on the wire) waits for the next round end read, whatever round is open in the log by then. The cancel of a module
+    /// (a person's `--now` message, the wait for helper agents) is told at the turn end it caused: with a round open here, or a cancel of the
+    /// harness still waiting, it waits for the next round end too; else it is the cause of the round that ended last when that round ended
+    /// aborted, and of nothing otherwise.
+    pub fn cancel_seen(&mut self, cancel: Cancel) {
+        // A cancel of the harness still waiting means the round it ended has not been read yet: the module's cancel waits with it.
+        if cancel == Cancel::Harness || self.open.is_some() || !self.cancels.is_empty() {
+            self.cancels.push(cancel);
+            return;
+        }
+        if let Some(a) = self.aborted.last_mut()
+            && a.round == self.ends
+            && !a.cancels.contains(&cancel)
+        {
+            a.cancels.push(cancel);
+        }
+    }
+
+    /// Issue 1439: the cause of the `round`-th round that ended (counted from 1, as [`Self::ends`] counts), when it ended aborted.
+    pub fn abort_cause(&self, round: u64) -> Option<String> {
+        self.aborted
+            .iter()
+            .find(|a| a.round == round)
+            .map(Aborted::cause)
+    }
+
+    /// Issue 1439: every round that ended aborted, with its number (counted from 1, as [`Self::ends`] counts) and its cause, oldest first.
+    pub fn abort_causes(&self) -> Vec<(u64, String)> {
+        self.aborted.iter().map(|a| (a.round, a.cause())).collect()
+    }
+
+    /// Issue 1439: the rounds that ended aborted since the last call, with their causes, oldest first: a round event names each once, and
+    /// a new machine (a fresh session, a rearm) names its own from its first round.
+    pub fn take_new_causes(&mut self) -> Vec<(u64, String)> {
+        let new = self
+            .aborted
+            .get(self.causes_taken..)
+            .unwrap_or_default()
+            .iter()
+            .map(|a| (a.round, a.cause()))
+            .collect();
+        self.causes_taken = self.aborted.len();
+        new
     }
 
     /// Issue 1390: a person's message that could not wait (`ham say --now`) cancelled the engine's prompt at `at`. The round it ended and
@@ -315,6 +477,16 @@ impl Machine {
     /// adds to no count either, so the result is the same whichever the module learns first. The count of the same `BLOCKED:` line is left
     /// as it is, and so is the brake once it fired.
     pub fn person_interrupted(&mut self, _at: Instant) {
+        // Issue 1439: the message is the cause of the round it ended, when that round ends (or ended) aborted, unless the module's own cancel
+        // of a stalled wait for helper agents was told for the same prompt (its turn end reaches this branch when the engine is not told).
+        let helpers = self.cancels.contains(&Cancel::Helpers)
+            || self
+                .aborted
+                .last()
+                .is_some_and(|a| a.round == self.ends && a.cancels.contains(&Cancel::Helpers));
+        if !helpers {
+            self.cancel_seen(Cancel::Person);
+        }
         self.kicks = 0;
         self.idle = 0;
         self.text_only = 0;
@@ -364,6 +536,15 @@ impl Machine {
             self.text_only = 0;
             self.idle = 0;
             self.kicks = 0;
+        }
+        // Issue 1439: the cancels agentd sent before this end are its cause when it ended aborted; they are spent by it either way.
+        let cancels = std::mem::take(&mut self.cancels);
+        if end.status == "aborted" {
+            self.aborted.push(Aborted {
+                round: self.ends,
+                cancels,
+                error: end.error.as_deref().and_then(round_error_words),
+            });
         }
         if end.status == "completed" {
             match blocked_line(&end.text) {
@@ -544,12 +725,10 @@ impl Machine {
         if at.saturating_duration_since(since) < wait {
             return Decision::Wait;
         }
+        // Issue 1439: the goal is open here (a claim was judged before and the goal is in the state file), so the loop is never ended for
+        // stopping: past the continues the stage allows it gets the numbered checks of the goal card, and the count starts again.
         if self.kicks >= self.limits.kicks_max {
-            let detail = format!(
-                "The harness ended the run: the goal loop stopped {} times in a row with no change to the files in between (the last round ended {}).",
-                self.kicks, end.status
-            );
-            return self.take_brake(Rule::DeadLoop, detail);
+            return Decision::Checks;
         }
         Decision::Kick
     }

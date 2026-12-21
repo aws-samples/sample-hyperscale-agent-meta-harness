@@ -12,6 +12,12 @@
 //! [`vocabulary_query`] reads the owner's newest search items, projecting the three tag lists only. Every attribute name goes through
 //! an expression attribute name, so a reserved word can never be read as one.
 //!
+//! The synonym dictionary is one item per owner and tag in the same partition: `SK = TSYN#<sha256 hex of the tag's comparison
+//! key>` ([`synonyms_sk`]), with the tag, its four synonyms and when, by which route and with which prompt they were written
+//! ([`SYNONYM_ATTRIBUTES`]). [`synonyms_put`] writes it once (`attribute_not_exists` on the sort key; nothing overwrites it),
+//! [`synonyms_lookup_projection`] is what the batch read of `run-session` projects, and [`synonyms_query`] is the page of
+//! `GET /v1/tags/synonyms` ([`synonyms_projection`]).
+//!
 //! The specs are data: the adapters of `run-session` and `control-api` send them as they are, and their in-memory stores call
 //! [`expr_rejects`] on every spec they receive, so a fake refuses what DynamoDB refuses (a path set twice, an empty set, an unused or
 //! undefined placeholder, a reserved word as a bare name, a `Select` of `SPECIFIC_ATTRIBUTES` without a projection, an item over 400 KB).
@@ -49,6 +55,20 @@ pub const TAG_ATTRIBUTES: [&str; 9] = [
     RUN_TAGS_INH,
     RUN_TAGS_PARENT,
 ];
+/// The prefix of the sort key of a synonym item.
+pub const SYNONYMS_PREFIX: &str = "TSYN#";
+/// `tag`: the tag text the synonyms are for.
+pub const SYN_TAG: &str = "tag";
+/// `syn`: the list of exactly four synonyms.
+pub const SYN_LIST: &str = "syn";
+/// `synAt`: when they were written (RFC 3339).
+pub const SYN_AT: &str = "synAt";
+/// `synModel`: the route that answered.
+pub const SYN_MODEL: &str = "synModel";
+/// `synVer`: the prompt version (`runtag::synonyms::PROMPT_VERSION`).
+pub const SYN_VER: &str = "synVer";
+/// The five attributes of a synonym item beside its key.
+pub const SYNONYM_ATTRIBUTES: [&str; 5] = [SYN_TAG, SYN_LIST, SYN_AT, SYN_MODEL, SYN_VER];
 const RUN_ID: &str = "runId";
 const CREATED_AT: &str = "createdAt";
 
@@ -97,6 +117,18 @@ pub struct QuerySpec {
     pub consistent_read: bool,
     pub limit: u32,
     pub scan_index_forward: bool,
+}
+
+/// One `PutItem`, without the table name: the whole item, key included, and its condition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PutSpec {
+    /// Attribute name to value, `PK` and `SK` among them.
+    pub item: BTreeMap<String, Av>,
+    pub condition: String,
+    /// Alias (`#sk`) to attribute name.
+    pub names: BTreeMap<String, String>,
+    /// Alias to value; empty for a condition that names no value.
+    pub values: BTreeMap<String, Av>,
 }
 
 /// The facts of a model answer that the automatic write stores.
@@ -311,6 +343,93 @@ pub fn vocabulary_query(owner_pk: &str) -> QuerySpec {
         consistent_read: false,
         limit: VOCABULARY_WINDOW,
         scan_index_forward: false,
+    }
+}
+
+/// The sort key of the synonym item of `tag`: [`SYNONYMS_PREFIX`] and the SHA-256 hex of the tag's comparison key
+/// (`runtag::grammar::key_of`), so two spellings of one tag are one item and the key holds no tag text.
+pub fn synonyms_sk(tag: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let key = super::grammar::key_of(tag);
+    let hex: String = Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{SYNONYMS_PREFIX}{hex}")
+}
+
+/// The one write of a synonym item: the owner's partition `owner_pk` (`OWNER#<sha256 of the principal ARN>`), the item of `tag`, its
+/// synonyms, the time, the route and the prompt version. The condition `attribute_not_exists(SK)` makes it write-once: a second fill of
+/// the same tag, from a race or a repeat, fails the condition and the first stands.
+pub fn synonyms_put(
+    owner_pk: &str,
+    tag: &str,
+    synonyms: &[String],
+    at: &str,
+    route: &str,
+    version: &str,
+) -> PutSpec {
+    let item = BTreeMap::from([
+        ("PK".to_string(), Av::S(owner_pk.to_string())),
+        ("SK".to_string(), Av::S(synonyms_sk(tag))),
+        (SYN_TAG.to_string(), Av::S(tag.to_string())),
+        (SYN_LIST.to_string(), strings(synonyms)),
+        (SYN_AT.to_string(), Av::S(at.to_string())),
+        (SYN_MODEL.to_string(), Av::S(route.to_string())),
+        (SYN_VER.to_string(), Av::S(version.to_string())),
+    ]);
+    PutSpec {
+        item,
+        condition: "attribute_not_exists(#sk)".to_string(),
+        names: BTreeMap::from([("#sk".to_string(), "SK".to_string())]),
+        values: BTreeMap::new(),
+    }
+}
+
+/// What the page of the route projects, and its names: the tag and its list. `tag` is no reserved word, but every name goes through an
+/// alias as everywhere in this module.
+pub fn synonyms_projection() -> (String, BTreeMap<String, String>) {
+    (
+        "#tag, #syn".to_string(),
+        BTreeMap::from([
+            ("#tag".to_string(), SYN_TAG.to_string()),
+            ("#syn".to_string(), SYN_LIST.to_string()),
+        ]),
+    )
+}
+
+/// What the batch read of `run-session` (`synonym_lookup`) projects, and its names: the sort key (to tell the items apart) and the tag,
+/// never the synonyms. The run-session role may read only these attributes of a synonym item.
+pub fn synonyms_lookup_projection() -> (String, BTreeMap<String, String>) {
+    (
+        "#sk, #tag".to_string(),
+        BTreeMap::from([
+            ("#sk".to_string(), "SK".to_string()),
+            ("#tag".to_string(), SYN_TAG.to_string()),
+        ]),
+    )
+}
+
+/// The page of `GET /v1/tags/synonyms`: the caller's own partition, the items whose sort key begins with [`SYNONYMS_PREFIX`], the tag
+/// and its list projected. No `Limit` is chosen (`limit` is `u32::MAX`, which an adapter sends as no limit): a page is DynamoDB's own
+/// 1 MB page and the route hands its `LastEvaluatedKey` on.
+pub fn synonyms_query(owner_pk: &str) -> QuerySpec {
+    let (projection, mut names) = synonyms_projection();
+    names.insert("#pk".to_string(), "PK".to_string());
+    names.insert("#sk".to_string(), "SK".to_string());
+    QuerySpec {
+        key_condition: "#pk = :pk AND begins_with(#sk, :sk)".to_string(),
+        names,
+        values: BTreeMap::from([
+            (":pk".to_string(), Av::S(owner_pk.to_string())),
+            (":sk".to_string(), Av::S(SYNONYMS_PREFIX.to_string())),
+        ]),
+        projection: Some(projection),
+        select: Some("SPECIFIC_ATTRIBUTES".to_string()),
+        filter: None,
+        consistent_read: false,
+        limit: u32::MAX,
+        scan_index_forward: true,
     }
 }
 
@@ -810,13 +929,59 @@ fn query_rejects(spec: &QuerySpec) -> Option<String> {
     value_problems(&spec.values)
 }
 
+fn put_rejects(spec: &PutSpec) -> Option<String> {
+    for key in KEY_ATTRIBUTES {
+        match spec.item.get(key) {
+            Some(Av::S(v)) if !v.is_empty() => {}
+            _ => {
+                return Some(format!(
+                    "the key attribute {key} must be a non-empty string"
+                ));
+            }
+        }
+    }
+    if let Some(problem) = too_long(&[("condition expression", &spec.condition)]) {
+        return Some(problem);
+    }
+    let tokens = match tokenize(&spec.condition) {
+        Ok(t) => t,
+        Err(e) => return Some(e),
+    };
+    if let Some(problem) =
+        literal_problem(&tokens).or_else(|| reserved_bare(&tokens, true, &HashSet::new()))
+    {
+        return Some(problem);
+    }
+    if let Some(problem) = alias_problems(&[&spec.condition], &spec.names, &spec.values) {
+        return Some(problem);
+    }
+    if let Some(problem) = value_problems(&spec.values).or_else(|| value_problems(&spec.item)) {
+        return Some(problem);
+    }
+    let bytes: usize = spec
+        .item
+        .iter()
+        .map(|(name, value)| {
+            name.len()
+                + match value {
+                    Av::S(s) => s.len(),
+                    Av::N(_) => 21,
+                    Av::L(items) | Av::Ss(items) => items.iter().map(|i| i.len() + 3).sum(),
+                }
+        })
+        .sum();
+    (bytes > ITEM_MAX_BYTES)
+        .then(|| format!("item size {bytes} has exceeded the 400 KB limit of an item"))
+}
+
 mod sealed {
     pub trait Sealed {}
     impl Sealed for super::UpdateSpec {}
     impl Sealed for super::QuerySpec {}
+    impl Sealed for super::PutSpec {}
 }
 
-/// A request spec that [`expr_rejects`] can judge: an [`UpdateSpec`] or a [`QuerySpec`].
+/// A request spec that [`expr_rejects`] can judge: an [`UpdateSpec`], a [`QuerySpec`] or a [`PutSpec`].
 pub trait ExprSpec: sealed::Sealed {
     fn rejects(&self) -> Option<String>;
 }
@@ -830,6 +995,12 @@ impl ExprSpec for UpdateSpec {
 impl ExprSpec for QuerySpec {
     fn rejects(&self) -> Option<String> {
         query_rejects(self)
+    }
+}
+
+impl ExprSpec for PutSpec {
+    fn rejects(&self) -> Option<String> {
+        put_rejects(self)
     }
 }
 

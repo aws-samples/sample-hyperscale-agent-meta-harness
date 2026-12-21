@@ -210,6 +210,7 @@ impl EventSink for Sink {
             Ok(EventsBatchResponse {
                 accepted: n,
                 pending: vec![],
+                reminted: Default::default(),
             })
         })
     }
@@ -328,6 +329,7 @@ impl EventSink for StampSink {
             Ok(EventsBatchResponse {
                 accepted: n,
                 pending: vec![],
+                reminted: Default::default(),
             })
         })
     }

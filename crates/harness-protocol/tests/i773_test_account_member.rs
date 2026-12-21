@@ -80,7 +80,7 @@ fn i773_the_summary_does_not_gain_the_member() {
 #[test]
 fn i773_the_image_row_of_1_90_0_reads_the_member_and_the_row_of_1_89_0_does_not() {
     let stored = with_member(&body_1_89());
-    assert_eq!(this_build().protocol, "1.90.0");
+    assert_eq!(this_build().protocol, "1.91.0");
     assert!(
         unread_request(&stored, this_build()).is_empty(),
         "{:?}",
@@ -101,7 +101,7 @@ fn i773_the_contract_files_name_the_member() {
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.90.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.91.0");
     let start = &docs["openapi-v1.json"]["components"]["schemas"]["StartDirectRunRequest"];
     let text = start["properties"]["testAccount"]["description"]
         .as_str()

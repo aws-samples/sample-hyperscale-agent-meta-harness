@@ -110,6 +110,7 @@ fn value_of(key: Key, cfg: &Config) -> Option<EditValue> {
         Slot::Bool(s) => s.map(EditValue::Bool),
         Slot::Minutes(s) | Slot::Number(s) => s.map(|m| EditValue::Int(i64::from(m))),
         Slot::Mascot(s) => s.map(|m| EditValue::Str(m.word().to_string())),
+        Slot::NewRunLayout(s) => s.map(|m| EditValue::Str(m.word().to_string())),
         Slot::Flow(s) => s.map(|m| EditValue::Str(m.word().to_string())),
         Slot::Dox(s) => s.map(|m| EditValue::Str(m.word().to_string())),
         Slot::Review(s) => s.map(|m| EditValue::Str(m.word().to_string())),

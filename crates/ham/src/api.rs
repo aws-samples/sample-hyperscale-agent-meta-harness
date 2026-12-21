@@ -17,11 +17,14 @@ use harness_protocol::api::v1::{
     StartDirectRunRequest, StartRunResponse, WhoAmIResponse,
 };
 use harness_protocol::api::v1::{PromptHelpRequest, PromptHelpResponse, StartCheckResponse};
+use harness_protocol::direct::{AttachmentError, AttachmentProblem};
 use harness_protocol::envelope::{Envelope, EventType};
 use harness_protocol::store::EVENT_SHARDS;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -302,6 +305,71 @@ pub fn predates_binary_attachments_words(names: &[&str]) -> String {
     format!(
         "this stage predates attachments that are not text, so it cannot start a run with {named} attached; attach text files only or update the stage (run ham update; ask the person who runs the stage if that is not you)"
     )
+}
+
+/// The code of the answer `ham` gives itself when the stage predates empty attachments (issue 1432, protocol 1.91.0): it names the stage, and
+/// `ham update` is the remedy (it updates a stage the caller runs).
+pub const EMPTY_ATTACHMENTS_NEEDS_UPDATE: &str = "empty-attachments-needs-update";
+
+/// What `ham` says when the stage predates empty attachments (issue 1432): the first empty file of the request (`names`, cut as
+/// `AttachmentError::new` cuts a name: 40 characters at most, every character that is not printable ASCII as `?`) and the two ways out. Such a
+/// stage refuses a file of no byte, so the request is not sent again without it. More than one empty file names the first and no count, so
+/// the sentence stays within the 240 characters of `ham_core::update::needs_update_sentence_ok`.
+pub fn predates_empty_attachments_words(names: &[&str]) -> String {
+    let first = names
+        .first()
+        .and_then(|n| AttachmentError::new(Some(n), AttachmentProblem::Empty).name)
+        .unwrap_or_default();
+    if names.len() > 1 {
+        format!(
+            "this stage predates empty attachments, so it cannot take {first} and the other empty files; give the files a byte or update the stage (run ham update; ask the person who runs the stage if that is not you)"
+        )
+    } else {
+        format!(
+            "this stage predates empty attachments, so it cannot take {first}; give the file a byte or update the stage (run ham update; ask the person who runs the stage if that is not you)"
+        )
+    }
+}
+
+/// Issue 1432: a stage before protocol 1.91.0 refuses a file of no byte with 400 `invalid-attachments` and the words of
+/// `AttachmentProblem::Empty` for that file. When `req` carries such an item and `result` is that refusal, the answer is `ham`'s own 409
+/// [`EMPTY_ATTACHMENTS_NEEDS_UPDATE`] with [`predates_empty_attachments_words`] and the stage's request id. The stage refuses before it
+/// writes anything, and uploads are PUT only after a 202, so nothing was uploaded. Every other answer keeps the stage's own words.
+pub fn older_stage_refused_empty<T>(
+    req: &StartDirectRunRequest,
+    result: Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let empty: Vec<&str> = req
+        .attachments
+        .iter()
+        .filter(|a| a.content.is_empty())
+        .map(|a| a.name.as_str())
+        .chain(
+            req.uploads
+                .iter()
+                .filter(|u| u.size == 0)
+                .map(|u| u.name.as_str()),
+        )
+        .collect();
+    match result {
+        Err(ApiError::Http { status: 400, error })
+            if error.code == "invalid-attachments"
+                && empty.iter().any(|n| {
+                    error.message
+                        == AttachmentError::new(Some(n), AttachmentProblem::Empty).to_string()
+                }) =>
+        {
+            Err(ApiError::Http {
+                status: 409,
+                error: WireError {
+                    code: EMPTY_ATTACHMENTS_NEEDS_UPDATE.into(),
+                    message: predates_empty_attachments_words(&empty),
+                    request_id: error.request_id,
+                },
+            })
+        }
+        other => other,
+    }
 }
 
 /// What `ham` says when the stage predates the run's own test command file (`--test-command`): the option that put the member into the request
@@ -741,6 +809,86 @@ pub fn tags_failure(e: &ApiError) -> String {
     }
 }
 
+/// Issue 1459: the shortest step of the lookup window between two tries: a policy whose longest wait is shorter steps by this.
+pub const LOOKUP_STEP_FLOOR: Duration = Duration::from_millis(500);
+
+/// Issue 569: what the tag explorer says while its find line holds text and the stage has no route of tag synonyms (an older backend answers
+/// 404): the find line matches the tag text only, nothing is broken, and a newer backend is the way out, in the words of [`TAGS_UNSUPPORTED`].
+pub const SYNONYMS_UNSUPPORTED: &str = "this stage cannot search tags by meaning yet: it needs a newer backend (run ham update; ask the person who runs the stage if that is not you)";
+
+/// Issue 569: why the synonyms of the tag explorer could not be read: the stage has no route (a 404, [`SYNONYMS_UNSUPPORTED`]), or a
+/// failure in the words the client gives every API failure. With several backends, a read that some
+/// backends served and others did not is `Partial`: the explorer matches with the synonyms it got and the note names the backends that
+/// gave none ([`partial_words`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SynonymsFailure {
+    Unsupported,
+    Failed(String),
+    Partial(String),
+}
+
+impl SynonymsFailure {
+    /// The words of the explorer's note.
+    pub fn words(&self) -> String {
+        match self {
+            SynonymsFailure::Unsupported => SYNONYMS_UNSUPPORTED.to_string(),
+            SynonymsFailure::Failed(text) | SynonymsFailure::Partial(text) => text.clone(),
+        }
+    }
+}
+
+/// Issue 569, review finding 1: what one read of the synonyms of every backend gave. `entries` holds the merged synonyms of the backends
+/// that answered (one entry per comparison key of a tag, `runtag::grammar::key_of`); `partial` names the backends that gave none, when some did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SynonymsRead {
+    pub entries: Vec<(String, Vec<String>)>,
+    pub partial: Option<SynonymsFailure>,
+}
+
+/// The note of a read that some backends served, and the failure of a read that none served while one failed: `older` are the backends
+/// that answered 404 (a stage before the route), `failed` the ones whose read failed, each with the error as the client words it. The
+/// words of [`SYNONYMS_UNSUPPORTED`] belong to a read that every backend answered 404, so this note names the backends instead.
+pub fn partial_words(older: &[String], failed: &[(String, String)]) -> String {
+    let mut parts = Vec::new();
+    match older {
+        [] => {}
+        [one] => parts.push(format!(
+            "the backend {one} cannot search tags by meaning yet: it needs a newer backend (run ham update; ask the person who runs it if that is not you)"
+        )),
+        many => parts.push(format!(
+            "the backends {} cannot search tags by meaning yet: they need a newer backend (run ham update; ask the person who runs them if that is not you)",
+            many.join(", ")
+        )),
+    }
+    for (alias, why) in failed {
+        parts.push(format!("the synonyms of {alias} could not be read: {why}"));
+    }
+    parts.join("; ")
+}
+
+/// Merges the synonym reads of several backends, in config order, by the comparison key of a tag: the first backend's text of a tag
+/// names it and every phrase is kept once, the first backend's first.
+pub fn merge_synonyms(reads: Vec<Vec<(String, Vec<String>)>>) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (tag, phrases) in reads.into_iter().flatten() {
+        let key = ham_core::runtag::grammar::key_of(&tag);
+        let i = *at.entry(key).or_insert_with(|| {
+            out.push((tag, Vec::new()));
+            out.len() - 1
+        });
+        for p in phrases {
+            if !out[i].1.contains(&p) {
+                out[i].1.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Issue 569: the most pages one read of the synonyms follows; a stage that hands out more is read no further and the read fails.
+pub const SYNONYM_PAGES_MAX: usize = 1_000;
+
 /// Review of issue 1315: the words of the plane of several backends when none of them holds `run_id`
 /// ([`ham_core::backends::not_found_message`], issue 1273), or `None` for every other error. That answer is a 404 `not-found` as well, and only
 /// its message tells it from a stage without the route of tag edits ([`TAGS_UNSUPPORTED`]): it starts with the message's own opening for this
@@ -769,6 +917,51 @@ pub struct Api<P> {
     /// Issue 1325: a read of the run list asks for each run's messages (`messages=1`, `ham_core::run_index::MESSAGES_QUERY`): `ham runs
     /// --json` alone.
     pub(crate) rows_with_messages: bool,
+    /// Issue 1459: how long a call that is safe to repeat keeps trying while every try fails its lookup of the stage address, counted from the
+    /// first try ([`Api::with_lookup_wait`]). Zero (the default of [`Api::new`] and of [`Api::with_retry`]) keeps the tries of [`Api::retry`].
+    lookup_wait: Duration,
+    /// Issue 1459: the line that says once that a command waits for the stage address; `None` says nothing.
+    lookup_notice: Option<Arc<LookupNotice>>,
+    /// Issue 1459: set when a call ended on a window that passed with no try connecting; a later call of this Api or a clone then makes the
+    /// tries of [`Api::retry`] only. Any try that does not fail its lookup clears it.
+    lookup_spent: Arc<AtomicBool>,
+}
+
+/// Issue 1459: the line a command says once on standard error when it keeps trying a call while the stage address does not resolve. The
+/// sink takes the line; the flag lets it speak once, so one notice made for the process says it once per process.
+pub struct LookupNotice {
+    sink: Box<dyn Fn(&str) + Send + Sync>,
+    said: AtomicBool,
+}
+
+impl LookupNotice {
+    /// A notice that hands its one line to `sink` (a test collects it).
+    pub fn new(sink: impl Fn(&str) + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            sink: Box::new(sink),
+            said: AtomicBool::new(false),
+        })
+    }
+
+    /// The notice of a line command: the line goes to standard error, never to standard output.
+    pub fn stderr() -> Arc<Self> {
+        Self::new(|line| eprintln!("{line}"))
+    }
+
+    /// Says `line` unless this notice has spoken before.
+    fn say_once(&self, line: &str) {
+        if !self.said.swap(true, Ordering::SeqCst) {
+            (self.sink)(line);
+        }
+    }
+}
+
+impl std::fmt::Debug for LookupNotice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LookupNotice")
+            .field("said", &self.said.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
 }
 
 /// The lock of [`Api::seen`]; a poisoned lock still holds rows that are fine to read.
@@ -788,6 +981,9 @@ impl<P> Clone for Api<P> {
             seen: Arc::clone(&self.seen),
             wait_during_update: self.wait_during_update,
             rows_with_messages: self.rows_with_messages,
+            lookup_wait: self.lookup_wait,
+            lookup_notice: self.lookup_notice.clone(),
+            lookup_spent: Arc::clone(&self.lookup_spent),
         }
     }
 }
@@ -824,7 +1020,35 @@ impl<P: ControlPlane> Api<P> {
             seen: Arc::default(),
             wait_during_update: true,
             rows_with_messages: false,
+            lookup_wait: Duration::ZERO,
+            lookup_notice: None,
+            lookup_spent: Arc::default(),
         }
+    }
+
+    /// Issue 1459: a call that is safe to repeat keeps trying for up to `wait` from its first try while every try fails its lookup of the
+    /// stage address (`api_endpoint_lookup_wait_seconds`). The tries of [`Api::retry`] are a floor: a `wait` within their waits adds no try.
+    #[must_use]
+    pub fn with_lookup_wait(mut self, wait: Duration) -> Self {
+        self.lookup_wait = wait;
+        self
+    }
+
+    /// Issue 1459: this Api with no lookup window and no notice: the tries of [`Api::retry`] only, and nothing said on standard error. The
+    /// terminal app that a line command opens (the dashboard of `ham watch`, a start or `ham continue` on a terminal) takes it, because the
+    /// terminal app keeps the tries of before and a line on standard error would land on its screen.
+    #[must_use]
+    pub fn without_lookup_wait(mut self) -> Self {
+        self.lookup_wait = Duration::ZERO;
+        self.lookup_notice = None;
+        self
+    }
+
+    /// Issue 1459: the line that says once that a command keeps trying while the stage address does not resolve.
+    #[must_use]
+    pub fn with_lookup_notice(mut self, notice: Arc<LookupNotice>) -> Self {
+        self.lookup_notice = Some(notice);
+        self
     }
 
     /// Issue 1325: whether a read of the run list asks the stage for each run's messages (`ham runs --json`).
@@ -840,8 +1064,10 @@ impl<P: ControlPlane> Api<P> {
         self
     }
 
+    /// A call site with a policy of its own: these tries and no lookup window (issue 1459), so it keeps exactly that policy.
     pub fn with_retry(mut self, retry: Retry) -> Self {
         self.retry = retry;
+        self.lookup_wait = Duration::ZERO;
         self
     }
 
@@ -886,17 +1112,113 @@ impl<P: ControlPlane> Api<P> {
         headers: &[(String, String)],
         body: &[u8],
     ) -> Result<T, ApiError> {
-        let mut wait = self.retry.base;
+        self.tried(move || self.once(what, method, path, headers, body))
+            .await
+    }
+
+    /// The tries of one call that is safe to repeat: [`Api::retried`] and the retried event reads. After a failed try:
+    /// 1. while the error is retryable and tries of [`Api::retry`] are left, today's schedule (wait `base`, then twice as long each time);
+    /// 2. else, when the try failed its lookup of the stage address, every try so far failed its lookup, a window is set
+    ///    ([`Api::with_lookup_wait`]), it is not spent and less than the window has passed since the first try (issue 1459), wait the
+    ///    smaller of the step and the time left, then try again. The step is the larger of the longest wait of the call's own policy
+    ///    (`base` doubled `attempts - 2` times: 4 s for `Retry::default()`) and [`LOOKUP_STEP_FLOOR`] (500 ms);
+    /// 3. else the call ends.
+    ///
+    /// The time is read when a try ends, so the time a lookup takes counts. Today's tries are a floor: a window up to the sum of today's
+    /// waits adds no try.
+    ///
+    /// Why a try that ended in [`TransportError::Unresolved`] may be repeated without limit inside the window: no byte of that try left
+    /// the client. The name lookup runs in hyper-util's connector before the TCP connect; a request is written only on an open
+    /// connection; a pooled connection needs no lookup, so a try on one never ends this way; hyper-util sends a request again only when it
+    /// was cancelled before it was written; and `ham` follows no redirects. A try that may have reached the stage (an answer of any
+    /// status, a network error, a timeout, any other error, or a success) ends the window for the call, which then has only the tries
+    /// of today's policy that are left: nothing the stage may have received is sent more often than before, and no POST is sent twice
+    /// because of the window.
+    ///
+    /// When two or more tries failed their lookup and the last one did too, the error is [`TransportError::UnresolvedAfter`] with the
+    /// count and the time since the first try, whether a window was set or not; otherwise it is the last error unchanged. A call that
+    /// ends on a window that passed with no try connecting marks the window spent (`lookup_spent`): a later call of this Api makes
+    /// today's tries only, until a try does not fail its lookup. At the first failed lookup of a call whose window can add a try, the
+    /// notice ([`Api::with_lookup_notice`]) says once that the command keeps trying.
+    async fn tried<T, F, Fut>(&self, mut call: F) -> Result<T, ApiError>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, ApiError>>,
+    {
+        let attempts = self.retry.attempts.max(1);
+        let base = self.retry.base;
+        let longest = base.saturating_mul(2u32.saturating_pow(attempts.saturating_sub(2)));
+        // The step of the window: the policy's longest wait, and never under 500 ms, so a policy of its own with short waits does not
+        // turn the window into a tight loop of lookups (issue 1459).
+        let step = longest.max(LOOKUP_STEP_FLOOR);
+        let todays: Duration = (0..attempts.saturating_sub(1))
+            .map(|i| base.saturating_mul(2u32.saturating_pow(i)))
+            .sum();
+        let window = !self.lookup_wait.is_zero() && !self.lookup_spent.load(Ordering::SeqCst);
+        let start = tokio::time::Instant::now();
+        let mut wait = base;
         let mut attempt = 1;
+        let mut lookups: u32 = 0;
+        let mut every_try_unresolved = true;
         loop {
-            match self.once(what, method, path, headers, body).await {
-                Err(e) if e.is_retryable() && attempt < self.retry.attempts.max(1) => {
-                    tokio::time::sleep(wait).await;
-                    wait = wait.saturating_mul(2);
-                    attempt += 1;
+            let e = match call().await {
+                Ok(v) => {
+                    self.lookup_spent.store(false, Ordering::SeqCst);
+                    return Ok(v);
                 }
-                other => return other,
+                Err(e) => e,
+            };
+            let unresolved = match &e {
+                ApiError::Transport(TransportError::Unresolved(host)) => Some(host.clone()),
+                _ => None,
+            };
+            match &unresolved {
+                Some(host) => {
+                    lookups += 1;
+                    if lookups == 1
+                        && every_try_unresolved
+                        && window
+                        && self.lookup_wait > todays
+                        && let Some(notice) = &self.lookup_notice
+                    {
+                        notice.say_once(&format!(
+                            "ham: the stage address does not resolve yet ({host}); trying again for up to {} s ({}). Ctrl-C to stop.",
+                            self.lookup_wait.as_secs(),
+                            Key::ApiEndpointLookupWaitSeconds.row().name
+                        ));
+                    }
+                }
+                None => {
+                    every_try_unresolved = false;
+                    self.lookup_spent.store(false, Ordering::SeqCst);
+                }
             }
+            if e.is_retryable() && attempt < attempts {
+                tokio::time::sleep(wait).await;
+                wait = wait.saturating_mul(2);
+                attempt += 1;
+                continue;
+            }
+            let spent = start.elapsed();
+            let Some(host) = unresolved else {
+                return Err(e);
+            };
+            if every_try_unresolved && window {
+                if spent < self.lookup_wait {
+                    tokio::time::sleep(step.min(self.lookup_wait - spent)).await;
+                    attempt += 1;
+                    continue;
+                }
+                self.lookup_spent.store(true, Ordering::SeqCst);
+            }
+            if lookups < 2 {
+                return Err(e);
+            }
+            return Err(ApiError::Transport(TransportError::UnresolvedAfter {
+                host,
+                lookups,
+                over: spent,
+            }));
         }
     }
 
@@ -1111,6 +1433,8 @@ impl<P: ControlPlane> Api<P> {
                 &body,
             )
             .await;
+        // Issue 1432: a stage before protocol 1.91.0 refuses an empty file; the request is not sent again without it.
+        let result = older_stage_refused_empty(req, result);
         let result = match (result, req.snapshot_every_s) {
             (Err(ApiError::Http { status: 400, error }), Some(snapshot_every_s))
                 if names_copy_interval_member(&error, &body) =>
@@ -1893,6 +2217,111 @@ impl<P: ControlPlane> Api<P> {
         .await
     }
 
+    /// `GET /v1/tags/synonyms`: every page of the caller's tag synonyms, each tag with its search phrases, in the stage's order.
+    /// A page that fails fails the read: a part of the dictionary is never the result. A 404 is a stage before the route
+    /// ([`SynonymsFailure::Unsupported`]). A token the stage hands out twice in a row, or more than [`SYNONYM_PAGES_MAX`] pages, ends the read
+    /// as a failure.
+    pub async fn tag_synonyms(&self) -> Result<Vec<(String, Vec<String>)>, SynonymsFailure> {
+        let mut out = Vec::new();
+        let mut next: Option<String> = None;
+        for _ in 0..SYNONYM_PAGES_MAX {
+            let path = match &next {
+                Some(t) => format!("/v1/tags/synonyms?nextToken={}", percent_encode(t)),
+                None => "/v1/tags/synonyms".to_string(),
+            };
+            let page: ham_core::runtag::wire::TagSynonymsResponse = self
+                .retried("TagSynonymsResponse", "GET", &path, &[], &[])
+                .await
+                .map_err(|e| {
+                    if e.status() == Some(404) {
+                        SynonymsFailure::Unsupported
+                    } else {
+                        SynonymsFailure::Failed(e.to_string())
+                    }
+                })?;
+            out.extend(page.synonyms);
+            match page.next_token {
+                Some(t) if next.as_deref() != Some(t.as_str()) => next = Some(t),
+                Some(_) => {
+                    return Err(SynonymsFailure::Failed(
+                        "the stage sent the same page token twice".to_string(),
+                    ));
+                }
+                None => return Ok(out),
+            }
+        }
+        Err(SynonymsFailure::Failed(
+            "the stage sent more pages of tag synonyms than ham reads".to_string(),
+        ))
+    }
+
+    /// `GET /v1/tags/synonyms` of every backend, the way the run list reads every backend: each backend is
+    /// asked at once with the deadline of a read the person asked for (`api_multi::MANUAL_DEADLINE`) and the answers are merged by the
+    /// comparison key of a tag ([`merge_synonyms`]). A 404 is judged per backend: when every backend answers 404 the read is
+    /// [`SynonymsFailure::Unsupported`]; when some do, the read holds their synonyms and `partial` names the others ([`partial_words`]).
+    /// When none serves and one failed, the failure names each backend ([`partial_words`]). With one backend, or with this Api aimed at
+    /// one, it is [`Api::tag_synonyms`].
+    pub async fn tag_synonyms_of_every_backend(&self) -> Result<SynonymsRead, SynonymsFailure> {
+        let Some(aliases) = self.multi_aliases() else {
+            return self.tag_synonyms().await.map(|entries| SynonymsRead {
+                entries,
+                partial: None,
+            });
+        };
+        self.plane.retry_down();
+        let deadline = self.list_deadlines.1;
+        let mut set = tokio::task::JoinSet::new();
+        for (i, alias) in aliases.iter().cloned().enumerate() {
+            let api = self.on(&alias);
+            set.spawn(async move {
+                let r = match tokio::time::timeout(deadline, api.tag_synonyms()).await {
+                    Ok(r) => r,
+                    Err(_) => {
+                        api.plane.note_slow(&alias);
+                        Err(SynonymsFailure::Failed(format!(
+                            "no answer in {} s",
+                            deadline.as_secs().max(1)
+                        )))
+                    }
+                };
+                (i, r)
+            });
+        }
+        type Read = Result<Vec<(String, Vec<String>)>, SynonymsFailure>;
+        let mut results: Vec<Option<Read>> = (0..aliases.len()).map(|_| None).collect();
+        while let Some(joined) = set.join_next().await {
+            if let Ok((i, r)) = joined {
+                results[i] = Some(r);
+            }
+        }
+        let mut read = Vec::new();
+        let mut older = Vec::new();
+        let mut failed = Vec::new();
+        for (alias, r) in aliases.into_iter().zip(results) {
+            match r {
+                Some(Ok(entries)) => read.push(entries),
+                Some(Err(SynonymsFailure::Unsupported)) => older.push(alias),
+                Some(Err(e)) => failed.push((alias, e.words())),
+                None => failed.push((alias, "the read ended without an answer".to_string())),
+            }
+        }
+        // No backend served: every one answered 404 is the original sentence; any failure names each backend, the older ones and the
+        // failed ones with why.
+        if read.is_empty() {
+            return Err(if failed.is_empty() {
+                SynonymsFailure::Unsupported
+            } else {
+                SynonymsFailure::Failed(partial_words(&older, &failed))
+            });
+        }
+        let partial = (!older.is_empty() || !failed.is_empty())
+            .then(|| SynonymsFailure::Partial(partial_words(&older, &failed)));
+        Ok(SynonymsRead {
+            entries: merge_synonyms(read),
+            partial,
+        })
+    }
+
     /// `POST /v1/prompt-help`: a clearer wording of `prompt` from the helper model, or none, with a state word. One attempt and no
     /// retry, because a person waits for the answer, and [`PROMPT_HELP_WAIT`] at the most. A stage of a release before the route answers
     /// 404 ([`ApiError::status`]). Only the New run form of the terminal app calls this; no command does.
@@ -2104,18 +2533,11 @@ impl<P: ControlPlane> Api<P> {
         after: Option<&str>,
         retried: bool,
     ) -> Result<(EventsPage, usize), ApiError> {
-        let mut wait = self.retry.base;
-        let mut attempt = 1;
-        loop {
-            match self.events_counted(run_id, shard, after).await {
-                Err(e) if retried && e.is_retryable() && attempt < self.retry.attempts.max(1) => {
-                    tokio::time::sleep(wait).await;
-                    wait = wait.saturating_mul(2);
-                    attempt += 1;
-                }
-                other => return other,
-            }
+        if !retried {
+            return self.events_counted(run_id, shard, after).await;
         }
+        self.tried(move || self.events_counted(run_id, shard, after))
+            .await
     }
 
     /// [`Api::drain`], each page retried when `retried` is set.
@@ -2367,18 +2789,21 @@ impl<P: ControlPlane> Api<P> {
             what: "StartDirectRunRequest".into(),
             msg: e.to_string(),
         })?;
-        self.retried(
-            "StartCheckResponse",
-            "POST",
-            &format!(
-                "/v1/direct/runs/check?{}={}",
-                harness_protocol::api::v1::CHECK_BASE_QUERY,
-                harness_protocol::api::v1::CHECK_BASE_QUERY_VALUE
-            ),
-            &json_headers(None),
-            &body,
-        )
-        .await
+        let result = self
+            .retried(
+                "StartCheckResponse",
+                "POST",
+                &format!(
+                    "/v1/direct/runs/check?{}={}",
+                    harness_protocol::api::v1::CHECK_BASE_QUERY,
+                    harness_protocol::api::v1::CHECK_BASE_QUERY_VALUE
+                ),
+                &json_headers(None),
+                &body,
+            )
+            .await;
+        // Issue 1432: the check answers an empty file on a stage before protocol 1.91.0 as the start does.
+        older_stage_refused_empty(req, result)
     }
 
     pub async fn whoami(&self) -> Result<WhoAmIResponse, ApiError> {

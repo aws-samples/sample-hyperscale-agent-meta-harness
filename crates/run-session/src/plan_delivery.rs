@@ -29,9 +29,10 @@ use harness_protocol::api::internal::TurnCompleteRequest;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::common::{Engine, parse_utc_unix};
 use harness_protocol::direct::{
-    DIRECT_AGENT_ID, DirectEvidence, DirectGoalStop, DirectObservation, DirectOutcome,
-    DirectRuleRef, DirectSummary, GOAL_NO_PROGRESS_RULES, HARNESS_STOP_PREFIX, HeadSource,
-    MAX_DIRECT_DETAIL_CHARS, MAX_DIRECT_OBSERVATIONS, MAX_DIRECT_SUMMARY_BYTES, MAX_REPORT_BYTES,
+    DIRECT_AGENT_ID, DirectEvidence, DirectGoalStop, DirectLeftOut, DirectObservation,
+    DirectObservationKind, DirectOutcome, DirectRuleRef, DirectSummary, GOAL_NO_PROGRESS_RULES,
+    HARNESS_STOP_PREFIX, HeadSource, MAX_DIRECT_DETAIL_CHARS, MAX_DIRECT_OBSERVATIONS,
+    MAX_DIRECT_SUMMARY_BYTES, MAX_OBSERVATION_CHARS, MAX_REPORT_BYTES, MAX_SLICES,
     MAX_STATE_MESSAGE_BYTES, REPORT_SKIPPED_NO_TIME, TestReport, TestReportStatus,
     TestReportSummary, banned_claim_word, head_chars, message_preview, s3,
 };
@@ -64,6 +65,47 @@ const TIMEOUT_SLACK_S: u64 = 60;
 /// brackets (`finalize::blocked_reason_raw`), so the reason names the file and why the machine cannot run it.
 pub const REFUSED_START_REASON: &str =
     "the run was refused at its start, so no session ran and no work was saved";
+
+/// Issue 1464: the first words of the reason of a run whose starts never ran (each failed before the runtime was invoked) until the run's
+/// time ended. The run is a start that failed before the prompt ("Cline did not start"), never a lost session.
+pub const NEVER_STARTED_TIME: &str = "no session of the run started within the run's time";
+
+/// Issue 1464: the first words of the same reason when the run reached its most sessions ([`MAX_SLICES`]) instead.
+pub fn never_started_cap() -> String {
+    format!("no session of the run started in its {MAX_SLICES} sessions")
+}
+
+/// Issue 1464: the facts of a run whose starts never ran, read from the loop's own records: the last slice, whether the loop ended at the
+/// session cap (else at the run's time), and the cause of the last start's failure ([`slices::start_failure`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NeverStarted {
+    pub slice: u32,
+    pub cap: bool,
+    pub cause: &'static str,
+}
+
+impl NeverStarted {
+    /// The reason of the blocked run: what ended it and why the last start did not run.
+    pub fn reason(&self) -> String {
+        let head = if self.cap {
+            never_started_cap()
+        } else {
+            NEVER_STARTED_TIME.to_string()
+        };
+        format!(
+            "{head}; the start of session {} did not run: {}",
+            self.slice, self.cause
+        )
+    }
+
+    /// The detail of the outcome.
+    pub fn detail(&self) -> String {
+        format!(
+            "no session of the run started; the start of session {} did not run: {}",
+            self.slice, self.cause
+        )
+    }
+}
 
 /// The remark in the marker of a message preview: the package holds a start and an end, and the evidence file the whole text.
 const STATE_PREVIEW_NOTE: &str = " (the whole text is in evidence/direct.json)";
@@ -355,6 +397,38 @@ fn cancel_no_copy_reason(at: Option<&str>) -> String {
     }
 }
 
+/// Whether a session of the run ran in slices 1 to `upto`: a Turn item that says it was invoked, or an end record of the slice
+/// (`<k>-end.json`) that holds the session's own record that it ran, a heartbeat (`lastHeartbeatAt`) or the worker's notice of its end
+/// (`endedAt`). `invokedAt` is written only after the invoke was accepted, so a session that ran unrecorded leaves only the end record.
+/// Every slice is read, not only the last one's (root invariant 1). Issues 1420, 1464 and 864 set these rules.
+async fn any_session_invoked<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    upto: u32,
+) -> Res<bool>
+where
+    S: Store,
+    B: Blobs,
+{
+    for k in 1..=upto {
+        if deps
+            .store
+            .get_turn(run_id, DIRECT_AGENT_ID, k)
+            .await?
+            .is_some_and(|t| t.invoked_at.is_some())
+        {
+            return Ok(true);
+        }
+        if slices::read_end(&deps.blobs, run_id, k)
+            .await?
+            .is_some_and(|e| e.last_heartbeat_at.is_some() || e.ended_at.is_some())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The run's last invoked session, of `slice` or of the slice before it, and whether it was invoked after the cancel was recorded
 /// at `cancel_at`. Both times are compared as UTC seconds. `None` when no session was invoked or a time is missing or does not read.
 async fn started_after_cancel<S, T, M, R, B, P>(
@@ -385,8 +459,85 @@ where
     Ok(None)
 }
 
+/// Issue 1456: the rule id agentd records in `leftOut` for files that matched `.hamignore` at the run's base.
+const COMMIT_IGNORE: &str = "commit-ignore";
+
+/// Issue 1456: the `run.completed` sentence of a summary's `leftOut`. A record whose rules hold [`COMMIT_IGNORE`] says that the files
+/// matched `.hamignore` (and, beside other rules, that the secret scan flags some of them, with the scanner's ids); every other record is
+/// [`DirectObservation::untracked_files_left_out`], word for word. The copy sentence and the cut are that function's: rules that do not fit
+/// are counted, a first name that does not fit ends `...`, and the text is never longer than [`MAX_OBSERVATION_CHARS`].
+pub fn left_out_observation(run_id: &str, left: &DirectLeftOut) -> DirectObservation {
+    if !left.rules.iter().any(|r| r == COMMIT_IGNORE) {
+        return DirectObservation::untracked_files_left_out(run_id, left);
+    }
+    let scanner: Vec<&String> = left.rules.iter().filter(|r| *r != COMMIT_IGNORE).collect();
+    let n = left.files.max(1);
+    let (what, it, they) = if n == 1 {
+        ("1 file".to_string(), "it", "it")
+    } else {
+        (format!("{n} files"), "them", "they")
+    };
+    let more = if n == 1 {
+        String::new()
+    } else {
+        format!(" and {} more", n - 1)
+    };
+    let after = if left.copied {
+        format!(" The copy of the run's end holds {it}: `ham pull {run_id} --snapshot`.")
+    } else {
+        format!(
+            " The copy of the run's end was not saved; `ham pull {run_id} --snapshot` downloads the newest copy there is."
+        )
+    };
+    let text_with = |rules: &str, first: &str| {
+        if scanner.is_empty() {
+            format!(
+                "The harness did not commit {what} that the engine never added to git, because {they} matched .hamignore: {first}{more}.{after}"
+            )
+        } else {
+            let flags = if n == 1 {
+                "flags it as a possible secret"
+            } else {
+                "flags them as possible secrets"
+            };
+            format!(
+                "The harness did not commit {what} that the engine never added to git, because {they} matched .hamignore or the secret scan {flags} ({rules}): {first}{more}.{after}"
+            )
+        }
+    };
+    let mut rules = scanner
+        .iter()
+        .map(|r| r.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !scanner.is_empty() && text_with(&rules, "x").chars().count() > MAX_OBSERVATION_CHARS {
+        rules = format!("{} rules", scanner.len());
+    }
+    let room = MAX_OBSERVATION_CHARS.saturating_sub(text_with(&rules, "").chars().count());
+    let first = if left.first.chars().count() <= room {
+        left.first.clone()
+    } else {
+        let cut: String = left.first.chars().take(room.saturating_sub(3)).collect();
+        format!("{cut}...")
+    };
+    let text: String = text_with(&rules, &first)
+        .chars()
+        .take(MAX_OBSERVATION_CHARS)
+        .collect();
+    DirectObservation {
+        kind: DirectObservationKind::UntrackedFilesLeftOut,
+        text,
+        command: None,
+        exit: None,
+        failed: None,
+        message_id: None,
+        message_state: None,
+        message_reason: None,
+    }
+}
+
 /// The facts agentd recorded beside the label, when there is a summary. Issue 1148: the files the end commit left out (the summary's
-/// `leftOut`, when it keeps its rules) come first, as the sentence of [`DirectObservation::untracked_files_left_out`]. Issue 1240: then, for
+/// `leftOut`, when it keeps its rules) come first, as the sentence of [`left_out_observation`]. Issue 1240: then, for
 /// a summary of a run the time limit ended (`stopped_timeout`), its `selfCheckNotRun` as the sentence of
 /// [`DirectObservation::self_check_not_run`]. The worker's own observations follow; the list keeps at most [`MAX_DIRECT_OBSERVATIONS`].
 fn observations_of(summary: Option<&DirectSummary>, run_id: &str) -> Vec<DirectObservation> {
@@ -397,7 +548,7 @@ fn observations_of(summary: Option<&DirectSummary>, run_id: &str) -> Vec<DirectO
         .left_out
         .iter()
         .filter(|l| l.is_valid())
-        .map(|l| DirectObservation::untracked_files_left_out(run_id, l))
+        .map(|l| left_out_observation(run_id, l))
         .collect();
     list.extend(
         s.self_check_not_run
@@ -1190,25 +1341,56 @@ where
         _ => None,
     };
     // Issue 1420 (the review of the fix of issue 1402, finding 3): whether a session of the run ran before the slice whose start was
-    // refused: an earlier slice whose Turn item says that it was invoked. Only then did the engine start; a run whose earlier starts
-    // never ran (throttled, paused) is a start that failed before the prompt, whatever the slice's number.
+    // refused: an earlier slice whose Turn item says that it was invoked, or whose end record holds a heartbeat or an end notice (issue
+    // 1464, `any_session_invoked`). Only then did the engine start; a run whose earlier starts never ran (throttled, paused) is a start that
+    // failed before the prompt, whatever the slice's number.
     let ran_before = match refused.as_ref() {
-        Some(_) => {
-            let mut ran = false;
-            for k in 1..slice {
-                if deps
-                    .store
-                    .get_turn(run_id, DIRECT_AGENT_ID, k)
-                    .await?
-                    .is_some_and(|t| t.invoked_at.is_some())
-                {
-                    ran = true;
-                    break;
-                }
-            }
-            ran
-        }
+        Some(_) => any_session_invoked(deps, run_id, slice - 1).await?,
         None => false,
+    };
+    // Issue 1464: a run whose starts never ran (each failed before the runtime was invoked: throttled, no EC2 capacity, the vCPU limit)
+    // until the loop itself ended it at the run's time or its session cap. No session ran and the engine never got the prompt, so it is
+    // a start that failed before the prompt, never a lost session. Only the loop's own end record says so: a direct call of the op without
+    // a loop decision, a missed heartbeat or the task's time limit (names that come only after the invoke) keep their old path. A heartbeat
+    // or the worker's notice of its end in that record is the session's own record that it ran,
+    // so such a slice keeps its old path too.
+    let never_started = match session.failure.as_ref() {
+        Some(f)
+            if refused.is_none()
+                && !older
+                && turn.is_none()
+                && cancel_at.is_none()
+                && session.ended().is_none()
+                && f.error
+                    .as_deref()
+                    .is_some_and(|e| e != "States.HeartbeatTimeout" && e != "States.Timeout") =>
+        {
+            let end = slices::read_end(&deps.blobs, run_id, slice)
+                .await?
+                .filter(|e| {
+                    e.kind == slices::EndKind::Lost
+                        && !e.cont
+                        && !e.refused_start
+                        && e.last_heartbeat_at.is_none()
+                        && e.ended_at.is_none()
+                        && matches!(
+                            e.loop_end.as_deref(),
+                            Some(
+                                ham_core::lost_session::END_TIME
+                                    | ham_core::lost_session::END_SESSION_CAP
+                            )
+                        )
+                });
+            match end {
+                Some(e) if !any_session_invoked(deps, run_id, slice).await? => Some(NeverStarted {
+                    slice,
+                    cap: e.loop_end.as_deref() == Some(ham_core::lost_session::END_SESSION_CAP),
+                    cause: slices::start_failure(Some(f)),
+                }),
+                _ => None,
+            }
+        }
+        _ => None,
     };
     let (slice, trust) = if older {
         if let Some(bytes) = deps
@@ -1469,6 +1651,12 @@ where
                         Some(cancel_detail(cancel_at.as_deref(), started_after)),
                     )
                 }
+                // Issue 1464: every start of the run failed before the runtime was invoked until the loop ended it: no session ran, so
+                // the outcome is the one of a start that failed before the prompt, with what ended the run and the cause.
+                (None, None) if never_started.is_some() => (
+                    DirectOutcome::StoppedSetupFailed,
+                    never_started.as_ref().map(|n| cut(&n.detail())),
+                ),
                 (None, None) => outcome_without_summary(session, turn.as_ref(), age_s),
             };
             // A delivery from a snapshot says so in the detail, which the card, `run.completed` and EVIDENCE.md carry.
@@ -1625,6 +1813,13 @@ where
                 // Issue 1206: no session ran, so none ended.
                 None if refused.is_some() && outcome == DirectOutcome::StoppedSetupFailed => {
                     REFUSED_START_REASON.into()
+                }
+                // Issue 1464: no session started, so none ended before its work was saved.
+                None if outcome == DirectOutcome::StoppedSetupFailed && never_started.is_some() => {
+                    never_started
+                        .as_ref()
+                        .map(NeverStarted::reason)
+                        .unwrap_or_default()
                 }
                 None => "the session ended before any work was saved".into(),
             }),
@@ -1791,7 +1986,7 @@ where
     // cancel, the run's own time, an image that does not read the member) is delivered with today's sentence. `turn` is the engine
     // session's turn-complete. Review finding 5: a report session that ran and left no report of its own (it refused its head, was lost,
     // or stored none) is delivered with a reason that names its end, never as a skip for time.
-    // A report session the user's recorded cancel ended keeps today's sentence (lead ruling 5: it stays for the time and the cancel).
+    // A report session the user's recorded cancel ended keeps today's sentence (it stays for the time and the cancel).
     let owed_skip = match &report_session_turn {
         Some(rt) if cancel_at.is_none() => {
             crate::report_session::not_made_report(run_id, &head_sha, turn.as_ref(), rt.as_ref())

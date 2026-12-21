@@ -6,8 +6,8 @@
 use super::agent_table::Item;
 use super::app::{
     App, ArtifactList, BOX_BACKEND, BOX_BASE, BOX_MESSAGE, BOX_MODEL, BOX_OPTIONS, BOX_PROMPT,
-    BOX_REPO, BOX_SUBMIT, BOX_TARGET, CloneState, DownloadState, Field, ListLine, MODEL_LIST,
-    RUNS_LIST, Screen, TargetKind, refusal,
+    BOX_REPO, BOX_SUBMIT, BOX_TARGET, CloneState, ComposerView, DownloadState, Field, ListLine,
+    MODEL_LIST, RUNS_LIST, Screen, TargetKind, refusal,
 };
 use super::chat::{Band, Card, ChatFacts, ChatView, Header, InputPane};
 use super::chat_search::SearchBar;
@@ -279,7 +279,12 @@ impl App {
             Screen::Runs => self.draw_runs(f, &split),
             Screen::Composer => {
                 if let Some(v) = self.direct_view() {
-                    self.draw_composer(f, &v, &split);
+                    // Issue 520: the prompt view, or the form drawn as it always was.
+                    if self.composer.view == ComposerView::Prompt {
+                        self.draw_composer_prompt(f, &v, &split);
+                    } else {
+                        self.draw_composer(f, &v, &split);
+                    }
                 }
             }
             Screen::Dashboard => self.draw_dashboard(f, &split),
@@ -1076,6 +1081,238 @@ impl App {
             }
         }
         self.push_chips(help_text, help);
+    }
+
+    /// The prompt view of the New run screen: the title, the Prompt box with every spare row (18 lines of text at 80x24), the ask box
+    /// (the question about provider data sharing or the panel of prompt help; no row otherwise), one line that names the engine, the model and
+    /// the target, Submit, the message and the keys line. Tab shows the form, which [`App::draw_composer`] draws as it always did.
+    fn draw_composer_prompt(&self, f: &mut Frame, v: &super::app::DirectView, split: &Split) {
+        let c = &self.composer;
+        let area = split.area;
+        let asking = c.help.as_ref().is_some_and(|a| a.suggestion.is_none());
+        // The rows: the title, the Prompt box, the ask box, the summary line, the Submit line, the message and the keys line.
+        let split_prompt = |ask_h: u16, msg_h: u16| -> [Rect; 7] {
+            Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(ask_h),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(msg_h),
+                Constraint::Length(1),
+            ])
+            .areas(area)
+        };
+        // The ask box takes rows from the Prompt box, which keeps 3 (one line of text).
+        let most_ask = area.height.saturating_sub(4 + 3);
+        // The room the panel of prompt help has at the most, asked of this layout itself, as on the form: the app keeps it for an answer that
+        // comes while the screen shows and for the keys that scroll.
+        let most = split_prompt(most_ask.min(help_panel::MAX_ROWS as u16 + 2), 0)[2];
+        let room = (
+            usize::from(most.width.saturating_sub(2)),
+            usize::from(most.height.saturating_sub(2)).min(help_panel::MAX_ROWS),
+        );
+        self.help_room.set(room);
+        let panel = c.help.as_ref().and_then(|a| {
+            a.suggestion
+                .as_ref()
+                .map(|text| help_panel::view(text, &a.start.args.prompt, room.0, room.1, a.offset))
+        });
+        // `s` sends the suggestion only once its last row was on a frame, by the rule of the form.
+        let end_seen = match (c.help.as_ref(), panel.as_ref()) {
+            (Some(ask), Some(view)) => {
+                if view.end_shown() {
+                    ask.seen.set(EndSeen::Shown);
+                } else if ask.seen.get() == EndSeen::Fits {
+                    ask.seen.set(EndSeen::No);
+                }
+                ask.seen.get() != EndSeen::No
+            }
+            _ => false,
+        };
+        let ask_rows: u16 = match &c.sharing {
+            Some(ask) => {
+                let width = usize::from(area.width.saturating_sub(2).max(1));
+                let lines = (ask.question.chars().count() * 11 / 10).div_ceil(width) + 1;
+                lines.clamp(1, 40) as u16
+            }
+            None => panel.as_ref().map_or(0, |view| {
+                view.lines.len().clamp(1, help_panel::MAX_ROWS) as u16
+            }),
+        };
+        let ask_h = if ask_rows == 0 {
+            0
+        } else {
+            (ask_rows + 2).min(most_ask)
+        };
+        // The message line keeps the form's priority and caps; its rows come out of the Prompt box.
+        let list_line = self.backend_list_line();
+        let msg = c
+            .error
+            .as_ref()
+            .or(c.notice.as_ref())
+            .or(v.saved.as_ref())
+            .or(list_line.as_ref())
+            .or(v.note.as_ref())
+            .filter(|_| c.sharing.is_none() && panel.is_none());
+        let max_msg = if area.height <= 24 { 2 } else { 3 };
+        let msg_h = msg.map_or(0u16, |e| {
+            let chars = e.chars().count() + "error: ".len();
+            (chars.div_ceil(usize::from(area.width.max(1))) as u16).clamp(1, max_msg)
+        });
+        let [title, prompt, ask, summary, submit, message, help] = split_prompt(ask_h, msg_h);
+        title_line(
+            f,
+            split.title_over(title),
+            &format!("ham · New run · model: {}", s(&v.title)),
+        );
+        let focus = |field: Field| c.focus == field;
+        c.prompt.render(
+            f,
+            prompt,
+            block("Prompt (Enter adds a line)", focus(Field::Prompt)),
+            focus(Field::Prompt),
+        );
+        match (&c.sharing, &panel) {
+            (Some(q), _) => f.render_widget(
+                Paragraph::new(s(&q.question))
+                    .wrap(Wrap { trim: true })
+                    .block(block(
+                        "Provider data sharing: y agrees for this run and starts · n or Esc cancels",
+                        true,
+                    )),
+                ask,
+            ),
+            (None, Some(view)) => {
+                let mut frame = block(help_panel::TITLE, true);
+                if let Some(place) = view.place() {
+                    frame = frame.title_bottom(Line::from(format!(" {place} ")).right_aligned());
+                }
+                let rows: Vec<Line> = view.lines.iter().map(|l| Line::from(l.clone())).collect();
+                f.render_widget(Paragraph::new(rows).block(frame), ask);
+            }
+            (None, None) => {}
+        }
+        let summary_text = self.composer_summary(v, usize::from(summary.width));
+        let summary_width = u16::try_from(summary_text.chars().count()).unwrap_or(u16::MAX);
+        f.render_widget(Paragraph::new(summary_text), summary);
+        let submit_text = match (c.submitting, focus(Field::Submit)) {
+            _ if asking => "  Asking the helper for a clearer prompt ...".to_string(),
+            _ if panel.is_some() => String::new(),
+            (true, _) => "  submitting…".to_string(),
+            (false, true) => "▶ [ Submit ]  (Enter)".to_string(),
+            (false, false) => "  [ Submit ]  (Ctrl-S)".to_string(),
+        };
+        let submit_width = u16::try_from(submit_text.chars().count()).unwrap_or(u16::MAX);
+        f.render_widget(Paragraph::new(submit_text), submit);
+        if let Some(e) = &c.error {
+            f.render_widget(
+                Paragraph::new(format!("error: {}", s(e))).wrap(Wrap { trim: false }),
+                message,
+            );
+        } else if let Some(text) = c
+            .notice
+            .as_ref()
+            .or(v.saved.as_ref())
+            .or(list_line.as_ref())
+            .or(v.note.as_ref())
+        {
+            f.render_widget(Paragraph::new(s(text)).wrap(Wrap { trim: false }), message);
+        }
+        let help_text = if asking {
+            "Enter send yours now · Esc back"
+        } else if let Some(view) = &panel {
+            if view.shown == 0 && !end_seen {
+                help_panel::KEYS_TALLER
+            } else if !view.scrolls() {
+                // Esc drops the ask and stays in this view: the form's words (`back to the form`) would say otherwise.
+                help_panel::KEYS_WHOLE_PROMPT
+            } else if end_seen {
+                help_panel::KEYS_SCROLL
+            } else {
+                help_panel::KEYS_REACH
+            }
+        } else if c.sharing.is_some() {
+            "y agree and start · n or Esc cancel"
+        } else {
+            "Tab change settings · Ctrl-S submit · Esc cancel"
+        };
+        help_line(f, help, help_text);
+        {
+            // The hit map holds only what this view draws: the Prompt box, the summary line (a press shows the form at the Target, as Tab
+            // does) and the words of Submit.
+            let mut map = self.hits.borrow_mut();
+            map.push(prompt, Target::Box(BoxId(BOX_PROMPT)), "Tab");
+            map.push(
+                Rect::new(summary.x, summary.y, summary_width.min(summary.width), 1),
+                Target::Box(BoxId(BOX_TARGET)),
+                "Tab",
+            );
+            if !c.submitting && c.help.is_none() {
+                map.push(
+                    Rect::new(submit.x, submit.y, submit_width.min(submit.width), 1),
+                    Target::Box(BoxId(BOX_SUBMIT)),
+                    "Ctrl-S",
+                );
+            }
+        }
+        self.push_chips(help_text, help);
+    }
+
+    /// The summary line of the prompt view, at most `width` columns: ` Runs with: <engine> · <model> · <target>` in the words of a
+    /// start (`--repo cc:<name>`, `--new-repo cc:<name>`, `--s3-only`), then the backend with two or more of them, the base ref when it is set and
+    /// `options set` when the Options box holds words. A line wider than `width` loses those parts from its end first, then ends in `…`.
+    pub(super) fn composer_summary(&self, v: &super::app::DirectView, width: usize) -> String {
+        let c = &self.composer;
+        let engine = ham_core::engines::find(c.engine.id).map_or_else(
+            || c.engine.id.to_string(),
+            |e| engine_label(e, &self.preview_engines),
+        );
+        let model = v
+            .rows
+            .iter()
+            .find(|r| r.chosen)
+            .map_or_else(|| v.title.clone(), |r| r.name.clone());
+        let repo = c.repo.text();
+        let repo = repo.trim();
+        let target = match c.kind {
+            TargetKind::Repo => format!("--repo {repo}"),
+            TargetKind::NewRepo => format!("--new-repo {repo}"),
+            TargetKind::S3Only => "--s3-only".to_string(),
+        };
+        let mut line = s(&format!(
+            " Runs with: {engine} · {model} · {}",
+            target.trim_end()
+        ));
+        let mut extra: Vec<String> = Vec::new();
+        if self.backend_choices().len() >= 2 {
+            extra.push(self.backend_picked().map_or_else(
+                || "backend: choose".to_string(),
+                |a| format!("backend {}", s(&a)),
+            ));
+        }
+        let base = c.base.text();
+        if !base.trim().is_empty() {
+            extra.push(format!("base {}", s(base.trim())));
+        }
+        if !c.options.text().trim().is_empty() {
+            extra.push("options set".to_string());
+        }
+        let joined = |extra: &[String]| -> usize {
+            line.chars().count()
+                + extra
+                    .iter()
+                    .map(|p| " · ".chars().count() + p.chars().count())
+                    .sum::<usize>()
+        };
+        while !extra.is_empty() && joined(&extra) > width {
+            extra.pop();
+        }
+        for part in extra {
+            line.push_str(" · ");
+            line.push_str(&part);
+        }
+        cut(&line, width)
     }
 
     /// The run screen is the chat view: the header, the conversation with the status, question, blocked and delivery cards at its

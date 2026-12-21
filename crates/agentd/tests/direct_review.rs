@@ -739,6 +739,7 @@ fn facts_for_three() -> String {
         total: 3,
         base_top_level: Some(&top),
         untracked: Some(2),
+        base_tests: None,
     })
 }
 
@@ -752,6 +753,7 @@ fn records_in_the_earlier_folder_are_named_as_records_and_not_as_a_new_folder() 
         total: 2,
         base_top_level: Some(&top),
         untracked: Some(0),
+        base_tests: None,
     });
     assert!(t.contains("- New top-level folders: none."), "{t}");
     assert!(
@@ -1355,6 +1357,7 @@ fn the_facts_are_plain_lines_and_say_what_they_do_not_know() {
         total: 5,
         base_top_level: Some(&top),
         untracked: Some(0),
+        base_tests: None,
     });
     assert_eq!(
         t,
@@ -1368,6 +1371,7 @@ fn the_facts_are_plain_lines_and_say_what_they_do_not_know() {
         total: 0,
         base_top_level: None,
         untracked: None,
+        base_tests: None,
     });
     assert!(unknown.contains("- Changed files: 0."), "{unknown}");
     assert!(
@@ -1388,6 +1392,7 @@ fn the_records_folder_is_not_a_stray_folder_and_a_tree_that_listed_no_paths_says
         total: 3,
         base_top_level: Some(&top),
         untracked: Some(0),
+        base_tests: None,
     });
     assert!(t.contains("- New top-level folders: none."), "{t}");
     assert!(
@@ -1402,6 +1407,7 @@ fn the_records_folder_is_not_a_stray_folder_and_a_tree_that_listed_no_paths_says
         total: 5,
         base_top_level: Some(&top),
         untracked: Some(1),
+        base_tests: None,
     });
     assert!(t.contains("- Changed files: 5."), "{t}");
     assert!(t.contains("- New top-level folders: not known."), "{t}");
@@ -1421,6 +1427,7 @@ fn a_list_of_paths_is_cut_and_a_path_is_one_clean_line() {
         total: 300,
         base_top_level: Some(&top),
         untracked: Some(1),
+        base_tests: None,
     });
     assert!(t.contains(", and 18 more)."), "{t}");
     assert!(
@@ -1433,6 +1440,7 @@ fn a_list_of_paths_is_cut_and_a_path_is_one_clean_line() {
         total: 1,
         base_top_level: Some(&top),
         untracked: None,
+        base_tests: None,
     });
     assert_eq!(t.lines().count(), 4, "one line per fact: {t:?}");
     assert!(t.contains("src/a?b?"), "{t}");
@@ -1449,6 +1457,7 @@ fn many_records_and_folders_are_listed_up_to_ten() {
         total: 26,
         base_top_level: Some(&top),
         untracked: Some(0),
+        base_tests: None,
     });
     assert!(t.contains(".ham/lifecycle/r9.md, and 4 more."), "{t}");
     assert!(t.contains("new7/, and 2 more."), "{t}");

@@ -348,9 +348,10 @@ fn i1104_a_dead_loop_names_its_rule_word() {
     m.kicked(c.at(15));
     assert_eq!(m.decide(c.at(30)), Decision::Kick);
     m.kicked(c.at(30));
-    let b = brake(m.decide(c.at(45)));
-    assert_eq!(b.rule, Rule::DeadLoop);
-    names_its_word(&b);
+    // Issue 1439: the machine no longer takes the dead-loop brake: the loop gets the checks of the goal card. The rule keeps its word
+    // (`every_rule_has_its_own_short_word_for_events_and_logs` in `direct_goal_machine.rs`).
+    assert_eq!(m.decide(c.at(45)), Decision::Checks);
+    assert_eq!(Rule::DeadLoop.word(), "dead-loop");
 }
 
 #[test]

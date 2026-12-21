@@ -62,6 +62,8 @@ pub mod request;
 pub mod resume;
 pub mod retry;
 pub mod review;
+/// Issue 1349: the review group of a run, the pure side of `ham review <runId>` and `ham review <runId> --findings`.
+pub mod review_group;
 /// Issue 763: the lines `ham risk` and `ham watch` print of a run's risk decisions and the activation gate of `[risk]`.
 pub mod risk_decision;
 pub mod route_list;

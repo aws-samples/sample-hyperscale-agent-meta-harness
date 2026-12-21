@@ -23,18 +23,20 @@ mod common;
 mod direct_support;
 
 use agentd::direct::snapshot::{
-    GiveUp, Keep, LooseHead, SnapshotMade, Snapshotter, TIDY_FREE_BYTES, TidyMarks, engine_store,
-    hash_bundle, loose_object_path,
+    GiveUp, Keep, KeptReader, LooseHead, SnapshotMade, Snapshotter, TIDY_FREE_BYTES, TidyMarks,
+    engine_store, hash_bundle, kept_checksums, kept_checksums_with_hook, loose_object_path,
 };
 use b860_kept_support::{
-    Seen, alive, changed_look, command_of, edit, engine_commits, fetched_into_the_base,
-    fix_the_dates, incoming_folder, init_seen, keeps_started, kept_folder, kept_markers, kept_seen,
-    limit, names, objects_of, private, second_process, short_disk, work_of,
+    Seen, changed_look, command_of, edit, engine_commits, fetched_into_the_base, fix_the_dates,
+    git_calls, incoming_folder, init_seen, keeps_started, kept_folder, kept_markers, kept_seen,
+    limit, names, objects_of, private, second_process, short_disk, thin_reading, work_of,
 };
 use b860_support::hash_of;
-use b860_thin_support::{Lab, lab, needed, noise, restored, thin, thin_on, thin_within};
+use b860_thin_support::{Lab, lab, needed, noise, restored, thin, thin_on};
 use common::{git, python_calc, scratch};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Whether the repository at `git_dir` holds the object `id` in its own store or behind its alternates.
@@ -750,8 +752,8 @@ async fn b860_kept_a_worker_that_starts_again_finds_its_pack() {
     );
 }
 
-/// Finding 4 of the review of this branch: a worker adopts the pack an earlier worker kept only after git's own check of the pack
-/// has passed (`git index-pack --verify`, which reads every object of the pack). git copies packed bytes into a bundle without
+/// Finding 4 of the review of this branch: a worker adopts the pack an earlier worker kept only after the check of its checksums
+/// has passed. git copies packed bytes into a bundle without
 /// reading them, so a pack with wrong bytes gave a stored copy that no reader could fetch. Here 48 bytes in the middle of the pack
 /// are wrong when the worker starts again: the pack is removed, and the worker says so once; the copy of the next look is the
 /// copy the release makes, it can be fetched into a repository that holds only the run's base, and it restores; the head is kept
@@ -812,7 +814,7 @@ async fn b860_kept_a_pack_with_wrong_bytes_is_not_adopted() {
     let said = later.take_kept_note();
     assert!(
         said.as_deref()
-            .is_some_and(|why| why.contains("git's check")),
+            .is_some_and(|why| why.contains("did not pass the check of its checksums")),
         "the worker says why the pack is gone: {said:?}"
     );
     assert_eq!(later.take_kept_note(), None, "it is said once");
@@ -831,7 +833,7 @@ async fn b860_kept_a_pack_with_wrong_bytes_is_not_adopted() {
         work_of(3)
     );
 
-    // The head is kept again at its next rest, and a worker that starts on that pack adopts it: git's check passes.
+    // The head is kept again at its next rest, and a worker that starts on that pack adopts it: the check of its checksums passes.
     assert_eq!(
         later.keep_commits(&limit()).await,
         Keep::NotDue,
@@ -848,7 +850,7 @@ async fn b860_kept_a_pack_with_wrong_bytes_is_not_adopted() {
     assert_eq!(
         again.take_kept_note(),
         None,
-        "a whole pack passes git's check"
+        "a whole pack passes the check of its checksums"
     );
     assert!(again.kept_bytes() > 0, "the worker adopted its whole pack");
     assert_eq!(
@@ -1033,9 +1035,10 @@ enum Store {
     Packed,
 }
 
-/// How long git's own check of the pack beside `marker` takes: the mean of ten runs of the command a worker runs when it starts
-/// again on a repository that holds a kept pack (`git index-pack --verify` with an object folder that holds nothing), with the
-/// git behind the stand-in, which is the second entry of the search path.
+/// How long git's own check of the pack beside `marker` takes: the mean of ten runs of the command a worker of release 5.74 ran
+/// when it started again on a repository that holds a kept pack (`git index-pack --verify` with an object folder that holds
+/// nothing), with the git behind the stand-in, which is the second entry of the search path. Issue 947: a worker now checks the
+/// pack's checksums only; this figure is printed beside the worker's own for the record.
 fn check_cost(git_dir: &Path, marker: &Path) -> Duration {
     let path = std::env::var("PATH").unwrap_or_default();
     let behind = path.split_once(':').map_or(path.as_str(), |(_, rest)| rest);
@@ -1133,11 +1136,11 @@ async fn b860_kept_the_copy_is_the_releases_copy() {
             ));
         }
         println!("{store:?}:\n{}", sizes.join("\n"));
-        // What git's own check of the kept pack costs a worker that starts again on this repository. It is printed for the
-        // record, and no test asserts a time.
+        // What git's own check of the kept pack cost a worker of release 5.74 that started again on this repository. It is printed
+        // for the record beside the worker's own figure, and no test asserts a time.
         match kept_markers(&kept_git).first() {
             Some((marker, _)) => println!(
-                "{store:?}: git's check of the kept pack of {} bytes takes {:?}",
+                "{store:?}: release 5.74's check of the kept pack of {} bytes (git index-pack --verify) takes {:?}",
                 kept.kept_bytes(),
                 check_cost(&kept_git, marker)
             ),
@@ -1153,7 +1156,7 @@ async fn b860_kept_the_copy_is_the_releases_copy() {
         let load = load.split_whitespace().next().unwrap_or("?");
         match again.take_kept_check() {
             Some((bytes, took)) => println!(
-                "{store:?}: a worker that starts on the kept pack pays {took:?} for git's check of {bytes} bytes ({:.0} ms a \
+                "{store:?}: a worker that starts on the kept pack pays {took:?} for the check of its checksums of {bytes} bytes ({:.0} ms a \
                  MiB) in a start of {start:?}; load {load}",
                 took.as_secs_f64() * 1000.0 / (bytes as f64 / 1_048_576.0)
             ),
@@ -1717,11 +1720,12 @@ async fn b860_kept_a_keep_starts_only_with_room_for_its_pack() {
     assert_eq!(keeps_started(&dir), 1, "one keep and no removal");
 }
 
-/// Ruling 23 (e) of the lead: git's check of a kept pack at a worker's start that does not end. The stand-in for git holds the
-/// check without end; the worker gives it up at its limit and ends its git. The pack is removed, and a mark in the private
-/// repository switches the keep off for the rest of the run: the worker says so once, no later look keeps again, on the same head
-/// or on a head that moved, and a worker that starts on that repository afterwards keeps none either and runs no check. A pack
-/// that cannot be checked within the limit is never kept twice. The copies restore as before.
+/// Ruling 23 (e) of the lead: the check of a kept pack at a worker's start that does not end. Issue 947: the check reads the pack's
+/// checksums, through the seam of `Snapshotter::new_primed_with_kept_reader`, which holds the read without end; the worker gives
+/// it up at its limit and stops the read. The pack is removed, and a mark in the private repository switches the keep off for the
+/// rest of the run: the worker says so once, no later look keeps again, on the same head or on a head that moved, and a worker
+/// that starts on that repository afterwards keeps none either and runs no check. A pack that cannot be checked within the limit
+/// is never kept twice. The copies restore as before.
 #[tokio::test]
 async fn b860_kept_a_check_that_does_not_end_is_given_up_and_the_run_keeps_no_pack_again() {
     let Some(dir) = second_process(
@@ -1742,35 +1746,47 @@ async fn b860_kept_a_check_that_does_not_end_is_given_up_and_the_run_keeps_no_pa
             "TRIGGER PRESENT is not shown: no pack was kept: {keep:?}"
         );
     }
-    let checks = |dir: &Path| {
+    // The checks of a kept pack: the reads through the seam, and git's `index-pack` at a start.
+    let (reads, began, stopped) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let git_checks = |dir: &Path| {
         kept_seen(dir, &git_dir)
             .iter()
             .filter(|c| command_of(&c.call) == "index-pack")
             .count()
     };
+    let checks = |dir: &Path| git_checks(dir) + reads.load(Ordering::SeqCst);
     assert_eq!(checks(&dir), 0);
 
-    std::fs::write(dir.join("check-hold"), "").unwrap();
+    let held: KeptReader = {
+        let (reads, began, stopped) = (reads.clone(), began.clone(), stopped.clone());
+        Arc::new(move |_pack, _index| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            let (began, stopped) = (began.clone(), stopped.clone());
+            Box::pin(async move {
+                began.store(true, Ordering::SeqCst);
+                let _stopped = SetOnDrop(stopped);
+                std::future::pending::<()>().await;
+                Ok(())
+            })
+        })
+    };
     let within = Duration::from_secs(3);
-    let began = Instant::now();
-    let mut later = thin_within(&l, "data", within).await;
-    let took = began.elapsed();
+    let start = Instant::now();
+    let mut later = thin_reading(&l, "data", within, held).await;
+    let took = start.elapsed();
     later.count_from(2);
     assert!(
-        dir.join("check-running").exists() && took >= within,
-        "TRIGGER PRESENT is not shown: git's check of the kept pack was not held to the worker's limit: the start took {took:?}"
+        began.load(Ordering::SeqCst) && took >= within,
+        "TRIGGER PRESENT is not shown: the check of the kept pack was not held to the worker's limit: the start took {took:?}"
     );
-    let pid: u32 = std::fs::read_to_string(dir.join("check-running"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let ended = Instant::now();
-    while alive(pid) && ended.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(!alive(pid), "the git of a check that was given up is ended");
-    std::fs::remove_file(dir.join("check-hold")).unwrap();
+    assert!(
+        stopped.load(Ordering::SeqCst),
+        "the read of a check that was given up is stopped"
+    );
     assert_eq!(
         (
             kept_markers(&git_dir),
@@ -1787,6 +1803,10 @@ async fn b860_kept_a_check_that_does_not_end_is_given_up_and_the_run_keeps_no_pa
         "TRIGGER PRESENT: the worker does not say that the check did not end and that the run keeps no pack again: {said:?}"
     );
     assert_eq!(later.take_kept_note(), None, "it is said once");
+    assert!(
+        later.take_kept_check().is_some(),
+        "the check that was given up is measured"
+    );
     assert!(
         git_dir.join("kept/off").is_file(),
         "the mark in the private repository"
@@ -1809,9 +1829,17 @@ async fn b860_kept_a_check_that_does_not_end_is_given_up_and_the_run_keeps_no_pa
     drop(later);
 
     // A worker that starts on this repository afterwards: the mark stands, nothing is checked, and no pack is kept.
-    let mut again = thin(&l, "data").await;
+    let mut again = thin_reading(&l, "data", within, {
+        let reads = reads.clone();
+        Arc::new(move |_pack, _index| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        })
+    })
+    .await;
     again.count_from(6);
     assert_eq!(again.take_kept_note(), None);
+    assert!(again.take_kept_check().is_none(), "nothing is checked");
     changed_look(&mut again, &l.repo, 7).await;
     changed_look(&mut again, &l.repo, 8).await;
     assert_eq!(again.keep_commits(&limit()).await, Keep::NotDue);
@@ -1819,10 +1847,688 @@ async fn b860_kept_a_check_that_does_not_end_is_given_up_and_the_run_keeps_no_pa
         (
             keeps_started(&dir),
             checks(&dir),
+            git_checks(&dir),
             names(&kept_folder(&l, "data"))
         ),
-        (1, 1, Vec::<String>::new()),
-        "the keep's git ran once in the run, and git's check once"
+        (1, 1, 0, Vec::<String>::new()),
+        "the keep's git ran once in the run, the check once, and no git checked the pack"
+    );
+}
+
+/// Issue 947 (point 3): a worker that starts on a private repository that holds a kept pack starts no git for it (no
+/// `index-pack`), adopts it, and measures what its check cost: [`Snapshotter::take_kept_check`] gives the bytes of the pack.
+#[tokio::test]
+async fn i947_a_start_on_a_kept_pack_starts_no_git_for_its_check() {
+    let Some(dir) = second_process("i947_a_start_on_a_kept_pack_starts_no_git_for_its_check")
+    else {
+        return;
+    };
+    let l = lab("i947-start-no-git");
+    left_with_a_kept_pack(&l, "data").await;
+    let git_dir = private(&l, "data");
+    let markers = kept_markers(&git_dir);
+    assert_eq!(
+        markers.len(),
+        1,
+        "TRIGGER PRESENT is not shown: no kept pack stands when the worker starts"
+    );
+    let bytes = std::fs::metadata(markers[0].0.with_extension("pack"))
+        .unwrap()
+        .len();
+    let from = kept_seen(&dir, &git_dir).len();
+    let mut started = thin(&l, "data").await;
+    let calls: Vec<String> = kept_seen(&dir, &git_dir)
+        .split_off(from)
+        .into_iter()
+        .map(|c| c.call)
+        .collect();
+    assert!(
+        !calls.iter().any(|c| command_of(c) == "index-pack"),
+        "TRIGGER PRESENT: the start of a worker on a kept pack ran git's index-pack: {calls:?}"
+    );
+    let check = started.take_kept_check();
+    assert_eq!(
+        check.map(|(b, _)| b),
+        Some(bytes),
+        "the start measured its check of the kept pack of {bytes} bytes: {check:?}"
+    );
+    assert_eq!(
+        started.take_kept_note(),
+        None,
+        "a whole pack passes the check"
+    );
+    assert_eq!(
+        started.kept_bytes(),
+        bytes,
+        "the worker adopted its whole pack"
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum OneByte {
+    /// The last byte of the pack: its trailer, the SHA-1 of every byte before it.
+    PackTrailer,
+    /// The first byte of the index's record of the pack: the 20 bytes before the index's own trailer.
+    IndexRecord,
+    /// The last byte of the index: its trailer, the SHA-1 of every byte of the index before it.
+    IndexTrailer,
+    /// The first entry of the reverse index (`.rev`, which git writes beside a pack and reads when it writes a bundle from it):
+    /// its trailer, the SHA-1 of every byte of the reverse index before it, no longer matches.
+    ReverseEntry,
+}
+
+/// Issue 947 (point 3): one changed byte in a kept pack's checksums is found at a worker's start. A worker kept a pack and
+/// ended; the byte that `which` names is changed. The worker that starts next removes the pack with exactly one note that names
+/// the check of the checksums and the place, measures the check, and the next look's copy restores.
+async fn one_changed_byte_is_found_at_the_start(label: &str, which: OneByte) {
+    let l = lab(label);
+    left_with_a_kept_pack(&l, "data").await;
+    let git_dir = private(&l, "data");
+    let markers = kept_markers(&git_dir);
+    assert_eq!(
+        markers.len(),
+        1,
+        "TRIGGER PRESENT is not shown: no kept pack"
+    );
+    let pack = markers[0].0.with_extension("pack");
+    let bytes = std::fs::metadata(&pack).unwrap().len();
+    let (file, from_end, part) = match which {
+        OneByte::PackTrailer => (pack.clone(), 1, "the pack's trailer"),
+        OneByte::IndexRecord => (
+            pack.with_extension("idx"),
+            40,
+            "the index's record of the pack",
+        ),
+        OneByte::IndexTrailer => (pack.with_extension("idx"), 1, "the index's trailer"),
+        OneByte::ReverseEntry => (pack.with_extension("rev"), 0, "the reverse index's trailer"),
+    };
+    assert!(
+        file.is_file(),
+        "TRIGGER PRESENT is not shown: the kept pack has no {}",
+        file.display()
+    );
+    let mut content = std::fs::read(&file).unwrap();
+    // The reverse index's first entry follows its 12-byte header.
+    let place = if from_end == 0 {
+        12
+    } else {
+        content.len() - from_end
+    };
+    content[place] = !content[place];
+    // The files of a pack cannot be written to: the changed bytes take their place under their name.
+    let swap = file.with_extension("changed");
+    std::fs::write(&swap, &content).unwrap();
+    std::fs::rename(&swap, &file).unwrap();
+
+    let mut later = thin(&l, "data").await;
+    later.count_from(2);
+    assert_eq!(
+        (
+            kept_markers(&git_dir),
+            names(&kept_folder(&l, "data")),
+            later.kept_bytes()
+        ),
+        (vec![], Vec::<String>::new(), 0),
+        "TRIGGER PRESENT: the worker adopted a kept pack with one changed byte in {part}"
+    );
+    let said = later.take_kept_note();
+    assert!(
+        said.as_deref().is_some_and(|why| {
+            why.contains("did not pass the check of its checksums") && why.contains(part)
+        }),
+        "the worker says that the pack did not pass the check of its checksums, at {part}: {said:?}"
+    );
+    assert_eq!(later.take_kept_note(), None, "it is said once");
+    assert_eq!(
+        later.take_kept_check().map(|(b, _)| b),
+        Some(bytes),
+        "the check was measured"
+    );
+    let made = changed_look(&mut later, &l.repo, 3).await;
+    let wt = restored(&l, label, &made.bundle, &made.commit).await;
+    assert_eq!(
+        std::fs::read_to_string(wt.join("work.txt")).unwrap(),
+        work_of(3)
+    );
+}
+
+/// Issue 947 (point 3): one changed byte in the trailer of a kept pack ([`one_changed_byte_is_found_at_the_start`]).
+#[tokio::test]
+async fn i947_a_kept_pack_with_one_changed_byte_in_its_trailer_is_removed_at_the_start() {
+    one_changed_byte_is_found_at_the_start("i947-pack-trailer", OneByte::PackTrailer).await;
+}
+
+/// Issue 947 (point 3): one changed byte in the index's record of the pack ([`one_changed_byte_is_found_at_the_start`]).
+#[tokio::test]
+async fn i947_an_index_with_one_changed_byte_in_its_record_of_the_pack_is_removed_at_the_start() {
+    one_changed_byte_is_found_at_the_start("i947-index-record", OneByte::IndexRecord).await;
+}
+
+/// Issue 947 (point 3): one changed byte in the index's own trailer ([`one_changed_byte_is_found_at_the_start`]).
+#[tokio::test]
+async fn i947_an_index_with_one_changed_byte_in_its_own_trailer_is_removed_at_the_start() {
+    one_changed_byte_is_found_at_the_start("i947-index-trailer", OneByte::IndexTrailer).await;
+}
+
+/// Issue 947 (point 3): one changed byte in the reverse index of a kept pack ([`one_changed_byte_is_found_at_the_start`]). git
+/// reads that file when it writes a bundle from the pack (a look beside a pack whose reverse index is wrong fails its bundle with
+/// "bad offset for revindex"), and release 5.74's `git index-pack --verify` checked it.
+#[tokio::test]
+async fn i947_a_kept_pack_with_one_changed_byte_in_its_reverse_index_is_removed_at_the_start() {
+    one_changed_byte_is_found_at_the_start("i947-reverse-index", OneByte::ReverseEntry).await;
+}
+
+/// Issue 947 (point 3): a kept pack without a reverse index (a git that writes none, or `pack.writeReverseIndex=false`) is
+/// checked by the pack's and the index's checksums alone and adopted: git computes the order itself then.
+#[tokio::test]
+async fn i947_a_kept_pack_without_a_reverse_index_is_adopted_at_the_start() {
+    let l = lab("i947-no-reverse-index");
+    left_with_a_kept_pack(&l, "data").await;
+    let git_dir = private(&l, "data");
+    let markers = kept_markers(&git_dir);
+    assert_eq!(
+        markers.len(),
+        1,
+        "TRIGGER PRESENT is not shown: no kept pack"
+    );
+    let pack = markers[0].0.with_extension("pack");
+    let bytes = std::fs::metadata(&pack).unwrap().len();
+    let rev = pack.with_extension("rev");
+    if rev.exists() {
+        std::fs::remove_file(&rev).unwrap();
+    }
+    let mut later = thin(&l, "data").await;
+    later.count_from(2);
+    assert_eq!(
+        (later.take_kept_note(), later.kept_bytes()),
+        (None, bytes),
+        "a whole kept pack without a reverse index is adopted"
+    );
+    let made = changed_look(&mut later, &l.repo, 3).await;
+    let wt = restored(&l, "no-reverse-index", &made.bundle, &made.commit).await;
+    assert_eq!(
+        std::fs::read_to_string(wt.join("work.txt")).unwrap(),
+        work_of(3)
+    );
+}
+
+/// Issue 947: sets its flag when it is dropped: the read that holds it was stopped.
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Issue 947 (point 3): a read of the checksums that holds past the start's limit is given up. The read goes through the seam
+/// (`Snapshotter::new_primed_with_kept_reader`). The seam sees its read stopped, the pack is removed and the mark `kept/off`
+/// stands. The note says once that the check did not end and that no pack is kept, and no git process checks the pack. A worker
+/// that starts on that repository afterwards reads no checksums and keeps no pack.
+#[tokio::test]
+async fn i947_a_read_of_the_checksums_held_past_the_starts_limit_is_given_up_and_stopped() {
+    let Some(dir) = second_process(
+        "i947_a_read_of_the_checksums_held_past_the_starts_limit_is_given_up_and_stopped",
+    ) else {
+        return;
+    };
+    let l = lab("i947-read-held");
+    left_with_a_kept_pack(&l, "data").await;
+    let git_dir = private(&l, "data");
+    let from = kept_seen(&dir, &git_dir).len();
+    let (calls, began, stopped) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let held: KeptReader = {
+        let (calls, began, stopped) = (calls.clone(), began.clone(), stopped.clone());
+        Arc::new(move |_pack, _index| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let (began, stopped) = (began.clone(), stopped.clone());
+            Box::pin(async move {
+                began.store(true, Ordering::SeqCst);
+                let _stopped = SetOnDrop(stopped);
+                std::future::pending::<()>().await;
+                Ok(())
+            })
+        })
+    };
+    let within = Duration::from_secs(3);
+    let start = Instant::now();
+    let mut later = thin_reading(&l, "data", within, held).await;
+    let took = start.elapsed();
+    later.count_from(2);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "TRIGGER PRESENT: the start did not read the checksums of the kept pack through the reader it was given"
+    );
+    assert!(
+        began.load(Ordering::SeqCst) && took >= within,
+        "TRIGGER PRESENT is not shown: the read was not held to the start's limit: the start took {took:?}"
+    );
+    assert!(
+        stopped.load(Ordering::SeqCst),
+        "the read that was given up was stopped"
+    );
+    assert_eq!(
+        (
+            kept_markers(&git_dir),
+            names(&kept_folder(&l, "data")),
+            later.kept_bytes()
+        ),
+        (vec![], Vec::<String>::new(), 0),
+        "the pack whose check was given up is removed"
+    );
+    let said = later.take_kept_note();
+    assert!(
+        said.as_deref().is_some_and(|why| why.contains("checksums")
+            && why.contains("did not end")
+            && why.contains("no pack is kept")),
+        "the worker says that the check of the checksums did not end and that the run keeps no pack again: {said:?}"
+    );
+    assert_eq!(later.take_kept_note(), None, "it is said once");
+    assert!(later.take_kept_check().is_some(), "the check was measured");
+    assert!(
+        git_dir.join("kept/off").is_file(),
+        "the mark in the private repository"
+    );
+    changed_look(&mut later, &l.repo, 3).await;
+    changed_look(&mut later, &l.repo, 4).await;
+    assert_eq!(
+        later.keep_commits(&limit()).await,
+        Keep::NotDue,
+        "the keep is off for this run"
+    );
+    drop(later);
+
+    let counted = calls.clone();
+    let mut again = thin_reading(
+        &l,
+        "data",
+        within,
+        Arc::new(move |_pack, _index| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }),
+    )
+    .await;
+    assert_eq!(
+        (
+            again.take_kept_note(),
+            again.take_kept_check(),
+            calls.load(Ordering::SeqCst)
+        ),
+        (None, None, 1),
+        "a worker that starts on the mark reads no checksums"
+    );
+    let checks: Vec<String> = kept_seen(&dir, &git_dir)
+        .split_off(from)
+        .into_iter()
+        .map(|c| c.call)
+        .filter(|c| command_of(c) == "index-pack")
+        .collect();
+    assert_eq!(
+        checks,
+        Vec::<String>::new(),
+        "no git process checked the pack"
+    );
+}
+
+/// Noise does not compress, so the pack holds more than 1 MiB, the bytes of one chunk of the read (`KEPT_READ_CHUNK`), many
+/// times over.
+fn d947fix_a_big_pack(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let repo = scratch(label);
+    // SHA-1 named, as the private repository of the copies names it: the check reads SHA-1 trailers only, so a pack that the
+    // environment's default hash made would fail before any stop is tried.
+    git(&repo, &["init", "-q", "--object-format=sha1"]);
+    std::fs::write(repo.join("noise.bin"), noise(947, 48 << 20)).unwrap();
+    git(&repo, &["add", "noise.bin"]);
+    git(&repo, &["commit", "-q", "-m", "noise"]);
+    git(&repo, &["repack", "-a", "-d", "-q"]);
+    let packs = repo.join(".git/objects/pack");
+    let pack = std::fs::read_dir(&packs)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "pack"))
+        .unwrap();
+    (pack.clone(), pack.with_extension("idx"))
+}
+
+/// On a pack of more than 1 MiB: with the stop set before the read, and with the stop set once the read has taken its first chunk
+/// of the pack and before it reached the pack's end, the read ends with the text of a stopped read, not with a pass. The read
+/// whose stop is set after its first chunk is held there by the hook of [`kept_checksums_with_hook`] while the stop is set, so no
+/// timing decides where it stands: it reads no further chunk (the hook is not called again, and the thread's `rchar` grows by less
+/// than one chunk more than the hook saw), not the rest of the pack. Without the stop check between chunks a read that the start
+/// gave up would read the whole pack on.
+#[test]
+fn d947fix_a_stopped_read_of_the_checksums_ends_with_the_stopped_text() {
+    /// The bytes of one chunk of the read (`KEPT_READ_CHUNK` of the module).
+    const CHUNK: u64 = 1 << 20;
+    let (pack, index) = d947fix_a_big_pack("d947fix-stopped-read");
+    let pack = pack.canonicalize().unwrap();
+    let bytes = std::fs::metadata(&pack).unwrap().len();
+    assert!(
+        bytes > 8 * CHUNK,
+        "TRIGGER PRESENT is not shown: the pack has {bytes} bytes, not more than 1 MiB many times over"
+    );
+    let free = AtomicBool::new(false);
+    assert_eq!(
+        kept_checksums(&pack, &index, &free),
+        Ok(()),
+        "TRIGGER PRESENT is not shown: a read that nobody stops passes git's pack"
+    );
+
+    let before = AtomicBool::new(true);
+    let said = kept_checksums(&pack, &index, &before);
+    assert!(
+        said.as_ref()
+            .is_err_and(|why| why.contains("the read of the checksums was stopped")),
+        "a read whose stop was set before it began ends as stopped: {said:?}"
+    );
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<u64>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let read = {
+        let (pack, index, stop) = (pack.clone(), index.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let seen = std::sync::Mutex::new(Vec::new());
+            let hook = |so_far: u64| {
+                let first = {
+                    let mut seen = seen.lock().unwrap();
+                    seen.push(so_far);
+                    seen.len() == 1
+                };
+                if first {
+                    // Held after the first chunk until the test has set the stop.
+                    held_tx.send(so_far).unwrap();
+                    go_rx.recv().unwrap();
+                }
+            };
+            let from = d947fix_bytes_this_thread_read();
+            let said = kept_checksums_with_hook(&pack, &index, &stop, &hook);
+            let read_bytes = d947fix_bytes_this_thread_read() - from;
+            (said, read_bytes, seen.into_inner().unwrap())
+        })
+    };
+    let at = held_rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("TRIGGER PRESENT is not shown: the read never took its first chunk");
+    stop.store(true, Ordering::SeqCst);
+    go_tx.send(()).unwrap();
+    let (said, read_bytes, seen) = read.join().unwrap();
+    assert!(
+        (1..=CHUNK).contains(&at) && at + 8 * CHUNK < bytes,
+        "TRIGGER PRESENT is not shown: the first read took {at} bytes of {bytes}"
+    );
+    assert!(
+        said.as_ref()
+            .is_err_and(|why| why.contains("the read of the checksums was stopped")),
+        "a read whose stop was set after its first chunk (at byte {at} of {bytes}) ends as stopped: {said:?}"
+    );
+    assert_eq!(
+        seen,
+        vec![at],
+        "the read stops between two chunks: no read follows the one the stop was set after"
+    );
+    assert!(
+        read_bytes < at + CHUNK,
+        "the read stops between two chunks: the stop was set at byte {at} of the pack of {bytes} bytes, and the thread read \
+         {read_bytes} bytes in all"
+    );
+}
+
+/// The bytes the calling thread has read so far (`rchar` of `/proc/thread-self/io`).
+fn d947fix_bytes_this_thread_read() -> u64 {
+    std::fs::read_to_string("/proc/thread-self/io")
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("rchar:"))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap()
+}
+
+/// Every `git init` of a private repository of the copies carries it, and the repository it made reads as SHA-1.
+#[tokio::test]
+async fn d947fix_the_private_repository_is_made_with_the_sha1_object_format() {
+    let Some(dir) =
+        second_process("d947fix_the_private_repository_is_made_with_the_sha1_object_format")
+    else {
+        return;
+    };
+    let l = lab("d947fix-object-format");
+    let _copies = thin(&l, "data").await;
+    let git_dir = private(&l, "data");
+    let inits: Vec<String> = git_calls(&dir)
+        .into_iter()
+        .filter(|c| command_of(c) == "init" && c.contains(git_dir.to_str().unwrap()))
+        .collect();
+    assert!(
+        !inits.is_empty(),
+        "TRIGGER PRESENT is not shown: no git init of the private repository {} was seen",
+        git_dir.display()
+    );
+    for call in &inits {
+        assert!(
+            call.split_whitespace().any(|w| w == "--object-format=sha1"),
+            "the git init of the private repository names the object format the check of a kept pack assumes: {call}"
+        );
+    }
+    assert_eq!(
+        git(
+            &l.dir,
+            &[
+                "--git-dir",
+                git_dir.to_str().unwrap(),
+                "rev-parse",
+                "--show-object-format"
+            ]
+        ),
+        "sha1"
+    );
+}
+
+#[tokio::test]
+async fn d947fix_a_private_repository_made_before_the_pin_opens_and_its_pack_is_adopted() {
+    let l = lab("d947fix-before-the-pin");
+    let git_dir = private(&l, "data");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    let made = std::process::Command::new("git")
+        .args(["init", "-q", "--bare", git_dir.to_str().unwrap()])
+        .env_remove("GIT_DEFAULT_HASH")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "the repository of an earlier worker: {}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    std::fs::write(git_dir.join("made-before-the-pin"), "").unwrap();
+    left_with_a_kept_pack(&l, "data").await;
+    let markers = kept_markers(&git_dir);
+    assert_eq!(
+        markers.len(),
+        1,
+        "TRIGGER PRESENT is not shown: no kept pack stands in the repository made before the pin"
+    );
+    let bytes = std::fs::metadata(markers[0].0.with_extension("pack"))
+        .unwrap()
+        .len();
+    let mut again = thin(&l, "data").await;
+    again.count_from(3);
+    assert!(
+        git_dir.join("made-before-the-pin").is_file(),
+        "the init that names SHA-1 opened the same repository and kept what it held"
+    );
+    assert_eq!(
+        (
+            again.take_kept_note(),
+            again.take_kept_check().map(|(b, _)| b),
+            again.kept_bytes()
+        ),
+        (None, Some(bytes), bytes),
+        "the next worker checked and adopted the pack of the repository made before the pin"
+    );
+    let copy = changed_look(&mut again, &l.repo, 3).await;
+    let wt = restored(&l, "before-the-pin", &copy.bundle, &copy.commit).await;
+    assert_eq!(
+        std::fs::read_to_string(wt.join("work.txt")).unwrap(),
+        work_of(3)
+    );
+}
+
+/// Issue 947: about 4 MiB of seeded text in lines of words from a fixed list. It compresses as source code does, about three to
+/// one, not as random bytes.
+fn generated_text(seed: u64) -> String {
+    const SYLLABLES: [&str; 16] = [
+        "ka", "lo", "mi", "ne", "ru", "sa", "to", "vi", "pe", "do", "fu", "gr", "st", "an", "or",
+        "el",
+    ];
+    let words: Vec<String> = (0..16_384_usize)
+        .map(|i| {
+            [i >> 12, (i >> 8) & 15, (i >> 4) & 15, i & 15]
+                .iter()
+                .map(|s| SYLLABLES[*s])
+                .collect()
+        })
+        .collect();
+    let mut x = seed;
+    let mut next = || {
+        x = x
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(x >> 33).unwrap()
+    };
+    let mut out = String::with_capacity((4 << 20) + 256);
+    while out.len() < 4 << 20 {
+        out.push_str(&"    ".repeat(next() % 4));
+        let n = 3 + next() % 10;
+        for w in 0..n {
+            if w > 0 {
+                out.push(' ');
+            }
+            out.push_str(&words[next() % words.len()]);
+        }
+        out.push_str(";\n");
+    }
+    out
+}
+
+/// Issue 947: the median, the least and the greatest of `times`, in milliseconds.
+fn spread_ms(times: &mut [Duration]) -> (f64, f64, f64) {
+    times.sort();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    (
+        ms(times[times.len() / 2]),
+        ms(times[0]),
+        ms(times[times.len() - 1]),
+    )
+}
+
+/// Issue 947: the load of the machine over the last minute.
+fn load_now() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .unwrap_or_default()
+        .split_whitespace()
+        .next()
+        .unwrap_or("?")
+        .to_string()
+}
+
+/// Issue 947 (point 3), the measurement of the lead's "before and after": the start check on a kept pack of at least 55.1 MiB
+/// (the bench's pack had 57,815,527 bytes). The engine's repository gets 48 files of seeded generated text, and the module's own
+/// keep makes the kept pack (two looks of the head and `keep_commits`). A worker then starts on that private repository ten
+/// times. The test prints the median, least and greatest of the check's time (`take_kept_check`), ms a MiB, the pack's bytes, the
+/// number of CPUs and the load. For the record it also prints ten runs of release 5.74's command on the same pack (`git
+/// index-pack --verify` with an object folder that holds nothing). It asserts no time.
+#[tokio::test]
+#[ignore = "measurement: writes a pack of more than 55 MiB"]
+async fn i947_measure_the_start_check_on_a_kept_pack_of_at_least_55_1_mib() {
+    let l = lab("i947-measure");
+    let generated = l.repo.join("gen");
+    std::fs::create_dir_all(&generated).unwrap();
+    for n in 0..48_u64 {
+        std::fs::write(
+            generated.join(format!("f{n:03}.rs")),
+            generated_text(947 + n),
+        )
+        .unwrap();
+    }
+    git(&l.repo, &["add", "gen"]);
+    git(&l.repo, &["commit", "-q", "-m", "generated text"]);
+    let git_dir = private(&l, "data");
+    {
+        let mut copies = thin(&l, "data").await;
+        changed_look(&mut copies, &l.repo, 1).await;
+        changed_look(&mut copies, &l.repo, 2).await;
+        let kept = copies.keep_commits(&limit()).await;
+        assert!(
+            matches!(kept, Keep::Kept { .. }),
+            "TRIGGER PRESENT is not shown: no kept pack: {kept:?}"
+        );
+    }
+    let markers = kept_markers(&git_dir);
+    assert_eq!(markers.len(), 1);
+    let pack = markers[0].0.with_extension("pack");
+    let bytes = std::fs::metadata(&pack).unwrap().len();
+    assert!(
+        bytes >= 57_815_527,
+        "TRIGGER PRESENT is not shown: the kept pack has {bytes} bytes, fewer than the bench's 57,815,527"
+    );
+    println!("TRIGGER PRESENT: the kept pack has {bytes} bytes (the bench's had 57,815,527)");
+    let mib = bytes as f64 / 1_048_576.0;
+    let cpus = std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get);
+    let mut times = Vec::new();
+    for round in 0..10 {
+        let mut again = thin(&l, "data").await;
+        let (checked, took) = again
+            .take_kept_check()
+            .unwrap_or_else(|| panic!("start {round}: the kept pack was checked"));
+        assert_eq!(
+            (checked, again.kept_bytes(), again.take_kept_note()),
+            (bytes, bytes, None),
+            "start {round}: the whole pack is adopted"
+        );
+        times.push(took);
+    }
+    let (median, least, greatest) = spread_ms(&mut times);
+    println!(
+        "I947 MEASURE the start check of a kept pack of {bytes} bytes ({mib:.1} MiB), ten starts: median {median:.1} ms, \
+         least {least:.1} ms, greatest {greatest:.1} ms; {:.2} ms a MiB at the median; {cpus} CPUs; load {}",
+        median / mib,
+        load_now()
+    );
+    let nothing = git_dir.join("kept/incoming");
+    std::fs::create_dir_all(&nothing).unwrap();
+    let mut times = Vec::new();
+    for _ in 0..10 {
+        let began = Instant::now();
+        let out = std::process::Command::new("git")
+            .args(["index-pack", "--verify"])
+            .arg(&pack)
+            .env("GIT_DIR", &git_dir)
+            .env("GIT_OBJECT_DIRECTORY", &nothing)
+            .output()
+            .unwrap();
+        times.push(began.elapsed());
+        assert!(
+            out.status.success(),
+            "git index-pack --verify of the whole pack: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let (median, least, greatest) = spread_ms(&mut times);
+    println!(
+        "I947 MEASURE release 5.74's command (git index-pack --verify, an object folder that holds nothing) on the same pack, \
+         ten runs: median {median:.1} ms, least {least:.1} ms, greatest {greatest:.1} ms; {:.2} ms a MiB at the median; \
+         {cpus} CPUs; load {}",
+        median / mib,
+        load_now()
     );
 }
 
@@ -1946,6 +2652,10 @@ async fn b860_kept_a_worker_that_starts_on_the_mark_leaves_no_pack_beside_it() {
         !calls.iter().any(|c| command_of(&c.call) == "index-pack"),
         "git's check ran for a pack beside the mark"
     );
+    assert!(
+        copies.take_kept_check().is_none(),
+        "a check of the checksums ran for a pack beside the mark"
+    );
     assert_eq!(copies.take_kept_note(), None);
     changed_look(&mut copies, &l.repo, 3).await;
     let made = changed_look(&mut copies, &l.repo, 4).await;
@@ -1980,7 +2690,7 @@ fn bytes_under(dir: &Path) -> u64 {
 /// the worker that starts next writes them into the private repository. That worker starts on a disk that is short of the keep's
 /// rule. The question to the disk is the first thing the start does: `git init`, the first write of a start, and every git call of
 /// the start in the private repository find the folder of the kept pack empty, so the start writes nothing while a pack stands
-/// (the try read 3,146,906 bytes). No check is paid for a pack that goes: git's check does not run. The first copy restores, and
+/// (the try read 3,146,906 bytes). No check is paid for a pack that goes: neither git nor the check of the checksums runs. The first copy restores, and
 /// the head whose pack the disk took is not kept again while it stands, also with room.
 #[tokio::test]
 async fn b860_kept_a_short_disk_takes_the_pack_before_a_worker_that_starts_writes() {
@@ -2283,8 +2993,8 @@ async fn b860_kept_a_head_that_went_back_to_a_floor_and_returned_is_kept_again()
 /// free than the rule asks for at that place: a worker that starts on a kept pack (the rule is `TIDY_FREE_BYTES`: the last
 /// bundle is 0 at a start), a keep before it starts (`TIDY_FREE_BYTES`, twice the last bundle, and the size of the last bundle
 /// more for the pack), and a look beside a kept pack (`TIDY_FREE_BYTES` and twice the last bundle). Short is: the start removed
-/// the pack and git checked nothing; the keep is a miss that names the disk; the look removed the pack. Not short is: the pack
-/// stays, git checked it and the worker adopted it; a pack is kept; the pack stays. Each place has a repository of its own, so
+/// the pack and checked nothing; the keep is a miss that names the disk; the look removed the pack. Not short is: the pack
+/// stays, the worker checked its checksums and adopted it; a pack is kept; the pack stays. Each place has a repository of its own, so
 /// the answer of one place does not follow from another's.
 async fn short_at_each_place(dir: &Path, label: &str, under: u64) -> [bool; 3] {
     // A worker that starts on a kept pack.
@@ -2298,21 +3008,24 @@ async fn short_at_each_place(dir: &Path, label: &str, under: u64) -> [bool; 3] {
     );
     let from = kept_seen(dir, &git_dir).len();
     let mut started = thin_on(&l, "data", TIDY_FREE_BYTES - under).await;
-    let checked = kept_seen(dir, &git_dir)
+    // Issue 947: no start runs git for a kept pack; the check of its checksums is what the worker measured.
+    let git_ran = kept_seen(dir, &git_dir)
         .split_off(from)
         .iter()
         .any(|c| command_of(&c.call) == "index-pack");
     let left = names(&kept_folder(&l, "data"));
     let (bytes, check) = (started.kept_bytes(), started.take_kept_check());
+    let checked = check.is_some();
     let start = left.is_empty();
     assert!(
-        if start {
-            bytes == 0 && !checked && check.is_none()
-        } else {
-            left == files && bytes > 0 && checked && check.is_some()
-        },
+        !git_ran
+            && if start {
+                bytes == 0 && !checked
+            } else {
+                left == files && bytes > 0 && checked
+            },
         "a worker's start {under} bytes under the rule: the folder of the kept pack holds {left:?}, the worker holds {bytes} \
-         bytes of it, git's check ran: {checked}, and the worker measured it: {check:?}"
+         bytes of it, git ran: {git_ran}, and the worker checked the checksums and measured it: {check:?}"
     );
     drop(started);
 
@@ -2366,7 +3079,7 @@ async fn short_at_each_place(dir: &Path, label: &str, under: u64) -> [bool; 3] {
 /// Ruling 27 (c) of the lead, finding 3 of the fourth review: one rule, one place. The bytes of the keep's free-space rule and
 /// its comparison are one function (`Snapshotter::keep_rule_short`) that a worker's start, a keep and a look all ask, and the
 /// boundary is pinned to the byte at each of them. This side: a disk with exactly the rule's bytes free is short at no place.
-/// The pack an earlier worker kept stays at a start and git checks it, a keep is started, and a look leaves the kept pack.
+/// The pack an earlier worker kept stays at a start and the worker checks its checksums, a keep is started, and a look leaves the kept pack.
 #[tokio::test]
 async fn b860_kept_a_disk_with_exactly_the_rules_bytes_free_is_short_at_no_place() {
     let Some(dir) =

@@ -172,7 +172,7 @@ full_purposes() {
     live=1
     return 0
   fi
-  list=$(printf '%s' "$list" | tr 'A-Z' 'a-z' | tr -d ' ')
+  list=$(printf '%s' "$list" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
   if [ -z "$list" ] || [ "$list" = default ]; then
     [ -z "$(cl_flat_get "$1" "models.$2.smokeRecordId")" ] || names=1
     [ -z "$(cl_flat_get "$1" "models.$2.purposes.run-tags.smokeRecordId")" ] || tags=1
@@ -714,6 +714,7 @@ full_would() {
     return 0
   fi
   would "install the runner stack $SETUP_RUNNER_STACK from $SETUP_RUNNER_TEMPLATE"
+  # shellcheck disable=SC2153  # BUCKET is set by preflight.sh, which setup.sh sources before this file
   would "upload $SRC_KEY and $ACCT_KEY to the runner bucket $BUCKET"
   [ -n "$BOOT_VERSION" ] || would "have the runner print the CDK bootstrap template (a first build of a few minutes), check it against $SETUP_BOOTSTRAP_PIN and create the stack $SETUP_BOOTSTRAP_STACK from it with your credentials"
   would "take the deploy lock of stage $STAGE, start the build and follow it"
@@ -1060,6 +1061,7 @@ full_runs_gate() {
   minute=$(setup_number "${HAMH_SETUP_RUN_MINUTE_SECONDS:-60}" 60)
   [ "$minute" -ge 1 ] || minute=1
   [ -z "${WAIT_FOR_RUNS:-}" ] || limit=$((WAIT_FOR_RUNS * minute))
+  # shellcheck disable=SC2064  # the variable holds the handler's command; its text is read now on purpose
   trap "$FULL_GATE_INTERRUPTED_TRAP" INT TERM HUP
   say_log "Looking for active runs on stage $STAGE ...; the stage already refuses new runs, because this update holds its deploy lock."
   full_gate_pause "$settle" "the first look"
@@ -1133,7 +1135,9 @@ full_runs_gate() {
   done
   full_gate_own "$poll"
   # the lock is held: its own handler for a hang-up takes the place of the look's (RN_LOCK_HANGUP_TRAP of runner.sh), with no moment at the default between them
+  # shellcheck disable=SC2064  # the variable holds the handler's command; its text is read now on purpose
   trap "$RN_LOCK_HANGUP_TRAP" HUP
+  # shellcheck disable=SC2064  # the variable holds the handler's command; its text is read now on purpose
   trap "$RN_LOCK_INTERRUPTED_TRAP" INT TERM
   if [ "$waited" = 1 ]; then
     ok "the active runs have ended (waited $(full_minutes $(((SECONDS - started + minute - 1) / minute))))"
@@ -1227,6 +1231,7 @@ full_gate_stop() {
   local code=$1 line
   # INT and TERM go back to their default. The lock is still held, so a hang-up keeps a handler: the lock's own (RN_LOCK_HANGUP_TRAP of runner.sh)
   trap - INT TERM
+  # shellcheck disable=SC2064  # the variable holds the handler's command; its text is read now on purpose
   trap "$RN_LOCK_HANGUP_TRAP" HUP
   rn_lease_release quiet
   st_set state failed || true
@@ -1456,6 +1461,7 @@ full_local_flow() {
     full_runs_gate
     # issue 1379: the runtimes stack is recovered under this run's own lock, after the look and before scripts/deploy.sh
     [ "${RT_RECOVER:-0}" != 1 ] || full_runtimes_recover
+    # shellcheck disable=SC2064  # the variable holds the handler's command; its text is read now on purpose
     trap "$FULL_LOCAL_INTERRUPTED_TRAP" INT TERM
     # The deploy runs under the lock from here, so an exit that nothing handles leaves the lock to it (rn_lock_on_exit)
     RN_LOCK_BUSY=1
@@ -1739,6 +1745,7 @@ full_run() {
       pf_instances_part
       pf_settings_refuse
       pf_test_switch_refuse
+      pf_work_tree_refuse
       if [ "$action" = update ]; then
         # the stage already runs this commit with these settings: nothing is deployed, so no run is stopped or asked about, and only the client is fetched (SETUP_CLIENT_ONLY).
         # It is found first (C7): the order of the commits (C8) is a question only for an update that deploys another source tree.
@@ -1894,7 +1901,7 @@ full_runtimes_recover() {
     esac
   done
   # the rollback has ended: a Ctrl-C from here on, before the build is recorded, says that the stack was rolled back (rn_lock_interrupted)
-  RT_CONTINUED=done
+  RT_CONTINUED="done"
   ok "the stack $RT_STACK is UPDATE_ROLLBACK_COMPLETE: it holds the stage as it was before the failed update"
   log_line "the stack $RT_STACK recovered: UPDATE_ROLLBACK_COMPLETE"
   full_rt_done

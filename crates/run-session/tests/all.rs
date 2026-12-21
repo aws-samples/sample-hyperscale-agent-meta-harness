@@ -3,6 +3,9 @@
 
 // Support modules: what the test files share, declared once.
 
+#[path = "../../worker-api/tests/i309_support/mod.rs"]
+mod i309_support;
+
 mod support;
 
 // Test files: one module each.
@@ -87,6 +90,8 @@ mod compute_choice;
 
 mod container_choice;
 
+mod d309qfix_append;
+
 mod d1395bfix_history_budget;
 
 mod d1395bfix_planning_wait;
@@ -157,6 +162,8 @@ mod i1145_hold;
 
 mod i1148_left_out;
 
+mod i1456_hamignore_sentence;
+
 mod i1151_provider_stop;
 
 mod i1157_remove_uploads;
@@ -213,6 +220,8 @@ mod i1350_artifact_ready;
 
 mod i1354_check_wait_copy;
 
+mod i1340_rewritten_notice;
+
 mod i1355_run_silence;
 
 mod i1359_whole_wall_time;
@@ -241,9 +250,17 @@ mod i1404_refusal_rule;
 
 mod i1402_lost_sessions;
 
+mod i1432_older_worker_empty;
+
 mod i277v_chain;
 
+mod i309_harness_append;
+
 mod i524g_codex_words;
+
+mod i569_aws_tag_synonyms;
+
+mod i569_tag_synonyms;
 
 mod i577_tag_retry;
 
@@ -316,6 +333,8 @@ mod i1428_disk_refused_label;
 mod i1429_stage_reads;
 
 mod i1436_stage_values;
+
+mod i1463_blocked_reason_text;
 
 mod i864n5_unseen_last_session;
 

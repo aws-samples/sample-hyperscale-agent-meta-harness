@@ -9,24 +9,29 @@ use crate::ports::{
     Tokens, VocabRead,
 };
 use aws_sdk_dynamodb::error::DisplayErrorContext;
-use aws_sdk_dynamodb::types::{AttributeValue, Put, Select, TransactWriteItem, Update};
+use aws_sdk_dynamodb::types::{
+    AttributeValue, KeysAndAttributes, Put, Select, TransactWriteItem, Update,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dispatcher::endpoints::{EndpointState, Pin};
 use ham_core::run_index::{owner_pk, search_sk};
-use ham_core::runtag::dynamo::{self, Answered, Av, UpdateSpec};
+use ham_core::runtag::dynamo::{self, Answered, Av, PutSpec, UpdateSpec};
 use ham_core::runtag::edit::TagState;
 use ham_core::runtag::vocab::VocabItem;
 use harness_protocol::direct::DIRECT_AGENT_ID;
 use harness_protocol::envelope::{Envelope, EventType, Payload};
 use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::orchestration::RunCompletedPayload;
+use harness_protocol::store::append::{
+    Cancelled, Chunk, Offer, Reserve, ShardHead, event_item_bytes, plan_append,
+};
 use harness_protocol::store::{AgentItem, EventItem, GoalItem, Keyed, RunItem, TurnItem, keys};
 use message_ledger::dynamo::DynamoTable;
 use message_ledger::{CloseReason, Ledger};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use worker_api::handler::TokenContext;
 
 type Item = HashMap<String, AttributeValue>;
@@ -81,15 +86,20 @@ fn put_conditional_failed(
         .is_some_and(|se| se.is_conditional_check_failed_exception())
 }
 
-fn transaction_conflict(
+/// Issue 309: whether one of the first `own` actions of a cancelled transaction (the writer's own: a status update, the Run and
+/// Goal puts) carries the ConditionalCheckFailed. Only that is a lost race; a ConditionalCheckFailed of the shard head or of an event put
+/// beside another code is no answer of the writer's own condition and is retried.
+fn own_condition_failed(
     e: &aws_sdk_dynamodb::error::SdkError<
         aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError,
     >,
+    own: usize,
 ) -> bool {
     e.as_service_error().is_some_and(|se| match se {
         aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError::TransactionCanceledException(t) => t
             .cancellation_reasons()
             .iter()
+            .take(own)
             .any(|r| r.code() == Some("ConditionalCheckFailed")),
         _ => false,
     })
@@ -283,18 +293,6 @@ impl DynamoStore {
         Ok(out.item)
     }
 
-    fn event_put(&self, event: &Envelope) -> Res<TransactWriteItem> {
-        let put = Put::builder()
-            .table_name(&self.table)
-            .set_item(Some(item_of(&EventItem {
-                envelope: event.clone(),
-            })?))
-            .condition_expression("attribute_not_exists(PK)")
-            .build()
-            .map_err(|e| unavailable(context(e)))?;
-        Ok(TransactWriteItem::builder().put(put).build())
-    }
-
     /// Row R43: a put of `item` that holds only while no item has its key.
     fn create_only<T: Serialize + Keyed>(&self, item: &T) -> Res<TransactWriteItem> {
         let put = Put::builder()
@@ -423,8 +421,9 @@ impl Store for DynamoStore {
             .client
             .query()
             .table_name(&self.table)
-            .key_condition_expression("PK = :pk")
+            .key_condition_expression("PK = :pk AND SK >= :floor")
             .expression_attribute_values(":pk", s(keys::event_pk(run_id, 0)))
+            .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
             .consistent_read(true)
             .limit(25)
             .send()
@@ -455,8 +454,9 @@ impl Store for DynamoStore {
                 .client
                 .query()
                 .table_name(&self.table)
-                .key_condition_expression("PK = :pk")
+                .key_condition_expression("PK = :pk AND SK >= :floor")
                 .expression_attribute_values(":pk", s(keys::event_pk(run_id, 0)))
+                .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
                 .consistent_read(true)
                 .scan_index_forward(false)
                 .limit(50)
@@ -492,8 +492,9 @@ impl Store for DynamoStore {
                 .client
                 .query()
                 .table_name(&self.table)
-                .key_condition_expression("PK = :pk")
+                .key_condition_expression("PK = :pk AND SK >= :floor")
                 .expression_attribute_values(":pk", s(keys::event_pk(run_id, 0)))
+                .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
                 .consistent_read(true)
                 .scan_index_forward(false)
                 .limit(50)
@@ -1149,19 +1150,12 @@ impl Store for DynamoStore {
     ) -> Res<bool> {
         // Row R43: the Run item, the root Goal and `run.created` of the next run of a series, as control-api's start writes a run, in one
         // transaction of three create-only puts: a second look finds the run there and writes nothing.
-        let res = self
-            .client
-            .transact_write_items()
-            .transact_items(self.create_only(run)?)
-            .transact_items(self.create_only(goal)?)
-            .transact_items(self.event_put(created)?)
-            .send()
-            .await;
-        match res {
-            Ok(_) => Ok(true),
-            Err(e) if transaction_conflict(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
-        }
+        // Issue 309: `run.created` goes through the shard's append point, the head update in the same transaction.
+        let own = vec![self.create_only(run)?, self.create_only(goal)?];
+        Ok(self
+            .append_harness(own, std::slice::from_ref(created))
+            .await?
+            == Appended::Committed)
     }
 
     async fn waiting_for(&self, named: &RunItem) -> Res<Vec<String>> {
@@ -1216,15 +1210,10 @@ impl Store for DynamoStore {
     }
 
     async fn put_event(&self, event: &Envelope) -> Res<()> {
-        // The same event id is the same item: a retry writes it again.
-        self.put(
-            item_of(&EventItem {
-                envelope: event.clone(),
-            })?,
-            None,
-        )
-        .await
-        .map(|_| ())
+        // Issue 309: through the shard's append point; the same event id again is a duplicate (stored, or its `#MINT#` pointer exists).
+        self.append_harness(Vec::new(), std::slice::from_ref(event))
+            .await
+            .map(|_| ())
     }
 
     async fn touch_run_index(
@@ -1484,6 +1473,115 @@ impl Store for DynamoStore {
         }))
     }
 
+    async fn run_tag_lists(&self, run: &RunItem) -> Res<Option<crate::ports::RunTagLists>> {
+        // The run's own item in the partition of the stored run's owner: the three tag lists and the repository text, nothing else.
+        let item = self
+            .tag_attributes(
+                &run.owner_principal_arn,
+                search_sk(&run.created_at, &run.run_id),
+                &[
+                    dynamo::RUN_TAGS,
+                    dynamo::RUN_TAGS_USER,
+                    dynamo::RUN_TAGS_OFF,
+                    "repository",
+                ],
+            )
+            .await?;
+        Ok(item.map(|item| crate::ports::RunTagLists {
+            auto: tag_list(item.get(dynamo::RUN_TAGS)),
+            user: tag_list(item.get(dynamo::RUN_TAGS_USER)),
+            off: removed_list(item.get(dynamo::RUN_TAGS_OFF)),
+            repository: item
+                .get("repository")
+                .and_then(|v| v.as_s().ok())
+                .cloned()
+                .unwrap_or_default(),
+        }))
+    }
+
+    async fn synonym_lookup(
+        &self,
+        owner_pk: &str,
+        tags: &[String],
+    ) -> Res<crate::ports::SynonymLookup> {
+        // One BatchGetItem of the tags' keys (at most `MAX_EFFECTIVE`, under the 100 keys of one request), the key and the tag projected; the keys left
+        // unprocessed are read once more, and a key still left after that is unknown: not held, not missing, not sent to the model.
+        let by_sk: HashMap<String, &String> =
+            tags.iter().map(|t| (dynamo::synonyms_sk(t), t)).collect();
+        let mut keys: Vec<HashMap<String, AttributeValue>> = by_sk
+            .keys()
+            .map(|sk| HashMap::from([("PK".to_string(), s(owner_pk)), ("SK".to_string(), s(sk))]))
+            .collect();
+        let (projection, names) = dynamo::synonyms_lookup_projection();
+        let mut held: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            if keys.is_empty() {
+                break;
+            }
+            let mut ka = KeysAndAttributes::builder()
+                .set_keys(Some(std::mem::take(&mut keys)))
+                .projection_expression(&projection);
+            for (alias, name) in &names {
+                ka = ka.expression_attribute_names(alias, name);
+            }
+            let ka = ka.build().map_err(|e| unavailable(context(e)))?;
+            let page = self
+                .client
+                .batch_get_item()
+                .request_items(&self.table, ka)
+                .send()
+                .await
+                .map_err(|e| unavailable(context(e)))?;
+            for item in page
+                .responses
+                .unwrap_or_default()
+                .remove(&self.table)
+                .unwrap_or_default()
+            {
+                if let Some(sk) = item.get("SK").and_then(|v| v.as_s().ok())
+                    && let Some(tag) = by_sk.get(sk)
+                {
+                    held.push((*tag).clone());
+                }
+            }
+            keys = page
+                .unprocessed_keys
+                .unwrap_or_default()
+                .remove(&self.table)
+                .map(|k| k.keys)
+                .unwrap_or_default();
+        }
+        let unknown = keys
+            .iter()
+            .filter_map(|k| k.get("SK").and_then(|v| v.as_s().ok()))
+            .filter_map(|sk| by_sk.get(sk).map(|t| (*t).clone()))
+            .collect();
+        Ok(crate::ports::SynonymLookup { held, unknown })
+    }
+
+    async fn put_synonyms(&self, spec: &PutSpec) -> Res<bool> {
+        // Written once: the condition `attribute_not_exists(SK)` fails when another fill stored the tag first, which then stands.
+        let mut put = self
+            .client
+            .put_item()
+            .table_name(&self.table)
+            .condition_expression(&spec.condition);
+        for (name, value) in &spec.item {
+            put = put.item(name, av(value));
+        }
+        for (alias, name) in &spec.names {
+            put = put.expression_attribute_names(alias, name);
+        }
+        for (alias, value) in &spec.values {
+            put = put.expression_attribute_values(alias, av(value));
+        }
+        match put.send().await {
+            Ok(_) => Ok(true),
+            Err(e) if put_conditional_failed(&e) => Ok(false),
+            Err(e) => Err(unavailable(context(e))),
+        }
+    }
+
     async fn put_run_tags_inherit(
         &self,
         run: &RunItem,
@@ -1542,14 +1640,9 @@ impl Store for DynamoStore {
                 None,
             )?);
         }
-        for e in events {
-            tx = tx.transact_items(self.event_put(e)?);
-        }
-        match tx.send().await {
-            Ok(_) => Ok(true),
-            Err(e) if transaction_conflict(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
-        }
+        // Issue 309: the events go through the shard's append point, the head update in the same transaction.
+        let own = tx.get_transact_items().clone().unwrap_or_default();
+        Ok(self.append_harness(own, events).await? == Appended::Committed)
     }
 
     /// The Agent item's raw `features` attribute holds `transcript.v1`; an image that predates it reads as no.
@@ -1741,19 +1834,16 @@ impl DynamoStore {
         };
         let meta = update(keys::META.into(), "#status = :from", true, true)?;
         let goal = update(keys::goal_sk(None), "attribute_exists(PK)", false, false)?;
-        let res = self
-            .client
-            .transact_write_items()
-            .transact_items(TransactWriteItem::builder().update(meta).build())
-            .transact_items(TransactWriteItem::builder().update(goal).build())
-            .transact_items(self.event_put(event)?)
-            .send()
-            .await;
-        match res {
-            Ok(_) => Ok(true),
-            Err(e) if transaction_conflict(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
-        }
+        // Issue 309: the event goes through the shard's append point, the head update in the same transaction; a failed status
+        // condition commits neither the head nor the event.
+        let own = vec![
+            TransactWriteItem::builder().update(meta).build(),
+            TransactWriteItem::builder().update(goal).build(),
+        ];
+        Ok(self
+            .append_harness(own, std::slice::from_ref(event))
+            .await?
+            == Appended::Committed)
     }
 }
 
@@ -2186,12 +2276,21 @@ pub fn runtime_error(m: String) -> RunSessionError {
     }
 }
 
+/// Issue 1463: the one log line that keeps the whole text of an AgentCore error (the SDK's chain and its debug view of the reply, which
+/// the words a person reads leave out), in the shape of the crate's other warning lines. Printed one line before the op's own line.
+pub fn agentcore_error_line(detail: &str) -> String {
+    serde_json::json!({ "warning": "agentcore-error", "detail": detail }).to_string()
+}
+
 fn session_error(
     other: impl Fn(String) -> RunSessionError,
 ) -> impl Fn(dispatcher::aws::AwsError) -> RunSessionError {
     move |e| match e {
         dispatcher::aws::AwsError::Qualifier { .. } => RunSessionError::Invalid(e.to_string()),
-        e => other(e.to_string()),
+        e => {
+            println!("{}", agentcore_error_line(&e.detail()));
+            other(e.to_string())
+        }
     }
 }
 
@@ -2313,7 +2412,14 @@ impl Sessions for AgentCoreSessions {
             {
                 Ok(None)
             }
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => {
+                // Issue 1463: the whole text for the log, the chain's words for the reason.
+                println!(
+                    "{}",
+                    agentcore_error_line(&format!("GetAgentRuntimeEndpoint: {}", context(&e)))
+                );
+                Err(unavailable(dispatcher::aws::sdk_error_text(&e)))
+            }
         }
     }
 
@@ -2551,4 +2657,320 @@ pub async fn runtime_arn(client: &aws_sdk_ssm::Client, parameter: &str) -> Resul
     resolve_runtime_arn(client, parameter)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Issue 309: the most times one write reads the shard head again after another writer appended first (or found an offered event stored).
+const APPEND_PASSES_MAX: usize = 16;
+/// The most pages of one Query of the append point (the stored ids among an offered range).
+const APPEND_QUERY_PAGES_MAX: usize = 50;
+/// The bytes one of the writer's own actions is counted at in a transaction: the item limit, an upper bound.
+const OWN_ACTION_BYTES_MAX: usize = 400 * 1024;
+
+/// What an append wrote: the writer's own actions and every event committed, or a failed condition of its own (a lost race).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Appended {
+    Committed,
+    Lost,
+}
+
+fn millis_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn head_of(item: &Item) -> ShardHead {
+    let text = |k: &str| item.get(k).and_then(|v| v.as_s().ok()).cloned();
+    ShardHead {
+        seq: item
+            .get("SEQ")
+            .and_then(|v| v.as_n().ok())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0),
+        last: text("LAST"),
+        base: text("BASE"),
+        exists: true,
+    }
+}
+
+impl DynamoStore {
+    /// Issue 309: the newest stored sort key of an event partition, bounded at `SK >= "0"` (the head and the pointers sort below it).
+    async fn newest_event_key(&self, pk: &str) -> Res<Option<String>> {
+        let out = self
+            .client
+            .query()
+            .table_name(&self.table)
+            .consistent_read(true)
+            .key_condition_expression("PK = :pk AND SK >= :floor")
+            .expression_attribute_values(":pk", s(pk))
+            .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
+            .scan_index_forward(false)
+            .limit(1)
+            .projection_expression("SK")
+            .send()
+            .await
+            .map_err(|e| unavailable(context(e)))?;
+        Ok(out
+            .items
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .and_then(|i| i.get("SK").and_then(|v| v.as_s().ok()).cloned()))
+    }
+
+    /// Issue 309: the shard's head (a consistent GetItem of `#HEAD`); without one, `LAST` and `BASE` from the newest stored key.
+    async fn shard_head(&self, pk: &str) -> Res<ShardHead> {
+        let out = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("PK", s(pk))
+            .key("SK", s(keys::EVENT_HEAD_SK))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(|e| unavailable(context(e)))?;
+        match out.item {
+            Some(item) if item.contains_key("SEQ") => Ok(head_of(&item)),
+            _ => Ok(ShardHead::from_tail(self.newest_event_key(pk).await?)),
+        }
+    }
+
+    /// Issue 309: the sort keys stored in `pk` between `lo` and `hi`, both included.
+    async fn event_keys_between(&self, pk: &str, lo: &str, hi: &str) -> Res<BTreeSet<String>> {
+        let mut found = BTreeSet::new();
+        let mut start: Option<Item> = None;
+        for _ in 0..APPEND_QUERY_PAGES_MAX {
+            let out = self
+                .client
+                .query()
+                .table_name(&self.table)
+                .consistent_read(true)
+                .key_condition_expression("PK = :pk AND SK BETWEEN :lo AND :hi")
+                .expression_attribute_values(":pk", s(pk))
+                .expression_attribute_values(":lo", s(lo))
+                .expression_attribute_values(":hi", s(hi))
+                .projection_expression("SK")
+                .set_exclusive_start_key(start.take())
+                .send()
+                .await
+                .map_err(|e| unavailable(context(e)))?;
+            for item in out.items.unwrap_or_default() {
+                if let Some(sk) = item.get("SK").and_then(|v| v.as_s().ok()) {
+                    found.insert(sk.clone());
+                }
+            }
+            match out.last_evaluated_key {
+                Some(k) if !k.is_empty() => start = Some(k),
+                _ => return Ok(found),
+            }
+        }
+        Err(unavailable("the stored event ids need too many pages"))
+    }
+
+    /// Issue 309: which offered events are stored: an id at or below `LAST` that is stored, or whose `#MINT#` pointer exists.
+    async fn stored_events(
+        &self,
+        pk: &str,
+        head: &ShardHead,
+        items: &[EventItem],
+    ) -> Res<Vec<bool>> {
+        let Some(last) = head.last.as_deref() else {
+            return Ok(vec![false; items.len()]);
+        };
+        let low: Vec<&str> = items
+            .iter()
+            .map(|i| i.envelope.event_id.as_str())
+            .filter(|id| *id <= last)
+            .collect();
+        let (Some(lo), Some(hi)) = (low.iter().min(), low.iter().max()) else {
+            return Ok(vec![false; items.len()]);
+        };
+        let ids = self.event_keys_between(pk, lo, hi).await?;
+        let minted = self
+            .event_keys_between(pk, &keys::event_mint_sk(lo), &keys::event_mint_sk(hi))
+            .await?;
+        Ok(items
+            .iter()
+            .map(|i| {
+                let id = i.envelope.event_id.as_str();
+                id <= last && (ids.contains(id) || minted.contains(&keys::event_mint_sk(id)))
+            })
+            .collect())
+    }
+
+    /// Issue 309: the head update and the event puts of one chunk, after the writer's `own` actions.
+    fn chunk_actions(
+        &self,
+        pk: &str,
+        chunk: &Chunk,
+        items: &[EventItem],
+    ) -> Res<Vec<TransactWriteItem>> {
+        let mut expr = "SET #seq = :seq, #last = :last".to_string();
+        let mut u = Update::builder()
+            .table_name(&self.table)
+            .key("PK", s(pk))
+            .key("SK", s(keys::EVENT_HEAD_SK))
+            .expression_attribute_names("#seq", "SEQ")
+            .expression_attribute_names("#last", "LAST")
+            .expression_attribute_values(":seq", AttributeValue::N(chunk.seq.to_string()))
+            .expression_attribute_values(":last", s(&chunk.last));
+        if let Some(base) = &chunk.base {
+            expr.push_str(", #base = :base");
+            u = u
+                .expression_attribute_names("#base", "BASE")
+                .expression_attribute_values(":base", s(base));
+        }
+        u = match chunk.expect_seq {
+            Some(old) => u
+                .condition_expression("#seq = :old")
+                .expression_attribute_values(":old", AttributeValue::N(old.to_string())),
+            None => u.condition_expression("attribute_not_exists(#seq)"),
+        };
+        let head = u
+            .update_expression(expr)
+            .build()
+            .map_err(|e| unavailable(context(e)))?;
+        let mut out = vec![TransactWriteItem::builder().update(head).build()];
+        let create = |item: Item| -> Res<TransactWriteItem> {
+            let put = Put::builder()
+                .table_name(&self.table)
+                .set_item(Some(item))
+                .condition_expression("attribute_not_exists(PK)")
+                .build()
+                .map_err(|e| unavailable(context(e)))?;
+            Ok(TransactWriteItem::builder().put(put).build())
+        };
+        for p in &chunk.events {
+            let mut event = items[p.index].clone();
+            event.envelope.event_id.clone_from(&p.id);
+            let mut item = item_of(&event)?;
+            item.insert("SEQ".into(), AttributeValue::N(p.seq.to_string()));
+            out.push(create(item)?);
+            if let Some(offered) = &p.minted_from {
+                out.push(create(HashMap::from([
+                    ("PK".to_string(), s(pk)),
+                    ("SK".to_string(), s(keys::event_mint_sk(offered))),
+                    ("ID".to_string(), s(&p.id)),
+                ]))?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Issue 309: the one append point of shard 0 for run-session's harness events. `own` are the writer's actions (status updates, the
+    /// Run and Goal puts) that commit with the first chunk or not at all. A behind event is re-minted above `LAST` with a `#MINT#`
+    /// pointer; a stored one is a duplicate and dropped. A head that moved is read again and planned again; a failed condition of the
+    /// writer's own is `Lost`, as today's transactions answer a lost race. Any other cancellation (the head's ConditionalCheckFailed beside
+    /// another code, a conflict, a reason list that does not fit) is an error, so the caller retries and no event is dropped.
+    async fn append_harness(
+        &self,
+        own: Vec<TransactWriteItem>,
+        events: &[Envelope],
+    ) -> Res<Appended> {
+        let items: Vec<EventItem> = events
+            .iter()
+            .map(|e| EventItem {
+                envelope: e.clone(),
+            })
+            .collect();
+        let pk = items.first().map(|i| i.key().pk);
+        let mut known = vec![false; items.len()];
+        let mut own = Some(own);
+        for _ in 0..APPEND_PASSES_MAX {
+            let head = match &pk {
+                Some(pk) => self.shard_head(pk).await?,
+                None => ShardHead::default(),
+            };
+            let found = match &pk {
+                Some(pk) => self.stored_events(pk, &head, &items).await?,
+                None => Vec::new(),
+            };
+            let offers: Vec<Offer> = items
+                .iter()
+                .enumerate()
+                .map(|(i, e)| Offer {
+                    id: e.envelope.event_id.clone(),
+                    bytes: event_item_bytes(e),
+                    stored: found[i] || known[i],
+                })
+                .collect();
+            let own_now = own.clone().unwrap_or_default();
+            let reserve = Reserve {
+                actions: own_now.len(),
+                bytes: own_now.len() * OWN_ACTION_BYTES_MAX,
+            };
+            let plan = plan_append(&head, &offers, millis_now(), reserve);
+            if plan.chunks.is_empty() {
+                // Every event is stored: the writer's own actions alone, as before.
+                if own_now.is_empty() {
+                    return Ok(Appended::Committed);
+                }
+                let n = own_now.len();
+                return match self
+                    .client
+                    .transact_write_items()
+                    .set_transact_items(Some(own_now))
+                    .send()
+                    .await
+                {
+                    Ok(_) => Ok(Appended::Committed),
+                    Err(e) if own_condition_failed(&e, n) => Ok(Appended::Lost),
+                    Err(e) => Err(unavailable(context(e))),
+                };
+            }
+            let mut again = false;
+            for chunk in &plan.chunks {
+                let first = own.as_ref().map(Vec::len).unwrap_or(0);
+                let mut actions = own.clone().unwrap_or_default();
+                actions.extend(self.chunk_actions(
+                    pk.as_deref().unwrap_or_default(),
+                    chunk,
+                    &items,
+                )?);
+                match self
+                    .client
+                    .transact_write_items()
+                    .set_transact_items(Some(actions))
+                    .send()
+                    .await
+                {
+                    Ok(_) => {
+                        own = None;
+                        for p in &chunk.events {
+                            known[p.index] = true;
+                        }
+                    }
+                    Err(e) => {
+                        let reasons: Vec<Option<&str>> = match e.as_service_error() {
+                            Some(aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError::TransactionCanceledException(t)) => {
+                                t.cancellation_reasons().iter().map(|r| r.code()).collect()
+                            }
+                            _ => return Err(unavailable(context(e))),
+                        };
+                        match chunk.cancelled(first, &reasons) {
+                            Cancelled::HeadMoved => {}
+                            Cancelled::Stored(found) => {
+                                for i in found {
+                                    known[i] = true;
+                                }
+                            }
+                            // Lost only when the writer's own condition failed; any other cancellation is an error the caller retries.
+                            Cancelled::Other if first > 0 && own_condition_failed(&e, first) => {
+                                return Ok(Appended::Lost);
+                            }
+                            Cancelled::Other => return Err(unavailable(context(e))),
+                        }
+                        again = true;
+                        break;
+                    }
+                }
+            }
+            if !again {
+                return Ok(Appended::Committed);
+            }
+        }
+        Err(unavailable("the shard head kept moving under the append"))
+    }
 }

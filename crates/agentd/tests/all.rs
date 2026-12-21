@@ -33,6 +33,8 @@ mod still_there_support;
 
 mod tools_support;
 
+mod web_tools_support;
+
 #[path = "common/tree.rs"]
 mod tree;
 
@@ -363,6 +365,10 @@ mod d277rfix_transcript_load_cleared;
 
 mod d308fix_seed_step;
 
+mod d309qfixfix_reminted_answer;
+
+mod d309qfixfixfix_reminted_chain;
+
 mod d524efix_codex_run;
 
 mod direct_activity;
@@ -663,6 +669,10 @@ mod i1146_uploads;
 
 mod i1148_left_out;
 
+mod i1456_hamignore;
+
+mod i1456fix_review;
+
 mod i1163_goal_message_follow_ups;
 
 mod i1167_encoded_secrets;
@@ -767,6 +777,8 @@ mod i1393_message_stage;
 #[cfg(target_os = "linux")]
 mod i1281_model_switch;
 
+mod i295_spent_route;
+
 #[cfg(target_os = "linux")]
 mod i297_fault_rig;
 
@@ -808,6 +820,8 @@ mod i1240_self_check_not_run;
 
 mod i308_seed_from_tail;
 
+mod i309_behind_shard;
+
 mod i461_goal_question;
 
 mod i274_pending_call_runs;
@@ -819,6 +833,12 @@ mod i1356_memory_backed;
 mod i1356_memory_left_end;
 
 mod i1356_memory_reads;
+
+mod i514_failure_detail;
+
+mod i514_web_tools;
+
+mod i514_web_tools_layer;
 
 mod i524_codex_config;
 
@@ -843,6 +863,8 @@ mod i605_conflict_once;
 mod i605_upload_time;
 
 mod i683_guess_build;
+
+mod i683s_workspace_guess;
 
 mod i864r6_copy_limits;
 
@@ -947,6 +969,9 @@ mod i135_region_bound;
 #[cfg(target_os = "linux")]
 mod i1301_kept_request;
 
+#[cfg(target_os = "linux")]
+mod i1441_test_command_file;
+
 mod i1323_loopback_bind;
 
 mod i1323_sandbox_closed_ports;
@@ -998,6 +1023,9 @@ mod i1412_reap_counts_once;
 
 mod i1410_message_read_by_ended_round;
 
+#[cfg(target_os = "linux")]
+mod i1410_messages_answered;
+
 mod i1423_next_step;
 
 mod i20_window_class;
@@ -1011,3 +1039,47 @@ mod d1339rfix_repair_report_owed;
 mod i1335_live_usage;
 
 mod i1437_review_seed;
+
+mod i295_outage_run;
+
+mod i295_equal_jitter;
+
+mod i295fix_spent_jitter;
+
+mod i1439_d1439fix_review;
+mod i1439_dead_loop_open_goal;
+
+#[cfg(target_os = "linux")]
+mod i590_base_tests;
+
+#[cfg(target_os = "linux")]
+mod i590_base_tests_parts;
+
+#[cfg(target_os = "linux")]
+mod d590qfix_support;
+
+#[cfg(target_os = "linux")]
+mod d590qfix_base_memory;
+
+#[cfg(target_os = "linux")]
+mod d590qfix_base_leg;
+
+#[cfg(target_os = "linux")]
+mod d590qfix_base_state;
+
+#[cfg(target_os = "linux")]
+mod d590qfix_base_paths;
+
+#[cfg(target_os = "linux")]
+mod d590qfix_review;
+
+#[cfg(target_os = "linux")]
+mod d590qfixfix_base;
+
+#[cfg(target_os = "linux")]
+mod d590qfixfixfix_base;
+
+#[cfg(target_os = "linux")]
+mod d590fix4_base;
+
+mod i1432_empty_attachment_placed;

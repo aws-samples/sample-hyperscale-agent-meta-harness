@@ -338,3 +338,38 @@ async fn i277r_a_history_unusable_stop_never_loads() {
     assert!(notifies(&d, "session_loaded").is_empty());
     assert_eq!(d.summary().outcome, DirectOutcome::ReportedDone);
 }
+
+/// Issue 309: the question is refused once by the plane (409 `event-behind-shard`, nothing stored); agentd re-mints it, the
+/// stored question names its new id as its request id, the person answers that id, and the run's open window takes the answer: the run
+/// finishes on it as it does without the refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn i309_a_question_refused_behind_the_shard_and_re_minted_is_answered_by_its_new_id() {
+    let d = Direct::start(opts(
+        Some(30),
+        &[
+            ("FAKE_ACP_DIE_ON_PROMPT", "3"),
+            ("FAKE_ACP_LOAD_SESSION", "serve"),
+        ],
+    ))
+    .await;
+    d.aws.refuse_behind_once("needs-input");
+    d.aws
+        .instruct_on("needs-input", Answer::new(InstructAction::Finish));
+    run(&d).await;
+    let q = d.aws.progress("needs-input");
+    assert_eq!(q.len(), 1, "{:?}", d.aws.progress_kinds());
+    let (id, payload) = &q[0];
+    assert_eq!(
+        payload["requestId"],
+        serde_json::json!(id),
+        "the stored question names its own id"
+    );
+    let received = d.aws.progress("input-received");
+    assert_eq!(
+        received.len(),
+        1,
+        "the window took the answer: {:?}",
+        d.aws.progress_kinds()
+    );
+    assert_eq!(d.summary().outcome, DirectOutcome::StoppedEngineDied);
+}

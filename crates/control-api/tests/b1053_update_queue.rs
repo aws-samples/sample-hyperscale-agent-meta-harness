@@ -33,12 +33,52 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
-/// A deploy took the lock a minute ago and renews it.
-fn close(w: &World) {
+/// A deploy took the lock `age_s` seconds before the clock read `at` (Unix seconds) and renews it.
+fn close_at(w: &World, age_s: i64, at: i64) {
     *w.deploy_lock.lock().unwrap() = Some(Ok(DeployLock {
         value: LOCK.into(),
-        written_epoch_s: Some(now() - 60),
+        written_epoch_s: Some(at - age_s),
     }));
+}
+
+/// A deploy took the lock a minute ago and renews it.
+fn close(w: &World) {
+    close_at(w, 60, now());
+}
+
+/// How often a test that reads the lock's age in the service's line asks again, when the clock's second turned while the service answered.
+const TRIES: u32 = 5;
+
+/// The age in whole seconds that a line about the lock names: the number in "written <n> s ago".
+fn named_age(line: &str) -> i64 {
+    line.split_once("written ")
+        .and_then(|(_, rest)| rest.split_once(" s ago"))
+        .and_then(|(n, _)| n.parse().ok())
+        .unwrap_or_else(|| panic!("the line names no age of the lock: {line}"))
+}
+
+/// The queue's line names the lock and its age at the service's own read of the clock: the lock was written `age_s` seconds before the
+/// test's read `at`, and the service read the clock after `at`, so the age is `age_s` at the least and `age_s` plus the seconds the clock
+/// moved since `at` at the most. Returns the age the line names and those seconds (0 when no second turned while the service answered).
+fn assert_queue_line_age(logs: &[String], age_s: i64, at: i64) -> (i64, i64) {
+    let turned = now() - at;
+    let line = logs
+        .iter()
+        .find(|l| l.contains("waits in the stage's queue"))
+        .unwrap_or_else(|| panic!("one line says the start waits in the queue: {logs:?}"));
+    assert!(
+        line.contains("the deploy lock of the stage was written "),
+        "the line names the lock: {logs:?}"
+    );
+    let age = named_age(line);
+    assert!(
+        (age_s..=age_s + turned).contains(&age),
+        "the line names the lock's age at the service's read of the clock. The lock was written {age_s} s before this test's read, and the \
+         clock moved {turned} s since the read the lock was aged from, so the age is {age_s} at the least and {} at the most, never {age}: \
+         {logs:?}",
+        age_s + turned
+    );
+    (age, turned)
 }
 
 fn open(w: &World) {
@@ -80,47 +120,77 @@ fn run_of(w: &World, id: &str) -> harness_protocol::store::RunItem {
 
 #[tokio::test]
 async fn b1053_a_start_that_asks_to_wait_during_an_update_is_queued_and_held() {
+    // The age in the queue's line is counted to the service's own read of the system clock, in whole seconds (issue 1445). The test reads
+    // the clock once into `at`, ages the lock from it, holds the line's age to the seconds the clock moved since `at`, and asks again on a
+    // new stage while a second turned, until it has seen the exact 60 (`b804_admit_a_start_is_refused_while_a_renewed_lock_is_held` in
+    // `tests/b804_admit.rs` says why).
+    for _ in 0..TRIES {
+        let w = World::new();
+        let at = now();
+        close_at(&w, 60, at);
+        let (out, v, logs) = start_waiting(&w, "k-1").await;
+        let (_, turned) = assert_queue_line_age(&logs, 60, at);
+        assert_eq!(out.status, 201, "{v}");
+        assert_eq!(v["status"], json!("active"), "{v}");
+        assert_eq!(v["waitsForUpdate"], json!(true), "{v}");
+        let id = v["runId"].as_str().unwrap().to_string();
+        // the hold of the run started, the run machine did not
+        assert!(
+            w.started.lock().unwrap().is_empty(),
+            "no run machine execution"
+        );
+        let held = w.held.lock().unwrap().clone();
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(held[0].0, id);
+        assert_eq!(held[0].1, json!({"runId": id, "hold": {"checks": 0}}));
+        // the Run item waits for the update alone: a condition that is the time of the request (a time already reached) and the record of
+        // the wait, first in the queue
+        let run = run_of(&w, &id);
+        let cond = run.start_when.as_deref().cloned().unwrap();
+        let wait = run.update_wait.clone().unwrap();
+        assert_eq!(
+            (cond.at.as_deref(), cond.after_run.as_deref()),
+            (Some(wait.since.as_str()), None),
+            "the condition is the time of the request, the time the wait began"
+        );
+        let since = parse_utc_unix(cond.at.as_deref().unwrap())
+            .expect("a time in the form of startWhen.at");
+        assert!(
+            since <= now(),
+            "a time already reached: {since} > {}",
+            now()
+        );
+        assert!(
+            wait.since.starts_with("20") && wait.since.ends_with('Z'),
+            "{wait:?}"
+        );
+        assert_eq!(
+            wait.behind, None,
+            "the first run of the queue waits behind none"
+        );
+        if turned == 0 {
+            return;
+        }
+    }
+    panic!(
+        "the clock's second turned while the service answered in each of {TRIES} tries, so the test never saw the exact age of 60 s"
+    );
+}
+
+/// Issue 1445: the second of the clock turns between the test's read and the service's. The test forces that boundary: it ages the lock
+/// from a read one second earlier than its own, so the service reads the clock at least one second after `at`, as it does when the second
+/// turns while it answers. The line then names 61 s (62 if one more second turns), and the check of the queue's line accepts it.
+#[tokio::test]
+async fn b1053_the_queue_line_names_the_age_the_service_read_when_the_second_turned() {
     let w = World::new();
-    close(&w);
+    let at = now() - 1;
+    close_at(&w, 60, at);
     let (out, v, logs) = start_waiting(&w, "k-1").await;
     assert_eq!(out.status, 201, "{v}");
-    assert_eq!(v["status"], json!("active"), "{v}");
-    assert_eq!(v["waitsForUpdate"], json!(true), "{v}");
-    let id = v["runId"].as_str().unwrap().to_string();
-    // the hold of the run started, the run machine did not
+    let (age, turned) = assert_queue_line_age(&logs, 60, at);
     assert!(
-        w.started.lock().unwrap().is_empty(),
-        "no run machine execution"
-    );
-    let held = w.held.lock().unwrap().clone();
-    assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!(held[0].0, id);
-    assert_eq!(held[0].1, json!({"runId": id, "hold": {"checks": 0}}));
-    // the Run item waits for the update alone: a condition that is the time of the request (a time already reached) and the record of the
-    // wait, first in the queue
-    let run = run_of(&w, &id);
-    let cond = run.start_when.as_deref().cloned().unwrap();
-    let wait = run.update_wait.clone().unwrap();
-    assert_eq!(
-        (cond.at.as_deref(), cond.after_run.as_deref()),
-        (Some(wait.since.as_str()), None),
-        "the condition is the time of the request, the time the wait began"
-    );
-    let at =
-        parse_utc_unix(cond.at.as_deref().unwrap()).expect("a time in the form of startWhen.at");
-    assert!(at <= now(), "a time already reached: {at} > {}", now());
-    assert!(
-        wait.since.starts_with("20") && wait.since.ends_with('Z'),
-        "{wait:?}"
-    );
-    assert_eq!(
-        wait.behind, None,
-        "the first run of the queue waits behind none"
-    );
-    assert!(
-        logs.iter()
-            .any(|l| l.contains("waits in the stage's queue") && l.contains("written 60 s ago")),
-        "{logs:?}"
+        age > 60 && turned >= 1,
+        "the boundary was crossed: the line names {age} s and the clock moved {turned} s since the lock's read: {logs:?}"
     );
 }
 

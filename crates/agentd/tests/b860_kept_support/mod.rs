@@ -1,13 +1,15 @@
 //! What the tests of the kept pack share: the folders of the private repository, the engine's commits, a look that must make
 //! a copy, a stand-in for git that can hold, fail, starve or disturb the keep's own `pack-objects`, fail or hold the reading of
 //! the tree,
-//! hold git's check of a kept pack and write down what the folders of the keep held at each call, and the second process whose
-//! search path leads with that stand-in.
+//! hold the form's indexing and write down what the folders of the keep held at each call, the second process whose search path
+//! leads with that stand-in, and a worker's start with a read of a kept pack's checksums that a test gives.
 #![allow(dead_code, clippy::unwrap_used)]
 
 use crate::b860_thin_support::Lab;
 use crate::common::{FIXTURE_DATE, git, scratch};
-use agentd::direct::snapshot::{GiveUp, SnapshotMade, Snapshotter, TidyMarks};
+use agentd::direct::snapshot::{
+    BundleForm, GiveUp, KeptReader, SnapshotMade, Snapshotter, TidyMarks,
+};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,6 +26,35 @@ pub const STAND_IN_DIR: &str = "B860_KEPT_DIR";
 /// The limit of a look or a keep of these tests: far away.
 pub fn limit() -> GiveUp {
     GiveUp::at(Some(tokio::time::Instant::now() + Duration::from_secs(300)))
+}
+
+/// Issue 947: a worker that starts on the private repository under `data` of `l` with `within` as the limit of what it does before
+/// the engine starts, and `reader` as the read of the checksums of the pack an earlier worker kept
+/// (`Snapshotter::new_primed_with_kept_reader`), with the form of the copies of `b860_thin_support::thin`.
+pub async fn thin_reading(
+    l: &Lab,
+    data: &str,
+    within: Duration,
+    reader: KeptReader,
+) -> Snapshotter {
+    let data = l.dir.join(data);
+    std::fs::create_dir_all(&data).unwrap();
+    let mut s = Snapshotter::new_primed_with_kept_reader(
+        &data,
+        &l.repo,
+        &l.base,
+        Some(within),
+        None,
+        reader,
+    )
+    .await
+    .unwrap();
+    s.set_form(BundleForm::AboveFloor);
+    s.set_floors(
+        harness_protocol::bundle_header::heads(&crate::b860_thin_support::prefix(&l.base_bundle))
+            .unwrap(),
+    );
+    s
 }
 
 /// The marks of a disk that has less free than any rule of the keep asks for.
@@ -206,8 +237,8 @@ pub fn fetched_into_the_base(l: &Lab, name: &str, copy: &Path) -> PathBuf {
 /// - `filter-gone`: the filter call ends with a non-zero exit and git's words `could not find pack`, and nothing else is steered;
 /// - `filter-fail`: the filter call fails at once with other words: a refusal of the form's own;
 /// - `filter-hold`: the filter call writes its process id into `filter-running` and waits for as long as `filter-hold` is there;
-/// - `index-fail`: an `index-pack --stdin` in a private repository of the copies (the form's indexing, never the start check's
-///   `index-pack --verify`) fails at once;
+/// - `index-fail`: an `index-pack --stdin` in a private repository of the copies
+///   fails at once;
 /// - `index-no-name`: such an `index-pack --stdin` ends 0 at once and names no pack (git is not run);
 /// - `index-name-no-pack`: such an `index-pack --stdin` ends 0 at once and prints, as git does, the word `pack` and a name
 ///   of 40 hexadecimal characters, and writes no pack (git is not run);
@@ -231,8 +262,8 @@ pub fn fetched_into_the_base(l: &Lab, name: &str, copy: &Path) -> PathBuf {
 /// - `add-fail`: every `add` fails at once, so a look fails in the step that reads the tree;
 /// - `add-hold`: an `add` writes its process id into `add-running` and waits for as long as `add-hold` is there: the git work of
 ///   a look takes as long as a test holds it;
-/// - `check-hold`: an `index-pack` (git's check of a kept pack when a worker starts) writes its process id into `check-running`
-///   and waits for as long as `check-hold` is there: a check that does not end;
+/// - `check-hold`: an `index-pack`
+///   writes its process id into `check-running` and waits for as long as `check-hold` is there;
 /// - `bundle-hold`: a `bundle` (the bundle step of a look) writes its process id into `bundle-running` and waits for as
 ///   long as `bundle-hold` is there, before git writes the bundle: the engine's head and the engine's store have been read by
 ///   then, so a test can change them while the look runs, and the git work of the look takes as long as the test holds it.
@@ -616,7 +647,9 @@ pub fn command_of(call: &str) -> &str {
 /// path here, so the test starts itself once more with the stand-in first on the path. In that second process the answer is the
 /// folder of the stand-in, and the test goes on; in the first one the second process is waited for, must have passed, and the
 /// answer is `None`. What the test printed in the second process is printed again by the first, so that a run that shows the
-/// output of its tests shows the numbers a test prints for the record.
+/// output of its tests shows the numbers a test prints for the record. Issue 1461: once the second process has ended, and before
+/// its success is asserted, the first one releases every hold of the stand-in ([`release_every_hold`]), so a second process that
+/// failed while the stand-in held one of its calls leaves no shell behind.
 pub fn second_process(test: &str) -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(STAND_IN_DIR) {
         return Some(PathBuf::from(dir));
@@ -634,6 +667,7 @@ pub fn second_process(test: &str) -> Option<PathBuf> {
         .env(STAND_IN_DIR, &dir)
         .output()
         .unwrap();
+    release_every_hold(&dir);
     assert!(
         out.status.success(),
         "{test}, in the process whose search path leads with the stand-in for git:\n{}\n{}",
@@ -652,4 +686,84 @@ pub fn alive(pid: u32) -> bool {
                 .rsplit_once(')')
                 .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
         })
+}
+
+/// Issue 1461: each hold file of [`stand_in_for_git`] and the running file its held call writes its process id into
+/// (`keep-hold` and `keep-hold-after` share `keep-running`).
+pub const HOLDS: [(&str, &str); 6] = [
+    ("add-hold", "add-running"),
+    ("check-hold", "check-running"),
+    ("bundle-hold", "bundle-running"),
+    ("filter-hold", "filter-running"),
+    ("keep-hold", "keep-running"),
+    ("keep-hold-after", "keep-running"),
+];
+
+/// Issue 1461: how long [`release_every_hold`] waits for a held call to end by itself once its hold is gone: a held shell looks
+/// for its hold every 50 ms.
+pub const RELEASE_WAIT: Duration = Duration::from_secs(5);
+
+/// Issue 1461: when the process `pid` started, as the system says it (field 22 of `/proc/<pid>/stat`); `None` when there is none.
+fn start_time(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The fields after the command's name in brackets start with the third (the state); the start time is the 22nd.
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(19).map(str::to_string)
+}
+
+/// Issue 1461: [`start_time`] of the process `pid`, if its command line names the stand-in `stand_in`; `None` for any other
+/// process, for one that has ended and for none.
+pub fn stand_in_started(pid: u32, stand_in: &Path) -> Option<String> {
+    let command = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let wanted = stand_in.as_os_str().as_encoded_bytes();
+    if !command.split(|b| *b == 0).any(|arg| arg == wanted) {
+        return None;
+    }
+    start_time(pid)
+}
+
+/// Issue 1461: releases every hold of the stand-in for git in `dir` ([`stand_in_for_git`]) and ends each held call that
+/// outlives its hold, so that a test that fails or panics while the stand-in holds a call leaves no shell that loops for as long
+/// as the machine runs. It never panics: it runs inside a drop during a panic, where a second panic aborts the program.
+///
+/// In order: (a) each running file names a process id, which is kept only when that process's command line names this folder's
+/// stand-in (`<dir>/stand-in-git-bin/git`), with the time it started; a process this folder's stand-in did not start is never
+/// touched. (b) Every hold file goes, whoever wrote it, so every shell that loops on one ends within 50 ms whether or not its id
+/// was recorded. (c) Each recorded process is waited for, [`RELEASE_WAIT`] at the most. (d) Each one that still runs is ended
+/// with KILL when the process with its number still started when it did, so a number the system gave to another process is
+/// never signalled.
+pub fn release_every_hold(dir: &Path) {
+    let stand_in = dir.join("stand-in-git-bin").join("git");
+    let mut held: Vec<(u32, String)> = Vec::new();
+    for (_, running) in HOLDS {
+        let Ok(text) = std::fs::read_to_string(dir.join(running)) else {
+            continue;
+        };
+        let Ok(pid) = text.trim().parse::<u32>() else {
+            continue;
+        };
+        if held.iter().any(|(seen, _)| *seen == pid) {
+            continue;
+        }
+        if let Some(started) = stand_in_started(pid, &stand_in) {
+            held.push((pid, started));
+        }
+    }
+    for (hold, _) in HOLDS {
+        let _ = std::fs::remove_file(dir.join(hold));
+    }
+    let began = std::time::Instant::now();
+    while held.iter().any(|(pid, _)| alive(*pid)) && began.elapsed() < RELEASE_WAIT {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for (pid, started) in &held {
+        // A held call that went on with the real git keeps its number and its start time: it is still the call the stand-in
+        // started.
+        if alive(*pid) && start_time(*pid).as_deref() == Some(started.as_str()) {
+            let _ = std::process::Command::new("kill")
+                .args(["-s", "KILL", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
 }

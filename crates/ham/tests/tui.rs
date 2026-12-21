@@ -342,6 +342,7 @@ fn the_runs_screen_lists_runs_and_n_opens_the_composer() {
 fn the_composer_names_only_the_served_repository_target() {
     let mut app = new_app("nonce-1", None);
     app.update(runs());
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     for (w, h) in SIZES {
         let text = screen_text(&app, w, h);

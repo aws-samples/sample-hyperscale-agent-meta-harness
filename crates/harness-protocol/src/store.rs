@@ -84,6 +84,20 @@ pub mod keys {
     pub fn event_pk(run_id: &str, shard: u8) -> String {
         format!("EVT#{run_id}#{shard:02}")
     }
+    /// Issue 309: the sort key of an event shard's head item, beside the events in `EVT#<run>#<shard>`. Its raw attributes are `SEQ` (the
+    /// last sequence number given), `LAST` (the largest stored event id) and, once, `BASE` (the newest event id stored before the head
+    /// existed). `#` sorts before every ULID character, so no read `SK > :after` or `SK >= EVENT_SK_FLOOR` returns it.
+    pub const EVENT_HEAD_SK: &str = "#HEAD";
+    /// Issue 309: the prefix of a re-mint pointer's sort key ([`event_mint_sk`]).
+    pub const EVENT_MINT_PREFIX: &str = "#MINT#";
+    /// Issue 309: the sort key of the pointer of an event the append point re-minted: `#MINT#<the id the writer gave>`, whose raw attribute
+    /// `ID` is the id stored. A retry that offers the first id finds it and is a duplicate.
+    pub fn event_mint_sk(offered_id: &str) -> String {
+        format!("{EVENT_MINT_PREFIX}{offered_id}")
+    }
+    /// Issue 309: the lower key bound of every event-partition read without a cursor (`SK >= "0"`): every event id (a ULID) sorts at or
+    /// above it and the head and the pointers below it, so they never count against a page limit.
+    pub const EVENT_SK_FLOOR: &str = "0";
     pub fn artifact_sk(artifact_id: &str) -> String {
         format!("ART#{artifact_id}")
     }
@@ -1039,5 +1053,385 @@ impl Keyed for StoreItem {
             StoreItem::Decisions(i) => i.key(),
             StoreItem::RiskDecision(i) => i.key(),
         }
+    }
+}
+
+/// Issue 309: the pure plan of the one append point of an event shard. Each writer (worker-api, run-session, control-api) reads the
+/// shard's head item ([`keys::EVENT_HEAD_SK`]), finds which offered events are stored already, and asks [`plan_append`] what to write:
+/// every event gets the next per-shard sequence number (`SEQ`, from 1, with no holes), an event whose id is at or below the shard's largest
+/// stored id (`LAST`) and is not stored is behind (a harness writer re-mints it above `LAST`; worker-api refuses a batch that holds one and
+/// no stored event), and the work is split into transactions within the documented TransactWriteItems limits. Nothing here is a serde type:
+/// the head's `SEQ`, `LAST` and `BASE` and each event's `SEQ` are raw key attributes, written the way `PK` and `SK` are.
+pub mod append {
+    use super::EventItem;
+    use serde_json::Value;
+
+    /// The error code of worker-api's 409 answer to a batch of `/internal/events` that holds an event below the shard's newest stored id
+    /// and no stored event: nothing of the batch was stored, and agentd re-mints it above the shard's tail.
+    pub const EVENT_BEHIND_SHARD: &str = "event-behind-shard";
+
+    /// The most actions of one TransactWriteItems (the API reference).
+    pub const TRANSACT_MAX_ACTIONS: usize = 100;
+    /// The most aggregate item bytes of one TransactWriteItems: 4 MB (the API reference).
+    pub const TRANSACT_MAX_BYTES: usize = 4 * 1024 * 1024;
+    /// The bytes a head item is counted at: more than `PK` (a run id of up to 64 characters), `SK`, `SEQ`, `LAST` and `BASE` can take.
+    pub const HEAD_BYTES_MAX: usize = 256;
+    /// The bytes a re-mint pointer is counted at: more than `PK`, `SK` (`#MINT#` and an id) and `ID` can take.
+    pub const MINT_POINTER_BYTES_MAX: usize = 256;
+    /// The bytes the raw `SEQ` attribute of an event takes at its widest: the name (3) and a 20-digit number (10 + 1).
+    pub const SEQ_ATTRIBUTE_BYTES_MAX: usize = 3 + 11;
+
+    /// What a writer read of a shard's head: the item `#HEAD` (`exists`), or, for a shard without one, the newest stored sort key
+    /// ([`ShardHead::from_tail`]): an absent head does not mean an empty shard.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct ShardHead {
+        /// `SEQ`: the last sequence number given (0 before the first).
+        pub seq: u64,
+        /// `LAST`: the largest stored event id.
+        pub last: Option<String>,
+        /// `BASE`: the newest event id stored before the head existed.
+        pub base: Option<String>,
+        /// The head item exists: the next append is conditioned on its `SEQ`, else on `attribute_not_exists(SEQ)`.
+        pub exists: bool,
+    }
+
+    impl ShardHead {
+        /// The head of a shard that has no head item yet, from its newest stored sort key: `LAST` and `BASE` are that key.
+        pub fn from_tail(tail: Option<String>) -> Self {
+            Self {
+                seq: 0,
+                last: tail.clone(),
+                base: tail,
+                exists: false,
+            }
+        }
+    }
+
+    /// One offered event: its id, its item's bytes ([`event_item_bytes`]) and whether the writer found it stored (its id at or below
+    /// `LAST` is stored, or its `#MINT#` pointer exists).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Offer {
+        pub id: String,
+        pub bytes: usize,
+        pub stored: bool,
+    }
+
+    /// The actions and bytes a writer adds to the first transaction (a status update, the Run and Goal items).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Reserve {
+        pub actions: usize,
+        pub bytes: usize,
+    }
+
+    /// One event the plan writes.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Placed {
+        /// Its place in the offered events.
+        pub index: usize,
+        /// The id it is stored under.
+        pub id: String,
+        /// The id the writer gave, when the append point re-minted it: a `#MINT#` pointer from that id goes into the same transaction.
+        pub minted_from: Option<String>,
+        /// Its `SEQ`.
+        pub seq: u64,
+    }
+
+    /// One TransactWriteItems: the head update and the events' puts (and their pointers).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Chunk {
+        /// The condition of the head update: `SEQ = :old`, or `attribute_not_exists(SEQ)` for `None`.
+        pub expect_seq: Option<u64>,
+        /// The head's `SEQ` after the chunk.
+        pub seq: u64,
+        /// The head's `LAST` after the chunk: the id of its last event.
+        pub last: String,
+        /// The head's `BASE`, set by the first append to a shard that held events before the head existed.
+        pub base: Option<String>,
+        pub events: Vec<Placed>,
+        /// The actions of the transaction, the head update and the reserve included.
+        pub actions: usize,
+        /// The item bytes of the transaction as DynamoDB counts them, the head and the reserve included.
+        pub bytes: usize,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct AppendPlan {
+        pub chunks: Vec<Chunk>,
+        /// The places of offered events that are stored already: duplicates, dropped (the first stored copy wins).
+        pub stored: Vec<usize>,
+        /// The places of the second and later copies of one id in the offered events, dropped.
+        pub repeated: Vec<usize>,
+        /// The places of behind events (at or below `LAST` and not stored): the plan re-mints them.
+        pub behind: Vec<usize>,
+    }
+
+    impl AppendPlan {
+        /// worker-api's rule: a batch that holds a behind event and no stored event is refused whole, with nothing written. Once an
+        /// event of the batch is stored (a retry after a lost answer, a later chunk after another writer moved the shard) nothing can be
+        /// undone, and the behind events are re-minted instead.
+        pub fn refuses(&self) -> bool {
+            !self.behind.is_empty() && self.stored.is_empty()
+        }
+    }
+
+    const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const RAND_MASK: u128 = (1 << 80) - 1;
+    const MS_MASK: u64 = (1 << 48) - 1;
+    /// The smallest step between the id a re-mint follows and the id it makes; a hash of the offered id adds up to 2^40 more. Another
+    /// writer that counts up from the same id one at a time (a session whose clock is behind) needs more than 2^32 ids to reach it.
+    const MINT_STEP_MIN: u128 = 1 << 32;
+
+    fn encode(ms: u64, rand: u128) -> String {
+        let v = (u128::from(ms & MS_MASK) << 80) | (rand & RAND_MASK);
+        (0..26)
+            .map(|i| CROCKFORD[((v >> (125 - 5 * i)) & 31) as usize] as char)
+            .collect()
+    }
+
+    fn decode(id: &str) -> Option<(u64, u128)> {
+        if !crate::common::is_ulid(id) {
+            return None;
+        }
+        let v = id.bytes().try_fold(0u128, |acc, c| {
+            CROCKFORD
+                .iter()
+                .position(|x| *x == c)
+                .map(|i| (acc << 5) | i as u128)
+        })?;
+        Some(((v >> 80) as u64 & MS_MASK, v & RAND_MASK))
+    }
+
+    /// The id the append point gives a behind event: the next id after `after` with the clock `now_ms`. A clock ahead of `after` takes its
+    /// own millisecond; a clock at or behind it stays in `after`'s millisecond (the next one when its random part is full). The random
+    /// part comes from a hash of `offered`, so the same offered id gets the same id and two of them get different ones.
+    pub fn mint_after(after: &str, now_ms: u64, offered: &str) -> String {
+        let hash = u128::from(super::fnv1a64(offered.as_bytes()));
+        let now_ms = now_ms & MS_MASK;
+        match decode(after) {
+            Some((ms, _)) if now_ms > ms => encode(now_ms, hash & ((1 << 40) - 1)),
+            Some((ms, rand)) => {
+                let sum = rand + MINT_STEP_MIN + (hash & ((1 << 40) - 1));
+                if sum <= RAND_MASK {
+                    encode(ms, sum)
+                } else {
+                    encode((ms + 1) & MS_MASK, sum - RAND_MASK - 1)
+                }
+            }
+            None => encode(now_ms, hash & ((1 << 40) - 1)),
+        }
+    }
+
+    /// The plan of one append to a shard whose head is `head`: `offers` in any order, `now_ms` the writer's clock (for a re-minted id),
+    /// `reserve` what the writer adds to the first transaction. The offers are sorted by id and a repeated id is dropped; a stored one is
+    /// a duplicate; the rest are new (above `LAST`) or behind (at or below it). New events keep their ids; behind events are re-minted
+    /// after the largest id of the plan, in the order of their ids, each with a pointer from the id it was offered under. The events then
+    /// get consecutive sequence numbers from the head's `SEQ` + 1, and are cut into transactions of at most [`TRANSACT_MAX_ACTIONS`]
+    /// actions and [`TRANSACT_MAX_BYTES`] bytes, the head update in each; a transaction holds at least one event.
+    pub fn plan_append(
+        head: &ShardHead,
+        offers: &[Offer],
+        now_ms: u64,
+        reserve: Reserve,
+    ) -> AppendPlan {
+        let mut order: Vec<usize> = (0..offers.len()).collect();
+        order.sort_by(|a, b| offers[*a].id.cmp(&offers[*b].id).then(a.cmp(b)));
+        let mut plan = AppendPlan::default();
+        let mut new: Vec<usize> = Vec::new();
+        let mut behind: Vec<usize> = Vec::new();
+        let mut prev: Option<&str> = None;
+        for i in order {
+            let o = &offers[i];
+            if prev == Some(o.id.as_str()) {
+                plan.repeated.push(i);
+                continue;
+            }
+            prev = Some(o.id.as_str());
+            if o.stored {
+                plan.stored.push(i);
+            } else if head
+                .last
+                .as_deref()
+                .is_some_and(|last| o.id.as_str() <= last)
+            {
+                behind.push(i);
+            } else {
+                new.push(i);
+            }
+        }
+        plan.stored.sort_unstable();
+        plan.repeated.sort_unstable();
+        plan.behind.clone_from(&behind);
+        plan.behind.sort_unstable();
+        let mut placed: Vec<(Placed, usize)> = Vec::with_capacity(new.len() + behind.len());
+        let mut seq = head.seq;
+        let mut tail: Option<String> = head.last.clone();
+        for i in new {
+            seq += 1;
+            tail = Some(offers[i].id.clone());
+            placed.push((
+                Placed {
+                    index: i,
+                    id: offers[i].id.clone(),
+                    minted_from: None,
+                    seq,
+                },
+                offers[i].bytes,
+            ));
+        }
+        for i in behind {
+            seq += 1;
+            let id = mint_after(tail.as_deref().unwrap_or_default(), now_ms, &offers[i].id);
+            tail = Some(id.clone());
+            placed.push((
+                Placed {
+                    index: i,
+                    id,
+                    minted_from: Some(offers[i].id.clone()),
+                    seq,
+                },
+                offers[i].bytes + MINT_POINTER_BYTES_MAX,
+            ));
+        }
+        let mut expect = head.exists.then_some(head.seq);
+        let mut base = if head.exists { None } else { head.base.clone() };
+        let mut first = true;
+        let mut rest = placed.into_iter().peekable();
+        while rest.peek().is_some() {
+            let (mut actions, mut bytes) = (1 + reserve_actions(first, reserve), HEAD_BYTES_MAX);
+            if first {
+                bytes += reserve.bytes;
+            }
+            let mut events = Vec::new();
+            while let Some((p, b)) = rest.peek() {
+                let cost = if p.minted_from.is_some() { 2 } else { 1 };
+                if !events.is_empty()
+                    && (actions + cost > TRANSACT_MAX_ACTIONS || bytes + b > TRANSACT_MAX_BYTES)
+                {
+                    break;
+                }
+                actions += cost;
+                bytes += b;
+                if let Some((p, _)) = rest.next() {
+                    events.push(p);
+                }
+            }
+            let (seq, last) = events
+                .last()
+                .map(|p| (p.seq, p.id.clone()))
+                .unwrap_or_default();
+            plan.chunks.push(Chunk {
+                expect_seq: expect,
+                seq,
+                last,
+                base: base.take(),
+                events,
+                actions,
+                bytes,
+            });
+            expect = Some(seq);
+            first = false;
+        }
+        plan
+    }
+
+    fn reserve_actions(first: bool, reserve: Reserve) -> usize {
+        if first { reserve.actions } else { 0 }
+    }
+
+    /// How a cancelled chunk is read ([`Chunk::cancelled`]).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Cancelled {
+        /// Only the head's condition failed: another writer appended first. Read the head again and plan again.
+        HeadMoved,
+        /// The puts of these offers (or their pointers) found an item: they are stored already. Plan again with them marked stored.
+        Stored(Vec<usize>),
+        /// Anything else: the writer's own condition, a conflict, a reason list that does not fit the chunk. The error it is today.
+        Other,
+    }
+
+    impl Chunk {
+        /// Reads the cancellation reasons of this chunk's TransactWriteItems, one per action in request order: the writer's `own` actions
+        /// first, then the head update, then each event's put and, for a re-minted event, its pointer. An absent code and `None` are no
+        /// error (the API reference).
+        pub fn cancelled(&self, own: usize, reasons: &[Option<&str>]) -> Cancelled {
+            const CCF: &str = "ConditionalCheckFailed";
+            let failed = |r: &Option<&str>| !matches!(r, None | Some("None"));
+            let expected = own
+                + 1
+                + self
+                    .events
+                    .iter()
+                    .map(|p| if p.minted_from.is_some() { 2 } else { 1 })
+                    .sum::<usize>();
+            if reasons.len() != expected || reasons[..own].iter().any(failed) {
+                return Cancelled::Other;
+            }
+            let mut stored = Vec::new();
+            let mut i = own + 1;
+            for p in &self.events {
+                let n = if p.minted_from.is_some() { 2 } else { 1 };
+                let mine = &reasons[i..i + n];
+                if mine.iter().any(|r| failed(r) && *r != Some(CCF)) {
+                    return Cancelled::Other;
+                }
+                if mine.iter().any(failed) {
+                    stored.push(p.index);
+                }
+                i += n;
+            }
+            match reasons[own] {
+                r if !failed(&r) && !stored.is_empty() => Cancelled::Stored(stored),
+                // A head that moved and events found stored are read again in one pass: the next plan sees both.
+                Some(CCF) if !stored.is_empty() => Cancelled::Stored(stored),
+                Some(CCF) => Cancelled::HeadMoved,
+                _ => Cancelled::Other,
+            }
+        }
+    }
+
+    /// The bytes of a number as DynamoDB counts them: about one per two significant digits, and one.
+    fn number_bytes(n: &serde_json::Number) -> usize {
+        let text = n.to_string();
+        let mantissa = text.split(['e', 'E']).next().unwrap_or_default();
+        let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+        let significant = digits
+            .trim_start_matches('0')
+            .trim_end_matches('0')
+            .len()
+            .max(1);
+        significant.div_ceil(2) + 1
+    }
+
+    /// The bytes of a value as DynamoDB counts them (the developer guide, "DynamoDB item sizes and formats"): a string its UTF-8 bytes,
+    /// a number [`number_bytes`], a Boolean or null one byte, a list or map 3 bytes and each element's size and one byte; a map element's
+    /// name counts too.
+    fn value_bytes(v: &Value) -> usize {
+        match v {
+            Value::Null | Value::Bool(_) => 1,
+            Value::Number(n) => number_bytes(n),
+            Value::String(s) => s.len(),
+            Value::Array(items) => 3 + items.iter().map(|x| value_bytes(x) + 1).sum::<usize>(),
+            Value::Object(m) => {
+                3 + m
+                    .iter()
+                    .map(|(k, x)| k.len() + value_bytes(x) + 1)
+                    .sum::<usize>()
+            }
+        }
+    }
+
+    /// The bytes of an event's item as DynamoDB counts them: each top-level attribute's name and value, the keys `PK` and `SK`, and the
+    /// raw `SEQ` at its widest. The 4 MB bound of a transaction is counted with this.
+    pub fn event_item_bytes(item: &EventItem) -> usize {
+        use super::Keyed as _;
+        let key = item.key();
+        let attributes = match serde_json::to_value(item) {
+            Ok(Value::Object(m)) => m
+                .iter()
+                .map(|(k, x)| k.len() + value_bytes(x))
+                .sum::<usize>(),
+            _ => 0,
+        };
+        attributes + 2 + key.pk.len() + 2 + key.sk.len() + SEQ_ATTRIBUTE_BYTES_MAX
     }
 }

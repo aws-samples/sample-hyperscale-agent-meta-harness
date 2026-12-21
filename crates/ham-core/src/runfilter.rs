@@ -9,8 +9,9 @@
 //! * **Filter.** [`RunsFilter`] takes the text of the box. Every word must be
 //!   found, ignoring case, in the id, the status words, the target, the title, the name, the model or one of the run's tags
 //!   ([`crate::search`] does the matching, so the box and the chat search agree on case and Unicode). The list keeps its order. A scope
-//!   limits it to one project; the toggle takes the project of the focused run, and turns the scope off without one. Picked tags
-//!   limit it to the runs that hold all of them, each exactly as the row shows it. [`RunsFilter::highlight`] gives the character ranges to
+//!   limits it to one project; the toggle takes the project of the focused run, and turns the scope off without one. The tag query of
+//!   the explorer limits it to the runs that hold all of the picked tags (or any of
+//!   them) and none of the excluded ones, each exactly as the row shows it. [`RunsFilter::highlight`] gives the character ranges to
 //!   mark in a cell, [`RunsFilter::summary`] the line under the list, [`select_after`] where the selection goes when the list changes.
 //!   The key line words the `p` key by what a press does ([`RunsFilter::scope_key_labels`], longest wording first) and the bottom border of
 //!   the table says where the selected run stands.
@@ -26,6 +27,7 @@ use crate::router::is_command_attempt;
 use crate::runtag::effective::effective;
 use crate::sanitize::display_line;
 use crate::search::find_ranges;
+use crate::tagexplore::TagQuery;
 use harness_protocol::api::v1::RunSummary;
 use harness_protocol::common::parse_utc_unix;
 use harness_protocol::goal::{GoalStatus, ResumeMode};
@@ -307,8 +309,8 @@ pub struct RunsFilter {
     text: String,
     words: Vec<String>,
     scope: Scope,
-    /// The tags picked in the explorer: a run must hold every one, exactly as the row shows it.
-    tags: Vec<String>,
+    /// The tag query of the explorer: picks (all of them, or any of them) and exclusions, each tag exactly as the row shows it.
+    query: TagQuery,
 }
 
 impl RunsFilter {
@@ -335,26 +337,33 @@ impl RunsFilter {
         !self.words.is_empty()
     }
 
-    /// Words, a scope or picked tags limit the list.
+    /// Words, a scope, a picked tag or an excluded tag limit the list (the mode alone narrows nothing).
     pub fn is_narrowed(&self) -> bool {
-        self.is_filtering() || self.scope != Scope::All || !self.tags.is_empty()
+        self.is_filtering() || self.scope != Scope::All || !self.query.is_empty()
     }
 
     /// The picked tags, in the order they were picked.
     pub fn tags(&self) -> &[String] {
-        &self.tags
+        self.query.picks()
     }
 
-    /// Picks these tags (a tag named twice counts once): the list shows the runs that hold all of them.
+    /// Picks these tags (a tag named twice counts once): the list shows the runs that hold all of them. The whole query is replaced: the
+    /// mode is `All` and nothing is excluded.
     pub fn set_tags(&mut self, tags: Vec<String>) {
-        let mut seen = HashSet::new();
-        self.tags = tags
-            .into_iter()
-            .filter(|t| seen.insert(t.clone()))
-            .collect();
+        self.query = TagQuery::picks_only(tags);
     }
 
-    /// Esc: the words, the scope and the picked tags all go, and the list is whole again.
+    /// The tag query: picks, exclusions and the mode.
+    pub fn query(&self) -> &TagQuery {
+        &self.query
+    }
+
+    /// Replaces the tag query (the explorer's Enter).
+    pub fn set_query(&mut self, query: TagQuery) {
+        self.query = query;
+    }
+
+    /// Esc: the words, the scope, the picks and the exclusions all go, the mode is `All` again, and the list is whole again.
     pub fn clear(&mut self) {
         *self = Self::default();
     }
@@ -378,7 +387,7 @@ impl RunsFilter {
         {
             return false;
         }
-        if !self.tags.iter().all(|pick| row.tags.contains(pick)) {
+        if !self.query.admits(|tag| row.tags.iter().any(|t| t == tag)) {
             return false;
         }
         if self.words.is_empty() {
@@ -442,7 +451,8 @@ impl RunsFilter {
     }
 
     /// The line about the list: `300 runs`, `10 of 300 runs match "calc"`, `4 of 300 runs in cc:calc`, `no run matches "x" (300 runs)`,
-    /// `12 of 212 runs match +project:billing-export` (picked tags, each after a plus; after the words when both are there).
+    /// `12 of 212 runs match +project:billing-export` (picked tags, each after a plus; after the words when both are there), and with the
+    /// rest of the tag query `15 of 212 runs match (any of +a +b) -c` or `no run matches -c (212 runs)` ([`TagQuery::words`]).
     pub fn summary(&self, shown: usize, total: usize) -> String {
         let noun = if total == 1 { "run" } else { "runs" };
         let scope = match &self.scope {
@@ -455,12 +465,7 @@ impl RunsFilter {
             .map(|w| clean(w))
             .collect::<Vec<_>>()
             .join(" ");
-        let picks = self
-            .tags
-            .iter()
-            .map(|t| format!("+{}", clean(t)))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let picks = self.query.words(clean);
         let matching = match (words.is_empty(), picks.is_empty()) {
             (true, true) => None,
             (false, true) => Some(format!("\"{words}\"")),

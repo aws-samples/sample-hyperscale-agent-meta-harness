@@ -207,6 +207,11 @@ pub struct GoalSettings {
     /// [`Self::quote_messages`]: a start request's `goal.promptAsGoal: false` (`run.prompt_as_goal = false`) turns it off, and such a
     /// message is then an ordinary message.
     pub stop_messages: bool,
+    /// `AGENTD_GOAL_MESSAGE_ANSWERS` (on; `off` and the other off words switch it off): when the goal quotes the user's messages it ends
+    /// them with `heard::ANSWER_RULE`, and at the run's end the module tells the user of each message the engine's last message gives no
+    /// line for or says it did not act on (issue 1410). Off, the goal is as before and nothing is checked. Nothing is asked or checked
+    /// while the goal quotes no message ([`Self::quote_messages`] off, or `follow_messages` off).
+    pub answer_messages: bool,
     /// `AGENTD_GOAL_ESTIMATE_ASK` (off; `on`, `1`, `true`, `yes` or `enabled` switches it on): the tail of a goal that is the run's own
     /// prompt ends with [`GOAL_ESTIMATE_ASK`].
     pub estimate_ask: bool,
@@ -330,6 +335,9 @@ impl GoalSettings {
             blocked_rounds: count(get, "AGENTD_GOAL_BLOCKED_ROUNDS", 2, 1, 10),
             stall_rounds: count(get, "AGENTD_GOAL_STALL_ROUNDS", 3, 2, 20),
             idle_rounds: count(get, "AGENTD_GOAL_IDLE_ROUNDS", 5, 3, 50),
+            // Issue 1439: the counted continues with no change before the loop gets the numbered checks of the goal card (0: at the first
+            // dead loop); no value ends the run. The two waits are the time before a continue or the checks, after a completed round and after
+            // one that ended aborted or failed (after an aborted round the continue is the open checks of the goal card, issue 1439).
             kicks_max: count(get, "AGENTD_GOAL_KICKS_MAX", 2, 0, 5),
             kick_after: secs("AGENTD_GOAL_KICK_AFTER_S", 15, 1, 600),
             dead_grace: millis("AGENTD_GOAL_DEAD_GRACE_MS", 2000, 0, 60_000),
@@ -364,6 +372,7 @@ impl GoalSettings {
             follow_messages: on("AGENTD_GOAL_MESSAGES"),
             quote_messages: true,
             stop_messages: true,
+            answer_messages: on("AGENTD_GOAL_MESSAGE_ANSWERS"),
             estimate_ask: get("AGENTD_GOAL_ESTIMATE_ASK").is_some_and(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),

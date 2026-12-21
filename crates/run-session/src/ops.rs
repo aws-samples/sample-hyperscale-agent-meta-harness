@@ -254,6 +254,10 @@ pub enum Op {
         #[serde(default)]
         head_sha: Option<String>,
     },
+    /// Issue 569: fills the tag synonyms of the runs a person's edit added tags to ([`crate::tag_synonyms`]). control-api invokes it
+    /// asynchronously after `POST /v1/tags/edit`; each run is read for its own owner, so an id of another owner fills only that owner's
+    /// dictionary with that run's tags.
+    TagSynonyms { run_ids: Vec<String> },
     /// Issue 1145: one look of the hold machine at a held run ([`crate::hold`]); `checks` counts the looks before this one.
     HoldCheck {
         run_id: String,
@@ -279,10 +283,11 @@ impl Op {
             Op::NameRun { .. } => "name-run",
             Op::HelpPrompt { .. } => "help-prompt",
             Op::ScoreRisk { .. } => "score-risk",
+            Op::TagSynonyms { .. } => "tag-synonyms",
         }
     }
 
-    /// The run of the op; empty for `help-prompt`, which has none.
+    /// The run of the op; empty for `help-prompt`, which has none, and for `tag-synonyms`, which names many.
     pub fn run_id(&self) -> &str {
         match self {
             Op::Prepare { run_id, .. }
@@ -298,7 +303,7 @@ impl Op {
             | Op::HoldCheck { run_id, .. }
             | Op::NameRun { run_id }
             | Op::ScoreRisk { run_id, .. } => run_id,
-            Op::HelpPrompt { .. } => "",
+            Op::HelpPrompt { .. } | Op::TagSynonyms { .. } => "",
         }
     }
 }
@@ -313,8 +318,11 @@ where
     B: Blobs,
     P: PackageTokens,
 {
-    // `help-prompt` has a prompt and no run, so it is answered before the run-id check.
-    if !matches!(op, Op::HelpPrompt { .. }) && !harness_protocol::common::is_ulid(op.run_id()) {
+    // `help-prompt` has a prompt and no run, and `tag-synonyms` checks each of its run ids itself, so both are answered before the
+    // run-id check.
+    if !matches!(op, Op::HelpPrompt { .. } | Op::TagSynonyms { .. })
+        && !harness_protocol::common::is_ulid(op.run_id())
+    {
         return Err(RunSessionError::Invalid(format!(
             "runId {:?} is not a run id",
             op.run_id()
@@ -419,6 +427,7 @@ where
             to_value(crate::hold::hold_check(deps, run_id, *checks).await?)
         }
         Op::HelpPrompt { prompt } => crate::help_prompt::help_prompt(deps, prompt).await,
+        Op::TagSynonyms { run_ids } => crate::tag_synonyms::tag_synonyms_op(deps, run_ids).await,
         Op::ScoreRisk { run_id, head_sha } => {
             crate::risk_model::score_risk(deps, run_id, head_sha.as_deref()).await
         }

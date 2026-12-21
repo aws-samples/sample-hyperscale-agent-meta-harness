@@ -88,13 +88,14 @@ fn settings(p: ModelPrefs) -> DirectSettings {
     }
 }
 
-/// A composer on the Runs screen's `n`, with the prompt focused.
+/// A composer on the Runs screen's `n`, with the prompt focused, on the whole form.
 fn composer(p: ModelPrefs) -> App {
     let mut app = App::new_direct(
         "nonce-1".into(),
         Some("cc:hamh-e2e-python-calc".into()),
         settings(p),
     );
+    crate::formfx::form_layout(&mut app);
     let effects = press(&mut app, KeyCode::Char('n'));
     assert!(
         effects.is_empty(),
@@ -667,6 +668,7 @@ fn i1065_the_composer_opens_on_the_stages_default_model() {
         settings(ModelPrefs::default()),
     );
     app.set_stage_model(Some(STAGE_MODEL.into()));
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(app.screen(), Screen::Composer);
     assert_eq!(app.chosen_model(), Some(STAGE_MODEL));

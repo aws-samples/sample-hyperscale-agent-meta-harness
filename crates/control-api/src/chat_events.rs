@@ -143,14 +143,21 @@ pub(crate) async fn read<S: Store, B: Blobs, E: Execution>(
         Ok(None) => return not_found(&format!("no run {run_id} for this caller")),
         Err(e) => return unavailable(&e, "retry"),
     }
+    let mut logs = Vec::new();
+    // Issue 309: the forward cursor the store gives with its page (the last item of the consecutive SEQ run); `None` on a tail read.
+    let mut store_next: Option<String> = None;
     let (mut events, mut has_more, after) = match &query.read {
         EventsRead::Forward { after } => {
             match deps
                 .store
-                .events(run_id, query.shard, after.as_deref(), EVENTS_PAGE)
+                .events_page(run_id, query.shard, after.as_deref(), EVENTS_PAGE)
                 .await
             {
-                Ok(ev) => (ev, false, after.clone()),
+                Ok(page) => {
+                    logs.extend(page.logs);
+                    store_next = page.next_after;
+                    (page.events, false, after.clone())
+                }
                 Err(e) => return unavailable(&e, "retry"),
             }
         }
@@ -173,12 +180,16 @@ pub(crate) async fn read<S: Store, B: Blobs, E: Execution>(
         }
     };
     let backward = matches!(query.read, EventsRead::Tail { .. });
-    if fit(&mut events, backward) && backward {
+    let cut = fit(&mut events, backward);
+    if cut && backward {
         has_more = true;
     }
-    let mut logs = Vec::new();
     let (answers, answers_truncated) = answers_for(&deps.store, run_id, &events, &mut logs).await;
-    let next_after = events.last().map(|e| e.event_id.clone()).or(after);
+    // The store's cursor, unless the byte budget cut the page: then the last event kept, as before.
+    let next_after = match (cut, store_next) {
+        (false, Some(next)) => Some(next),
+        _ => events.last().map(|e| e.event_id.clone()).or(after),
+    };
     let next_before = if has_more {
         events.first().map(|e| e.event_id.clone())
     } else {

@@ -141,6 +141,10 @@ pub(crate) struct Judged {
     pub violations: Vec<Violation>,
     pub findings: Vec<Violation>,
     pub secret_findings: Vec<Finding>,
+    /// Issue 1340: each secret finding with where its match is, in the scanner's order (the findings as scanned, before `name_as`).
+    pub spans: Vec<SpanFinding>,
+    /// Issue 1340: the wall time of the secret scan, in milliseconds.
+    pub scan_ms: u64,
 }
 
 /// The most runs `ValidateRequest.sourceRunIds` may name. run-session follows a chain of follow-up runs this far back and judges
@@ -547,6 +551,133 @@ pub trait SecretScanner: Send + Sync {
         repo: &Path,
         range: &str,
     ) -> impl Future<Output = Result<Vec<Finding>, DeliveryError>> + Send;
+
+    /// Issue 1340: [`Self::scan`] with where each match is ([`Position`]), so that the validator can find the flagged value's bytes. The
+    /// default calls `scan` and gives no position: every finding of such a scanner is unresolved, and a later flatten call flattens.
+    fn scan_spans(
+        &self,
+        repo: &Path,
+        range: &str,
+    ) -> impl Future<Output = Result<Vec<SpanFinding>, DeliveryError>> + Send {
+        async move {
+            Ok(self
+                .scan(repo, range)
+                .await?
+                .into_iter()
+                .map(|finding| SpanFinding {
+                    finding,
+                    position: None,
+                })
+                .collect())
+        }
+    }
+}
+
+/// Issue 1340: where a match of the pinned gitleaks is, as its report gives it: the lines of the new file, the columns (bytes; see
+/// [`value_span`] for their origin, end inclusive) and the match with the secret replaced by `REDACTED` (`--redact`), which holds no
+/// value. A report without columns or without a match gives `None` for them, never 0.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Position {
+    pub start_line: u64,
+    pub end_line: u64,
+    pub start_column: Option<u64>,
+    pub end_column: Option<u64>,
+    pub redacted: Option<String>,
+}
+
+/// Issue 1340: a finding and where its match is (`None`: the scanner gave no position).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpanFinding {
+    pub finding: Finding,
+    pub position: Option<Position>,
+}
+
+/// The text gitleaks puts in place of the secret in a redacted match.
+const REDACTED: &str = "REDACTED";
+
+/// Issue 1340: every byte interval of `blob` that the match at `pos` can hold the value at, each split exactly against the redacted
+/// match. gitleaks reads `git log -p -U0` and counts the columns of a match over the text of its hunk, in bytes: on the first line of a
+/// hunk the first byte is column 1, on every later line column 2 (the hunk text holds the line break before it), and the end column is
+/// the match's last byte. So the match is the `end - start + 1` bytes of line `startLine` at offset `start - 1` or `start - 2`. A window
+/// splits when the redacted match is prefix + `REDACTED` + suffix (`REDACTED` once) and the window is prefix + value + suffix with a
+/// value that is not empty; the interval of the value is answered. `first_line_of_hunk` picks one offset; `None` tries both.
+fn value_candidates(
+    blob: &[u8],
+    pos: &Position,
+    first_line_of_hunk: Option<bool>,
+) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    let (Some(start), Some(end), Some(redacted)) =
+        (pos.start_column, pos.end_column, pos.redacted.as_deref())
+    else {
+        return out;
+    };
+    if pos.start_line == 0 || pos.end_line != pos.start_line || start == 0 || end < start {
+        return out;
+    }
+    let mut parts = redacted.split(REDACTED);
+    let (Some(prefix), Some(suffix), None) = (parts.next(), parts.next(), parts.next()) else {
+        return out;
+    };
+    let (prefix, suffix) = (prefix.as_bytes(), suffix.as_bytes());
+    let (Ok(start), Ok(len), Ok(index)) = (
+        usize::try_from(start),
+        usize::try_from(end - start + 1),
+        usize::try_from(pos.start_line - 1),
+    ) else {
+        return out;
+    };
+    // The offset of line `startLine` in the blob, and its bytes up to its line break.
+    let mut line_start = 0usize;
+    for _ in 0..index {
+        match blob[line_start..].iter().position(|b| *b == b'\n') {
+            Some(nl) => line_start += nl + 1,
+            None => return out,
+        }
+    }
+    let rest = &blob[line_start..];
+    let line = &rest[..rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len())];
+    let offsets: &[usize] = match first_line_of_hunk {
+        Some(true) => &[1],
+        Some(false) => &[2],
+        None => &[1, 2],
+    };
+    for back in offsets {
+        let Some(at) = start.checked_sub(*back) else {
+            continue;
+        };
+        let Some(window) = line.get(at..at + len) else {
+            continue;
+        };
+        if window.len() > prefix.len() + suffix.len()
+            && window.starts_with(prefix)
+            && window.ends_with(suffix)
+        {
+            let value = line_start + at + prefix.len()..line_start + at + len - suffix.len();
+            if !out.contains(&value) {
+                out.push(value);
+            }
+        }
+    }
+    out
+}
+
+/// Issue 1340: the byte interval of the flagged value in `blob` (start inclusive, end exclusive), when the match at `pos` splits
+/// exactly at one place ([`value_candidates`]); `None` when it splits nowhere or at two places.
+pub fn value_span(blob: &[u8], pos: &Position) -> Option<std::ops::Range<usize>> {
+    let mut c = value_candidates(blob, pos, None);
+    (c.len() == 1).then(|| c.remove(0))
+}
+
+/// [`value_span`] for a match whose line the commit's patch shows to be (`true`) or not to be (`false`) the first line of its hunk:
+/// the one offset that fits that line.
+pub fn value_span_in_hunk(
+    blob: &[u8],
+    pos: &Position,
+    first_line_of_hunk: bool,
+) -> Option<std::ops::Range<usize>> {
+    let mut c = value_candidates(blob, pos, Some(first_line_of_hunk));
+    (c.len() == 1).then(|| c.remove(0))
 }
 
 /// The pinned gitleaks binary.
@@ -567,12 +698,37 @@ struct GitleaksFinding {
     #[serde(default)]
     end_line: u64,
     commit: String,
+    /// Issue 1340: the columns of the match and the match itself (with `--redact`, the secret replaced by `REDACTED`); absent members
+    /// are `None`, never 0.
+    #[serde(default)]
+    start_column: Option<u64>,
+    #[serde(default)]
+    end_column: Option<u64>,
+    #[serde(default, rename = "Match")]
+    matched: Option<String>,
 }
 
 impl SecretScanner for Gitleaks {
     async fn scan(&self, repo: &Path, range: &str) -> Result<Vec<Finding>, DeliveryError> {
         let log_opts = format!("--log-opts={range}");
         self.report("git", &[log_opts.as_str()], repo).await
+    }
+
+    async fn scan_spans(
+        &self,
+        repo: &Path,
+        range: &str,
+    ) -> Result<Vec<SpanFinding>, DeliveryError> {
+        let log_opts = format!("--log-opts={range}");
+        Ok(self
+            .report_positions("git", &[log_opts.as_str()], repo)
+            .await?
+            .into_iter()
+            .map(|(finding, position)| SpanFinding {
+                finding,
+                position: Some(position),
+            })
+            .collect())
     }
 }
 
@@ -602,6 +758,21 @@ impl Gitleaks {
         extra: &[&str],
         target: &Path,
     ) -> Result<Vec<(Finding, u64)>, DeliveryError> {
+        Ok(self
+            .report_positions(mode, extra, target)
+            .await?
+            .into_iter()
+            .map(|(f, p)| (f, p.end_line))
+            .collect())
+    }
+
+    /// [`Gitleaks::report_spans`] with the whole [`Position`] of each match (issue 1340): its lines, its columns and the redacted match.
+    pub(crate) async fn report_positions(
+        &self,
+        mode: &str,
+        extra: &[&str],
+        target: &Path,
+    ) -> Result<Vec<(Finding, Position)>, DeliveryError> {
         let cwd = scratch(&self.home, "gitleaks-")?;
         // Issue 1342: the harness's rules file, written into the scan's own empty directory; the scanned source cannot change it.
         let rules = write_rules_file(cwd.path())?;
@@ -666,7 +837,13 @@ impl Gitleaks {
                         line: f.start_line,
                         commit: f.commit,
                     },
-                    end,
+                    Position {
+                        start_line: f.start_line,
+                        end_line: end,
+                        start_column: f.start_column,
+                        end_column: f.end_column,
+                        redacted: f.matched,
+                    },
                 )
             })
             .collect())
@@ -690,6 +867,9 @@ pub struct Validator<B, S> {
     pub git: Git,
     pub bucket: String,
     pub work_root: PathBuf,
+    /// Issue 1340: what the validation after a secret repair does with the run's commits (the stage setting
+    /// `HAMH_SECRET_REPAIR_HISTORY`; [`crate::rewrite`]).
+    pub secret_repair_history: crate::rewrite::RepairHistory,
 }
 
 fn check_request(r: &ValidateRequest) -> Result<(), DeliveryError> {
@@ -843,6 +1023,16 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
     }
 
     pub async fn validate(&self, r: &ValidateRequest) -> Result<ValidateOutput, DeliveryError> {
+        self.validate_by(r, None).await
+    }
+
+    /// [`Self::validate`] with the deadline of the function's invocation (issue 1340): the validation after a secret repair keeps the
+    /// run's commits only when the time left is at least twice the recorded scan time. `None` (the tests) skips that condition.
+    pub async fn validate_by(
+        &self,
+        r: &ValidateRequest,
+        deadline: Option<std::time::SystemTime>,
+    ) -> Result<ValidateOutput, DeliveryError> {
         check_request(r)?;
         if let Some(uri) = &r.source_bundle_uri {
             run_object_key(uri, &self.bucket, &r.run_id)?;
@@ -945,7 +1135,9 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
                 let changed = self.git.diff_tree(repo, base, &r.head_sha).await?.len() as u64;
                 return Ok(done(changed, violations, Vec::new(), true));
             }
-            return crate::export::flatten(self, repo, work.path(), r).await;
+            // Issue 1340: the run's commits are kept, each flagged value replaced, when the conditions of `crate::rewrite` hold; else the
+            // flattened export above, whose record names the reason.
+            return crate::rewrite::after_repair(self, repo, work.path(), r, deadline).await;
         }
         let judged = self
             .judge(repo, work.path(), r, base_sha, &r.head_sha, base_sha)
@@ -958,6 +1150,11 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             true,
         );
         out.secret_findings = judged.secret_findings;
+        // Issue 1340: a refusal for secret findings records where each flagged value is, for the validation after the repair.
+        if !out.pass && !judged.spans.is_empty() {
+            self.publish_spans(repo, work.path(), r, &judged.spans, judged.scan_ms)
+                .await;
+        }
         if out.pass {
             self.publish_changes(work.path(), r, &r.head_sha, base_sha, &judged.changes)
                 .await;
@@ -1025,7 +1222,11 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             Some(b) => format!("{b}..{scan_head}"),
             None => scan_head.to_string(),
         };
-        let mut secret_findings = self.scanner.scan(repo, &range).await?;
+        // Issue 1340: the scan with where each match is; the findings are the same list without the positions.
+        let started = std::time::Instant::now();
+        let spans = self.scanner.scan_spans(repo, &range).await?;
+        let scan_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let mut secret_findings: Vec<Finding> = spans.iter().map(|s| s.finding.clone()).collect();
         if let Some(name) = name_as {
             for f in &mut secret_findings {
                 if f.commit == scan_head {
@@ -1076,6 +1277,8 @@ impl<B: Blobs, S: SecretScanner> Validator<B, S> {
             violations,
             findings,
             secret_findings,
+            spans,
+            scan_ms,
         })
     }
 

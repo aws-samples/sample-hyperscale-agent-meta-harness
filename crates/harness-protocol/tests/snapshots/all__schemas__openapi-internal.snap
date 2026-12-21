@@ -598,6 +598,13 @@ expression: value
               "$ref": "#/components/schemas/PendingControl"
             },
             "type": "array"
+          },
+          "reminted": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Protocol 1.91.0: the id each event of the batch is stored under, by the id agentd gave it, for the events worker-api's\nappend point re-minted on its success path (now or for an earlier post of the same events). agentd maps an answer to the stored id\nonto the window that waits on the id it made. Empty, and absent from the text, when nothing was re-minted, and from a worker-api\nthat predates the member; such an answer is the text it always was. A member this build cannot read (no object, or a value that is\nno string) is read as none of its pairs (`lenient_reminted`), so it never fails the batch.",
+            "type": "object"
           }
         },
         "required": [
@@ -2766,7 +2773,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness internal API",
-    "version": "1.90.0"
+    "version": "1.91.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

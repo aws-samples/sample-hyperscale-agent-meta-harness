@@ -805,6 +805,11 @@ impl Execution for Recorder {
         })
     }
 
+    async fn request_tag_synonyms(&self, run_ids: &[String]) -> Result<bool, StoreError> {
+        self.called(format!("request_tag_synonyms {}", run_ids.join(",")));
+        Err(StoreError::Unavailable("synonyms-answer".into()))
+    }
+
     async fn start_hold(&self, name: &str, input: &Value) -> Result<(), StoreError> {
         self.called(format!("start_hold {name} {input}"));
         Err(StoreError::NotSetUp("start-hold-answer".into()))
@@ -1049,6 +1054,15 @@ async fn i1329_every_other_call_reaches_the_inner_client_with_its_arguments_and_
     want.push("enqueue_message_branch run-1393 m-3 cc:hamh-e2e-hamh feature None".into());
     assert_eq!(recorded(&x), want, "one call each, in order, as sent");
     assert_eq!(want.len(), 20, "every method of the execution client");
+    // Issue 569 adds a twenty-first, the asynchronous request for tag synonyms after a tag edit: it reaches the inner client the same way.
+    assert_eq!(
+        x.request_tag_synonyms(&["01K5ZQ4T8M3N6P7R9S0V1W2X4Y".to_string()])
+            .await,
+        Err(StoreError::Unavailable("synonyms-answer".into()))
+    );
+    want.push("request_tag_synonyms 01K5ZQ4T8M3N6P7R9S0V1W2X4Y".into());
+    assert_eq!(recorded(&x), want, "one call each, in order, as sent");
+    assert_eq!(want.len(), 21, "every method of the execution client");
     let called: std::collections::BTreeSet<String> = want
         .iter()
         .map(|c| c.split(' ').next().unwrap_or_default().to_string())

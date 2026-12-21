@@ -217,6 +217,7 @@ fn world() -> World {
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        secret_repair_history: Default::default(),
     };
     World {
         _tmp: tmp,
@@ -383,6 +384,7 @@ async fn a_record_that_cannot_be_written_never_fails_the_delivery() {
         git: Git::new("git", w.root.join("home")),
         bucket: BUCKET.into(),
         work_root: w.root.join("scratch2"),
+        secret_repair_history: Default::default(),
     };
     let out = v
         .validate(&w.req(&head, Some(&w.base), &["src/**"]))

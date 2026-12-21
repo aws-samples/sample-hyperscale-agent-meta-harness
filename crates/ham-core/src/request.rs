@@ -426,6 +426,9 @@ pub struct ResolvedRun {
     /// The engine of this run: `--engine` over `default_engine` of the file over the stage's own default engine (issue 1065) over the
     /// default engine.
     pub engine: &'static Engine,
+    /// Issue 518: the model was named `latest` (`--model latest` or `default_model = "latest"`): `args.model` holds the concrete id it resolved to,
+    /// and [`ResolvedRun::resend_pins`] names that id, since another `ham` can resolve the word to another model.
+    pub model_named_latest: bool,
     /// Issue 524: the note a start prints once on standard error when the model of `default_model` or `HAMH_MODEL` is not a row of the preview
     /// engine's own list and the run takes that engine's default row instead ([`engines::PREVIEW_MODEL_NOTE`]); `None` otherwise.
     pub model_note: Option<String>,
@@ -458,9 +461,10 @@ impl ResolvedRun {
     /// Issue 1370: the flags that pin this start's model and engine for a resend from another `ham` (`--model <id> --engine <id>`), when the
     /// start's line and `config.toml` did not both choose them: a model of `HAMH_MODEL`, the stage's list or the built-in default, or an engine
     /// of the stage or the default, can resolve otherwise in another process and make another request. `None` when the line or the file chose
-    /// both.
+    /// both. Issue 518: a model that `latest` named counts as not chosen, because the word can name another model in another `ham`.
     pub fn resend_pins(&self) -> Option<String> {
-        let model_set = matches!(self.model.source, ModelSource::Flag | ModelSource::Config);
+        let model_set = matches!(self.model.source, ModelSource::Flag | ModelSource::Config)
+            && !self.model_named_latest;
         let engine_set = matches!(
             self.origin(Key::DefaultEngine),
             Some(Origin::Flag | Origin::File)
@@ -549,7 +553,7 @@ pub fn resolve_run_settings(
 }
 
 /// Whether the model of this start is the stage's to decide: no `--model`, and `HAMH_MODEL` and `default_model`
-/// unset. The stage serves a default model for each engine (`default` for the default engine, the marked row of another engine), so a start on any
+/// unset, or the strongest of them names `latest`. The stage serves a default model for each engine (`default` for the default engine, the marked row of another engine), so a start on any
 /// engine asks; the caller then reads `GET /v1/direct/models` and passes it to [`resolve_run_settings_with_stage_list`].
 pub fn wants_stage_model(
     cfg: &Config,
@@ -781,7 +785,9 @@ fn resolve_run_settings_of(
     let research = cfg.research.clone().unwrap_or_default();
     let mut out = args.clone();
     // The stage's default model (issue 1065) becomes the model of these arguments, from which `ResolvedRun::request` resolves the request's model.
-    if chosen.source == ModelSource::Stage || model_note.is_some() {
+    // Issue 518: so does the model a `latest` named, so the request and the arguments a follow-up reuses carry the concrete id, never the word.
+    let model_named_latest = models::names_latest(args.model.as_deref(), &prefs);
+    if chosen.source == ModelSource::Stage || model_note.is_some() || model_named_latest {
         out.model = Some(chosen.model.id.clone());
     }
     out.input_wait = Some(minutes);
@@ -1144,6 +1150,7 @@ fn resolve_run_settings_of(
             research_run_bytes: research.max_run_mib.map(mib),
         },
         engine,
+        model_named_latest,
         model_note,
         model,
         origins,

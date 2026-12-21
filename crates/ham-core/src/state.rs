@@ -141,7 +141,7 @@ pub struct Observation {
 
 impl Observation {
     /// The kinds that wear the screen's warning marker: the last entry of the run log is a red run, and (issue 1148) the harness left
-    /// files out of its commit because the secret scan flags them.
+    /// files out of its commit because the secret scan flags them or (issue 1456) because they match `.hamignore` at the run's base.
     pub fn warns(&self) -> bool {
         matches!(
             self.kind.as_str(),

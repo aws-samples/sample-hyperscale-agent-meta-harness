@@ -216,6 +216,8 @@ record decides: the live value is read only to show a change and to ask for cons
   no such variable, none when the template has no such function);
 - HAMH_DELIVERY_THROTTLE_WAIT_S: HAMH_DELIVERY_THROTTLE_WAIT_S of the function hamh-<stage>-repo-gateway in the delivery template (issue 1413; 480 when the
   function has no such variable, none when the template has no such function);
+- HAMH_SECRET_REPAIR_HISTORY: HAMH_SECRET_REPAIR_HISTORY of the function hamh-<stage>-bundle-validator in the delivery template (issue 1340; keep when the function
+  has no such variable, none when the template has no such function; `live_secret_repair_history`);
 - HAMH_AGENTCORE_STORAGE_ACCOUNTS: the statement AgentCoreSessionStorage of the S3 gateway endpoint policy of the network template (aws:ResourceAccount);
 - HAMH_KEEP_TAG: the stack tags of every stack of the stage but hamh-<stage>-network, which never carries it (KEEP_TAG_EXCEPTION_STACKS; DescribeStacks): on when
   they carry auto-delete=no, off when they do not (stacks that differ are ambiguous);
@@ -230,6 +232,14 @@ record decides: the live value is read only to show a change and to ask for cons
   (`runtime_size_of`), `none` when that version has none, none when the stage has no runtime. Unset and `default` are none: a size is sent only when the
   setting names one. A size on V1 is refused right after the settings are resolved (`runtime-size`, `refuse_size_on_v1`); a change of the size makes a new
   runtime version, so a `deploy: runtime size` line names it and the deploy guard is asked before the Lambda build (`size_state`, `inputs.runtimeSize`).
+- HAMH_WORK_TREE_EFS (issue 1049): AGENTD_WORKSPACE_ROOT of the microVM worker runtime version the live endpoint serves (GetAgentRuntime): on when it is
+  /mnt/durable, off when it is not, none when the stage has no runtime.
+The EFS work tree of a test stage (issue 1049). HAMH_WORK_TREE_EFS is a kept row: a deploy without it keeps the stage's word, and an explicit off deletes the
+file system with every tree on it. on is taken only when this deploy states the kind test (`stated_kind`) and the selected account entry has the role test; any
+other case, a kept on included, is refused (`work-tree-efs`) right after the settings are resolved (`refuse_work_tree`). A word other than the live microVM
+runtime's makes a new runtime version: `work_tree_state` compares them, a `deploy:` line says what changes, and `refuse_work_tree_change` refuses it
+while runs are active, also under --allow-active-runs (a run's pinned version mounts the file system), before the Lambda build.
+The deploy record keeps the state as `inputs.workTreeEfs`.
 The test switch of the storage notice. HAMH_TEST_STORAGE_REFUSAL=on is taken only when this deploy states the kind test for the stage: the exported
 HAMH_STAGE_KIND, else the kind the settings record keeps (`stated_kind`). The live read of a stage without a record, the role of the account entry and the word
 `default` state no kind, and on is then refused (`test-switch`) right after the settings are resolved. off, default and no word are never refused by it. The row
@@ -451,6 +461,11 @@ TOOLS_MODE_VAR = "AGENTD_TOOLS_MODE"
 # carries, with the value 1, while the switch is on (infra/lib/config.ts TEST_STORAGE_REFUSAL_VAR).
 TEST_SWITCH_SETTING = "HAMH_TEST_STORAGE_REFUSAL"
 TEST_SWITCH_VAR = "AGENTD_TEST_STORAGE_REFUSAL"
+# Issue 1049: the EFS work tree of a test stage, a kept row of the registry. The CDK app gives the microVM worker runtime AGENTD_WORKSPACE_ROOT=/mnt/durable with it
+# (infra/lib/config.ts WORK_TREE_EFS_MOUNT), and no such variable without it; that variable is the live reading.
+WORK_TREE_SETTING = "HAMH_WORK_TREE_EFS"
+WORK_TREE_VAR = "AGENTD_WORKSPACE_ROOT"
+WORK_TREE_MOUNT = "/mnt/durable"
 # Issue 781: the stage's shortened session limit, a row of the registry that no settings record keeps (the variable of the run-session function has the same name).
 SLICE_SETTING = "HAMH_SLICE_DEADLINE_S"
 # The Instances compute type's stage setting: infra/lib/config.ts COMPUTE_INSTANCES_MODES and DEFAULT_COMPUTE_INSTANCES, pinned together with the words of
@@ -691,7 +706,8 @@ INSTANCES_SETTINGS = ("HAMH_INSTANCES_TYPES", "HAMH_INSTANCES_ROOT_FREE_GIB", "H
 NUMBER_SETTINGS = (*INSTANCES_SETTINGS[1:], "HAMH_TAVILY_KEY_MAX_AGE_DAYS", "HAMH_LOG_RETENTION_DAYS", "HAMH_PR_CHECK_MINUTES", "HAMH_PROVIDER_SILENCE_S",
                    "HAMH_SLICE_DEADLINE_S", "HAMH_RELEASE_LABEL_READ_MS", "HAMH_DELIVERY_THROTTLE_WAIT_S")
 LOWER_SETTINGS = ("HAMH_COMPUTE_INSTANCES", "HAMH_TOOLS_MODE", "HAMH_TAVILY_ALARMS", "HAMH_PR_CHECK_COMPUTE", "HAMH_UTILITY_MODEL", "HAMH_UTILITY_PURPOSES",
-                  "HAMH_KEEP_TAG", "HAMH_STAGE_KIND", "HAMH_TEST_STORAGE_REFUSAL", "HAMH_DELIVERY_WORKFLOW_FILES")
+                  "HAMH_KEEP_TAG", "HAMH_STAGE_KIND", "HAMH_TEST_STORAGE_REFUSAL", "HAMH_DELIVERY_WORKFLOW_FILES", "HAMH_SECRET_REPAIR_HISTORY",
+                  "HAMH_WORK_TREE_EFS")
 # Issue 1317: the platform version of the stage's microVM worker runtime (V1 or V2, the words of AgentCore and of infra/lib/config.ts RUNTIME_PLATFORMS), written in upper case.
 PLATFORM_SETTING = "HAMH_RUNTIME_PLATFORM"
 UPPER_SETTINGS = (PLATFORM_SETTING,)
@@ -713,13 +729,13 @@ LIST_SETTINGS = ("HAMH_INSTANCES_TYPES", "HAMH_UTILITY_PURPOSES", "HAMH_AGENTCOR
 # The settings the deploy hands to the CDK app as a concrete word, never left out (the tool layer and the Instances part).
 CONCRETE_SETTINGS = ("HAMH_TOOLS_MODE", "HAMH_COMPUTE_INSTANCES")
 UTILITY_CATALOG = Path("crates") / "ham-core" / "assets" / "utility-models.json"
-UTILITY_PURPOSE_WORDS = ("run-name", "run-tags", "prompt-help")
+UTILITY_PURPOSE_WORDS = ("run-name", "run-tags", "prompt-help", "tag-synonyms")
 TAVILY_PROVIDERS = ("tavily", "auto")
 # The steps whose failure before the first stack change is a refusal (DEPLOY-REFUSED, exit 3), with whether waiting cures it.
 # Waiting cures the first two (wait=yes); the others need an action (wait=no).
 REFUSAL_STEPS = ("guard", "lock", "instances-off", "owner", "caller", "account", "azs", "vpc-cidr", "bootstrap", "fork-pointer", "settings-read",
                  "record-downgrade", "consent", "not-deployed", "new-runs", "test-switch", "pin-unknown",
-                 "runtime-size")
+                 "runtime-size", "work-tree-efs")
 WAIT_CURES = ("guard", "lock")
 REFUSALS = {step: "yes" if step in WAIT_CURES else "no" for step in REFUSAL_STEPS}
 
@@ -773,6 +789,15 @@ def runtime_size_of(runtime: dict) -> str:
 
 def shown(value: str) -> str:
     return value if value else "none"
+
+
+def live_secret_repair_history(env: dict | None) -> str | None:
+    """Issue 1340: the live value of HAMH_SECRET_REPAIR_HISTORY from the environment of the bundle-validator function: keep when the variable is
+    absent or empty (the CDK app gives it only for flatten), the word it holds otherwise, None when the stage has no such function."""
+    if env is None:
+        return None
+    value = env.get("HAMH_SECRET_REPAIR_HISTORY")
+    return "keep" if value in (None, "") else value
 
 
 def held_sentence(name: str, kept: str, default: str, change: str) -> str:
@@ -1951,6 +1976,56 @@ class Deployer:
                      else "the stage has no live runtime yet")
             say(f"test switch on ({how}); {after}")
 
+    def refuse_work_tree(self) -> None:
+        """Issue 1049: HAMH_WORK_TREE_EFS=on is for a test stage in an account entry of the role test, because one file system serves every run of the stage (and the
+        engine is the same user in every session). It is taken only when this deploy states the kind test (`stated_kind`) and the selected entry has the role test;
+        anything else refuses it (`work-tree-efs`) right after the settings are resolved, before the guard and before anything is built, in a deploy and in
+        --print-settings. A word the stage's record keeps is judged the same way. off, default and no word are never refused here (infra/lib/config.ts
+        `resolveWorkTreeEfs` holds the same rule)."""
+        if (self.settings_state.get(WORK_TREE_SETTING) or {}).get("new") != "on":
+            return
+        kind, role = self.stated_kind(), self.target.role
+        if kind != "test" or role != "test":
+            raise Fail("work-tree-efs", f"{WORK_TREE_SETTING}=on is for a test stage in an account entry of the role test: one file system serves every run of the "
+                                        f"stage. Stage {self.stage} is not one (its kind: {kind or 'not stated'}; the entry's role: {role}).",
+                       action=f"Unset {WORK_TREE_SETTING} or export {WORK_TREE_SETTING}=off, then deploy again.")
+
+    def refuse_work_tree_change(self) -> None:
+        """Issue 1049: a change of HAMH_WORK_TREE_EFS while runs are active is refused (`guard`, wait=yes), also under --allow-active-runs: the version a running
+        run is pinned to mounts the file system that off deletes, and on moves the root where the run's next session looks for its tree. The caller's lock that
+        lets the stage start runs (`starts=yes`) gets the same `new-runs` refusal as every new runtime version."""
+        if self.lock_starts:
+            self.guard()
+        runs = self.running_runs()
+        if runs:
+            shown = " ".join(runs[:20]) + (f" (+{len(runs) - 20} more)" if len(runs) > 20 else "")
+            raise Fail("guard", f"{len(runs)} running run(s) on {self.prefix}-run keep their work trees where {WORK_TREE_SETTING} now puts them, and this deploy "
+                                f"turns it {self.work_tree['word']}: {shown}",
+                       action="Wait until they end, then deploy again (--allow-active-runs does not cover this change).")
+
+    def work_tree_state(self) -> dict:
+        """Issue 1049: the EFS work tree against the live microVM worker runtime, before anything is built. `live`: on when that runtime's version carries
+        AGENTD_WORKSPACE_ROOT=/mnt/durable, off when it does not, None when the stage has no runtime yet. `change`: the word differs from the live runtime's, so this
+        deploy makes a new runtime version (the mount and the environment are part of it) and meets the deploy guard; off then also deletes the file system with every
+        tree on it. The deploy record keeps the state as `inputs.workTreeEfs`."""
+        got = self.settings_state.get(WORK_TREE_SETTING) or {}
+        word = got.get("new") or "off"
+        runtime = self.current_runtimes.get(WORKER_IMAGE.runtime)
+        live = None if runtime is None else ("on" if (runtime.get("environmentVariables") or {}).get(WORK_TREE_VAR) == WORK_TREE_MOUNT else "off")
+        return {"setting": self.explicit.get(WORK_TREE_SETTING), "word": word, "source": got.get("source"), "stageKind": self.stated_kind(),
+                "role": self.target.role, "live": live, "change": live is not None and live != word}
+
+    def say_work_tree(self, st: dict) -> None:
+        """One line when the word differs from the live microVM runtime's, or when it is on; nothing on a stage that never had the file system."""
+        how = self.setting_how(WORK_TREE_SETTING, st["setting"])
+        if st["change"]:
+            what = ("CREATES the EFS file system and mounts it at " + WORK_TREE_MOUNT if st["word"] == "on"
+                    else "DELETES the EFS file system and every work tree on it (the copies in the stage's bucket stay)")
+            say(f"work tree efs {st['word']} ({how}); the live WorkerPython runtime has it {st['live']}, so this deploy {what} and makes a new runtime version")
+        elif st["word"] == "on":
+            after = "the live WorkerPython runtime has it on, so this deploy does not change it" if st["live"] == "on" else "the stage has no live runtime yet"
+            say(f"work tree efs on ({how}); {after}")
+
     def slice_deadline_state(self) -> dict:
         """Issue 781: the stage's session limit (HAMH_SLICE_DEADLINE_S, not kept) against the live run-session function, after the settings are resolved.
         `setting`: the word this deploy was given (None: not set); `seconds`: the limit it gives every session (None: the full limit); `previous`: the
@@ -2811,6 +2886,7 @@ class Deployer:
         # Issue 1418: a size on V1 is refused here as the deploy refuses it.
         self.refuse_size_on_v1()
         self.refuse_test_switch()
+        self.refuse_work_tree()
         self.refuse_instances_off(self.compute_instances_state())
         self.require_consent(consent)
 
@@ -3112,6 +3188,10 @@ class Deployer:
             env = self.function_env("control", f"{p}-control-api") or {}
             value = env.get("RELEASE_LABEL_READ_MS")
             return None if value in (None, "") else self.scalar(value)
+        if name == "HAMH_SECRET_REPAIR_HISTORY":
+            # Issue 1340: the CDK app gives the bundle-validator function the variable only when the setting is flatten.
+            word = live_secret_repair_history(self.function_env("delivery", f"{p}-bundle-validator"))
+            return None if word is None else self.scalar(word)
         if name == "HAMH_DELIVERY_WORKFLOW_FILES":
             # Issue 1319: the CDK app gives the control-api function the variable only when the setting is on.
             env = self.function_env("control", f"{p}-control-api")
@@ -3137,6 +3217,12 @@ class Deployer:
             if runtime is None:
                 return None
             return "on" if (runtime.get("environmentVariables") or {}).get(TEST_SWITCH_VAR) == "1" else "off"
+        if name == WORK_TREE_SETTING:
+            # Issue 1049: the microVM worker runtime version the live endpoint serves keeps its work trees on the file system exactly when it carries the mount as its root.
+            runtime = self.current_runtimes.get(WORKER_IMAGE.runtime)
+            if runtime is None:
+                return None
+            return "on" if (runtime.get("environmentVariables") or {}).get(WORK_TREE_VAR) == WORK_TREE_MOUNT else "off"
         if name == PLATFORM_SETTING:
             # Issue 1317: the platform version of the microVM worker runtime version the live endpoint serves (GetAgentRuntime, the read `platform_state` makes).
             runtime = self.current_runtimes.get(WORKER_IMAGE.runtime)
@@ -4127,6 +4213,8 @@ class Deployer:
             self.refuse_size_on_v1()
             # The test switch of the storage notice is for a test stage; on at any other stage is refused here, before the guard and before anything is built.
             self.refuse_test_switch()
+            # Issue 1049: the EFS work tree is for a test stage of an entry with the role test; on at any other stage is refused here, before anything is built.
+            self.refuse_work_tree()
             # Issue 781: the session limit of every session of the stage, said once with the live function's value; the record keeps it.
             self.slice_deadline = self.slice_deadline_state()
             self.say_slice_deadline(self.slice_deadline)
@@ -4169,6 +4257,17 @@ class Deployer:
             self.test_switch = self.test_switch_state()
             self.say_test_switch(self.test_switch)
             if self.test_switch["change"] and not guarded:
+                self.guard(report=True)
+                guarded = True
+            # Issue 1049: the work tree's mount and root are part of the microVM runtime's configuration, so a word other than the live runtime's makes a new runtime
+            # version and meets the same guard; off also deletes the file system with the trees of the runs on it.
+            self.work_tree = self.work_tree_state()
+            self.say_work_tree(self.work_tree)
+            if self.work_tree["change"]:
+                # Unlike a new image, a change of the work tree is not one that --allow-active-runs lets a running run outlive on its pinned version: off deletes
+                # the file system that version mounts, and on moves where the run's next session looks for its tree. It is refused while runs are active.
+                self.refuse_work_tree_change()
+            if self.work_tree["change"] and not guarded:
                 self.guard(report=True)
                 guarded = True
             # Adding the Instances part changes the runtimes, so it meets the same guard, before the Lambda build.
@@ -4265,7 +4364,7 @@ class Deployer:
                 "criteriaSha256": hashlib.sha256(crit.read_bytes()).hexdigest() if crit.is_file() else None,
                 "result": "pass", "inputs": {"target": self.target.core(), "stacks": order, "imageTag": tag, "image": image,
                                              "workerRevision": self.revision, "toolsMode": self.tools_state, "computeInstances": self.instances_state, "isolationWords": self.isolation,
-                                             "testStorageRefusal": self.test_switch, "runtimePlatform": self.platform_st,
+                                             "testStorageRefusal": self.test_switch, "workTreeEfs": self.work_tree, "runtimePlatform": self.platform_st,
                                              "runtimeSize": self.size_st,
                                              "sliceDeadlineS": {k: v for k, v in self.slice_deadline.items() if k != "known"},
                                              "stageSettings": {n: {k: v for k, v in st.items() if k != "live"} for n, st in self.settings_state.items()},

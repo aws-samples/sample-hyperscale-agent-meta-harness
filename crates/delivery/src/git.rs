@@ -124,6 +124,11 @@ fn is_object_id(s: &str) -> bool {
 /// read at a checked offset; a missing object, another type, a size that is not a number or runs past the end, a missing line break
 /// and any byte left over are errors, so a cut-off answer is never taken for the content of a file.
 pub fn parse_blobs(data: &[u8], count: usize) -> Result<Vec<Vec<u8>>, DeliveryError> {
+    parse_objects(data, count, "blob")
+}
+
+/// [`parse_blobs`] for objects of type `kind` (issue 1340: trees and commits too).
+pub fn parse_objects(data: &[u8], count: usize, kind: &str) -> Result<Vec<Vec<u8>>, DeliveryError> {
     let bad = |why: &str| DeliveryError::unavailable(format!("git cat-file: {why}"));
     let mut out = Vec::with_capacity(count.min(1024));
     let mut at = 0usize;
@@ -137,9 +142,9 @@ pub fn parse_blobs(data: &[u8], count: usize) -> Result<Vec<Vec<u8>>, DeliveryEr
             .ok_or_else(|| bad("a header has no line break"))?;
         let header = std::str::from_utf8(&rest[..nl]).map_err(|_| bad("a header is not text"))?;
         let mut f = header.split(' ');
-        let (_id, kind, size) = (f.next(), f.next(), f.next());
-        if kind != Some("blob") || f.next().is_some() {
-            return Err(bad("an object is missing or is not a blob"));
+        let (_id, kind_of, size) = (f.next(), f.next(), f.next());
+        if kind_of != Some(kind) || f.next().is_some() {
+            return Err(bad(&format!("an object is missing or is not a {kind}")));
         }
         let size: usize = size
             .and_then(|s| s.parse().ok())
@@ -163,6 +168,45 @@ pub fn parse_blobs(data: &[u8], count: usize) -> Result<Vec<Vec<u8>>, DeliveryEr
         return Err(bad("the answer has more bytes than the objects asked for"));
     }
     Ok(out)
+}
+
+/// Issue 1340: the first added line of each hunk of a `-U0` patch, by the path of the new file (`+++ b/<path>`). A hunk that adds no
+/// line (`+c,0`) is not counted. Review of issue 1340: a `+++ ` line is a file header only before the first hunk of its file (inside a
+/// hunk it is an added line whose text begins with `++ `), and the tab git writes after a path that holds a space is not part of the path.
+/// Issue 1451: each `@@ ` line starts a hunk whatever its path; a path git quotes records no start.
+pub fn parse_hunk_starts(patch: &[u8]) -> BTreeMap<String, Vec<u64>> {
+    let mut out: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut path: Option<String> = None;
+    let mut in_hunk = false;
+    for line in patch.split(|b| *b == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            path = None;
+            in_hunk = false;
+        } else if let Some(p) = line.strip_prefix(b"+++ ").filter(|_| !in_hunk) {
+            let p = p.strip_suffix(b"\t").unwrap_or(p);
+            path = p
+                .strip_prefix(b"b/")
+                .map(|p| String::from_utf8_lossy(p).into_owned());
+        } else if let Some(h) = line.strip_prefix(b"@@ ") {
+            // Issue 1451: every hunk header starts a hunk, also under a path that does not parse (git quotes a path with a byte
+            // outside ASCII, `+++ "b/..."`), so an added line `+++ ...` inside it is never read as a file header.
+            in_hunk = true;
+            let Some(p) = &path else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(h);
+            let Some(new) = text.split(' ').find_map(|w| w.strip_prefix('+')) else {
+                continue;
+            };
+            let (start, count) = new.split_once(',').unwrap_or((new, "1"));
+            if let (Ok(start), Ok(count)) = (start.parse::<u64>(), count.parse::<u64>())
+                && count > 0
+            {
+                out.entry(p.clone()).or_default().push(start);
+            }
+        }
+    }
+    out
 }
 
 impl Git {
@@ -1115,6 +1159,196 @@ impl Git {
                 }
             })
             .collect()
+    }
+
+    /// Issue 1340: the object id `spec` names (`<commit>:<path>` and the like), or `None` when it names none. The spec is one argument and
+    /// is read as git reads a revision.
+    pub async fn object_id(
+        &self,
+        repo: &Path,
+        spec: &str,
+    ) -> Result<Option<String>, DeliveryError> {
+        let out = self
+            .output(repo, None, &["rev-parse", "--verify", "-q", spec], &[])
+            .await?;
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((out.status.success() && is_object_id(&id)).then_some(id))
+    }
+
+    /// Issue 1340: the raw bytes of each object of `ids`, in the same order, each of type `kind` (`blob`, `tree` or `commit`), read with
+    /// one `git cat-file --batch`. An object that is missing or of another type is an error.
+    pub async fn objects(
+        &self,
+        repo: &Path,
+        ids: &[&str],
+        kind: &str,
+    ) -> Result<Vec<Vec<u8>>, DeliveryError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut input = Vec::new();
+        for id in ids {
+            if !is_object_id(id) {
+                return Err(DeliveryError::unavailable("git cat-file: not an object id"));
+            }
+            input.extend_from_slice(id.as_bytes());
+            input.push(b'\n');
+        }
+        let out = self
+            .output_with_input(repo, &["cat-file", "--batch"], input)
+            .await?;
+        if !out.status.success() {
+            return Err(DeliveryError::unavailable(format!(
+                "git cat-file: {}",
+                tail(&out.stderr)
+            )));
+        }
+        parse_objects(&out.stdout, ids.len(), kind)
+    }
+
+    /// Issue 1340: writes `bytes` as an object of type `kind` and returns its id (`git hash-object -w --stdin`). A blob is written with no
+    /// filter; a tree or a commit is written as given (`--literally`), so an object the harness rebuilt from one the repository holds keeps
+    /// every byte it did not change.
+    pub async fn write_object(
+        &self,
+        repo: &Path,
+        kind: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String, DeliveryError> {
+        let mut args = vec!["hash-object", "-t", kind, "-w", "--stdin"];
+        args.push(if kind == "blob" {
+            "--no-filters"
+        } else {
+            "--literally"
+        });
+        let out = self.output_with_input(repo, &args, bytes).await?;
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !out.status.success() || !is_object_id(&id) {
+            return Err(DeliveryError::unavailable(format!(
+                "git hash-object: {}",
+                tail(&out.stderr)
+            )));
+        }
+        Ok(id)
+    }
+
+    /// Issue 1340: `message` with the trailer `trailer` (`Key: value`) added by git's trailer rules (`git interpret-trailers
+    /// --no-divider`): into the message's trailer block when it ends with one, else as a new paragraph.
+    pub async fn add_trailer(
+        &self,
+        repo: &Path,
+        message: Vec<u8>,
+        trailer: &str,
+    ) -> Result<Vec<u8>, DeliveryError> {
+        let out = self
+            .output_with_input(
+                repo,
+                &["interpret-trailers", "--no-divider", "--trailer", trailer],
+                message,
+            )
+            .await?;
+        if !out.status.success() {
+            return Err(DeliveryError::unavailable(format!(
+                "git interpret-trailers: {}",
+                tail(&out.stderr)
+            )));
+        }
+        Ok(out.stdout)
+    }
+
+    /// Issue 1340: the commits `range` selects (`base..head`, or `head` for every commit), parents before children (`rev-list --reverse
+    /// --topo-order`), each with its parents.
+    pub async fn commits_in_order(
+        &self,
+        repo: &Path,
+        range: &str,
+    ) -> Result<Vec<(String, Vec<String>)>, DeliveryError> {
+        let out = self
+            .run(
+                repo,
+                None,
+                &[
+                    "rev-list",
+                    "--reverse",
+                    "--topo-order",
+                    "--parents",
+                    range,
+                    "--",
+                ],
+            )
+            .await?;
+        Ok(out
+            .lines()
+            .filter_map(|l| {
+                let mut ids = l.split_whitespace().map(str::to_string);
+                Some((ids.next()?, ids.collect()))
+            })
+            .collect())
+    }
+
+    /// Issue 1340: each commit of `range` (as [`Self::commits_in_order`] orders them) with the values of its trailer `key` and its
+    /// subject, cut to `subject_chars` columns as [`Self::first_parents`] cuts it.
+    pub async fn trailers_in_order(
+        &self,
+        repo: &Path,
+        range: &str,
+        key: &str,
+        subject_chars: usize,
+    ) -> Result<Vec<(String, Vec<String>, String)>, DeliveryError> {
+        let format = format!(
+            "--format=%H%x09%(trailers:key={key},valueonly,separator=%x20)%x09%<({subject_chars},trunc)%s"
+        );
+        let out = self
+            .run(
+                repo,
+                None,
+                &[
+                    "log",
+                    "-z",
+                    "--reverse",
+                    "--topo-order",
+                    &format,
+                    range,
+                    "--",
+                ],
+            )
+            .await?;
+        Ok(out
+            .split('\0')
+            .filter_map(|entry| {
+                let mut f = entry.trim_start_matches('\n').splitn(3, '\t');
+                let (commit, values, subject) = (f.next()?, f.next()?, f.next()?);
+                Some((
+                    commit.to_string(),
+                    values.split_whitespace().map(str::to_string).collect(),
+                    subject.trim_end().to_string(),
+                ))
+            })
+            .collect())
+    }
+
+    /// Issue 1340: for each path the patch of `commit` adds lines to, the first line of each hunk that adds lines, in the new file, read
+    /// from the patch the pinned gitleaks reads (`git log -p -U0`). A path git quotes is listed as git writes it.
+    pub async fn hunk_starts(
+        &self,
+        repo: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<String, Vec<u64>>, DeliveryError> {
+        let out = self
+            .output(
+                repo,
+                None,
+                &["log", "-p", "-U0", "--format=", "-n", "1", commit, "--"],
+                &[],
+            )
+            .await?;
+        if !out.status.success() {
+            return Err(DeliveryError::unavailable(format!(
+                "git log: {}",
+                tail(&out.stderr)
+            )));
+        }
+        Ok(parse_hunk_starts(&out.stdout))
     }
 
     /// Committer time of `rev` in Unix seconds.

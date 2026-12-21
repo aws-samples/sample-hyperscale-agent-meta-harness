@@ -57,7 +57,7 @@
 
 use crate::acp::AcpError;
 use crate::direct::engine_stop::StageFacts;
-use crate::direct::retry::{RetryClass, RetryPolicy};
+use crate::direct::retry::{RetryClass, RetryPolicy, route_spent};
 use harness_protocol::direct::{
     DirectFailoverNote, DirectModelSpec, DirectSwitch, DirectSwitchKind,
 };
@@ -78,6 +78,9 @@ pub const OUTAGE_NOTICE_AFTER_S: u64 = 1_800;
 pub const EFFORT_STEP_FROM: [&str; 2] = ["xhigh", "max"];
 /// Issue 1198: the level of that try, the default level of the models whose blocks the issue measured.
 pub const EFFORT_STEP_TO: &str = "high";
+/// Issue 295: resumes on a route the engine already spent (its own chain sent the request 2 or more times, [`crate::direct::retry::route_spent`])
+/// while another route is usable: none, the switch is the new try ([`LadderPolicy::spent_retries`], `AGENTD_DIRECT_SPENT_RETRIES`).
+pub const DEFAULT_SPENT_RETRIES: u32 = 0;
 
 /// Issue 1198: whether a content filter at `level` gets the one more try at [`EFFORT_STEP_TO`].
 pub fn effort_steps_down(level: &str) -> bool {
@@ -462,6 +465,10 @@ pub struct LadderPolicy {
     /// Resumes on the preferred route after the engine's own idle timeout, at most the transient budget of `preferred`
     /// ([`harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES`]). A run with one route does not use it.
     pub idle_timeout_retries: u32,
+    /// Issue 295: the most resumes, counted over every resume on the route, a route gets after a transient failure whose engine spent the
+    /// route itself ([`crate::direct::retry::route_spent`]) while another route is neither excluded nor closed nor left out by the Region
+    /// rule; the route's own budget bounds it ([`DEFAULT_SPENT_RETRIES`], 0). A run with one route does not use it.
+    pub spent_retries: u32,
     /// Issue 1151: a response the provider's content filter blocked moves the session to another model of the same vendor. `false` (the
     /// request's `contentFilterSwitch: false`, the user's `run.content_filter_switch`) stops the ladder on it, as before.
     pub content_filter_switch: bool,
@@ -493,6 +500,7 @@ impl LadderPolicy {
             wait_factor: 1.5,
             wait_cap: Duration::from_secs(300),
             idle_timeout_retries: harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES,
+            spent_retries: DEFAULT_SPENT_RETRIES,
             content_filter_switch: true,
             other_vendor: true,
             allowed_models: Vec::new(),
@@ -578,6 +586,8 @@ pub struct Ladder {
     pref_reentered: bool,
     /// Resumes the latest failure's class allowed on the route (for the "try 2 of 4" words).
     last_allowed: u32,
+    /// Issue 295: the latest [`Ladder::failed`] gave the route fewer resumes because the engine had spent it ([`Ladder::spent_lowered`]).
+    spent_lowered: bool,
     /// Waits with every route down so far.
     passes: u32,
     /// Index into the wait schedule of the next [`Ladder::next_wait`].
@@ -713,6 +723,7 @@ impl Ladder {
             return_trial: false,
             pref_reentered: false,
             last_allowed: 0,
+            spent_lowered: false,
             passes: 0,
             wait_k: 0,
             last_class: "transient",
@@ -745,19 +756,18 @@ impl Ladder {
         self.region_note.as_deref()
     }
 
-    /// Issue 135: when the session is on a route of a vendor of [`LadderPolicy::region_bound_vendors`], every usable route its row of
-    /// [`LadderPolicy::region_rules`] refuses ([`RegionRule::refuses`]) is out for the rest of this ladder, and the note says which.
-    /// Nothing for any other vendor.
-    fn screen_regions(&mut self) {
+    /// Issue 135: the route the session is on, its vendor and that vendor's row, when the vendor is one of
+    /// [`LadderPolicy::region_bound_vendors`] (a vendor of the list without a row has [`RegionRule::unmeasured`]); `None` for any other vendor.
+    fn region_rule_here(&self) -> Option<(Route, String, RegionRule)> {
         let here = self.slots[self.cur].route.clone();
-        let Some(vendor) = vendor_of(&here.id).filter(|v| {
-            self.policy
-                .region_bound_vendors
-                .iter()
-                .any(|b| b.as_str() == *v)
-        }) else {
-            return;
-        };
+        let vendor = vendor_of(&here.id)
+            .filter(|v| {
+                self.policy
+                    .region_bound_vendors
+                    .iter()
+                    .any(|b| b.as_str() == *v)
+            })?
+            .to_string();
         let rule = self
             .policy
             .region_rules
@@ -765,6 +775,16 @@ impl Ladder {
             .find(|r| r.vendor == vendor)
             .copied()
             .unwrap_or(RegionRule::unmeasured(""));
+        Some((here, vendor, rule))
+    }
+
+    /// Issue 135: when the session is on a route of a vendor of [`LadderPolicy::region_bound_vendors`], every usable route its row of
+    /// [`LadderPolicy::region_rules`] refuses ([`RegionRule::refuses`]) is out for the rest of this ladder, and the note says which.
+    /// Nothing for any other vendor.
+    fn screen_regions(&mut self) {
+        let Some((here, vendor, rule)) = self.region_rule_here() else {
+            return;
+        };
         let mut left: Vec<String> = Vec::new();
         for s in &mut self.slots {
             if !s.excluded && rule.refuses(&here, &s.route) {
@@ -850,12 +870,39 @@ impl Ladder {
             .collect()
     }
 
-    /// The seconds to wait before the next probe round: 30 s, then half again as much each time, at most 300 s.
+    /// Issue 295: the latest [`Ladder::failed`] gave the route fewer resumes than its budget because the engine had spent the route itself
+    /// ([`LadderPolicy::spent_retries`]); every call of `failed` sets it afresh.
+    pub fn spent_lowered(&self) -> bool {
+        self.spent_lowered
+    }
+
+    fn has_other_route(&self) -> bool {
+        let region = self.region_rule_here();
+        self.slots.iter().enumerate().any(|(i, s)| {
+            i != self.cur
+                && !s.excluded
+                && !s.closed
+                && !region
+                    .as_ref()
+                    .is_some_and(|(here, _, rule)| rule.refuses(here, &s.route))
+        })
+    }
+
+    /// The seconds to wait before the next probe round: 30 s, then half again as much each time, at most 300 s. The schedule itself is
+    /// deterministic; the spread of the wait is applied once, where it is waited. The value is capped before it becomes a
+    /// [`Duration`], so a schedule whose growth overflows (a long outage) stays at the cap; a cap too large for a `Duration` made from an
+    /// `f64` (`AGENTD_DIRECT_FAILOVER_WAIT_CAP_S` near u64::MAX) is the cap itself, never a panic.
     pub fn next_wait(&mut self) -> Duration {
         let k = i32::try_from(self.wait_k).unwrap_or(i32::MAX);
         self.wait_k = self.wait_k.saturating_add(1);
+        let wait_cap = self.policy.wait_cap;
+        let cap = wait_cap.as_secs_f64();
         let secs = self.policy.wait_base.as_secs_f64() * self.policy.wait_factor.powi(k);
-        Duration::from_secs_f64(secs).min(self.policy.wait_cap)
+        if secs.is_finite() && secs >= 0.0 {
+            Duration::try_from_secs_f64(secs.min(cap)).map_or(wait_cap, |d| d.min(wait_cap))
+        } else {
+            wait_cap
+        }
     }
 
     /// A submission ran for `d` before it failed. A route that worked for as long as the longest wait is healthy again: the next outage
@@ -929,6 +976,7 @@ impl Ladder {
     /// A submission on the current route ended in a failure of `class`.
     pub fn failed(&mut self, class: RetryClass, err: &AcpError, now: Instant) -> Next {
         self.last_class = class_word(class);
+        self.spent_lowered = false;
         if class == RetryClass::ContentFilter {
             if let Some(level) = self.effort_step(now) {
                 return Next::Effort { level };
@@ -974,6 +1022,16 @@ impl Ladder {
         } else {
             self.policy.fallback_transient_retries
         };
+        // Issue 295: the engine's own chain already sent the request on this route more than once; while another route is usable the
+        // route gets at most `spent_retries` resumes in all. The rule only lowers: with no other route the count stays.
+        let allowed =
+            if class == RetryClass::Transient && route_spent(err) && self.has_other_route() {
+                let lowered = allowed.min(self.policy.spent_retries);
+                self.spent_lowered = lowered < allowed;
+                lowered
+            } else {
+                allowed
+            };
         self.last_allowed = allowed;
         if self.retries_used < allowed {
             self.retries_used += 1;
@@ -1318,6 +1376,8 @@ pub struct FailoverPlan {
     pub fallback_retries: u32,
     /// Resumes on the preferred route after the engine's own idle timeout ([`LadderPolicy::idle_timeout_retries`]).
     pub idle_timeout_retries: u32,
+    /// Issue 295: resumes on a route the engine spent itself while another is usable ([`LadderPolicy::spent_retries`]).
+    pub spent_retries: u32,
     pub return_dwell: Duration,
     pub wait_base: Duration,
     pub wait_cap: Duration,
@@ -1362,6 +1422,7 @@ impl FailoverPlan {
             routes,
             fallback_retries: 1,
             idle_timeout_retries: harness_protocol::direct::DEFAULT_IDLE_TIMEOUT_RETRIES,
+            spent_retries: DEFAULT_SPENT_RETRIES,
             return_dwell: Duration::from_secs(120),
             wait_base: Duration::from_secs(30),
             wait_cap: Duration::from_secs(300),
@@ -1445,6 +1506,7 @@ impl FailoverPlan {
         let mut policy = LadderPolicy::new(preferred);
         policy.fallback_transient_retries = self.fallback_retries;
         policy.idle_timeout_retries = self.idle_timeout_retries;
+        policy.spent_retries = self.spent_retries;
         policy.content_filter_switch = self.content_filter_switch;
         policy.other_vendor = self.other_vendor;
         policy.allowed_models = self.allowed_models.clone();

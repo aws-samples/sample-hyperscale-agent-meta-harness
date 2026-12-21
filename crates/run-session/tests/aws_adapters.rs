@@ -124,6 +124,28 @@ fn bodies(r: &StaticReplayClient) -> Vec<Value> {
         .collect()
 }
 
+/// The JSON bodies of the requests of one operation (`TransactWriteItems`, ...), in order.
+fn bodies_of(r: &StaticReplayClient, op: &str) -> Vec<Value> {
+    let want = format!("DynamoDB_20120810.{op}");
+    r.actual_requests()
+        .filter(|q| q.headers().get("x-amz-target") == Some(want.as_str()))
+        .map(|q| {
+            serde_json::from_slice(q.body().bytes().unwrap_or_default()).unwrap_or(Value::Null)
+        })
+        .collect()
+}
+
+/// Issue 309: the answers of the two reads before an append to shard 0 that holds no event: the head (`GetItem`, none) and the newest
+/// stored key (`Query`, none).
+const EMPTY_SHARD: [(u16, &str); 2] = [(200, "{}"), (200, r#"{"Count": 0, "Items": []}"#)];
+
+fn with_reads<'a>(answers: &[(u16, &'a str)]) -> Vec<(u16, &'a str)> {
+    answers
+        .iter()
+        .flat_map(|a| [EMPTY_SHARD[0], EMPTY_SHARD[1], *a])
+        .collect()
+}
+
 fn uris(r: &StaticReplayClient) -> Vec<String> {
     r.actual_requests().map(|q| q.uri().to_string()).collect()
 }
@@ -292,8 +314,10 @@ async fn the_request_sha_is_read_from_the_run_created_event_on_the_first_shard()
         Some("ab".repeat(32))
     );
     let b = &bodies(&r)[0];
-    assert_eq!(b["KeyConditionExpression"], "PK = :pk");
+    // Issue 309: bounded at SK >= "0", so the shard head and the re-mint pointers never fill the page.
+    assert_eq!(b["KeyConditionExpression"], "PK = :pk AND SK >= :floor");
     assert_eq!(b["ExpressionAttributeValues"][":pk"], json!({"S": pk}));
+    assert_eq!(b["ExpressionAttributeValues"][":floor"], json!({"S": "0"}));
     assert_eq!(b["ConsistentRead"], true);
     assert_eq!(b["Limit"], 25);
     assert_eq!(target(&r, 0), "DynamoDB_20120810.Query");
@@ -345,8 +369,10 @@ async fn the_link_of_a_runs_pull_request_is_read_from_its_delivery_pr_event_newe
         Some("https://example.invalid/pr/7")
     );
     let b = &bodies(&r)[0];
-    assert_eq!(b["KeyConditionExpression"], "PK = :pk");
+    // Issue 309: bounded at SK >= "0", so the shard head and the re-mint pointers never fill the page.
+    assert_eq!(b["KeyConditionExpression"], "PK = :pk AND SK >= :floor");
     assert_eq!(b["ExpressionAttributeValues"][":pk"], json!({"S": pk}));
+    assert_eq!(b["ExpressionAttributeValues"][":floor"], json!({"S": "0"}));
     assert_eq!(b["ConsistentRead"], true);
     assert_eq!(
         b["ScanIndexForward"], false,
@@ -407,8 +433,10 @@ async fn i1213_the_end_of_a_run_is_read_from_its_newest_run_completed_event() {
     assert_eq!(end.outcome, Some(DirectOutcome::ReportedDone));
     assert_eq!(end.status, Some(GoalStatus::Complete));
     let b = &bodies(&r)[0];
-    assert_eq!(b["KeyConditionExpression"], "PK = :pk");
+    // Issue 309: bounded at SK >= "0", so the shard head and the re-mint pointers never fill the page.
+    assert_eq!(b["KeyConditionExpression"], "PK = :pk AND SK >= :floor");
     assert_eq!(b["ExpressionAttributeValues"][":pk"], json!({"S": pk}));
+    assert_eq!(b["ExpressionAttributeValues"][":floor"], json!({"S": "0"}));
     assert_eq!(b["ConsistentRead"], true);
     assert_eq!(b["ScanIndexForward"], false, "the newest events first");
     assert_eq!(
@@ -795,12 +823,19 @@ fn cancelled(codes: &[&str]) -> String {
 #[tokio::test]
 async fn the_status_moves_the_run_item_the_goal_and_the_event_in_one_transaction() {
     let e = events::goal_complete(RUN, 1_790_000_000_000);
-    let r = json10(vec![
+    // Issue 309: each write reads the shard head first, and the head update joins the transaction (run, goal, head, event).
+    let r = json10(with_reads(&[
         (200, "{}"),
-        (400, &cancelled(&["ConditionalCheckFailed", "None", "None"])),
-        (400, &cancelled(&["TransactionConflict", "None", "None"])),
+        (
+            400,
+            &cancelled(&["ConditionalCheckFailed", "None", "None", "None"]),
+        ),
+        (
+            400,
+            &cancelled(&["TransactionConflict", "None", "None", "None"]),
+        ),
         (500, DDB_500),
-    ]);
+    ]));
     let s = ddb(&r);
     let run = run_item();
     assert!(
@@ -823,10 +858,11 @@ async fn the_status_moves_the_run_item_the_goal_and_the_event_in_one_transaction
             "RunSessionUnavailable"
         );
     }
-    let b = &bodies(&r)[0];
-    assert_eq!(target(&r, 0), "DynamoDB_20120810.TransactWriteItems");
+    let b = &bodies_of(&r, "TransactWriteItems")[0];
+    assert_eq!(target(&r, 2), "DynamoDB_20120810.TransactWriteItems");
     let items = b["TransactItems"].as_array().unwrap();
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[2]["Update"]["Key"]["SK"], json!({"S": "#HEAD"}));
     let meta = &items[0]["Update"];
     assert_eq!(
         meta["Key"],
@@ -849,29 +885,35 @@ async fn the_status_moves_the_run_item_the_goal_and_the_event_in_one_transaction
     assert_eq!(goal["Key"]["SK"], json!({"S": "GOAL#root"}));
     assert_eq!(goal["ConditionExpression"], "attribute_exists(PK)");
     assert!(goal["ExpressionAttributeValues"].get(":from").is_none());
-    let put = &items[2]["Put"];
+    let put = &items[3]["Put"];
     assert_eq!(put["ConditionExpression"], "attribute_not_exists(PK)");
     assert_eq!(put["Item"]["PK"], json!({"S": format!("EVT#{RUN}#00")}));
     assert_eq!(put["Item"]["SK"], json!({"S": e.event_id}));
+    assert_eq!(put["Item"]["SEQ"], json!({"N": "1"}));
 }
 
 #[tokio::test]
-async fn an_event_is_a_plain_put_of_its_item() {
+async fn an_event_is_appended_through_the_shard_head_with_its_seq() {
+    // Issue 309: no plain put any more; the same id again is a duplicate the append point drops (it reads the event stored).
     let e = events::goal_active(RUN, 1_790_000_000_000);
-    let r = json10(vec![(200, "{}"), (500, DDB_500)]);
+    let r = json10(with_reads(&[(200, "{}"), (500, DDB_500)]));
     let s = ddb(&r);
     s.put_event(&e).await.unwrap();
     assert_eq!(
         s.put_event(&e).await.unwrap_err().error_type(),
         "RunSessionUnavailable"
     );
-    let b = &bodies(&r)[0];
-    assert!(
-        b.get("ConditionExpression").is_none(),
-        "the same id again is the same item"
+    let b = &bodies_of(&r, "TransactWriteItems")[0];
+    let items = b["TransactItems"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "the head and the event");
+    let put = &items[1]["Put"];
+    assert_eq!(
+        put["ConditionExpression"], "attribute_not_exists(PK)",
+        "the first stored copy wins"
     );
-    assert_eq!(b["Item"]["SK"], json!({"S": e.event_id}));
-    assert_eq!(b["Item"]["PK"], json!({"S": format!("EVT#{RUN}#00")}));
+    assert_eq!(put["Item"]["SK"], json!({"S": e.event_id}));
+    assert_eq!(put["Item"]["PK"], json!({"S": format!("EVT#{RUN}#00")}));
+    assert_eq!(put["Item"]["SEQ"], json!({"N": "1"}));
 }
 
 fn cleared_run() -> RunItem {
@@ -900,10 +942,20 @@ async fn an_aborted_run_is_cleared_with_its_goal_and_events_under_the_versions_i
     let mut goal_after = goal.clone();
     goal_after.status = GoalStatus::Cleared;
     goal_after.version += 1;
+    // Issue 309: an abort with events reads the shard head first and the head update joins its transaction; one with no event does not.
     let r = json10(vec![
+        EMPTY_SHARD[0],
+        EMPTY_SHARD[1],
         (200, "{}"),
-        (400, &cancelled(&["ConditionalCheckFailed", "None", "None"])),
+        EMPTY_SHARD[0],
+        EMPTY_SHARD[1],
+        (
+            400,
+            &cancelled(&["ConditionalCheckFailed", "None", "None", "None"]),
+        ),
         (200, "{}"),
+        EMPTY_SHARD[0],
+        EMPTY_SHARD[1],
         (500, DDB_500),
     ]);
     let s = ddb(&r);
@@ -921,9 +973,9 @@ async fn an_aborted_run_is_cleared_with_its_goal_and_events_under_the_versions_i
         s.abort_run(&run, None, &ev).await.unwrap_err().error_type(),
         "RunSessionUnavailable"
     );
-    let b = bodies(&r);
+    let b = bodies_of(&r, "TransactWriteItems");
     let items = b[0]["TransactItems"].as_array().unwrap();
-    assert_eq!(items.len(), 3, "run, goal, one event");
+    assert_eq!(items.len(), 4, "run, goal, the head, one event");
     let u = &items[0]["Update"];
     assert_eq!(u["Key"]["SK"], json!({"S": "META"}));
     assert_eq!(
@@ -950,7 +1002,8 @@ async fn an_aborted_run_is_cleared_with_its_goal_and_events_under_the_versions_i
     assert_eq!(g["UpdateExpression"], "SET #status = :status, #v = :next");
     assert_eq!(g["ExpressionAttributeValues"][":v"], json!({"N": "2"}));
     assert_eq!(g["ExpressionAttributeValues"][":next"], json!({"N": "3"}));
-    assert!(items[2]["Put"]["Item"]["SK"]["S"].as_str().is_some());
+    assert_eq!(items[2]["Update"]["Key"]["SK"], json!({"S": "#HEAD"}));
+    assert!(items[3]["Put"]["Item"]["SK"]["S"].as_str().is_some());
     let lone = b[2]["TransactItems"].as_array().unwrap();
     assert_eq!(lone.len(), 1);
     assert!(
@@ -2150,11 +2203,14 @@ async fn b688_the_run_item_keeps_the_highest_slice_and_a_lower_one_is_not_an_err
 async fn b689_a_stop_stores_the_reason_and_the_resume_mode_on_the_run_item_with_the_status() {
     use harness_protocol::goal::ResumeMode;
     let e = events::goal_complete(RUN, 1_790_000_000_000);
-    let r = json10(vec![
+    let r = json10(with_reads(&[
         (200, "{}"),
-        (400, &cancelled(&["ConditionalCheckFailed", "None", "None"])),
+        (
+            400,
+            &cancelled(&["ConditionalCheckFailed", "None", "None", "None"]),
+        ),
         (500, DDB_500),
-    ]);
+    ]));
     let s = ddb(&r);
     let run = run_item();
     let reason = "no_progress: three sessions in a row changed nothing";
@@ -2176,10 +2232,10 @@ async fn b689_a_stop_stores_the_reason_and_the_resume_mode_on_the_run_item_with_
             .error_type(),
         "RunSessionUnavailable"
     );
-    let b = &bodies(&r)[0];
-    assert_eq!(target(&r, 0), "DynamoDB_20120810.TransactWriteItems");
+    let b = &bodies_of(&r, "TransactWriteItems")[0];
+    assert_eq!(target(&r, 2), "DynamoDB_20120810.TransactWriteItems");
     let items = b["TransactItems"].as_array().unwrap();
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4, "run, goal, the head, the event");
     let meta = &items[0]["Update"];
     assert_eq!(
         meta["UpdateExpression"],
@@ -2206,7 +2262,8 @@ async fn b689_a_stop_stores_the_reason_and_the_resume_mode_on_the_run_item_with_
     );
     assert!(goal["ExpressionAttributeValues"].get(":reason").is_none());
     assert_eq!(
-        bodies(&r)[2]["TransactItems"][0]["Update"]["ExpressionAttributeValues"][":to"],
+        bodies_of(&r, "TransactWriteItems")[2]["TransactItems"][0]["Update"]["ExpressionAttributeValues"]
+            [":to"],
         json!({"S": "paused"})
     );
 }

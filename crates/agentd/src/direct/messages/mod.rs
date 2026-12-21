@@ -630,7 +630,7 @@ struct Inner {
     first_turn: AtomicBool,
     /// Issue 1393: where a message's branch comes from and goes to, set at the startup ([`BranchFetch`]).
     branch_fetch: OnceLock<BranchFetch>,
-    /// Issue 1354: the run's check state ([`MessagesHook::hold_checks`]), set on every run of this build (review of issue 1354, ruling 2):
+    /// Issue 1354: the run's check state ([`MessagesHook::hold_checks`]), set on every run of this build (issue 1354):
     /// a claimed message that carries a check result is decided by it, whether or not the request asked for a hold. `None` (a module no
     /// run started): such a message is an ordinary message.
     checks: OnceLock<Arc<crate::direct::check_hold::CheckHold>>,
@@ -2707,7 +2707,7 @@ impl DirectHook for MessagesHook {
             if let Some(l) = &ctx.request.limits {
                 self.apply_limits(l);
             }
-            // Issue 1354: the run's check state, on every run of this build (ruling 2 of the review): only the driver's hold depends on
+            // Issue 1354: the run's check state, on every run of this build: only the driver's hold depends on
             // `checkWaitS`.
             if let Some(hold) = &ctx.env.checks {
                 self.hold_checks(hold.clone());

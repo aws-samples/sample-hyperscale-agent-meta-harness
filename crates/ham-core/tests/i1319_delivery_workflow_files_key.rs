@@ -75,11 +75,11 @@ fn i1319_the_help_says_the_refusal_needs_the_stage_setting_off_too() {
 }
 
 #[test]
-fn i1319_the_key_is_the_71st_after_the_approved_model_list() {
-    assert_eq!(Key::ALL.len(), 81);
-    assert_eq!(Key::ALL[69], Key::RunAllowedModels);
-    assert_eq!(Key::ALL[70], Key::lookup(KEY).unwrap());
-    assert_eq!(ham_core::config::KEYS[70], (KEY, KEY));
+fn i1319_the_key_is_the_72nd_after_the_approved_model_list() {
+    assert_eq!(Key::ALL.len(), 84);
+    assert_eq!(Key::ALL[70], Key::RunAllowedModels);
+    assert_eq!(Key::ALL[71], Key::lookup(KEY).unwrap());
+    assert_eq!(ham_core::config::KEYS[71], (KEY, KEY));
 }
 
 #[test]

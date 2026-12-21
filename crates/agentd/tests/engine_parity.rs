@@ -1352,7 +1352,7 @@ fn rows() -> Vec<Row> {
             codex: E(CODEX_DELIVERY),
         },
         Row {
-            name: "harness tool server (code_search)",
+            name: "harness tool server (code_search and the web tools)",
             what: "the harness's tool server is registered with the engine",
             cline: A(tool_server_cline),
             opencode: A(tool_server_opencode),
@@ -1536,7 +1536,7 @@ fn b789_parity_the_table_lists_every_protection_and_tool_the_owner_named() {
         "credentials binding",
         "hidden paths",
         "delivery refusal of the config file",
-        "harness tool server (code_search)",
+        "harness tool server (code_search and the web tools)",
         "AgentCore MCP gateway tools",
         "ripgrep",
         "provider data sharing agreement",

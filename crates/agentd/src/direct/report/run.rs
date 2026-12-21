@@ -32,6 +32,25 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+/// Issue 590: what the base leg of the report ([`super::base`]) adds to the steps it runs, set for its task only ([`STEP_WATCH`]): each
+/// command at the lowest CPU and I/O priority, its output handed to the watch (the base leg keeps its head and tail), and its process in the set the process readers of
+/// the run leave out (`base::LegPids`). A step of the end report runs with none.
+pub trait StepWatch: Send + Sync {
+    /// The argument vector to start in place of `argv` (the command behind the priority programs).
+    fn wrap(&self, argv: Vec<String>, path: &[PathBuf]) -> Vec<String>;
+    /// The step of `command` started as process `pid` (`None`: the system named no pid).
+    fn started(&self, command: &str, pid: Option<u32>);
+    /// Bytes the step printed, in the order they came.
+    fn output(&self, bytes: &[u8]);
+    /// The step ended or was stopped; its process group is gone.
+    fn ended(&self, pid: Option<u32>);
+}
+
+tokio::task_local! {
+    /// Issue 590: the watch of the base leg's steps ([`StepWatch`]); unset for every other task.
+    pub static STEP_WATCH: std::sync::Arc<dyn StepWatch>;
+}
+
 /// How long the pipes are read after a step's process group was stopped.
 const DRAIN: Duration = Duration::from_millis(500);
 /// How long the shell has to read a command to its end ([`shell_reads`]).
@@ -92,6 +111,12 @@ pub const SKIPPED_FOR_DISK: &str = "skipped: the session ran out of disk in an e
 pub fn guess_still_building_reason(after_s: u32) -> String {
     harness_protocol::direct::guess_still_building_reason(after_s)
 }
+
+/// The reason of a whole-workspace `cargo test` the harness guessed from the manifests of a Cargo workspace of two or more members, listed
+/// as not run and never started. It names the
+/// way to run a command, and leaves the word for the tree to the plan note on the next line, which names it and its members. The summary
+/// keeps 120 characters of a reason; this one has 113.
+pub const GUESS_WORKSPACE_NOT_RUN: &str = "no test command is named and this guess builds every member; name one in .ham/test-command or with --test-command";
 
 /// Whether a variable of the engine's environment reaches the steps. The report gets the environment of the engine's own session where it points
 /// at services of the session: the package tools' settings (the loopback package proxy; `MAVEN_ARGS` is replaced by [`step_env`] with the step's
@@ -242,6 +267,39 @@ pub async fn checkout(bundle: &Path, head: &str, dest: &Path) -> Result<(), Stri
     let now = git(Some(dest), &["rev-parse", "HEAD"]).await?;
     if now != head {
         return Err("the checkout is not at the delivered head".into());
+    }
+    Ok(())
+}
+
+/// Issue 590: a fresh repository at `dest` (which must not exist) holding the one commit `head` of the local repository `repo` and its tree,
+/// checked out detached: the base leg's clean checkout. Only that commit's objects are fetched (`--depth 1`), so the repository's history and
+/// the work tree's files stay where they are; git runs with no hook, no system or global config and no file monitor.
+pub async fn checkout_commit(repo: &Path, head: &str, dest: &Path) -> Result<(), String> {
+    if !is_head(head) {
+        return Err("the base is not a commit id".into());
+    }
+    let dest_arg = dest.display().to_string();
+    git(None, &["init", "-q", &dest_arg]).await?;
+    let source = format!("file://{}", repo.display());
+    git(
+        Some(dest),
+        &[
+            "-c",
+            "protocol.version=2",
+            "fetch",
+            "-q",
+            "--depth",
+            "1",
+            "--no-tags",
+            &source,
+            head,
+        ],
+    )
+    .await?;
+    git(Some(dest), &["checkout", "-q", "--detach", head]).await?;
+    let now = git(Some(dest), &["rev-parse", "HEAD"]).await?;
+    if now != head {
+        return Err("the checkout is not at the base commit".into());
     }
     Ok(())
 }
@@ -1270,6 +1328,12 @@ async fn run_step_files(
             return (result, Vec::new(), BuildScan::default());
         }
     };
+    // Issue 590: a step of the base leg runs behind the priority programs, and its output and process are watched.
+    let watch = STEP_WATCH.try_with(std::sync::Arc::clone).ok();
+    let argv = match &watch {
+        Some(w) => w.wrap(argv, &spec.path),
+        None => argv,
+    };
     let mut child = match Command::new(&argv[0])
         .args(&argv[1..])
         .env_clear()
@@ -1290,6 +1354,9 @@ async fn run_step_files(
         }
     };
     let pid = child.id();
+    if let Some(w) = &watch {
+        w.started(&step.command, pid);
+    }
     let mut out = child.stdout.take();
     let mut err = child.stderr.take();
     let mut scan = OutputScan::new(tail_bytes);
@@ -1317,10 +1384,16 @@ async fn run_step_files(
         };
         tokio::select! {
             n = read_some(&mut out, &mut buf_o), if out.is_some() => {
-                if n == 0 { out = None } else { scan.feed(&buf_o[..n]) }
+                if n == 0 { out = None } else {
+                    if let Some(w) = &watch { w.output(&buf_o[..n]); }
+                    scan.feed(&buf_o[..n]);
+                }
             }
             n = read_some(&mut err, &mut buf_e), if err.is_some() => {
-                if n == 0 { err = None } else { scan.feed(&buf_e[..n]) }
+                if n == 0 { err = None } else {
+                    if let Some(w) = &watch { w.output(&buf_e[..n]); }
+                    scan.feed(&buf_e[..n]);
+                }
             }
             st = child.wait(), if status.is_none() => {
                 status = st.ok();
@@ -1355,6 +1428,9 @@ async fn run_step_files(
             .await
             .ok()
             .and_then(Result::ok);
+    }
+    if let Some(w) = &watch {
+        w.ended(pid);
     }
     result.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     result.timed_out = timed_out;

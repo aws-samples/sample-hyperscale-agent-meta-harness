@@ -41,6 +41,7 @@ pub mod goal;
 pub mod hooks;
 pub mod input;
 pub mod kept_request;
+pub mod kept_test_command;
 pub mod local_fault;
 pub mod loopback;
 pub mod marker;
@@ -700,6 +701,9 @@ struct State {
     merged_records_line: Option<String>,
     /// Issue 1301: `task.md` of the context directory, when the run's prompt was written there before the engine started.
     task_file: Option<PathBuf>,
+    /// Issue 1441: `test-command` of the context directory, when the request's test command file was written there before the engine
+    /// started.
+    test_command_file: Option<PathBuf>,
     /// The block on how the run delivers that was put before the first prompt of this session, as written, for the summary; `None`
     /// when the engine was told nothing about the delivery, which includes a session that ended before its first prompt was written.
     delivery_note: Option<String>,
@@ -707,6 +711,8 @@ struct State {
     /// Issue 1111: the run's base (the head the run started from, `origin`), when `base` is the harness's own commit on it; the summary
     /// names it as `git.runBaseSha`.
     run_base: Option<String>,
+    /// Issue 1456: `.hamignore` as the run's base commit (`origin`) holds it, read before the engine starts ([`hamignore_at_start`]).
+    hamignore: Hamignore,
     /// Issue 1095: the DOX starter commit when it is `base` ([`dox::Settled::made`]): the engine is told of it, and the count of changed
     /// files leaves out a path that is as it was on the head the starter was made on.
     starter: Option<dox::Made>,
@@ -834,6 +840,9 @@ pub async fn run_with(app: &App, req: DirectInvocationRequest, deps: &Deps) -> I
     .await;
     // Controls from the internal API: a Cancel stops the running prompt (`ham stop`).
     let (controls, _) = TurnControls::new();
+    // Issue 309: an answer to a question re-minted after a refusal `event-behind-shard` names its new id; it reaches the open window
+    // under the id the window waits on.
+    controls.follow_reminted(&rec);
     // The modules of the run, made before anything runs; with none registered this is an empty set that every call below skips.
     let hook_env = HookEnv::new(app, &req, &rec, &controls).with_secrets(secrets.clone());
     // Issue 1169: a test may give the goal settings (`App::goal_settings`), so that its run does not depend on the host's plugin folder.
@@ -1487,6 +1496,8 @@ async fn start_and_prompt(
     st.run_base = (base != origin).then(|| origin.clone());
     st.base = Some(base.clone());
     st.starter = starter_made;
+    // Issue 1456: the patterns of the end commit, read from the run's base once, before the engine starts; never from the work tree.
+    st.hamignore = hamignore_at_start(&wt, &origin).await;
     // Issue 1148, root invariant 9: a later session puts back the files an earlier session's end commit left out, from that session's copy of
     // the end, before the engine starts and before this session saves a copy ([`carry_left_out`]). A session that cannot do it writes no
     // commit, no bundle and no copy (`finish` gets no work tree): the service starts it again from the same bundle, or delivers the earlier
@@ -1898,6 +1909,31 @@ async fn start_and_prompt(
         Err(e) => app.log.line(&format!(
             "direct turn request not kept: {}",
             scrub_detail(&e)
+        )),
+    }
+    // Issue 1441: the test command file the run's request sent, byte for byte, beside it, in a step of its own (a failure of one write
+    // keeps the other), only when the text passes the one check again; named in the engine's environment. A run without the file writes
+    // nothing and sets nothing; a text that breaks the check or a write that fails is a log line, and the run goes on without the variable.
+    match report::sent_test_command(&start) {
+        Ok(None) => {}
+        Ok(Some(text)) => {
+            match ContextDir::create(&agent_data).and_then(|c| c.write_test_command(text)) {
+                Ok(path) => {
+                    env.insert(
+                        kept_test_command::TEST_COMMAND_FILE_ENV.to_string(),
+                        path.display().to_string(),
+                    );
+                    st.test_command_file = Some(path);
+                }
+                Err(e) => app.log.line(&format!(
+                    "direct turn test command not kept: {}",
+                    scrub_detail(&e)
+                )),
+            }
+        }
+        Err(why) => app.log.line(&format!(
+            "direct turn test command not kept: {}",
+            scrub_detail(&why)
         )),
     }
     if let Some(k) = &launch.model_env {
@@ -2329,7 +2365,12 @@ async fn start_and_prompt(
             .with_hooks(hooks.clone())
             .with_tree_wake(tree_wake.clone())
             .with_log(app.log.clone())
-            .with_kept_task(st.task_file.clone());
+            .with_kept_task(st.task_file.clone())
+            .with_kept_test_command(
+                st.test_command_file
+                    .clone()
+                    .filter(|_| cfg.direct.test_command_line),
+            );
         if let Some(watch) = &storage {
             collector = collector.with_storage_watch(watch.clone());
         }
@@ -2363,6 +2404,13 @@ async fn start_and_prompt(
             .as_deref()
             .filter(|_| restored.is_none() && cfg.direct.task_line)
             .map(kept_request::first_prompt_line);
+        // Issue 1441: the first prompt of every session (the first one and a restored slice) names the kept test command file in one
+        // paragraph, after the task's paragraph where there is one (the first session), unless the stage switched the line off.
+        let test_command_line = st
+            .test_command_file
+            .as_deref()
+            .filter(|_| cfg.direct.test_command_line)
+            .map(kept_test_command::first_prompt_line);
         // What the engine is told about the delivery: the delivery of the stored request's target, unless the user switched the
         // block off (`deliveryNote: false`) or the invocation carries a member that differs from that target.
         let delivery = delivery_word::for_run(req.delivery.as_ref(), &start);
@@ -2399,6 +2447,7 @@ async fn start_and_prompt(
                     st.checker_line.as_deref(),
                     st.merged_records_line.as_deref(),
                     task_line.as_deref(),
+                    test_command_line.as_deref(),
                     test_extra_line.as_deref(),
                 ]
                     .into_iter()
@@ -2437,6 +2486,7 @@ async fn start_and_prompt(
             failover: (routes.len() > 1).then(|| {
                 let mut f = FailoverPlan::new(routes.clone());
                 f.fallback_retries = cfg.direct.failover_retries;
+                f.spent_retries = cfg.direct.spent_retries;
                 f.idle_timeout_retries = idle_retries;
                 f.content_filter_switch = filter_switch;
                 f.other_vendor = other_vendor;
@@ -2482,6 +2532,15 @@ async fn start_and_prompt(
             check,
         )
         .await;
+        // Issue 1441: a fresh session's prompt names the kept test command file, unless the stage switched the line off.
+        let input = input.map(|mut w| {
+            w.context = w.context.with_named_test_command(
+                st.test_command_file
+                    .clone()
+                    .filter(|_| cfg.direct.test_command_line),
+            );
+            w
+        });
         let end = run_direct_stages(
             &mut client,
             &mut collector,
@@ -3135,7 +3194,7 @@ struct LookBound {
     by: LookBy,
     /// What the look did so far, for that line ([`LookNote`]).
     note: Arc<Mutex<LookNote>>,
-    /// For a look that the timer or a tool call started (ruling 43 (d) of the lead), the rule of the looks and when
+    /// For a look that the timer or a tool call started, the rule of the looks and when
     /// this look started, as the copy clock will count it ([`Self::leaves_the_timer`]); `None` for every other look: the
     /// look that a request to end asks for, and a look that tries the copy of a stop again.
     spaced: Option<(Cadence, std::time::Instant)>,
@@ -3588,8 +3647,8 @@ pub const CARRIED: &str = "direct turn carried from the copy of an earlier sessi
 /// Issue 1148: the start of the setup error of a later session that could not put those files back.
 pub const CARRY_FAILED: &str = "carry: ";
 
-/// Issue 1148, root invariant 9: the files an earlier session's end commit left out (untracked files the secret scan flags) are in that
-/// session's copy of the end only. A later session that restored that session's final bundle (`turns/<k>/bundle`) puts them back into
+/// Issue 1148, root invariant 9: the files an earlier session's end commit left out (untracked files the secret scan flags, and, issue 1456,
+/// untracked files that match `.hamignore` at the run's base) are in that session's copy of the end only. A later session that restored that session's final bundle (`turns/<k>/bundle`) puts them back into
 /// its work tree, untracked, after the restore check and before the engine starts or a copy of this session is saved
 /// ([`slice::carry_into_tree`]). Each copy of this session then holds them, and its own end commit leaves them out again and names them.
 ///
@@ -4103,12 +4162,12 @@ impl Copies {
         let mut snapshotter = Snapshotter::new(agent_data, &wt.repo, base).await?;
         // The tree was read once while the repository was made, before the engine starts, so that the first look of the copy
         // task does not read every file in front of a tool call. A reading that was given up fails nothing: that look reads the files.
-        // What git's check of a kept pack cost the start of the turn is said in the same line.
+        // What the check of the checksums of a kept pack cost the start of the turn is said in the same line.
         let check = snapshotter
             .take_kept_check()
             .map(|(bytes, took)| {
                 format!(
-                    "; git's check of the kept pack of {bytes} bytes took {} ms",
+                    "; the check of the kept pack of {bytes} bytes took {} ms",
                     took.as_millis()
                 )
             })
@@ -4124,8 +4183,8 @@ impl Copies {
             )),
             None => {}
         }
-        // The pack an earlier worker kept is adopted only after git's own check of it has passed. One that did not pass
-        // is gone, and this is the line that says so.
+        // The pack an earlier worker kept is adopted only after the check of its checksums has passed. One that
+        // did not pass is gone, and this is the line that says so.
         if let Some(why) = snapshotter.take_kept_note() {
             app.log
                 .line(&format!("direct turn copy keep: {}", scrub_detail(&why)));
@@ -4614,7 +4673,7 @@ impl Copies {
     /// The worker's log line of a look that stored its copy. When a keep follows the look, the line waits for what
     /// comes of the keep ([`Self::keep_between_looks`]); else it is written now. A keep follows a look that the timer started,
     /// while agentd was not asked to end, when the keep is due by the rule of the second look (`Snapshotter::keep_is_due`).
-    /// A keep at once follows a look that the timer or a tool call started (ruling 43 (d) of the lead), while agentd
+    /// A keep at once follows a look that the timer or a tool call started, while agentd
     /// was not asked to end, when it may (`Snapshotter::keep_at_once_may_follow`). The rule of the second look follows no
     /// look of a tool call, as before.
     fn stored_line(&self, bound: &LookBound, snapshotter: &Snapshotter) {
@@ -4653,7 +4712,7 @@ impl Copies {
     /// private repository at once. A request to end starts its look at once, so it ends a keep at once. The task yields once
     /// before the keep takes the repository, so a tool call's wake that is already there (it came during the look) is taken
     /// first. After a taken wake the task goes on with this future only for a keep that is in flight
-    /// ([`Self::keep_is_in_flight`]) and for a keep at once ([`Self::keep_at_once_is_waiting`], ruling 37 (b) of the lead),
+    /// ([`Self::keep_is_in_flight`]) and for a keep at once,
     /// which then starts in the wait for the floor and the spacing: a keep by the rule of the second look that is not in
     /// flight when a wake is taken is not started, as before. The look that the wake asked for starts when it would start
     /// without a keep, and its start ends the keep.
@@ -5158,7 +5217,7 @@ fn start_snapshots(
                     );
                     // The tick does not end a keep, and neither does a tool call's wake: the keep runs on while the task
                     // waits out the floor and the spacing, and a keep that is due after a look that outlasted its tick starts
-                    // here. So does a keep at once after a taken wake (ruling 37 (b) of the lead): a tool call that ended
+                    // here. So does a keep at once after a taken wake: a tool call that ended
                     // while the slow look ran leaves its wake behind, and the keep that follows that look is not lost to it.
                     // A keep by the rule of the second look that is not in flight when a tool call's wake is taken is not
                     // started, as before: the wait below is then the task's alone. Either way the look starts when this
@@ -5612,6 +5671,34 @@ fn say_scanned(log: &dyn crate::logging::LogSink, found: &leave_out::Scanned) {
     }
 }
 
+/// Issue 1456: the prefixes of the worker's log lines about `.hamignore` in the end commit.
+const HAMIGNORE_LEFT_OUT: &str = "direct turn commit .hamignore: ";
+const HAMIGNORE_NOT_APPLIED: &str = "direct turn commit .hamignore not applied: ";
+
+/// Issue 1456: what `.hamignore` did in the end commit, on the worker's log: the files it left out, named by folder where a whole folder
+/// was left out, or why it was not applied. Nothing when it matched nothing.
+fn say_ignored(log: &dyn crate::logging::LogSink, ignored: &leave_out::Ignored) {
+    match ignored {
+        leave_out::Ignored::Nothing => {}
+        leave_out::Ignored::LeftOut { files, entries } => {
+            let n = files.len();
+            log.line(&format!(
+                "{HAMIGNORE_LEFT_OUT}{n} untracked {} the engine never added to git matched .hamignore and {} left out: {}",
+                if n == 1 { "file" } else { "files" },
+                if n == 1 { "is" } else { "are" },
+                entries
+                    .iter()
+                    .map(|f| f.escape_debug().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        leave_out::Ignored::NotApplied(why) => {
+            log.line(&format!("{HAMIGNORE_NOT_APPLIED}{}", scrub_detail(why)));
+        }
+    }
+}
+
 /// Issue 1148: why a session that saves no copies is not scanned: a file left out of its end commit would be kept nowhere.
 const NO_COPIES_TO_KEEP: &str = "this session saves no copies, so the commit holds every file";
 /// Issue 1148: the prefixes of the worker's log lines when the files left out are committed after all ([`commit_left_out_back`]).
@@ -5639,6 +5726,9 @@ fn check_wiring(
             git_state: st.git_state.clone(),
             agent_data: agent_data.to_path_buf(),
             copies: st.copies.clone(),
+            hamignore: st.hamignore.clone(),
+            records_folder: st.records_folder,
+            base: st.base.clone(),
         },
         hidden: st.hidden.clone(),
         last: std::sync::Mutex::new(None),
@@ -5662,6 +5752,11 @@ struct EndParts {
     git_state: Option<GitState>,
     agent_data: PathBuf,
     copies: Option<Copies>,
+    /// Issue 1456: `.hamignore` as the run's base commit holds it, read before the engine started.
+    hamignore: Hamignore,
+    /// Issue 1456: the records folder the run chose when it started and the run's base, which name the records never left out.
+    records_folder: Option<&'static str>,
+    base: Option<String>,
 }
 
 /// Issue 1354: what [`prepare_end`] made.
@@ -5672,6 +5767,8 @@ struct Prepared {
     final_copy_said: Option<String>,
     errors: Vec<String>,
     no_git: Option<git_settings::NotPutBack>,
+    /// Issue 1456: what `.hamignore` left out of the files in `scanned`.
+    matched_out: leave_out::Ignored,
 }
 
 /// The end preparation, one function for the end of the run and the check hold (issue 1354): the end commit with its scan (issue 1148),
@@ -5690,6 +5787,7 @@ async fn prepare_end(p: &EndParts) -> Prepared {
         final_copy_said: None,
         errors: Vec::new(),
         no_git: None,
+        matched_out: leave_out::Ignored::Nothing,
     };
     // Issue 1148: the end commit scans the untracked files it is about to add with the delivery's scanner and leaves out each one the
     // scan flags; the file stays in the tree and in the copy of the end. The scan may take as long as the copy of the end may take
@@ -5707,6 +5805,34 @@ async fn prepare_end(p: &EndParts) -> Prepared {
         }
         (None, _) => None,
     };
+    // Issue 1456: the untracked files that match `.hamignore` at the run's base are left out too, with or without a scanner; only a
+    // session that saves copies leaves them out, because a file left out would otherwise be kept nowhere. The records the run chose
+    // when it started are never left out.
+    let records_now = match (p.records_folder, p.base.as_deref()) {
+        (Some(f), Some(base)) => records_at_start(&p.wt, base, f).await,
+        _ => None,
+    }
+    .unwrap_or_else(|| {
+        records::Records::from_committed(p.records_folder.unwrap_or(records::DEFAULT_BASE), None)
+    });
+    let ignore = match (&p.hamignore, &p.copies) {
+        (Hamignore::File(bytes), Some(_)) => Some(leave_out::CommitIgnore {
+            patterns: bytes,
+            scratch: &p.agent_data,
+            records: &records_now,
+        }),
+        (Hamignore::File(_), None) => {
+            p.log
+                .line(&format!("{HAMIGNORE_NOT_APPLIED}{NO_COPIES_TO_KEEP}"));
+            None
+        }
+        (Hamignore::NotApplied(why), _) => {
+            p.log
+                .line(&format!("{HAMIGNORE_NOT_APPLIED}{}", scrub_detail(why)));
+            None
+        }
+        (Hamignore::Absent, _) => None,
+    };
     // Issue 1354: no look of the copy task runs git beside the commits. At the end the task is stopped and the lock is free; during the
     // check hold the task still runs, and the next look waits for the candidate.
     let looks = match &p.copies {
@@ -5715,14 +5841,32 @@ async fn prepare_end(p: &EndParts) -> Prepared {
     };
     let committed = match &p.git_state {
         Some(state) => {
-            workspace::commit_turn_verified_scanned(&p.wt, p.turn, &author, state, scan.as_ref())
-                .await
+            workspace::commit_turn_verified_ignoring(
+                &p.wt,
+                p.turn,
+                &author,
+                state,
+                scan.as_ref(),
+                ignore.as_ref(),
+            )
+            .await
         }
-        None => workspace::commit_turn_as_scanned(&p.wt, p.turn, &author, scan.as_ref()).await,
+        None => {
+            workspace::commit_turn_as_ignoring(
+                &p.wt,
+                p.turn,
+                &author,
+                scan.as_ref(),
+                ignore.as_ref(),
+            )
+            .await
+        }
     };
-    let committed = committed.map(|(sha, found)| {
+    let committed = committed.map(|(sha, found, ignored)| {
+        say_ignored(p.log.as_ref(), &ignored);
         say_scanned(p.log.as_ref(), &found);
-        out.scanned = found;
+        out.scanned = leave_out::left_out_of(&found, &ignored);
+        out.matched_out = ignored;
         sha
     });
     let head = match committed {
@@ -5849,9 +5993,14 @@ async fn commit_left_out_back(
     author: &workspace::TurnAuthor<'_>,
     state: Option<&workspace::GitState>,
     found: &leave_out::Scanned,
+    ignored: &leave_out::Ignored,
 ) -> Option<String> {
     let leave_out::Scanned::LeftOut { files, .. } = found else {
         return None;
+    };
+    let (matched, entries): (usize, &[String]) = match ignored {
+        leave_out::Ignored::LeftOut { files, entries } => (files.len(), entries),
+        _ => (0, &[]),
     };
     let committed = match state {
         Some(state) => workspace::commit_turn_verified_scanned(wt, turn, author, state, None).await,
@@ -5860,16 +6009,25 @@ async fn commit_left_out_back(
     match committed {
         Ok((sha, _)) => {
             let n = files.len();
-            app.log.line(&format!(
-                "{PUT_BACK}the copy of the end was not saved, so {n} {} the secret scan flags {} committed after all: {}",
-                if n == 1 { "file" } else { "files" },
-                if n == 1 { "is" } else { "are" },
-                files
-                    .iter()
-                    .map(|f| f.escape_debug().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+            let names = put_back_names(files, entries);
+            let file_s = if n == 1 { "file" } else { "files" };
+            let is = if n == 1 { "is" } else { "are" };
+            if matched == 0 {
+                app.log.line(&format!(
+                    "{PUT_BACK}the copy of the end was not saved, so {n} {file_s} the secret scan flags {is} committed after all: {names}"
+                ));
+            } else {
+                // Issue 1456: files that matched `.hamignore` are among them.
+                let flagged = n.saturating_sub(matched);
+                let also = if flagged == 0 {
+                    String::new()
+                } else {
+                    format!(", {flagged} the secret scan flags")
+                };
+                app.log.line(&format!(
+                    "{PUT_BACK}the copy of the end was not saved, so {n} {file_s} left out ({matched} matched .hamignore{also}) {is} committed after all: {names}"
+                ));
+            }
             Some(sha)
         }
         Err(e) => {
@@ -5880,6 +6038,66 @@ async fn commit_left_out_back(
             None
         }
     }
+}
+
+/// Issues 1148 and 1456: the names the line of [`commit_left_out_back`] gives for the files left out (`files`, in git's order), each
+/// escaped and joined with ", ". When they all fit the length rule of the issue 1148 record (`MAX_OBSERVATION_CHARS`, 300 characters),
+/// each file is named as before. Otherwise (the review of issue 1456: thousands of scratch files) the files `.hamignore` matched are named by
+/// the entries of its log line (`matched_entries`: a folder `name/` when every untracked file under it was left out), each other file by
+/// its name, in git's order; the names are cut after the last one that fits those 300 characters and end with ` and <k> more entries`, or
+/// with ` and <k> more` when no `.hamignore` entry is among them and k counts files. A first name longer than the rule alone is cut and
+/// ends with `...`.
+pub fn put_back_names(files: &[String], matched_entries: &[String]) -> String {
+    use harness_protocol::direct::MAX_OBSERVATION_CHARS;
+    let escaped = |f: &String| f.escape_debug().to_string();
+    let all = files.iter().map(escaped).collect::<Vec<_>>().join(", ");
+    if all.chars().count() <= MAX_OBSERVATION_CHARS {
+        return all;
+    }
+    // One look-up per `/` prefix of a name, so thousands of files and entries cost time in their number, not in its square.
+    let entries: std::collections::HashSet<&str> =
+        matched_entries.iter().map(String::as_str).collect();
+    let covered = |f: &String| {
+        entries.contains(f.as_str())
+            || f.match_indices('/')
+                .any(|(i, _)| entries.contains(&f[..=i]))
+    };
+    let mut items: Vec<&String> = matched_entries
+        .iter()
+        .chain(files.iter().filter(|f| !covered(f)))
+        .collect();
+    items.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    let mut shown = String::new();
+    let mut count = 0;
+    for item in &items {
+        let name = escaped(item);
+        let sep = if count == 0 { "" } else { ", " };
+        if shown.chars().count() + sep.len() + name.chars().count() > MAX_OBSERVATION_CHARS {
+            if count == 0 {
+                let cut: String = name
+                    .chars()
+                    .take(MAX_OBSERVATION_CHARS.saturating_sub(3))
+                    .collect();
+                shown = format!("{cut}...");
+                count = 1;
+            }
+            break;
+        }
+        shown.push_str(sep);
+        shown.push_str(&name);
+        count += 1;
+    }
+    let rest = items.len() - count;
+    if rest > 0 {
+        // The rest counts entries when the names hold the entries of the `.hamignore` line (a folder is one entry), else files.
+        let what = if matched_entries.is_empty() {
+            ""
+        } else {
+            " entries"
+        };
+        shown.push_str(&format!(" and {rest} more{what}"));
+    }
+    shown
 }
 
 /// Issue 1174: the records of the run as they were when it started: the locator of `folder` (the folder the run chose) read from the run's
@@ -5922,6 +6140,81 @@ async fn records_at_start(wt: &Worktree, base: &str, folder: &str) -> Option<rec
     Some(records::Records::from_committed(folder, Some(&bytes)))
 }
 
+/// Issue 1456: `.hamignore` at the run's base commit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Hamignore {
+    /// The base holds no entry at that path: nothing changes.
+    #[default]
+    Absent,
+    /// The bytes of the regular file.
+    File(Vec<u8>),
+    /// The base holds something else there, or it could not be read: the file is not applied, and the end sequence logs why.
+    NotApplied(String),
+}
+
+/// Issue 1456: reads `.hamignore` from the run's base commit `base`, the way [`records_at_start`] reads the locator: `git ls-tree` of the
+/// path, then the blob of a regular file (`100644`, `100755`). A link, a folder or a submodule's commit there is not applied. A test hook
+/// too: a test reads each case of a base it made.
+pub async fn hamignore_at_start(wt: &Worktree, base: &str) -> Hamignore {
+    let path = leave_out::HAMIGNORE;
+    let listing = match dox::git_bytes(&wt.repo, &["ls-tree", "-z", base, "--", path]).await {
+        Ok(l) => l,
+        Err(e) => {
+            return Hamignore::NotApplied(format!(
+                "the base commit could not be read: {}",
+                scrub_detail(&e.to_string())
+            ));
+        }
+    };
+    let entry = listing
+        .split(|b| *b == 0)
+        .filter(|e| !e.is_empty())
+        .filter_map(|e| std::str::from_utf8(e).ok())
+        .find_map(|e| {
+            let (meta, name) = e.split_once('\t')?;
+            (name == path).then(|| meta.to_string())
+        });
+    let Some(meta) = entry else {
+        return Hamignore::Absent;
+    };
+    let mut parts = meta.split(' ');
+    let (Some(mode), Some(kind), Some(blob)) = (parts.next(), parts.next(), parts.next()) else {
+        return Hamignore::NotApplied(format!(
+            "the base commit lists {path} in a form that is not read"
+        ));
+    };
+    match (mode, kind) {
+        ("100644" | "100755", "blob") => {}
+        ("120000", _) => {
+            return Hamignore::NotApplied(format!(
+                "the base commit holds {path} as a symbolic link, not as a file"
+            ));
+        }
+        ("040000", _) => {
+            return Hamignore::NotApplied(format!(
+                "the base commit holds {path} as a folder, not as a file"
+            ));
+        }
+        ("160000", _) => {
+            return Hamignore::NotApplied(format!(
+                "the base commit holds {path} as a submodule's commit, not as a file"
+            ));
+        }
+        _ => {
+            return Hamignore::NotApplied(format!(
+                "the base commit holds {path} with mode {mode}, not as a file"
+            ));
+        }
+    }
+    match dox::git_bytes(&wt.repo, &["cat-file", "blob", blob]).await {
+        Ok(bytes) => Hamignore::File(bytes),
+        Err(e) => Hamignore::NotApplied(format!(
+            "the file could not be read from the base commit: {}",
+            scrub_detail(&e.to_string())
+        )),
+    }
+}
+
 /// Issue 1174: whether the run still ends with the stop a module voted (`hook_stop`): the outcome and the telemetry outcome are those of
 /// `classify::stopped_by_module`. Every end the sequence puts in its place (an upload conflict, a repository agentd runs no git in) is
 /// `failed`. `false` without such a stop.
@@ -5945,7 +6238,7 @@ fn left_out_names(found: &leave_out::Scanned) -> BTreeSet<Vec<u8>> {
 
 /// Issue 1148: the summary's record of the files the end commit left out ([`DirectLeftOut`]): their count, the first name escaped and cut to
 /// the length of an observation, the rules that fit that length, and whether the copy of the end was saved. `None` when none was left out.
-fn left_out_record(found: &leave_out::Scanned, copied: bool) -> Option<DirectLeftOut> {
+pub fn left_out_record(found: &leave_out::Scanned, copied: bool) -> Option<DirectLeftOut> {
     use harness_protocol::direct::MAX_OBSERVATION_CHARS;
     let leave_out::Scanned::LeftOut { files, rules } = found else {
         return None;
@@ -5958,13 +6251,23 @@ fn left_out_record(found: &leave_out::Scanned, copied: bool) -> Option<DirectLef
         .take(MAX_OBSERVATION_CHARS)
         .collect();
     let mut kept: Vec<String> = Vec::new();
-    for r in rules {
+    // Issue 1456: the room of `commit-ignore` is taken first, so the rule id of files that matched `.hamignore` is never cut; the scanner's
+    // rules fill the rest while they fit, and the list is sorted again. A record without it is cut as before.
+    let ignored = rules.iter().any(|r| r == leave_out::COMMIT_IGNORE);
+    if ignored {
+        kept.push(leave_out::COMMIT_IGNORE.to_string());
+    }
+    for r in rules
+        .iter()
+        .filter(|r| !ignored || *r != leave_out::COMMIT_IGNORE)
+    {
         kept.push(r.clone());
         if kept.join(", ").chars().count() > MAX_OBSERVATION_CHARS {
             kept.pop();
             break;
         }
     }
+    kept.sort();
     let record = DirectLeftOut {
         files: u32::try_from(files.len()).unwrap_or(u32::MAX),
         first,
@@ -6159,6 +6462,9 @@ async fn finish(
             git_state: st.git_state.clone(),
             agent_data: st.agent_data.clone(),
             copies: st.copies.clone(),
+            hamignore: st.hamignore.clone(),
+            records_folder: st.records_folder,
+            base: st.base.clone(),
         })
         .await;
         if prepared.no_git.is_some() {
@@ -6167,6 +6473,8 @@ async fn finish(
         errors.extend(prepared.errors);
         let final_copy_at = errors.len();
         scanned = prepared.scanned;
+        // Issue 1456: what `.hamignore` left out of the files in `scanned`, which a commit of them after all names.
+        let matched_out = prepared.matched_out;
         let mut head = prepared.head;
         let final_copy_said = prepared.final_copy_said;
         final_copy_tried = prepared.final_copy_tried;
@@ -6174,9 +6482,16 @@ async fn finish(
         // Issue 1148: a copy of the end that was not saved would leave the files the end commit left out kept nowhere (the work tree ends
         // with the session): they are committed after all, before the bundle, and the delivery judges them as before.
         if final_copy_said.is_some()
-            && let Some(sha) =
-                commit_left_out_back(app, wt, req.turn, &author, st.git_state.as_ref(), &scanned)
-                    .await
+            && let Some(sha) = commit_left_out_back(
+                app,
+                wt,
+                req.turn,
+                &author,
+                st.git_state.as_ref(),
+                &scanned,
+                &matched_out,
+            )
+            .await
         {
             head = Some(sha);
             scanned = leave_out::Scanned::Nothing;

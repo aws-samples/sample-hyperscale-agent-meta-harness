@@ -1,5 +1,5 @@
-# Cline fork: tag cli-v3.0.71 plus patches 0001-0018 (the series of engine/cline/lock.toml; the binary
-# pinned below is the promoted build of that series), built once per promotion on
+# Cline fork: tag cli-v3.0.71 plus patches 0001-0019 (the series of engine/cline/lock.toml; the binary
+# pinned below is the promoted build of the first 18 patches until 0019 is promoted), built once per promotion on
 # CodeBuild ARM and installed at /opt/harness/bin/cline in every worker image. Transport A
 # (ACP) only for now; transport B is added with its agentd support.
 # Rows follow; classes agree with harness-core policy::GATING_ROWS (QG-C).
@@ -29,7 +29,7 @@ cancel = { method = "acp-cancel", killAfterS = 5 }
 # Patch 0004 reads the model pin at session/new from here (ModelPin::SessionNew turns only).
 modelEnv = "CLINE_MODEL"
 
-# The harness's tool server (code_search today). Cline reads its tool servers from this file in its data directory at the start of each session;
+# The harness's tool server (code_search, and the four web tools when research is on). Cline reads its tool servers from this file in its data directory at the start of each session;
 # agentd renders the template once it has bound the server's port. The template says streamableHttp (an entry with a bare url is read as the
 # legacy event-stream form), the call timeout is 120 s (the default 60 s is shorter than a tool call may wait), and a serialized result is cut at
 # 7,500 characters because Cline cuts what it passes on at 8,000.

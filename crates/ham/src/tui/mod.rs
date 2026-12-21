@@ -39,9 +39,9 @@ mod ui;
 pub mod version_tag;
 
 pub use app::{
-    App, ArtifactList, ClockText, CloneState, CommandSink, Composer, DirectPick, DirectSettings,
-    DownloadState, Effect, Field, ListLine, MouseState, Msg, Opened, OwnerLookup, PickSource,
-    Reply, Screen, SharingAsk, Submit, TagsOrigin, TargetKind,
+    App, ArtifactList, ClockText, CloneState, CommandSink, Composer, ComposerView, DirectPick,
+    DirectSettings, DownloadState, Effect, Field, ListLine, MouseState, Msg, Opened, OwnerLookup,
+    PickSource, Reply, Screen, SharingAsk, Submit, TagsOrigin, TargetKind,
 };
 pub use app::{HELP_FAILED_LINE, HELP_OLD_STAGE_LINE, HeldStart, HelpAnswer, HelpAsk};
 
@@ -171,6 +171,23 @@ pub async fn perform_with_env<P: ControlPlane>(
                 )),
             };
             Msg::StageModels { backend, result }
+        }
+        // Issue 518: the stage's defaults for a start line typed with `--model latest` while the model is set, within the same deadline.
+        Effect::ReadLatestModels { id, backend } => {
+            let on = backend
+                .as_deref()
+                .map_or_else(|| api.clone(), |b| api.on(b));
+            let result =
+                match tokio::time::timeout(crate::api_multi::MANUAL_DEADLINE, on.direct_models())
+                    .await
+                {
+                    Ok(r) => r.map_err(|e| e.to_string()),
+                    Err(_) => Err(format!(
+                        "no answer in {} s",
+                        crate::api_multi::MANUAL_DEADLINE.as_secs()
+                    )),
+                };
+            Msg::LatestModels { id, result }
         }
         // Issue 1283: the limits, within the deadline of a read the app makes by itself. The app shows the throttled runs alone, so it asks for
         // them alone and the stage reads no account quota for it (review of issue 1283).
@@ -395,6 +412,26 @@ pub async fn perform_with_env<P: ControlPlane>(
             }
             Msg::TagsEdited { origin, results }
         }
+        // Issue 569: every page of the synonyms, from every backend (review finding 1: as the run list reads them), merged
+        // by the comparison key of a tag; a read that only some backends served carries the note that names the others.
+        Effect::LoadTagSynonyms { load } => match api.tag_synonyms_of_every_backend().await {
+            Ok(crate::api::SynonymsRead {
+                entries,
+                partial: Some(partial),
+            }) => Msg::TagSynonymsPartial {
+                load,
+                entries,
+                partial,
+            },
+            Ok(read) => Msg::TagSynonyms {
+                load,
+                result: Ok(read.entries),
+            },
+            Err(e) => Msg::TagSynonyms {
+                load,
+                result: Err(e),
+            },
+        },
         Effect::Bell => {
             // One BEL to the terminal; the alternate screen keeps it from disturbing the drawing.
             use std::io::Write;

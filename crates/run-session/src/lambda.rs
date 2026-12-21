@@ -329,9 +329,10 @@ where
         match serde_json::from_value::<Op>(event.clone()) {
             Ok(op) => {
                 let (name, run_id) = (op.name(), op.run_id().to_string());
-                // The op without a run (`help-prompt`) logs no run id; every other op logs the id it was given.
+                // The ops without one run (`help-prompt` has none, `tag-synonyms` names many) log no run id; every other op logs the
+                // id it was given.
                 let run_id = match op {
-                    Op::HelpPrompt { .. } => None,
+                    Op::HelpPrompt { .. } | Op::TagSynonyms { .. } => None,
                     _ => Some(run_id),
                 };
                 finish(name, run_id, handle(deps, &op).await)

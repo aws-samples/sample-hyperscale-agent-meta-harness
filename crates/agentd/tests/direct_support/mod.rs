@@ -234,6 +234,9 @@ pub struct AwsState {
     /// Issue 308: the `shardTail` a plain heartbeat's answer carries (`FakeAws::answer_shard_tail`); `None` answers `{"ok":true}`, as
     /// worker-api answers for an empty shard and as a worker-api of an earlier release always does.
     shard_tail: Mutex<Option<String>>,
+    /// Issue 309: the next `/internal/events` post that holds an event of this progress kind is refused as worker-api's append point
+    /// refuses a behind batch (409 `event-behind-shard`, nothing stored), once (`FakeAws::refuse_behind_once`).
+    refuse_behind: Mutex<Option<String>>,
     /// `(substring of bucket/key, bytes)`: the body of the next PUT whose key contains the substring is read up to that many
     /// bytes and then held (`FakeAws::hold_put_body`).
     put_body_hold: Mutex<Option<(String, usize)>>,
@@ -1191,6 +1194,26 @@ async fn api_events(
 ) -> axum::response::Response {
     note_completion_key(&s, "/internal/events", &headers);
     let batch: EventsBatchRequest = serde_json::from_slice(&body).unwrap();
+    {
+        let mut refuse = s.refuse_behind.lock().unwrap();
+        if refuse.as_deref().is_some_and(|kind| {
+            batch
+                .events
+                .iter()
+                .any(|e| progress_kind(e).as_deref() == Some(kind))
+        }) {
+            *refuse = None;
+            // The refused batch: nothing is stored, and the shard's tail is now ahead of every id of the batch (another writer).
+            if let Some(newest) = batch.events.iter().map(|e| e.event_id.clone()).max() {
+                *s.shard_tail.lock().unwrap() = Some(newest);
+            }
+            return (
+                StatusCode::CONFLICT,
+                axum::Json(serde_json::json!({"code": "event-behind-shard", "message": "refused"})),
+            )
+                .into_response();
+        }
+    }
     s.batches.lock().unwrap().push((
         u32::try_from(batch.events.len()).unwrap(),
         batch.take_controls,
@@ -1271,6 +1294,7 @@ async fn api_events(
     let mut body = serde_json::to_value(EventsBatchResponse {
         accepted: u32::try_from(batch.events.len()).unwrap(),
         pending,
+        reminted: Default::default(),
     })
     .unwrap();
     if !armed.is_empty() {
@@ -1905,6 +1929,11 @@ impl FakeAws {
     /// The next events response that would carry a control is garbage instead, and the control is sent again on a later response.
     pub fn swallow_response(&self) {
         *self.state.swallow.lock().unwrap() += 1;
+    }
+
+    /// Issue 309: the next events post holding an event of progress kind `kind` is answered 409 `event-behind-shard` and stores nothing.
+    pub fn refuse_behind_once(&self, kind: &str) {
+        *self.state.refuse_behind.lock().unwrap() = Some(kind.to_string());
     }
 
     /// How many control-bearing responses `swallow_response` ate.
@@ -3281,6 +3310,17 @@ fn process_env(cfg: &Config) -> Vec<(String, String)> {
     if !cfg.direct.task_line {
         env.push(("AGENTD_DIRECT_TASK_LINE".to_string(), "off".to_string()));
     }
+    // Issue 1441: and so does the switch of the texts that name the kept test command file.
+    if !cfg.direct.test_command_line {
+        env.push((
+            "AGENTD_DIRECT_TEST_COMMAND_LINE".to_string(),
+            "off".to_string(),
+        ));
+    }
+    // Issue 590: the switch of the base leg of the test report travels the same way.
+    if !cfg.direct.base_tests {
+        env.push(("AGENTD_BASE_TESTS".to_string(), "off".to_string()));
+    }
     env
 }
 
@@ -3438,6 +3478,12 @@ impl Direct {
             // Issue 1301: the paragraph that names the kept request is off here too, so the first prompt of every test is the user's text
             // as it was; `i1301_kept_request.rs` switches it on through `agentd_env`.
             task_line: false,
+            // Issue 1441: the texts that name the kept test command file are off here too, so a test that sends a test command keeps
+            // its prompts as they were; `i1441_test_command_file.rs` switches them on.
+            test_command_line: false,
+            // Issue 590: and so is the base leg of the test report, so the first prompt of every other test stays the user's text and no
+            // test command runs twice; `i590_base_tests.rs` switches it on through `agentd_env`.
+            base_tests: false,
             ..DirectConfig::default()
         };
         let mut cfg = Config {

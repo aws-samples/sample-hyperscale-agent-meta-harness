@@ -1,0 +1,27 @@
+{
+  "transcripts": "gave_up_no_change",
+  "rounds": [
+    {
+      "tools": [
+        {
+          "title": "run_commands: python -m pytest -q",
+          "kind": "execute"
+        }
+      ],
+      "status": "failed",
+      "error": "The model provider closed the stream",
+      "iterations": 2
+    },
+    {
+      "text": "Still running the checks of the goal card.",
+      "tools": [
+        {
+          "title": "run_commands: python -m pytest -q",
+          "kind": "execute"
+        }
+      ],
+      "hold_ms": 20000,
+      "iterations": 3
+    }
+  ]
+}

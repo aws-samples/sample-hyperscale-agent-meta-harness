@@ -239,13 +239,23 @@ mod i1400_allow_attached_secrets_member;
 
 mod i1413_delivery_problem;
 
+mod i1432_empty_attachments;
+
 mod i277v_other_vendor_members;
 
 mod i308_heartbeat_tail;
 
+mod i309_plan_append;
+
 mod i431_manifest_norm_hash;
 
 mod i439_placed_attachments;
+
+mod i514_tool_docs;
+
+mod i514_web_tools_input;
+
+mod i514_web_tools_table;
 
 mod i524g_codex_labels;
 

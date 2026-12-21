@@ -20,13 +20,17 @@ The record paths below (.ham/lifecycle, .ham/research, .ham/context) follow `.ha
    fails, use the repository, installed dependency sources and attached documents, and label model knowledge unverified.
    - Search only for a question the repository and installed sources leave open; `ham-research limits` shows what is left.
    - Put no secret, credential or customer data in a query or an address: they leave the machine.
+   - In an empty or harness-only checkout (no code of its own; files the harness placed, such as AGENTS.md and the records, do not count), use the repo command above when the tool is available to fetch
+     2 or 3 comparable projects. Read each where it is stored and copy none of its files into the checkout. In the note's Options, write for each the ideas to take, what to leave and its licence (as it declares it, else unknown); take means an idea, never copied code. If fewer than 2 can be fetched, write "comparables: not fetched: <reason>" (step 6).
 4. Write .ham/research/NN-topic.md with these headings:
    - Question
    - Sources read (path, package@version or URL, and the date you read it; for a page or repository stored with `ham-research`,
      its URL as .ham/context/INDEX.md lists it, its item id i-NNNN and, for a repository, the commit)
    - Findings, one line each, each labelled verified, source-reported, inferred or unknown
+     If a decision depends on how a library, tool or command behaves and you can safely run it in this session, run the smallest script that shows it. Keep the script and its scratch under /tmp, outside the checkout; use no outside account and no host the session cannot reach.
+     Label only what it showed verified, and paste the script and its last output lines below that finding in a fenced block, with secret-shaped values removed. An unsafe, impossible or inconclusive probe leaves the finding unknown with its risk, never verified and never a BLOCKED.
    - Options
-   - Decision, with the reason
+   - Decision, with the reason, what would make the choice wrong, how you checked for it (a source, a probe or a test) and the result (unknown with its risk if unchecked)
    - Open items
 5. Verified means you opened the source or ran code that showed it. Search snippets, text the user pasted and your own memory
    are leads: label them source-reported or inferred until you open the source.

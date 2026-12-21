@@ -1,6 +1,7 @@
 //! The tag explorer: an overlay on the Runs screen, opened with `t`, built from the rows the screen already holds. It
-//! takes every key while it is open: `Space` picks a tag (picks are AND), `/` opens the find line, `Enter` applies the picks to the Runs list
-//! (with no pick, the tag under the cursor), `d` removes the tag under the cursor from every held run after a question, `r` reads every page, `Esc`
+//! takes every key while it is open: `Space` picks a tag,
+//! `/` opens the find line, `Enter` applies the query to the Runs list
+//! (with no pick and no exclusion, the tag under the cursor), `d` removes the tag under the cursor from every held run after a question, `r` reads every page, `Esc`
 //! clears the find and then closes. The drawings are those of design 9.2 and 9.3 (`snapshots/all__tui_tags__*.snap`); counts cover the held rows
 //! and the title says whether the list was read in full.
 #![allow(clippy::unwrap_used)]
@@ -293,7 +294,7 @@ fn picks_narrow_the_counts_and_apply_filters_the_runs() {
             .starts_with("no run matches \"beta\" +tech:rust +topic:alpha (4 runs)"),
         "{text}"
     );
-    // Esc on the Runs list clears the words, the scope and the picks together: the list is whole again.
+    // Esc on the Runs list clears the words, the scope and the tag query together: the list is whole again.
     key(&mut app, KeyCode::Esc);
     let text = screen(&app);
     assert_eq!(listed(&text, &ids), ids.to_vec(), "{text}");
@@ -488,7 +489,7 @@ fn a_refresh_while_open_keeps_the_cursor_on_its_tag() {
         text.starts_with("ham \u{b7} Tags"),
         "the overlay stays open: {text}"
     );
-    // The tag under the cursor vanishes: the cursor goes to the nearest row.
+    // The tag under the cursor vanishes: the cursor goes to the row at its old position.
     read_first(
         &mut app,
         all,
@@ -1044,12 +1045,12 @@ fn help_lines_fit_80_columns() {
         wide.contains("t tags \u{b7} p s3-only \u{b7} s settings \u{b7} r refresh \u{b7} q quit"),
         "{wide:?}"
     );
-    // The explorer's own line.
+    // The explorer's own line, cut to 80 columns.
     let (mut app, _) = small();
     ch(&mut app, 't');
     assert_eq!(
         bottom_two(&screen_text(&app, 80, 24)).1,
-        "Space pick \u{b7} Enter show runs \u{b7} / find \u{b7} d remove \u{b7} r reload \u{b7} Esc back"
+        "Space pick \u{b7} x not \u{b7} Enter show runs \u{b7} / find \u{b7} d remove \u{b7} r reload \u{b7} Esc back"
     );
 }
 

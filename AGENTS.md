@@ -212,6 +212,7 @@ python3 -m unittest discover -s scripts/tests
 ```
 
 Node runs only through `scripts/node.sh`. A check whose program is missing on your machine did not run: say so when you hand the work over.
+- `test_nx10_b796_notice_changelog`, a test of the same kind as `test_shipped_words` and `test_stage_name_reserved` (issue 1443): the public export's prose check on every line of `docs/`, `README.md`, `NOTICE` and `CHANGELOG.md` that names OpenCode; precheck selects no check by the changed files, so it runs on every call.
 
 ## Child DOX Index
 
@@ -219,7 +220,7 @@ Node runs only through `scripts/node.sh`. A check whose program is missing on yo
 | --- | --- |
 | `crates/AGENTS.md` | Rust Cargo workspace members: harness-protocol, harness-core, ham-core, ham, ham-admin, ham-e2e, worker-api, control-api, agentd, dispatcher, delivery, pkgproxy, run-session, message-ledger, research-api |
 | `docs/AGENTS.md` | The documentation set: the user guide (`README.md` and `setup.sh` at the root belong to the same set); `docs/images/` holds the README's architecture picture |
-| `engine/AGENTS.md` | The pins of every third-party engine and plugin (`engine/sources/`: cline, goal-plugin, esbuild, opencode), the Cline patch series and engine profiles; `engine/cline/` is the Cline fork (lock, patches 0001-0018 on cli-v3.0.71); `engine/profiles/` holds `cline.toml`, `fake-acp.toml` and `opencode.toml`; `engine/catalog/` is the static model list `models.json` with its smoke records; `engine/rules/deps/` holds recorded dependency data: the Go approved module list (`go-approved-modules.txt`) and the Maven notes (`jvm.json`); `engine/policy/` holds `image-key.pin` |
+| `engine/AGENTS.md` | The pins of every third-party engine and plugin (`engine/sources/`: cline, goal-plugin, esbuild, opencode), the Cline patch series and engine profiles; `engine/cline/` is the Cline fork (lock, patches 0001-0019 on cli-v3.0.71); `engine/profiles/` holds `cline.toml`, `fake-acp.toml` and `opencode.toml`; `engine/catalog/` is the static model list `models.json` with its smoke records; `engine/rules/deps/` holds recorded dependency data: the Go approved module list (`go-approved-modules.txt`) and the Maven notes (`jvm.json`); `engine/policy/` holds `image-key.pin` |
 | `fixtures/AGENTS.md` | Test data shared across crates, scripts and the CDK app. |
 | `images/AGENTS.md` | Container images and CodeBuild ARM build specs: the Cline fork linux-arm64 binary, the worker image with its native services and pinned tool installers, the delivery image, and the language test container of the build host |
 | `infra/AGENTS.md` | CDK v2 TypeScript app (L1) for the 9 `hamh-direct-*` stacks of stage `direct`; run through `scripts/node.sh` |

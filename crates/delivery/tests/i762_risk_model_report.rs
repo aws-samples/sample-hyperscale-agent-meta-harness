@@ -113,6 +113,7 @@ fn world(policy: &str, change: &str) -> World {
             git: Git::new("git", &home),
             bucket: BUCKET.into(),
             work_root: root.join("scratch"),
+            secret_repair_history: Default::default(),
         },
         p: Packager {
             blobs: MemBlobs::default(),

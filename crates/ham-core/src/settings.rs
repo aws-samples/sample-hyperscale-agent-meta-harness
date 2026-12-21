@@ -95,6 +95,9 @@
 //! The row `run.dox` picks the DOX starter `ham rules init` installs in the skill `lifecycle-delivery`: `off`, `on` (the
 //! default) or `hard`; it is read by `ham rules init` and by `ham lifecycle init` (which copies the shipped lint into a repository only with `hard`)
 //! and rides in no request.
+//! The row `ui.new_run_layout` is how the New run screen of the terminal app opens: `prompt` (the default) shows the
+//! prompt box with one line that names the engine, the model and the target, and Tab shows every field; `form` shows every field at once, as
+//! before. It applies at the next opening of the screen and rides in no request.
 //!
 //! The first nine rows are the keys of v4.02, with the names, types, ranges, environment variables and spellings they always had. The
 //! six after them (`run.goal`, `run.rules`, `run.skills`, `research.enabled`, `ui.notify`, `ui.bell`) and the ones added later (`ui.mascot`,
@@ -103,7 +106,7 @@
 //! exists only together with a reader that consumes it (rule R-consumer): every row here is read by a start of a run, by the terminal
 //! app or, for `run.lifecycle_flow`, by `ham rules init`. The keys of the engine file and the keys that wait for a backend are added with their readers.
 //!
-//! The row `run.check_wait_minutes` (issue 1354, the 73rd, after `run.silence_minutes`) is the minutes a run waits at its last seal for one
+//! The row `run.check_wait_minutes` (issue 1354, the 74th, after `run.silence_minutes`) is the minutes a run waits at its last seal for one
 //! check result from its owner, sent as `checkWaitS` in seconds; unset and 0 hold for none and send no member, and `--check-wait` wins over
 //! it for one run.
 //!
@@ -117,20 +120,30 @@
 //! is one line of the report, `not set` until both are set, and it enforces nothing. They add no member to a request; `crate::risk_decision`
 //! is their one reader.
 //!
-//! The row `run.command_window_minutes` follows the keyboard flags, the 78th: the run's own command window of the stall rule, sent as
+//! The row `run.command_window_minutes` follows the keyboard flags, the 79th: the run's own command window of the stall rule, sent as
 //! `commandWindowS` in seconds; unset sends no member.
 //!
 //! The row `run.test_account` asks, for every run the client starts, for the stage's test-account access; only `true`
 //! reaches a request (the `testAccount` member, protocol 1.90.0), and `--test-account` or `--no-test-account` wins over it for one run.
 //!
-//! The row `run.watch_no_progress_after_minutes` (issue 1350, the 80th) is the threshold of the `no_progress` transitions of a session
+//! The row `run.watch_no_progress_after_minutes` (issue 1350, the 81st) is the threshold of the `no_progress` transitions of a session
 //! watch; it rides in no request.
+//!
+//! The row `api_endpoint_lookup_wait_seconds` (issue 1459, the 83rd row) is a top-level key of the Connection group: the seconds a line command
+//! keeps trying a call that is safe to repeat while every try fails its lookup of the stage address, counted from the first try; 120 by default,
+//! 0 to 3,600, and 0 keeps the five tries of before. The terminal app keeps the five tries whatever the file says. It has no flag and no
+//! environment variable, rides in no request, and `config::api_endpoint_lookup_wait` is its one reader.
+//!
+//! The row `tags.meaning_search` is the switch of the search by meaning in the
+//! tag explorer: on, the explorer reads the owner's tag synonyms when it opens and on `r`, and its find line matches a tag by its synonyms too;
+//! `false` reads none and matches the tag text only. It is on unless the file says `false` and rides in no request (`config::meaning_search_on`
+//! is its one reader).
 //!
 //! The module names no engine: the rows of an engine's settings are not client keys.
 
 use crate::config::{
-    Config, DoxMode, EngineTable, LifecycleFlow, MascotMode, MouseMode, ResearchTable, RiskTable,
-    RunTable, UiTable,
+    Config, DoxMode, EngineTable, LifecycleFlow, MascotMode, MouseMode, NewRunLayout,
+    ResearchTable, RiskTable, RunTable, TagsTable, UiTable,
 };
 use crate::ticket::SameTicket;
 use harness_protocol::direct::ComputeMode;
@@ -223,6 +236,7 @@ pub enum Key {
     RunWaitForStageUpdate,
     RunKeepUploads,
     RunSecretRepair,
+    UiNewRunLayout,
     UiSignedLinks,
     RunRunwayAskHours,
     RunSameTicket,
@@ -239,11 +253,13 @@ pub enum Key {
     RunTestAccount,
     RunWatchNoProgressAfterMinutes,
     RunDox,
+    ApiEndpointLookupWaitSeconds,
+    TagsMeaningSearch,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 81] = [
+    pub const ALL: [Key; 84] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -309,6 +325,7 @@ impl Key {
         Key::RunWaitForStageUpdate,
         Key::RunKeepUploads,
         Key::RunSecretRepair,
+        Key::UiNewRunLayout,
         Key::UiSignedLinks,
         Key::RunRunwayAskHours,
         Key::RunSameTicket,
@@ -325,6 +342,8 @@ impl Key {
         Key::RunTestAccount,
         Key::RunWatchNoProgressAfterMinutes,
         Key::RunDox,
+        Key::ApiEndpointLookupWaitSeconds,
+        Key::TagsMeaningSearch,
     ];
 
     /// The row of this key.
@@ -397,6 +416,9 @@ impl Key {
                 Slot::Flow(&mut cfg.run.get_or_insert_with(RunTable::default).lifecycle_flow)
             }
             Key::RunDox => Slot::Dox(&mut cfg.run.get_or_insert_with(RunTable::default).dox),
+            Key::ApiEndpointLookupWaitSeconds => {
+                Slot::Number(&mut cfg.api_endpoint_lookup_wait_seconds)
+            }
             Key::RunReviewRound => {
                 Slot::Review(&mut cfg.run.get_or_insert_with(RunTable::default).review_round)
             }
@@ -448,6 +470,9 @@ impl Key {
                     .get_or_insert_with(UiTable::default)
                     .keyboard_enhancement,
             ),
+            Key::UiNewRunLayout => {
+                Slot::NewRunLayout(&mut cfg.ui.get_or_insert_with(UiTable::default).new_run_layout)
+            }
             Key::RunMaxRunHours => {
                 Slot::Number(&mut cfg.run.get_or_insert_with(RunTable::default).max_run_hours)
             }
@@ -656,6 +681,12 @@ impl Key {
             Key::RunTestAccount => {
                 Slot::Bool(&mut cfg.run.get_or_insert_with(RunTable::default).test_account)
             }
+            Key::TagsMeaningSearch => Slot::Bool(
+                &mut cfg
+                    .tags
+                    .get_or_insert_with(TagsTable::default)
+                    .meaning_search,
+            ),
         }
     }
 }
@@ -669,6 +700,8 @@ pub(crate) enum Slot<'a> {
     Number(&'a mut Option<u32>),
     Mouse(&'a mut Option<MouseMode>),
     Mascot(&'a mut Option<MascotMode>),
+    /// Issue 520: how the New run screen opens.
+    NewRunLayout(&'a mut Option<NewRunLayout>),
     Flow(&'a mut Option<LifecycleFlow>),
     Dox(&'a mut Option<DoxMode>),
     Review(&'a mut Option<ReviewMode>),
@@ -686,6 +719,7 @@ impl Slot<'_> {
             Slot::Minutes(s) | Slot::Number(s) => s.is_some(),
             Slot::Mouse(s) => s.is_some(),
             Slot::Mascot(s) => s.is_some(),
+            Slot::NewRunLayout(s) => s.is_some(),
             Slot::Flow(s) => s.is_some(),
             Slot::Dox(s) => s.is_some(),
             Slot::Review(s) => s.is_some(),
@@ -702,6 +736,7 @@ impl Slot<'_> {
             Slot::Minutes(s) | Slot::Number(s) => *s = None,
             Slot::Mouse(s) => *s = None,
             Slot::Mascot(s) => *s = None,
+            Slot::NewRunLayout(s) => *s = None,
             Slot::Flow(s) => *s = None,
             Slot::Dox(s) => *s = None,
             Slot::Review(s) => *s = None,
@@ -719,6 +754,7 @@ impl Slot<'_> {
             Slot::Minutes(s) | Slot::Number(s) => s.map(|m| m.to_string()),
             Slot::Mouse(s) => s.map(|m| m.word().to_string()),
             Slot::Mascot(s) => s.map(|m| m.word().to_string()),
+            Slot::NewRunLayout(s) => s.map(|m| m.word().to_string()),
             Slot::Flow(s) => s.map(|m| m.word().to_string()),
             Slot::Dox(s) => s.map(|m| m.word().to_string()),
             Slot::Review(s) => s.map(|m| m.word().to_string()),
@@ -751,6 +787,8 @@ pub enum Kind {
     Mouse,
     /// One of the words `auto`, `ascii` and `off`.
     Mascot,
+    /// One of the words `prompt` and `form`: how the New run screen opens.
+    NewRunLayout,
     /// One of the words `auto`, `full` and `quick`: the text of the lifecycle contract that `ham rules init` installs.
     Flow,
     /// One of the words `off`, `on` and `hard`: the DOX starter that `ham rules init` installs in the skill `lifecycle-delivery`.
@@ -784,6 +822,7 @@ impl Kind {
             Kind::Bool => "bool",
             Kind::Mouse => "mouse",
             Kind::Mascot => "mascot",
+            Kind::NewRunLayout => "new-run-layout",
             Kind::Flow => "flow",
             Kind::Dox => "dox",
             Kind::Review => "review",
@@ -830,6 +869,7 @@ impl Kind {
             Kind::Bool => "true or false".into(),
             Kind::Mouse => "true, false or \"auto\"".into(),
             Kind::Mascot => "auto, ascii or off".into(),
+            Kind::NewRunLayout => "prompt or form".into(),
             Kind::Flow => "auto, full or quick".into(),
             Kind::Dox => "off, on or hard".into(),
             Kind::Review => "auto or off".into(),
@@ -1010,7 +1050,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 81] = [
+pub static ROWS: [Row; 84] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1100,7 +1140,7 @@ pub static ROWS: [Row; 81] = [
             "default_model",
             Kind::Model,
             "Model",
-            "The model a run uses when you name none. Stored as the full model id.",
+            "The model a run uses when you name none. Stored as the full model id; latest is stored as typed and names the default model of the run's engine.",
         )
     },
     Row {
@@ -1148,7 +1188,7 @@ pub static ROWS: [Row; 81] = [
             "report_tests",
             Kind::Bool,
             "Test report",
-            "Whether a run makes the clean-checkout test report. Only off is sent.",
+            "Whether a run makes the clean-checkout test report: both legs, the report of the delivered head and the base leg on the base commit. Only off is sent.",
         )
     },
     Row {
@@ -2081,7 +2121,22 @@ pub static ROWS: [Row; 81] = [
             "run.secret_repair",
             Kind::Bool,
             "Secret repair",
-            "On, when the delivery check refuses a run only because its secret scan flagged places in the commits, the harness starts one more session of the same run. Its first prompt names each place by rule, file, line and commit, never what the scan matched. After it the harness delivers the final tree as one new commit, scanned again: a credential still in the tree keeps the delivery refused, and the run's snapshot keeps the work. Off, such a run ends blocked at once. ham continue on such a run delivers the same way.",
+            "On, when the delivery check refuses a run only because its secret scan flagged places in the commits, the harness starts one more session of the same run. Its first prompt names each place by rule, file, line and commit, never what the scan matched. After it the harness replaces each flagged string in the earlier commits and delivers the run's commits in order, scanned again, or, when it cannot, the final tree as one new commit, scanned again: a credential still in the tree keeps the delivery refused, and the run's snapshot keeps the work. Off, such a run ends blocked at once. ham continue on such a run delivers the same way.",
+        )
+    },
+    Row {
+        // The client holds the default (`config::NewRunLayout::default()`, `prompt`), as `run.compute` does for its words.
+        default_text: "prompt",
+        applies: Applies::NextComposer,
+        since: 1,
+        group: Group::Interface,
+        ..row(
+            Key::UiNewRunLayout,
+            ("ui", "new_run_layout"),
+            "ui.new_run_layout",
+            Kind::NewRunLayout,
+            "New run layout",
+            "How the New run screen opens: prompt shows the prompt with one line that names the engine, the model and the target (Tab shows every field); form shows every field at once, as before.",
         )
     },
     Row {
@@ -2363,10 +2418,47 @@ pub static ROWS: [Row; 81] = [
             "Which DOX starter `ham rules init` installs in the skill lifecycle-delivery, the text the harness writes as the root AGENTS.md of a run's repository before the first prompt: on (the DOX framework and the tree of AGENTS.md files the engine keeps, as before), off (a starter whose first line is DOX off: no root file, no child docs) or hard (on, and the root names the shipped lint scripts/dox_lint.py under Verification, which the engine copies into the repository and runs as its docs gate; the self-check reports its result). The harness adds no check. Run `ham rules init` after you change it; a starter you edited is kept.",
         )
     },
+    Row {
+        // Issue 1459: the client holds the default (`config::DEFAULT_LOOKUP_WAIT_S`); the line commands read it (`config::api_endpoint_lookup_wait`)
+        // and it adds no member to a request.
+        file_alias: Some("api_endpoint_lookup_wait_seconds"),
+        default: DefaultValue::Number(crate::config::DEFAULT_LOOKUP_WAIT_S),
+        default_text: "120 seconds",
+        applies: Applies::Restart,
+        since: 1,
+        group: Group::Connection,
+        ..row(
+            Key::ApiEndpointLookupWaitSeconds,
+            ("", "apiEndpointLookupWaitSeconds"),
+            "api_endpoint_lookup_wait_seconds",
+            Kind::Number {
+                min: 0,
+                max: crate::config::MAX_LOOKUP_WAIT_S,
+                unit: "seconds",
+            },
+            "Address lookup wait",
+            "Seconds a command keeps trying a call while the stage address does not resolve, counted from the first try. The default 120 covers a measured miss of up to about 85 seconds (issue 1459). 0 keeps the five tries of before; the terminal app keeps them always.",
+        )
+    },
+    Row {
+        default: DefaultValue::Bool(true),
+        default_text: "on",
+        applies: Applies::Now,
+        since: 1,
+        group: Group::Interface,
+        ..row(
+            Key::TagsMeaningSearch,
+            ("tags", "meaning_search"),
+            "tags.meaning_search",
+            Kind::Bool,
+            "Tags by meaning",
+            "On, the tag explorer (t on the Runs screen) reads the four synonyms the stage keeps for each of your tags when it opens and when you press r, and its find line also accepts a tag when each word you type occurs in the tag or in one of its synonyms; the note names the synonym that matched. false reads no synonym and the find line matches the tag text only. A stage that keeps no synonyms yet answers with none, and the find line then matches the tag text only.",
+        )
+    },
 ];
 
 /// The tables of the file, in registry order.
-pub const TABLES: [&str; 5] = ["run", "research", "ui", "engine", "risk"];
+pub const TABLES: [&str; 6] = ["run", "research", "ui", "engine", "risk", "tags"];
 
 /// The table of a key name used by the reader's hints: `Some("run")` for `goal`.
 pub fn table_of_key(name: &str) -> Option<&'static str> {

@@ -212,6 +212,7 @@ fn composer(preview: bool) -> App {
         },
     );
     told(&mut app, preview);
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(app.screen(), Screen::Composer);
     app

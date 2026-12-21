@@ -531,6 +531,7 @@ fn screens() -> Vec<(&'static str, App, String)> {
 
     // The composer with the longest message it shows: three lines under the Submit line.
     let mut message = new_app();
+    crate::formfx::form_layout(&mut message);
     message.handle_key(key(KeyCode::Char('n')));
     message.say(&"m".repeat(240));
     out.push(("new run with a message", message, "ham · New run".into()));

@@ -159,11 +159,11 @@ async fn b860_kept_later_looks_do_not_open_the_engines_objects() {
     );
 }
 
-/// Ruling 23 (d) of the lead: git's check of a kept pack at a worker's start reads the pack on the worker's own disk and nothing
-/// in the engine's store on the session's storage. After 200 loose commits of the run and a keep, a worker that starts on the
-/// kept pack opens no more files of the engine's object store than a worker that starts on a private repository of the same looks
-/// that holds no kept pack. A check that is given the repository's own objects compares every object of the pack with the
-/// engine's copy of it, and fails here.
+/// Ruling 23 (d) of the lead: the check of a kept pack at a worker's start reads the pack on the worker's own disk and nothing
+/// in the engine's store on the session's storage. After 200 loose commits of the run and a
+/// keep, a worker that starts on the kept pack opens no more files of the engine's object store than a worker that starts on a
+/// private repository of the same looks that holds no kept pack. A check that compared every object of the pack with the
+/// engine's copy of it would fail here.
 #[tokio::test]
 async fn b860_kept_a_start_on_a_kept_pack_opens_no_more_of_the_engines_store() {
     let l = lab("b860-kept-start-opens");
@@ -2201,7 +2201,7 @@ async fn b936_a_head_in_a_pack_only_turns_the_form_off_and_a_later_loose_head_is
 /// Test 6 of the build brief: the marker of a pack by the form and what a worker that starts does with it. The first
 /// line reads `agentd kept bundle <head>`; by the rule of a worker of releases 5.28 to 5.31 (strip `agentd kept `, then ask for
 /// an object id) what is left is no object id, so such a worker removes the pack. A worker of this build adopts the pack at
-/// open after git's check of it, and removes one with wrong bytes. The form's folder is emptied at open, at the first step of
+/// open after the check of its checksums, and removes one with wrong bytes. The form's folder is emptied at open, at the first step of
 /// the next look and at the first step of the copy of the end, also of a `tmp_pack_*` that a cut indexing left.
 #[tokio::test]
 async fn b936_a_pack_by_the_form_is_adopted_at_open_and_the_forms_folder_is_emptied() {
@@ -2236,7 +2236,7 @@ async fn b936_a_pack_by_the_form_is_adopted_at_open_and_the_forms_folder_is_empt
         .unwrap();
     };
 
-    // A worker that starts: the form's folder is emptied, and the pack is adopted after git's check.
+    // A worker that starts: the form's folder is emptied, and the pack is adopted after the check of its checksums.
     drop(copies);
     left("tmp_pack_left_at_open");
     let mut copies = thin(&l, "data").await;

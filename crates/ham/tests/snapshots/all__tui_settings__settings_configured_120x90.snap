@@ -44,10 +44,12 @@ ham · Settings · config.toml
    Mascot motion        on                                                                       default  now
    Copy limit           64 KiB                                                                   default  restart
    Update notice        on                                                                       default  now
+   New run layout       prompt                                                                   default  next composer
    Signed links         on                                                                       default  now
    Gate cases           none                                                                     default  now
    Gate agreement       none                                                                     default  now
    Keyboard flags       on                                                                       default  restart
+   Tags by meaning      on                                                                       default  now
  Paths
    Default repository   none                                                                     default  next composer
    Download folder      current folder                                                           default  restart
@@ -88,7 +90,5 @@ ham · Settings · config.toml
    Secret repair        on                                                                       default  next run
    Allowed models       none                                                                     default  next run
    Workflow files       off                                                                      default  next run
-   Silence limit        the stage's value                                                        default  next run
-   Command window       the stage's value                                                        default  next run
 
 Enter change · u use the default · e edit the file · Esc back · q quit

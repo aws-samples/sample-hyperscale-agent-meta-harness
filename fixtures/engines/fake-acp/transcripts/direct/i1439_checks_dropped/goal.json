@@ -1,0 +1,22 @@
+{
+  "transcripts": "writes_files",
+  "swallow_after_cancel": 3,
+  "first": {
+    "edit_first": true,
+    "edit": {
+      "path": ".ham/lifecycle/GOAL.md",
+      "text": "# Goal card\n\nSPECIFIC: add percent_change to src/calc.py with tests.\nMEASURABLE: the goal is met when every check passes.\n1. `python -m pytest -q` -> exit 0\n2. `python -m pyflakes src` -> exit 0\nVERIFY: run every check last.\n"
+    },
+    "tool_gap_ms": 300,
+    "tools": [
+      {"title": "read_files: src/calc.py", "kind": "read"},
+      {"title": "spawn_agent: Review the change and report what is wrong", "kind": "think", "open": true}
+    ],
+    "hold_ms": 60000,
+    "iterations": 3
+  },
+  "rounds": [
+    {"text": "I ran the checks of the goal card.", "tools": [{"title": "run_commands: python -m pytest -q", "kind": "execute"}], "iterations": 3},
+    {"text": "Goal marked complete.", "complete": "both checks of the goal card pass", "iterations": 2}
+  ]
+}

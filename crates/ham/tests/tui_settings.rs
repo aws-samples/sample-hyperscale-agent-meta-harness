@@ -194,10 +194,10 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
 }
 
 /// The height of the window that holds the whole list of the Settings screen: the registry rows, the 7 of the Cline engine, six group
-/// headings and the locked line, and the title, a blank line and the key line (it was 47 with 32 rows, 51 with 36, 56 with 41, 57 with 42 and 58 with 43, 59 with 44, 60 with 45, 61 with 46, 62 with 47, 82 with 67 and 83 with 68 and the 5 of the engine; 85 with 69 and the 6 of the engine; 86 with 70 and the 6 of the engine; 87 with 71 and the 6 of the engine; 88 with 72 and the 6 of the engine; 89 with 73 and the 6 of the engine; 90 with 74 and the 6 of the engine; 91 with 75 and the 6 of the engine, or with 74 and the 7 of the engine; 92 with 75 and the 7 of the engine, or with 76 and the 6 of the engine; 94 with 77 and the 7 of the engine; 95 with 78 and the 7 of the engine; 96 with 79 and the 7 of the engine; 97 with 80 and the 7 of the engine; 98 with 81 and the 7 of the engine: each
+/// headings and the locked line, and the title, a blank line and the key line (it was 47 with 32 rows, 51 with 36, 56 with 41, 57 with 42 and 58 with 43, 59 with 44, 60 with 45, 61 with 46, 62 with 47, 82 with 67 and 83 with 68 and the 5 of the engine; 85 with 69 and the 6 of the engine; 86 with 70 and the 6 of the engine; 87 with 71 and the 6 of the engine; 88 with 72 and the 6 of the engine; 89 with 73 and the 6 of the engine; 90 with 74 and the 6 of the engine; 91 with 75 and the 6 of the engine, or with 74 and the 7 of the engine; 92 with 75 and the 7 of the engine, or with 76 and the 6 of the engine; 94 with 77 and the 7 of the engine; 95 with 78 and the 7 of the engine; 96 with 79 and the 7 of the engine; 97 with 80 and the 7 of the engine; 98 with 81 and the 7 of the engine; 99 with 82 and the 7 of the engine; 100 with 83 and the 7 of the engine; 101 with 84 and the 7 of the engine: each
 /// setting adds one line).
 // Added one row, the delivery note one, reading a stopped session's storage back one, the update notice. Added one row, the earlier records. Added one row, the prompt as the goal, and one more, prompt help.
-const WHOLE_LIST_ROWS: u16 = 98;
+const WHOLE_LIST_ROWS: u16 = 101;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -269,7 +269,7 @@ fn rows_are_generated_from_the_registry_and_the_locked_line_names_the_seven_clas
         ],
         "{text}"
     );
-    assert_eq!(ROWS.len(), 81);
+    assert_eq!(ROWS.len(), 84);
     // The groups of the registry head the rows.
     for g in ["Run", "Interface", "Paths", "Run limits", "Connection"] {
         assert!(
@@ -1862,4 +1862,31 @@ fn b1039_an_e_typed_alone_on_a_row_starts_the_editor_at_the_bound() {
             argv: vec!["config".into(), "edit".into()]
         }]
     );
+}
+
+// Issue 520: Enter on the New run layout row cycles prompt, form, prompt (the first write adds the `[ui]` table, so it asks for a second Enter),
+// and a write reaches the running app for its next composer.
+#[test]
+fn i520_enter_on_the_new_run_layout_row_cycles_its_two_words_and_tells_the_app() {
+    let w = World::new("i520-cycle", Some(OWNER));
+    let (mut app, mut clock) = open(&w);
+    assert_eq!(app.new_run_layout(), ham_core::config::NewRunLayout::Prompt);
+    goto(&mut app, &mut clock, "New run layout");
+    assert!(
+        step(&mut app, &mut clock, KeyCode::Enter).is_empty(),
+        "the first table of the file asks for a second Enter"
+    );
+    let effects = step(&mut app, &mut clock, KeyCode::Enter);
+    assert_eq!(effects, vec![set(Key::UiNewRunLayout, "form")]);
+    feed(&mut app, &w, effects);
+    assert!(
+        w.read().contains("new_run_layout = \"form\""),
+        "{}",
+        w.read()
+    );
+    assert_eq!(app.new_run_layout(), ham_core::config::NewRunLayout::Form);
+    let effects = step(&mut app, &mut clock, KeyCode::Enter);
+    assert_eq!(effects, vec![set(Key::UiNewRunLayout, "prompt")]);
+    feed(&mut app, &w, effects);
+    assert_eq!(app.new_run_layout(), ham_core::config::NewRunLayout::Prompt);
 }

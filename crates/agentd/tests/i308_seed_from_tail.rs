@@ -115,6 +115,7 @@ impl EventSink for Plane {
             Ok(EventsBatchResponse {
                 accepted: u32::try_from(batch.events.len()).unwrap(),
                 pending: vec![],
+                reminted: Default::default(),
             })
         })
     }

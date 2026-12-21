@@ -241,7 +241,13 @@ impl EventSink for ScriptedSink {
     ) -> BoxFuture<'a, Result<EventsBatchResponse, String>> {
         let pending = self.first.lock().unwrap().take().unwrap_or_default();
         let accepted = batch.events.len() as u32;
-        Box::pin(async move { Ok(EventsBatchResponse { accepted, pending }) })
+        Box::pin(async move {
+            Ok(EventsBatchResponse {
+                accepted,
+                pending,
+                reminted: Default::default(),
+            })
+        })
     }
     fn heartbeat<'a>(&'a self, _req: HeartbeatRequest) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async { Ok(()) })

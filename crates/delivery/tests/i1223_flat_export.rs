@@ -89,6 +89,7 @@ fn validator(root: &Path, pass_only: Option<String>) -> Validator<MemBlobs, Reco
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        secret_repair_history: Default::default(),
     }
 }
 

@@ -359,6 +359,7 @@ async fn each_event_parses_its_request_and_answers_json() {
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: t.path().join("w"),
+        secret_repair_history: Default::default(),
     };
     let out = validator_event(
         &v,

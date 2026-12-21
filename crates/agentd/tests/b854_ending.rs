@@ -92,6 +92,7 @@ impl EventSink for Sink {
             Ok(EventsBatchResponse {
                 accepted: u32::try_from(n).unwrap(),
                 pending: Vec::new(),
+                reminted: Default::default(),
             })
         })
     }

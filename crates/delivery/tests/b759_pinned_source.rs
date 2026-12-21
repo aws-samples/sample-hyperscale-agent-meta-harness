@@ -45,6 +45,7 @@ fn world() -> World {
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        secret_repair_history: Default::default(),
     };
     World {
         _tmp: tmp,
@@ -307,6 +308,7 @@ async fn b759_a_client_that_cannot_read_a_version_is_unavailable_and_never_reads
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: w.root.join("scratch-nv"),
+        secret_repair_history: Default::default(),
     };
     let e = v.validate(&req).await.unwrap_err();
     assert!(matches!(e, DeliveryError::Unavailable(_)), "{e:?}");

@@ -125,6 +125,7 @@ fn i524g_slash_engine_codex_changes_nothing_and_says_not_available_yet() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(shown.contains(NOT_YET), "{shown}");
+    crate::formfx::form_layout(&mut app);
     chat_support::send(&mut app, &mut clock, "/new");
     assert_eq!(app.screen(), Screen::Composer);
     let composer = chat_support::screen(&app);

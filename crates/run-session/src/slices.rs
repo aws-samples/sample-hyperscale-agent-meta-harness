@@ -167,9 +167,15 @@ pub fn start_failure(failure: Option<&crate::ops::StatesFailure>) -> &'static st
     if reason.contains(LAUNCH_FAILED_WORDS) || NO_CAPACITY_WORDS.iter().any(|w| reason.contains(w))
     {
         START_NO_CAPACITY
-    } else if ["(429)", "throttl", "toomanyrequests", "rate exceeded"]
-        .iter()
-        .any(|w| reason.contains(w))
+    } else if [
+        "(429)",
+        "(http 429)",
+        "throttl",
+        "toomanyrequests",
+        "rate exceeded",
+    ]
+    .iter()
+    .any(|w| reason.contains(w))
     {
         START_THROTTLED
     } else {
@@ -1037,7 +1043,7 @@ where
     )
 }
 
-/// Review of issue 1402 (finding 1, the lead's ruling 1(a)): the words of the refusal when the start of slice `n` was refused before any
+/// Issue 1402: the words of the refusal when the start of slice `n` was refused before any
 /// invoke: the failure is `RunSessionInvalid` (an input that can never work: a refusal of `start-session` itself, or a runtime that
 /// answered 4xx) and no record says that the slice's session was invoked (its Turn item, if any, has no `invokedAt`). The same start
 /// would be refused the same way, so it is a refused start like the compute refusal of issue 1206 and the run ends at once. One start is
@@ -1275,7 +1281,7 @@ where
             .unwrap_or(now),
     };
     let elapsed_s = now.saturating_sub(started_ms) / 1000;
-    // Review of issue 1402 (the lead's ruling 1(b)): a slice that never ran (no record says its session was invoked) or could not restore
+    // Issue 1402: a slice that never ran (no record says its session was invoked) or could not restore
     // the work is followed by a new session only after a pause, which grows with each such slice in a row ([`next_pause_s`] of the pause
     // the slice before set); a slice whose session was invoked and that restored the work sets none. The pause is spent before the next
     // slice starts, so it counts against the run's time: the next slice is planned as if it had passed.

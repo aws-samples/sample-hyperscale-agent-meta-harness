@@ -27,6 +27,7 @@ impl EventSink for Sink {
             Ok(EventsBatchResponse {
                 accepted: n,
                 pending: vec![],
+                reminted: Default::default(),
             })
         })
     }
@@ -112,6 +113,7 @@ impl EventSink for CancelSink {
             Ok(EventsBatchResponse {
                 accepted: 0,
                 pending: vec![harness_protocol::api::internal::PendingControl::Cancel],
+                reminted: Default::default(),
             })
         })
     }

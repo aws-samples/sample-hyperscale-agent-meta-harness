@@ -132,6 +132,13 @@ pub enum Effect {
     ReadStageModels {
         backend: String,
     },
+    /// Issue 518: `GET /v1/direct/models` for a start line typed with `--model latest` while `HAMH_MODEL` or `default_model` is set (the app
+    /// read no stage defaults at start then), of `backend` when the form picks one of several, else of the client's own target; within the
+    /// deadline of a read the person asked for. The answer is [`Msg::LatestModels`] with the same `id`.
+    ReadLatestModels {
+        id: u64,
+        backend: Option<String>,
+    },
     /// Issue 1283: `GET /v1/limits` of the backend the app is aimed at. The event loop reads it beside each read of the Runs list it makes
     /// (`LoadRuns`, `RefreshRuns`), at most once per [`LIMITS_EVERY_S`] seconds (`limits_due` in `mod.rs`), so no key and no tick sends
     /// more than it sent; this effect asks for one read at once. The answer is [`Msg::Limits`].
@@ -260,6 +267,11 @@ pub enum Effect {
         origin: TagsOrigin,
         batches: Vec<TagEditRequest>,
     },
+    /// Issue 569: the tag explorer opened or `r` reloaded it: every page of the caller's tag synonyms (`GET /v1/tags/synonyms`), from every
+    /// backend the client holds (review finding 1; one backend: that one). `load` numbers the read, so an older one that lands late is dropped. The answer is [`Msg::TagSynonyms`] or [`Msg::TagSynonymsPartial`].
+    LoadTagSynonyms {
+        load: u64,
+    },
     /// A question the screen had not shown yet: one terminal bell.
     Bell,
     /// A run began to wait for the user while the window is not focused and the option is on: one terminal notification (OSC 9). The
@@ -333,6 +345,11 @@ pub enum Msg {
         backend: String,
         result: Result<ham_core::models::ModelList, String>,
     },
+    /// The answer to [`Effect::ReadLatestModels`]: the stage's list for the typed `--model latest` of read `id`, or why it could not be read.
+    LatestModels {
+        id: u64,
+        result: Result<ham_core::models::ModelList, String>,
+    },
     Started(Result<StartRunResponse, String>),
     /// The answer to [`Effect::PromptHelp`]. It acts only on the ask that is up and shows no suggestion yet.
     PromptHelp {
@@ -392,6 +409,19 @@ pub enum Msg {
     TagsEdited {
         origin: TagsOrigin,
         results: Vec<Result<TagEditResponse, String>>,
+    },
+    /// The answer to [`Effect::LoadTagSynonyms`]: every tag with its synonyms, or why they could not be read.
+    TagSynonyms {
+        load: u64,
+        result: Result<Vec<(String, Vec<String>)>, crate::api::SynonymsFailure>,
+    },
+    /// Issue 569, review finding 1: the answer to [`Effect::LoadTagSynonyms`] when some backends served synonyms and some did not: the
+    /// merged synonyms of those that did, and why the others gave none (`SynonymsFailure::Partial`, shown on the note while the find line holds
+    /// text).
+    TagSynonymsPartial {
+        load: u64,
+        entries: Vec<(String, Vec<String>)>,
+        partial: crate::api::SynonymsFailure,
     },
     /// The answer to [`Effect::Copy`]: the notice that names the path used, or why nothing was copied.
     Copied(Result<String, String>),
@@ -627,6 +657,21 @@ const RUNS_REFRESH_TICKS: u8 = 5;
 /// seconds of the stage's answer (and of the 5 s read of the list).
 pub const LIMITS_EVERY_S: u64 = 30;
 
+/// Issue 518: what the New run form says while it reads the stage's default for a typed `--model latest`, after `--model latest: `.
+pub const LATEST_READING: &str = "reading the stage's default model; Submit waits for it";
+
+/// Issue 518: the read of the stage's defaults that a typed `--model latest` is waiting for ([`Effect::ReadLatestModels`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LatestWait {
+    /// The id of the read; an answer with another id is an earlier line's and is dropped.
+    id: u64,
+    /// `latest` as it was typed, for the words of a refusal.
+    typed: String,
+    /// The backend of several whose list the form is reading already ([`Effect::ReadStageModels`]): the line waits for that answer
+    /// ([`Msg::StageModels`]) and sends no read of its own. `None`: the line's own [`Effect::ReadLatestModels`] answers it.
+    backend: Option<String>,
+}
+
 /// The list ids and box numbers of the hit map (the screens number their own).
 pub(crate) const RUNS_LIST: ListId = ListId(0);
 pub(crate) const MODEL_LIST: ListId = ListId(1);
@@ -670,6 +715,16 @@ pub struct Composer {
     pub sharing: Option<SharingAsk>,
     /// The ask of the helper while it waits for the answer or for Enter, `s` or Esc. Keys go to it alone.
     pub help: Option<HelpAsk>,
+    /// Which view of the screen shows: the prompt with one summary line, or the whole form.
+    pub view: ComposerView,
+}
+
+/// The two views of the New run screen. `Prompt` shows the prompt box, one line that names the engine, the model and the target,
+/// and Submit; `Form` shows every field. Tab goes from the prompt view to the form; nothing goes back but a new opening of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComposerView {
+    Prompt,
+    Form,
 }
 
 /// The engine of the composer's run.
@@ -696,7 +751,8 @@ impl EnginePick {
 pub enum PickSource {
     /// The user's default: where it came from (`HAMH_MODEL`, the config file, the built-in default).
     Default(ModelSource),
-    /// Picked with the arrow keys in this composer.
+    /// Picked by hand in this composer: a key on the Model field (the arrows, Home, End, Enter) or a click on a row, the row already
+    /// picked too, or a model named on a typed start line.
     Here,
 }
 
@@ -940,6 +996,8 @@ pub struct App {
     env_look: super::mascot::Look,
     /// The smoke under the mascot's feet moves, in the title band and in the empty Runs table (`ui.mascot_motion`, on unless the file says `false`).
     mascot_motion: bool,
+    /// How the New run screen opens: the prompt view unless the file says `form`.
+    new_run_layout: ham_core::config::NewRunLayout,
     /// The most bytes one copy to the clipboard carries (`ui.copy_limit_kib`, 64 KiB unless the file says otherwise).
     copy_limit: usize,
     /// The ticks of the timer counted while the mascot is on the screen and moves: the frame of the smoke follows from it
@@ -993,6 +1051,18 @@ pub struct App {
     /// The backend the composer started on when the backends were attached (`--backend` or `default_backend`): the one whose list the
     /// start-up read laid ([`Self::set_stage_models`]), so the form keeps those defaults while that backend's own read is out or failed.
     start_backend: Option<String>,
+    /// Issue 518: the read of the stage's defaults that a typed `--model latest` waits for, while it is out; Submit sends nothing meanwhile.
+    latest_wait: Option<LatestWait>,
+    /// Issue 518: the id of the last such read.
+    latest_next: u64,
+    /// Issue 518: why the typed `--model latest` of this opening names no model this build can start (the shell refuses such a start): Submit
+    /// refuses with it until a model is picked by hand.
+    latest_refused: Option<String>,
+    /// Issue 518: the app has a stage to read: every start of the app lays its read of the stage's defaults with [`App::set_stage_models`],
+    /// which turns this on. With it on and no stage default held (the start read none because `HAMH_MODEL` or `default_model` chooses the
+    /// model), a typed `--model latest` reads the stage's defaults once for its line ([`Effect::ReadLatestModels`]); off, the form resolves
+    /// with what it holds.
+    reads_stage_for_latest: bool,
     /// Issue 1283: the caller's runs whose current session holds a throttled retry, from the newest answer of `GET /v1/limits`; empty before the
     /// first answer, after one with none and after a read that failed.
     pub(crate) throttled: Vec<harness_protocol::limits::ThrottledRun>,
@@ -1223,6 +1293,7 @@ impl App {
             head: Head::default(),
             env_look: super::mascot::Look::Blocks,
             mascot_motion: true,
+            new_run_layout: ham_core::config::NewRunLayout::default(),
             copy_limit: copy::COPY_LIMIT,
             mascot_ticks: 0,
             focused: true,
@@ -1248,6 +1319,10 @@ impl App {
             declared: Vec::new(),
             backend_lists: HashMap::new(),
             start_backend: None,
+            latest_wait: None,
+            latest_next: 0,
+            latest_refused: None,
+            reads_stage_for_latest: false,
             throttled: Vec::new(),
             session_throttled: None,
             runs_notice: None,
@@ -1858,6 +1933,11 @@ impl App {
                     BOX_SUBMIT => return self.submit(),
                     _ => return vec![],
                 };
+                // Issue 520: in the prompt view the focus is the Prompt or Submit; a press that moves it to another field (the summary line
+                // names the Target) shows the form.
+                if field != Field::Prompt {
+                    self.composer.view = ComposerView::Form;
+                }
                 self.composer.focus = field;
             }
             // The search bar owns every key while it is open.
@@ -1889,10 +1969,11 @@ impl App {
                 .get(index)
                 .is_some_and(|m| m.selectable());
             if selectable {
+                // Issue 518: a click on a row is a pick by hand, the row already picked too: the pick is the user's (a later repick of the
+                // defaults leaves it), and a typed latest no longer holds Submit.
+                self.drop_typed_latest();
                 let p = &mut self.composer.direct;
-                if p.index != index {
-                    p.source = PickSource::Here;
-                }
+                p.source = PickSource::Here;
                 p.index = index;
                 p.saved = None;
                 p.fallback = false;
@@ -2010,6 +2091,25 @@ impl App {
         };
         self.backend_pick = Some(choices[next].0.clone());
         self.composer.error = None;
+        self.drop_typed_latest();
+    }
+
+    /// Issue 518: a model was picked by hand (a key, Enter or a click on the Model list, the row on screen too), or the Engine or Backend box
+    /// was moved by hand, after a typed `--model latest`: the form follows the person from then on. The line's refusal and its wait for the
+    /// stage's defaults, worked out for the form the line was typed into, go (an answer still out is dropped), so Submit starts at once. The
+    /// lines they put on the form go with them (a click is no key, and only a key clears the notice): the wait's notice, the refusal's
+    /// notice and Submit's error that asks for a pick, each only while the form still shows it.
+    fn drop_typed_latest(&mut self) {
+        let c = &mut self.composer;
+        if let Some(wait) = self.latest_wait.take() {
+            let reading = format!("--model {}: {LATEST_READING}", wait.typed);
+            c.notice = c.notice.take().filter(|n| *n != reading);
+        }
+        if let Some(why) = self.latest_refused.take() {
+            let ask = format!("{why}; pick a model on the Model field");
+            c.notice = c.notice.take().filter(|n| *n != why);
+            c.error = c.error.take().filter(|e| *e != ask);
+        }
     }
 
     /// Issue 1271: the form's models follow the backend its Backend box picks. A list already held is applied at once; a backend with none, or
@@ -2114,6 +2214,11 @@ impl App {
         result: Result<ham_core::models::ModelList, String>,
     ) {
         use super::backend_models::BackendList;
+        // Issue 518: a typed `--model latest` that waits for this backend's list (`LatestWait::backend`) takes this answer, after the list is laid.
+        let wait = self
+            .latest_wait
+            .take_if(|w| w.backend.as_deref() == Some(backend.as_str()));
+        let answer = wait.as_ref().map(|_| result.clone());
         let list = match result {
             Ok(list) => BackendList::Read(list),
             Err(why) => BackendList::Failed(sanitize_line(&why)),
@@ -2121,6 +2226,9 @@ impl App {
         self.backend_lists.insert(backend.clone(), list);
         if self.backend_picked().as_deref() == Some(backend.as_str()) {
             self.apply_backend_list();
+        }
+        if let (Some(wait), Some(answer)) = (wait, answer) {
+            self.latest_answer(&wait, answer.as_ref());
         }
     }
 
@@ -2145,6 +2253,12 @@ impl App {
     /// takes effect at the next Ctrl-S; an ask that is up stays.
     pub fn set_prompt_help(&mut self, on: bool) {
         self.prompt_help = on;
+    }
+
+    /// Search by meaning in the tag explorer: whether the explorer reads the caller's tag synonyms when it
+    /// opens and on `r`. Off, it reads none and its find line matches the tag text only; the synonyms it held are dropped at once.
+    pub fn set_meaning_search(&mut self, on: bool) {
+        self.tags_set_meaning_search(on);
     }
 
     /// The ham mascot (`ui.mascot`, `HAMH_NO_MASCOT`): whether the title band may be drawn (on a terminal more than 30 rows tall and at least 72
@@ -2199,6 +2313,31 @@ impl App {
     pub fn set_mascot_motion(&mut self, on: bool) {
         self.mascot_motion = on;
         self.mascot_ticks = 0;
+    }
+
+    /// How the New run screen opens. It applies at the next opening of the screen.
+    pub fn set_new_run_layout(&mut self, layout: ham_core::config::NewRunLayout) {
+        self.new_run_layout = layout;
+    }
+
+    /// The opening layout of the New run screen in force.
+    pub fn new_run_layout(&self) -> ham_core::config::NewRunLayout {
+        self.new_run_layout
+    }
+
+    /// The New run screen's state: its fields, its focus and its view.
+    pub fn composer(&self) -> &Composer {
+        &self.composer
+    }
+
+    /// The backend the New run screen's start goes to, when the client holds two or more and one is picked.
+    pub fn composer_backend(&self) -> Option<String> {
+        self.backend_picked()
+    }
+
+    /// Opens the New run screen filled from a start line, as a start line typed in the chat box does (`RouteOutcome::StartForm`).
+    pub fn open_start_form(&mut self, args: &DirectArgs) -> Vec<Effect> {
+        self.open_composer_with(args)
     }
 
     /// The frame of the mascot that the screens draw, in the title band and in the empty Runs table: 0, the still picture, unless the smoke
@@ -2818,6 +2957,9 @@ impl App {
     /// model goes back to the user's default: a pick never persists by itself.
     fn open_composer(&mut self) -> Vec<Effect> {
         self.screen = Screen::Composer;
+        // Issue 518: a read for the typed latest of an earlier opening no longer holds this one's Submit, nor does its refusal.
+        self.latest_wait = None;
+        self.latest_refused = None;
         // The composer lists the compiled-in models: nothing to load. The engine comes first: the stage's default model is the default engine's.
         self.composer.engine = self.initial_engine_pick();
         self.sync_composer_models();
@@ -2826,6 +2968,11 @@ impl App {
         c.focus = Field::Prompt;
         c.error = None;
         c.notice = None;
+        // Issue 520: the screen opens on the layout `ui.new_run_layout` names, whatever view it was left in.
+        c.view = match self.new_run_layout {
+            ham_core::config::NewRunLayout::Prompt => ComposerView::Prompt,
+            ham_core::config::NewRunLayout::Form => ComposerView::Form,
+        };
         // With several backends the form's models are the picked backend's (issue 1271): read once, then held.
         self.backend_models_for_pick(false)
     }
@@ -2843,6 +2990,8 @@ impl App {
     pub fn set_stage_models(&mut self, models: ham_core::models::StageModels) {
         self.direct.started_stage_models = models.clone();
         self.lay_stage_models(models);
+        // Issue 518: the start laid what it read of a stage (or found nothing to read), so there is a stage to ask for a typed latest.
+        self.reads_stage_for_latest = true;
     }
 
     /// The stage's default models of the New run form alone (issue 1271: the picked backend's), leaving what a follow-up carries.
@@ -2974,6 +3123,7 @@ impl App {
             id: all[j].id,
             chosen: true,
         };
+        self.drop_typed_latest();
         self.repick_default_model();
     }
 
@@ -4623,6 +4773,51 @@ impl App {
         }
         c.base.set_text(args.base.as_deref().unwrap_or(""));
         c.options.set_text(&option_text(args));
+        // Issue 518: `--model latest` resolves as the shell does: the typed flag beats `HAMH_MODEL` and `default_model`, then the stage's
+        // default or the list's default row decides (`models::resolve_with_stage` with the flag, [`Self::pick_typed_latest`]).
+        if args
+            .model
+            .as_deref()
+            .is_some_and(ham_core::models::is_latest)
+        {
+            // The app read the stage's defaults at start only when nothing set chooses the model. With `HAMH_MODEL` or `default_model` set it
+            // holds none, so the line reads them now (once, for this line), as a start with `--model latest` in the shell does, and the pick
+            // follows the answer. With several backends the form's own list of the picked backend serves the line: a list it holds at once,
+            // a read of it that is out (the one this opening sent among them) when it answers, so no second read goes to the same stage.
+            let mut stage = self.composer_stage_model().map(str::to_string);
+            let typed = args.model.clone().unwrap_or_default();
+            if stage.is_none()
+                && self.reads_stage_for_latest
+                && !ham_core::models::wants_stage_default(None, &self.direct.settings.prefs)
+            {
+                use super::backend_models::BackendList;
+                let picked = self.backend_picked();
+                let held = picked.as_ref().and_then(|a| self.backend_lists.get(a));
+                if let Some(BackendList::Read(list)) = held {
+                    stage = self.stage_default_of(list);
+                } else {
+                    let reading = matches!(held, Some(BackendList::Reading));
+                    self.latest_next += 1;
+                    let id = self.latest_next;
+                    self.latest_wait = Some(LatestWait {
+                        id,
+                        typed: typed.clone(),
+                        backend: picked.clone().filter(|_| reading),
+                    });
+                    self.composer.notice = Some(format!("--model {typed}: {LATEST_READING}"));
+                    let mut effects = effects;
+                    if !reading {
+                        effects.push(Effect::ReadLatestModels {
+                            id,
+                            backend: picked,
+                        });
+                    }
+                    return effects;
+                }
+            }
+            self.pick_typed_latest(&typed, stage.as_deref());
+            return effects;
+        }
         if let Some(m) = &args.model {
             match ham_core::models::resolve_given(models, m) {
                 Ok(r) => {
@@ -4636,6 +4831,94 @@ impl App {
             }
         }
         effects
+    }
+
+    /// Issue 518: the pick of a typed `--model latest` (`typed`, as typed) with the stage's default model `stage` of the form's engine, as
+    /// the shell resolves it (`models::resolve_with_stage` with the flag). Where that is the row the form opened on, the form keeps its own
+    /// pick (its source and its Model box read as for a line without `--model`); where `HAMH_MODEL` or `default_model` had picked another
+    /// row, the form moves to that default as a model named on the line, so a later repick of the defaults (a backend's list arriving) does
+    /// not bring the stored choice back. A latest that resolves to no model this build can start is named, as a named model it cannot pick
+    /// is, so the pick on the screen is never sent as if latest had chosen it.
+    fn pick_typed_latest(&mut self, typed: &str, stage: Option<&str>) {
+        let models = self.direct.models;
+        let picked = ham_core::models::resolve_with_stage(
+            models,
+            Some(typed),
+            &self.direct.settings.prefs,
+            stage,
+        )
+        .map(|r| models.models().iter().position(|x| x.id == r.model.id));
+        let c = &mut self.composer;
+        match picked {
+            Ok(Some(i)) => {
+                // The typed latest chose this row: it is no fallback of a setting that names no model, whatever the form opened on.
+                if i != c.direct.index {
+                    c.direct.index = i;
+                    c.direct.source = PickSource::Here;
+                }
+                c.direct.fallback = false;
+                c.direct.note = None;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let why = format!("--model {typed}: {e}");
+                c.notice = Some(why.clone());
+                // The shell refuses this start; Submit refuses it too until a model is picked by hand, so the pick on the screen is never
+                // sent as if latest had chosen it.
+                self.latest_refused = Some(why);
+            }
+        }
+    }
+
+    /// Issue 518: the answer to [`Effect::ReadLatestModels`]. The answer of the read the form waits for picks the stage's default of the
+    /// form's engine; a read that failed leaves the stage out, as the shell does (a start resolves without the stage's list then), and the
+    /// form says so. An answer of an earlier line, or one that comes after the form closed, changes nothing.
+    fn latest_models_read(&mut self, id: u64, result: Result<ham_core::models::ModelList, String>) {
+        let Some(wait) = self.latest_wait.take_if(|w| w.id == id) else {
+            return;
+        };
+        self.latest_answer(&wait, result.as_ref());
+    }
+
+    /// Issue 518: the stage's default model of the form's engine in `list`, as a typed `--model latest` takes it.
+    fn stage_default_of(&self, list: &ham_core::models::ModelList) -> Option<String> {
+        harness_protocol::common::Engine::new(self.composer.engine.id)
+            .ok()
+            .and_then(|e| {
+                ham_core::models::StageModels::of_list(list)
+                    .for_engine(e)
+                    .map(str::to_string)
+            })
+    }
+
+    /// Issue 518: the stage's list (or why it could not be read) that the typed latest of `wait` waited for: it picks that list's default of
+    /// the form's engine, or the list's default row with a sentence on why.
+    fn latest_answer(
+        &mut self,
+        wait: &LatestWait,
+        result: Result<&ham_core::models::ModelList, &String>,
+    ) {
+        // A model picked by hand while the read was out stays, as it does when a backend's list arrives.
+        if self.screen != Screen::Composer || self.composer.direct.source == PickSource::Here {
+            return;
+        }
+        self.composer.notice = None;
+        match result {
+            Ok(list) => {
+                let stage = self.stage_default_of(list);
+                self.pick_typed_latest(&wait.typed, stage.as_deref());
+            }
+            Err(why) => {
+                self.pick_typed_latest(&wait.typed, None);
+                if self.composer.notice.is_none() {
+                    self.composer.notice = Some(format!(
+                        "--model {}: the stage's default model could not be read ({}), so the form is on the default of its list",
+                        wait.typed,
+                        sanitize_line(why)
+                    ));
+                }
+            }
+        }
     }
 
     /// Asks the event loop (once) to drop the key events it has queued: a preview was just armed.
@@ -5300,13 +5583,23 @@ impl App {
             PickMove::Last => rows.len().saturating_sub(1),
         };
         if let Some(i) = rows.get(next) {
-            if *i != p.index {
-                p.source = PickSource::Here;
-            }
+            // Issue 518: a key that picks a row is the user's pick, also when the row stays (Home or Up on the first row).
+            p.source = PickSource::Here;
             p.index = *i;
         }
         p.saved = None;
         p.fallback = false;
+        // Issue 518: a key that picks a row is a pick by hand, also when the row stays: a typed latest no longer holds Submit.
+        self.drop_typed_latest();
+    }
+
+    /// Issue 520: the New run screen shows the form with the focus on `field`. In the form view it only moves the focus when the screen came
+    /// from the prompt view; a form already on the screen keeps its focus, as before.
+    fn show_form_at(&mut self, field: Field) {
+        if self.composer.view == ComposerView::Prompt {
+            self.composer.view = ComposerView::Form;
+            self.composer.focus = field;
+        }
     }
 
     fn composer_key(&mut self, key: KeyEvent) -> Vec<Effect> {
@@ -5318,9 +5611,29 @@ impl App {
             return self.sharing_answer(ask, &key);
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let prompt_view = self.composer.view == ComposerView::Prompt;
         match key.code {
             KeyCode::Esc => {
                 self.screen = Screen::Runs;
+                return vec![];
+            }
+            // Issue 520: in the prompt view a calm Tab shows the form with the focus where today's Tab from the Prompt goes (Target); a Tab
+            // inside a burst (a paste without bracketed paste) shows nothing and moves nothing, so the rest of the text stays in the prompt.
+            KeyCode::Tab if prompt_view => {
+                if self.calm {
+                    self.composer.view = ComposerView::Form;
+                    self.composer.focus = Field::Prompt;
+                    self.move_focus(true);
+                }
+                return vec![];
+            }
+            // Shift-Tab moves between the two fields the prompt view shows.
+            KeyCode::BackTab if prompt_view => {
+                self.composer.focus = if self.composer.focus == Field::Submit {
+                    Field::Prompt
+                } else {
+                    Field::Submit
+                };
                 return vec![];
             }
             KeyCode::Tab => {
@@ -5381,8 +5694,11 @@ impl App {
             (Field::Model, KeyCode::Home | KeyCode::PageUp) => self.pick_model(PickMove::First),
             (Field::Model, KeyCode::End | KeyCode::PageDown) => self.pick_model(PickMove::Last),
             (Field::Model, KeyCode::Enter) => {
-                // Confirms the model on the screen (see `DirectPick::fallback`).
+                // Confirms the model on the screen (see `DirectPick::fallback`): it is the user's pick from then on, so a list that arrives
+                // later does not pick the defaults again, and it picks it by hand after a typed latest.
                 self.composer.direct.fallback = false;
+                self.composer.direct.source = PickSource::Here;
+                self.drop_typed_latest();
             }
             (Field::Model, KeyCode::Char('d')) if calm => {
                 if let Some(id) = self.chosen_model().map(str::to_string) {
@@ -5478,11 +5794,17 @@ impl App {
             self.composer.error = Some(format!(
                 "the model setting you made names no supported model, so the composer is on {name}; press Enter on the Model field to confirm it, or pick another, then send"
             ));
+            // Issue 520: the prompt view has no Model field; the form shows it, with the focus there.
+            self.show_form_at(Field::Model);
             return None;
         }
         let backend = match self.start_backend() {
             Ok(b) => b,
             Err(why) => {
+                // With two backends and none picked the refusal names the Backend field, which the prompt view does not show.
+                if self.backend_choices().len() >= 2 && self.backend_picked().is_none() {
+                    self.show_form_at(Field::Backend);
+                }
                 self.composer.error = Some(why);
                 return None;
             }
@@ -5590,6 +5912,20 @@ impl App {
             return vec![];
         }
         self.help_line = None;
+        // Issue 518: the form's model waits for the stage's default of a typed `--model latest`; the pick on the screen is not the one the
+        // shell would start on.
+        if let Some(wait) = &self.latest_wait {
+            self.composer.notice = Some(format!("--model {}: {LATEST_READING}", wait.typed));
+            return vec![];
+        }
+        // Issue 518: a typed latest the shell would refuse is refused here until a model is picked by hand.
+        if let Some(why) = &self.latest_refused
+            && self.composer.direct.source != PickSource::Here
+        {
+            self.composer.error = Some(format!("{why}; pick a model on the Model field"));
+            self.show_form_at(Field::Model);
+            return vec![];
+        }
         let Some(start) = self.start_ready() else {
             return vec![];
         };
@@ -5760,6 +6096,10 @@ impl App {
                 self.stage_models_read(backend, result);
                 vec![]
             }
+            Msg::LatestModels { id, result } => {
+                self.latest_models_read(id, result);
+                vec![]
+            }
             // Issue 1283: the newest answer replaces what was held; a read that failed (a stage before the route among them) holds nothing.
             Msg::Limits(result) => {
                 self.throttled = result.map(|a| a.throttled).unwrap_or_default();
@@ -5802,6 +6142,18 @@ impl App {
                 vec![]
             }
             Msg::TagsEdited { origin, results } => self.tags_edited(origin, results),
+            Msg::TagSynonyms { load, result } => {
+                self.tags_synonyms_read(load, result);
+                vec![]
+            }
+            Msg::TagSynonymsPartial {
+                load,
+                entries,
+                partial,
+            } => {
+                self.tags_synonyms_partial(load, entries, partial);
+                vec![]
+            }
             Msg::DefaultSaved(result) => {
                 let (d, p) = (&mut self.direct, &mut self.composer.direct);
                 match result {
@@ -6626,6 +6978,7 @@ impl App {
         };
         let (notify, bell, mascot) = (snap.notify, snap.bell, snap.mascot);
         let snap_motion = snap.mascot_motion;
+        let snap_layout = snap.new_run_layout;
         let snap_help = snap.prompt_help;
         let (model, repo) = (snap.default_model.clone(), snap.default_repo.clone());
         let engine = snap.default_engine.clone();
@@ -6635,8 +6988,10 @@ impl App {
             SettingKey::UiNotify => self.set_notify(notify),
             SettingKey::UiBell => self.set_bell(bell),
             SettingKey::RunPromptHelp => self.set_prompt_help(snap_help),
+            SettingKey::TagsMeaningSearch => self.set_meaning_search(snap.meaning_search),
             SettingKey::UiMascot => self.head = Head::for_mode(mascot, self.env_look),
             SettingKey::UiMascotMotion => self.set_mascot_motion(snap_motion),
+            SettingKey::UiNewRunLayout => self.set_new_run_layout(snap_layout),
             SettingKey::DefaultModel => self.direct.settings.prefs.config = model,
             // Issue 524: `engine.preview` and `default_engine` reach the Engine box, `/engine` and the composer now, as a restart would.
             SettingKey::DefaultEngine | SettingKey::EnginePreview => {
@@ -6938,6 +7293,7 @@ impl Composer {
             engine: EnginePick::default_pick(),
             sharing: None,
             help: None,
+            view: ComposerView::Form,
         }
     }
 }

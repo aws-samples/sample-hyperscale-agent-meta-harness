@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
+use std::time::Duration;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Response {
@@ -24,10 +25,24 @@ pub enum TransportError {
     /// been removed or replaced and names the two ways forward, `./setup.sh --status` for the current endpoint and `ham config set api_endpoint <url>`.
     /// Only a call to the stage ends here. A failed lookup of a presigned object URL stays [`TransportError::Network`]: that host is the object
     /// store's, not the stage's. Every other connect failure (refused, a handshake that ends) keeps the `network:` words as well.
+    /// Issue 1459: these are the words of one try. A call that tried two or more times and failed every lookup ends in
+    /// [`TransportError::UnresolvedAfter`], which counts them.
     #[error(
         "the stage address does not resolve ({0}). The stage may have been removed or replaced. Run `./setup.sh --status` to see the current endpoint, or `ham config set api_endpoint <url>` to set it."
     )]
     Unresolved(String),
+    /// Issue 1459: a call in which two or more tries, the last one included, failed their lookup of the stage address (an earlier try may have
+    /// been answered): the host, how many lookups failed and the time from the first try to the end of the last one. The same hint as [`TransportError::Unresolved`], so no one reads a resolver that missed
+    /// for a while as one miss.
+    #[error(
+        "the stage address does not resolve ({host}): {lookups} lookups failed over {} s. The stage may have been removed or replaced. Run `./setup.sh --status` to see the current endpoint, or `ham config set api_endpoint <url>` to set it.",
+        tenths(*over)
+    )]
+    UnresolvedAfter {
+        host: String,
+        lookups: u32,
+        over: Duration,
+    },
     #[error("timed out: {0}")]
     Timeout(String),
     /// A URL or endpoint `ham` will not call.
@@ -45,13 +60,22 @@ pub enum TransportError {
 
 impl TransportError {
     /// Network drops, timeouts and a lookup that failed may succeed on a retry (a resolver can fail once and answer at the next try); the other
-    /// kinds cannot.
+    /// kinds cannot. The counted lookups of [`TransportError::UnresolvedAfter`] are a failed lookup to every outer loop too.
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
-            TransportError::Network(_) | TransportError::Unresolved(_) | TransportError::Timeout(_)
+            TransportError::Network(_)
+                | TransportError::Unresolved(_)
+                | TransportError::UnresolvedAfter { .. }
+                | TransportError::Timeout(_)
         )
     }
+}
+
+/// A time in seconds with one decimal (`120.0`, `7.5`), rounded to the nearest tenth.
+fn tenths(d: Duration) -> String {
+    let t = (d.as_millis() + 50) / 100;
+    format!("{}.{}", t / 10, t % 10)
 }
 
 /// The answer of the Bedrock control plane to the read of the account's data retention mode, and the Region it was asked in.

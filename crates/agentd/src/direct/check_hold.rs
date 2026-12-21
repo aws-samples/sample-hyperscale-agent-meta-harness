@@ -87,8 +87,8 @@ struct Inner {
     results: Vec<(String, Seen)>,
 }
 
-/// The hold's state, shared by the driver, the messages module and the end of the run. Every run of this build has one (review of issue
-/// 1354, ruling 2): the messages module decides each claimed message that carries a check result through it, whether or not the request
+/// The hold's state, shared by the driver, the messages module and the end of the run. Every run of this build has one (issue
+/// 1354): the messages module decides each claimed message that carries a check result through it, whether or not the request
 /// asked for a hold. Only the driver's hold and the summary's `check` depend on the request's `checkWaitS` ([`CheckHold::asked`]).
 #[derive(Debug)]
 pub struct CheckHold {
@@ -119,7 +119,7 @@ impl CheckHold {
         !self.wait.is_zero()
     }
 
-    /// A seal closed admission: no result can be admitted any more, and a hold ends at once (finding 4 of the review).
+    /// A seal closed admission: no result can be admitted any more, and a hold ends at once (issue 1354).
     pub fn sealed(&self) {
         self.lock().sealed = true;
     }

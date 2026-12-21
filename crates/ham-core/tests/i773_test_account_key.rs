@@ -72,10 +72,10 @@ fn i773_the_registry_has_the_key_off_by_default() {
 
 #[test]
 fn i773_the_key_is_the_last_row_of_the_registry() {
-    assert_eq!(Key::ALL.len(), 81);
-    assert_eq!(Key::ALL[76], Key::UiKeyboardEnhancement);
-    assert_eq!(Key::ALL.get(78).copied(), Key::lookup(KEY));
-    assert_eq!(ham_core::config::KEYS.get(78).copied(), Some((KEY, KEY)));
+    assert_eq!(Key::ALL.len(), 84);
+    assert_eq!(Key::ALL[77], Key::UiKeyboardEnhancement);
+    assert_eq!(Key::ALL.get(79).copied(), Key::lookup(KEY));
+    assert_eq!(ham_core::config::KEYS.get(79).copied(), Some((KEY, KEY)));
 }
 
 #[test]

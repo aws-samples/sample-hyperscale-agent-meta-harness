@@ -200,7 +200,12 @@ async fn the_newest_events_are_read_newest_first_and_returned_oldest_first() {
     assert_eq!(b[0]["ScanIndexForward"], false);
     assert_eq!(b[0]["Limit"], 200);
     assert_eq!(b[0]["ConsistentRead"], true);
-    assert_eq!(b[0]["KeyConditionExpression"], "PK = :pk");
+    // Issue 309: bounded at SK >= "0", so the shard head and the re-mint pointers never fill the tail.
+    assert_eq!(b[0]["KeyConditionExpression"], "PK = :pk AND SK >= :floor");
+    assert_eq!(
+        b[0]["ExpressionAttributeValues"][":floor"],
+        json!({"S": "0"})
+    );
     assert_eq!(
         b[0]["ExpressionAttributeValues"][":pk"],
         json!({"S": format!("EVT#{RUN}#{:02}", shard())})

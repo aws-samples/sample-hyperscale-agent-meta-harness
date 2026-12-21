@@ -7,7 +7,9 @@
 //! - **The read.** Every interval it reads `MemAvailable` of `/proc/meminfo` once, through a handle it opened at its start and from
 //!   the start of the file. At or above the floor it does nothing else: it looks at no process, takes no lock of another thread,
 //!   writes no event and no log line, and allocates nothing.
-//! - **Under the floor** it looks once at the processes ([`crate::direct::memory_procs`]) and ends the command of the engine that
+//! - **Under the floor** it first stops a running base leg of the clean-checkout test report
+//!   and ends nothing else at that read; with no
+//!   base leg it looks once at the processes ([`crate::direct::memory_procs`]) and ends the command of the engine that
 //!   holds the most resident memory, only when that command holds more than the engine itself. It never ends the engine, the
 //!   worker or process 1, and of what is not below the engine only a group that earlier commands left to process 1 (issue 1356,
 //!   below). When no command qualifies it ends nothing and says so once for
@@ -427,6 +429,8 @@ pub enum Tick {
     Waiting,
     /// Under the floor: a command was ended and said.
     Ended,
+    /// Under the floor: a running base leg of the test report was stopped, and nothing of the engine's was ended.
+    BaseLegStopped,
     /// Under the floor: no command qualified. `said` is true for the first such read of this crossing.
     NotEnded { said: bool },
     /// The figure could not be read: the guard said so and is off.
@@ -483,6 +487,8 @@ pub struct Guard {
     ends: u32,
     /// Issue 1356: what the guard is given to judge what lies outside the engine's tree ([`Guard::outside`]).
     outside: Outside,
+    /// Issue 590: stops every running base leg of the test report under the floor (`report::base::stop_for_low_memory`).
+    base_leg: fn() -> Option<Vec<(u32, u64)>>,
 }
 
 impl std::fmt::Debug for Guard {
@@ -515,6 +521,7 @@ impl Guard {
             told: false,
             ends: 0,
             outside: Outside::default(),
+            base_leg: crate::direct::report::base::stop_for_low_memory,
         }
     }
 
@@ -576,6 +583,12 @@ impl Guard {
             if !self.pending.is_empty() {
                 return Tick::Waiting;
             }
+        }
+        // Issue 590: a running base leg of the clean-checkout test report is stopped before anything else; the engine's
+        // commands are looked at only when no leg ran. The processes it killed are waited for like the members of an end.
+        if let Some(killed) = (self.base_leg)() {
+            self.pending = killed;
+            return Tick::BaseLegStopped;
         }
         let started = Started {
             pid: self.engine.load(Ordering::SeqCst),

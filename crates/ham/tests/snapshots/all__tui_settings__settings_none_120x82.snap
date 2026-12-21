@@ -44,10 +44,12 @@ ham · Settings · config.toml (no file yet)
    Mascot motion        on                                                                       default  now
    Copy limit           64 KiB                                                                   default  restart
    Update notice        on                                                                       default  now
+   New run layout       prompt                                                                   default  next composer
    Signed links         on                                                                       default  now
    Gate cases           none                                                                     default  now
    Gate agreement       none                                                                     default  now
    Keyboard flags       on                                                                       default  restart
+   Tags by meaning      on                                                                       default  now
  Paths
    Default repository   none                                                                     default  next composer
    Download folder      current folder                                                           default  restart
@@ -80,7 +82,5 @@ ham · Settings · config.toml (no file yet)
    Memory guard         on                                                                       default  next run
    Memory floor         1024 MiB                                                                 default  next run
    Memory interval      100 ms                                                                   default  next run
-   Idle retries         1 retry                                                                  default  next run
-   Filter switch        on                                                                       default  next run
  no config.toml yet: every setting is at its default; a change makes the file
 Enter change · u use the default · e edit the file · Esc back · q quit

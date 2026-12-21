@@ -3,7 +3,10 @@
 //! are moved aside for the turn; the turn is committed and bundled.
 
 use crate::checked_write::{FileCalls, Host};
-use crate::leave_out::{IndexEntry, Scan, Scanned, flagged, index_entries, scan_entries};
+use crate::leave_out::{
+    CommitIgnore, Ignored, IndexEntry, Scan, Scanned, flagged, fresh_name, index_entries,
+    scan_entries,
+};
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, fchmod, fstat, openat, statat};
 use rustix::io::Errno;
 use std::collections::{BTreeSet, HashMap};
@@ -1362,9 +1365,9 @@ pub fn turn_message(turn: u32, by: Option<&TurnAuthor<'_>>) -> String {
 
 /// Commits every change as `harness: turn <n>`; with no change it returns HEAD unchanged.
 pub async fn commit_turn(wt: &Worktree, turn: u32) -> Result<String, WsError> {
-    commit_turn_with(wt, turn, None, None, None)
+    commit_turn_with(wt, turn, None, None, None, None)
         .await
-        .map(|(sha, _)| sha)
+        .map(|(sha, _, _)| sha)
 }
 
 /// [`commit_turn`], with the trailers that name who the turn's work is ([`turn_message`]), so a reader of
@@ -1375,20 +1378,37 @@ pub async fn commit_turn_as(
     turn: u32,
     by: &TurnAuthor<'_>,
 ) -> Result<String, WsError> {
-    commit_turn_with(wt, turn, Some(by), None, None)
+    commit_turn_with(wt, turn, Some(by), None, None, None)
         .await
-        .map(|(sha, _)| sha)
+        .map(|(sha, _, _)| sha)
 }
 
 /// [`commit_turn_as`] with the scan of issue 1148 ([`crate::leave_out`]): an untracked file the engine never added to git that the secret
-/// scan flags is left out of the commit and stays in the work tree. `None` is [`commit_turn_as`].
+/// scan flags is left out of the commit and stays in the work tree. `None` is [`commit_turn_as`]. The end of a session calls
+/// [`commit_turn_as_ignoring`], which also leaves out the files that match `.hamignore` (issue 1456).
 pub async fn commit_turn_as_scanned(
     wt: &Worktree,
     turn: u32,
     by: &TurnAuthor<'_>,
     scan: Option<&Scan>,
 ) -> Result<(String, Scanned), WsError> {
-    commit_turn_with(wt, turn, Some(by), None, scan).await
+    commit_turn_with(wt, turn, Some(by), None, scan, None)
+        .await
+        .map(|(sha, found, _)| (sha, found))
+}
+
+/// Issue 1456: [`commit_turn_as_scanned`] that also leaves out each untracked file the engine never added to git that matches the base's
+/// `.hamignore` (`ignore`), through the same path: the file stays in the work tree, untracked, and the scanner never reads it. Returns the
+/// head, the scan's own result and what `.hamignore` did; [`crate::leave_out::left_out_of`] makes the one value of both. `ignore` `None` is
+/// [`commit_turn_as_scanned`].
+pub async fn commit_turn_as_ignoring(
+    wt: &Worktree,
+    turn: u32,
+    by: &TurnAuthor<'_>,
+    scan: Option<&Scan>,
+    ignore: Option<&CommitIgnore<'_>>,
+) -> Result<(String, Scanned, Ignored), WsError> {
+    commit_turn_with(wt, turn, Some(by), None, scan, ignore).await
 }
 
 /// [`commit_turn_as`] for the end of a run: the repository's own settings are compared with `state` (the bytes of the start of the run) right
@@ -1400,9 +1420,9 @@ pub async fn commit_turn_verified(
     by: &TurnAuthor<'_>,
     state: &GitState,
 ) -> Result<String, WsError> {
-    commit_turn_with(wt, turn, Some(by), Some(state), None)
+    commit_turn_with(wt, turn, Some(by), Some(state), None, None)
         .await
-        .map(|(sha, _)| sha)
+        .map(|(sha, _, _)| sha)
 }
 
 /// [`commit_turn_verified`] with the scan of issue 1148 ([`commit_turn_as_scanned`]).
@@ -1413,7 +1433,21 @@ pub async fn commit_turn_verified_scanned(
     state: &GitState,
     scan: Option<&Scan>,
 ) -> Result<(String, Scanned), WsError> {
-    commit_turn_with(wt, turn, Some(by), Some(state), scan).await
+    commit_turn_with(wt, turn, Some(by), Some(state), scan, None)
+        .await
+        .map(|(sha, found, _)| (sha, found))
+}
+
+/// Issue 1456: [`commit_turn_verified_scanned`] with the `.hamignore` of the base ([`commit_turn_as_ignoring`]).
+pub async fn commit_turn_verified_ignoring(
+    wt: &Worktree,
+    turn: u32,
+    by: &TurnAuthor<'_>,
+    state: &GitState,
+    scan: Option<&Scan>,
+    ignore: Option<&CommitIgnore<'_>>,
+) -> Result<(String, Scanned, Ignored), WsError> {
+    commit_turn_with(wt, turn, Some(by), Some(state), scan, ignore).await
 }
 
 async fn commit_turn_with(
@@ -1422,7 +1456,8 @@ async fn commit_turn_with(
     by: Option<&TurnAuthor<'_>>,
     state: Option<&GitState>,
     scan: Option<&Scan>,
-) -> Result<(String, Scanned), WsError> {
+    ignore: Option<&CommitIgnore<'_>>,
+) -> Result<(String, Scanned, Ignored), WsError> {
     // Every step below that runs git starts from a repository that is still its own: the walk of the index can take a while on a large tree.
     let ready = || -> Result<(), WsError> {
         match state {
@@ -1434,15 +1469,58 @@ async fn commit_turn_with(
     apply_staged_exec(wt).await?;
     ready()?;
     // Issue 1148: the untracked files `add -A` is about to stage, read before it with the same ignore rules.
-    let untracked = match scan {
-        Some(_) => Some(untracked_names(&wt.repo).await.map_err(|e| e.to_string())),
-        None => None,
+    let untracked = match (scan, ignore) {
+        (None, None) => None,
+        _ => Some(untracked_names(&wt.repo).await.map_err(|e| e.to_string())),
+    };
+    // Issue 1456: the untracked files that match the base's `.hamignore`, read before `add -A` too.
+    let matched = match (ignore, &untracked) {
+        (Some(ig), Some(Ok(names))) if !names.is_empty() => {
+            matched_names(&wt.repo, names, ig).await.map(Some)
+        }
+        (Some(_), Some(Err(e))) => Err(format!("the untracked files were not listed: {e}")),
+        _ => Ok(None),
     };
     git(&wt.repo, &["add", "-A"]).await?;
-    let scanned = match (scan, untracked) {
-        (Some(scan), Some(Ok(names))) if !names.is_empty() => {
+    let mut left_by_pattern: BTreeSet<Vec<u8>> = BTreeSet::new();
+    let mut ignored = match matched {
+        Ok(Some((names, _))) if names.is_empty() => Ignored::Nothing,
+        Ok(Some((names, entries))) => {
             ready()?;
-            leave_flagged_out(wt, &names, scan, &ready).await?
+            let scratch = ignore.map_or(wt.root.as_path(), |ig| ig.scratch);
+            match take_matched_out(wt, &names, scratch, &ready).await? {
+                Ok(()) => {
+                    let files = names
+                        .iter()
+                        .map(|n| String::from_utf8_lossy(n).into_owned())
+                        .collect();
+                    left_by_pattern = names;
+                    Ignored::LeftOut { files, entries }
+                }
+                Err(why) => Ignored::NotApplied(why),
+            }
+        }
+        Ok(None) => Ignored::Nothing,
+        Err(why) => Ignored::NotApplied(why),
+    };
+    // The scanner reads only the untracked files the patterns did not leave out.
+    let scanned = match (scan, untracked) {
+        (Some(scan), Some(Ok(names))) => {
+            let rest: BTreeSet<Vec<u8>> = names.difference(&left_by_pattern).cloned().collect();
+            if rest.is_empty() {
+                Scanned::Nothing
+            } else {
+                ready()?;
+                let (found, staged_again) = leave_flagged_out(wt, &rest, scan, &ready).await?;
+                // The scan's own index check failed and its `add -A` staged the matched files again: the commit holds every file.
+                if staged_again && matches!(ignored, Ignored::LeftOut { .. }) {
+                    ignored = Ignored::NotApplied(
+                        "the index check of the secret scan failed and every file was staged again"
+                            .to_string(),
+                    );
+                }
+                found
+            }
         }
         (Some(_), Some(Err(e))) => {
             Scanned::NotRun(format!("the untracked files were not listed: {e}"))
@@ -1450,7 +1528,9 @@ async fn commit_turn_with(
         _ => Scanned::Nothing,
     };
     // A file left out is untracked again, and `git status` would show it: only a change of what is tracked asks for a commit.
-    let status: &[&str] = if matches!(scanned, Scanned::LeftOut { .. }) {
+    let left_out =
+        matches!(scanned, Scanned::LeftOut { .. }) || matches!(ignored, Ignored::LeftOut { .. });
+    let status: &[&str] = if left_out {
         &["status", "--porcelain", "--untracked-files=no"]
     } else {
         &["status", "--porcelain"]
@@ -1459,7 +1539,151 @@ async fn commit_turn_with(
         ready()?;
         git(&wt.repo, &["commit", "-q", "-m", &turn_message(turn, by)]).await?;
     }
-    Ok((git(&wt.repo, &["rev-parse", "HEAD"]).await?, scanned))
+    Ok((
+        git(&wt.repo, &["rev-parse", "HEAD"]).await?,
+        scanned,
+        ignored,
+    ))
+}
+
+/// Issue 1456: the names among `untracked` that `.hamignore` matches, in git's order, and the entries that name them for the log. git
+/// matches the patterns: they are written to a fresh file in agentd's data directory and git lists the files that are not tracked and that
+/// those patterns alone ignore (`--others --ignored --directory --exclude-from`, without the repository's own ignore files, so a negation in
+/// a `.gitignore` cannot keep a file the patterns match; [`hamignore_listing`]); a name of `untracked` that this list holds, or that lies
+/// under a folder `dir/` it holds (each `/` prefix is one look-up), matched. A record of the run ([`crate::direct::records::is_record`]),
+/// a name that is no UTF-8 text and an embedded repository (a name ending in `/`) stay in the commit. `Err` says why the patterns were not
+/// applied; nothing is staged yet then.
+async fn matched_names(
+    repo: &Path,
+    untracked: &BTreeSet<Vec<u8>>,
+    ignore: &CommitIgnore<'_>,
+) -> Result<(BTreeSet<Vec<u8>>, Vec<String>), String> {
+    let listed = hamignore_listing(repo, ignore.patterns, ignore.scratch).await?;
+    // A folder whose every untracked path the patterns ignore comes back as one `name/` entry (`--directory`), never read: an untracked
+    // name matched when git listed it as a file or listed one of its folders.
+    let (ignored_folders, ignored_files): (BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>) =
+        names_of(&listed)
+            .into_iter()
+            .partition(|e| e.ends_with(b"/"));
+    let under_a_folder = |name: &[u8]| {
+        name.iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'/')
+            .any(|(i, _)| ignored_folders.contains(&name[..=i]))
+    };
+    let matched: BTreeSet<Vec<u8>> = untracked
+        .iter()
+        .filter(|n| ignored_files.contains(*n) || under_a_folder(n))
+        .filter(|n| !n.ends_with(b"/"))
+        .filter(|n| {
+            std::str::from_utf8(n)
+                .is_ok_and(|name| !crate::direct::records::is_record(name, ignore.records))
+        })
+        .cloned()
+        .collect();
+    if matched.is_empty() {
+        return Ok((matched, Vec::new()));
+    }
+    let folders = git_bytes(
+        repo,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--directory",
+        ],
+    )
+    .await
+    .map_err(|e| format!("the untracked folders were not listed: {e}"))?;
+    let mut entries = Vec::new();
+    for entry in folders.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        // The names that start with `entry` are one run of the sorted set from `entry` on, so each entry reads only its own names: the
+        // cost grows with the number of folders and files, not with their product.
+        let under: Vec<&Vec<u8>> = untracked
+            .range(entry.to_vec()..)
+            .take_while(|n| n.starts_with(entry))
+            .collect();
+        let left: Vec<&Vec<u8>> = under
+            .iter()
+            .copied()
+            .filter(|n| matched.contains(*n))
+            .collect();
+        if entry.ends_with(b"/") && !left.is_empty() && left.len() == under.len() {
+            entries.push(String::from_utf8_lossy(entry).into_owned());
+        } else if entry.ends_with(b"/") {
+            entries.extend(left.iter().map(|n| String::from_utf8_lossy(n).into_owned()));
+        } else if matched.contains(entry) {
+            entries.push(String::from_utf8_lossy(entry).into_owned());
+        }
+    }
+    Ok((matched, entries))
+}
+
+/// Issue 1456: the NUL list git prints for the untracked paths that the patterns `patterns` alone ignore in `repo` ([`matched_names`]
+/// reads it): `ls-files --others --ignored --directory --exclude-from=<file>`. With `--directory` a folder that git does not need to read
+/// comes back as one `name/` entry, so a folder `.git/info/exclude` hides (`target/`, `node_modules/`) that the patterns match is listed
+/// once and never walked, however many files it holds (the review of issue 1456). The patterns go to a fresh file in `scratch` (agentd's
+/// data directory), removed afterwards. A test hook too: a test reads what the listing printed. `Err` says why nothing was listed.
+pub async fn hamignore_listing(
+    repo: &Path,
+    patterns: &[u8],
+    scratch: &Path,
+) -> Result<Vec<u8>, String> {
+    std::fs::create_dir_all(scratch).map_err(|e| format!("agentd's data directory: {e}"))?;
+    let file = scratch.join(fresh_name("hamignore"));
+    std::fs::write(&file, patterns)
+        .map_err(|e| format!("the patterns of .hamignore could not be written: {e}"))?;
+    let listed = match file.to_str() {
+        Some(path) => {
+            let from = format!("--exclude-from={path}");
+            git_bytes(
+                repo,
+                &[
+                    "ls-files",
+                    "-z",
+                    "--others",
+                    "--ignored",
+                    "--directory",
+                    &from,
+                ],
+            )
+            .await
+            .map_err(|e| format!("the untracked files were not listed with .hamignore: {e}"))
+        }
+        None => Err("agentd's data directory has a name that is not UTF-8".to_string()),
+    };
+    let _ = std::fs::remove_file(&file);
+    listed
+}
+
+/// The names of a NUL list of git.
+fn names_of(raw: &[u8]) -> BTreeSet<Vec<u8>> {
+    raw.split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+/// Issue 1456: takes the files `.hamignore` matched out of the index that `add -A` just staged ([`take_out_of_index`]). `Err` says why they
+/// stay in the commit: the index was not read (nothing changed), or it did not lose exactly them (every file was staged again).
+async fn take_matched_out(
+    wt: &Worktree,
+    names: &BTreeSet<Vec<u8>>,
+    scratch: &Path,
+    ready: &impl Fn() -> Result<(), WsError>,
+) -> Result<Result<(), String>, WsError> {
+    let staged = match git_bytes(&wt.repo, &["ls-files", "-s", "-z"]).await {
+        Ok(raw) => index_entries(&raw),
+        Err(e) => return Ok(Err(format!("the index was not read: {e}"))),
+    };
+    let names: Vec<Vec<u8>> = names.iter().cloned().collect();
+    Ok(
+        match take_out_of_index(wt, staged, &names, scratch, ready).await? {
+            TakenOut::Done => Ok(()),
+            TakenOut::NotWritten(e) | TakenOut::StagedAgain(e) => Err(e),
+        },
+    )
 }
 
 /// Issue 1148: the untracked, not ignored files of the work tree (`ls-files --others --exclude-standard`): what `add -A` adds that the
@@ -1479,19 +1703,28 @@ const LEFT_OUT_LIST: &str = "left-out.list";
 /// Issue 1148: scans the entries `add -A` just staged for the untracked files `untracked` ([`crate::leave_out::scan_entries`]) and takes
 /// each flagged file out of the index again (`git rm --cached` with literal names), so it stays in the work tree and out of the commit. The
 /// index must then hold exactly what it held less those entries; otherwise everything is staged again and the commit holds every file. Any
-/// failure of the scan leaves the staging as `add -A` made it ([`Scanned::NotRun`]); only a repository whose settings changed is an error.
+/// failure of the scan leaves the staging as it was ([`Scanned::NotRun`]); only a repository whose settings changed is an error. The
+/// second value is `true` when everything was staged again (issue 1456: the files `.hamignore` left out are then in the commit too).
 async fn leave_flagged_out(
     wt: &Worktree,
     untracked: &BTreeSet<Vec<u8>>,
     scan: &Scan,
     ready: &impl Fn() -> Result<(), WsError>,
-) -> Result<Scanned, WsError> {
+) -> Result<(Scanned, bool), WsError> {
     if scan.limit.is_zero() {
-        return Ok(Scanned::NotRun("the scan was given no time".to_string()));
+        return Ok((
+            Scanned::NotRun("the scan was given no time".to_string()),
+            false,
+        ));
     }
     let staged = match git_bytes(&wt.repo, &["ls-files", "-s", "-z"]).await {
         Ok(raw) => index_entries(&raw),
-        Err(e) => return Ok(Scanned::NotRun(format!("the index was not read: {e}"))),
+        Err(e) => {
+            return Ok((
+                Scanned::NotRun(format!("the index was not read: {e}")),
+                false,
+            ));
+        }
     };
     let entries: Vec<IndexEntry> = staged
         .iter()
@@ -1499,36 +1732,80 @@ async fn leave_flagged_out(
         .cloned()
         .collect();
     if entries.is_empty() {
-        return Ok(Scanned::Nothing);
+        return Ok((Scanned::Nothing, false));
     }
     let head = git(&wt.repo, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])
         .await
         .ok();
     let findings = match scan_entries(&wt.repo, head.as_deref(), &entries, scan).await {
         Ok(f) => f,
-        Err(e) => return Ok(Scanned::NotRun(e)),
+        Err(e) => return Ok((Scanned::NotRun(e), false)),
     };
     let (names, rules) = flagged(&entries, &findings);
     if names.is_empty() && !findings.is_empty() {
         let n = findings.len();
-        return Ok(Scanned::NotRun(format!(
-            "the scanner flagged {n} {} whose file could not be matched to a staged name, so every file stays in the commit",
-            if n == 1 { "finding" } else { "findings" }
-        )));
+        return Ok((
+            Scanned::NotRun(format!(
+                "the scanner flagged {n} {} whose file could not be matched to a staged name, so every file stays in the commit",
+                if n == 1 { "finding" } else { "findings" }
+            )),
+            false,
+        ));
     }
     if names.is_empty() {
-        return Ok(Scanned::Clean {
-            files: entries.len(),
-        });
+        return Ok((
+            Scanned::Clean {
+                files: entries.len(),
+            },
+            false,
+        ));
     }
+    Ok(
+        match take_out_of_index(wt, staged, &names, &scan.scratch, ready).await? {
+            TakenOut::Done => (
+                Scanned::LeftOut {
+                    files: names
+                        .iter()
+                        .map(|n| String::from_utf8_lossy(n).into_owned())
+                        .collect(),
+                    rules,
+                },
+                false,
+            ),
+            TakenOut::NotWritten(e) => (Scanned::NotRun(e), false),
+            TakenOut::StagedAgain(e) => (Scanned::NotRun(e), true),
+        },
+    )
+}
+
+/// What [`take_out_of_index`] did.
+enum TakenOut {
+    /// The index lost exactly the names.
+    Done,
+    /// The list of names could not be written: nothing changed.
+    NotWritten(String),
+    /// The index did not lose exactly the names, and everything was staged again (`add -A`).
+    StagedAgain(String),
+}
+
+/// Issues 1148 and 1456: takes `names` out of the index `staged` (as `git ls-files -s -z` read it) with `git rm --cached` and literal names
+/// (a NUL list in `scratch`, agentd's data directory), so the files stay in the work tree, untracked. The index must then hold exactly
+/// `staged` less those names; otherwise everything is staged again. Only a repository whose settings changed is an error.
+async fn take_out_of_index(
+    wt: &Worktree,
+    staged: Vec<IndexEntry>,
+    names: &[Vec<u8>],
+    scratch: &Path,
+    ready: &impl Fn() -> Result<(), WsError>,
+) -> Result<TakenOut, WsError> {
     let mut list = Vec::new();
-    for n in &names {
+    for n in names {
         list.extend_from_slice(n);
         list.push(0);
     }
-    let file = scan.scratch.join(LEFT_OUT_LIST);
+    let file = scratch.join(LEFT_OUT_LIST);
     if let Err(e) = std::fs::write(&file, &list) {
-        return Ok(Scanned::NotRun(format!(
+        return Ok(TakenOut::NotWritten(format!(
             "the list of files to leave out: {e}"
         )));
     }
@@ -1552,28 +1829,30 @@ async fn leave_flagged_out(
     let after = git_bytes(&wt.repo, &["ls-files", "-s", "-z"])
         .await
         .map(|raw| index_entries(&raw));
-    let expected: Vec<IndexEntry> = staged
-        .into_iter()
-        .filter(|e| !names.contains(&e.path))
-        .collect();
+    let expected = index_less(staged, names);
     let removed_ok = removed.as_ref().is_ok_and(|o| o.status.success());
     if !removed_ok || after.as_ref().ok() != Some(&expected) {
         ready()?;
         let back = git(&wt.repo, &["add", "-A"]).await;
-        return Ok(Scanned::NotRun(format!(
+        return Ok(TakenOut::StagedAgain(format!(
             "the index did not lose exactly the files to leave out, so every file was staged again{}",
             back.err()
                 .map(|e| format!("; staging again failed: {e}"))
                 .unwrap_or_default()
         )));
     }
-    Ok(Scanned::LeftOut {
-        files: names
-            .iter()
-            .map(|n| String::from_utf8_lossy(n).into_owned())
-            .collect(),
-        rules,
-    })
+    Ok(TakenOut::Done)
+}
+
+/// Issues 1148 and 1456: the index [`take_out_of_index`] expects after `git rm --cached` of `names`: the entries of `staged` in their
+/// order, less each entry whose path is one of `names`. The names are put in a set once, so the cost grows with the number of entries and
+/// names, not with their product (the review of issue 1456: thousands of matched files go through it). A test hook too.
+pub fn index_less(staged: Vec<IndexEntry>, names: &[Vec<u8>]) -> Vec<IndexEntry> {
+    let names: std::collections::HashSet<&[u8]> = names.iter().map(Vec::as_slice).collect();
+    staged
+        .into_iter()
+        .filter(|e| !names.contains(e.path.as_slice()))
+        .collect()
 }
 
 /// What [`commit_missed_edits`] found when it compared the work tree with HEAD by content (issue 1119).

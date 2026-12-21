@@ -328,15 +328,16 @@ async fn i308_the_tail_is_one_consistent_query_of_the_shards_partition_newest_fi
     assert_eq!(q["ConsistentRead"], true);
     assert_eq!(q["ScanIndexForward"], false, "newest first");
     assert_eq!(q["Limit"], 1);
-    assert_eq!(q["KeyConditionExpression"], "PK = :pk");
+    // Issue 309: the key is bounded at `SK >= "0"`, so the shard head and the re-mint pointers (`#...`) are never the tail.
+    assert_eq!(q["KeyConditionExpression"], "PK = :pk AND SK >= :floor");
     assert_eq!(q["ProjectionExpression"], "SK");
     assert_eq!(
         q["ExpressionAttributeValues"],
-        serde_json::json!({":pk": {"S": "EVT#R1#28"}})
+        serde_json::json!({":pk": {"S": "EVT#R1#28"}, ":floor": {"S": "0"}})
     );
     assert_eq!(
         sent[1]["ExpressionAttributeValues"],
-        serde_json::json!({":pk": {"S": "EVT#R1#03"}})
+        serde_json::json!({":pk": {"S": "EVT#R1#03"}, ":floor": {"S": "0"}})
     );
 }
 

@@ -138,8 +138,12 @@ pub struct Snapshot {
     pub mascot: MascotMode,
     /// Whether the smoke under the mascot's feet moves (`ui.mascot_motion`).
     pub mascot_motion: bool,
+    /// How the New run screen opens.
+    pub new_run_layout: ham_core::config::NewRunLayout,
     /// Whether the New run form asks the helper for a clearer wording first (`run.prompt_help`).
     pub prompt_help: bool,
+    /// Issue 569: `tags.meaning_search`.
+    pub meaning_search: bool,
     /// The file's `default_model` and `default_repo`, which the composer reads.
     pub default_model: Option<String>,
     pub default_repo: Option<String>,
@@ -301,7 +305,9 @@ impl Snapshot {
             bell: bell_on(cfg),
             mascot: mascot_mode(env, cfg),
             mascot_motion: mascot_motion_on(cfg),
+            new_run_layout: ham_core::config::new_run_layout(cfg),
             prompt_help: prompt_help_on(cfg),
+            meaning_search: ham_core::config::meaning_search_on(cfg),
             default_model: cfg.default_model.clone(),
             default_repo: cfg.default_repo.clone(),
             default_engine: cfg.default_engine.clone(),
@@ -389,6 +395,7 @@ fn shown_value(row: &Row, e: &Effective, models: &Models) -> String {
                 .unwrap_or_else(|| e.value.clone()),
             Kind::Text
             | Kind::Mascot
+            | Kind::NewRunLayout
             | Kind::Flow
             | Kind::Dox
             | Kind::Review
@@ -960,6 +967,14 @@ impl SettingsState {
                     None | Some("auto") => "ascii",
                     Some("ascii") => "off",
                     Some(_) => "auto",
+                };
+                self.propose_now(key, Op::Set(next.to_string()), cx)
+            }
+            Kind::NewRunLayout => {
+                // prompt, then form, then prompt again.
+                let next = match view.in_file.as_deref() {
+                    None | Some("prompt") => "form",
+                    Some(_) => "prompt",
                 };
                 self.propose_now(key, Op::Set(next.to_string()), cx)
             }

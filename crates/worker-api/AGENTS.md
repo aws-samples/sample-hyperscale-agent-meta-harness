@@ -20,22 +20,35 @@ Owned by `crates/AGENTS.md`. Deployed by the control stack (`infra/lib/stacks/co
   active and whose current nonce matches; the nonce rotates by a conditional write, so a replayed
   nonce fails. Tags, source identity, session policy and the 3600 s duration are reproduced.
 - Denials return 403 with an `ApiError` that never echoes a nonce or credential.
-- `/internal/events` writes the batch in ascending event-id order, one event per `BatchWriteItem` request, each stored before the next is sent:
-  a `BatchWriteItem` of several puts performs them in parallel, so a
-  reader could see a later id before an earlier one of the same batch and, keeping the largest id it has read, never return to it.
-  What a reader can see is now always a prefix of the batch, and a
-  failure stops the batch (agentd requeues all of it; the puts are idempotent). The role holds `dynamodb:BatchWriteItem` and not
-  `dynamodb:PutItem` (`infra/test/control.test.ts` pins it), which is why the single put is a one-item batch. A batch of more than 100
-  events is a backlog after an outage (agentd buffers up to 2,000): it goes out in sorted chunks of 25, as before. `tests/aws_adapters.rs`.
+- `/internal/events` stores the batch through its shard's one append point:
+  a consistent GetItem of the shard head `#HEAD` (or, without one, `LAST` and `BASE` from the
+  newest stored key), the stored ids among the offered ones (two range queries, an id or its `#MINT#` pointer), then one TransactWriteItems per
+  chunk of at most 99 events: the head update conditioned on its `SEQ` and one create-only put per event carrying its store-assigned `SEQ`.
+  A head that another writer moved is read again and the rest planned again. What a reader can see is always a prefix of the shard in `SEQ`
+  order, and a failure stops the batch (agentd requeues all of it; a retry drops the stored prefix as duplicates). The whole batch is
+  classified before the first chunk: a batch that holds an event below the shard's largest stored id and no stored event is refused whole
+  with nothing written (`StoreError::Behind`, 409 `event-behind-shard`); once an event of the batch is stored (a retry, a later chunk after a
+  race) the behind ones are re-minted with `#MINT#` pointers and the answer is success; a re-minted event whose inline payload names its
+  offered id as `requestId` (a question) names the new id (`remint_request_id`), so control-api can admit an answer. The 200 answer then
+  names the id each re-minted event of the batch is stored under, by the id agentd gave (the typed member `EventsBatchResponse::reminted`,
+  protocol 1.91.0 or later, from `Store::put_events_reminted`; a retry finds an earlier re-mint by its pointer's `ID`), so agentd maps an
+  answer to the stored id onto its open window; an answer that re-minted nothing is unchanged (so is the answer to a run on an image without the refusal's handling, below): the member is left out when it is empty. A run whose Run item
+  records an image protocol up to `REFUSAL_AFTER_PROTOCOL`, or none (`run_takes_refusal`, issue 1247's `imageProtocol`; `REFUSAL_AFTER_PROTOCOL`
+  is the protocol of release 5.75's images, and the images that handle the refusal have a newer one), gets no refusal: its behind events are stored without `SEQ`, one create-only PutItem each, and the rest appended, as the
+  earlier release stored them; a run without a Run item keeps the refusal. A backlog of 2,000 events is 21 transactions. The
+  earlier one-event-per-`BatchWriteItem` path and `SEQUENTIAL_EVENTS_MAX` are gone. `shard_tail` is bounded at
+  `SK >= "0"`, so the head and the pointers are never the tail. Tests: `tests/i309_append.rs`, `tests/d309qfix_append.rs`, `tests/d309qfixfix_append.rs`, `tests/d309qfixfixfix_append.rs` (with the DynamoDB stand-in
+  `tests/i309_support/`, which the run-session and control-api tests share), `tests/aws_adapters.rs`.
   After storing, it returns the agent's undelivered `CTRL#<agent>#` items;
   a
   batch with `takeControls: false` (a turn's final flush) takes none, and a control read failure
   leaves them queued and is logged (`handle_logged` diagnostics, one JSON line each). The role
   needs `dynamodb:Query` for it.
-- Table actions: worker-api's table actions are GetItem, UpdateItem, BatchWriteItem and Query. The role has no PutItem and no DeleteItem statement, but two of its actions also make items: BatchWriteItem
-  can put and delete items in a batch, and UpdateItem creates an item when no item has its key. So IAM lets the role make any item of the table and remove one by a batch. The code uses BatchWriteItem
-  only to store the run's events (`DynamoStore::put_events`, the `/internal/events` bullet above), and no route of worker-api creates a message item: what keeps agentd's side from making a message is the
-  code of these routes, not IAM.
+- Table actions: worker-api's table actions are GetItem, UpdateItem, BatchWriteItem, Query and PutItem. PutItem is on the event partitions only: IAM authorizes the event puts of the append point's transactions as PutItem,
+  and `put_unsequenced` stores a behind event of a run on an older worker image with one create-only PutItem. The role has no other PutItem and no DeleteItem statement, but two of its actions also make items:
+  BatchWriteItem can put and delete items in a batch, and UpdateItem creates an item when no item has its key. So IAM lets the role make any item of the table and remove one by a batch. The code no longer calls
+  BatchWriteItem; the role keeps it for this release, because a worker-api of the earlier release stores events with it until the deploy replaces it. No route of worker-api creates a message item: what keeps agentd's side
+  from making a message is the code of these routes, not IAM.
 - Turn output: a turn-complete whose `bundleUri` is not exactly agentd's key for the caller and this
   turn, `s3://<HARNESS_BUCKET>/runs/<run>/agents/<agent>/turns/<turn>/bundle`, or that carries any `snapshotUri` (no
   producer writes one), is denied 403 `foreign_bundle` before anything is recorded or sent to Step Functions. The engine

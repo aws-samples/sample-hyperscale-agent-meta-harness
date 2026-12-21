@@ -15,6 +15,10 @@ pub const SUGGESTED: &str = "Suggested  ";
 pub const YOURS: &str = "Yours      ";
 /// The keys line under a suggestion that is whole on the screen.
 pub const KEYS_WHOLE: &str = "Enter send yours · s send the suggestion · Esc back to the form";
+/// The same line in the prompt view of the New run screen: Esc drops the ask and leaves the person in the prompt view, not on the
+/// form.
+pub const KEYS_WHOLE_PROMPT: &str =
+    "Enter send yours · s send the suggestion · Esc back to your prompt";
 /// The keys line while the last row of a longer suggestion has not been on the screen: `s` starts nothing yet.
 pub const KEYS_REACH: &str =
     "↑↓ PgUp PgDn scroll to the end, then s sends it · Enter send yours · Esc back";

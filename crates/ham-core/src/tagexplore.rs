@@ -8,23 +8,43 @@
 //!   look-alike character; one over [`MAX_TAG_LEN`] bytes; a credential shape) is never counted, picked or drawn; [`TagIndex::dropped`]
 //!   says how many were left out, and a run left with no tag is a run without tags. A pick that is not such text is ignored by the
 //!   table, [`TagIndex::matching`] and the note alike, so no pick can filter the runs without a row that shows it.
-//! * **View.** [`TagIndex::view`] gives the table: every tag with the number of runs that hold it, counted inside the runs that hold
-//!   all the picked tags (picks are AND, so counts narrow as tags are picked), and the age of the newest of those runs ([`TagStat::last`]).
-//!   Order: picked tags first, then runs descending, then the newest run first, then the tag text. A tag with no run in the result is
-//!   hidden unless it is picked, so a pick that matches nothing stays on screen and can be dropped. The find line ([`find_matches`]) only
-//!   cuts the table: every word must occur in the tag, ignoring case as the Runs filter does; a word that starts with `^` must begin
-//!   the tag. A picked tag is never cut by the find. The find is cut at the Runs filter's query length and repeated words count once. [`View::tag_count`] is the number of tags before the find cut (so the note does not
-//!   change while someone types), [`View::untagged`] counts every held run without a tag, whatever the picks.
-//! * **Runs.** [`TagIndex::matching`] lists the run ids that hold all the picked tags, in row order; [`remove_plan`] lists the run ids
-//!   that hold one tag and [`batches`] cuts them for the edit route; [`note_text`] words the line under the table as the Runs
-//!   summary does (`12 of 212 runs match +project:billing-export · 10 tags`).
+//! * **Query.** A [`TagQuery`] holds picks, exclusions and a [`Mode`]: `All` keeps the runs that hold every pick, `Any` the runs
+//!   that hold one at least; a run that holds an exclusion is left out. Each list keeps its order and each tag once; a tag in both lists is
+//!   excluded only. [`TagQuery::admits`] is its one meaning for a run, which the Runs filter reads too, and [`TagQuery::words`] writes it
+//!   (`+a +b -c`, `(any of +a +b) -c`). A pick no held run has empties the result in `All` and adds nothing in `Any`; a query of absent
+//!   picks only matches no run.
+//! * **View.** [`TagIndex::table`] gives the table of a query laid out by a [`Shape`] (the [`Sort`] of the rows that are neither picked nor
+//!   excluded, and whether the tags used once are hidden). P is the runs that meet the picks and M the runs of P without an exclusion
+//!   ([`View::matched`]). A tag counts the runs of M that hold it and an excluded tag the runs of P it takes out; the age ([`TagStat::last`])
+//!   reads from the same runs. Order: picked tags, then excluded tags, each by runs descending, the newest run first and the tag text; then the
+//!   others by the sort (runs, newest or name). A tag that is neither picked nor excluded and has no run is left out; a picked or excluded tag
+//!   always shows, so a pick that matches nothing stays on screen and can be dropped. With hiding on, the other tags on one run are hidden
+//!   ([`Table::hidden`]). The find line ([`find_matches`]) then cuts the other tags: every word must occur in the tag, ignoring case as the
+//!   Runs filter does; a word that starts with `^` must begin the tag. A picked tag is never cut by the find, nor an excluded one. The find
+//!   is cut at the Runs filter's query length and repeated words count
+//!   once. [`View::tag_count`] is the number of tags shown before the find cut (so the note does not change while someone types),
+//!   [`View::untagged`] counts every held run without a tag, whatever the query. [`TagIndex::view`] is the table of picks alone in today's
+//!   order.
+//! * **Runs.** [`TagIndex::matching_query`] lists the run ids a query keeps, in row order, and [`TagIndex::matching`] those that hold all the
+//!   picked tags; [`remove_plan`] lists the run ids that hold one tag and [`batches`] cuts them for the edit route; [`note_text`] and
+//!   [`query_note`] word the line under the table as the Runs summary does (`12 of 212 runs match +project:billing-export · 10 tags`).
 //!
 //! The tag text is compared as it is held; picks match a held tag exactly.
+//!
+//! * **Meaning**. [`TagIndex::view_with`] takes the owner's synonym dictionary ([`Synonyms`], keyed by
+//!   `runtag::grammar::key_of`): the find line then accepts a tag when each word occurs in the tag or in any one of its synonyms
+//!   ([`find_matches_with`]; folded, a word with `^` must begin the tag or that synonym). The synonyms are looked up only for the tags the
+//!   held rows hold, so a dictionary entry never makes a row or a pick, and a tag removed from every run is never shown again.
+//!   [`matched_by_meaning`] names the synonym a tag passed through when its own text does not pass. [`TagIndex::view`] is
+//!   `view_with` with no dictionary: label-only matching, as before.
 
 use crate::redact::redact_tokens;
 use crate::search::{MAX_QUERY_CHARS, fold};
 use harness_protocol::common::parse_utc_unix;
 use std::collections::{HashMap, HashSet};
+
+/// The synonym dictionary the explorer reads: a tag's comparison key (`runtag::grammar::key_of`) to its synonyms.
+pub type Synonyms = HashMap<String, Vec<String>>;
 
 /// A held run row, as the explorer reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +60,7 @@ pub struct Held {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagStat {
     pub tag: String,
-    /// Runs that hold the tag, inside the runs that match the picks.
+    /// Runs that hold the tag, inside the runs that match the query (for an excluded tag: inside the runs that meet the picks).
     pub runs: usize,
     /// Age of the newest of those runs (`59s`, `5m`, `3h`, `2d`, `2w`; `-` when a time cannot be read), empty when there is none.
     pub last: String,
@@ -50,11 +70,11 @@ pub struct TagStat {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
     pub rows: Vec<TagStat>,
-    /// Runs that hold every picked tag (all runs with no picks).
+    /// Runs the query keeps (all runs with no pick and no exclusion).
     pub matched: usize,
     /// Runs held.
     pub held: usize,
-    /// Tags in the result before the find cut them.
+    /// Tags shown before the find cut them (picked and excluded tags, absent ones included, and the others neither at 0 nor hidden).
     pub tag_count: usize,
     /// Held runs with no tag at all.
     pub untagged: usize,
@@ -121,13 +141,26 @@ impl Words {
     }
 
     fn accepts(&self, folded_tag: &str) -> bool {
-        self.0.iter().all(|(prefix, word)| {
-            if *prefix {
-                folded_tag.starts_with(word.as_str())
-            } else {
-                folded_tag.contains(word.as_str())
-            }
+        self.0.iter().all(|word| Self::holds(folded_tag, word))
+    }
+
+    fn holds(folded: &str, (prefix, word): &(bool, String)) -> bool {
+        if *prefix {
+            folded.starts_with(word.as_str())
+        } else {
+            folded.contains(word.as_str())
+        }
+    }
+
+    /// Every word occurs in the tag or in any one of its synonyms (each word may come from another one); all texts already folded.
+    fn accepts_with(&self, folded_tag: &str, folded_synonyms: &[String]) -> bool {
+        self.0.iter().all(|word| {
+            Self::holds(folded_tag, word) || folded_synonyms.iter().any(|s| Self::holds(s, word))
         })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 
@@ -137,21 +170,261 @@ pub fn find_matches(tag: &str, find: &str) -> bool {
     Words::new(find).accepts(&fold(tag))
 }
 
+/// How the picks combine: `All` (the default) keeps the runs that hold every pick, `Any` the runs that hold at least one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    All,
+    Any,
+}
+
+/// The tag query the explorer and the Runs list share: picks, exclusions and the mode. Each list keeps the order the tags came
+/// in and holds each tag once; a tag in both lists is an exclusion only. [`TagQuery::admits`] is the one meaning of the query for one run:
+/// [`TagIndex`] and [`crate::runfilter::RunsFilter::matches`] both read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TagQuery {
+    picks: Vec<String>,
+    exclusions: Vec<String>,
+    mode: Mode,
+}
+
+/// Each tag once, in the order it first came.
+fn once(tags: Vec<String>) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    tags.into_iter()
+        .filter(|t| seen.insert(t.clone()))
+        .collect()
+}
+
+impl TagQuery {
+    /// A query of `picks`, `exclusions` and `mode`: each list once per tag, in its order; a tag in both lists is excluded only.
+    pub fn new(picks: Vec<String>, exclusions: Vec<String>, mode: Mode) -> TagQuery {
+        let exclusions = once(exclusions);
+        let picks = once(picks)
+            .into_iter()
+            .filter(|p| !exclusions.contains(p))
+            .collect();
+        TagQuery {
+            picks,
+            exclusions,
+            mode,
+        }
+    }
+
+    /// The picks of today's explorer: these picks, `All`, no exclusion.
+    pub fn picks_only(picks: Vec<String>) -> TagQuery {
+        TagQuery::new(picks, Vec::new(), Mode::All)
+    }
+
+    pub fn picks(&self) -> &[String] {
+        &self.picks
+    }
+
+    pub fn exclusions(&self) -> &[String] {
+        &self.exclusions
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// No pick and no exclusion (the mode alone narrows nothing).
+    pub fn is_empty(&self) -> bool {
+        self.picks.is_empty() && self.exclusions.is_empty()
+    }
+
+    pub fn is_picked(&self, tag: &str) -> bool {
+        self.picks.iter().any(|p| p == tag)
+    }
+
+    pub fn is_excluded(&self, tag: &str) -> bool {
+        self.exclusions.iter().any(|x| x == tag)
+    }
+
+    /// `Space`: a picked tag is dropped from the picks; any other tag is picked and leaves the exclusions.
+    pub fn toggle_pick(&mut self, tag: &str) {
+        if self.is_picked(tag) {
+            self.picks.retain(|p| p != tag);
+        } else {
+            self.exclusions.retain(|x| x != tag);
+            self.picks.push(tag.to_string());
+        }
+    }
+
+    /// `x`: an excluded tag is dropped from the exclusions; any other tag is excluded and leaves the picks.
+    pub fn toggle_exclusion(&mut self, tag: &str) {
+        if self.is_excluded(tag) {
+            self.exclusions.retain(|x| x != tag);
+        } else {
+            self.picks.retain(|p| p != tag);
+            self.exclusions.push(tag.to_string());
+        }
+    }
+
+    /// `o`: `All` becomes `Any` and back.
+    pub fn toggle_mode(&mut self) {
+        self.mode = match self.mode {
+            Mode::All => Mode::Any,
+            Mode::Any => Mode::All,
+        };
+    }
+
+    /// The tag leaves both lists (a removal of it from every held run succeeded).
+    pub fn forget(&mut self, tag: &str) {
+        self.picks.retain(|p| p != tag);
+        self.exclusions.retain(|x| x != tag);
+    }
+
+    /// Whether a run whose tags `has` answers for is in the result: it meets the picks (every run with no pick; in `All` it holds every
+    /// pick, in `Any` at least one) and holds no exclusion. A run without tags meets the picks only when there is no pick.
+    pub fn admits(&self, has: impl Fn(&str) -> bool) -> bool {
+        let picked = self.picks.is_empty()
+            || match self.mode {
+                Mode::All => self.picks.iter().all(|p| has(p)),
+                Mode::Any => self.picks.iter().any(|p| has(p)),
+            };
+        picked && !self.exclusions.iter().any(|x| has(x))
+    }
+
+    /// The query as the note and the Runs summary write it, each tag through `show`: `+a +b -c` in `All`, `(any of +a +b) -c` in `Any`
+    /// with two picks or more, `-c` with exclusions only; empty for an empty query.
+    pub fn words(&self, show: impl Fn(&str) -> String) -> String {
+        let picks: Vec<String> = self.picks.iter().map(|p| format!("+{}", show(p))).collect();
+        let mut parts: Vec<String> = Vec::new();
+        if self.mode == Mode::Any && picks.len() >= 2 {
+            parts.push(format!("(any of {})", picks.join(" ")));
+        } else {
+            parts.extend(picks);
+        }
+        parts.extend(self.exclusions.iter().map(|x| format!("-{}", show(x))));
+        parts.join(" ")
+    }
+
+    /// The same query with only the tags the table could show (a tag that is not drawable text filters nothing in the index).
+    fn drawable(&self) -> TagQuery {
+        TagQuery {
+            picks: self
+                .picks
+                .iter()
+                .filter(|p| displayable(p))
+                .cloned()
+                .collect(),
+            exclusions: self
+                .exclusions
+                .iter()
+                .filter(|x| displayable(x))
+                .cloned()
+                .collect(),
+            mode: self.mode,
+        }
+    }
+}
+
+/// The order of the rows that are neither picked nor excluded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    /// Runs descending, then the newest run, then the tag text (today's order).
+    #[default]
+    Runs,
+    /// The newest run first, then runs descending, then the tag text.
+    Newest,
+    /// The tag text ascending, byte order.
+    Name,
+}
+
+impl Sort {
+    /// The order `s` goes to: runs, newest, name, runs.
+    pub fn next(self) -> Sort {
+        match self {
+            Sort::Runs => Sort::Newest,
+            Sort::Newest => Sort::Name,
+            Sort::Name => Sort::Runs,
+        }
+    }
+
+    /// The word the overlay note gives an order other than runs.
+    fn word(self) -> Option<&'static str> {
+        match self {
+            Sort::Runs => None,
+            Sort::Newest => Some("newest"),
+            Sort::Name => Some("name"),
+        }
+    }
+}
+
+/// How the table is laid out beyond the query: the sort order and whether the tags used once are hidden. Kept for the session only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shape {
+    pub sort: Sort,
+    /// `h`: the rows that are neither picked nor excluded and whose RUNS is 1 are hidden.
+    pub hide_once: bool,
+}
+
+/// The table of a query: the [`View`] and what the overlay note says beyond it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Table {
+    pub view: View,
+    /// Rows hidden because they are used once (0 with hiding off).
+    pub hidden: usize,
+    pub shape: Shape,
+}
+
+/// Where a row stands: picked rows first, excluded rows second, the others last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Picked,
+    Excluded,
+    Other,
+}
+
+/// [`find_matches`] over the tag and its synonyms: every word of the find is found in the tag or in any one of `synonyms`,
+/// ignoring case; a word that starts with `^` must begin the tag or that synonym. With no synonyms it is [`find_matches`].
+pub fn find_matches_with(tag: &str, synonyms: &[String], find: &str) -> bool {
+    let folded: Vec<String> = synonyms.iter().map(|s| fold(s)).collect();
+    Words::new(find).accepts_with(&fold(tag), &folded)
+}
+
+/// The synonym a tag passed the find through, when the tag's own text does not pass it and the tag with its synonyms does: the first of
+/// `synonyms`, in order, that holds a word the tag lacks. `None` for an empty find, a tag that passes on its own text, or one that does
+/// not pass at all.
+pub fn matched_by_meaning(tag: &str, synonyms: &[String], find: &str) -> Option<String> {
+    let words = Words::new(find);
+    let folded_tag = fold(tag);
+    let folded: Vec<String> = synonyms.iter().map(|s| fold(s)).collect();
+    if words.is_empty() || words.accepts(&folded_tag) || !words.accepts_with(&folded_tag, &folded) {
+        return None;
+    }
+    let missing: Vec<&(bool, String)> = words
+        .0
+        .iter()
+        .filter(|w| !Words::holds(&folded_tag, w))
+        .collect();
+    synonyms
+        .iter()
+        .zip(&folded)
+        .find(|(_, f)| missing.iter().any(|w| Words::holds(f, w)))
+        .map(|(s, _)| s.clone())
+}
+
 /// One table row on its way to the sort.
 struct Entry {
-    picked: bool,
+    group: Group,
     stat: TagStat,
-    /// Creation time of the newest run in the result; `None` when there is none or its time cannot be read (the oldest).
+    /// Creation time of the newest run it counts; `None` when there is none or its time cannot be read (the oldest).
     newest: Option<i64>,
 }
 
-/// The picks as the index reads them.
+/// The query as the index reads it.
 struct Resolved {
+    /// Picks that are held tags.
     ids: Vec<usize>,
-    /// Readable picks that no held run has (shown with no runs so the person can drop them).
+    /// Drawable picks that no held run has (shown with no runs so the person can drop them).
     absent: Vec<String>,
-    /// A readable pick that is no held tag: no run can match.
-    missing: bool,
+    /// Exclusions that are held tags.
+    excluded: Vec<usize>,
+    /// Drawable exclusions that no held run has (shown with no runs; they change nothing).
+    absent_excluded: Vec<String>,
+    mode: Mode,
 }
 
 impl TagIndex {
@@ -212,95 +485,197 @@ impl TagIndex {
         self.dropped
     }
 
-    fn resolve(&self, picks: &[String]) -> Resolved {
-        let mut seen: HashSet<&str> = HashSet::new();
+    /// The query as ids: a tag the table could not show is left out (it filters nothing), a drawable tag no held run has is absent.
+    fn resolve(&self, query: &TagQuery) -> Resolved {
+        let query = query.drawable();
         let mut out = Resolved {
             ids: Vec::new(),
             absent: Vec::new(),
-            missing: false,
+            excluded: Vec::new(),
+            absent_excluded: Vec::new(),
+            mode: query.mode,
         };
-        for pick in picks {
-            if !seen.insert(pick.as_str()) {
-                continue;
-            }
+        for pick in &query.picks {
             match self.by_text.get(pick.as_str()) {
                 Some(&id) => out.ids.push(id),
-                None if displayable(pick) => {
-                    out.missing = true;
-                    out.absent.push(pick.clone());
-                }
-                // Not text the screen can draw: no row could show it, so it filters nothing.
-                None => {}
+                None => out.absent.push(pick.clone()),
+            }
+        }
+        for tag in &query.exclusions {
+            match self.by_text.get(tag.as_str()) {
+                Some(&id) => out.excluded.push(id),
+                None => out.absent_excluded.push(tag.clone()),
             }
         }
         out
     }
 
-    /// The rows that hold every picked tag, ascending.
-    fn matched_rows(&self, picks: &Resolved) -> Vec<usize> {
-        if picks.missing {
-            return Vec::new();
-        }
-        let Some(&shortest) = picks.ids.iter().min_by_key(|&&t| self.tags[t].rows.len()) else {
+    /// P, the rows that meet the picks, ascending: every row with no pick; in `All` the rows that hold every pick (none when a pick is
+    /// absent); in `Any` the rows that hold at least one pick (an absent pick adds none, so only absent picks give none).
+    fn picked_rows(&self, q: &Resolved) -> Vec<usize> {
+        if q.ids.is_empty() && q.absent.is_empty() {
             return (0..self.rows.len()).collect();
-        };
-        self.tags[shortest]
-            .rows
-            .iter()
-            .copied()
-            .filter(|row| {
-                picks
+        }
+        match q.mode {
+            Mode::All => {
+                if !q.absent.is_empty() {
+                    return Vec::new();
+                }
+                let Some(&shortest) = q.ids.iter().min_by_key(|&&t| self.tags[t].rows.len()) else {
+                    return Vec::new();
+                };
+                self.tags[shortest]
+                    .rows
+                    .iter()
+                    .copied()
+                    .filter(|row| {
+                        q.ids
+                            .iter()
+                            .all(|&t| t == shortest || self.tags[t].rows.binary_search(row).is_ok())
+                    })
+                    .collect()
+            }
+            Mode::Any => {
+                let mut rows: Vec<usize> = q
                     .ids
                     .iter()
-                    .all(|&t| t == shortest || self.tags[t].rows.binary_search(row).is_ok())
-            })
-            .collect()
+                    .flat_map(|&t| self.tags[t].rows.iter().copied())
+                    .collect();
+                rows.sort_unstable();
+                rows.dedup();
+                rows
+            }
+        }
     }
 
-    /// The run ids that hold every picked tag, in row order; all runs with no picks.
+    /// Whether the row holds one of the excluded tags.
+    fn vetoed(&self, row: usize, q: &Resolved) -> bool {
+        q.excluded
+            .iter()
+            .any(|t| self.row_tags[row].binary_search(t).is_ok())
+    }
+
+    /// The run ids that hold every picked tag, in row order; all runs with no picks. The query of today's explorer: `All`, no exclusion.
     pub fn matching(&self, picks: &[String]) -> Vec<String> {
-        self.matched_rows(&self.resolve(picks))
+        self.matching_query(&TagQuery::picks_only(picks.to_vec()))
+    }
+
+    /// The run ids the query keeps, in row order: the runs that meet the picks and hold no exclusion ([`TagQuery::admits`]).
+    pub fn matching_query(&self, query: &TagQuery) -> Vec<String> {
+        let q = self.resolve(query);
+        self.picked_rows(&q)
             .into_iter()
+            .filter(|&row| !self.vetoed(row, &q))
             .map(|row| self.rows[row].run_id.clone())
             .collect()
     }
 
-    /// The table for the picks and the find line, with ages counted from `now` (RFC 3339 UTC).
+    /// The table for the picks and the find line, with ages counted from `now` (RFC 3339 UTC): the query of today's explorer in today's
+    /// order, label-only matching ([`TagIndex::view_with`] with no dictionary).
     pub fn view(&self, picks: &[String], find: &str, now: &str) -> View {
-        let resolved = self.resolve(picks);
-        let matched = self.matched_rows(&resolved);
+        self.view_with(picks, find, now, &Synonyms::new())
+    }
+
+    /// The synonyms of the held tag `id`: the dictionary's entry under its comparison key, folded, or none.
+    fn folded_synonyms(&self, id: usize, synonyms: &Synonyms) -> Vec<String> {
+        if synonyms.is_empty() {
+            return Vec::new();
+        }
+        synonyms
+            .get(&crate::runtag::grammar::key_of(&self.tags[id].text))
+            .map(|list| list.iter().map(|s| fold(s)).collect())
+            .unwrap_or_default()
+    }
+
+    /// [`TagIndex::view`] with the owner's synonym dictionary: the find line accepts a held tag when each word occurs in the
+    /// tag or in any one of its synonyms. Only held tags are looked up, so an entry of the dictionary never makes a row.
+    pub fn view_with(&self, picks: &[String], find: &str, now: &str, synonyms: &Synonyms) -> View {
+        self.table_with(
+            &TagQuery::picks_only(picks.to_vec()),
+            Shape::default(),
+            find,
+            now,
+            synonyms,
+        )
+        .view
+    }
+
+    /// The table of `query` laid out by `shape`, cut by the find line, with ages counted from `now` (RFC 3339 UTC). P is the runs that meet
+    /// the picks, M the runs of P that hold no exclusion (`View::matched`). A tag that is not excluded counts the runs of M that hold it, an
+    /// excluded tag the runs of P that hold it (the runs it takes out), and the age of each reads from the runs it counts. Picked and
+    /// excluded rows always show (an absent one at 0); another row at 0 is left out, and with `hide_once` another row at 1 is hidden.
+    /// `tag_count` and `hidden` are counted before the find, which then cuts only the other rows: a picked or excluded row is never cut by
+    /// it. Order: the picked rows, then the excluded rows,
+    /// each by runs, newest run and tag text; then the others by `shape.sort`. Label-only matching: [`TagIndex::table_with`] with no
+    /// dictionary.
+    pub fn table(&self, query: &TagQuery, shape: Shape, find: &str, now: &str) -> Table {
+        self.table_with(query, shape, find, now, &Synonyms::new())
+    }
+
+    /// [`TagIndex::table`] with the owner's synonym dictionary: the find line keeps a row that is neither picked nor excluded
+    /// when each word occurs in the tag or in any one of its synonyms. Only held tags are looked up, so an entry of the dictionary never
+    /// makes a row, and with no dictionary it is [`TagIndex::table`].
+    pub fn table_with(
+        &self,
+        query: &TagQuery,
+        shape: Shape,
+        find: &str,
+        now: &str,
+        synonyms: &Synonyms,
+    ) -> Table {
+        let q = self.resolve(query);
+        let picked_rows = self.picked_rows(&q);
+        let mut group = vec![Group::Other; self.tags.len()];
+        for &id in &q.ids {
+            group[id] = Group::Picked;
+        }
+        for &id in &q.excluded {
+            group[id] = Group::Excluded;
+        }
         let mut counts = vec![0usize; self.tags.len()];
         let mut newest: Vec<Option<usize>> = vec![None; self.tags.len()];
-        for &row in &matched {
+        let mut matched = 0usize;
+        for &row in &picked_rows {
+            let kept = !self.vetoed(row, &q);
+            matched += usize::from(kept);
             let created = self.rows[row].created;
             for &tag in &self.row_tags[row] {
+                if !kept && group[tag] != Group::Excluded {
+                    continue;
+                }
                 counts[tag] += 1;
-                let older = newest[tag].is_none_or(|n| self.rows[n].created < created);
-                if older {
+                if newest[tag].is_none_or(|n| self.rows[n].created < created) {
                     newest[tag] = Some(row);
                 }
             }
-        }
-        let mut picked = vec![false; self.tags.len()];
-        for &id in &resolved.ids {
-            picked[id] = true;
         }
         let now = parse_utc_unix(now);
         let words = Words::new(find);
 
         let mut entries: Vec<Entry> = Vec::new();
-        let mut tag_count = 0;
+        let (mut tag_count, mut hidden) = (0usize, 0usize);
         for (id, info) in self.tags.iter().enumerate() {
-            if counts[id] == 0 && !picked[id] {
-                continue;
+            if group[id] == Group::Other {
+                if counts[id] == 0 {
+                    continue;
+                }
+                if shape.hide_once && counts[id] == 1 {
+                    hidden += 1;
+                    continue;
+                }
             }
             tag_count += 1;
-            if !picked[id] && !words.accepts(&info.folded) {
+            // The find cuts only the unsigned rows: a picked or excluded tag is never cut by it (today's rule). A row passes on its own
+            // text or through its synonyms.
+            if group[id] == Group::Other
+                && !words.accepts(&info.folded)
+                && !words.accepts_with(&info.folded, &self.folded_synonyms(id, synonyms))
+            {
                 continue;
             }
             let newest_row = newest[id].map(|row| &self.rows[row]);
             entries.push(Entry {
-                picked: picked[id],
+                group: group[id],
                 stat: TagStat {
                     tag: info.text.clone(),
                     runs: counts[id],
@@ -309,10 +684,15 @@ impl TagIndex {
                 newest: newest_row.and_then(|r| r.created),
             });
         }
-        for tag in &resolved.absent {
+        let absent = q
+            .absent
+            .iter()
+            .map(|t| (Group::Picked, t))
+            .chain(q.absent_excluded.iter().map(|t| (Group::Excluded, t)));
+        for (g, tag) in absent {
             tag_count += 1;
             entries.push(Entry {
-                picked: true,
+                group: g,
                 stat: TagStat {
                     tag: tag.clone(),
                     runs: 0,
@@ -322,18 +702,35 @@ impl TagIndex {
             });
         }
         entries.sort_by(|a, b| {
-            b.picked
-                .cmp(&a.picked)
-                .then(b.stat.runs.cmp(&a.stat.runs))
-                .then(b.newest.cmp(&a.newest))
-                .then_with(|| a.stat.tag.cmp(&b.stat.tag))
+            let by_runs = || {
+                b.stat
+                    .runs
+                    .cmp(&a.stat.runs)
+                    .then(b.newest.cmp(&a.newest))
+                    .then_with(|| a.stat.tag.cmp(&b.stat.tag))
+            };
+            a.group
+                .cmp(&b.group)
+                .then_with(|| match (a.group, shape.sort) {
+                    (Group::Picked | Group::Excluded, _) | (Group::Other, Sort::Runs) => by_runs(),
+                    (Group::Other, Sort::Newest) => b
+                        .newest
+                        .cmp(&a.newest)
+                        .then(b.stat.runs.cmp(&a.stat.runs))
+                        .then_with(|| a.stat.tag.cmp(&b.stat.tag)),
+                    (Group::Other, Sort::Name) => a.stat.tag.as_bytes().cmp(b.stat.tag.as_bytes()),
+                })
         });
-        View {
-            rows: entries.into_iter().map(|e| e.stat).collect(),
-            matched: matched.len(),
-            held: self.rows.len(),
-            tag_count,
-            untagged: self.untagged,
+        Table {
+            view: View {
+                rows: entries.into_iter().map(|e| e.stat).collect(),
+                matched,
+                held: self.rows.len(),
+                tag_count,
+                untagged: self.untagged,
+            },
+            hidden,
+            shape,
         }
     }
 }
@@ -379,16 +776,34 @@ pub fn batches(ids: &[String], n: usize) -> Vec<Vec<String>> {
 /// `12 of 212 runs match +project:billing-export · 10 tags` with picks, `no run matches +tech:go (212 runs)` when none does. A pick
 /// the table could not show is left out of the line, as it is left out of the table.
 pub fn note_text(view: &View, picks: &[String]) -> String {
+    counts_note(view, &TagQuery::picks_only(picks.to_vec()))
+}
+
+/// The overlay's note for a table: the counts with the query written as the Runs summary writes it
+/// (`15 of 212 runs match (any of +a +b) -c · 10 tags`, `no run matches -c (212 runs)`), then ` · any` when the mode is `Any` and the
+/// query words do not show it (fewer than two picks), ` · by newest` or ` · by name` for a sort order other than runs, and
+/// ` · N used once hidden` while hiding is on.
+pub fn query_note(table: &Table, query: &TagQuery) -> String {
+    let mut note = counts_note(&table.view, query);
+    if query.mode() == Mode::Any && query.drawable().picks.len() < 2 {
+        note.push_str(" \u{b7} any");
+    }
+    if let Some(word) = table.shape.sort.word() {
+        note.push_str(&format!(" \u{b7} by {word}"));
+    }
+    if table.shape.hide_once {
+        note.push_str(&format!(" \u{b7} {} used once hidden", table.hidden));
+    }
+    note
+}
+
+fn counts_note(view: &View, query: &TagQuery) -> String {
     let plural = |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
     let runs = plural(view.held, "run", "runs");
     let tags = plural(view.tag_count, "tag", "tags");
-    // The picks the table read: each once, and only those it could show.
-    let mut seen: HashSet<&str> = HashSet::new();
-    let picks: Vec<&String> = picks
-        .iter()
-        .filter(|p| displayable(p) && seen.insert(p.as_str()))
-        .collect();
-    if picks.is_empty() {
+    // The query the table read: each tag once, and only those it could show.
+    let query = query.drawable();
+    if query.is_empty() {
         let mut note = format!("{} {runs} \u{b7} {} {tags}", view.held, view.tag_count);
         if view.untagged > 0 {
             note.push_str(&format!(
@@ -399,11 +814,7 @@ pub fn note_text(view: &View, picks: &[String]) -> String {
         }
         return note;
     }
-    let named = picks
-        .iter()
-        .map(|p| format!("+{p}"))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let named = query.words(str::to_string);
     if view.matched == 0 {
         return format!("no run matches {named} ({} {runs})", view.held);
     }

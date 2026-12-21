@@ -333,6 +333,21 @@ export const I478_ACKNOWLEDGEMENTS: readonly I478Ack[] = [
     reason: "Statement WriteExportRecord allows s3:PutObject on the one key deliverable/export.json of a run. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
   },
   {
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/keep-attempt.json]",
+    path: "hamh-direct-delivery/BundleValidatorRole",
+    reason: "Statement SecretSpansRecord allows s3:PutObject and s3:GetObject on the one key deliverable/keep-attempt.json of a run, the marker of a keep attempt after a secret repair (issue 1340). The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
+  },
+  {
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/secret-spans.json]",
+    path: "hamh-direct-delivery/BundleValidatorRole",
+    reason: "Statement SecretSpansRecord allows s3:PutObject and s3:GetObject on the one key deliverable/secret-spans.json of a run (issue 1340). The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
+  },
+  {
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/export.json]",
+    path: "hamh-direct-delivery/PackagerRole",
+    reason: "Statement ReadExportRecord allows s3:GetObject on the one key deliverable/export.json of a run (issue 1340). The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
+  },
+  {
     id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/risk.json]",
     path: "hamh-direct-delivery/BundleValidatorRole",
     reason: "Statement WriteRiskRecord allows s3:PutObject on the one key deliverable/risk.json of a run. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",

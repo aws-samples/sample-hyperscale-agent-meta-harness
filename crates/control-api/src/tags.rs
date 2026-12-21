@@ -50,6 +50,7 @@ use ham_core::run_index::target_text;
 use ham_core::runtag::dynamo::edit_update;
 use ham_core::runtag::edit::{TagState, apply_edit};
 use ham_core::runtag::effective::effective;
+use ham_core::runtag::grammar::key_of;
 use ham_core::runtag::wire::{TagEdit, TagEditRequest, TagEditResponse, TagEditResult, WireError};
 
 /// Edits in flight at once.
@@ -63,6 +64,8 @@ pub const UNREADABLE_MESSAGE: &str =
 struct Done {
     result: TagEditResult,
     logs: Vec<String>,
+    /// Issue 569: the write gave the run a tag it did not show before (by comparison key), so its synonyms are asked for.
+    gained: bool,
 }
 
 impl From<TagEditResult> for Done {
@@ -70,9 +73,13 @@ impl From<TagEditResult> for Done {
         Done {
             result,
             logs: Vec::new(),
+            gained: false,
         }
     }
 }
+
+/// The fixed words of the log line when the request for tag synonyms could not be sent. The edit's answer does not change.
+pub const SYNONYMS_NOT_REQUESTED: &str = "tag synonyms were not requested";
 
 /// The words of a refused batch. A run id that broke the rule is caller text and is not printed back; the other refusals name
 /// ids that passed the rule, a count or a limit.
@@ -101,6 +108,7 @@ pub(crate) async fn edit<S: Store, B: Blobs, E: Execution>(
     let store = &deps.store;
     let mut results = Vec::with_capacity(request.edits.len());
     let mut logs: Vec<String> = Vec::new();
+    let mut gained: Vec<String> = Vec::new();
     for group in request.edits.chunks(EDIT_GROUP) {
         let outcomes = join_bounded(
             group
@@ -115,6 +123,9 @@ pub(crate) async fn edit<S: Store, B: Blobs, E: Execution>(
             match outcome {
                 Ok(done) => {
                     logs.extend(done.logs);
+                    if done.gained {
+                        gained.push(done.result.run_id.clone());
+                    }
                     results.push(done.result);
                 }
                 Err(e) => failure = failure.or(Some(e)),
@@ -123,11 +134,32 @@ pub(crate) async fn edit<S: Store, B: Blobs, E: Execution>(
         if let Some(e) = failure {
             let (resp, reason) = unavailable(&e, "retry the same request");
             logs.extend(reason);
+            request_synonyms(deps, &gained, &mut logs).await;
             return (resp, logs);
         }
     }
+    request_synonyms(deps, &gained, &mut logs).await;
     let (resp, _) = json(200, &TagEditResponse { results });
     (resp, logs)
+}
+
+/// Issue 569: one asynchronous request for the synonyms of the tags the edits added (`crate::tag_synonyms`), at most one per request and
+/// only when a run gained a tag. Its failure is a log line of fixed words; the edit's answer is the same either way.
+async fn request_synonyms<S: Store, B: Blobs, E: Execution>(
+    deps: &Deps<S, B, E>,
+    gained: &[String],
+    logs: &mut Vec<String>,
+) {
+    if gained.is_empty() {
+        return;
+    }
+    if let Err(e) = deps.execution.request_tag_synonyms(gained).await {
+        let why = match e {
+            StoreError::NotSetUp(_) => "the stage's setup refused the invoke",
+            _ => "the invoke did not go through",
+        };
+        logs.push(format!("{SYNONYMS_NOT_REQUESTED}: {why}"));
+    }
 }
 
 /// One edit, from the ownership check to the answer. `Err` is a store error, which fails the request.
@@ -154,6 +186,7 @@ async fn edit_one<S: Store>(
                         run.run_id,
                         read.unreadable.join(", ")
                     )],
+                    gained: false,
                 });
             }
             Some(read) => {
@@ -186,12 +219,17 @@ async fn edit_one<S: Store>(
         );
         match store.put_run_tags(caller, &run, &spec).await {
             Ok(()) => {
+                let before: std::collections::HashSet<String> =
+                    shown(&state).iter().map(|t| key_of(t)).collect();
+                let after = shown(&next);
+                let gained = after.iter().any(|t| !before.contains(&key_of(t)));
                 return Ok(Done {
-                    result: TagEditResult::ok(&edit.run_id, shown(&next)),
+                    result: TagEditResult::ok(&edit.run_id, after),
                     logs: who
                         .write_line("POST /v1/tags/edit", &run)
                         .into_iter()
                         .collect(),
+                    gained,
                 });
             }
             Err(StoreError::Conflict) if attempt < 2 => attempt += 1,

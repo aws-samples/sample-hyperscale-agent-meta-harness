@@ -1,4 +1,5 @@
-//! Response bodies, and the per-request bookkeeping that ends with the `pkgproxy <prefix> <status> <bytes> <ms>` log line.
+//! Response bodies, and the per-request bookkeeping that ends with the `pkgproxy <prefix> <status> <bytes> <ms>` log line, or for an
+//! answer the client receives as 404 `pkgproxy <prefix> 404 <bytes> <ms> <path>`.
 //!
 //! A streamed body is never held whole: each frame from the upstream goes to the client as it arrives. It is cut off with an error
 //! (the client sees a short body, never a padded one) when the upstream is silent for `idle`, or when the request has run past its
@@ -62,6 +63,8 @@ pub(crate) struct Life {
     status: u16,
     bytes: u64,
     recorded: bool,
+    /// The requested path after the prefix, as the client sent it (`/` for an empty rest), once the request is routed.
+    path: Option<String>,
 }
 
 impl Life {
@@ -77,7 +80,18 @@ impl Life {
             status: 0,
             bytes: 0,
             recorded: false,
+            path: None,
         }
+    }
+
+    /// The request reached a configured prefix: keep the checked path after it (`rest` of `target::route`, still
+    /// percent-encoded, no query) for the log line of a 404. `target::route` refused every blank, control byte and `?` in it.
+    pub fn path(&mut self, rest: &str) {
+        self.path = Some(if rest.is_empty() {
+            "/".to_string()
+        } else {
+            rest.to_string()
+        });
     }
 
     /// The status is known: count the answer and remember what the log line will say.
@@ -109,10 +123,18 @@ impl Drop for Life {
         self.act.touch();
         if self.recorded {
             let ms = self.started.elapsed().as_millis();
-            self.log.line(&format!(
+            let mut line = format!(
                 "pkgproxy {} {} {} {}",
                 self.label, self.status, self.bytes, ms
-            ));
+            );
+            // Only the status the client receives counts: a 404 names what was asked for, every other line keeps its four fields.
+            if self.status == 404
+                && let Some(path) = &self.path
+            {
+                line.push(' ');
+                line.push_str(path);
+            }
+            self.log.line(&line);
         }
     }
 }
@@ -258,5 +280,72 @@ impl Body for OutBody {
             Kind::Stream { len: Some(n), .. } => SizeHint::with_exact(*n),
             Kind::Stream { len: None, .. } => SizeHint::default(),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Lines(Mutex<Vec<String>>);
+
+    impl Log for Lines {
+        fn line(&self, text: &str) {
+            self.0.lock().unwrap().push(text.to_string());
+        }
+    }
+
+    /// The line one `Life` writes when it ends, with its `<ms>` field (the fifth) replaced by `<ms>`.
+    fn line_of(set: impl FnOnce(&mut Life)) -> String {
+        let log = Arc::new(Lines::default());
+        let mut life = Life::new(
+            Arc::new(Stats::default()),
+            log.clone(),
+            Arc::new(Activity::new()),
+        );
+        set(&mut life);
+        drop(life);
+        let lines = log.0.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let mut parts: Vec<&str> = lines[0].split(' ').collect();
+        assert!(parts[4].parse::<u64>().is_ok(), "{lines:?}");
+        parts[4] = "<ms>";
+        parts.join(" ")
+    }
+
+    #[test]
+    fn i326_a_404_with_no_routed_path_keeps_four_fields_and_is_never_labelled_a_slash() {
+        assert_eq!(
+            line_of(|l| l.record(None, 404, false)),
+            "pkgproxy - 404 0 <ms>"
+        );
+    }
+
+    #[test]
+    fn i326_a_routed_404_names_its_path_and_an_empty_rest_is_a_slash() {
+        assert_eq!(
+            line_of(|l| {
+                l.path("/a%2fb");
+                l.record(Some("npm"), 404, false);
+            }),
+            "pkgproxy npm 404 0 <ms> /a%2fb"
+        );
+        assert_eq!(
+            line_of(|l| {
+                l.path("");
+                l.record(Some("pypi"), 404, false);
+            }),
+            "pkgproxy pypi 404 0 <ms> /"
+        );
+        assert_eq!(
+            line_of(|l| {
+                l.path("/x");
+                l.record(Some("pypi"), 200, false);
+            }),
+            "pkgproxy pypi 200 0 <ms>"
+        );
     }
 }

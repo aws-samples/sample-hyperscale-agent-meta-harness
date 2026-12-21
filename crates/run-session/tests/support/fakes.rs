@@ -184,6 +184,14 @@ pub struct Inner {
     pub risk_scoring_cfg: Mutex<Option<bool>>,
     /// Every tag writer call as the fake applied it, in order.
     pub tag_writes: Mutex<Vec<TagWrite>>,
+    /// Issue 569: every batch read of synonym items, as (partition, tags asked), in order.
+    pub synonym_lookups: Mutex<Vec<(String, Vec<String>)>>,
+    /// Issue 569: the tags whose keys the next batch reads leave unprocessed, one entry per read (the first read takes the first entry).
+    pub synonym_unprocessed: Mutex<VecDeque<Vec<String>>>,
+    /// Issue 569: the limits of the tag synonyms `Mem::namer` hands out; `None` is `quick_synonym_budget`.
+    pub synonym_budget_cfg: Mutex<Option<run_session::tag_synonyms::SynonymBudget>>,
+    /// Issue 569: every synonym put as the fake applied it: (partition, tag, stored).
+    pub synonym_puts: Mutex<Vec<(String, String, bool)>>,
     /// Every vocabulary read, in order.
     pub tag_queries: Mutex<Vec<TagQuery>>,
     /// When each write reached the store (`put_run_name`, `put_run_tags_inherit`, `put_run_tags_auto`), in order.
@@ -428,6 +436,12 @@ impl Mem {
                 budget: *budget,
                 tag_budget: *tag_budget,
                 risk_budget: quick_risk_budget(),
+                synonym_budget: self
+                    .0
+                    .synonym_budget_cfg
+                    .lock()
+                    .unwrap()
+                    .unwrap_or_else(quick_synonym_budget),
                 log,
             },
             None => Namer {
@@ -435,6 +449,12 @@ impl Mem {
                 budget: quick_budget(),
                 tag_budget: quick_tag_budget(),
                 risk_budget: quick_risk_budget(),
+                synonym_budget: self
+                    .0
+                    .synonym_budget_cfg
+                    .lock()
+                    .unwrap()
+                    .unwrap_or_else(quick_synonym_budget),
                 log,
             },
         }
@@ -521,6 +541,70 @@ impl Mem {
     /// Which purposes the config serves.
     pub fn set_purposes(&self, purposes: &[UtilityPurpose]) {
         *self.0.purposes_cfg.lock().unwrap() = Some(purposes.to_vec());
+    }
+
+    /// Issue 569: the synonym item of `tag` in the partition of `owner`, as an earlier fill left it.
+    pub fn seed_synonyms(&self, owner: &str, tag: &str, synonyms: &[&str]) {
+        let mut items = self.0.search_items.lock().unwrap();
+        let item = items
+            .entry((owner_pk(owner), dynamo::synonyms_sk(tag)))
+            .or_default();
+        item.insert("tag".into(), tag.to_string());
+        item.insert("syn".into(), serde_json::to_string(synonyms).unwrap());
+    }
+
+    /// Issue 569: the synonyms stored for `tag` in the partition of `owner`, `None` while there is no item.
+    pub fn synonyms_of(&self, owner: &str, tag: &str) -> Option<Vec<String>> {
+        self.0
+            .search_items
+            .lock()
+            .unwrap()
+            .get(&(owner_pk(owner), dynamo::synonyms_sk(tag)))
+            .and_then(|item| item.get("syn").and_then(|s| serde_json::from_str(s).ok()))
+    }
+
+    /// Issue 569: the synonym items of the partition of `owner`, as (item attribute name to text) maps.
+    pub fn synonym_items(&self, owner: &str) -> Vec<BTreeMap<String, String>> {
+        let pk = owner_pk(owner);
+        self.0
+            .search_items
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((p, sk), _)| *p == pk && sk.starts_with(dynamo::SYNONYMS_PREFIX))
+            .map(|(_, item)| item.clone())
+            .collect()
+    }
+
+    /// Issue 569: the limits of the tag synonyms from now on.
+    pub fn set_synonym_budget(&self, budget: run_session::tag_synonyms::SynonymBudget) {
+        *self.0.synonym_budget_cfg.lock().unwrap() = Some(budget);
+    }
+
+    /// Issue 569: the next batch reads leave these tags' keys unprocessed, one list per read.
+    pub fn leave_unprocessed(&self, reads: Vec<Vec<String>>) {
+        *self.0.synonym_unprocessed.lock().unwrap() = reads.into();
+    }
+
+    /// Issue 569: the batch reads so far, as (partition, tags asked).
+    pub fn synonym_lookups(&self) -> Vec<(String, Vec<String>)> {
+        self.0.synonym_lookups.lock().unwrap().clone()
+    }
+
+    /// Issue 569: the synonym puts so far, as (partition, tag, stored).
+    pub fn synonym_puts(&self) -> Vec<(String, String, bool)> {
+        self.0.synonym_puts.lock().unwrap().clone()
+    }
+
+    /// Issue 569: the catalog row the config carries, with a record of the tag synonyms beside its own (the fixture of a stage whose
+    /// smoke run of the purpose is recorded; the shipped row holds none yet).
+    pub fn smoke_tag_synonyms(&self) {
+        let mut row = UtilityModels::builtin().default_model().clone();
+        row.purposes.tag_synonyms = Some(ham_core::utility::PurposeRecord {
+            smoke_record_id: "s6:fixture/smoke-utility-tag-synonyms-fixture.json".into(),
+            smoked_at: "2026-12-18T00:00:00Z".into(),
+        });
+        *self.0.utility_cfg.lock().unwrap() = Some(row);
     }
 
     /// The catalog row the config carries (`None` is the setting `off`).
@@ -2238,6 +2322,97 @@ impl Store for Mem {
             }))
     }
 
+    /// Issue 569: the run's own item, read from the partition of the stored run's owner.
+    async fn run_tag_lists(&self, run: &RunItem) -> Res<Option<run_session::ports::RunTagLists>> {
+        self.0.calls.lock().unwrap().push("run_tag_lists".into());
+        self.failing("run_tag_lists")?;
+        Ok(self
+            .0
+            .search_items
+            .lock()
+            .unwrap()
+            .get(&search_key(run))
+            .map(|item| {
+                let tags = TagItem::read(item);
+                run_session::ports::RunTagLists {
+                    auto: tags.auto,
+                    user: tags.user,
+                    off: tags.off,
+                    repository: item.get("repository").cloned().unwrap_or_default(),
+                }
+            }))
+    }
+
+    /// Issue 569: the batch read of the adapter: the keys of the tags in the partition; the keys a seeded entry of
+    /// `synonym_unprocessed` names are left unprocessed by that read, and the adapter's second read is played the same way.
+    async fn synonym_lookup(
+        &self,
+        owner_pk: &str,
+        tags: &[String],
+    ) -> Res<run_session::ports::SynonymLookup> {
+        self.0.calls.lock().unwrap().push("synonym_lookup".into());
+        self.failing("synonym_lookup")?;
+        self.0
+            .synonym_lookups
+            .lock()
+            .unwrap()
+            .push((owner_pk.to_string(), tags.to_vec()));
+        let (_, names) = dynamo::synonyms_lookup_projection();
+        assert!(
+            names.values().all(|n| n == "SK" || n == "tag"),
+            "the read projects the key and the tag only"
+        );
+        let mut unprocessed: Vec<String> = Vec::new();
+        // The adapter reads twice at the most: a key the first read left is asked again, and one the second read left is unknown.
+        for _ in 0..2 {
+            let left = self.0.synonym_unprocessed.lock().unwrap().pop_front();
+            unprocessed = left.unwrap_or_default();
+            if unprocessed.is_empty() {
+                break;
+            }
+        }
+        let items = self.0.search_items.lock().unwrap();
+        let mut held = Vec::new();
+        let mut unknown = Vec::new();
+        for tag in tags {
+            if unprocessed.contains(tag) {
+                unknown.push(tag.clone());
+            } else if items.contains_key(&(owner_pk.to_string(), dynamo::synonyms_sk(tag))) {
+                held.push(tag.clone());
+            }
+        }
+        Ok(run_session::ports::SynonymLookup { held, unknown })
+    }
+
+    /// Issue 569: the put, checked against what DynamoDB refuses, applied with its own condition (`attribute_not_exists(SK)`).
+    async fn put_synonyms(&self, spec: &dynamo::PutSpec) -> Res<bool> {
+        self.0.calls.lock().unwrap().push("put_synonyms".into());
+        self.failing("put_synonyms")?;
+        if let Some(why) = dynamo::expr_rejects(spec) {
+            panic!("DynamoDB would refuse the synonym put: {why}\n{spec:#?}");
+        }
+        assert_eq!(spec.condition, "attribute_not_exists(#sk)");
+        let text = |name: &str| match spec.item.get(name) {
+            Some(dynamo::Av::S(s)) => s.clone(),
+            Some(dynamo::Av::L(l)) => serde_json::to_string(l).unwrap(),
+            other => panic!("{name}: {other:?}"),
+        };
+        let key = (text("PK"), text("SK"));
+        let mut items = self.0.search_items.lock().unwrap();
+        let stored = !items.contains_key(&key);
+        if stored {
+            let item: BTreeMap<String, String> =
+                spec.item.keys().map(|k| (k.clone(), text(k))).collect();
+            items.insert(key.clone(), item);
+        }
+        self.0
+            .synonym_puts
+            .lock()
+            .unwrap()
+            .push((key.0, text("tag"), stored));
+        Ok(stored)
+    }
+
     async fn put_run_tags_inherit(
         &self,
         run: &RunItem,
@@ -2890,6 +3065,8 @@ pub struct ScriptedUtilityClient {
     answers: Mutex<VecDeque<Scripted>>,
     /// The answers to the requests of the tag branch (their stop sequence is `</tags>`).
     tag_answers: Mutex<VecDeque<Scripted>>,
+    /// Issue 569: the answers to the synonym requests (their stop sequence is `</synonyms>`).
+    synonym_answers: Mutex<VecDeque<Scripted>>,
     requests: Mutex<Vec<SentRequest>>,
     rejections: Mutex<Vec<String>>,
     log: Arc<Mutex<Vec<String>>>,
@@ -2900,6 +3077,7 @@ impl ScriptedUtilityClient {
         Self {
             answers: Mutex::new(answers.into()),
             tag_answers: Mutex::default(),
+            synonym_answers: Mutex::default(),
             requests: Mutex::default(),
             rejections: Mutex::default(),
             log,
@@ -2910,6 +3088,25 @@ impl ScriptedUtilityClient {
     pub fn with_tag_answers(self, answers: Vec<Scripted>) -> Self {
         *self.tag_answers.lock().unwrap() = answers.into();
         self
+    }
+
+    /// Issue 569: the queue of answers to synonym requests.
+    pub fn with_synonym_answers(self, answers: Vec<Scripted>) -> Self {
+        *self.synonym_answers.lock().unwrap() = answers.into();
+        self
+    }
+
+    /// Issue 569: more answers to synonym requests, after the ones queued.
+    pub fn push_synonym_answers(&self, answers: Vec<Scripted>) {
+        self.synonym_answers.lock().unwrap().extend(answers);
+    }
+
+    /// Issue 569: the synonym requests.
+    pub fn synonym_requests(&self) -> Vec<SentRequest> {
+        self.requests()
+            .into_iter()
+            .filter(|r| is_synonym_request(&r.body))
+            .collect()
     }
 
     pub fn requests(&self) -> Vec<SentRequest> {
@@ -2928,7 +3125,7 @@ impl ScriptedUtilityClient {
     pub fn name_requests(&self) -> Vec<SentRequest> {
         self.requests()
             .into_iter()
-            .filter(|r| !is_tag_request(&r.body))
+            .filter(|r| !is_tag_request(&r.body) && !is_synonym_request(&r.body))
             .collect()
     }
 
@@ -2950,10 +3147,17 @@ impl UtilityClient for ScriptedUtilityClient {
     fn converse<'a>(&'a self, call: &'a UtilityCall<'a>) -> UtilityFuture<'a> {
         Box::pin(async move {
             let tags = is_tag_request(call.body);
-            self.log
-                .lock()
-                .unwrap()
-                .push(if tags { "converse_tags" } else { "converse" }.into());
+            let synonyms = is_synonym_request(call.body);
+            self.log.lock().unwrap().push(
+                if tags {
+                    "converse_tags"
+                } else if synonyms {
+                    "converse_synonyms"
+                } else {
+                    "converse"
+                }
+                .into(),
+            );
             // Two operations of one test interleave at the calls to the model, as they do on the network.
             tokio::task::yield_now().await;
             self.requests.lock().unwrap().push(SentRequest {
@@ -2970,6 +3174,8 @@ impl UtilityClient for ScriptedUtilityClient {
             }
             let answer = if tags {
                 self.tag_answers.lock().unwrap().pop_front()
+            } else if synonyms {
+                self.synonym_answers.lock().unwrap().pop_front()
             } else {
                 self.answers.lock().unwrap().pop_front()
             };
@@ -3016,9 +3222,26 @@ pub fn quick_tag_budget() -> TagBudget {
     }
 }
 
+/// Issue 569: a budget for the tag synonyms that keeps a normal answer far from every limit and makes a retry quick.
+pub fn quick_synonym_budget() -> run_session::tag_synonyms::SynonymBudget {
+    run_session::tag_synonyms::SynonymBudget {
+        attempt: Duration::from_secs(10),
+        attempts: 2,
+        backoff_min: Duration::from_millis(1),
+        backoff_max: Duration::from_millis(3),
+        total: Duration::from_secs(20),
+        op_total: Duration::from_secs(60),
+    }
+}
+
 /// The tag request and the name request differ in their stop sequence.
 fn is_tag_request(body: &Value) -> bool {
     body["inferenceConfig"]["stopSequences"] == json!(["</tags>"])
+}
+
+/// Issue 569: the synonym request has its own stop sequence.
+fn is_synonym_request(body: &Value) -> bool {
+    body["inferenceConfig"]["stopSequences"] == json!(["</synonyms>"])
 }
 
 // ---- the tag attributes of a search item ----------------------------------------------------------------------------------------------

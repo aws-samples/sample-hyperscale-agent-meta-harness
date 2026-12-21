@@ -33,6 +33,9 @@ rustix.workspace = true
 seccompiler.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Issue 947: the SHA-1 of a kept pack and of its index, the only check of that pack when a worker starts
+# (`Snapshotter::check_kept`). It adds no package: Cargo.lock already holds it for other crates.
+sha1.workspace = true
 sha2.workspace = true
 tar.workspace = true
 zstd.workspace = true

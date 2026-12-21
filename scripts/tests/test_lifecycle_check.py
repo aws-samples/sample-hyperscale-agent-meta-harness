@@ -823,6 +823,216 @@ m_i1372_run_edits_an_inherited_undated_row = i1372_on_a_base(
     i1372_index(I1372_HEADER, i1372_spec_row(), I1372_OLD, I1372_UNDATED.replace("an earlier run read it", "this run read it again")))
 
 
+# Issue 1442 (pack 1.33.0): a goal check that limits the changed paths (`git diff --name-only <base> HEAD` in one backtick span) leaves the root README.md
+# out of the run's scope. When the card names no README.md and the run touched none, LC-7 notes the README problem and does not fail on it.
+I1442_NOTE = "note: README.md left as it is, outside the goal card's path limit: "
+# Issue 1447: research notes with fenced code blocks and the LC-1 line each must give, shared with the scorer's i1447_ cases.
+FENCE_NOTES = REPO / "fixtures" / "lifecycle" / "fence-notes.json"
+I1442_README_NO_RUN = "# Calc\n\nA small calculator library, kept by its owner.\n"
+I1442_NAME_ONLY = "`git diff --name-only {BASE} HEAD`"
+I1442_NAME_STATUS = "`git diff --name-status {BASE} HEAD`"
+I1442_DASH_C = "`git -C kit diff --name-only {BASE}`"
+I1442_SPLIT = "`git diff {BASE} HEAD` with `--name-only`"
+
+
+def i1442_limited(check=I1442_NAME_ONLY, base_readme=I1442_README_NO_RUN, edit=None, card=""):
+    """An existing project whose base holds `base_readme` (none for None); the goal card gains a third check `check` and the words `card` on its
+    ACHIEVABLE line; the run's delivery commit writes no README.md; `edit(specs)` changes the history further and may return a function for the tree."""
+    def mutation(specs):
+        on_existing_project(specs)
+        if base_readme is not None:
+            spec_of(specs, "base")["files"]["README.md"] = base_readme
+        del spec_of(specs, "deliver")["files"]["README.md"]
+        plan = spec_of(specs, "plan")["files"]
+        goal = plan[".ham/lifecycle/GOAL.md"].replace("ACHIEVABLE:", "3. %s lists only calc.py, tests/ and .ham/ paths.\nACHIEVABLE:" % check, 1)
+        plan[".ham/lifecycle/GOAL.md"] = goal.replace("Nothing else changes.", "Nothing else changes. " + card, 1) if card else goal
+        return edit(specs) if edit else None
+    return mutation
+
+
+def i1442_git(repo: Path, *args: str) -> None:
+    git(repo, git_env(str(repo.parent / "home")), *args)
+
+
+def i1442_run_edits_the_readme(specs):
+    spec_of(specs, "deliver")["files"]["README.md"] = I1442_README_NO_RUN + "\nNow with add() and subtract().\n"
+
+
+def i1442_run_deletes_the_readme(specs):
+    spec_of(specs, "deliver")["delete"].append("README.md")
+
+
+def i1442_run_renames_the_readme_away(specs):
+    spec_of(specs, "deliver")["delete"].append("README.md")
+    spec_of(specs, "deliver")["files"]["docs/README-old.md"] = I1442_README_NO_RUN
+
+
+def i1442_run_touches_other_readmes(specs):
+    spec_of(specs, "deliver")["files"]["kit/README.md"] = "# Kit\n\nThe kit's own notes.\n"
+    spec_of(specs, "deliver")["files"]["docs/readme.md"] = "# Docs\n"
+
+
+def i1442_run_stages_an_edit(specs):
+    def post(repo: Path) -> None:
+        (repo / "README.md").write_text(I1442_README_NO_RUN + "\nStaged words.\n", encoding="utf-8")
+        i1442_git(repo, "add", "README.md")
+    return post
+
+
+def i1442_run_leaves_an_unstaged_edit(specs):
+    def post(repo: Path) -> None:
+        (repo / "README.md").write_text(I1442_README_NO_RUN + "\nUnstaged words.\n", encoding="utf-8")
+    return post
+
+
+def i1442_run_stages_a_rename_away(specs):
+    def post(repo: Path) -> None:
+        i1442_git(repo, "mv", "README.md", "docs/README-moved.md")
+    return post
+
+
+def i1442_run_leaves_an_untracked_readme(specs):
+    def post(repo: Path) -> None:
+        (repo / "README.md").write_text(I1442_README_NO_RUN, encoding="utf-8")
+    return post
+
+
+def i1442_no_body(specs):
+    spec_of(specs, "deliver")["body"] = ""
+
+
+def i1442_three_problems(specs):
+    deliver = spec_of(specs, "deliver")
+    deliver["body"] = ""
+    deliver["subject"] = "docs: " + "very long subject " * 6
+    deliver["files"]["AGENTS.md"] = "# Calc\n\nA small calculator library.\n"
+
+
+def i1442_records_off(specs):
+    spec_of(specs, "plan")["files"][".ham/records"] = "off\n"
+
+
+def i1442_banned_agents_md(specs):
+    del spec_of(specs, "deliver")["files"]["AGENTS.md"]
+
+
+m_i1442_name_only = i1442_limited()
+m_i1442_name_status = i1442_limited(I1442_NAME_STATUS)
+m_i1442_dash_c = i1442_limited(I1442_DASH_C)
+m_i1442_no_readme_at_all = i1442_limited(base_readme=None)
+m_i1442_other_readmes_touched = i1442_limited(edit=i1442_run_touches_other_readmes)
+m_i1442_readme_fine = i1442_limited(base_readme=README)
+m_i1442_banned_agents_md = i1442_limited(edit=i1442_banned_agents_md, card="Do not write AGENTS.md docs.")
+m_i1442_run_edits = i1442_limited(edit=i1442_run_edits_the_readme)
+m_i1442_run_deletes = i1442_limited(edit=i1442_run_deletes_the_readme)
+m_i1442_run_renames_away = i1442_limited(edit=i1442_run_renames_the_readme_away)
+m_i1442_card_names_the_readme = i1442_limited(card="README.md stays as the owner wrote it.")
+m_i1442_flags_in_another_span = i1442_limited(I1442_SPLIT)
+m_i1442_prose_only = i1442_limited("`python3 -m compileall calc.py`", card="The paths that git diff --name-only {BASE} HEAD lists are calc.py and tests/ only.")
+m_i1442_prose_between_spans = i1442_limited("`calc.py` and `tests/`, as git diff --name-only shows for `{BASE}`,")
+m_i1442_records_off = i1442_limited(edit=i1442_records_off)
+m_i1442_no_body = i1442_limited(edit=i1442_no_body)
+m_i1442_three_problems = i1442_limited(edit=i1442_three_problems)
+# Issue 1431, the deletion half: a move under tests/ is a delete and an add in `git log --no-renames`. A test file the run added with the same file
+# name, still in the tree at the head, excuses one deleted test of that name; a file below fixtures/ or testdata/ that is no test by its own name is data.
+I1431M_SERVER = "import json\nimport sys\n\nprint(json.dumps({\"tools\": []}))\nsys.stdout.flush()\n"
+I1431M_SPDX = "# SPDX-License-Identifier: MIT-0\n"
+I1431M_CASES = ("mcp-on", "mcp-unmanaged")
+I1431M_OLD, I1431M_NEW = "a1b2c3d4", "e5f60718"  # two snapshot folder names, as a hash of the folder's content names them
+
+
+def i1431m_snapshot(case: str, folder: str) -> str:
+    return "tests/golden/%s/expect/home/.aer/run/%s/server.py" % (case, folder)
+
+
+def i1431m_step(name: str, subject: str, files: dict = None, delete: list = None) -> dict:
+    return {"name": name, "subject": subject, "body": "", "files": dict(files or {}), "delete": list(delete or [])}
+
+
+def m_i1431m_fixture_moved_to_new_snapshot_folders(specs):
+    """(a) One commit moves two fixture servers to new snapshot folders, each with one line more."""
+    specs.insert(-1, i1431m_step("i1431m-add", "test: add the golden snapshots", {i1431m_snapshot(c, I1431M_OLD): I1431M_SERVER for c in I1431M_CASES}))
+    specs.insert(-1, i1431m_step("i1431m-move", "test: add an SPDX line to the fixture servers",
+                                 {i1431m_snapshot(c, I1431M_NEW): I1431M_SPDX + I1431M_SERVER for c in I1431M_CASES},
+                                 [i1431m_snapshot(c, I1431M_OLD) for c in I1431M_CASES]))
+
+
+def m_i1431m_test_deleted_then_added_in_a_new_folder(specs):
+    """(b) tests/test_calc.py deleted, and tests/unit/test_calc.py added in the next commit."""
+    specs.insert(-1, i1431m_step("i1431m-drop", "test: drop the flat test file", delete=["tests/test_calc.py"]))
+    specs.insert(-1, i1431m_step("i1431m-add", "test: keep the tests in tests/unit", {"tests/unit/test_calc.py": TEST_BOTH}))
+
+
+def m_i1431m_test_added_in_a_new_folder_then_deleted(specs):
+    """(b) The other order: tests/unit/test_calc.py added, then tests/test_calc.py deleted. With a named base: without one the removal of the
+    run's own assertions is a fall from the peak, which this case does not test."""
+    on_existing_project(specs)
+    specs.insert(-1, i1431m_step("i1431m-add", "test: keep the tests in tests/unit", {"tests/unit/test_calc.py": TEST_BOTH}))
+    specs.insert(-1, i1431m_step("i1431m-drop", "test: drop the flat test file", delete=["tests/test_calc.py"]))
+
+
+I1431M_COPY = "fixtures/lifecycle/pack-earlier/1.0.6-lifecycle_check.py.txt"
+
+
+def m_i1431m_fixture_copy_added_then_deleted(specs):
+    """(c) A copy of an earlier script kept as fixture data, then deleted."""
+    specs.insert(-1, i1431m_step("i1431m-add", "test: keep the earlier self-check", {I1431M_COPY: "# the self-check of an earlier pack\nprint('LC-4')\n"}))
+    specs.insert(-1, i1431m_step("i1431m-drop", "test: drop the earlier self-check", delete=[I1431M_COPY]))
+
+
+def m_i1431m_move_whose_copy_is_deleted_too(specs):
+    """(d) A control: tests/test_calc.py moved to tests/unit/test_calc.py, and the new copy deleted later. Both are deleted tests."""
+    specs.insert(-1, i1431m_step("i1431m-move", "test: move the tests to tests/unit", {"tests/unit/test_calc.py": TEST_BOTH}, ["tests/test_calc.py"]))
+    specs.insert(-1, i1431m_step("i1431m-drop", "test: drop the unit tests", delete=["tests/unit/test_calc.py"]))
+
+
+def m_i1431m_test_folder_file_moved_into_fixtures(specs):
+    """(e) A control: tests/golden/x/server.py moved to fixtures/x/server.py, which is data: the test-folder file is deleted."""
+    specs.insert(-1, i1431m_step("i1431m-add", "test: add a golden server", {"tests/golden/x/server.py": I1431M_SERVER}))
+    specs.insert(-1, i1431m_step("i1431m-move", "test: keep the server as a fixture", {"fixtures/x/server.py": I1431M_SERVER}, ["tests/golden/x/server.py"]))
+
+
+I1431M_CONFTEST = "import sys\n\nsys.path.insert(0, '.')\n"
+
+
+def m_i1431m_base_file_of_the_same_name_is_no_move(specs):
+    """(f) A control: the named base holds tests/conftest.py and tests/unit/conftest.py; the run deletes tests/unit/conftest.py. A file of the base
+    is no addition of the run, so the deletion stays."""
+    on_existing_project(specs)
+    spec_of(specs, "base")["files"].update({"tests/conftest.py": I1431M_CONFTEST, "tests/unit/conftest.py": I1431M_CONFTEST})
+    specs.insert(-1, i1431m_step("i1431m-drop", "test: drop the unit conftest", delete=["tests/unit/conftest.py"]))
+
+
+def m_i1431m_test_by_its_name_deleted_below_fixtures(specs):
+    """(g) A control: fixtures/sample/test_x.py is a test by its name, so deleting it is a deleted test."""
+    specs.insert(-1, i1431m_step("i1431m-add", "test: add a sample test", {"fixtures/sample/test_x.py": "def test_x():\n    pass\n"}))
+    specs.insert(-1, i1431m_step("i1431m-drop", "test: drop the sample test", delete=["fixtures/sample/test_x.py"]))
+
+
+def m_i1431m_test_fix_commit_adds_the_moved_copy(specs):
+    """A test-fix: commit adds the new copy of a deleted test: the addition counts, so no test is deleted. Its lines are exempt, so the assertion
+    count falls, which is the finding that stays."""
+    specs.insert(-1, i1431m_step("i1431m-drop", "test: drop the flat test file", delete=["tests/test_calc.py"]))
+    specs.insert(-1, i1431m_step("i1431m-add", "test-fix: keep the tests in tests/unit", {"tests/unit/test_calc.py": TEST_BOTH}))
+
+
+I1431M_EMPTY_TEST = "def test_x():\n    pass\n"
+
+
+def m_i1431m_one_addition_for_two_deletions(specs):
+    """Two deleted tests of one file name and one added copy: the copy cancels the earlier deletion, the later one is a deleted test."""
+    specs.insert(-1, i1431m_step("i1431m-add", "test: add two tests", {"tests/a/test_x.py": I1431M_EMPTY_TEST, "tests/b/test_x.py": I1431M_EMPTY_TEST}))
+    specs.insert(-1, i1431m_step("i1431m-drop-a", "test: drop the first", delete=["tests/a/test_x.py"]))
+    specs.insert(-1, i1431m_step("i1431m-drop-b", "test: drop the second", delete=["tests/b/test_x.py"]))
+    specs.insert(-1, i1431m_step("i1431m-add-c", "test: keep one in c", {"tests/c/test_x.py": I1431M_EMPTY_TEST}))
+
+
+def m_i1431m_moved_under_another_case_of_the_name(specs):
+    """The file name is compared exactly: tests/unit/Test_Calc.py is no copy of tests/test_calc.py."""
+    specs.insert(-1, i1431m_step("i1431m-drop", "test: drop the flat test file", delete=["tests/test_calc.py"]))
+    specs.insert(-1, i1431m_step("i1431m-add", "test: keep the tests in tests/unit", {"tests/unit/Test_Calc.py": TEST_BOTH}))
+
+
 # name -> (mutation, the check that must fail)
 BROKEN = {
     "no research note": (m_no_research, "LC-1"),
@@ -900,6 +1110,16 @@ BROKEN = {
     "with a named base the framework line of the root AGENTS.md ends in an information separator": (m_i507_framework_line_ending_in_a_separator, "LC-7"),
     "with a named base the lifecycle first line of the root AGENTS.md ends in an information separator": (m_i507_lifecycle_line_ending_in_a_separator, "LC-7"),
     "with a named base the user's own root AGENTS.md is unchanged and the README gives no run command": (m_i507_own_root_unchanged_and_no_run_command, "LC-7"),
+    "path-limited card and the run edits the README": (m_i1442_run_edits, "LC-7"),
+    "path-limited card and the run deletes the README": (m_i1442_run_deletes, "LC-7"),
+    "path-limited card and the run renames the README away": (m_i1442_run_renames_away, "LC-7"),
+    "path-limited card that names README.md": (m_i1442_card_names_the_readme, "LC-7"),
+    "path-limit flags in another span than git diff": (m_i1442_flags_in_another_span, "LC-7"),
+    "path limit in prose without backticks": (m_i1442_prose_only, "LC-7"),
+    "path limit in prose between two spans": (m_i1442_prose_between_spans, "LC-7"),
+    "path-limited card with the records off": (m_i1442_records_off, "LC-7"),
+    "path-limited card and a last commit without a body": (m_i1442_no_body, "LC-7"),
+    "path-limited card and three other delivery problems": (m_i1442_three_problems, "LC-7"),
 }
 for _path in SCRIPTS_THAT_ARE_CODE:
     BROKEN["%s committed before the first test" % _path] = (m_script_committed_before_the_first_test(_path), "LC-3")
@@ -932,6 +1152,13 @@ HARMLESS = {
     "with a named base the context index inherits a repeated header and a row without a date": m_i1372_inherited_repeated_header_and_undated_row,
     "with a named base the context index inherits a header unlike the first": m_i1372_inherited_other_header,
     "with a named base the user's own root AGENTS.md is unchanged and names no build or test command": m_i507_own_root_unchanged,
+    "path-limited card (git diff --name-only) and a README without a run command the run left alone": m_i1442_name_only,
+    "path-limited card (git diff --name-status) and a README the run left alone": m_i1442_name_status,
+    "path-limited card (git -C kit diff --name-only) and a README the run left alone": m_i1442_dash_c,
+    "path-limited card and no README at all": m_i1442_no_readme_at_all,
+    "path-limited card and the run touches kit/README.md and docs/readme.md only": m_i1442_other_readmes_touched,
+    "path-limited card and a README with a run command": m_i1442_readme_fine,
+    "path-limited card that bans AGENTS.md and a README the run left alone": m_i1442_banned_agents_md,
 }
 for _n, _phrase in enumerate(BANS):
     HARMLESS["goal card bans AGENTS.md (form %d) and the run wrote none" % _n] = card_says_and_the_run_writes(_phrase)
@@ -945,6 +1172,24 @@ HARMLESS["goal card bans AGENTS.md after a long run of article words and the run
 HARMLESS["goal card bans AGENTS.md after a long run of spaces and the run wrote none"] = card_says_and_the_run_writes("No" + " " * 500 + "AGENTS.md.")
 BROKEN["goal card bans AGENTS.md after a long run of article words and the run wrote the root one"] = (
     card_says_and_the_run_writes("Do not write " + LONG_ARTICLES + "AGENTS.md.", root=True), "LC-7")
+
+# Issue 1431: moves under a test folder and fixture data (I1431MovedTestCase).
+I1431M_HARMLESS = {
+    "fixture servers moved to new snapshot folders in one commit": m_i1431m_fixture_moved_to_new_snapshot_folders,
+    "test file deleted and added in a new folder in the next commit": m_i1431m_test_deleted_then_added_in_a_new_folder,
+    "with a named base a test file added in a new folder and the old one deleted next": m_i1431m_test_added_in_a_new_folder_then_deleted,
+    "fixture copy of an earlier script added and deleted": m_i1431m_fixture_copy_added_then_deleted,
+}
+I1431M_BROKEN = {
+    "test file moved and its new copy deleted too": (m_i1431m_move_whose_copy_is_deleted_too, "LC-4"),
+    "test folder file moved into fixtures": (m_i1431m_test_folder_file_moved_into_fixtures, "LC-4"),
+    "with a named base the run deletes a test whose name only a base file keeps": (m_i1431m_base_file_of_the_same_name_is_no_move, "LC-4"),
+    "test file deleted and its copy added by a test-fix commit": (m_i1431m_test_fix_commit_adds_the_moved_copy, "LC-4"),
+    "two test files of one name deleted and one copy added": (m_i1431m_one_addition_for_two_deletions, "LC-4"),
+    "test file deleted and added under another case of its name": (m_i1431m_moved_under_another_case_of_the_name, "LC-4"),
+}
+HARMLESS.update(I1431M_HARMLESS)
+BROKEN.update(I1431M_BROKEN)
 
 
 def m_card_with_the_estimate_line(specs: list) -> None:
@@ -1678,6 +1923,163 @@ class I507OwnRootCase(I1288CheckMixin, unittest.TestCase):
     def test_i507_kept_the_quick_path_reads_as_before(self) -> None:
         _, out = self.check(m_i507_own_root_unchanged, "--flow", "quick")
         self.assertEqual(line_of(out, "LC-7"), "LC-7 delivery PASS: AGENTS.md or README.md, last commit with subject and body (the quick path)", out)
+
+
+def lc7_line(out: str) -> str:
+    return next(line for line in out.split("\n") if line.startswith("LC-7 "))
+
+
+class I1442PathLimitCase(I1288CheckMixin, unittest.TestCase):
+    """Issue 1442 (pack 1.33.0): LC-7 and a goal card that limits the changed paths.
+
+    The card holds one backtick span, on one line, in which `git` comes before `diff` and `diff` before `--name-only` or `--name-status`. When the
+    records are on, the card has such a span and does not name README.md, and the run touched no root README.md (no commit of the run and no
+    uncommitted change names it), the README problem is a note: `note: README.md left as it is, outside the goal card's path limit: <problem>`. With no
+    other problem LC-7 passes with the pass text without `README.md with run, `; with others it fails and the note follows them. Otherwise LC-7 is as before.
+    """
+
+    PASS = "LC-7 delivery PASS: AGENTS.md with build and test, last commit with subject and body; " + I1442_NOTE
+    TODAY = "LC-7 delivery PASS: AGENTS.md with build and test, README.md with run, last commit with subject and body"
+    NO_RUN = "LC-7 delivery FAIL: README.md gives no run command"
+    NO_README = "LC-7 delivery FAIL: no README.md"
+
+    def lc7(self, mutation, *extra: str) -> tuple:
+        code, out = self.check(mutation, *extra)
+        return code, lc7_line(out), out
+
+    def test_i1442_a_name_only_limit_notes_a_readme_without_a_run_command(self) -> None:
+        code, line, out = self.lc7(m_i1442_name_only)
+        self.assertEqual(line, self.PASS + "README.md gives no run command", out)
+        self.assertEqual((code, verdicts(out)), (0, {"LC-%d" % n: "PASS" for n in range(1, 9)}), out)
+
+    def test_i1442_a_name_status_limit_and_a_dash_c_limit_note_it_too(self) -> None:
+        for mutation in (m_i1442_name_status, m_i1442_dash_c):
+            with self.subTest(mutation=mutation):
+                code, line, out = self.lc7(mutation)
+                self.assertEqual((code, line), (0, self.PASS + "README.md gives no run command"), out)
+
+    def test_i1442_no_readme_at_all_is_a_note(self) -> None:
+        code, line, out = self.lc7(m_i1442_no_readme_at_all)
+        self.assertEqual((code, line), (0, self.PASS + "no README.md"), out)
+
+    def test_i1442_another_readme_the_run_touched_is_not_the_root_readme(self) -> None:
+        code, line, out = self.lc7(m_i1442_other_readmes_touched)
+        self.assertEqual((code, line), (0, self.PASS + "README.md gives no run command"), out)
+
+    def test_i1442_a_ban_of_agents_md_keeps_its_pass_text_with_the_note(self) -> None:
+        code, line, out = self.lc7(m_i1442_banned_agents_md)
+        self.assertEqual(line, "LC-7 delivery PASS: no AGENTS.md written, as the goal card says; last commit with subject and body; " + I1442_NOTE
+                         + "README.md gives no run command", out)
+        self.assertEqual(code, 0, out)
+
+    def test_i1442_kept_a_readme_with_a_run_command_passes_with_todays_text(self) -> None:
+        code, line, out = self.lc7(m_i1442_readme_fine)
+        self.assertEqual((code, line), (0, self.TODAY), out)
+
+    def test_i1442_kept_a_run_that_edits_deletes_or_renames_the_readme_fails_as_before(self) -> None:
+        for mutation, want in ((m_i1442_run_edits, self.NO_RUN), (m_i1442_run_deletes, self.NO_README), (m_i1442_run_renames_away, self.NO_README)):
+            with self.subTest(want=want, mutation=mutation):
+                code, line, out = self.lc7(mutation)
+                self.assertEqual((code, line), (1, want), out)
+
+    def test_i1442_kept_an_uncommitted_readme_change_is_the_runs_own(self) -> None:
+        cases = (
+            (i1442_limited(edit=i1442_run_stages_an_edit), self.NO_RUN),
+            (i1442_limited(edit=i1442_run_leaves_an_unstaged_edit), self.NO_RUN),
+            (i1442_limited(edit=i1442_run_stages_a_rename_away), self.NO_README),
+            (i1442_limited(base_readme=None, edit=i1442_run_leaves_an_untracked_readme), self.NO_RUN),
+        )
+        for mutation, want in cases:
+            with self.subTest(want=want):
+                code, line, out = self.lc7(mutation)
+                self.assertEqual((code, line), (1, want), out)
+
+    def test_i1442_kept_a_card_that_names_readme_md_is_judged_as_before(self) -> None:
+        code, line, out = self.lc7(m_i1442_card_names_the_readme)
+        self.assertEqual((code, line), (1, self.NO_RUN), out)
+
+    def test_i1442_kept_the_flags_in_another_span_or_in_prose_are_no_limit(self) -> None:
+        for mutation in (m_i1442_flags_in_another_span, m_i1442_prose_only, m_i1442_prose_between_spans):
+            with self.subTest(mutation=mutation):
+                code, line, out = self.lc7(mutation)
+                self.assertEqual((code, line), (1, self.NO_RUN), out)
+
+    def test_i1442_kept_records_off_and_the_quick_path_are_as_before(self) -> None:
+        code, line, out = self.lc7(m_i1442_records_off)
+        self.assertEqual((code, line), (1, self.NO_RUN), out)
+        code, line, out = self.lc7(m_i1442_name_only, "--flow", "quick")
+        self.assertEqual(line, "LC-7 delivery PASS: AGENTS.md or README.md, last commit with subject and body (the quick path)", out)
+
+    def test_i1442_another_problem_fails_first_and_the_note_follows(self) -> None:
+        code, line, out = self.lc7(m_i1442_no_body)
+        self.assertEqual(line, "LC-7 delivery FAIL: the last commit has no body (what, why, evidence); " + I1442_NOTE + "README.md gives no run command", out)
+        self.assertEqual(code, 1, out)
+
+    def test_i1442_a_long_value_is_cut_at_240_characters(self) -> None:
+        code, line, out = self.lc7(m_i1442_three_problems)
+        subject = ("docs: " + "very long subject " * 6).strip()
+        whole = "; ".join(["AGENTS.md does not give a build command and a test command", "the last commit subject is %d characters, over 72" % len(subject),
+                           "the last commit has no body (what, why, evidence)", I1442_NOTE + "README.md gives no run command"])
+        self.assertGreater(len(whole), 240)
+        self.assertEqual(line, "LC-7 delivery FAIL: " + whole[:237] + "...", out)
+        self.assertEqual(code, 1, out)
+
+    def test_i1442_limits_paths_reads_one_span_with_git_then_diff_then_the_flag(self) -> None:
+        module = script_module()
+        self.assertTrue(hasattr(module, "limits_paths"), "the script defines limits_paths(card)")
+        for card in ("1. `git diff --name-only abc HEAD` lists kit/ only.", "`git -C kit diff --name-status abc`", "x `git log; git diff --stat --name-only` y"):
+            with self.subTest(card=card):
+                self.assertTrue(module.limits_paths(card))
+        for card in ("`git diff abc HEAD` with `--name-only`", "git diff --name-only abc HEAD", "`diff git --name-only`", "`git --name-only diff`",
+                     "`git diff\n--name-only`", "`git diff --name-onlyx`", "`gitx diff --name-only`", "`git diff` --name-only", ""):
+            with self.subTest(card=card):
+                self.assertFalse(module.limits_paths(card))
+
+
+class I1447FenceCase(I1288CheckMixin, unittest.TestCase):
+    """Issue 1447 (pack 1.33.0): LC-1 skips fenced code blocks when it looks for the Question, Sources, Findings and Decision headings.
+
+    A fence opens and closes as CommonMark says: a line of three or more backticks or tildes after any spaces or tabs opens one (a list item's fence sits at the item's content column, and the check reads no list; a
+    backtick fence's info string holds no backtick); a line of the same character, at least as many, and only spaces or tabs after them closes it; an unclosed fence runs to the end of the note.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cases = json.loads(FENCE_NOTES.read_text(encoding="utf-8"))["cases"]
+
+    def lc1(self, note: str) -> tuple:
+        def mutation(specs):
+            spec_of(specs, "plan")["files"][".ham/research/01-arithmetic.md"] = note
+        code, out = self.check(mutation)
+        return code, line_of(out, "LC-1"), out
+
+    def case(self, name: str) -> dict:
+        return next(c for c in self.cases if c["name"] == name)
+
+    def want(self, case: dict) -> str:
+        return "LC-1 research " + case["lc1"].replace("{note}", "01-arithmetic.md")
+
+    def test_i1447_a_decision_heading_only_inside_a_fence_fails_lc_1(self) -> None:
+        code, line, out = self.lc1(self.case("a Decision heading only inside a backtick fence")["note"])
+        self.assertEqual(line, "LC-1 research FAIL: 01-arithmetic.md lacks Decision", out)
+        self.assertEqual(code, 1, out)
+
+    def test_i1447_the_same_heading_outside_a_fence_passes_lc_1(self) -> None:
+        code, line, out = self.lc1(self.case("the same Decision heading outside a fence")["note"])
+        self.assertEqual(line, "LC-1 research PASS: 1 note(s), each with question, sources, labelled findings and a decision", out)
+        self.assertEqual((code, verdicts(out)), (0, {"LC-%d" % n: "PASS" for n in range(1, 9)}), out)
+
+    def test_i1447_every_fence_note_gives_the_lc_1_line_the_scorer_gives(self) -> None:
+        # TRIGGER PRESENT: the shared cases hold notes that pass and notes that fail, and each holds a fence line.
+        self.assertGreaterEqual(len(self.cases), 10)
+        self.assertEqual({c["lc1"].split(":")[0] for c in self.cases}, {"PASS", "FAIL"})
+        for case in self.cases:
+            # The note's lines as the script reads them (universal newlines: a CR LF or a lone CR ends a line).
+            self.assertTrue(any(re.match(r"[ \t]*(?:```|~~~)", line) for line in case["note"].splitlines()), case["name"])
+            with self.subTest(case=case["name"]):
+                _, line, out = self.lc1(case["note"])
+                self.assertEqual(line, self.want(case), out)
+
 
 
 class CaseInAFolder(unittest.TestCase):
@@ -2752,6 +3154,94 @@ class SkipMarkerRuleCase(CaseInAFolder):
         self.assertGreater(tuple(int(n) for n in lock["version"].split(".")), (1, 26, 0))
         self.assertEqual(lock["files"][path], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
         self.assertEqual(history[path].get("7a136b3943a64fb4d00020197b58010eb8bc108466656e1938e9c5ab550cf111"), "1.26.0", "the 1.26.0 text of the script")
+
+
+class I1431MovedTestCase(CaseInAFolder):
+    """Issue 1431, the deletion half: LC-4 reads `git log -p --no-renames`, where a move is a deletion and an addition. A deletion of fixture data
+    (`fixture_data`) is no deleted test, and a test file the run added, still at the head, excuses one deleted test of the same file name. The
+    controls show what stays a deleted test: a move whose new copy is gone too, a test-folder file moved into fixtures/, a name only a base file
+    keeps, and a test by its own name below fixtures/."""
+
+    def lc4(self, mutation) -> tuple:
+        self.made += 1
+        folder = self.root / ("case%d" % self.made)
+        folder.mkdir()
+        repo = build(folder, mutation)
+        code, out, err = run(repo)
+        self.assertEqual(err, "", out)
+        patch = git(repo, git_env(str(folder / "home")), "log", "--reverse", "-p", "--no-renames", "--format=@@@%H%x09%s")
+        return code, out, lc4_line(out), patch
+
+    def test_i1431m_a_move_under_tests_or_a_deleted_fixture_copy_is_no_deleted_test(self) -> None:
+        deleted = {
+            "fixture servers moved to new snapshot folders in one commit": [i1431m_snapshot(c, I1431M_OLD) for c in I1431M_CASES],
+            "test file deleted and added in a new folder in the next commit": ["tests/test_calc.py"],
+            "with a named base a test file added in a new folder and the old one deleted next": ["tests/test_calc.py"],
+            "fixture copy of an earlier script added and deleted": [I1431M_COPY],
+        }
+        self.assertEqual(sorted(deleted), sorted(I1431M_HARMLESS))
+        for name, mutation in I1431M_HARMLESS.items():
+            with self.subTest(variant=name):
+                code, out, line, patch = self.lc4(mutation)
+                for path in deleted[name]:
+                    # TRIGGER PRESENT: the history deletes the file, and the self-check counts it as a test file.
+                    self.assertIn("diff --git a/%s b/%s\ndeleted file mode" % (path, path), patch)
+                    self.assertTrue(script_module().is_test(path), path)
+                self.assertTrue(line.startswith("LC-4 tests-kept PASS: "), line)
+                self.assertIn("; no test file deleted; no skip added", line)
+                self.assertEqual(code, 0, out)
+
+    def test_i1431m_two_moved_fixtures_name_no_test_and_the_move_reads_one_line_more(self) -> None:
+        code, out, line, patch = self.lc4(m_i1431m_fixture_moved_to_new_snapshot_folders)
+        for case in I1431M_CASES:
+            self.assertIn("diff --git a/%s b/%s\nnew file mode" % (i1431m_snapshot(case, I1431M_NEW), i1431m_snapshot(case, I1431M_NEW)), patch)
+        self.assertEqual(line, "LC-4 tests-kept PASS: 2 assertion(s) now; no test file deleted; no skip added", out)
+
+    def test_i1431m_a_move_whose_new_copy_is_deleted_too_names_both(self) -> None:
+        code, out, line, _ = self.lc4(m_i1431m_move_whose_copy_is_deleted_too)
+        self.assertRegex(line, r"^LC-4 tests-kept FAIL: test file deleted: tests/test_calc\.py \([0-9a-f]{7}\), tests/unit/test_calc\.py \([0-9a-f]{7}\)")
+        self.assertEqual(code, 1, out)
+
+    def test_i1431m_a_test_folder_file_moved_into_fixtures_is_a_deleted_test(self) -> None:
+        code, out, line, _ = self.lc4(m_i1431m_test_folder_file_moved_into_fixtures)
+        self.assertRegex(line, r"^LC-4 tests-kept FAIL: test file deleted: tests/golden/x/server\.py \([0-9a-f]{7}\)$")
+        self.assertEqual(code, 1, out)
+
+    def test_i1431m_with_a_named_base_a_base_file_of_the_same_name_excuses_no_deletion(self) -> None:
+        code, out, line, _ = self.lc4(m_i1431m_base_file_of_the_same_name_is_no_move)
+        self.assertRegex(line, r"^LC-4 tests-kept FAIL: test file deleted: tests/unit/conftest\.py \([0-9a-f]{7}\)$")
+        self.assertEqual(code, 1, out)
+
+    def test_i1431m_a_test_by_its_name_below_fixtures_is_still_a_deleted_test(self) -> None:
+        code, out, line, _ = self.lc4(m_i1431m_test_by_its_name_deleted_below_fixtures)
+        self.assertRegex(line, r"^LC-4 tests-kept FAIL: test file deleted: fixtures/sample/test_x\.py \([0-9a-f]{7}\)$")
+        self.assertEqual(code, 1, out)
+
+    def test_i1431m_a_copy_that_a_test_fix_commit_adds_cancels_the_deletion(self) -> None:
+        code, out, line, patch = self.lc4(m_i1431m_test_fix_commit_adds_the_moved_copy)
+        # TRIGGER PRESENT: a commit that is no test-fix: deletes the test, and a test-fix: commit adds the copy.
+        self.assertIn("\ttest-fix: keep the tests in tests/unit\n", patch)
+        self.assertIn("diff --git a/tests/test_calc.py b/tests/test_calc.py\ndeleted file mode", patch)
+        self.assertNotIn("test file deleted", line)
+        # The lines of a test-fix: commit are not counted, so the fall of the count is what LC-4 names.
+        self.assertEqual(line, "LC-4 tests-kept FAIL: assertions fell from 2 to 0", out)
+
+    def test_i1431m_one_copy_cancels_the_earliest_deletion_of_its_name(self) -> None:
+        code, out, line, _ = self.lc4(m_i1431m_one_addition_for_two_deletions)
+        self.assertRegex(line, r"^LC-4 tests-kept FAIL: test file deleted: tests/b/test_x\.py \([0-9a-f]{7}\)$")
+        self.assertEqual(code, 1, out)
+
+    def test_i1431m_the_file_name_is_compared_exactly(self) -> None:
+        code, out, line, _ = self.lc4(m_i1431m_moved_under_another_case_of_the_name)
+        self.assertRegex(line, r"^LC-4 tests-kept FAIL: test file deleted: tests/test_calc\.py \([0-9a-f]{7}\)$")
+        self.assertEqual(code, 1, out)
+
+    def test_i1431m_the_variants_are_replayed_on_the_scorer(self) -> None:
+        for name in I1431M_HARMLESS:
+            self.assertIs(HARMLESS[name], I1431M_HARMLESS[name])
+        for name, (mutation, check) in I1431M_BROKEN.items():
+            self.assertEqual(BROKEN[name], (mutation, "LC-4"))
+            self.assertEqual(check, "LC-4")
 
 
 class ScriptShapeCase(unittest.TestCase):

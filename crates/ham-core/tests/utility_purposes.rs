@@ -28,6 +28,8 @@ const NAME_AT: &str = "2026-10-20T07:00:00Z";
 const TAGS_AT: &str = "2026-10-21T17:00:00Z";
 const HELP_ID: &str = "s6:us.anthropic.claude-haiku-5-5:us-east-1:converse+u3:2026-11-30/smoke-utility-prompt-help-fixture.json";
 const HELP_AT: &str = "2026-11-30T00:00:00Z";
+const SYN_ID: &str = "s6:us.anthropic.claude-haiku-5-5:us-east-1:converse+u5:2026-12-18/smoke-utility-tag-synonyms-fixture.json";
+const SYN_AT: &str = "2026-12-18T00:00:00Z";
 
 fn tags_record() -> Value {
     json!({"smokeRecordId": TAGS_ID, "smokedAt": TAGS_AT})
@@ -142,11 +144,12 @@ fn purposes_object_is_parsed_and_each_record_is_required() {
         assert_eq!(c.resolve_for(p, Some("off")), Ok(UtilityChoice::Disabled));
     }
     assert!(!d.selectable_for(UtilityPurpose::PromptHelp));
-    // With a record of prompt help beside the two, the row serves every purpose this build knows.
+    // With a record of prompt help and of the tag synonyms beside the two, the row serves every purpose this build knows.
     let every = catalog_with(|v| {
         v["models"][0]["purposes"] = json!({
             "run-tags": tags_record(),
-            "prompt-help": {"smokeRecordId": HELP_ID, "smokedAt": HELP_AT}
+            "prompt-help": {"smokeRecordId": HELP_ID, "smokedAt": HELP_AT},
+            "tag-synonyms": {"smokeRecordId": SYN_ID, "smokedAt": SYN_AT}
         });
     });
     let all = UtilityModels::parse(&every).unwrap();
@@ -546,7 +549,12 @@ fn run_tags_caps_match_the_tag_module_and_the_worst_request_fits() {
     assert_eq!(UtilityPurpose::from_word("run-summary"), None);
     assert_eq!(
         UtilityPurpose::ALL,
-        [UtilityPurpose::RunName, p, UtilityPurpose::PromptHelp]
+        [
+            UtilityPurpose::RunName,
+            p,
+            UtilityPurpose::PromptHelp,
+            UtilityPurpose::TagSynonyms
+        ]
     );
     assert_eq!(p.max_output_tokens(), MAX_TOKENS);
     assert_eq!(p.attempts(), 2);
@@ -607,8 +615,16 @@ fn built_in_row_serves_both_purposes() {
     let row = c.default_model();
     assert!(row.selectable_for(UtilityPurpose::RunName));
     assert!(row.selectable_for(UtilityPurpose::RunTags));
-    // Every purpose this build knows: the shipped row holds a record for each, the record of prompt help among them.
-    for p in UtilityPurpose::ALL {
+    // Every purpose whose smoke run is recorded: the shipped row holds a record for each, the record of prompt help among them.
+    // The tag synonyms have no committed record yet, so the shipped row does not serve them until their smoke run is recorded.
+    assert!(!row.selectable_for(UtilityPurpose::TagSynonyms));
+    assert!(c.resolve_for(UtilityPurpose::TagSynonyms, None).is_err());
+    assert!(c.choices_for(UtilityPurpose::TagSynonyms).is_empty());
+    for p in [
+        UtilityPurpose::RunName,
+        UtilityPurpose::RunTags,
+        UtilityPurpose::PromptHelp,
+    ] {
         assert!(row.selectable_for(p), "{p:?}");
         assert_eq!(
             c.resolve_for(p, None),

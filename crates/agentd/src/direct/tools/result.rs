@@ -7,6 +7,8 @@
 //!
 //! A failure starts with `error: <word>[: detail]`, because an engine shows a result with `isError` to the model as a completed call whose text
 //! says it failed; a JSON-RPC error is reserved for faults of the protocol. The detail is one short plain line.
+//! A backend's detail is a template; the web tools (`web.rs`) are the one exception: they carry the research API's own sentence in the
+//! `<code>: <message>` form `ham-research` prints, cleaned here to one line of at most 240 characters ([`DETAIL_MAX_CHARS`]).
 
 use crate::direct::tools::backend::{FailureWord, ToolOutput};
 use serde_json::{Value, json};

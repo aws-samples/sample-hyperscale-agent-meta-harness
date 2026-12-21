@@ -223,7 +223,7 @@ describe("the run-session role is least privilege", () => {
       "InvokeWorkers", "ListForAbsentKeys", "MintWorkerSessions", "OwnLogs", "PackageRead", "PackageToken", "PackageTokenBearer",
       "PinnedAgentOutputs", "RecoveryCopies", "RemoveRunUploads", "ResearchPolicyRow", "RiskModelRecord", "RiskRecords", "RunCreatedEvent",
       "RunInputs", "RunMessages", "RuntimeArn", "SeriesRequestCopy", "SessionNonce", "SessionNonceKey", "SetAsideDecision", "SliceRecords",
-      "StartSeriesHold", "StartWaitingRun", "TagVocabulary", "TestReportEvidence", "Tracing", "TurnTokens", "WaitingRuns",
+      "StartSeriesHold", "StartWaitingRun", "TagSynonyms", "TagVocabulary", "TestReportEvidence", "Tracing", "TurnTokens", "WaitingRuns",
     ]);
   });
 

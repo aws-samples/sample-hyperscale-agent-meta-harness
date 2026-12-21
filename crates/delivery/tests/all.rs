@@ -121,6 +121,12 @@ mod i1319_held_back_delivery;
 
 mod i864c3p3_held_back_findings;
 
+mod i1340_gitleaks_value;
+
+mod i1340_kept_history;
+
+mod i1451_keep_attempt;
+
 mod i1342_fake_service_text;
 
 mod i1347_flat_follow_up;

@@ -1063,3 +1063,44 @@ fn maven_line(line: &str) -> Option<TestCounts> {
         skipped,
     })
 }
+
+/// The failing tests a command's output names: three line forms, read line by
+/// line ([`failing_name`]), each name once, in the order the output gave them. `None` when no line of these forms is there: the caller
+/// marks the command `unknown`, as for a runner this reading does not know. Nothing here is trusted: the writer of the base report cuts each
+/// name to one line of plain characters.
+pub fn failing_names(output: &str) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for name in output.lines().filter_map(failing_name) {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The failing test one line of output names: pytest `FAILED <nodeid>`, and `ERROR <nodeid>` only when the id has pytest's shape (a path
+/// that ends in `.py`, alone or followed by `::<name>`), so a logging line such as `ERROR connection refused` names nothing (review of issue
+/// 590); the id ends at ` - ` or at the end of the line. cargo `test <name> ... FAILED`, go `--- FAIL: <name>` (the name ends at its first
+/// space; a subtest's line is read like its parent's).
+pub fn failing_name(raw: &str) -> Option<String> {
+    let line = raw.trim_end_matches('\r');
+    let id_of = |rest: &str| rest.split(" - ").next().unwrap_or(rest).trim().to_string();
+    if let Some(rest) = line.strip_prefix("FAILED ") {
+        Some(id_of(rest)).filter(|id| !id.is_empty())
+    } else if let Some(rest) = line.strip_prefix("ERROR ") {
+        Some(id_of(rest)).filter(|id| pytest_id(id))
+    } else if let Some(rest) = line.strip_prefix("test ")
+        && let Some(name) = rest.strip_suffix(" ... FAILED")
+    {
+        Some(name.trim().to_string()).filter(|n| !n.is_empty())
+    } else {
+        let rest = line.trim_start().strip_prefix("--- FAIL: ")?;
+        rest.split_whitespace().next().map(str::to_string)
+    }
+}
+
+/// Whether `id` has the shape of a pytest node id: `<path>.py` or `<path>.py::<name>`, with no space in the path.
+fn pytest_id(id: &str) -> bool {
+    let path = id.split("::").next().unwrap_or(id);
+    path.len() > 3 && path.ends_with(".py") && !path.contains(char::is_whitespace)
+}

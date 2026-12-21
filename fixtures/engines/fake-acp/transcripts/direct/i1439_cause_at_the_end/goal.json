@@ -1,0 +1,22 @@
+{
+  "transcripts": "writes_files",
+  "rounds": [
+    {
+      "tools": [
+        {
+          "title": "run_commands: python -m pytest -q",
+          "kind": "execute"
+        }
+      ],
+      "delay_ms": 2000,
+      "status": "aborted",
+      "error": "Stream ended: the model response was cut off",
+      "iterations": 3
+    },
+    {
+      "text": "Goal marked complete.",
+      "complete": "the work is done",
+      "iterations": 2
+    }
+  ]
+}

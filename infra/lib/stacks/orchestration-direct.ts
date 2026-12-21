@@ -11,7 +11,8 @@
 // asks run-session to name the run without waiting, so the function has an event config (one retry, ten minutes). The machine's role may invoke
 // run-session and the three delivery Lambdas, which are
 // addressed by name so this stack has no reference to the delivery stack. When the utility model also writes run tags,
-// run-session holds one more statement, `TagVocabulary`: a Query of the owner partitions that can read the tag attributes only. The runtime ARN comes from the SSM parameter the runtimes
+// run-session holds one more statement, `TagVocabulary`: a Query of the owner partitions that can read the tag attributes only. With the utility model on it
+// also holds `TagSynonyms`: it adds BatchGetItem for the synonym lookup (PutItem and GetItem are already granted by HarnessTable). The runtime ARN comes from the SSM parameter the runtimes
 // stack writes, read by `start-session` when a session starts (never at function start); the policy names the exact runtime ARN and its
 // endpoints (weak cross-stack reads). Issue 762: the state `ScoreRisk` asks run-session's op `score-risk` for the model part of the risk report; the role
 // reads `deliverable/risk.json` and `deliverable/changes.json` and writes `evidence/risk-model.json` (`RiskRecords`, `RiskModelRecord`).
@@ -243,6 +244,20 @@ export class DirectOrchestrationStack extends Stack {
           StringEquals: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
         },
       }] : []),
+      // Issue 569: the tag synonyms. `name-run` (after its two branches) and the op `tag-synonyms` read which tags of a run already have a synonym
+      // item with one BatchGetItem of the owner's partition, and write a missing one once with a conditional PutItem (attribute_not_exists(SK)).
+      // The statement adds BatchGetItem for that lookup; PutItem (and GetItem) are already granted by the table statement HarnessTable. Its
+      // conditions name the owner partitions and the attributes of a synonym item, but they confine no attribute: a BatchGetItem without a
+      // projection names none, and HarnessTable already reads whole items. No Query, so the role cannot list a dictionary. Present while the
+      // utility model is on, like InvokeUtilityModel: the purpose switch is UTILITY_PURPOSES, and run-session reads and writes nothing for a purpose
+      // that is not listed (crates/run-session/src/tag_synonyms.rs).
+      ...(props.utilityModel.resources.length === 0 ? [] : [{
+        Sid: "TagSynonyms", Effect: "Allow", Action: ["dynamodb:BatchGetItem", "dynamodb:PutItem"], Resource: table,
+        Condition: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["OWNER#*"] },
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": ["PK", "SK", "tag", "syn", "synAt", "synModel", "synVer"] },
+        },
+      }]),
       // Root invariant 2: the package token is minted here, outside the microVM, with this role; the worker session's
       // credentials (the engine's) carry no CodeArtifact grant. agentd's loopback proxy adds the token to the engine's requests.
       { Sid: "PackageTokenBearer", Effect: "Allow", Action: "sts:GetServiceBearerToken", Resource: "*",

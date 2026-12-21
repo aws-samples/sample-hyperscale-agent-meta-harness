@@ -13,6 +13,8 @@ mod endpoints;
 
 mod i1305_interface_consumer;
 
+mod i1463_error_text;
+
 mod ids;
 
 mod items;

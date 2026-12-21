@@ -79,6 +79,7 @@ fn world(files: &[(&str, &str)]) -> World {
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        secret_repair_history: Default::default(),
     };
     World {
         _tmp: tmp,
@@ -599,6 +600,7 @@ async fn i761_a_refused_write_of_the_report_changes_nothing_of_the_validation() 
         git: Git::new("git", w.root.join("home")),
         bucket: BUCKET.into(),
         work_root: w.root.join("scratch2"),
+        secret_repair_history: Default::default(),
     };
     let without = v.validate(&w.req(&head)).await.unwrap();
     assert_eq!(

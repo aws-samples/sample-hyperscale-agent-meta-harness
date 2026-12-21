@@ -1,10 +1,26 @@
 #!/usr/bin/env bash
 # COMPAT-CAH: this wrapper forwards and folds the previous variable names (CAH_*) for the window of the previous names.
-# Run Node, npm, npx, pnpm or the CDK CLI in the digest-pinned container from tools.lock. Node 18+
-# needs glibc 2.28 and an older Linux machine has 2.26, so this is the way Node runs there.
+# Run Node, npm, npx, pnpm or the CDK CLI in the digest-pinned container from tools.lock, or (node, npm, npx and pnpm only) on a host whose Node
+# and pnpm equal the pins. Node 18+ needs glibc 2.28 and an older Linux machine has 2.26, so the container is the way Node runs there.
 # usage: scripts/node.sh <node|npm|npx|pnpm|cdk> [args...]    exit code: the wrapped command's
 #
-# - Runs as the host uid:gid, unprivileged, with the git top-level mounted at its host path (outside a git checkout: the tree that
+# - Two ways (issue 1448), chosen by NODE_SH_MODE: `auto` (the default, also unset or empty), `container` or `direct`; any other value exits 2
+#   before anything else runs. `container` is the container alone and runs no host probe. `auto` and `direct` probe the host for node, npm, npx
+#   and pnpm: `node --version` and `pnpm --version` run with the environment of the direct call (below), and the first line of stdout, trimmed,
+#   must be exactly v<tools.lock [node].host_node> and <tools.lock [node].pnpm>; a missing command or one that exits non-zero is not found.
+#   A pnpm file without the exec bit whose first line is a node shebang (pnpm 12's bin/pnpm.mjs) runs as `node <file>`.
+#   auto: both match -> the direct mode, after one stderr line that names both versions; else the container. `cdk` always takes the container
+#   in auto, with no probe. When auto takes the container and the docker command is not found, it exits 1 before any credential is fetched.
+#   direct: a mismatch exits 1 with one line that names the pins and what it found; `cdk` exits 2 (it runs only in the container).
+#   The direct call is `exec env -i <list> <tool> <args>` in the working directory: no credential fetch, no refresher, no image pull. The list:
+#   PATH, TMPDIR and CI from the host when set; every exported HAMH_*, CAH_*, npm_config_* and pnpm_config_* variable; then HOME, the npm cache
+#   and the pnpm store under <workspace tmp>/node-sh, npm_config_update_notifier=false, AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE at two
+#   files under <workspace tmp>/node-sh/aws/direct that are emptied on every direct call, AWS_PROFILE and AWS_REGION as the container gets them,
+#   AWS_EC2_METADATA_DISABLED=true and CDK_DISABLE_CLI_TELEMETRY=true; no other host variable. The container runs the Node of its image and the
+#   direct mode the host's Node (the host_node pin), so the full CI stays the gate. pnpm records its store in node_modules/.modules.yaml: a direct install puts
+#   infra/node_modules on the store under <workspace tmp>/node-sh, another than the container's /hamh path, so after a change of mode run
+#   `node.sh pnpm install` again before the tests (pnpm reinstalled such a node_modules in place in a test of issue 1448).
+# - The container runs as the host uid:gid, unprivileged, with the git top-level mounted at its host path (outside a git checkout: the tree that
 #   holds this script when the working directory is in it, else the working directory alone).
 # - Caches and HOME live under <workspace tmp>/node-sh; pnpm and aws-cdk install once, at the
 #   tools.lock versions and integrity, into HAMH_TOOLS/node.
@@ -28,6 +44,12 @@
 #   manifest; a mirror that stays down falls back to the pinned reference. Unset or empty, node.sh pulls nothing itself.
 # Test hooks: NODE_SH_DOCKER_BIN, NODE_SH_CREDS_CMD, NODE_SH_TMP, NODE_SH_TOOLS, NODE_SH_REFRESH_SECS, NODE_SH_PULL_ATTEMPTS, NODE_SH_PULL_SLEEP.
 set -euo pipefail
+# NODE_SH_MODE (issue 1448): auto (also unset or empty), container or direct; any other value is refused before anything else runs.
+node_mode="${NODE_SH_MODE:-auto}"
+case "$node_mode" in
+  auto|container|direct) ;;
+  *) echo "node.sh: NODE_SH_MODE must be auto, container or direct (got '$node_mode')" >&2; exit 2 ;;
+esac
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
 # shellcheck source=lib/python.sh
@@ -68,6 +90,86 @@ refresh="${NODE_SH_REFRESH_SECS:-900}"
 case "$refresh" in
   ''|0*|*[!0-9]*) echo "node.sh: NODE_SH_REFRESH_SECS must be a whole number of seconds, 1 or more (got '$refresh')" >&2; exit 2 ;;
 esac
+
+# The direct mode (issue 1448): node, npm, npx and pnpm run on the host when its Node equals tools.lock [node].host_node and its pnpm equals
+# [node].pnpm. It is chosen here, before the mirror pull, the credentials directory, the credential fetch, the refresher and the EXIT trap, so a
+# direct call reaches none of them. NODE_SH_MODE=container skips this block and runs no host probe.
+if [ "$node_mode" != container ]; then
+  if [ "$tool" = cdk ]; then
+    if [ "$node_mode" = direct ]; then echo "node.sh: cdk runs only in the container; NODE_SH_MODE=direct takes node, npm, npx and pnpm" >&2; exit 2; fi
+    if ! command -v "$docker_bin" >/dev/null 2>&1; then
+      echo "node.sh: cdk runs only in the container, and the docker command '$docker_bin' was not found" >&2; exit 1
+    fi
+  else
+    host_node=$(lockget node.host_node)
+    # The environment of a direct call and of its probe, as quoted name=value elements; a later element wins. Nothing else of the host reaches the tool.
+    exported=()
+    while IFS= read -r name; do exported+=("$name"); done < <(compgen -e)
+    kv=()
+    for name in PATH TMPDIR CI; do
+      for e in "${exported[@]}"; do [ "$e" = "$name" ] && kv+=("$name=${!name}"); done
+    done
+    for e in "${exported[@]}"; do case "$e" in HAMH_*|CAH_*) kv+=("$e=${!e}") ;; esac; done
+    for e in "${exported[@]}"; do case "$e" in npm_config_*|pnpm_config_*) kv+=("$e=${!e}") ;; esac; done
+    mkdir -p "$work/home" "$work/cache/npm" "$work/cache/pnpm-store" "$work/aws/direct"
+    : >"$work/aws/direct/config"
+    : >"$work/aws/direct/credentials"
+    kv+=("HOME=$work/home" "npm_config_cache=$work/cache/npm" "npm_config_store_dir=$work/cache/pnpm-store"
+      "pnpm_config_store_dir=$work/cache/pnpm-store" "npm_config_update_notifier=false"
+      "AWS_CONFIG_FILE=$work/aws/direct/config" "AWS_SHARED_CREDENTIALS_FILE=$work/aws/direct/credentials"
+      "AWS_PROFILE=$AWS_PROFILE" "AWS_REGION=$HAMH_REGION" "AWS_EC2_METADATA_DISABLED=true" "CDK_DISABLE_CLI_TELEMETRY=true")
+    direct_path=""
+    for e in "${kv[@]}"; do case "$e" in PATH=*) direct_path=${e#PATH=} ;; esac; done
+    # <name> -> host_argv: the name itself when the PATH of the call holds an executable file of that name (env -i finds it), else
+    # `node <file>` for the first readable file of that name whose first line is a node shebang (pnpm 12's bin/pnpm.mjs is installed without
+    # the exec bit); 1 when there is neither.
+    host_cmd() {
+      local d f first dirs=()
+      IFS=: read -r -a dirs <<<"$direct_path"
+      for d in ${dirs[@]+"${dirs[@]}"}; do
+        [ -n "$d" ] && [ -f "$d/$1" ] && [ -x "$d/$1" ] && { host_argv=("$1"); return 0; }
+      done
+      for d in ${dirs[@]+"${dirs[@]}"}; do
+        f="$d/$1"
+        [ -n "$d" ] && [ -f "$f" ] && [ -r "$f" ] || continue
+        first=
+        IFS= read -r first <"$f" || true
+        if [[ $first =~ ^\#!.*[/[:space:]]node([[:space:]].*)?$ ]]; then host_argv=(node "$f"); return 0; fi
+      done
+      return 1
+    }
+    # <name> -> the first line of `<name> --version` with spaces trimmed, run with the environment of the call; 1 when the command is
+    # missing or exits non-zero (even after it printed a version). The status is read before the line is taken; stderr is left out, and stdin
+    # is /dev/null, so the probe takes no byte of the input that belongs to the call.
+    host_version() {
+      local out line
+      host_cmd "$1" || return 1
+      out=$(env -i "${kv[@]}" "${host_argv[@]}" --version 2>/dev/null </dev/null) || return 1
+      line=${out%%$'\n'*}
+      line=${line//$'\r'/}
+      line=${line#"${line%%[![:space:]]*}"}
+      line=${line%"${line##*[![:space:]]}"}
+      [ -n "$line" ] || return 1
+      printf '%s\n' "$line"
+    }
+    found_node=$(host_version node) || found_node=none
+    found_pnpm=$(host_version pnpm) || found_pnpm=none
+    if [ "$found_node" = "v$host_node" ] && [ "$found_pnpm" = "$pnpm_v" ]; then
+      host_cmd "$tool" || { echo "node.sh: the host has no $tool beside its Node v$host_node and pnpm $pnpm_v" >&2; exit 1; }
+      echo "node.sh: running the host's Node v$host_node and pnpm $pnpm_v (tools.lock [node].host_node and pnpm); no container" >&2
+      exec env -i "${kv[@]}" "${host_argv[@]}" "$@"
+    fi
+    if [ "$node_mode" = direct ]; then
+      echo "node.sh: NODE_SH_MODE=direct needs the host's node v$host_node and pnpm $pnpm_v; found node $found_node and pnpm $found_pnpm" >&2
+      exit 1
+    fi
+    if ! command -v "$docker_bin" >/dev/null 2>&1; then
+      echo "node.sh: the docker command '$docker_bin' was not found, and the host's Node and pnpm do not equal the pins (found node $found_node and pnpm $found_pnpm; tools.lock [node].host_node v$host_node and pnpm $pnpm_v)" >&2
+      exit 1
+    fi
+  fi
+fi
+
 mkdir -p "$work/home" "$work/cache/npm" "$work/cache/pnpm-store" "$work/aws" "$work/creds" "$global"
 chmod 700 "$work/creds"
 

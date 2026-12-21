@@ -4,7 +4,7 @@
 It reads the records this repository holds (the goal card, research notes, the context index, red records, the run log, the project
 AGENTS.md and README) and the git history, and prints one line per check:
 
-  LC-1 research    .ham/research/*.md: Question, Sources, Findings with labels, Decision
+  LC-1 research    .ham/research/*.md: Question, Sources, Findings with labels, Decision (a heading inside a fenced code block is none)
   LC-2 context     .ham/context/INDEX.md: origin, date, sha256, licence per row the run added or changed; hashes recompute; size caps
   LC-3 red-first   .ham/lifecycle/red/*.txt: a failing run kept for each behavior; a test-only commit before the first code commit
   LC-4 tests-kept  no test file deleted, no skip added (a guarded NOT RUN: skip call is named), no assertions lost: with a base, none below its level
@@ -12,7 +12,8 @@ AGENTS.md and README) and the git history, and prints one line per check:
   LC-5 build-test  .ham/lifecycle/LOG.md: well formed, last test run green (this script, the scanner kit and a run noted (at BASE) are no test run), written after the last code commit, no uncommitted code
   LC-6 loop        .ham/lifecycle/GOAL.md: five labelled lines and numbered checks that name a command; a BLOCKED ending names what is missing
   LC-7 delivery    root AGENTS.md (build and test, unless your own is unchanged), README.md (run), last commit message (what, why, evidence); a goal
-                   card that says to write no AGENTS.md asks for no root file and fails when the run wrote one
+                   card that says to write no AGENTS.md asks for no root file and fails when the run wrote one; a card check that limits the changed
+                   paths notes an untouched README.md
   LC-8 order       research or context before the first code commit; no secret-shaped string in the records
 
 The records sit in the places named above unless the repository holds `.ham/records`: its first line is `off` or a folder that takes the place of .ham (the records are then in
@@ -107,6 +108,14 @@ NO_AGENTS_MD = re.compile(r"(?mi)(?:\b(?:do not|don't|never)\s+(?:write|create|a
                           r"|(?:^|[.;:!?\n(\"'`*-])\s*no)"
                           r"\s(?:\s|\b(?:a|an|any|the|root)\b)*agents\.md\b")
 CONTRACT_TITLE = "# Development lifecycle"
+# A goal check that limits the changed paths (issue 1442): one backtick span (SPAN) in which git comes before diff and diff before --name-only or
+# --name-status (PATH_LIMIT). The span holds no newline, so `.*` stays inside it.
+SPAN = re.compile(r"`[^`\n]+`")
+PATH_LIMIT = re.compile(r"\bgit\b.*\bdiff\b.*--name-(?:only|status)\b")
+README_NOTE = "note: README.md left as it is, outside the goal card's path limit: "
+# A fence line of a fenced code block (issue 1447): three or more backticks or tildes after spaces or tabs, then the rest of the line (an info string
+# when it opens a fence). The run of one character is taken whole, so the rest never starts with that character.
+FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 STEP_NAMES = ["Goal card", "Research", "Context", "Test first", "Build and test", "Loop", "Deliver", "Self-check"]
 SKILL_NAMES = ["research", "context", "tdd", "build-test", "loop", "delivery", "check"]
 SKILL_DIR, SCRIPT_REL = ".agents/skills", ".agents/skills/lifecycle-check/scripts/lifecycle_check.py"
@@ -336,6 +345,26 @@ def read(root: Path, rel: str) -> str:
         return ""
 
 
+def unfenced(text: str) -> str:
+    """The text with every line of a fenced code block left empty (issue 1447), so a heading inside a fence is no heading. As CommonMark opens and
+    closes a fence: a line of three or more backticks or tildes opens one (a backtick fence's info string holds no backtick); a line of the same
+    character, at least as many, and nothing after them but spaces or tabs closes it; an unclosed fence runs to the end. A fence line may be indented
+    by any spaces and tabs: a list item's fence sits at the item's content column, and the check reads no list."""
+    out, fence = [], ""
+    for line in text.split("\n"):
+        found = FENCE.match(line)
+        if fence:
+            if found and found.group(1)[0] == fence[0] and len(found.group(1)) >= len(fence) and not found.group(2).strip(" \t"):
+                fence = ""
+            out.append("")
+        elif found and not (found.group(1)[0] == "`" and "`" in found.group(2)):
+            fence = found.group(1)
+            out.append("")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def last_touch(commits: list, rel: str) -> int:
     hits = [i for i, c in enumerate(commits) if rel in c.paths()]
     return hits[-1] if hits else -1
@@ -370,8 +399,9 @@ def check_research(root: Path, commits: list, start: int = 0) -> tuple:
     problems = []
     for note in notes:
         text = note.read_text(encoding="utf-8", errors="replace")
+        headings = unfenced(text)  # issue 1447: a heading inside a fenced code block is no heading
         missing = [w for w in ("Question", "Sources", "Findings", "Decision")
-                   if not re.search(r"(?mi)^\s*(?:#+\s*|\*\*|[-*]\s*)?%s\b" % w, text)]
+                   if not re.search(r"(?mi)^\s*(?:#+\s*|\*\*|[-*]\s*)?%s\b" % w, headings)]
         if missing:
             problems.append("%s lacks %s" % (note.name, ", ".join(missing)))
         elif not re.search(r"(?i)\b(?:verified|source-reported|inferred|unknown)\b", text):
@@ -521,12 +551,15 @@ def reports_not_run(line: str, before) -> bool:
 def test_changes(root: Path, start: int = 0, facts: dict = None) -> tuple:
     """(deleted test files, skip markers added, assertion count after each commit, test lines seen) over the history, from `git log -p`.
     Deletions and skips count from commit `start` on, assertions over all. It fills `facts`: "not_run", skip calls that say NOT RUN (no skip),
-    and "own", after each commit the assertions the run removed that it had added to the same file."""
+    and "own", after each commit the assertions the run removed that it had added to the same file. A deleted file that `fixture_data` names is no
+    deleted test, and each test file added from commit `start` on (also by a test-fix: commit) that no later commit deletes cancels one deleted test
+    of the same file name, the earliest first: a move is a deletion and an addition here."""
     proc = subprocess.Popen(["git", "-C", str(root), "-c", "core.quotepath=false", "log", "--topo-order", "--reverse", "-p", "-U0", "--no-color",  # nosec B603: argument list, no shell; B607: git on PATH
                              "--no-ext-diff", "--no-renames", "--format=@@@%H%x09%s"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     deleted, skipped, totals, not_run, own = [], [], [], [], []
     running, path, exempt, sha, seen_test, index, tested, before, prev = 0, None, False, "", False, -1, False, None, None
     added, gone, mine = {}, [], {}  # assertion lines: added and removed by this commit, added by the run before
+    born = {}  # the test files the run added that are still there, one entry per path
 
     def settle() -> None:
         totals.append(running)
@@ -552,8 +585,12 @@ def test_changes(root: Path, start: int = 0, facts: dict = None) -> tuple:
         elif line.startswith("diff --git "):
             path = line.rsplit(" b/", 1)[-1]
             tested, low = is_test(path), path.lower()
-        elif line.startswith("deleted file mode") and tested and not exempt and index >= start:
-            deleted.append("%s (%s)" % (path, sha[:7]))
+        elif line.startswith("deleted file mode") and tested:
+            born.pop(path, None)
+            if not exempt and index >= start and not fixture_data(path):
+                deleted.append((path, "%s (%s)" % (path, sha[:7])))
+        elif line.startswith("new file mode") and tested and index >= start and not fixture_data(path):
+            born[path] = None
         elif tested and not exempt and line and line[0] in "+-" and not line.startswith(("+++", "---")):
             seen_test = seen_test or index >= start
             if line[0] == "+" and index >= start and not low.endswith(SHELL_EXT) and not fixture_data(path) and SKIP.search(QUOTED.sub("''", line) if low.endswith(tuple(CODE_EXT)) else line):
@@ -571,9 +608,20 @@ def test_changes(root: Path, start: int = 0, facts: dict = None) -> tuple:
         return [], [], [], False
     if sha:
         settle()
+    names = {}  # file name -> how many deletions of that name the run's additions still cancel
+    for kept in born:
+        name = kept.rsplit("/", 1)[-1]
+        names[name] = names.get(name, 0) + 1
+    gone_tests = []
+    for gone_path, label in deleted:
+        name = gone_path.rsplit("/", 1)[-1]
+        if names.get(name, 0) > 0:
+            names[name] -= 1
+        else:
+            gone_tests.append(label)
     if facts is not None:
         facts.update(not_run=not_run, own=own)
-    return deleted, skipped, totals, seen_test
+    return gone_tests, skipped, totals, seen_test
 
 
 def check_tests_kept(root: Path, commits: list, start: int = 0) -> tuple:
@@ -802,10 +850,31 @@ def own_root_unchanged(root: Path, agents: str, commits: list) -> bool:
             and "AGENTS.md" not in agents_md_written(root, commits))
 
 
+def limits_paths(card: str) -> bool:
+    """Whether the goal card holds a check that limits the changed paths: a backtick span with git, then diff, then --name-only or --name-status."""
+    return any(PATH_LIMIT.search(span) for span in SPAN.findall(card))
+
+
+def readme_touched(root: Path, commits: list) -> bool:
+    """Whether the root README.md is a path of the run's commits or of an uncommitted change (staged, unstaged, untracked; both names of a rename)."""
+    code, out = git(root, "status", "--porcelain", "-z", "-uall")
+    entries = out.split("\0") if code == 0 else []
+    uncommitted, old = set(), False
+    for entry in entries:
+        if old:  # the old name of a rename or a copy
+            uncommitted.add(entry)
+            old = False
+        elif len(entry) > 3:
+            uncommitted.add(entry[3:])
+            old = entry[0] in "RC" or entry[1] in "RC"
+    return "README.md" in uncommitted or any("README.md" in c.paths() for c in commits)
+
+
 def check_delivery(root: Path, commits: list, start: int = 0) -> tuple:
     problems = []
     agents, readme = read(root, "AGENTS.md"), read(root, "README.md")
-    banned = bans_agents_md("" if LAYOUT.off else read(root, LAYOUT.goal))
+    card = "" if LAYOUT.off else read(root, LAYOUT.goal)
+    banned = bans_agents_md(card)
     own = not banned and own_root_unchanged(root, agents, commits)
     if banned:
         written = agents_md_written(root, commits)
@@ -815,10 +884,16 @@ def check_delivery(root: Path, commits: list, start: int = 0) -> tuple:
         problems.append("no root AGENTS.md")
     elif not (own or re.search(r"(?i)\bbuild\b", agents) and re.search(r"(?i)\btests?\b", agents) and len(re.findall(r"`[^`\n]+`|```", agents)) >= 2):
         problems.append("AGENTS.md does not give a build command and a test command")
+    note = ""
     if not readme:
-        problems.append("no README.md")
+        note = "no README.md"
     elif not (re.search(r"(?i)\brun\b", readme) and re.search(r"`[^`\n]+`|```", readme)):
-        problems.append("README.md gives no run command")
+        note = "README.md gives no run command"
+    # A README.md the card's path limit leaves out and the run did not touch is a note (issue 1442).
+    limited = limits_paths(card) and "README.md" not in card
+    if note != "" and not (limited and not readme_touched(root, commits)):
+        problems.append(note)
+        note = ""
     # The run ends with the harness's own `harness: turn N` commit for whatever the model left uncommitted. It is not the model's delivery commit.
     code, message = git(root, "log", "-1", "--format=%B", "--invert-grep", "--grep=^harness: turn [0-9][0-9]*$")
     if code != 0 or not commits:
@@ -831,8 +906,12 @@ def check_delivery(root: Path, commits: list, start: int = 0) -> tuple:
             problems.append("the last commit has no body (what, why, evidence)")
         elif not EVIDENCE.search(body):
             problems.append("the last commit body names no test evidence")
-    return verdict(problems, ("no AGENTS.md written, as the goal card says; " if banned else "your own AGENTS.md, unchanged by the run (no build or test command asked); "
-                              if own else "AGENTS.md with build and test, ") + "README.md with run, last commit with subject and body")
+    ok = (("no AGENTS.md written, as the goal card says; " if banned else "your own AGENTS.md, unchanged by the run (no build or test command asked); "
+           if own else "AGENTS.md with build and test, ") + "README.md with run, last commit with subject and body")
+    if note != "":
+        note = README_NOTE + note
+        ok, problems = short(ok.replace("README.md with run, ", "") + "; " + note), problems + [note] * bool(problems)
+    return verdict(problems, ok)
 
 
 def holds_secret(name: str, rx, text: str) -> bool:

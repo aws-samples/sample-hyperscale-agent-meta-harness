@@ -142,13 +142,12 @@ fn i1074_a_data_file_of_83_920_bytes_is_read_whole() {
 }
 
 #[test]
-fn an_empty_file_and_a_name_that_is_not_plain_are_refused() {
+fn an_empty_file_is_read_and_a_name_that_is_not_plain_is_refused() {
     let t = tmp();
+    // Issue 1432 (protocol 1.91.0): a zero-byte attachment is valid, an item of size 0.
     let empty = write(&t, "empty.md", b"");
-    assert_eq!(
-        read_attachments(&[empty]).unwrap_err().why,
-        Why::Invalid(AttachmentProblem::Empty)
-    );
+    let items = read_attachments(&[empty]).unwrap();
+    assert_eq!((items[0].name.as_str(), items[0].size), ("empty.md", 0));
     let spaced = write(&t, "my notes.md", b"text\n");
     let e = read_attachments(std::slice::from_ref(&spaced)).unwrap_err();
     assert_eq!(e.why, Why::Invalid(AttachmentProblem::BadName));

@@ -23,6 +23,9 @@ use harness_protocol::api::v1::{DownloadUrlResponse, PromptHelpResponse};
 use harness_protocol::direct::DIRECT_AGENT_ID;
 use harness_protocol::envelope::Envelope;
 use harness_protocol::messages::{MessageView, MessagesPage, SendMessageRequest};
+use harness_protocol::store::append::{
+    Cancelled, Chunk, Offer, Reserve, ShardHead, event_item_bytes, plan_append,
+};
 use harness_protocol::store::{
     AgentItem, ArtifactItem, ControlItem, EventItem, GoalItem, IdempotencyItem, Keyed,
     RepoAllowItem, RunItem, keys,
@@ -626,42 +629,14 @@ impl Store for DynamoStore {
         goal: &GoalItem,
         created: &Envelope,
     ) -> Result<(), StoreError> {
-        let event = EventItem {
-            envelope: created.clone(),
-        };
-        let res = self
-            .client
-            .transact_write_items()
-            .transact_items(self.conditional_put(item_of(run)?)?)
-            .transact_items(self.conditional_put(item_of(goal)?)?)
-            .transact_items(
-                TransactWriteItem::builder()
-                    .put(
-                        Put::builder()
-                            .table_name(&self.table)
-                            .set_item(Some(item_of(&event)?))
-                            .build()
-                            .map_err(unavailable)?,
-                    )
-                    .build(),
-            )
-            .send()
-            .await;
-        match res {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                let conditional = matches!(
-                    e.as_service_error(),
-                    Some(TransactWriteItemsError::TransactionCanceledException(t))
-                        if t.cancellation_reasons().iter()
-                            .any(|r| r.code() == Some("ConditionalCheckFailed"))
-                );
-                if conditional {
-                    Err(StoreError::Conflict)
-                } else {
-                    Err(unavailable(e))
-                }
-            }
+        // Issue 309: `run.created` goes through shard 0's append point, the head update in the same transaction.
+        let own = vec![
+            self.conditional_put(item_of(run)?)?,
+            self.conditional_put(item_of(goal)?)?,
+        ];
+        match self.append_harness(own, created).await? {
+            Appended::Committed => Ok(()),
+            Appended::Refused(reasons) => refused_result(&reasons),
         }
     }
 
@@ -934,28 +909,89 @@ impl Store for DynamoStore {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Envelope>, StoreError> {
+        Ok(self.events_page(run_id, shard, after, limit).await?.events)
+    }
+
+    async fn events_page(
+        &self,
+        run_id: &str,
+        shard: u8,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::handler::EventsPage, StoreError> {
+        // Issue 309: the reader moves forward only along consecutive store-assigned SEQ. `SK >= :after` (one more than the page, the
+        // cursor's own item gives its SEQ and is dropped), or `SK >= "0"` from the start, so the head and the pointers never count.
+        let pk = keys::event_pk(run_id, shard);
         let mut q = self
             .client
             .query()
             .table_name(&self.table)
-            .expression_attribute_values(":pk", s(keys::event_pk(run_id, shard)))
+            .expression_attribute_values(":pk", s(&pk))
             .consistent_read(true)
-            .limit(i32::try_from(limit).unwrap_or(i32::MAX));
+            .limit(i32::try_from(limit.saturating_add(1)).unwrap_or(i32::MAX));
         q = match after {
             Some(a) => q
-                .key_condition_expression("PK = :pk AND SK > :after")
+                .key_condition_expression("PK = :pk AND SK >= :after")
                 .expression_attribute_values(":after", s(a)),
-            None => q.key_condition_expression("PK = :pk"),
+            None => q
+                .key_condition_expression("PK = :pk AND SK >= :floor")
+                .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR)),
         };
         let out = q.send().await.map_err(unavailable)?;
-        // A malformed item is skipped so it cannot stall the cursor.
-        Ok(out
-            .items
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|item| serde_dynamo::from_item::<_, EventItem>(item).ok())
-            .map(|e| e.envelope)
-            .collect())
+        let mut items = out.items.unwrap_or_default();
+        // Where the page starts: the next expected SEQ. The cursor's own item gives it; a cursor whose item holds no SEQ is looked up,
+        // and only when the page holds an item with a SEQ to check.
+        let own = match (after, items.first()) {
+            (Some(a), Some(first)) if sk_of(first).as_deref() == Some(a) => Some(items.remove(0)),
+            _ => None,
+        };
+        items.truncate(limit);
+        let cursor_seq = own.as_ref().and_then(seq_of);
+        let mut expected: Option<u64> = match (after, cursor_seq) {
+            (None, _) => Some(1),
+            (Some(_), Some(n)) => Some(n + 1),
+            (Some(a), None) if items.iter().any(|i| seq_of(i).is_some()) => {
+                self.next_seq_after_unsequenced(&pk, a).await?
+            }
+            (Some(_), None) => None,
+        };
+        let mut events = Vec::new();
+        let mut next_after = after.map(str::to_string);
+        let mut logs = Vec::new();
+        // Issue 309: from a cursor whose item holds no SEQ, the first sequenced item of the page may re-base the run.
+        let mut may_rebase = after.is_some() && cursor_seq.is_none();
+        for item in items {
+            if let Some(seq) = seq_of(&item) {
+                match expected {
+                    Some(want) if seq != want => {
+                        let rebase = match (may_rebase, after, sk_of(&item)) {
+                            (true, Some(a), Some(found)) => {
+                                self.seq_gap_persists(&pk, a, &found, want, seq).await?
+                            }
+                            _ => false,
+                        };
+                        if !rebase {
+                            logs.push(format!(r#"{{"event":"event-seq-gap","shard":{shard},"expected":{want},"found":{seq}}}"#));
+                            break;
+                        }
+                        logs.push(format!(r#"{{"event":"event-seq-rebase","shard":{shard},"expected":{want},"found":{seq}}}"#));
+                        expected = Some(seq + 1);
+                    }
+                    _ => expected = Some(seq + 1),
+                }
+                may_rebase = false;
+            }
+            next_after = sk_of(&item).or(next_after);
+            // A malformed item is skipped so it cannot stall the cursor; with a SEQ it still counts in the run.
+            if let Ok(e) = serde_dynamo::from_item::<_, EventItem>(item) {
+                events.push(e.envelope);
+            }
+        }
+        Ok(crate::handler::EventsPage {
+            events,
+            next_after,
+            logs,
+        })
     }
 
     async fn list_artifacts(&self, run_id: &str) -> Result<Vec<ArtifactItem>, StoreError> {
@@ -1044,33 +1080,11 @@ impl Store for DynamoStore {
             .expression_attribute_values(":active", s("active"))
             .build()
             .map_err(unavailable)?;
-        let item = item_of(&EventItem {
-            envelope: event.clone(),
-        })?;
-        let sent = self
-            .client
-            .transact_write_items()
-            .transact_items(TransactWriteItem::builder().update(update).build())
-            .transact_items(self.conditional_put(item)?)
-            .send()
-            .await;
-        let reasons: Vec<String> = match sent {
-            Ok(_) => return Ok(CancelWrite::Recorded),
-            Err(e) => {
-                let cancelled = match e.as_service_error() {
-                    Some(TransactWriteItemsError::TransactionCanceledException(t)) => Some(
-                        t.cancellation_reasons()
-                            .iter()
-                            .filter_map(|r| r.code().map(str::to_string))
-                            .collect::<Vec<String>>(),
-                    ),
-                    _ => None,
-                };
-                match cancelled {
-                    Some(reasons) => reasons,
-                    None => return Err(unavailable(e)),
-                }
-            }
+        // Issue 309: the event goes through shard 0's append point, the head update in the same transaction.
+        let own = vec![TransactWriteItem::builder().update(update).build()];
+        let reasons: Vec<String> = match self.append_harness(own, event).await? {
+            Appended::Committed => return Ok(CancelWrite::Recorded),
+            Appended::Refused(reasons) => reasons.into_iter().filter(|r| !r.is_empty()).collect(),
         };
         if reasons.iter().any(|c| c == "TransactionConflict") {
             return Ok(CancelWrite::Busy);
@@ -1129,11 +1143,14 @@ impl Store for DynamoStore {
                 tokens,
             )?);
         }
+        // Issue 309: the event goes through shard 0's append point, the head update in the same transaction; a failed version
+        // condition commits neither the head nor the event.
         if let Some(e) = event {
-            let item = item_of(&EventItem {
-                envelope: e.clone(),
-            })?;
-            tx = tx.transact_items(self.conditional_put(item)?);
+            let own = tx.get_transact_items().clone().unwrap_or_default();
+            return match self.append_harness(own, e).await? {
+                Appended::Committed => Ok(()),
+                Appended::Refused(reasons) => refused_result(&reasons),
+            };
         }
         transaction_result(tx.send().await)
     }
@@ -1437,7 +1454,8 @@ impl Store for DynamoStore {
         let mut pages = 0;
         loop {
             pages += 1;
-            let want = limit - events.len();
+            // One more than wanted on the first page below a cursor: its own item comes first and is dropped; a later page starts below it.
+            let want = limit - events.len() + usize::from(before.is_some() && pages == 1);
             let mut q = self
                 .client
                 .query()
@@ -1447,20 +1465,28 @@ impl Store for DynamoStore {
                 .consistent_read(true)
                 .limit(i32::try_from(want).unwrap_or(i32::MAX))
                 .set_exclusive_start_key(start.take());
+            // Issue 309: bounded at `SK >= "0"`, so the head and the pointers never count. A key condition holds one sort-key bound, so a
+            // read before a cursor is `SK BETWEEN "0" AND :before` and drops the cursor's own item. No gap check on a tail read.
             q = match before {
                 Some(b) => q
-                    .key_condition_expression("PK = :pk AND SK < :before")
+                    .key_condition_expression("PK = :pk AND SK BETWEEN :floor AND :before")
+                    .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
                     .expression_attribute_values(":before", s(b)),
-                None => q.key_condition_expression("PK = :pk"),
+                None => q
+                    .key_condition_expression("PK = :pk AND SK >= :floor")
+                    .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR)),
             };
             let out = q.send().await.map_err(unavailable)?;
             events.extend(
                 out.items
                     .unwrap_or_default()
                     .into_iter()
+                    .filter(|item| before.is_none() || sk_of(item).as_deref() != before)
                     .filter_map(|item| serde_dynamo::from_item::<_, EventItem>(item).ok())
                     .map(|e| e.envelope),
             );
+            // Newest first: the cursor's own item was not on the page (a cursor with no item), so the page may hold one too many.
+            events.truncate(limit);
             match out.last_evaluated_key {
                 Some(lek) if !lek.is_empty() && events.len() < limit => {
                     if pages >= MAX_QUERY_PAGES {
@@ -1643,6 +1669,69 @@ impl Store for DynamoStore {
             }
             Err(e) => Err(unavailable(e)),
         }
+    }
+
+    async fn list_tag_synonyms(
+        &self,
+        owner: &str,
+        next: Option<&str>,
+    ) -> Result<crate::tag_synonyms::SynonymPage, StoreError> {
+        // Issue 569: the spec of the route as the library built it. The partition is the caller's, and a token moves the start only inside
+        // it: it must have been issued to this caller and name a `TSYN#` key (`decode_token`). No `Limit`: DynamoDB's own 1 MB page.
+        let pk = owner_pk(owner);
+        let spec = ham_core::runtag::dynamo::synonyms_query(&pk);
+        let mut query = self
+            .client
+            .query()
+            .table_name(&self.table)
+            .key_condition_expression(&spec.key_condition)
+            .consistent_read(spec.consistent_read)
+            .scan_index_forward(spec.scan_index_forward);
+        for (alias, name) in &spec.names {
+            query = query.expression_attribute_names(alias, name);
+        }
+        for (alias, value) in &spec.values {
+            query = query.expression_attribute_values(alias, attribute_value(value));
+        }
+        if let Some(projection) = &spec.projection {
+            query = query.projection_expression(projection);
+        }
+        if let Some(select) = &spec.select {
+            query = query.select(aws_sdk_dynamodb::types::Select::from(select.as_str()));
+        }
+        if let Some(token) = next {
+            let (_, sk) = crate::tag_synonyms::decode_token(owner, token)?;
+            query = query
+                .exclusive_start_key("PK", s(&pk))
+                .exclusive_start_key("SK", s(sk));
+        }
+        let page = query.send().await.map_err(unavailable)?;
+        let mut entries = Vec::new();
+        for item in page.items.unwrap_or_default() {
+            let tag = item
+                .get(ham_core::runtag::dynamo::SYN_TAG)
+                .and_then(|v| v.as_s().ok());
+            let list = match item.get(ham_core::runtag::dynamo::SYN_LIST) {
+                Some(AttributeValue::L(items)) => items
+                    .iter()
+                    .map(|i| i.as_s().ok().cloned())
+                    .collect::<Option<Vec<String>>>(),
+                _ => None,
+            };
+            // An item that cannot be read as a tag and a list of text is left out of the page.
+            if let (Some(tag), Some(list)) = (tag, list) {
+                entries.push((tag.clone(), list));
+            }
+        }
+        let next_token = page
+            .last_evaluated_key
+            .filter(|k| !k.is_empty())
+            .and_then(|k| k.get("SK").and_then(|v| v.as_s().ok()).cloned())
+            .map(|sk| crate::tag_synonyms::encode_token(owner, &sk));
+        Ok(crate::tag_synonyms::SynonymPage {
+            entries,
+            next_token,
+        })
     }
 
     async fn message_admit(
@@ -2336,6 +2425,11 @@ impl Blobs for S3Blobs {
 /// The longest this service waits for the op `help-prompt`: the op's own 8 s and one more for the way there and back. `ham` waits 10 s.
 pub const HELP_PROMPT_TIMEOUT: Duration = Duration::from_secs(9);
 
+/// Issue 569 (review finding 6): the longest a tag edit waits for the asynchronous invoke of the op `tag-synonyms`. Lambda takes
+/// an event in milliseconds, so a stalled or throttled Invoke API holds the edit's answer for this long at the most; the miss is logged
+/// with the fixed words and the answer does not change.
+pub const TAG_SYNONYMS_EVENT_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// The whole payload of the invocation: the fixed op and the prompt. This service sends the function nothing else, so it can ask it for
 /// no other op.
 pub fn help_prompt_payload(prompt: &str) -> Value {
@@ -2643,6 +2737,43 @@ impl RepoGatewayReader {
     }
 }
 
+impl RunSessionHelper {
+    /// Issue 569: the one asynchronous invoke (`InvocationType` `Event`) of the op `tag-synonyms` after a tag edit. Lambda queues the event
+    /// and answers at once; nothing waits on the op, and the edit waits [`TAG_SYNONYMS_EVENT_TIMEOUT`] at the most for Lambda to take it. Every
+    /// error has fixed words and, at the most, the service's error code.
+    pub async fn request_tag_synonyms(&self, run_ids: &[String]) -> Result<(), StoreError> {
+        use aws_sdk_lambda::error::ProvideErrorMetadata as _;
+        let call = self
+            .client
+            .invoke()
+            .function_name(&self.function)
+            .invocation_type(aws_sdk_lambda::types::InvocationType::Event)
+            .payload(aws_sdk_lambda::primitives::Blob::new(
+                crate::tag_synonyms::request_payload(run_ids).to_string(),
+            ))
+            .send();
+        match tokio::time::timeout(TAG_SYNONYMS_EVENT_TIMEOUT, call).await {
+            Err(_) => Err(StoreError::Unavailable(
+                "the helper function did not take the event in time".into(),
+            )),
+            Ok(Err(e)) => Err(match e.code() {
+                Some(code @ ("AccessDeniedException" | "ResourceNotFoundException")) => {
+                    StoreError::NotSetUp(format!(
+                        "the helper function could not be invoked ({code})"
+                    ))
+                }
+                Some(code) => StoreError::Unavailable(format!(
+                    "the helper function could not be invoked ({code})"
+                )),
+                None => StoreError::Unavailable(
+                    "the helper function could not be invoked (no answer)".into(),
+                ),
+            }),
+            Ok(Ok(_)) => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SfnExecution {
     pub client: aws_sdk_sfn::Client,
@@ -2908,6 +3039,13 @@ impl Execution for SfnExecution {
             None => Err(StoreError::NotSetUp(
                 "this stage names no repo-gateway for a message's branch".into(),
             )),
+        }
+    }
+
+    async fn request_tag_synonyms(&self, run_ids: &[String]) -> Result<bool, StoreError> {
+        match &self.helper {
+            Some(helper) => helper.request_tag_synonyms(run_ids).await.map(|()| true),
+            None => Ok(false),
         }
     }
 
@@ -3247,4 +3385,473 @@ pub fn execution_arn(state_machine_arn: &str, name: &str) -> String {
         "{}:{name}",
         state_machine_arn.replacen(":stateMachine:", ":execution:", 1)
     )
+}
+
+/// The most times one write reads the shard head again after another writer appended first (or found an offered event stored).
+const APPEND_PASSES_MAX: usize = 16;
+/// The bytes one of the writer's own actions is counted at in a transaction: the item limit, an upper bound.
+const OWN_ACTION_BYTES_MAX: usize = 400 * 1024;
+/// The items of one page of the lookup of a cursor without SEQ.
+const EVENTS_LOOKUP_PAGE: i32 = 100;
+
+/// What an append wrote: everything, or nothing because a condition of the writer's own failed (`reasons` of that cancellation).
+enum Appended {
+    Committed,
+    Refused(Vec<String>),
+}
+
+/// What the lookup of the newest sequenced key below a cursor found ([`DynamoStore::newest_sequenced_at_or_below`]).
+enum Below {
+    Found(String),
+    None,
+    OutOfPages,
+}
+
+fn head_of(item: &Item) -> ShardHead {
+    let text = |k: &str| item.get(k).and_then(|v| v.as_s().ok()).cloned();
+    ShardHead {
+        seq: item
+            .get("SEQ")
+            .and_then(|v| v.as_n().ok())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0),
+        last: text("LAST"),
+        base: text("BASE"),
+        exists: true,
+    }
+}
+
+fn seq_of(item: &Item) -> Option<u64> {
+    item.get("SEQ")
+        .and_then(|v| v.as_n().ok())
+        .and_then(|n| n.parse().ok())
+}
+
+fn sk_of(item: &Item) -> Option<String> {
+    item.get("SK").and_then(|v| v.as_s().ok()).cloned()
+}
+
+impl DynamoStore {
+    /// The newest stored sort key of an event partition at or below `at` (the newest overall when `None`), with its item: consistent,
+    /// newest first, one item, bounded at `SK >= "0"` so that the head and the pointers are not counted.
+    async fn newest_event_at_or_below(
+        &self,
+        pk: &str,
+        at: Option<&str>,
+    ) -> Result<Option<Item>, StoreError> {
+        let mut q = self
+            .client
+            .query()
+            .table_name(&self.table)
+            .consistent_read(true)
+            .expression_attribute_values(":pk", s(pk))
+            .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
+            .scan_index_forward(false)
+            .limit(1);
+        q = match at {
+            Some(a) => q
+                .key_condition_expression("PK = :pk AND SK BETWEEN :floor AND :at")
+                .expression_attribute_values(":at", s(a)),
+            None => q.key_condition_expression("PK = :pk AND SK >= :floor"),
+        };
+        let out = q.send().await.map_err(unavailable)?;
+        Ok(out.items.unwrap_or_default().into_iter().next())
+    }
+
+    /// Issue 309: where a forward read from a cursor whose item holds no `SEQ` starts. At or below the head's `BASE` (or with no head,
+    /// or no `BASE`): 1. Above it (an item a Lambda of the earlier release wrote during a deploy): one after the newest `SEQ` stored at or
+    /// below the cursor, found by one newest-first query `SK BETWEEN BASE AND :after`. `None` when none is found there.
+    async fn next_seq_after_unsequenced(
+        &self,
+        pk: &str,
+        after: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        let out = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("PK", s(pk))
+            .key("SK", s(keys::EVENT_HEAD_SK))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(unavailable)?;
+        let head = match out.item {
+            Some(item) if item.contains_key("SEQ") => head_of(&item),
+            // No head: nothing was appended yet, so no SEQ is stored.
+            _ => return Ok(Some(1)),
+        };
+        // A head made on an empty shard has no BASE: every stored event is above it.
+        let base = match head.base {
+            Some(b) if after <= b.as_str() => return Ok(Some(1)),
+            Some(b) => b,
+            None => keys::EVENT_SK_FLOOR.to_string(),
+        };
+        let mut start: Option<Item> = None;
+        for _ in 0..MAX_QUERY_PAGES {
+            let out = self
+                .client
+                .query()
+                .table_name(&self.table)
+                .consistent_read(true)
+                .key_condition_expression("PK = :pk AND SK BETWEEN :base AND :after")
+                .expression_attribute_values(":pk", s(pk))
+                .expression_attribute_values(":base", s(&base))
+                .expression_attribute_values(":after", s(after))
+                .filter_expression("attribute_exists(#seq)")
+                .expression_attribute_names("#seq", "SEQ")
+                .projection_expression("SK, #seq")
+                .scan_index_forward(false)
+                .limit(EVENTS_LOOKUP_PAGE)
+                .set_exclusive_start_key(start.take())
+                .send()
+                .await
+                .map_err(unavailable)?;
+            if let Some(n) = out.items.unwrap_or_default().iter().find_map(seq_of) {
+                return Ok(Some(n + 1));
+            }
+            match out.last_evaluated_key {
+                Some(k) if !k.is_empty() => start = Some(k),
+                _ => return Ok(Some(1)),
+            }
+        }
+        Err(out_of_pages("event cursor"))
+    }
+
+    /// Issue 309: whether a gap the forward read met after a cursor without `SEQ` is one an older writer made, so the
+    /// run may re-base on `seq`, the `SEQ` of the item at `found`, where the page expected `want`. A Query is read-committed per item: it
+    /// can see one item of a transaction and not yet another. So two things must hold:
+    /// - the transaction that stored `seq` has committed: a consistent GetItem of the head (a single-item read is serializable with a
+    ///   transaction) shows a `SEQ` of at least `seq`, and every lower number had committed before it, because each head update is
+    ///   conditioned on the `SEQ` before it;
+    /// - the missing numbers belong to items that lost their `SEQ` (an older writer's plain put of the same event removes the attribute):
+    ///   one consistent Query of `SK BETWEEN :from AND :found` (the keys and `SEQ` only) finds no item that holds a missing number and at
+    ///   least `seq - want` items without `SEQ` above the head's `BASE` and after the last sequenced item below `want`; `from` is the newest
+    ///   key at or below the cursor that holds a `SEQ`, else the head's `BASE` (nothing at or below it holds a `SEQ` or counts), else the
+    ///   floor of the partition. A lookup or range that needs more than [`MAX_QUERY_PAGES`] pages, or a head without that `SEQ`, does not
+    ///   re-base: the page ends at the gap, and the read does not fail.
+    async fn seq_gap_persists(
+        &self,
+        pk: &str,
+        after: &str,
+        found: &str,
+        want: u64,
+        seq: u64,
+    ) -> Result<bool, StoreError> {
+        if found <= after || want == 0 || seq <= want {
+            return Ok(false);
+        }
+        let head = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("PK", s(pk))
+            .key("SK", s(keys::EVENT_HEAD_SK))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(unavailable)?;
+        let Some(head) = head.item.filter(|h| seq_of(h).is_some_and(|n| n >= seq)) else {
+            return Ok(false);
+        };
+        // No item at or below the head's `BASE` holds a `SEQ` (it was stored before the head existed), so the range starts above it.
+        let base = head_of(&head).base;
+        // From the newest key at or below the cursor that holds a `SEQ`: the item of `want - 1` (if any) and every unsequenced item after it.
+        let from = match self
+            .newest_sequenced_at_or_below(pk, after, base.as_deref())
+            .await?
+        {
+            Below::Found(sk) => sk,
+            Below::None => base
+                .clone()
+                .unwrap_or_else(|| keys::EVENT_SK_FLOOR.to_string()),
+            Below::OutOfPages => return Ok(false),
+        };
+        let mut start: Option<Item> = None;
+        let mut unsequenced: u64 = 0;
+        for _ in 0..MAX_QUERY_PAGES {
+            let out = self
+                .client
+                .query()
+                .table_name(&self.table)
+                .consistent_read(true)
+                .key_condition_expression("PK = :pk AND SK BETWEEN :from AND :found")
+                .expression_attribute_values(":pk", s(pk))
+                .expression_attribute_values(":from", s(&from))
+                .expression_attribute_values(":found", s(found))
+                .expression_attribute_names("#seq", "SEQ")
+                .projection_expression("SK, #seq")
+                .set_exclusive_start_key(start.take())
+                .send()
+                .await
+                .map_err(unavailable)?;
+            for item in out.items.unwrap_or_default() {
+                // `BASE` itself is no item that lost its `SEQ`.
+                if base.is_some() && sk_of(&item) <= base {
+                    continue;
+                }
+                match seq_of(&item) {
+                    Some(n) if (want..seq).contains(&n) => return Ok(false),
+                    // The last sequenced item before the gap: only the unsequenced items after it can hold the missing numbers.
+                    Some(n) if n < want => unsequenced = 0,
+                    Some(_) => {}
+                    None => unsequenced += 1,
+                }
+            }
+            match out.last_evaluated_key {
+                Some(k) if !k.is_empty() => start = Some(k),
+                _ => return Ok(unsequenced >= seq - want),
+            }
+        }
+        Ok(false)
+    }
+
+    /// The newest sort key at or below `at` whose item holds a `SEQ` (consistent, newest first, the keys and `SEQ` only), bounded below at
+    /// the head's `BASE` (no item at or below it holds a `SEQ`), or at `SK >= "0"` for a head without one. A cursor at or below `BASE` reads
+    /// nothing. [`Below::OutOfPages`] when [`MAX_QUERY_PAGES`] pages found none and the range goes on.
+    async fn newest_sequenced_at_or_below(
+        &self,
+        pk: &str,
+        at: &str,
+        base: Option<&str>,
+    ) -> Result<Below, StoreError> {
+        let floor = match base {
+            Some(b) if at <= b => return Ok(Below::None),
+            Some(b) => b,
+            None => keys::EVENT_SK_FLOOR,
+        };
+        let mut start: Option<Item> = None;
+        for _ in 0..MAX_QUERY_PAGES {
+            let out = self
+                .client
+                .query()
+                .table_name(&self.table)
+                .consistent_read(true)
+                .key_condition_expression("PK = :pk AND SK BETWEEN :floor AND :at")
+                .expression_attribute_values(":pk", s(pk))
+                .expression_attribute_values(":floor", s(floor))
+                .expression_attribute_values(":at", s(at))
+                .filter_expression("attribute_exists(#seq)")
+                .expression_attribute_names("#seq", "SEQ")
+                .projection_expression("SK, #seq")
+                .scan_index_forward(false)
+                .limit(EVENTS_LOOKUP_PAGE)
+                .set_exclusive_start_key(start.take())
+                .send()
+                .await
+                .map_err(unavailable)?;
+            if let Some(sk) = out.items.unwrap_or_default().iter().find_map(sk_of) {
+                return Ok(Below::Found(sk));
+            }
+            match out.last_evaluated_key {
+                Some(k) if !k.is_empty() => start = Some(k),
+                _ => return Ok(Below::None),
+            }
+        }
+        Ok(Below::OutOfPages)
+    }
+
+    async fn shard_head(&self, pk: &str) -> Result<ShardHead, StoreError> {
+        let out = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("PK", s(pk))
+            .key("SK", s(keys::EVENT_HEAD_SK))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(unavailable)?;
+        match out.item {
+            Some(item) if item.contains_key("SEQ") => Ok(head_of(&item)),
+            _ => {
+                let tail = self.newest_event_at_or_below(pk, None).await?;
+                Ok(ShardHead::from_tail(tail.as_ref().and_then(sk_of)))
+            }
+        }
+    }
+
+    /// Whether `id` is stored in `pk`, or has a `#MINT#` pointer there (one consistent GetItem each; the harness writers offer one event).
+    async fn event_stored(&self, pk: &str, id: &str) -> Result<bool, StoreError> {
+        for sk in [id.to_string(), keys::event_mint_sk(id)] {
+            let out = self
+                .client
+                .get_item()
+                .table_name(&self.table)
+                .key("PK", s(pk))
+                .key("SK", s(sk))
+                .consistent_read(true)
+                .projection_expression("SK")
+                .send()
+                .await
+                .map_err(unavailable)?;
+            if out.item.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn chunk_actions(
+        &self,
+        pk: &str,
+        chunk: &Chunk,
+        item: &EventItem,
+    ) -> Result<Vec<TransactWriteItem>, StoreError> {
+        let mut expr = "SET #seq = :seq, #last = :last".to_string();
+        let mut u = Update::builder()
+            .table_name(&self.table)
+            .key("PK", s(pk))
+            .key("SK", s(keys::EVENT_HEAD_SK))
+            .expression_attribute_names("#seq", "SEQ")
+            .expression_attribute_names("#last", "LAST")
+            .expression_attribute_values(":seq", AttributeValue::N(chunk.seq.to_string()))
+            .expression_attribute_values(":last", s(&chunk.last));
+        if let Some(base) = &chunk.base {
+            expr.push_str(", #base = :base");
+            u = u
+                .expression_attribute_names("#base", "BASE")
+                .expression_attribute_values(":base", s(base));
+        }
+        u = match chunk.expect_seq {
+            Some(old) => u
+                .condition_expression("#seq = :old")
+                .expression_attribute_values(":old", AttributeValue::N(old.to_string())),
+            None => u.condition_expression("attribute_not_exists(#seq)"),
+        };
+        let mut out = vec![
+            TransactWriteItem::builder()
+                .update(u.update_expression(expr).build().map_err(unavailable)?)
+                .build(),
+        ];
+        for p in &chunk.events {
+            let mut event = item.clone();
+            event.envelope.event_id.clone_from(&p.id);
+            let mut attrs = item_of(&event)?;
+            attrs.insert("SEQ".into(), AttributeValue::N(p.seq.to_string()));
+            out.push(self.conditional_put(attrs)?);
+            if let Some(offered) = &p.minted_from {
+                out.push(self.conditional_put(HashMap::from([
+                    ("PK".to_string(), s(pk)),
+                    ("SK".to_string(), s(keys::event_mint_sk(offered))),
+                    ("ID".to_string(), s(&p.id)),
+                ]))?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Issue 309: the append of one harness event to shard 0 with the writer's `own` actions in the same transaction. The head update
+    /// joins it; a behind event is re-minted above `LAST` with a `#MINT#` pointer; a stored one is a duplicate, and `own` is then sent
+    /// alone. A head that moved is read again and planned again. A failed condition of the writer's own commits neither the head nor the
+    /// event and is answered with its reasons, as today's transaction is.
+    async fn append_harness(
+        &self,
+        own: Vec<TransactWriteItem>,
+        event: &Envelope,
+    ) -> Result<Appended, StoreError> {
+        let item = EventItem {
+            envelope: event.clone(),
+        };
+        let pk = item.key().pk;
+        let mut known = false;
+        let reasons_of = |e: &aws_sdk_dynamodb::error::SdkError<TransactWriteItemsError, _>| match e
+            .as_service_error()
+        {
+            Some(TransactWriteItemsError::TransactionCanceledException(t)) => Some(
+                t.cancellation_reasons()
+                    .iter()
+                    .map(|r| r.code().map(str::to_string))
+                    .collect::<Vec<Option<String>>>(),
+            ),
+            _ => None,
+        };
+        for _ in 0..APPEND_PASSES_MAX {
+            let head = self.shard_head(&pk).await?;
+            let stored = known
+                || (head
+                    .last
+                    .as_deref()
+                    .is_some_and(|l| event.event_id.as_str() <= l)
+                    && self.event_stored(&pk, &event.event_id).await?);
+            let offer = Offer {
+                id: event.event_id.clone(),
+                bytes: event_item_bytes(&item),
+                stored,
+            };
+            let reserve = Reserve {
+                actions: own.len(),
+                bytes: own.len() * OWN_ACTION_BYTES_MAX,
+            };
+            let plan = plan_append(&head, std::slice::from_ref(&offer), now_millis(), reserve);
+            let Some(chunk) = plan.chunks.first() else {
+                if own.is_empty() {
+                    return Ok(Appended::Committed);
+                }
+                return match self
+                    .client
+                    .transact_write_items()
+                    .set_transact_items(Some(own.clone()))
+                    .send()
+                    .await
+                {
+                    Ok(_) => Ok(Appended::Committed),
+                    Err(e) => match reasons_of(&e) {
+                        Some(r) => Ok(Appended::Refused(
+                            r.into_iter().map(Option::unwrap_or_default).collect(),
+                        )),
+                        None => Err(unavailable(e)),
+                    },
+                };
+            };
+            let mut actions = own.clone();
+            actions.extend(self.chunk_actions(&pk, chunk, &item)?);
+            match self
+                .client
+                .transact_write_items()
+                .set_transact_items(Some(actions))
+                .send()
+                .await
+            {
+                Ok(_) => return Ok(Appended::Committed),
+                Err(e) => {
+                    let Some(reasons) = reasons_of(&e) else {
+                        return Err(unavailable(e));
+                    };
+                    let codes: Vec<Option<&str>> = reasons.iter().map(Option::as_deref).collect();
+                    match chunk.cancelled(own.len(), &codes) {
+                        Cancelled::HeadMoved => {}
+                        Cancelled::Stored(_) => known = true,
+                        Cancelled::Other => {
+                            return Ok(Appended::Refused(
+                                reasons.into_iter().map(Option::unwrap_or_default).collect(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Err(StoreError::Unavailable(
+            "the shard head kept moving under the append".into(),
+        ))
+    }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// A cancelled transaction's reasons read as today: a failed condition is `Conflict`, anything else is unavailable.
+fn refused_result(reasons: &[String]) -> Result<(), StoreError> {
+    if reasons.iter().any(|c| c == "ConditionalCheckFailed") {
+        Err(StoreError::Conflict)
+    } else {
+        Err(StoreError::Unavailable(format!(
+            "the transaction was cancelled: {}",
+            reasons.join(", ")
+        )))
+    }
 }

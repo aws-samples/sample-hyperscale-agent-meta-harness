@@ -419,6 +419,43 @@ pub trait Store: Send + Sync {
         let _ = (run, tags, carried, at, answered);
         async { Ok(false) }
     }
+    /// Issue 569: the tag lists of the run's own search item and its repository text, read from the partition of the stored run's owner
+    /// (what [`ham_core::runtag::effective::effective`] needs to say which tags the run shows). `None` when the item does not exist. A store
+    /// without search items has none.
+    fn run_tag_lists(
+        &self,
+        run: &RunItem,
+    ) -> impl Future<Output = Res<Option<RunTagLists>>> + Send {
+        let _ = run;
+        async { Ok(None) }
+    }
+    /// Issue 569: which of `tags` (distinct by comparison key) already have a synonym item in the partition `owner_pk`, with one
+    /// `BatchGetItem` of their keys (`runtag::dynamo::synonyms_sk`) that projects the tag only; the keys DynamoDB leaves unprocessed are
+    /// read once more, and a key still unprocessed after that is reported as unknown: neither held nor missing. A store without the
+    /// dictionary holds every tag (nothing is asked).
+    fn synonym_lookup(
+        &self,
+        owner_pk: &str,
+        tags: &[String],
+    ) -> impl Future<Output = Res<SynonymLookup>> + Send {
+        let _ = owner_pk;
+        let held = tags.to_vec();
+        async move {
+            Ok(SynonymLookup {
+                held,
+                unknown: Vec::new(),
+            })
+        }
+    }
+    /// Issue 569: writes one synonym item once (`runtag::dynamo::synonyms_put`, `attribute_not_exists(SK)`): `false` when an item with the
+    /// key exists, which then stands. A store without the dictionary writes nothing.
+    fn put_synonyms(
+        &self,
+        spec: &ham_core::runtag::dynamo::PutSpec,
+    ) -> impl Future<Output = Res<bool>> + Send {
+        let _ = spec;
+        async { Ok(false) }
+    }
     /// Writes the run's research policy row into the research table unless the run already has one, so a retried `prepare`
     /// keeps the first. The default does nothing: a store with no research table leaves research off, because the route answers `disabled`
     /// to a run without a row.
@@ -468,6 +505,24 @@ pub struct TagMarks {
     pub at: Option<String>,
     /// The tags the person removed from this run.
     pub off: Vec<String>,
+}
+
+/// Issue 569: the tag lists of a run's search item and the item's repository text (empty when the item has none: the run's target text
+/// is then used, as the list row does).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunTagLists {
+    pub auto: Vec<String>,
+    pub user: Vec<String>,
+    pub off: Vec<String>,
+    pub repository: String,
+}
+
+/// Issue 569: what one batch read of synonym items found: the tags whose item exists, and the tags whose key DynamoDB left unprocessed
+/// twice (unknown: not sent to the model). Every other asked tag is missing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SynonymLookup {
+    pub held: Vec<String>,
+    pub unknown: Vec<String>,
 }
 
 /// The vocabulary window as read: the tag lists of the items that decoded, newest first, and how many items did not.

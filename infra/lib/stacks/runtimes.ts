@@ -7,16 +7,20 @@
 // then the stack also holds an Instances capacity provider (EC2 machines in the stage's VPC) in both phases and, in phase 2, a second worker runtime on the same image that
 // runs on it, with its own `live` endpoint and runtime ARN parameter. Issue 1421: the microVM runtime is created on AgentCore's default platform and its custom resource then
 // sets the stage's; the Instances runtime has no custom resource, so the template pins it to V1 (the CloudFormation property PlatformVersion, INSTANCES_PLATFORM).
-import { CfnOutput, Stack, type StackProps, Validations } from "aws-cdk-lib";
+import { CfnDeletionPolicy, CfnOutput, type CfnResource, Stack, type StackProps, Validations } from "aws-cdk-lib";
 import * as agentcore from "aws-cdk-lib/aws-bedrockagentcore";
+import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecr from "aws-cdk-lib/aws-ecr";
+import * as efs from "aws-cdk-lib/aws-efs";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as ssm from "aws-cdk-lib/aws-ssm";
 import * as cr from "aws-cdk-lib/custom-resources";
 import { createHash } from "node:crypto";
 import type { Construct } from "constructs";
-import { ACCOUNT, instancesProviderShape, names, RUNTIME_PLATFORM, RUNTIME_SIZE, RUNTIME_SIZE_PEAK_VCPUS, type RuntimePlatform, type RuntimeSize, type StageConfig,
-  TEST_STORAGE_REFUSAL_VAR, type ToolsMode } from "../config.ts";
+import {
+  ACCOUNT, instancesProviderShape, names, RUNTIME_PLATFORM, RUNTIME_SIZE, RUNTIME_SIZE_PEAK_VCPUS, type RuntimePlatform, type RuntimeSize, type StageConfig,
+  TEST_STORAGE_REFUSAL_VAR, type ToolsMode, WORK_TREE_EFS_MOUNT,
+} from "../config.ts";
 import { DIRECT_IMAGE_REPOSITORIES, addImageBuild } from "./image-build.ts";
 import type { NetworkStack } from "./network.ts";
 import type { SecurityStack } from "./security.ts";
@@ -56,6 +60,12 @@ export interface RuntimesStackProps extends StackProps {
    */
   testStorageRefusal?: boolean;
   /**
+   * Issue 1049: the EFS work tree of a test stage (`HAMH_WORK_TREE_EFS=on`, resolved by lib/config.ts `resolveWorkTreeEfs`, which allows it only when the kind `test` is stated
+   * for the stage and the account entry has the role `test`). With a worker image the stack then holds the file system, its access point, mount targets, the TCP 2049 rules and
+   * the base role's policy, and the microVM runtime mounts the access point at /mnt/durable as its workspace root. Default false: the stack is the one it was.
+   */
+  workTreeEfs?: boolean;
+  /**
    * Issue 1247 part B (design (c), step 3) and issue 1343: the version each runtime's `live` endpoint stays on while this stack makes a new version, by the
    * runtime's construct id (`WorkerPython`, `WorkerPythonInstances`): a version number, or `none` for a runtime that has no `live` yet, which leaves the endpoint
    * out. scripts/lib/deploy.py passes the context `liveVersions` for pass 1 of every deploy of this stack with a worker image, waits for the new version READY
@@ -65,7 +75,15 @@ export interface RuntimesStackProps extends StackProps {
   liveVersions?: Record<string, string>;
 }
 
-type Compute = { kind: "microvm" } | { kind: "instances"; capacityProviderArn: string; volumeName: string; mountPath: string };
+/**
+ */
+type Compute = { kind: "microvm"; workTree?: WorkTree } | { kind: "instances"; capacityProviderArn: string; volumeName: string; mountPath: string };
+
+/** Issue 1049: the access point the microVM runtime mounts, and the resources the runtime and its custom resource wait for (AgentCore checks the access point at create and update). */
+interface WorkTree {
+  accessPointArn: string;
+  after: CfnResource[];
+}
 
 interface RuntimeSpec {
   /** Construct id prefix, `WorkerPython`. */
@@ -147,13 +165,18 @@ export class RuntimesStack extends Stack {
         // variable is absent and agentd keeps its default of 2, the vCPU of a session without one. The Instances runtime sets its own below.
         ...(RUNTIME_SIZE === "none" ? {} : { AGENTD_DIRECT_CARGO_JOBS: String(RUNTIME_SIZE_PEAK_VCPUS[RUNTIME_SIZE]) }),
       };
+      // Issue 1049: the EFS work tree of a test stage, for the microVM runtime alone. Its environment is derived here, so the shared object above (which the Instances runtime
+      // spreads) stays as it was: agentd keeps its work trees on the file system (AGENTD_WORKSPACE_ROOT), and the 960 MiB limit of the session storage is off (0), as on Instances.
+      const workTree = props.workTreeEfs === true ? this.workTree(props) : undefined;
+      const microEnvironment: Record<string, string> = workTree === undefined ? environmentVariables
+        : { ...environmentVariables, AGENTD_WORKSPACE_ROOT: WORK_TREE_EFS_MOUNT, AGENTD_WORKSPACE_LIMIT_MB: "0" };
       this.workerRuntimeArn = this.runtime(props, {
         id: "WorkerPython", slug: "worker-python",
         name: `${p.replace(/-/g, "_")}_harness_worker_python`,
         image: props.workerImage,
         roleArn: `arn:aws:iam::${ACCOUNT}:role/${names.role(cfg, "runtime-base")}`,
-        compute: { kind: "microvm" },
-        environmentVariables,
+        compute: workTree === undefined ? { kind: "microvm" } : { kind: "microvm", workTree },
+        environmentVariables: microEnvironment,
         endpointDescription: `${p} python worker: the requireMMDSV2 version`,
         parameterDescription: `${p} python worker runtime ARN (InvokeAgentRuntime target)`,
         lifecycle: { idleRuntimeSessionTimeout: cfg.worker.idleTimeoutS, maxLifetime: cfg.worker.maxLifetimeS },
@@ -190,6 +213,91 @@ export class RuntimesStack extends Stack {
         }).attrAgentRuntimeArn;
       }
     }
+  }
+
+  /**
+   * One encrypted file system (elastic throughput, no automatic backups, deleted with the stack) with one access point `/work`, which every session of the stage mounts: the access
+   * point sets no POSIX user, so agentd (root) and the engine (uid 901) keep their own identities, and the run folders stay root's, as agentd's marker check needs. The file system
+   * policy holds two Deny statements and no Allow: no client action without TLS, and no mount except through an access point. The Allow is the runtime base role's
+   * (`WorkTreeAccess`), bound to this access point, so the resource policy never widens it and does not name the access point (a cycle). One mount target in each zone of the stage's
+   * private subnets, on a group of their own that takes TCP 2049 from the worker runtimes' group alone, and one egress rule on that group to them. The group needs the VPC's id,
+   * which the network stack does not export: `WorkTreeVpcAnchor`, an unattached network interface in the first private subnet (already imported), gives it, so no other stack changes
+   * and `off` removes it all. Known limit: one file system serves every run of the stage and the engine is the same uid in every session, so a run's engine can read and write
+   * another run's folder; that is why lib/config.ts `resolveWorkTreeEfs` allows `on` only on a stage stated `test` in an account entry of the role `test`.
+   */
+  private workTree(props: RuntimesStackProps): WorkTree {
+    const { cfg, network } = props;
+    const p = cfg.prefix;
+    const subnets = network.privateSubnetIds;
+    // One private subnet per zone (network.ts makes one for each of cfg.azs), so one mount target per subnet; EFS takes at most one mount target in a zone.
+    if (subnets.length === 0 || new Set(cfg.azs).size !== cfg.azs.length || cfg.azs.length !== subnets.length) {
+      throw new Error(`HAMH_WORK_TREE_EFS: the stage's private subnets must be one per distinct zone (zones ${cfg.azs.join(", ")}, ${subnets.length} subnets)`);
+    }
+    const fileSystem = new efs.CfnFileSystem(this, "WorkTreeFileSystem", {
+      encrypted: true, throughputMode: "elastic", performanceMode: "generalPurpose", backupPolicy: { status: "DISABLED" },
+      fileSystemTags: [{ key: "Name", value: `${p}-work-tree` }],
+      fileSystemPolicy: {
+        Version: "2012-10-17",
+        Statement: [
+          { Sid: "DenyWithoutTls", Effect: "Deny", Principal: { AWS: "*" }, Action: "*", Resource: "*", Condition: { Bool: { "aws:SecureTransport": "false" } } },
+          {
+            Sid: "DenyMountWithoutAccessPoint", Effect: "Deny", Principal: { AWS: "*" }, Action: "elasticfilesystem:ClientMount", Resource: "*",
+            Condition: { Null: { "elasticfilesystem:AccessPointArn": "true" } },
+          },
+        ],
+      },
+    });
+    // An L1 resource keeps CloudFormation's default; the trees on it are scratch data of a test stage, and the copies in the stage's bucket stay.
+    fileSystem.cfnOptions.deletionPolicy = CfnDeletionPolicy.DELETE;
+    fileSystem.cfnOptions.updateReplacePolicy = CfnDeletionPolicy.DELETE;
+    const anchor = new ec2.CfnNetworkInterface(this, "WorkTreeVpcAnchor", {
+      subnetId: subnets[0], description: `${p} work tree: names the stage VPC for the mount targets' security group; attached to nothing`,
+      tags: [{ key: "Name", value: `${p}-work-tree-vpc-anchor` }],
+    });
+    const group = new ec2.CfnSecurityGroup(this, "WorkTreeMountTargetSg", {
+      vpcId: anchor.attrVpcId, groupDescription: `${p} work tree mount targets: NFS from the worker runtimes only`,
+      securityGroupIngress: [{
+        ipProtocol: "tcp", fromPort: 2049, toPort: 2049, sourceSecurityGroupId: network.runtimeSecurityGroupId, description: "NFS from the worker runtimes",
+      }],
+      // A mount target only receives. The idiom of the interface endpoints' group (network.ts EndpointSg, cfn_nag F1000): one rule that matches nothing a network interface sends.
+      securityGroupEgress: [{ ipProtocol: "tcp", fromPort: 1, toPort: 1, cidrIp: "127.0.0.1/32", description: "No outbound traffic: mount targets only receive" }],
+      tags: [{ key: "Name", value: `${p}-sg-work-tree` }],
+    });
+    return this.workTreeAccess(props, fileSystem, group);
+  }
+
+  /** Issue 1049, the second half of `workTree`: the 2049 egress rule, the mount targets, the access point, the base role's policy and the outputs. */
+  private workTreeAccess(props: RuntimesStackProps, fileSystem: efs.CfnFileSystem, group: ec2.CfnSecurityGroup): WorkTree {
+    const { cfg, network } = props;
+    const egress = new ec2.CfnSecurityGroupEgress(this, "WorkTreeRuntimeEgress", {
+      groupId: network.runtimeSecurityGroupId, ipProtocol: "tcp", fromPort: 2049, toPort: 2049, destinationSecurityGroupId: group.attrGroupId,
+      description: "NFS to the work tree mount targets",
+    });
+    const targets = network.privateSubnetIds.map((subnetId, i) => new efs.CfnMountTarget(this, `WorkTreeMountTarget${i}`, {
+      fileSystemId: fileSystem.ref, subnetId, securityGroups: [group.attrGroupId],
+    }));
+    const accessPoint = new efs.CfnAccessPoint(this, "WorkTreeAccessPoint", {
+      fileSystemId: fileSystem.ref,
+      rootDirectory: { path: "/work", creationInfo: { ownerUid: "0", ownerGid: "0", permissions: "0755" } },
+      accessPointTags: [{ key: "Name", value: `${cfg.prefix}-work-tree` }],
+    });
+    // The role lives in the security stack and is named by convention (as security.ts and control.ts name roles), so no other stack changes.
+    const policy = new iam.CfnPolicy(this, "WorkTreeAccess", {
+      policyName: "work-tree-efs", roles: [names.role(cfg, "runtime-base")],
+      policyDocument: {
+        Version: "2012-10-17",
+        Statement: [
+          { Sid: "DescribeWorkTree", Effect: "Allow", Action: "elasticfilesystem:DescribeAccessPoints", Resource: [fileSystem.attrArn, accessPoint.attrArn] },
+          {
+            Sid: "MountWorkTree", Effect: "Allow", Action: ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite", "elasticfilesystem:ClientRootAccess"],
+            Resource: [fileSystem.attrArn], Condition: { ArnEquals: { "elasticfilesystem:AccessPointArn": accessPoint.attrArn } },
+          },
+        ],
+      },
+    });
+    new CfnOutput(this, "WorkTreeFileSystemId", { value: fileSystem.ref, description: "the EFS file system of the work trees (issue 1049)" });
+    new CfnOutput(this, "WorkTreeAccessPointArn", { value: accessPoint.attrArn, description: `the access point the microVM worker mounts at ${WORK_TREE_EFS_MOUNT}` });
+    return { accessPointArn: accessPoint.attrArn, after: [policy, accessPoint, ...targets, egress] };
   }
 
   /**
@@ -255,7 +363,10 @@ export class RuntimesStack extends Stack {
       : undefined;
     const filesystemConfigurations = s.compute.kind === "instances"
       ? [{ capacityProviderVolume: { volumeName: s.compute.volumeName, mountPath: s.compute.mountPath } }]
-      : [{ sessionStorage: { mountPath: SESSION_STORAGE } }];
+      : [{ sessionStorage: { mountPath: SESSION_STORAGE } },
+        // Issue 1049: the access point of the stage's work tree file system, beside the session storage (a microVM runtime takes up to five entries).
+        ...(s.compute.workTree === undefined ? [] : [{ efsAccessPoint: { accessPointArn: s.compute.workTree.accessPointArn, mountPath: WORK_TREE_EFS_MOUNT } }])];
+    const after = s.compute.kind === "microvm" ? s.compute.workTree?.after ?? [] : [];
     const capacityProviderConfiguration = s.compute.kind === "instances" ? { capacityProviderArn: s.compute.capacityProviderArn } : undefined;
     // No `description`: it is part of the runtime's configuration, and AgentCore makes a new runtime version for every change of that configuration. CloudFormation's own
     // version lacks the requireMMDSV2 flag and the custom resource below applies it only when the image changes, so a sentence edited after a deploy gave the next update
@@ -271,6 +382,9 @@ export class RuntimesStack extends Stack {
       lifecycleConfiguration,
       environmentVariables: s.environmentVariables,
     });
+    // Issue 1049: AgentCore checks the access point when it creates or updates the runtime, so the runtime waits for the role's policy, the access point, every mount target
+    // and the 2049 egress rule.
+    for (const r of after) runtime.node.addDependency(r);
     // Issue 1421: the Instances runtime only. On an existing stage this is a configuration change, inferred to make one new Instances runtime version, which the deploy moves `live` to.
     if (!micro) {
       runtime.addPropertyOverride("PlatformVersion", INSTANCES_PLATFORM);
@@ -337,6 +451,8 @@ export class RuntimesStack extends Stack {
         ]),
       });
       mmds.node.addDependency(runtime);
+      // Issue 1049: the update call sends the access point again, so it waits for the same resources as the runtime.
+      for (const r of after) mmds.node.addDependency(r);
       liveVersion = mmds.getResponseField("agentRuntimeVersion");
     }
 

@@ -64,6 +64,7 @@ impl World {
             git: Git::new("git", &self.home),
             bucket: BUCKET.into(),
             work_root: self.scratch.clone(),
+            secret_repair_history: Default::default(),
         }
     }
     /// Commits the change and stores the verified bundle in the validator's bucket; returns the head.

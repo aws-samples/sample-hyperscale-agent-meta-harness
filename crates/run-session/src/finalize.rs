@@ -540,9 +540,79 @@ pub fn held_back_sentence(first: &str, count: usize, place: HeldBackIn) -> Strin
     format!("{what} {files}, where changes held back from a delivery are kept.")
 }
 
+/// Issue 1340: the sentence of a delivery after a secret repair (`export` of the validator's answer): [`rewritten_notice`] when the run's
+/// commits were kept (`kind: rewritten`), else [`flattened_notice`]. `None` for every other delivery. It never names a finding.
+pub fn delivery_notice(validated: &Value) -> Option<String> {
+    match validated
+        .get("export")
+        .and_then(|e| e.get("kind"))
+        .and_then(Value::as_str)
+    {
+        Some("rewritten") => rewritten_notice(validated),
+        _ => flattened_notice(validated),
+    }
+}
+
+/// Issue 1340: the sentence of a delivery whose commits the bundle validator kept: how many commits, how many flagged strings it
+/// replaced with `REDACTED` in how many commits, the base (none: the empty tree), the new tip and the head whose tree the tip holds.
+fn rewritten_notice(validated: &Value) -> Option<String> {
+    let export = validated.get("export")?;
+    let tip = export.get("headSha").and_then(Value::as_str)?;
+    let head = export
+        .get("sourceHeadSha")
+        .and_then(Value::as_str)
+        .unwrap_or("the run's head");
+    let kept = export
+        .get("commits")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let count = |member: &str| export.get(member).and_then(Value::as_u64).unwrap_or(0);
+    let plural = |n: u64, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    };
+    let on = match export.get("baseSha").and_then(Value::as_str) {
+        Some(base) => format!("on {base}"),
+        None => "from the empty tree".to_string(),
+    };
+    Some(format!(
+        "The harness kept the run's {}: it replaced {} the secret scan flagged in {} with REDACTED and delivered them in order {on} as {tip}, scanned again; their tree is the tree of {head}.",
+        plural(kept as u64, "commit", "commits"),
+        plural(count("replaced"), "string", "strings"),
+        plural(count("changedCommits"), "earlier commit", "earlier commits"),
+    ))
+}
+
+/// Issue 1340: why the run's commits were not kept, for the reason word of a flattened export's record (`historyNotKept`), in the words
+/// of the zip's EVIDENCE.md (`delivery::rewrite::reason_sentence`, which `tests/i1340_rewritten_notice.rs` holds equal).
+pub fn not_kept_sentence(word: &str) -> String {
+    let why = match word {
+        "setting" => "the stage's setting HAMH_SECRET_REPAIR_HISTORY is flatten",
+        "no-record" => {
+            "it had no record of where the scan found the flagged strings in this run's commits"
+        }
+        "merges" => "the run's commits hold a merge commit",
+        "spans" => "it could not find the exact bytes of every flagged string",
+        "time" => "too little time was left to rewrite the commits and scan them again",
+        "message" => {
+            "a commit message or author line holds a flagged string or a trailer line that the harness writes"
+        }
+        "tree-differs" => {
+            "replacing the flagged strings would change the final tree the run tested, or a flagged string is in a path"
+        }
+        "scan" => "the rewritten commits did not pass the delivery checks again",
+        "error" => "an error stopped the rewrite of the commits",
+        "bundle-size" => "the rewritten commits made a bundle over the size limit",
+        "interrupted" => "an earlier attempt to rewrite the commits did not finish",
+        _ => return "The harness did not keep the run's commits.".to_string(),
+    };
+    format!("The harness did not keep the run's commits because {why}.")
+}
+
 /// Issue 470: the sentence of a delivery whose history the bundle validator flattened (`export` of its answer): the export is one commit,
 /// whose only parent the sentence names for a pull request (none for a zip), with the export commit and the SHA-256 of its bundle. `None`
-/// for every other delivery. It never names a finding.
+/// for every other delivery. It never names a finding. Issue 1340: it ends with why the run's commits were not kept, when the record
+/// names a reason.
 fn flattened_notice(validated: &Value) -> Option<String> {
     let export = validated.get("export")?;
     let head = export.get("headSha").and_then(Value::as_str)?;
@@ -561,8 +631,12 @@ fn flattened_notice(validated: &Value) -> Option<String> {
         Some(n) if n > 0 => format!(" {}", merge_sentence(n)),
         _ => String::new(),
     };
+    let why = match export.get("historyNotKept").and_then(Value::as_str) {
+        Some(word) => format!(" {}", not_kept_sentence(word)),
+        None => String::new(),
+    };
     Some(format!(
-        "The harness flattened the run's history: it delivered the final tree of {source} as {on} (bundle SHA-256 {digest}), scanned again; the earlier commits stay in the run's snapshot.{merged}"
+        "The harness flattened the run's history: it delivered the final tree of {source} as {on} (bundle SHA-256 {digest}), scanned again; the earlier commits stay in the run's snapshot.{merged}{why}"
     ))
 }
 
@@ -853,7 +927,7 @@ fn detail_parts(input: &FinalizeInput<'_>, copy: Option<&str>) -> DetailParts {
     };
     let notice = match (
         zip_notice(input.validated, pull_request.is_none()),
-        flattened_notice(input.validated),
+        delivery_notice(input.validated),
     ) {
         (Some(z), Some(f)) => Some(format!("{f} {z}")),
         (z, f) => f.or(z),

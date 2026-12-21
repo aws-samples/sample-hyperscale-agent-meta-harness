@@ -397,6 +397,9 @@ pub struct FactsInput<'a> {
     pub base_top_level: Option<&'a [String]>,
     /// Files git neither tracks nor ignores; `None` when git could not say.
     pub untracked: Option<u32>,
+    /// Issue 590: the report of the base leg of the clean-checkout test report (`report::base::Facts`), when the run has one: one more line,
+    /// last. `None` leaves the facts as they were.
+    pub base_tests: Option<&'a crate::direct::report::base::Facts>,
 }
 
 /// One path as a facts line shows it: on one line, with no control character, cut.
@@ -515,6 +518,9 @@ pub fn facts_text(i: &FactsInput<'_>) -> String {
         Some(n) => format!("- Untracked files: {n}."),
         None => "- Untracked files: not known.".to_string(),
     });
+    if let Some(base) = i.base_tests {
+        lines.push(base.line());
+    }
     lines.join("\n")
 }
 

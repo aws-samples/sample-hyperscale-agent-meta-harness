@@ -200,9 +200,14 @@ export class DeliveryStack extends Stack {
       { Sid: "WriteChangeRecord", Effect: "Allow", Action: "s3:PutObject", Resource: `${bucket}/runs/*/deliverable/changes.json` },
       // Issue 761: the advisory risk record of a passing delivery (crates/delivery/src/risk.rs, `risk_key`), beside the change record.
       { Sid: "WriteRiskRecord", Effect: "Allow", Action: "s3:PutObject", Resource: `${bucket}/runs/*/deliverable/risk.json` },
-      // Issue 470: the record of a flattened export (crates/delivery/src/export.rs), beside the verified bundle it describes. push-pr and the
-      // packager need no grant for it: they read the export commit from the verified bundle.
+      // Issue 470: the record of a flattened export (crates/delivery/src/export.rs), beside the verified bundle it describes. push-pr needs no
+      // grant for it: it reads the export commit from the verified bundle. The packager reads it for EVIDENCE.md (issue 1340, `ReadExportRecord`).
       { Sid: "WriteExportRecord", Effect: "Allow", Action: "s3:PutObject", Resource: `${bucket}/runs/*/deliverable/export.json` },
+      // Issue 1340: the record of where a refusal found each flagged string (crates/delivery/src/rewrite.rs `spans_key`), written at the refusal
+      // and read by the validation after the repair, and beside it the marker of a keep attempt (`attempt_key`: the head and its times), written
+      // before the rewrite starts and read by the next validation. Neither holds a value; no other role reaches them.
+      { Sid: "SecretSpansRecord", Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject"],
+        Resource: [`${bucket}/runs/*/deliverable/secret-spans.json`, `${bucket}/runs/*/deliverable/keep-attempt.json`] },
       // The third-party copy rule (crates/delivery/src/third_party.rs) lists the items a run stored through the
       // research route and reads each item's manifest and body, for every run. The two grants are the items alone: not the audit objects,
       // not the search records, not another agent's research, and no write (the worker session role is denied writes there by the bucket
@@ -221,6 +226,9 @@ export class DeliveryStack extends Stack {
         Resource: [verifiedBundle, `${bucket}/runs/*/evidence/*`, `${bucket}/runs/*/agents/*/turns/*/bundle`,
           ...["red-check", "session", "verify"].map((m) => `${bucket}/runs/*/agents/*/turns/*/gates-${m}.json`),
           `${bucket}/runs/*/agents/*/turns/*/gates-verify-r*.json`] },
+      // Issue 1340: the delivery record of a kept or flattened history (crates/delivery/src/export.rs `export_key`), for the counts and the
+      // reason EVIDENCE.md names. Read only.
+      { Sid: "ReadExportRecord", Effect: "Allow", Action: "s3:GetObject", Resource: `${bucket}/runs/*/deliverable/export.json` },
       { Sid: "ListEvidence", Effect: "Allow", Action: "s3:ListBucket", Resource: bucket, Condition: { StringLike: { "s3:prefix": ["runs/*/evidence/*"] } } },
       // The zip, the partial zip and the evidence archive; the task bundles under bundles/.
       { Sid: "WriteDeliverableZips", Effect: "Allow", Action: "s3:PutObject",
@@ -312,6 +320,9 @@ export class DeliveryStack extends Stack {
           GIT_BIN: "/usr/bin/git", GITLEAKS_BIN: "/opt/delivery/bin/gitleaks", WORK_ROOT: "/tmp/delivery",
           // Issue 1413: the bound of the pauses of a throttled push-pr call, only when the stage's value differs from the gateway's own 480.
           ...(name === "repo-gateway" && cfg.deliveryThrottleWaitS !== undefined ? { HAMH_DELIVERY_THROTTLE_WAIT_S: String(cfg.deliveryThrottleWaitS) } : {}),
+          // Issue 1340: the stage's setting HAMH_SECRET_REPAIR_HISTORY, on the bundle validator only and only when it is flatten
+          // (crates/delivery/src/lambda.rs `Config::from_lookup`); keep, the default, leaves the variable out.
+          ...(name === "bundle-validator" && cfg.secretRepairHistory === "flatten" ? { HAMH_SECRET_REPAIR_HISTORY: "flatten" } : {}),
         } },
       });
       this.functionArns[name] = fn.attrArn;

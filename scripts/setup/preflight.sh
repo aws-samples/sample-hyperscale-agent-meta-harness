@@ -45,6 +45,7 @@
 #                   needs consent: PF_HOLDS; on a record of an update that did not finish, what the deploy carries on (PF_TAKES) or must ask you about
 #                   (PF_ASKS, which full_default_asks turns into exit 7); PF_HOLD_WHY and PF_HOLD_NAMES when the stage's values could not be read
 #   pf_settings_refuse  an exported setting that would remove a part the stage has (HAMH_COMPUTE_INSTANCES=off on a stage with the Instances part): exit 7
+#   pf_work_tree_refuse  HAMH_WORK_TREE_EFS=on exported, or kept in the stage's record without an exported off (issue 1049): the account file setup writes has the role active, so the deploy would refuse it: exit 7
 #   pf_commit_held  whether this clone holds a commit, answered from the clone alone (a blobless clone does not fetch it)
 #   pf_commit_order  an update to a commit that is older than the one the stage records: exit 7 unless --revision names it. A recorded commit that git cannot place (it is not in this
 #                   clone, or it shares no history with it) is judged by the VERSIONs (pf_version_cmp): a lower recorded VERSION goes ahead (COMMIT_ORDER_NOTE), any other answer is exit 7
@@ -104,7 +105,7 @@ COMMIT_ORDER_NOTE=""
 # scripts/tests/test_setup_update_scenarios.py keeps these three lists equal to them): whole numbers without leading zeros, case-free words in lower case, comma lists without
 # the spaces around their commas and without empty items. pf_canonical gives that form, so setup shows, sends and compares the value the stage's record holds (A4.8).
 PF_NUMBER_SETTINGS="HAMH_INSTANCES_ROOT_FREE_GIB HAMH_INSTANCES_WORKSPACE_GIB HAMH_INSTANCES_LIFETIME_S HAMH_INSTANCES_IDLE_S HAMH_TAVILY_KEY_MAX_AGE_DAYS HAMH_LOG_RETENTION_DAYS HAMH_PR_CHECK_MINUTES HAMH_PROVIDER_SILENCE_S HAMH_SLICE_DEADLINE_S HAMH_RELEASE_LABEL_READ_MS HAMH_DELIVERY_THROTTLE_WAIT_S"
-PF_LOWER_SETTINGS="HAMH_COMPUTE_INSTANCES HAMH_TOOLS_MODE HAMH_TAVILY_ALARMS HAMH_PR_CHECK_COMPUTE HAMH_UTILITY_MODEL HAMH_UTILITY_PURPOSES HAMH_KEEP_TAG HAMH_STAGE_KIND HAMH_TEST_STORAGE_REFUSAL HAMH_DELIVERY_WORKFLOW_FILES"
+PF_LOWER_SETTINGS="HAMH_COMPUTE_INSTANCES HAMH_TOOLS_MODE HAMH_TAVILY_ALARMS HAMH_PR_CHECK_COMPUTE HAMH_UTILITY_MODEL HAMH_UTILITY_PURPOSES HAMH_KEEP_TAG HAMH_STAGE_KIND HAMH_TEST_STORAGE_REFUSAL HAMH_DELIVERY_WORKFLOW_FILES HAMH_SECRET_REPAIR_HISTORY HAMH_WORK_TREE_EFS"
 PF_LIST_SETTINGS="HAMH_INSTANCES_TYPES HAMH_UTILITY_PURPOSES HAMH_AGENTCORE_STORAGE_ACCOUNTS"
 # Issue 1317: the words the deploy writes in upper case (UPPER_SETTINGS of the deploy engine): the platform versions V1 and V2 of the worker runtime.
 PF_UPPER_SETTINGS="HAMH_RUNTIME_PLATFORM"
@@ -455,6 +456,7 @@ pf_explicit_get() {
 pf_record() {
   REC_HAVE=0
   REC_TEXT=""
+  # shellcheck disable=SC2153  # STAGE is set by setup.sh before it sources this file
   if aws_run ssm get-parameter --name "/hamh/$STAGE/settings" --query Parameter.Value --output text; then
     case $AWS_OUT in
       ''|None) return 0 ;;
@@ -734,6 +736,38 @@ pf_test_switch_refuse() {
   setup_exit 7 "HAMH_TEST_STORAGE_REFUSAL=on is exported, and the stage $STAGE is not a test stage: $_why" \
     "The setting is for tests of the storage notice: the worker then answers one test write of each session and the first write of the git settings at a session's end, once, with a refusal, without touching the storage. Only a stage of the kind test takes it." \
     "Unset HAMH_TEST_STORAGE_REFUSAL, then run setup.sh again." "Nothing was changed."
+}
+
+# pf_work_tree_refuse (issue 1049): HAMH_WORK_TREE_EFS=on, the EFS work tree of the microVM worker, is for a test stage in an account entry of the role test, because one file
+# system serves every run of the stage. The account file setup writes has one entry, of the role active (acct_generate), so the deploy would refuse on for every stage that
+# setup manages: with on exported the run ends here with exit 7 and nothing created or changed, and the message names what the stage states. An on that the stage's
+# settings record keeps (a stage turned on through the deploy engine) ends here the same way, so an update stops at once and not minutes later at the deploy
+# (reason=work-tree-efs), unless HAMH_WORK_TREE_EFS=off is exported, which removes the file system. off and default are never refused.
+pf_work_tree_refuse() {
+  local _kind _why _given _how _next
+  _given=$(pf_explicit_get HAMH_WORK_TREE_EFS)
+  case $_given in
+    on) _how="is exported, and the stage $STAGE" ;;
+    '')
+      [ "$(pf_rec_get set.HAMH_WORK_TREE_EFS)" = on ] || return 0
+      _how="is kept in the settings record of the stage $STAGE, and the stage" ;;
+    *) return 0 ;;
+  esac
+  _kind=$(pf_explicit_get HAMH_STAGE_KIND)
+  [ -n "$_kind" ] || _kind=$(pf_rec_get set.HAMH_STAGE_KIND)
+  case $_kind in
+    test) _why="the account file setup writes has one entry, of the role active" ;;
+    official) _why="its kind is official" ;;
+    *) _why="no kind is stated for it" ;;
+  esac
+  if [ "$_given" = on ]; then
+    _next="Unset HAMH_WORK_TREE_EFS, or export HAMH_WORK_TREE_EFS=off, then run setup.sh again."
+  else
+    _next="To remove the file system and every work tree on it, export HAMH_WORK_TREE_EFS=off, then run setup.sh again. To keep it, update the stage with scripts/deploy.sh and that entry."
+  fi
+  setup_exit 7 "HAMH_WORK_TREE_EFS=on $_how is not a test stage in an account entry of the role test: $_why" \
+    "One file system serves every run of the stage, so the runs could read and write each other's work trees. The deploy takes on only for a stage of the kind test deployed with an account entry of the role test (scripts/deploy.sh with HAMH_ACCOUNTS_FILE and HAMH_AWS_PROFILE naming that entry)." \
+    "$_next" "Nothing was changed."
 }
 
 # pf_principal <ARN>: PR_ACCOUNT, PR_KIND (role or user) and PR_NAME of an IAM role or user ARN (a path is dropped); returns 1 for any other text.
@@ -1066,8 +1100,8 @@ pf_learn_protocols() {
   groups=$(printf '%s' "$PF_PINS" | awk -F'|' '$6 != "" && $4 == "" { k = $5 "|" $6; if (!(k in r)) o[++c] = k; r[k] = r[k] " " $1 } END { for (i = 1; i <= c; i++) print o[i] "|" r[o[i]] }')
   while IFS='|' read -r runtime n runs; do
     [ -n "$n" ] || continue
-    slug=worker-python
-    [ "$runtime" != WorkerPythonInstances ] || slug=worker-python-instances
+    slug="worker-python"
+    [ "$runtime" != WorkerPythonInstances ] || slug="worker-python-instances"
     if aws_run ssm get-parameter --name "/hamh/$STAGE/$slug-protocol/v$n" --query Parameter.Value --output text; then
       if setup_ere_match "$AWS_OUT" '^[0-9]+\.[0-9]+\.[0-9]+$'; then
         PF_LEARNED="$PF_LEARNED$runtime|$n|$AWS_OUT||the parameter /hamh/$STAGE/$slug-protocol/v$n$NL"
@@ -1877,6 +1911,7 @@ pf_legacy_runner_left() {
   setup_gen_use legacy || return 0
   name=$SETUP_RUNNER_STACK
   console="in the CloudFormation console (${ACCOUNT:+account $ACCOUNT, }Region ${REGION:-})"
+  # shellcheck disable=SC2153  # RN_STATUS is set by rn_stack_status in runner.sh, which setup.sh sources
   if rn_stack_status "$name" && [ "$RN_STATUS" = REVIEW_IN_PROGRESS ] &&
       aws_run cloudformation describe-stacks --stack-name "$name" --query 'Stacks[0].Tags[].[Key,Value]' --output text &&
       [ -z "$(printf '%s\n' "$AWS_OUT" | awk 'NF && $0 != "None"')" ]; then
@@ -2205,13 +2240,13 @@ EOF
 pf_rt_look() {
   local i=$1
   if aws_run bedrock-agentcore-control get-agent-runtime --agent-runtime-id "${RT_RID[$i]}" --query '[agentRuntimeVersion,status]' --output text; then
-    RT_NEWEST[$i]=${AWS_OUT%%"$TAB"*}
-    RT_STATUS[$i]=${AWS_OUT#*"$TAB"}
+    RT_NEWEST[i]=${AWS_OUT%%"$TAB"*}
+    RT_STATUS[i]=${AWS_OUT#*"$TAB"}
     return 0
   fi
   aws_missing || setup_exit 1 "could not read the runtime ${RT_RID[$i]}: ${AWS_ERR:-no answer}" "Check that your credentials may call bedrock-agentcore:GetAgentRuntime."
-  RT_NEWEST[$i]=""
-  RT_STATUS[$i]=gone
+  RT_NEWEST[i]=""
+  RT_STATUS[i]=gone
 }
 
 # pf_rt_skips: the skip rule. By default no resource is skipped. A resource whose rollback failed is passed to --resources-to-skip only when the stage's own state

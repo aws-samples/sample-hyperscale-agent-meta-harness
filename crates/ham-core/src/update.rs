@@ -25,6 +25,10 @@ pub const STAGE_UPDATING: &str = "stage-updating";
 /// on sends), never by a version. It sends the answer only when what the request asks for cannot be given to a client that lacks the member,
 /// and it writes nothing and hands nothing out before it answers, so the same request can be repeated after the update. Every released
 /// client shows the answer as `HTTP 409: <sentence> (<code>)`.
+///
+/// The same ending also marks an answer `ham` gives itself when the stage is older than a feature of the client (issue 1432: a stage before
+/// protocol 1.91.0 refuses an empty attachment, and `ham` answers `empty-attachments-needs-update`): `ham update` is the remedy there too,
+/// since it updates a stage the caller runs. `ham` learns that the stage is older from that stage's own refusal, never from a version.
 pub const NEEDS_UPDATE_SUFFIX: &str = "-needs-update";
 
 /// Whether a `code` of the service asks for an update: it ends in [`NEEDS_UPDATE_SUFFIX`] and names a feature before it.

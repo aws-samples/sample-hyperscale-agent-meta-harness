@@ -51,13 +51,25 @@ Owned by the root contract. `engines/<name>/` is owned with the matching `engine
     turn that ends with a message and changes no file), so a brake of the loop is a stop with no changed file: `goal_question_blocked` (two rounds that end with the same
     `BLOCKED: <question>` line, then the rounds after the person's message: one that edits the calculator file of the test repository, one that calls the completion tool), `goal_question_blocked_again` (the
     same line for ever, also after a message), `goal_question_plain` (the question in plain words in text-only rounds), `goal_question_no_progress` (the question with a read call
-    each round), `goal_question_dead_loop` (one round with a read call and the question, then no round: the loop stops and the continues change nothing) and
+    each round), `goal_question_dead_loop` (one round with a read call and the question, then no round: the loop stops and the continues change nothing; issue 1439: after two continues and the checks of the goal card the rounds they start end the run on `no-progress`) and
     `goal_question_then_polling` (the two `BLOCKED:` rounds of `goal_question_blocked`, then after the message one round of the 60 varied calls of `goal_round_polling`).
     Issue 461 also has `goal_question_changed_max_tokens`, `goal_question_changed_refusal` and `goal_question_changed_max_turn_requests` (a scripted first run that writes the
     calculator file and answers the prompt `max_tokens`, `refusal` or `max_turn_requests`, then the two `BLOCKED:` rounds), `goal_question_max_tokens` (the same first run with
     no edit, answered `max_tokens`), `goal_question_restored` (a round writes the calculator file, the next puts it back as it was, then the two `BLOCKED:` rounds),
     `goal_question_changed_in_round` (a round writes the calculator file, then the two `BLOCKED:` rounds) and `goal_question_no_message` (the first prompt served by
     `end_turn_empty`, a turn that ends `end_turn` with no final message, then rounds that read the calculator file and say nothing until the `no-progress` brake).
+  - `engines/fake-acp/transcripts/direct/i1439_*/` (issue 1439; `crates/agentd/tests/i1439_dead_loop_open_goal.rs`): goal-loop scenarios whose loop stops while the goal is open.
+    `i1439_aborted_then_card` (first prompt served by `writes_files`): a round that writes `.ham/lifecycle/GOAL.md` with two numbered checks and ends aborted with an engine error, a round
+    that ends aborted with none, then completed rounds with no change, each followed by a round that fails (one of them writes a small note file into the source folder, a change that gives the continues
+    back: since the review of issue 1439 the aborted rounds get the open checks of the card, not plain continues, and the run still sends four plain continues before the card's checks), and last a round that calls the completion tool, so the prompt of the card's checks
+    starts the round that ends the run on the engine's claim. `i1439_checks_then_held` (first prompt served by `gave_up_no_change`): a round that fails, then a round the engine holds for
+    20 s, the round the checks of the card start, while the user's cancel ends the run. `i1439_abort_after_card` (first prompt served by `writes_files`; `crates/agentd/tests/i1439_d1439fix_review.rs`):
+    a round that writes the goal card, a round that ends aborted with an engine error, one that ends aborted with none, a completed round with no change and a round that calls
+    the completion tool, so each aborted round is answered with the open checks of the card and the run ends on the claim. `i1439_cause_at_the_end` (the same first prompt): a
+    round that ends aborted with an engine error after 2 s, then a round that calls the completion tool, so the run ends before the spacing of round events passes.
+    `i1439_cause_at_the_brake` (the same first prompt): that aborted round, then two rounds that end with the same `BLOCKED:` line, so a brake ends the run before the spacing passes.
+    `i1439_checks_dropped` (the same first prompt, scripted: it writes the goal card, then a helper call that never answers holds it until the module cancels it;
+    `swallow_after_cancel` 3): the engine drops the next prompts at once, the open checks of the card among them, then a round and one that calls the completion tool.
   - `engines/fake-acp/transcripts/direct/goal_decision_*/` (issue 1338; `crates/agentd/tests/i1338_goal_decision.rs`): goal-loop scenarios whose first prompt is served by
     `writes_files` (a turn that changes the calculator file and ends with a message), all but `goal_decision_no_changes`, so a brake of the loop is a stop after a changed file: `goal_decision_record` (a round
     that writes a decision record into the records folder of the test repository, then two rounds that end with the same `BLOCKED:` line naming that record and `either ... or`, then

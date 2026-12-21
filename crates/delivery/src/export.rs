@@ -10,6 +10,10 @@
 //! leave; a credential in the final tree is found again and keeps the block. The answer's [`ExportRecord`] says the history was
 //! flattened and names the validated base, the export commit and the bundle digest; it never carries a matched value. The state machine
 //! writes the export commit (`headSha`) and its base (`baseSha`) into the pull request and package payloads of the plan.
+//!
+//! Issue 1340: this export is the fallback. The validation after the repair first tries to keep the run's commits, each flagged value
+//! replaced with `REDACTED` ([`crate::rewrite`], [`ExportKind::Rewritten`]); when a condition of that path fails, it builds this export
+//! and its record names the reason word (`historyNotKept`).
 
 use crate::checks::harness_ref;
 use crate::error::DeliveryError;
@@ -27,11 +31,20 @@ pub fn export_key(run_id: &str) -> String {
     format!("runs/{run_id}/deliverable/export.json")
 }
 
-/// What kind of export left: always `flattened` (the run's history was replaced by one commit).
+/// What kind of export left: `flattened` (the run's history was replaced by one commit) or, issue 1340, `rewritten` (the run's commits
+/// were kept in order, each flagged value replaced with `REDACTED`; [`crate::rewrite`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ExportKind {
     Flattened,
+    Rewritten,
+}
+
+/// Issue 1340: one commit of a rewritten export: the run's commit and the commit it became.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitMap {
+    pub from: String,
+    pub to: String,
 }
 
 /// The delivery record of a flattened export (`ValidateOutput.export`).
@@ -56,6 +69,19 @@ pub struct ExportRecord {
     /// The export is one commit of the final tree, so none of their ancestry leaves with it; absent when there was none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub merges: u64,
+    /// Issue 1340, a rewritten export: each commit of the run, in order, and the commit it became.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<CommitMap>,
+    /// Issue 1340, a rewritten export: how many distinct flagged values were replaced with `REDACTED` (a count, never a value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<u64>,
+    /// Issue 1340, a rewritten export: how many commits had their tree changed by the replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_commits: Option<u64>,
+    /// Issue 1340, a flattened export: the reason word of the condition that kept the harness from keeping the run's commits
+    /// (`crate::rewrite::NotKept`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_not_kept: Option<String>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -106,11 +132,13 @@ pub fn merge_sentence(merges: u64) -> String {
 }
 
 /// Builds, judges and (when it passed) publishes the flattened export of the run in `repo` (the verified bundle, loaded and checked).
+/// `not_kept` (issue 1340) is the reason word the record names for the run's commits that were not kept.
 pub(crate) async fn flatten<B: Blobs, S: SecretScanner>(
     v: &Validator<B, S>,
     repo: &Path,
     work: &Path,
     r: &ValidateRequest,
+    not_kept: Option<&str>,
 ) -> Result<ValidateOutput, DeliveryError> {
     let parent = match r.target {
         DeliveryTarget::PullRequest => r.base_sha.as_deref(),
@@ -221,6 +249,10 @@ pub(crate) async fn flatten<B: Blobs, S: SecretScanner>(
         head_sha: head.clone(),
         bundle_sha256: sha256_hex,
         merges,
+        commits: Vec::new(),
+        replaced: None,
+        changed_commits: None,
+        history_not_kept: not_kept.map(str::to_string),
     };
     // The delivery record beside the bundle it describes. Unlike the change record it is part of the delivery: a write that fails is an
     // error, and the machine retries the validation.
@@ -245,19 +277,31 @@ pub(crate) async fn flatten<B: Blobs, S: SecretScanner>(
 /// [`delivered_head`].
 pub const EXPORT_TRAILER: &str = "Harness-Export-Of: ";
 
+/// Issue 1340: which export the verified bundle's harness branch is ([`delivered_head`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delivered {
+    /// The flattened export: one commit of the harness whose trailer `Harness-Export-Of` names the head; its base is its parent (`None`:
+    /// a root commit).
+    Flattened(Option<String>),
+    /// The rewritten export: the run's commits kept, the tip's trailer `Harness-Rewritten-From` names the head; its base is the plan's
+    /// base, unchanged.
+    Rewritten,
+}
+
 /// The head a delivery Lambda that reads the verified bundle (repo-gateway `push-pr`, the packager) delivers for the plan's `head`: the
-/// export commit when the bundle's harness branch is a commit of the harness whose trailer names exactly that head, else `head`. It
+/// export's tip when the bundle's harness branch is a commit whose message names exactly that head in a trailer the harness writes
+/// ([`EXPORT_TRAILER`] for the flattened export, [`crate::rewrite::REWRITTEN_TRAILER`] for the rewritten one, issue 1340), else `head`. It
 /// reads the bundle the caller downloaded (issue 1223: the same download the caller then loads with `bundle::load_downloaded`, so the
 /// bundle is downloaded once): `bundle list-heads` and the commit's message. A bundle that is missing, does not verify or cannot be
 /// listed answers no export, and the caller's load refuses it with its own reason; an export that the bundle names is then held to the
-/// same checks. The base of the export is its parent (`None`: a root commit, or no export).
+/// same checks. The tip is never the head itself: a head whose own message holds such a line is no export.
 pub async fn delivered_head(
     git: &crate::git::Git,
     downloaded: &crate::bundle::Downloaded,
     work: &Path,
     run_id: &str,
     head: &str,
-) -> Result<(String, Option<Option<String>>), DeliveryError> {
+) -> Result<(String, Option<Delivered>), DeliveryError> {
     let dir = work.join("export-probe");
     std::fs::create_dir_all(&dir)?;
     let bundle = downloaded.path.as_path();
@@ -290,11 +334,16 @@ pub async fn delivered_head(
     )
     .await?;
     let (message, parent) = git.message_and_parent(&repo, &tip).await?;
-    let names_head = message
-        .lines()
-        .any(|l| l.strip_prefix(EXPORT_TRAILER) == Some(head));
-    if !names_head {
-        return Ok((head.to_string(), None));
+    let names = |trailer: &str| {
+        message
+            .lines()
+            .any(|l| l.strip_prefix(trailer) == Some(head))
+    };
+    if names(EXPORT_TRAILER) {
+        return Ok((tip, Some(Delivered::Flattened(parent))));
     }
-    Ok((tip, Some(parent)))
+    if names(crate::rewrite::REWRITTEN_TRAILER) {
+        return Ok((tip, Some(Delivered::Rewritten)));
+    }
+    Ok((head.to_string(), None))
 }

@@ -92,6 +92,10 @@ CONTRACT_ROWS = {
     "HAMH_DELIVERY_WORKFLOW_FILES": ("yes", "free"),
     # Issue 1413: the seconds a push-pr call of the repo-gateway may pause for a throttled push or CreatePullRequest.
     "HAMH_DELIVERY_THROTTLE_WAIT_S": ("yes", "free"),
+    # Issue 1340: what a delivery after a secret repair does with the run's commits.
+    "HAMH_SECRET_REPAIR_HISTORY": ("yes", "free"),
+    # Issue 1049: the EFS work tree of a test stage.
+    "HAMH_WORK_TREE_EFS": ("yes", "free"),
 }
 
 
@@ -227,6 +231,9 @@ if short == "delivery":
     wait = num("HAMH_DELIVERY_THROTTLE_WAIT_S", 480)
     res["RepoGateway"] = {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "hamh-direct-repo-gateway", "Environment": {"Variables": (
         {"HAMH_DELIVERY_THROTTLE_WAIT_S": str(wait)} if wait != 480 else {})}}}
+    # Issue 1340: the history after a secret repair, only when the deploy gives flatten.
+    res["BundleValidator"] = {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "hamh-direct-bundle-validator", "Environment": {"Variables": {
+        **({"HAMH_SECRET_REPAIR_HISTORY": "flatten"} if word("HAMH_SECRET_REPAIR_HISTORY").lower() == "flatten" else {})}}}}
 if short == "runtimes" and word("HAMH_COMPUTE_INSTANCES").lower() == "on":
     res["InstancesCapacityProvider"] = {"Type": "AWS::BedrockAgentCore::CapacityProvider", "Properties": {"Name": env["FAKE_PROVIDER_NAME"], "ComputeConfiguration": {
         "Ec2Configuration": {"LaunchTemplateSource": {"LaunchParameters": {"InstanceRequirements": {"AllowedInstanceTypes": shape["types"]}}},
@@ -515,6 +522,7 @@ class CodeModel:
         self.label_read = (ts_ints(ts_const("MIN_RELEASE_LABEL_READ_MS", cfg))[0], ts_ints(ts_const("MAX_RELEASE_LABEL_READ_MS", cfg))[0])
         self.workflow_words = ts_words(ts_const("DELIVERY_WORKFLOW_FILES_WORDS", cfg))
         self.throttle_wait = (0, ts_ints(ts_const("DELIVERY_TIMEOUT_S", cfg))[0] - 1)
+        self.repair_words = ts_words(ts_const("SECRET_REPAIR_HISTORY_WORDS", cfg))
         m = re.search(r"n < ([0-9_]+) \|\| n > ([0-9_]+)", cfg)
         self.slice = (ts_ints(m.group(1))[0], ts_ints(m.group(2))[0])
         m = re.search(r"count >= ([0-9]+) && count <= ([0-9]+)", cfg)
@@ -528,6 +536,7 @@ class CodeModel:
         self.keep_words = ts_words(ts_const("KEEP_TAG_WORDS", cfg))
         self.kinds = ts_words(ts_const("STAGE_KINDS", cfg))
         self.switch_words = ts_words(ts_const("TEST_STORAGE_REFUSAL_WORDS", cfg))
+        self.work_tree_words = ts_words(ts_const("WORK_TREE_EFS_WORDS", cfg))
         self.platforms = ts_words(ts_const("RUNTIME_PLATFORMS", cfg).split("]")[0])
         self.runtime_sizes = [str(n) for n in ts_ints(ts_const("RUNTIME_SIZE_PEAK_VCPUS", cfg).split("}")[0])[0::2]]
         doc = json.loads(CATALOG.read_text())
@@ -543,6 +552,8 @@ class CodeModel:
             return v.lower() in ("on", "off")
         if name == "HAMH_DELIVERY_WORKFLOW_FILES":
             return v.lower() in self.workflow_words
+        if name == "HAMH_SECRET_REPAIR_HISTORY":
+            return v.lower() in self.repair_words
         if name == "HAMH_INSTANCES_TYPES":
             for t in (p.strip(SPACE) for p in v.split(",")):
                 m = self.graviton.fullmatch(t)
@@ -595,6 +606,8 @@ class CodeModel:
             return self.number(v, *self.slice, shape=r"[0-9]+")
         if name == "HAMH_TEST_STORAGE_REFUSAL":
             return v.lower() in self.switch_words
+        if name == "HAMH_WORK_TREE_EFS":
+            return v.lower() in self.work_tree_words
         if name == "HAMH_KEEP_TAG":
             return v.lower() in self.keep_words
         if name == "HAMH_STAGE_KIND":
@@ -670,10 +683,14 @@ class CodeModel:
             return bad + ["on", "off", "ON", "Off", "oN", "of", "onn", "o n", "1", "true", "yes", "no", "0n"]
         if name == "HAMH_DELIVERY_THROTTLE_WAIT_S":
             return bad + nums(*self.throttle_wait) + ["00", "0480", "480 ", "900", "901", "3600", "480s"]
+        if name == "HAMH_SECRET_REPAIR_HISTORY":
+            return bad + ["keep", "flatten", "KEEP", "Flatten", "kEeP", "kep", "flat", "flattened", "keep ", "on", "off", "squash"]
         if name == "HAMH_SLICE_DEADLINE_S":
             return bad + nums(*self.slice) + ["0060", "000000300", "028800", "028801"]
         if name == "HAMH_TEST_STORAGE_REFUSAL":
             return bad + ["on", "off", "ON", "Off", "oN", "of", "onn", "o n", "1", "true", "yes", "no", "0n", "test"]
+        if name == "HAMH_WORK_TREE_EFS":
+            return bad + ["on", "off", "ON", "Off", "oN", "of", "onn", "o n", "1", "true", "yes", "no", "0n", "efs"]
         if name == "HAMH_KEEP_TAG":
             return bad + ["on", "off", "ON", "Off", "oN", "of", "onn", "o n", "true", "yes", "no", "auto-delete", "0n"]
         if name == "HAMH_STAGE_KIND":
@@ -796,6 +813,8 @@ class RegistryCase(unittest.TestCase):
             "HAMH_RUNTIME_SIZE": ts_words(ts_const("DEFAULT_RUNTIME_SIZE", cfg))[0],
             "HAMH_DELIVERY_WORKFLOW_FILES": ts_words(ts_const("DEFAULT_DELIVERY_WORKFLOW_FILES", cfg))[0],
             "HAMH_DELIVERY_THROTTLE_WAIT_S": ts_const("DEFAULT_DELIVERY_THROTTLE_WAIT_S", cfg),
+            "HAMH_SECRET_REPAIR_HISTORY": ts_words(ts_const("DEFAULT_SECRET_REPAIR_HISTORY", cfg))[0],
+            "HAMH_WORK_TREE_EFS": ts_words(ts_const("DEFAULT_WORK_TREE_EFS", cfg))[0],
         }
         inst = re.search(r"instances: \{\s*instanceTypes: \[\.\.\.DEFAULT_INSTANCE_TYPES\], vcpus: [0-9]+, rootFreeGiB: ([0-9_]+), workspaceGiB: ([0-9_]+),[^}]*?"
                          r"maxLifetimeS: ([0-9_]+), idleInstanceTimeoutS: ([0-9_]+)", cfg)
@@ -1183,6 +1202,25 @@ class KeepCase(SettingsBase):
         self.assertEqual(self.settings(back)["HAMH_DELIVERY_THROTTLE_WAIT_S"], {"value": "default", "source": "explicit", "old": "120", "new": "480", "class": "free"})
         self.assertTrue(all("HAMH_DELIVERY_THROTTLE_WAIT_S" not in c for c in self.cdk_calls(mark)))
         self.assertNotIn("HAMH_DELIVERY_THROTTLE_WAIT_S", self.resource("delivery", "RepoGateway")["Properties"]["Environment"]["Variables"])
+
+    def test_i1340_update_keeps_the_secret_repair_history_setting_and_default_takes_it_off(self) -> None:
+        # Issue 1340: flatten reaches the bundle-validator function as HAMH_SECRET_REPAIR_HISTORY=flatten; an update without it keeps the stage's
+        # value, read from the record or, on a stage without one, from the function's environment; `default` takes the variable off (keep).
+        name = "HAMH_SECRET_REPAIR_HISTORY"
+        self.ok(**{name: "FLATTEN"})
+        self.assertEqual(self.resource("delivery", "BundleValidator")["Properties"]["Environment"]["Variables"], {"HAMH_SECRET_REPAIR_HISTORY": "flatten"})
+        for with_record in (True, False):
+            with self.subTest(record=with_record):
+                if not with_record:
+                    self.drop_record()
+                mark = self.mark()
+                again = self.ok()
+                self.assert_kept(again, {"HAMH_SECRET_REPAIR_HISTORY": "flatten"}, "kept" if with_record else "live", mark)
+        mark = self.mark()
+        back = self.ok(**{name: "default"})
+        self.assertEqual(self.settings(back)["HAMH_SECRET_REPAIR_HISTORY"], {"value": "default", "source": "explicit", "old": "flatten", "new": "keep", "class": "free"})
+        self.assertTrue(all("HAMH_SECRET_REPAIR_HISTORY" not in c for c in self.cdk_calls(mark)))
+        self.assertNotIn("HAMH_SECRET_REPAIR_HISTORY", self.resource("delivery", "BundleValidator")["Properties"]["Environment"]["Variables"])
 
     def test_b812_a_release_that_replaces_the_capacity_provider_stops_for_consent(self) -> None:
         self.ok(HAMH_COMPUTE_INSTANCES="on")

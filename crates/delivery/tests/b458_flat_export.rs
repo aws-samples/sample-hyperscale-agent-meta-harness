@@ -55,6 +55,7 @@ fn validator(root: &std::path::Path, bin: PathBuf) -> Validator<MemBlobs, Gitlea
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        secret_repair_history: delivery::rewrite::RepairHistory::Flatten,
     }
 }
 

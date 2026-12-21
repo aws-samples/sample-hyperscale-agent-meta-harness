@@ -299,6 +299,7 @@ async fn d1278fix_a_repository_test_command_file_past_the_step_bound_says_how_ma
         budget: std::time::Duration::from_secs(120),
         step: std::time::Duration::from_secs(30),
         tail: 4096,
+        guess_workspace: true,
         guess_build: None,
     };
     let env = RunEnv {
@@ -402,6 +403,7 @@ async fn report_with_a_service_and_a_file_of(
         budget: std::time::Duration::from_secs(120),
         step: std::time::Duration::from_secs(30),
         tail: harness_protocol::direct::DEFAULT_REPORT_TAIL_BYTES,
+        guess_workspace: true,
         guess_build: None,
     };
     let hooks = Hooks::new(vec![

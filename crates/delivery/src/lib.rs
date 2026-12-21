@@ -37,6 +37,7 @@ pub mod packager;
 pub mod ports;
 pub mod proxy_lockfiles;
 pub mod repo_names;
+pub mod rewrite;
 pub mod risk;
 pub mod risk_model;
 pub mod third_party;

@@ -87,6 +87,7 @@ fn vworld_of(make: &dyn Fn(&Path) -> (PathBuf, String, String)) -> VWorld {
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        secret_repair_history: Default::default(),
     };
     v.blobs
         .insert(&verified_bundle_key(RUN), std::fs::read(&f).unwrap());

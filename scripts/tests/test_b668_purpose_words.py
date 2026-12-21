@@ -2,7 +2,7 @@
 
 The Rust build (`UtilityPurpose::as_str` in crates/ham-core/src/utility.rs) names them. The CDK app (infra/lib/config.ts), the deploy tool
 (scripts/lib/deploy.py) and the pattern of the stage setting HAMH_UTILITY_PURPOSES (scripts/lib/stage-settings.tsv) each hold the same words;
-a word that one of them lacks would be refused at a deploy or dropped from a kept setting. Prompt help adds the third word, `prompt-help`.
+a word that one of them lacks would be refused at a deploy or dropped from a kept setting.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
 import deploy  # noqa: E402
 
-WORDS = ["run-name", "run-tags", "prompt-help"]
+WORDS = ["run-name", "run-tags", "prompt-help", "tag-synonyms"]
 
 ROW = "us.example.small-model-1"
 RECORDS_ALL = {
@@ -57,7 +57,7 @@ def setting_pattern() -> str:
 
 
 class ThePurposeWordsAreOneList(unittest.TestCase):
-    def test_b668_the_rust_build_names_three_purposes(self) -> None:
+    def test_b668_the_rust_build_names_four_purposes(self) -> None:
         self.assertEqual(rust_words(), WORDS)
 
     def test_b668_the_cdk_app_and_the_deploy_tool_hold_the_words_of_the_rust_build_in_its_order(self) -> None:

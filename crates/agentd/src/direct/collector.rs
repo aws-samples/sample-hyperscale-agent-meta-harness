@@ -121,6 +121,9 @@ pub struct DirectCollector {
     /// Issue 1301: the file that keeps the run's request (`task.md` of the context directory, [`Self::with_kept_task`]); `None` for a run
     /// that has none, whose prompts never carry the note after a compaction.
     kept_task: Option<std::path::PathBuf>,
+    /// Issue 1441: the kept test command file the note after a compaction names ([`Self::with_kept_test_command`]); `None` for a run that
+    /// has none or whose stage switched the line off.
+    kept_test_command: Option<std::path::PathBuf>,
     /// Issue 1301: an answer of this session reported a compaction and no prompt that carried the note has been answered since.
     compacted: bool,
 }
@@ -196,6 +199,7 @@ impl DirectCollector {
             deadline: None,
             log: None,
             kept_task: None,
+            kept_test_command: None,
             compacted: false,
         }
     }
@@ -204,6 +208,14 @@ impl DirectCollector {
     /// carries [`crate::direct::kept_request::after_compaction_note`] on the wire ([`Self::compaction_note`]).
     pub fn with_kept_task(mut self, task: Option<std::path::PathBuf>) -> Self {
         self.kept_task = task;
+        self
+    }
+
+    /// Issue 1441: the kept test command file. After an answer that reports a compaction, the note of the next prompt ends with
+    /// [`crate::direct::kept_test_command::after_compaction_sentence`]. The run gives `Some` only when the file was kept and the stage's
+    /// line is on.
+    pub fn with_kept_test_command(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.kept_test_command = path;
         self
     }
 
@@ -221,12 +233,24 @@ impl DirectCollector {
 
     /// Issue 1301: what the next prompt carries after its text on the wire: the note that names the kept file, while an answer of this
     /// session reported a compaction that no answered prompt has carried the note for. It stays until such a prompt is answered
-    /// ([`Self::prompt_answered`]), so a prompt that fails and is sent again carries it too.
+    /// ([`Self::prompt_answered`]), so a prompt that fails and is sent again carries it too. Issue 1441: with a kept test command file the
+    /// note ends with the sentence that names it.
     pub fn compaction_note(&self) -> Option<String> {
-        self.kept_task
-            .as_deref()
-            .filter(|_| self.compacted)
-            .map(crate::direct::kept_request::after_compaction_note)
+        if !self.compacted {
+            return None;
+        }
+        let parts: Vec<String> = [
+            self.kept_task
+                .as_deref()
+                .map(crate::direct::kept_request::after_compaction_note),
+            self.kept_test_command
+                .as_deref()
+                .map(crate::direct::kept_test_command::after_compaction_sentence),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
     /// Issue 1301: a prompt was answered; one that carried the note has done its work.

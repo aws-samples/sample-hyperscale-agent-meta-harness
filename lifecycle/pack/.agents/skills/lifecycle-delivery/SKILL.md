@@ -31,7 +31,7 @@ description: Leave the repository ready for hand-over. Use when all checks pass 
    folder): its path relative to that doc in backticks, then what it covers. Replace the whole "None yet." line of the root and the
    word "None." of a parent doc with those lines; write no second index heading. Where a doc already exists, keep its text and
    update only what you changed, and its index lines.
-4. README.md: what the project does and how to run it, with commands you ran in this session.
+4. README.md: what the project does and how to run it, with commands you ran in this session. If a goal check limits the changed paths and leaves README.md out, leave it as it is; the self-check notes it.
 5. Final commit: subject in the imperative, at most 72 characters. The body says what changed, why, and the test evidence
    (counts and exit codes), and ends with the same DOX line or sentence as your last message. Then a blank line and, as the very last line of the message, `Flow: full`.
 6. Commit small all along, and commit everything before your last message, the log included: whatever you leave is committed

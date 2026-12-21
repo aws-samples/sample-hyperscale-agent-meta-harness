@@ -10,6 +10,8 @@
 //! verified bundle's header. `transcript` reads a run's stored conversation and
 //! `search` the bounded chat-content index; `cursor` is the opaque position token the first issues and the second mints for a hit.
 //! `tags` is the edit of a run's tags: `POST /v1/tags/edit` changes the two lists the person owns on the run's search item.
+//! `tag_synonyms` is the caller's tag synonyms: `GET /v1/tags/synonyms` pages through them, and a tag edit asks run-session to
+//! write the synonyms of the tags it added with one asynchronous invoke.
 //! `retry` is the start of a blocked run again: `POST /v1/runs/{runId}/retry` reads the run's stored request and starts a new run with the
 //! same bytes, linked to the blocked one; `direct` holds the checks and the write that it shares with a fresh start.
 //! `resume` is the continuation of a run that stopped delivered, `paused` or `stalled`: `POST /v1/runs/{runId}/resume` starts a follow-up
@@ -62,6 +64,7 @@ pub mod stage_failed;
 pub mod stage_reads;
 pub mod stage_start;
 pub mod stage_values;
+pub mod tag_synonyms;
 pub mod tags;
 pub mod test_account;
 pub mod transcript;

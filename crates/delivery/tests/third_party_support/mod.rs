@@ -162,6 +162,7 @@ pub fn world_with(base_files: &[(&str, &str)]) -> World {
         git: Git::new("git", &home),
         bucket: BUCKET.into(),
         work_root: root.join("scratch"),
+        secret_repair_history: Default::default(),
     };
     World {
         _tmp: tmp,

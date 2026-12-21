@@ -47,11 +47,11 @@ fn docs() -> std::collections::BTreeMap<&'static str, Value> {
 }
 
 #[test]
-fn i1146_the_protocol_is_1_90_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.90.0");
+fn i1146_the_protocol_is_1_91_0_in_both_openapi_documents() {
+    assert_eq!(PROTOCOL_VERSION, "1.91.0");
     let docs = docs();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.90.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.90.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.91.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.91.0");
 }
 
 #[test]
@@ -146,10 +146,8 @@ fn i1146_each_rule_names_the_file_and_the_rule() {
         problem(&[up("INDEX.md", 1)], &[]).problem,
         AttachmentProblem::ReservedName
     );
-    assert_eq!(
-        problem(&[up("a.tgz", 0)], &[]).problem,
-        AttachmentProblem::Empty
-    );
+    // Issue 1432 (protocol 1.91.0): an upload of size 0 is valid.
+    assert_eq!(check_uploads(&[up("a.tgz", 0)], &[]), Ok(()));
     let large = problem(&[up("a.tgz", MAX_UPLOAD_BYTES + 1)], &[]);
     assert_eq!(
         large.problem,

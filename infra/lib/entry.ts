@@ -2,7 +2,7 @@
 // scripts/deploy.sh sets HAMH_LAMBDA_DIR to the cargo-lambda output, HAMH_WORKER_IMAGE and
 // HAMH_DELIVERY_IMAGE to the digest-pinned images (unset or empty: that image's phase 1) and
 // HAMH_WORKER_REVISION (default 0) to the stage's worker revision; synth checks pass test/fixtures/lambda.
-// HAMH_RESEARCH_PROVIDER, HAMH_UTILITY_MODEL, HAMH_UTILITY_PURPOSES, HAMH_TOOLS_MODE and HAMH_COMPUTE_INSTANCES are optional (below).
+// HAMH_RESEARCH_PROVIDER, HAMH_UTILITY_MODEL, HAMH_UTILITY_PURPOSES, HAMH_TOOLS_MODE, HAMH_COMPUTE_INSTANCES and HAMH_WORK_TREE_EFS are optional (below).
 // Every variable is read through lib/env.ts, which also answers to the name it had before the rename for the compatibility window (COMPAT-CAH).
 // There is no silent fallback: a deploy without the real Lambda directory once shipped the fixture as a worker-api.
 import { existsSync } from "node:fs";
@@ -11,7 +11,7 @@ import type { BuildOptions } from "./app.ts";
 import { lookupEnv, resolveEnv } from "./env.ts";
 import {
   LAMBDAS, REGION, RESEARCH_PROVIDERS, type ResearchProvider, resolveComputeInstances, resolveResearchAlarms, resolveStageSettings, resolveTestStorageRefusal, resolveToolsMode, statedStageKind,
-  resolveUtilityModel, resolveUtilityPurposes, DEFAULT_STAGE_NAME, resolveStageName, type StageSettingsRaw, trimSetting,
+  resolveUtilityModel, resolveUtilityPurposes, resolveWorkTreeEfs, DEFAULT_STAGE_NAME, resolveStageName, type StageSettingsRaw, TARGET, trimSetting,
 } from "./config.ts";
 
 export function entryOptions(env: Record<string, string | undefined>): BuildOptions {
@@ -56,7 +56,7 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
   // built; the app resolves the same word again.
   const utility = (lookupEnv(env, "UTILITY_MODEL") ?? "").trim();
   const utilityModel = resolveUtilityModel(utility, REGION);
-  // The purposes the utility model serves (a comma list of run-name, run-tags and prompt-help). Absent or blank means every purpose the catalog row has a smoke
+  // The purposes the utility model serves (a comma list of run-name, run-tags, prompt-help and tag-synonyms). Absent or blank means every purpose the catalog row has a smoke
   // record for; a word that is no purpose, or a purpose with no record, stops the deploy by name here as well.
   const purposes = (lookupEnv(env, "UTILITY_PURPOSES") ?? "").trim();
   resolveUtilityPurposes(purposes, utilityModel);
@@ -77,6 +77,10 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
   // kind `test` stated in the same environment (HAMH_STAGE_KIND), and any other word, stops the deploy here by name. The app resolves the same word again.
   const testStorageRefusal = trimSetting(lookupEnv(env, "TEST_STORAGE_REFUSAL") ?? "");
   resolveTestStorageRefusal(testStorageRefusal, statedStageKind(env));
+  // Issue 1049: the EFS work tree of a test stage, a kept stage setting. Absent or blank adds no option; `on` without the kind `test` stated in the same environment
+  // (HAMH_STAGE_KIND) or without the role `test` of the selected account entry, and any other word, stops the deploy here by name. The app resolves the same word again.
+  const workTreeEfs = trimSetting(lookupEnv(env, "WORK_TREE_EFS") ?? "");
+  resolveWorkTreeEfs(workTreeEfs, statedStageKind(env), TARGET.role);
   // The stage settings that were constants (log retention, the pull request check, the machine of the Instances part). Absent or blank keeps the old value;
   // a value outside its range stops the deploy here by name. The app resolves the same words again.
   const words: StageSettingsRaw = {};
@@ -85,6 +89,7 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
     ["instancesRootFreeGiB", "INSTANCES_ROOT_FREE_GIB"], ["instancesWorkspaceGiB", "INSTANCES_WORKSPACE_GIB"], ["instancesLifetimeS", "INSTANCES_LIFETIME_S"],
     ["instancesIdleS", "INSTANCES_IDLE_S"], ["vpcCidr", "VPC_CIDR"], ["releaseLabelReadMs", "RELEASE_LABEL_READ_MS"],
     ["deliveryWorkflowFiles", "DELIVERY_WORKFLOW_FILES"], ["deliveryThrottleWaitS", "DELIVERY_THROTTLE_WAIT_S"],
+    ["secretRepairHistory", "SECRET_REPAIR_HISTORY"],
   ] as const) {
     const word = trimSetting(lookupEnv(env, suffix) ?? "");
     if (word !== "") words[member] = word;
@@ -102,6 +107,7 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
     ...(topic === "" ? {} : { researchAlarmTopicArn: topic }),
     ...(instances === "" ? {} : { computeInstances: instances }),
     ...(testStorageRefusal === "" ? {} : { testStorageRefusal }),
+    ...(workTreeEfs === "" ? {} : { workTreeEfs }),
     ...(Object.keys(words).length === 0 ? {} : { settings: words }),
     ...(liveVersions === undefined ? {} : { liveVersions }),
   };

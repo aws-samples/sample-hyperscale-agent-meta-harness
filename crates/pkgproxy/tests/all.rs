@@ -19,6 +19,8 @@ mod cargo_toml;
 
 mod clients;
 
+mod i326_not_found_path;
+
 mod limits;
 
 mod npm_tarball_links;

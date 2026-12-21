@@ -11,6 +11,7 @@ use crate::git::Git;
 use crate::packager::{PackageRequest, Packager};
 use crate::ports::{Allowlist, Artifacts, Blobs, FollowUpIntents};
 use crate::repo_names::RepoNames;
+use crate::rewrite::{RepairHistory, SETTING as SECRET_REPAIR_SETTING};
 use crate::validator::{Gitleaks, SecretScanner, ValidateRequest, Validator};
 use aws_config::{BehaviorVersion, Region, SdkConfig};
 use harness_protocol::target::E2E_REGION;
@@ -38,6 +39,8 @@ pub struct Config {
     pub gitleaks_bin: PathBuf,
     /// Parent of the per-invocation scratch directories (Lambda: `/tmp`).
     pub work_root: PathBuf,
+    /// Issue 1340: `HAMH_SECRET_REPAIR_HISTORY`, what a delivery after a secret repair does with the run's commits (unset: `keep`).
+    pub secret_repair_history: RepairHistory,
 }
 
 /// The rule of the `owner` of an account-file entry (infra/lib/owner.ts, scripts/lib/aws_target.py): a tag value, no path, no pattern, no ARN.
@@ -72,6 +75,8 @@ impl Config {
         }
         let repo_names = RepoNames::from_lookup(&get)?;
         let throttle = crate::throttle::ThrottleWait::from_lookup(&get)?;
+        let secret_repair_history =
+            RepairHistory::from_setting(get(SECRET_REPAIR_SETTING).as_deref())?;
         Ok(Config {
             bucket: need("BUCKET_NAME")?,
             table: need("TABLE_NAME")?,
@@ -85,6 +90,7 @@ impl Config {
             work_root: get("WORK_ROOT")
                 // nosemgrep: temp-dir -- default work root when the work root setting is unset, the image sets /tmp/delivery, the Lambda sandbox /tmp is the only writable path and holds only the scratch data of this function
                 .map_or_else(|| std::env::temp_dir().join("delivery"), PathBuf::from),
+            secret_repair_history,
         })
     }
 
@@ -139,9 +145,23 @@ where
     Fut: Future<Output = Result<Value, DeliveryError>>,
 {
     let handler = &handler;
+    serve_by(function, move |input, _| handler(input)).await
+}
+
+/// [`serve`] for a handler that also reads the deadline of the invocation (issue 1340), from the Lambda context.
+pub async fn serve_by<F, Fut>(
+    function: &'static str,
+    handler: F,
+) -> Result<(), lambda_runtime::Error>
+where
+    F: Fn(Value, std::time::SystemTime) -> Fut,
+    Fut: Future<Output = Result<Value, DeliveryError>>,
+{
+    let handler = &handler;
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| async move {
+        let deadline = event.context.deadline();
         let input = event.payload;
-        let result = handler(input.clone()).await;
+        let result = handler(input.clone(), deadline).await;
         println!("{}", invocation_line(function, &input, &result));
         result.map_err(|e| diagnostic(&e))
     }))
@@ -242,6 +262,7 @@ pub fn validator(cfg: &Config, aws: &SdkConfig) -> Result<AwsValidator, Delivery
         git: Git::new(&cfg.git_bin, home),
         bucket: cfg.bucket.clone(),
         work_root: cfg.work_root.clone(),
+        secret_repair_history: cfg.secret_repair_history,
     })
 }
 
@@ -290,9 +311,19 @@ pub async fn validator_event<B: Blobs, S: SecretScanner>(
     v: &Validator<B, S>,
     input: Value,
 ) -> Result<Value, DeliveryError> {
+    validator_event_by(v, input, None).await
+}
+
+/// [`validator_event`] with the deadline of the invocation (issue 1340: the Lambda context's), which the validation after a secret
+/// repair reads.
+pub async fn validator_event_by<B: Blobs, S: SecretScanner>(
+    v: &Validator<B, S>,
+    input: Value,
+    deadline: Option<std::time::SystemTime>,
+) -> Result<Value, DeliveryError> {
     let req: ValidateRequest = parse(input)?;
     // Boxed, as the gateway's operations: the future nests past the layout query depth.
-    to_value(&Box::pin(v.validate(&req)).await?)
+    to_value(&Box::pin(v.validate_by(&req, deadline)).await?)
 }
 
 /// One `packager` event: a `PackageRequest`, answered with the `delivery.ready` payload and, for a delivery from a saved copy of the

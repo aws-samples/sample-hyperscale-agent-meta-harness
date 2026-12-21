@@ -163,8 +163,8 @@ fn no_bullet_of_the_default_rules_is_also_in_the_pack() {
 /// The bullet on the scanner kit adds 242 bytes and seven shortened wordings give 188 back (the size of a large project and of a cold build, the
 /// connection variables of `ham-services`, the example of a machine without `unzip`, the wording of two sentences, and one example in the proxy bullet), so
 /// the section measures 6,104: the ceiling stays 6,200.
-/// The same bullet with the exact command and the advice to run it in the background grows by 177 bytes; three sentences give them back (the tools
-/// diff, patch and jq in the Installed bullet, the limit of the search provider in the research bullet, and the example of a check command), so the
+/// The same bullet with the exact command and the advice to run it in the background grows by 177 bytes; three sentences give them back (the shell
+/// tools of the Installed bullet, which lists diff, patch, jq, lsof and openssl now, the limit of the search provider in the research bullet, and the example of a check command), so the
 /// section stays under the ceiling of 6,200.
 /// The build-output bullet and the scanner-kit bullet wait the way the lifecycle pack waits (an end file, a bounded command that is sent again
 /// while the file is empty) in place of one blocking command; the two bullets grow by 101 bytes and the section measures 6,194, under the ceiling of 6,200.
@@ -172,9 +172,12 @@ fn no_bullet_of_the_default_rules_is_also_in_the_pack() {
 /// Issue 848 adds three bullets on the session's limits (outbound network only to the package proxy and the search tool, page fetch off without a
 /// search key, the aarch64 host, no browser, with the alternatives: the proxy, the search tool and tests with stand-ins), 615 bytes in all
 /// (`tests/session_limits_rules.rs`): the section measures 6,809 and the ceiling goes from 6,200 to 7,000.
+/// Issue 600 adds the bullet that names the harness tool `code_search` (302 bytes with its newline, `tests/i600_code_search_rule.rs`): the section
+/// measured 7,226 and the ceiling went from 7,000 to 7,500. With `lsof` (issue 1438) and `openssl` (issue 1446) on the Installed line it measures
+/// 7,309, under the same ceiling.
 /// The ceiling and the byte caps of single bullets guard our own file against silent growth. They are not a size promise to the user, whose file is checked
 /// only by the validator's request limits.
-const SECTION_MAX_BYTES: usize = 7_000;
+const SECTION_MAX_BYTES: usize = 7_500;
 
 /// The first bullet of the environment section, as specified for batch B2 (helper K's container support):
 /// Docker works in the session through a Podman socket, with one image. It replaced "There is no Docker in the session", which was
@@ -896,9 +899,15 @@ fn the_default_rules_tell_a_run_to_use_the_scanner_kit_of_its_skills() {
         bullets[at - 1]
     );
     assert!(
-        bullets[at + 1].starts_with("- Search the repository with `rg`"),
-        "the ripgrep bullet stays last"
+        bullets[at + 1].starts_with("- If `ham__code_search` or `ham_code_search` is listed,"),
+        "the code_search bullet follows it: {}",
+        bullets[at + 1]
     );
+    assert!(
+        bullets[at + 2].starts_with("- Search the repository with `rg`"),
+        "the ripgrep bullet follows the code_search bullet"
+    );
+    assert_eq!(at + 3, bullets.len(), "the ripgrep bullet stays last");
     for needle in [
         "Run the scanner kit before the last commit",
         // The exact command: the skills folder is the one that holds the configuration file the engine was told to read, found without a search of the disk.
@@ -1053,7 +1062,7 @@ fn the_default_rules_tell_a_suppression_comment_to_copy_the_form_the_repository_
     // 360 bytes until the sentence on the patterns the repository already excuses was added, 700 until that sentence asked for the reasons of the
     // excused suppressions as well (`the_default_rules_tell_the_model_to_look_for_the_patterns_the_repository_already_excuses`).
     assert!(bullet.len() < 800, "short: {} bytes", bullet.len());
-    // It follows the check bullet and comes right before the ripgrep bullet, which ends the section and is pinned word for word.
+    // It follows the check bullet; the scanner kit bullet and the code_search bullet follow it, then the ripgrep bullet, which ends the section and is pinned word for word.
     let check = bullets
         .iter()
         .position(|b| {
@@ -1063,9 +1072,9 @@ fn the_default_rules_tell_a_suppression_comment_to_copy_the_form_the_repository_
     let at = bullets.iter().position(|b| *b == bullet).unwrap();
     assert_eq!(at, check + 1, "the bullet follows the check bullet");
     assert_eq!(
-        at + 3,
+        at + 4,
         bullets.len(),
-        "the scanner kit bullet follows it and the ripgrep bullet stays last"
+        "the scanner kit bullet follows it, then the code_search bullet, and the ripgrep bullet stays last"
     );
     let start = DEFAULT_RULES.find(bullet).unwrap();
     assert!(
@@ -1142,7 +1151,7 @@ fn the_default_rules_tell_the_model_to_look_for_the_patterns_the_repository_alre
         "the sentences are out of order: {bullet}"
     );
     assert!(bullet.ends_with("with your own reason."), "{bullet}");
-    // One bullet, plain ASCII, within its cap; still right after the check bullet and right before the ripgrep bullet; said once.
+    // One bullet, plain ASCII, within its cap; still right after the check bullet, with the scanner kit, code_search and ripgrep bullets after it; said once.
     assert!(bullet.is_ascii(), "plain ASCII");
     assert!(bullet.len() < 800, "short: {} bytes", bullet.len());
     let check = bullets
@@ -1154,9 +1163,9 @@ fn the_default_rules_tell_the_model_to_look_for_the_patterns_the_repository_alre
     let here = bullets.iter().position(|b| *b == bullet).unwrap();
     assert_eq!(here, check + 1, "the bullet follows the check bullet");
     assert_eq!(
-        here + 3,
+        here + 4,
         bullets.len(),
-        "the scanner kit bullet follows it and the ripgrep bullet stays last"
+        "the scanner kit bullet follows it, then the code_search bullet, and the ripgrep bullet stays last"
     );
     assert_eq!(DEFAULT_RULES.matches("already excuses").count(), 1);
     assert!(!pack_text().contains("already excuses"));

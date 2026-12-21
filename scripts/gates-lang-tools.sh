@@ -8,6 +8,8 @@
 # - Tools: images/tools/lang/install.sh <HAMH_TOOLS>/gate-tools-lang all, run inside the
 #   image as the host uid (Node needs glibc 2.28); reinstalled when lang.lock or the JS package-lock
 #   changes (the manifest records both SHA-256s). Downloads cache under <workspace tmp>/lang-dl.
+# - With HAMH_UPSTREAM_CACHE set, the install first places the github.com rows of lang.lock from the upstream copy with
+#   upstream-lang-dl.sh; a missing or wrong copy ends the script (set -e) before the container starts.
 # - Prints HARNESS_GATES_LANG_IMAGE=<tag> and HARNESS_GATES_LANG_TOOLS=<dir> for the tests that run the
 #   language tool set (crates/agentd/tests/lock_turn.rs).
 set -euo pipefail
@@ -30,6 +32,7 @@ have=""
 [ -f "$dest/manifest.json" ] && have=$(tr -d ' \n' <"$dest/manifest.json")
 if [[ "$have" != *"\"langLockSha256\":\"$want_lang\""* || "$have" != *"\"jsLockSha256\":\"$want_js\""* ]]; then
   mkdir -p "$(dirname "$dest")" "$tmp_root/lang-dl" "$tmp_root/tmpdir"
+  if [ -n "${HAMH_UPSTREAM_CACHE:-}" ]; then "$here/upstream-lang-dl.sh" "$lang/lang.lock" "$tmp_root/lang-dl"; fi
   # Maven comes from Maven Central when the archive.apache.org copy is out of reach (seed-lang-dl.sh; the SHA-256 pin stays); a failed seed leaves the installer to download.
   "$here/seed-lang-dl.sh" "$lang/lang.lock" "$tmp_root/lang-dl" || true
   docker run --rm --user "$(id -u):$(id -g)" \

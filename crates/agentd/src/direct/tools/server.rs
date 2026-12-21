@@ -411,6 +411,9 @@ impl Shared {
             () = tokio::time::sleep(self.limits.call_backstop) => Ended::Backstop,
         };
         let ended = match first {
+            // A backend that heeds its token answers as soon as the cancel fires, and its answer can be ready in the same poll as the cancel:
+            // the call was cancelled all the same, and a cancelled request gets the cancel code.
+            Ended::Task(Ok(_)) if token.is_cancelled() => Ended::Cancelled,
             Ended::Task(Ok(out)) => Ended::Output(out),
             Ended::Task(Err(e)) if e.is_panic() => Ended::Fault,
             Ended::Task(Err(_)) => Ended::Cancelled,

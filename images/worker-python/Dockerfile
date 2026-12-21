@@ -23,15 +23,15 @@ ARG SOURCE_SHA=unknown
 # tests a Go, a Java, a Rust and a TypeScript project. scripts/deploy.sh sets it for stage direct (LANG_FAMILY of the build spec).
 ARG LANG_FAMILY=python
 
-# The direct family also gets the C toolchain rustc links through: gcc is `cc` (and compiles the C of build scripts, as the `cc` crate does for
-# aws-lc-sys), binutils is the linker `ld`, glibc-devel holds the C library's start files and headers. These three are the smallest set that links an
-# aarch64 Rust program; the python family adds nothing. Every family also gets the small tools a repository's own check script reaches for and a session
-# may find missing: diff (diffutils), patch and jq, under 2 MB together. bubblewrap (issue 1197) is for a project's own sandbox checks and carries no
-# privilege: after the cache is cleaned /usr/bin/bwrap is set to root:root u=rwx,go=rx (0755; the symbolic form clears both set-id bits of a regular
-# file), so it has no set-id bit whatever the package ships.
+# The direct family also gets the C toolchain rustc links through: gcc is `cc` (and compiles the C of build scripts, as the `cc` crate does for aws-lc-sys), binutils is
+# the linker `ld`, glibc-devel holds the C library's start files and headers. These three are the smallest set that links an aarch64 Rust program; the python family adds
+# nothing. Every family also gets the small tools a repository's own check script reaches for and a session may find missing: diff (diffutils), patch and jq, under 2 MB
+# together, and lsof (issue 1438: a repository's stall-watch tests measure a TCP port with it; the build spec checks it is on the PATH, and this RUN sets no mode for it).
+# bubblewrap (issue 1197) is for a project's own sandbox checks and carries no privilege: after the cache is cleaned /usr/bin/bwrap is set to root:root u=rwx,go=rx (0755;
+# the symbolic form clears both set-id bits of a regular file), so it has no set-id bit whatever the package ships.
 RUN dnf install -y --setopt=install_weak_deps=False \
       git util-linux shadow-utils procps-ng iproute findutils tar gzip xz unzip which \
-      diffutils patch jq bubblewrap \
+      diffutils patch jq lsof bubblewrap openssl \
       python3.12 python3.12-pip \
       $([ "$LANG_FAMILY" = direct ] && echo gcc binutils glibc-devel) \
     && dnf clean all && rm -rf /var/cache/dnf \

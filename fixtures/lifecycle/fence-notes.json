@@ -1,0 +1,90 @@
+{
+  "about": "Issue 1447: research notes with fenced code blocks and the LC-1 line each must give. The self-check script (scripts/tests/test_lifecycle_check.py, I1447FenceCase) and the scorer read this file, so both give the same verdict for each note. A fence line may have any indentation of spaces and tabs: CommonMark lets a list item's fence sit at the item's content column, and the check reads no list containers. A note is read with universal newlines (a CR LF or a lone CR ends a line), as the script reads it. {note} is the file name of the note.",
+  "cases": [
+    {
+      "name": "a Decision heading only inside a backtick fence",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n```python\n# Decision: integers only\nprint(1 + 2)\n```\n",
+      "lc1": "FAIL: {note} lacks Decision"
+    },
+    {
+      "name": "the same Decision heading outside a fence",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n```python\nprint(1 + 2)\n```\n\n## Decision\nIntegers only.\n",
+      "lc1": "PASS: 1 note(s), each with question, sources, labelled findings and a decision"
+    },
+    {
+      "name": "a Decision heading only inside a tilde fence",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n~~~\n## Decision\nIntegers only.\n~~~\n",
+      "lc1": "FAIL: {note} lacks Decision"
+    },
+    {
+      "name": "a Decision heading after a closed tilde fence",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n~~~ text\n# Decision is a comment of the probe\n~~~\n\n## Decision\nIntegers only.\n",
+      "lc1": "PASS: 1 note(s), each with question, sources, labelled findings and a decision"
+    },
+    {
+      "name": "an unclosed fence hides the rest of the note",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n```\nprint(1 + 2)\n\n## Decision\nIntegers only.\n",
+      "lc1": "FAIL: {note} lacks Decision"
+    },
+    {
+      "name": "a shorter backtick line does not close a longer fence",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n````\n```\n## Decision\nIntegers only.\n````\n",
+      "lc1": "FAIL: {note} lacks Decision"
+    },
+    {
+      "name": "a tilde line does not close a backtick fence",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n```\n~~~\n## Decision\nIntegers only.\n```\n",
+      "lc1": "FAIL: {note} lacks Decision"
+    },
+    {
+      "name": "a closing fence may be longer and end in spaces",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n   ```sh\n## Decision\n```````  \t\n\n## Decision\nIntegers only.\n",
+      "lc1": "PASS: 1 note(s), each with question, sources, labelled findings and a decision"
+    },
+    {
+      "name": "a fence of a list item, indented four spaces, hides its heading",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n    ```\n    # Decision: integers only\n    ```\n",
+      "lc1": "FAIL: {note} lacks Decision"
+    },
+    {
+      "name": "a backtick line whose info string holds a backtick opens no fence",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n``` a`b\n## Decision\nIntegers only.\n",
+      "lc1": "PASS: 1 note(s), each with question, sources, labelled findings and a decision"
+    },
+    {
+      "name": "a tilde line whose info string holds a backtick opens a fence",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n## Findings\n- verified: the spec asks for add on integers.\n~~~ a`b\n## Decision\nIntegers only.\n~~~\n",
+      "lc1": "FAIL: {note} lacks Decision"
+    },
+    {
+      "name": "Findings and Decision only inside a fence",
+      "note": "# 01 Arithmetic helpers\n\n## Question\nDoes integer addition need a helper?\n\n## Sources read\n- calc.py (this repository), read 2026-10-16\n\n```\n## Findings\n- verified: x\n## Decision\ny\n```\n",
+      "lc1": "FAIL: {note} lacks Findings, Decision"
+    },
+    {
+      "name": "a Question heading only inside a fence",
+      "note": "# 01 Arithmetic helpers\n\n~~~\n## Question\n~~~\n\n## Sources read\n- calc.py\n\n## Findings\n- verified: the spec asks for add on integers.\n\n## Decision\nIntegers only.\n",
+      "lc1": "FAIL: {note} lacks Question"
+    },
+    {
+      "name": "CR LF line ends: a Decision heading only inside a fence",
+      "note": "# 01 Arithmetic helpers\r\n\r\n## Question\r\nDoes integer addition need a helper?\r\n\r\n## Sources read\r\n- calc.py (this repository), read 2026-10-16\r\n\r\n## Findings\r\n- verified: the spec asks for add on integers.\r\n```\r\n## Decision\r\nIntegers only.\r\n```\r\n",
+      "lc1": "FAIL: {note} lacks Decision"
+    },
+    {
+      "name": "CR LF line ends: a Decision heading after the fence",
+      "note": "# 01 Arithmetic helpers\r\n\r\n## Question\r\nDoes integer addition need a helper?\r\n\r\n## Sources read\r\n- calc.py (this repository), read 2026-10-16\r\n\r\n## Findings\r\n- verified: the spec asks for add on integers.\r\n```\r\nprint(1)\r\n```\r\n\r\n## Decision\r\nIntegers only.\r\n",
+      "lc1": "PASS: 1 note(s), each with question, sources, labelled findings and a decision"
+    },
+    {
+      "name": "lone CR line ends: a Decision heading only inside a fence",
+      "note": "# 01 Arithmetic helpers\r\r## Question\rDoes integer addition need a helper?\r\r## Sources read\r- calc.py (this repository), read 2026-10-16\r\r## Findings\r- verified: the spec asks for add on integers.\r```\r## Decision\rIntegers only.\r```\r",
+      "lc1": "FAIL: {note} lacks Decision"
+    },
+    {
+      "name": "lone CR line ends: a Decision heading after the fence",
+      "note": "# 01 Arithmetic helpers\r\r## Question\rDoes integer addition need a helper?\r\r## Sources read\r- calc.py (this repository), read 2026-10-16\r\r## Findings\r- verified: the spec asks for add on integers.\r```\rprint(1)\r```\r\r## Decision\rIntegers only.\r",
+      "lc1": "PASS: 1 note(s), each with question, sources, labelled findings and a decision"
+    }
+  ]
+}

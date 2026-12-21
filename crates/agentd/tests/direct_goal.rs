@@ -665,33 +665,39 @@ async fn a_request_that_turns_the_outside_sentence_off_gets_the_plain_continue_a
     );
 }
 
+/// Issue 1439: the rounds the engine stops again and again (`goal_runaway_aborts`: one completed round, four that end aborted, then one that
+/// calls the completion tool) each get a continue, and those continues count toward no stop: the dead-loop rule never ends the run, which
+/// ends on the engine's claim.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_runaway_whose_rounds_the_engine_stops_again_and_again_gets_two_continues_and_then_the_run_ends()
+async fn a_runaway_whose_rounds_the_engine_stops_again_and_again_gets_continues_that_count_toward_no_stop_and_ends_on_its_claim()
  {
     let d = start("goal_runaway_aborts").await;
     let _ = run_goal(&d, settings(&[]), vec![]).await;
     let s = d.summary();
     assert_eq!(
         s.outcome,
-        DirectOutcome::StoppedOther,
+        DirectOutcome::ReportedDone,
         "{}",
         d.engine_trace()
     );
     let prompts = d.prompts_received();
-    assert_eq!(
+    assert!(
         prompts
             .iter()
             .filter(|p| *p == agentd::direct::goal::KICK_PROMPT)
-            .count(),
-        2,
+            .count()
+            > 2,
         "{prompts:?}"
     );
-    let detail = detail(&d);
-    assert!(
-        detail.contains("stopped 2 times in a row with no change to the files"),
-        "{detail}"
-    );
-    assert!(detail.contains("aborted"), "{detail}");
+    let brakes: Vec<_> = d
+        .aws
+        .progress("goal-loop")
+        .into_iter()
+        .map(|(_, v)| v)
+        .filter(|v| v["phase"] == "brake" && v["rule"] == "dead-loop")
+        .collect();
+    assert!(brakes.is_empty(), "{brakes:?}");
+    assert!(phases(&d).contains(&"done".to_string()), "{:?}", phases(&d));
 }
 
 // ---- no loop ------------------------------------------------------------------------------------------------------------------------

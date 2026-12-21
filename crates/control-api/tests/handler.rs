@@ -6,11 +6,16 @@
 //! allowlist the operator edits and `ham doctor` lists.
 #![allow(clippy::unwrap_used)]
 
+use crate::chat_support::apply_spec;
 use control_api::handler::{
-    Blobs, DOWNLOAD_URL_TTL, DeployedAs, Deps, Execution, RunUsage, Store, StoreError, V1Request,
-    handle, handle_logged,
+    Blobs, CancelWrite, DOWNLOAD_URL_TTL, DeployedAs, Deps, Execution, ObjectPrefix, RunUsage,
+    Store, StoreError, TagRead, UpdateSpec, V1Request, handle, handle_logged,
 };
 use control_api::repo_names::{EARLIER_DEFAULT_PREFIX, RepoNames};
+use control_api::search::SearchPage;
+use ham_core::run_index::{RunIndexItem, search_sk};
+use ham_core::runsearch::{SK_CEILING, SearchItem};
+use ham_core::runtag::dynamo::expr_rejects;
 use harness_protocol::api::v1::{
     DownloadUrlResponse, EventsPage, ListArtifactsResponse, ListRunsResponse, RunDetail,
     WhoAmIResponse,
@@ -18,20 +23,23 @@ use harness_protocol::api::v1::{
 use harness_protocol::common::Engine;
 use harness_protocol::envelope::Envelope;
 use harness_protocol::goal::{GoalPhase, GoalStatus};
+use harness_protocol::messages::{MessageView, MessagesPage, SendMessageRequest};
 use harness_protocol::store::{
     ArtifactItem, ArtifactKind, ControlItem, GoalItem, IdempotencyItem, Keyed, RepoAllowItem,
     RunItem, event_shard, s3,
 };
 use harness_protocol::target::RepoTarget;
+use message_ledger::mem::MemTable;
+use message_ledger::{Admitted, CloseReason, Closed, Ledger, LedgerError, ManualClock};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-const ME: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
-const OTHER: &str = "arn:aws:sts::800000000022:assumed-role/Admin/someone";
-const PROMPT: &str = "Add a percent_change(a, b) function with tests";
+pub(crate) const ME: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
+pub(crate) const OTHER: &str = "arn:aws:sts::800000000022:assumed-role/Admin/someone";
+pub(crate) const PROMPT: &str = "Add a percent_change(a, b) function with tests";
 const BUCKET: &str = "hamh-live-harness-800000000022";
 
 fn hex(b: &[u8]) -> String {
@@ -42,16 +50,16 @@ fn hex(b: &[u8]) -> String {
 }
 
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     idem: Mutex<BTreeMap<String, IdempotencyItem>>,
-    runs: Mutex<BTreeMap<String, RunItem>>,
-    goals: Mutex<BTreeMap<String, GoalItem>>,
-    events: Mutex<Vec<Envelope>>,
-    blobs: Mutex<BTreeMap<String, Vec<u8>>>,
+    pub(crate) runs: Mutex<BTreeMap<String, RunItem>>,
+    pub(crate) goals: Mutex<BTreeMap<String, GoalItem>>,
+    pub(crate) events: Mutex<Vec<Envelope>>,
+    pub(crate) blobs: Mutex<BTreeMap<String, Vec<u8>>>,
     /// `ART#` items by (runId, artifactId).
     artifacts: Mutex<BTreeMap<(String, String), ArtifactItem>>,
     /// Every presign call: key and lifetime.
-    presigned: Mutex<Vec<(String, Duration)>>,
+    pub(crate) presigned: Mutex<Vec<(String, Duration)>>,
     /// Step Functions semantics: one execution per name; a repeat start of a name is a no-op.
     started: Mutex<BTreeMap<String, Value>>,
     /// Fail this many `start` calls, then succeed.
@@ -69,17 +77,37 @@ struct Fake {
     /// The deployment read fails.
     deployment_down: bool,
     /// Queued controls.
-    controls: Mutex<Vec<ControlItem>>,
+    pub(crate) controls: Mutex<Vec<ControlItem>>,
     /// Queuing a control fails.
     controls_down: bool,
     /// The repository allowlist by target.
     allow: Mutex<BTreeMap<String, RepoAllowItem>>,
     /// The runs' Agent and Turn items (W10 cost).
-    usage: Mutex<BTreeMap<String, RunUsage>>,
+    pub(crate) usage: Mutex<BTreeMap<String, RunUsage>>,
     /// Reading them fails.
     usage_down: bool,
     /// Issue 1262: the decision items by run.
     decisions: Mutex<BTreeMap<String, harness_protocol::decisions::DecisionsItem>>,
+    /// Issue 646: the stores of the owner's side of the walk, set by [`Fake::with_stores`]. `None` (the default): every method they
+    /// back answers what the trait's default answers.
+    pub(crate) stores: Option<Stores>,
+}
+
+/// Issue 646: what [`Fake::with_stores`] adds to the double, so the owner's answer on the walk's message, tag, search, snapshot and
+/// cancel rows comes from stored data. The snapshot record is the Fake's `blobs` map and the run writes of a cancel are its run, goal and
+/// event maps; this holds the rest.
+pub(crate) struct Stores {
+    /// The message ledger's table and clock: the real `message_ledger::Ledger` runs over them, as in `tests/messages.rs`.
+    pub(crate) table: MemTable,
+    pub(crate) clock: ManualClock,
+    /// The run index's tag state, keyed as `tests/chat_support` keys it: (owner, `search_sk(createdAt, runId)`).
+    pub(crate) index: Mutex<BTreeMap<(String, String), RunIndexItem>>,
+    /// The search table: the owner's partition (`owner_pk`) to its search items.
+    pub(crate) search: Mutex<BTreeMap<String, Vec<SearchItem>>>,
+    /// The partition of every search read, in order.
+    pub(crate) search_reads: Mutex<Vec<String>>,
+    /// Every `Execution::stop`: the execution's name and the cause.
+    pub(crate) stops: Mutex<Vec<(String, String)>>,
 }
 
 fn take(n: &Mutex<u32>) -> bool {
@@ -95,6 +123,32 @@ impl Fake {
             return Err(StoreError::Unavailable("table unreachable".into()));
         }
         Ok(())
+    }
+    /// Issue 646: a double with the owner's stores (see [`Stores`]); every other field as [`Fake::default`].
+    pub(crate) fn with_stores() -> Fake {
+        Fake {
+            stores: Some(Stores {
+                table: MemTable::new(),
+                // 2026-10-16T14:02:11Z, the clock of `tests/messages.rs`.
+                clock: ManualClock::at(1_792_159_331),
+                index: Mutex::default(),
+                search: Mutex::default(),
+                search_reads: Mutex::default(),
+                stops: Mutex::default(),
+            }),
+            ..Default::default()
+        }
+    }
+}
+
+/// The trait default of the message routes (`no_ledger` of `src/handler.rs`).
+fn no_ledger() -> LedgerError {
+    LedgerError::Unavailable("this store keeps no messages".into())
+}
+
+impl Stores {
+    fn ledger(&self) -> Ledger<MemTable, ManualClock> {
+        Ledger::with_clock(self.table.clone(), self.clock.clone())
     }
 }
 
@@ -248,6 +302,197 @@ impl Store for &Fake {
         self.controls.lock().unwrap().push(control.clone());
         Ok(())
     }
+    /// As `tests/messages.rs` records it: once, on a run that is `active`, with its event.
+    async fn record_cancel(
+        &self,
+        run_id: &str,
+        at: &str,
+        event: &Envelope,
+    ) -> Result<CancelWrite, StoreError> {
+        if self.stores.is_none() {
+            return Err(StoreError::Unavailable(
+                "this store cannot change a run".into(),
+            ));
+        }
+        let mut runs = self.runs.lock().unwrap();
+        let Some(run) = runs.get_mut(run_id) else {
+            return Ok(CancelWrite::NotActive);
+        };
+        if run.status != GoalStatus::Active {
+            return Ok(CancelWrite::NotActive);
+        }
+        if let Some(first) = &run.cancel_requested_at {
+            return Ok(CancelWrite::Already(first.clone()));
+        }
+        run.cancel_requested_at = Some(at.to_string());
+        self.events.lock().unwrap().push(event.clone());
+        Ok(CancelWrite::Recorded)
+    }
+    /// The trait's words: each item at its stored version plus one, `Conflict` if either changed since it was read, the event appended.
+    async fn update_run(
+        &self,
+        run: &RunItem,
+        goal: Option<&GoalItem>,
+        event: Option<&Envelope>,
+    ) -> Result<(), StoreError> {
+        if self.stores.is_none() {
+            return Err(StoreError::Unavailable(
+                "this store cannot change a run".into(),
+            ));
+        }
+        let mut runs = self.runs.lock().unwrap();
+        let mut goals = self.goals.lock().unwrap();
+        let next = |stored: Option<u64>| stored.map(|v| v + 1);
+        if next(runs.get(&run.run_id).map(|r| r.version)) != Some(run.version) {
+            return Err(StoreError::Conflict);
+        }
+        if let Some(g) = goal
+            && next(goals.get(&g.run_id).map(|s| s.version)) != Some(g.version)
+        {
+            return Err(StoreError::Conflict);
+        }
+        runs.insert(run.run_id.clone(), run.clone());
+        if let Some(g) = goal {
+            goals.insert(g.run_id.clone(), g.clone());
+        }
+        if let Some(e) = event {
+            self.events.lock().unwrap().push(e.clone());
+        }
+        Ok(())
+    }
+    /// The real ledger over the stores' table, as `tests/messages.rs` runs it.
+    async fn message_admit(
+        &self,
+        run_id: &str,
+        principal: &str,
+        req: &SendMessageRequest,
+    ) -> Result<Admitted, LedgerError> {
+        match &self.stores {
+            Some(s) => s.ledger().admit(run_id, principal, req).await,
+            None => Err(no_ledger()),
+        }
+    }
+    async fn message_get(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<Option<MessageView>, LedgerError> {
+        match &self.stores {
+            Some(s) => s.ledger().get_message(run_id, message_id).await,
+            None => Err(no_ledger()),
+        }
+    }
+    async fn message_list(&self, run_id: &str) -> Result<MessagesPage, LedgerError> {
+        match &self.stores {
+            Some(s) => s.ledger().list(run_id).await,
+            None => Err(no_ledger()),
+        }
+    }
+    async fn message_withdraw(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<MessageView, LedgerError> {
+        match &self.stores {
+            Some(s) => s.ledger().withdraw(run_id, message_id).await,
+            None => Err(no_ledger()),
+        }
+    }
+    async fn message_close(
+        &self,
+        run_id: &str,
+        reason: CloseReason,
+    ) -> Result<Closed, LedgerError> {
+        match &self.stores {
+            Some(s) => s.ledger().close(run_id, reason).await,
+            None => Ok(Closed::default()),
+        }
+    }
+    /// As `tests/chat_support` reads it: the item under (owner, search sk), narrowed to what an edit reads.
+    async fn get_run_tag_state(
+        &self,
+        owner: &str,
+        run: &RunItem,
+    ) -> Result<Option<TagRead>, StoreError> {
+        let Some(s) = &self.stores else {
+            return Err(StoreError::Unavailable(
+                "this store holds no search items".into(),
+            ));
+        };
+        let key = (owner.to_string(), search_sk(&run.created_at, &run.run_id));
+        Ok(s.index.lock().unwrap().get(&key).map(|i| TagRead {
+            item: RunIndexItem {
+                run_id: i.run_id.clone(),
+                created_at: i.created_at.clone(),
+                repository: i.repository.clone(),
+                run_tags: i.run_tags.clone(),
+                run_tags_user: i.run_tags_user.clone(),
+                run_tags_off: i.run_tags_off.clone(),
+                run_tags_rev: i.run_tags_rev,
+                ..RunIndexItem::default()
+            },
+            unreadable: Vec::new(),
+        }))
+    }
+    /// As `tests/chat_support` writes it: refused where DynamoDB refuses (`expr_rejects`), then the spec's own text applied by
+    /// `chat_support::apply_spec`; a condition that fails is `Conflict`.
+    async fn put_run_tags(
+        &self,
+        owner: &str,
+        run: &RunItem,
+        spec: &UpdateSpec,
+    ) -> Result<(), StoreError> {
+        let Some(s) = &self.stores else {
+            return Err(StoreError::Unavailable(
+                "this store cannot write tags".into(),
+            ));
+        };
+        if let Some(reason) = expr_rejects(spec) {
+            panic!("DynamoDB would refuse this UpdateItem: {reason}\n{spec:?}");
+        }
+        let key = (owner.to_string(), search_sk(&run.created_at, &run.run_id));
+        if !apply_spec(&mut s.index.lock().unwrap(), &key, spec) {
+            return Err(StoreError::Conflict);
+        }
+        Ok(())
+    }
+    /// The key condition of `tests/support`'s `Tables::search_items`: this partition, sort keys from the floor to `SK_CEILING`, newest
+    /// first, after the start key, at most `limit`; each read's partition recorded.
+    async fn search_items(
+        &self,
+        owner_pk: &str,
+        sk_floor: &str,
+        sk_after: Option<&str>,
+        limit: usize,
+    ) -> Result<SearchPage, StoreError> {
+        let Some(s) = &self.stores else {
+            return Err(StoreError::Unavailable(
+                "this store holds no search items".into(),
+            ));
+        };
+        s.search_reads.lock().unwrap().push(owner_pk.to_string());
+        let mut items: Vec<SearchItem> = s
+            .search
+            .lock()
+            .unwrap()
+            .get(owner_pk)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| i.sk.as_str() >= sk_floor && i.sk.as_str() <= SK_CEILING)
+            .filter(|i| sk_after.is_none_or(|after| i.sk.as_str() < after))
+            .collect();
+        items.sort_by(|a, b| b.sk.cmp(&a.sk));
+        let more = items.len() > limit;
+        items.truncate(limit);
+        let last_sk = items.last().map(|i| i.sk.clone());
+        Ok(SearchPage {
+            examined: u32::try_from(items.len()).unwrap(),
+            next_sk: more.then(|| last_sk.clone()).flatten(),
+            last_sk,
+            items,
+        })
+    }
 }
 
 impl Blobs for &Fake {
@@ -278,6 +523,36 @@ impl Blobs for &Fake {
             credential_expires_at: None,
         })
     }
+    /// As `tests/chat_support` reads an object: the first `max_bytes` of the Fake's `blobs` entry, its whole size, an ETag, a version
+    /// and a write time; `None` for a missing key.
+    async fn read_prefix(
+        &self,
+        key: &str,
+        max_bytes: u64,
+    ) -> Result<Option<ObjectPrefix>, StoreError> {
+        if self.stores.is_none() {
+            return Err(StoreError::Unavailable(
+                "this blob store has no ranged read".into(),
+            ));
+        }
+        // S3 answers a ranged GET with a first byte past the end by 416, and a range of zero bytes is not a range.
+        assert!(max_bytes >= 1, "a ranged GET needs at least one byte");
+        let blobs = self.blobs.lock().unwrap();
+        let Some(bytes) = blobs.get(key) else {
+            return Ok(None);
+        };
+        let take = usize::try_from(max_bytes)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        let digest = hex(bytes);
+        Ok(Some(ObjectPrefix {
+            bytes: bytes[..take].to_vec(),
+            size: bytes.len() as u64,
+            etag: Some(format!("\"{}\"", &digest[..32])),
+            version_id: Some(format!("v-{}", &digest[..16])),
+            last_modified: Some("2026-10-15T13:10:00Z".to_string()),
+        }))
+    }
 }
 
 impl Execution for &Fake {
@@ -299,9 +574,22 @@ impl Execution for &Fake {
         }
         Ok(self.deployment.clone())
     }
+    /// Recorded in the stores' list of stops.
+    async fn stop(&self, name: &str, cause: &str) -> Result<(), StoreError> {
+        let Some(s) = &self.stores else {
+            return Err(StoreError::Unavailable(
+                "this execution client cannot stop a run".into(),
+            ));
+        };
+        s.stops
+            .lock()
+            .unwrap()
+            .push((name.to_string(), cause.to_string()));
+        Ok(())
+    }
 }
 
-fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
+pub(crate) fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
     Deps {
         store: f,
         blobs: f,
@@ -662,7 +950,7 @@ fn add_artifact(f: &Fake, a: ArtifactItem) {
         .insert((a.run_id.clone(), a.artifact_id.clone()), a);
 }
 
-async fn started_run(f: &Fake, key: &str) -> String {
+pub(crate) async fn started_run(f: &Fake, key: &str) -> String {
     let (_, v) = start(f, key).await;
     v["runId"].as_str().unwrap().to_string()
 }
@@ -1455,9 +1743,9 @@ async fn a_store_that_keeps_no_ledger_answers_the_message_reads_and_withdrawals_
 
 /// One request of the walk. `route` is the route of the handler's `match` it exercises, spelled `METHOD /path` with `{id}`, `{art}` and `{message}` for
 /// the path variables; `label` also says the query or the body when they matter.
-struct WalkRow {
-    route: &'static str,
-    label: &'static str,
+pub(crate) struct WalkRow {
+    pub(crate) route: &'static str,
+    pub(crate) label: &'static str,
     method: &'static str,
     path: String,
     headers: Vec<(&'static str, &'static str)>,
@@ -1465,7 +1753,7 @@ struct WalkRow {
     body: String,
 }
 
-fn walk_rows(id: &str, art: &str, msg: &str) -> Vec<WalkRow> {
+pub(crate) fn walk_rows(id: &str, art: &str, msg: &str) -> Vec<WalkRow> {
     let row = |route: &'static str,
                label: &'static str,
                method: &'static str,
@@ -1671,7 +1959,7 @@ fn route_arms(source: &str) -> Vec<String> {
 }
 
 /// Routes that name no run and read nothing of anyone's: they have no ownership to walk.
-const NOT_RUN_SCOPED: [(&str, &str); 9] = [
+const NOT_RUN_SCOPED: [(&str, &str); 10] = [
     (
         "GET /v1/direct/models",
         "the model list is the same for every caller",
@@ -1702,6 +1990,10 @@ const NOT_RUN_SCOPED: [(&str, &str); 9] = [
     ),
     ("POST /v1/runs/index", "it fills the caller's own run index"),
     (
+        "GET /v1/tags/synonyms",
+        "it names no run: it reads the caller's own synonym items, and tests/i569_tag_synonyms_routes.rs holds that another caller's are never read",
+    ),
+    (
         "POST /v1/prompt-help",
         "it names no run: it reads the prompt of its body and reads and writes no item and no object",
     ),
@@ -1716,7 +2008,11 @@ fn routes_without_a_row(source: &str, rows: &[WalkRow]) -> Vec<String> {
         .collect()
 }
 
-async fn walk_send(d: &Deps<&Fake, &Fake, &Fake>, caller: &str, r: &WalkRow) -> (u16, String) {
+pub(crate) async fn walk_send(
+    d: &Deps<&Fake, &Fake, &Fake>,
+    caller: &str,
+    r: &WalkRow,
+) -> (u16, String) {
     let (out, _logs) = handle_logged(
         req(
             r.method,
@@ -1733,7 +2029,7 @@ async fn walk_send(d: &Deps<&Fake, &Fake, &Fake>, caller: &str, r: &WalkRow) -> 
 }
 
 /// The short word a person would read from an answer: the error `code`, the first tag edit status, or the number of runs in a list.
-fn walk_word(status: u16, body: &str) -> String {
+pub(crate) fn walk_word(status: u16, body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     if let Some(c) = v.get("code").and_then(Value::as_str) {
         return format!("{status} {c}");
@@ -2110,5 +2406,29 @@ async fn dnew_r45bfixfixfix_the_default_take_back_is_unavailable() {
     assert!(
         matches!(&e, StoreError::Unavailable(m) if m.contains("cannot take a control back")),
         "{e:?}"
+    );
+}
+
+/// Issue 569, review of the coverage: a store that holds no tag synonyms (the `Store` default) answers `GET /v1/tags/synonyms` with 503 and
+/// the retry words; the store's reason goes to the log only.
+#[tokio::test]
+async fn d569qfix_a_store_without_tag_synonyms_answers_503() {
+    let f = Fake::default();
+    let (out, logs) = control_api::handler::handle_logged(
+        req("GET", "/v1/tags/synonyms", Some(ME), &[], &[], ""),
+        &deps(&f),
+    )
+    .await;
+    assert_eq!(out.status, 503, "{}", out.body);
+    assert!(
+        out.body.contains("the harness is unavailable; retry"),
+        "{}",
+        out.body
+    );
+    assert!(!out.body.contains("holds no tag synonyms"), "{}", out.body);
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("this store holds no tag synonyms")),
+        "{logs:?}"
     );
 }

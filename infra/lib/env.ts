@@ -34,7 +34,7 @@ const setting: VariableRule = { emptyIsUnset: true, selector: false, earlier: tr
 const selector: VariableRule = { emptyIsUnset: true, selector: true, earlier: true };
 const deployInput: VariableRule = { emptyIsUnset: true, selector: false, earlier: false };
 
-/** Every variable the app reads, by the part after the prefix. lib/entry.ts reads twenty-six, lib/config.ts seven, lib/repo-names.ts one, lib/stacks/network.ts one. */
+/** Every variable the app reads, by the part after the prefix. lib/entry.ts reads twenty-nine, lib/config.ts seven, lib/repo-names.ts one, lib/stacks/network.ts one, lib/owner.ts one. */
 export const VARIABLES: Readonly<Record<string, VariableRule>> = {
   // Where the app builds: the account, the accounts file and the owner tag.
   AWS_PROFILE: selector,
@@ -66,6 +66,8 @@ export const VARIABLES: Readonly<Record<string, VariableRule>> = {
   DELIVERY_WORKFLOW_FILES: setting,
   // Issue 1413: the seconds a push-pr call of the repo-gateway may pause for a throttled push or CreatePullRequest (lib/config.ts `resolveStageSettings`).
   DELIVERY_THROTTLE_WAIT_S: setting,
+  // Issue 1340: what a delivery after a secret repair does with the run's commits, keep or flatten (lib/config.ts `resolveStageSettings`).
+  SECRET_REPAIR_HISTORY: setting,
   PR_CHECK_MINUTES: setting,
   PR_CHECK_COMPUTE: setting,
   INSTANCES_TYPES: setting,
@@ -87,6 +89,8 @@ export const VARIABLES: Readonly<Record<string, VariableRule>> = {
   RUNTIME_PLATFORM: setting,
   // Issue 1418: the V2 resource configuration of the microVM worker runtime (lib/config.ts `resolveRuntimeSize`); a settings record keeps it.
   RUNTIME_SIZE: setting,
+  // Issue 1049: the EFS work tree of a test stage (lib/config.ts `resolveWorkTreeEfs`); a settings record keeps it.
+  WORK_TREE_EFS: setting,
 };
 
 /** What a read answers: the value (absent when no name is set) and the name of the variable that answered (the current name when none is set). */

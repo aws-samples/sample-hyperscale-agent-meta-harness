@@ -37,7 +37,7 @@ const TOP: &str = "/mnt/workspace/run1/direct/repo";
 const PROMPT: &str = "Add percent_change with tests";
 
 #[derive(Clone, Debug)]
-enum Step {
+pub(crate) enum Step {
     Update(Value),
     Finish,
     /// The prompt's response is a JSON-RPC error with `data`.
@@ -84,13 +84,13 @@ fn permanent() -> Vec<Step> {
     )]
 }
 
-fn done(text: &str) -> Vec<Step> {
+pub(crate) fn done(text: &str) -> Vec<Step> {
     vec![say(text), Step::Finish]
 }
 
 /// How the engine answers `session/set_config_option`.
 #[derive(Clone, Debug, Default)]
-enum Setting {
+pub(crate) enum Setting {
     /// Accept every id and report it back.
     #[default]
     Accept,
@@ -102,13 +102,13 @@ enum Setting {
     Silent,
 }
 
-struct Script {
+pub(crate) struct Script {
     prompts: Vec<Vec<Step>>,
     setting: Setting,
 }
 
 impl Script {
-    fn new(prompts: Vec<Vec<Step>>) -> Self {
+    pub(crate) fn new(prompts: Vec<Vec<Step>>) -> Self {
         Self {
             prompts,
             setting: Setting::Accept,
@@ -231,7 +231,7 @@ fn route(id: &str) -> Route {
 }
 
 /// Opus us (the user's), Opus global, Sonnet global, Sol us.
-fn four() -> Vec<Route> {
+pub(crate) fn four() -> Vec<Route> {
     vec![
         route(OPUS_US),
         route(OPUS_GLOBAL),
@@ -246,7 +246,7 @@ fn without_region_rule(mut f: FailoverPlan) -> FailoverPlan {
     f
 }
 
-fn plan(routes: Vec<Route>) -> PromptPlan {
+pub(crate) fn plan(routes: Vec<Route>) -> PromptPlan {
     PromptPlan {
         cwd: TOP.into(),
         engine: "cline".into(),
@@ -262,14 +262,18 @@ fn plan(routes: Vec<Route>) -> PromptPlan {
     }
 }
 
-struct Run {
-    end: DriverEnd,
+pub(crate) struct Run {
+    pub(crate) end: DriverEnd,
     wire: Wire,
     prompts: Prompts,
     rec: Arc<EventRecorder>,
 }
 
-async fn drive(script: Script, plan: PromptPlan, controls: Option<Arc<TurnControls>>) -> Run {
+pub(crate) async fn drive(
+    script: Script,
+    plan: PromptPlan,
+    controls: Option<Arc<TurnControls>>,
+) -> Run {
     drive_with(script, plan, controls, Hooks::none()).await
 }
 
@@ -306,7 +310,7 @@ fn minutes_in(notice: &Value) -> u64 {
         .unwrap_or_else(|| panic!("no minutes in {text:?}"))
 }
 
-fn events_of(run: &Run, kind: &str) -> Vec<Value> {
+pub(crate) fn events_of(run: &Run, kind: &str) -> Vec<Value> {
     run.rec
         .drain()
         .into_iter()
@@ -583,7 +587,7 @@ async fn a_run_with_no_routes_after_the_model_retries_and_stops_as_in_the_first_
 // ---- every route down: wait, probe, begin again ----------------------------------------------------------------------------------
 
 /// Every submission on every route fails once; the preferred route answers on the second pass.
-fn all_fail_then(n_fail: usize, then: &str) -> Script {
+pub(crate) fn all_fail_then(n_fail: usize, then: &str) -> Script {
     let mut p = Vec::new();
     for _ in 0..n_fail {
         p.extend(std::iter::once(transient()));

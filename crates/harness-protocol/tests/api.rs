@@ -337,6 +337,7 @@ fn pending_controls_are_tagged() {
                 decision: ApprovalDecision::Deny,
             },
         ],
+        reminted: Default::default(),
     };
     let v = serde_json::to_value(&resp).unwrap();
     assert_eq!(

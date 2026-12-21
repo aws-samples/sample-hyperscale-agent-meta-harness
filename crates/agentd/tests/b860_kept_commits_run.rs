@@ -11,7 +11,7 @@
 //! - a request to end while the keep's git runs stores its copy inside the time a stop has, and one right after a commit starts no keep;
 //! - a worker that is killed inside the keep leaves this look's copy in the bucket, restorable through its record;
 //! - a worker that starts on a kept pack with wrong bytes says once that the pack is gone, and its first copy restores;
-//! - the line of the first reading of the tree names what git's check of a kept pack cost the start of the turn;
+//! - the line of the first reading of the tree names what the check of the checksums of a kept pack cost the start of the turn;
 //! - a look of the timer whose keep had not started when the engine ended its turn has its line once, with `keep=0`, and
 //!   the line of the copy of the end follows it;
 //! - the keep after a burst of commits: a keep follows the first look of the
@@ -51,7 +51,9 @@ mod b860_thin_support;
 mod common;
 mod direct_support;
 
-use b860_kept_support::{alive, git_calls, is_the_keep, keeps_started, names, stand_in_for_git};
+use b860_kept_support::{
+    alive, git_calls, is_the_keep, keeps_started, names, second_process, stand_in_for_git,
+};
 use common::{git, scratch};
 use direct_support::{Direct, Opts, Process, RUN, checkout_of_copy_bytes};
 use harness_protocol::direct::s3 as keys;
@@ -220,8 +222,11 @@ impl Drop for Run {
     /// Ends the stand-in engine of the turn. The drop of the worker ends `agentd serve` with KILL, and a worker that is ended
     /// that way cannot end the engine it started: the engine of these tests waits for the file that lets it speak, and stayed
     /// behind after every test whose worker did not end by itself. Each process found below the worker is ended when the
-    /// process with its number still is the one that was found.
+    /// process with its number still is the one that was found. Issue 1461: the drop also releases every hold of the stand-in
+    /// for git ([`b860_kept_support::release_every_hold`]), so a test that fails or panics while the stand-in holds a call
+    /// leaves no shell behind.
     fn drop(&mut self) {
+        b860_kept_support::release_every_hold(&self.dir);
         for engine in self.engines.iter().filter(|engine| engine_runs(engine)) {
             let _ = std::process::Command::new("kill")
                 .args(["-s", "KILL", &engine.pid.to_string()])
@@ -1605,7 +1610,7 @@ async fn b860_kept_a_worker_that_starts_on_a_pack_with_wrong_bytes_says_so_once(
     wait_for(LONG, || !not_adopted_lines(&run.log()).is_empty()).await;
     let said = not_adopted_lines(&run.log());
     assert!(
-        said.len() == 1 && said[0].contains("git's check"),
+        said.len() == 1 && said[0].contains("did not pass the check of its checksums"),
         "TRIGGER PRESENT: the worker's log has {} lines for the kept pack that was not adopted, where it has one; log:\n{}",
         said.len(),
         run.log()
@@ -1647,7 +1652,7 @@ async fn b860_kept_a_worker_that_starts_on_a_pack_with_wrong_bytes_says_so_once(
     );
 }
 
-/// Ruling 23 (e) of the lead: what git's check of a kept pack costs the start of a turn is in the worker's log, in the line of
+/// Ruling 23 (e) of the lead: what the check of a kept pack costs the start of a turn is in the worker's log, in the line of
 /// the first reading of the tree: the size of the pack and the time the check took. Here the pack is whole: it is adopted, and
 /// no line says that it was not.
 #[tokio::test(flavor = "multi_thread")]
@@ -1665,7 +1670,7 @@ async fn b860_kept_the_line_of_the_first_reading_names_the_check_of_a_kept_pack(
         .collect();
     assert_eq!(first.len(), 1, "one line of the first reading; log:\n{log}");
     let words: Vec<&str> = first[0]
-        .split_once("git's check of the kept pack of ")
+        .split_once("the check of the kept pack of ")
         .map(|(_, rest)| rest.split_whitespace().collect())
         .unwrap_or_default();
     let (bytes, ms) = match words.as_slice() {
@@ -1677,7 +1682,7 @@ async fn b860_kept_the_line_of_the_first_reading_names_the_check_of_a_kept_pack(
     assert_eq!(
         (bytes, ms.is_some()),
         (Some(planted.load(Ordering::SeqCst)), true),
-        "TRIGGER PRESENT: the line of the first reading does not name the size of the kept pack and the time git's check of it \
+        "TRIGGER PRESENT: the line of the first reading does not name the size of the kept pack and the time the check of it \
          took: {}",
         first[0]
     );
@@ -5342,5 +5347,537 @@ async fn b904_the_end_of_a_tool_call_starts_no_read_of_the_engines_head() {
         looks(&calls[first..]),
         reads(&calls[first..]),
         outside.len()
+    );
+}
+
+//
+// The turns of these tests have the product's default timer, 15 s (`DEFAULT_SNAPSHOT_EVERY_S`), and the retry tick at the same
+// time. The stand-in holds the `git add` of one look of the timer (`add-hold`), and the test lets it go only after
+// `DEFAULT_SNAPSHOT_EVERY_S` seconds have passed since it saw `add-running`, which the stand-in wrote before. So the git work of
+// that look outlasts the timer by construction, and each test reads from the look's own line that it did (TRIGGER PRESENT). The
+// spacing then holds the next look for five periods of the timer, and the keep that is due after the slow look starts in the wait
+// for the floor and the spacing (crates/agentd/AGENTS.md, the paragraph "When: a keep is due").
+
+/// Issue 947: the timer of the copies of these turns, in milliseconds: the product's default.
+fn i947_every_ms() -> u64 {
+    u64::from(harness_protocol::direct::DEFAULT_SNAPSHOT_EVERY_S) * 1000
+}
+
+impl Run {
+    /// Issue 947: a turn with the product's default timer, whose tick that tries a refused copy again is the timer's.
+    async fn i947_start(label: &str) -> Self {
+        let every = i947_every_ms();
+        Self::start(
+            label,
+            every,
+            vec![("AGENTD_DIRECT_SNAPSHOT_RETRY_MS", every.to_string())],
+        )
+        .await
+    }
+
+    /// Issue 947: waits for the look whose `git add` the stand-in holds and lets it go `DEFAULT_SNAPSHOT_EVERY_S` seconds after
+    /// the test saw `add-running`: the git work of that look outlasts the timer. `content` is what that look finds in `file`; the
+    /// answer is the index of the copy it stored.
+    async fn a_look_held_past_the_timer(&self, from: usize, file: &str, content: &str) -> usize {
+        assert!(
+            wait_for(LONG, || self.dir.join("add-running").exists()).await,
+            "TRIGGER PRESENT is not shown: no look read the tree; log:\n{}",
+            self.log()
+        );
+        tokio::time::sleep(Duration::from_secs(u64::from(
+            harness_protocol::direct::DEFAULT_SNAPSHOT_EVERY_S,
+        )))
+        .await;
+        self.let_the_add_go();
+        self.wait_copy(from, file, content, LONG)
+            .await
+            .unwrap_or_else(|| {
+                panic!(
+                    "the look whose `git add` was held stores its copy; log:\n{}",
+                    self.log()
+                )
+            })
+    }
+}
+
+/// Issue 947: what the line of the look that `run` held past the timer shows, for the copy with index `index`. The look was the
+/// timer's, found the engine's head as `engine` says, and its tree step (the step the stand-in held) took longer than the timer.
+/// The keep that followed ran to its end and names its milliseconds and the bytes of the pack, and a pack stands in
+/// `snapshot.git/kept/pack`. Then root invariant 9: the test writes a file and asks the worker to end, and a copy stored after
+/// the write holds it.
+async fn i947_the_keep_started_and_the_end_holds_the_work(
+    mut run: Run,
+    index: usize,
+    engine: &str,
+) {
+    let line = run.line_when_stored(index).await;
+    assert_eq!(
+        field(&line, "by"),
+        Some("timer"),
+        "TRIGGER PRESENT is not shown: the held look was not the timer's: {line}"
+    );
+    let tree = ms_of(&line, "tree");
+    assert!(
+        tree > i947_every_ms(),
+        "TRIGGER PRESENT is not shown: the tree step of the held look took {tree} ms, no more than the timer's {} ms: {line}",
+        i947_every_ms()
+    );
+    println!(
+        "TRIGGER PRESENT: a look of the timer of {} ms whose tree step took {tree} ms (git work {} ms): {line}",
+        i947_every_ms(),
+        git_ms(&line)
+    );
+    assert_eq!(field(&line, "engine"), Some(engine), "{line}");
+    assert!(
+        keep_ran(&line) && names_a_kept_pack(&line),
+        "the keep that is due after a look that outlasted the 15 s timer starts and runs to its end: the line names its \
+         milliseconds and the bytes of the pack (not 0, ended or missed): {line}"
+    );
+    let pack = run.private().join("kept/pack");
+    assert!(
+        names(&pack).iter().any(|n| n.ends_with(".pack")),
+        "a pack stands in snapshot.git/kept/pack: {:?}",
+        names(&pack)
+    );
+    let last = "written after the slow look and its keep, right before the request to end\n";
+    let from = run.bundles().len();
+    run.write("a.txt", last);
+    run.d.process.as_ref().unwrap().signal("TERM");
+    let exit = exit_of(&mut run, LONG).await;
+    assert_eq!(
+        exit,
+        Some(Some(143)),
+        "the worker ends as the signal asks; log:\n{}",
+        run.log()
+    );
+    assert!(
+        (from..run.bundles().len()).any(|i| run.file_of(i, "a.txt").as_deref() == Some(last)),
+        "the copy that the request to end asked for holds the work written after the slow look; log:\n{}",
+        run.log()
+    );
+}
+
+/// Issue 947 (point 2): a keep due by the rule of the second look starts after a look that outlasts the 15 s timer. The engine
+/// commits; the look of the timer that first finds the new head stores no copy (the bucket refuses it), so that no keep at once
+/// follows it, whatever the machine does. The look of the tick that tries the copy again finds the same head, the second look of
+/// it, and the stand-in holds its `git add` past the timer ([`Run::a_look_held_past_the_timer`]). That look's line names the keep
+/// that followed it: its milliseconds and the bytes of the pack. The copy of the end holds the work written after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn i947_a_keep_due_by_the_second_look_starts_after_a_look_that_outlasts_the_15_s_timer() {
+    let run = Run::i947_start("i947-second").await;
+    run.behind_a_look("a.txt").await;
+    run.commit(1);
+    let from = run.bundles().len();
+    let content = "found by the second look of the head\n";
+    run.first_look_of_a_head_stores_nothing("a.txt", content)
+        .await;
+    run.hold_the_add();
+    let index = run.a_look_held_past_the_timer(from, "a.txt", content).await;
+    i947_the_keep_started_and_the_end_holds_the_work(run, index, "same").await;
+}
+
+/// Issue 947 (point 2): a keep at once starts after a look on a new head that outlasts the 15 s timer. The engine makes a burst
+/// of commits right behind a look, and the stand-in holds the `git add` of the first look of the timer after it past the timer
+/// ([`Run::a_look_held_past_the_timer`]). That look found a moved head and left the timer, so a keep follows it at once; its line
+/// names the keep's milliseconds and the bytes of the pack. The copy of the end holds the work written after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn i947_a_keep_at_once_starts_after_a_look_on_a_new_head_that_outlasts_the_15_s_timer() {
+    let run = Run::i947_start("i947-at-once").await;
+    run.behind_a_look("a.txt").await;
+    run.burst(1, 5);
+    run.hold_the_add();
+    let from = run.bundles().len();
+    let content = "found by the first look after the burst\n";
+    run.write("a.txt", content);
+    let index = run.a_look_held_past_the_timer(from, "a.txt", content).await;
+    i947_the_keep_started_and_the_end_holds_the_work(run, index, "moved").await;
+}
+
+/// Issue 1461: the words of the panic a test of issue 1461 makes on purpose while the stand-in holds a git call.
+const I1461_PANIC: &str =
+    "i1461: the test fails on purpose while the stand-in holds the keep's git";
+/// Issue 1461: the line the second process prints before it fails while the stand-in holds its call: the call's process id
+/// and the folder of the stand-in follow it.
+const I1461_HELD_LINE: &str = "i1461-held=";
+
+/// Issue 1461: the words of a caught panic.
+fn i1461_words(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+        .unwrap_or_default()
+}
+
+/// Issue 1461: when the process `pid` started (field 22 of `/proc/<pid>/stat`); `None` when there is none.
+fn i1461_start_of(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(19).map(str::to_string)
+}
+
+/// Issue 1461: whether the process `pid` is gone within `limit`, waited for without a runtime.
+fn i1461_gone_within(pid: u32, limit: Duration) -> bool {
+    let began = Instant::now();
+    while alive(pid) {
+        if began.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// Issue 1461: whether `child` still runs one second after this call. A KILL that was just sent has not ended its process
+/// yet when a check made right after it looks, so a check of "never signalled" waits that long for an end.
+fn i1461_still_runs_a_second_later(child: &mut std::process::Child) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(1) {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// Issue 1461: what a red run of a test of issue 1461 leaves behind is cleared by the test itself, after it has read what it
+/// asserts: the hold file `hold` in `dir` goes, and the held call `pid` that still runs after 5 s is ended with KILL when the
+/// process with its number started when `started` says, or, where the test could not read that (`None`), when it is a call of
+/// this folder's stand-in ([`b860_kept_support::stand_in_started`]); any other process is never signalled.
+fn i1461_clear(dir: &Path, hold: &str, pid: u32, started: Option<&str>) {
+    let _ = std::fs::remove_file(dir.join(hold));
+    if i1461_gone_within(pid, Duration::from_secs(5)) {
+        return;
+    }
+    let stand_in = dir.join("stand-in-git-bin").join("git");
+    let ours = match started {
+        Some(s) => i1461_start_of(pid).as_deref() == Some(s),
+        None => b860_kept_support::stand_in_started(pid, &stand_in).is_some(),
+    };
+    if ours {
+        let _ = std::process::Command::new("kill")
+            .args(["-s", "KILL", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// Issue 1461: a turn that panics while the stand-in holds the keep's git leaves no stand-in shell behind. The drop of the turn
+/// releases every hold of the stand-in: the held call is gone within thirty seconds of the panic, and the hold file with it. Before,
+/// the drop ended only the stand-in engine and the worker, and the shell looped for as long as the machine ran.
+#[test]
+fn i1461_a_turn_that_panics_while_the_keep_is_held_leaves_no_stand_in_git() {
+    let held: std::sync::Mutex<Option<(PathBuf, u32, Option<String>)>> =
+        std::sync::Mutex::new(None);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rt.block_on(async {
+            let run = Run::start("i1461-panic", NO_TICK_MS, Vec::new()).await;
+            run.hold_the_keep();
+            let index = run.to_the_look_a_keep_follows(1, "b.txt").await;
+            let pid = run.the_held_keep(index).await;
+            assert!(
+                alive(pid),
+                "TRIGGER PRESENT is not shown: the held keep's git {pid} had ended before the turn panicked"
+            );
+            *held.lock().unwrap() = Some((run.dir.clone(), pid, i1461_start_of(pid)));
+            panic!("{I1461_PANIC}");
+        });
+    }));
+    let words = caught.err().map(|p| i1461_words(&*p)).unwrap_or_default();
+    let Some((dir, pid, started)) = held.lock().unwrap().clone() else {
+        panic!(
+            "TRIGGER PRESENT is not shown: the turn panicked before the keep's git was held: {words}"
+        );
+    };
+    let ended = i1461_gone_within(pid, Duration::from_secs(30));
+    let hold_left = dir.join("keep-hold").exists();
+    i1461_clear(&dir, "keep-hold", pid, started.as_deref());
+    assert!(
+        words.contains(I1461_PANIC),
+        "the turn panicked with the test's own words: {words}"
+    );
+    assert!(
+        ended,
+        "TRIGGER PRESENT: the stand-in's held keep {pid} still ran 30 s after the turn panicked and was dropped ({})",
+        dir.display()
+    );
+    assert!(
+        !hold_left,
+        "TRIGGER PRESENT: the hold file keep-hold was still there after the turn was dropped ({})",
+        dir.display()
+    );
+}
+
+/// Issue 1461: the stand-in in `dir` is started directly with `args`, its private repository `snapshot.git` of `dir` and no
+/// input or output, while the hold file `hold` is there; the answer is the child once the call wrote its process id into
+/// `running`. The child is the held shell itself.
+fn i1461_held_call(dir: &Path, hold: &str, running: &str, args: &[&str]) -> std::process::Child {
+    let _ = std::fs::remove_file(dir.join(running));
+    std::fs::write(dir.join(hold), "").unwrap();
+    let child = std::process::Command::new(dir.join("stand-in-git-bin").join("git"))
+        .args(args)
+        .env("GIT_DIR", dir.join("snapshot.git"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let began = Instant::now();
+    loop {
+        let written = std::fs::read_to_string(dir.join(running))
+            .ok()
+            .and_then(|t| t.trim().parse::<u32>().ok());
+        if written == Some(child.id()) {
+            break;
+        }
+        assert!(
+            began.elapsed() < LONG,
+            "TRIGGER PRESENT is not shown: the stand-in's `{}` did not hold on {hold} ({running}: {written:?})",
+            args.join(" ")
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+/// Issue 1461: a second process that fails while the stand-in holds one of its calls leaves no stand-in shell behind: the first
+/// process releases every hold of the stand-in once the second has ended, so the held call is gone within thirty seconds.
+/// Before, the first process asserted the second's success and removed nothing, and the held shell was orphaned.
+#[test]
+fn i1461_a_second_process_that_fails_while_it_holds_leaves_no_stand_in_git() {
+    const TEST: &str = "i1461_a_second_process_that_fails_while_it_holds_leaves_no_stand_in_git";
+    match std::panic::catch_unwind(|| second_process(TEST)) {
+        Ok(Some(dir)) => {
+            // The second process fails while its call is held: it never waits for that call, as a test that panics would not.
+            let pid = i1461_held_call(
+                &dir,
+                "keep-hold",
+                "keep-running",
+                &["pack-objects", "--revs"],
+            )
+            .id();
+            println!("{I1461_HELD_LINE}{pid} {}", dir.display());
+            panic!("{I1461_PANIC}");
+        }
+        Ok(None) => panic!("the second process fails on purpose, and the first one saw it pass"),
+        Err(payload) => {
+            let words = i1461_words(&*payload);
+            // The test harness of the second process prints the line after the test's name, on the same line.
+            let Some((pid, dir)) = words.lines().find_map(|line| {
+                let (_, held) = line.split_once(I1461_HELD_LINE)?;
+                let (pid, dir) = held.split_once(' ')?;
+                Some((pid.parse::<u32>().ok()?, PathBuf::from(dir)))
+            }) else {
+                panic!(
+                    "TRIGGER PRESENT is not shown: the second process did not name its held call: {words}"
+                );
+            };
+            let ended = i1461_gone_within(pid, Duration::from_secs(30));
+            i1461_clear(&dir, "keep-hold", pid, None);
+            assert!(
+                words.contains(I1461_PANIC),
+                "the second process failed with the test's own words: {words}"
+            );
+            assert!(
+                ended,
+                "TRIGGER PRESENT: the stand-in's held call {pid} of the second process still ran 30 s after it failed ({})",
+                dir.display()
+            );
+        }
+    }
+}
+
+/// Issue 1461: each hold of the stand-in, the running file its held call writes and the arguments of a call that reaches it.
+const I1461_HOLDS: [(&str, &str, &[&str]); 6] = [
+    ("keep-hold", "keep-running", &["pack-objects", "--revs"]),
+    (
+        "keep-hold-after",
+        "keep-running",
+        &["pack-objects", "--revs"],
+    ),
+    (
+        "filter-hold",
+        "filter-running",
+        &["pack-objects", "--stdin-packs"],
+    ),
+    ("add-hold", "add-running", &["add"]),
+    ("check-hold", "check-running", &["index-pack"]),
+    ("bundle-hold", "bundle-running", &["bundle"]),
+];
+
+/// Issue 1461: the release of every hold of the stand-in ends each held call. For each of the six holds, in a folder of its own,
+/// the stand-in holds a call; once the release has returned, the hold file is gone and the call has ended by itself, as the
+/// removal of its hold lets it, within the release's own bound.
+#[test]
+fn i1461_releasing_every_hold_ends_each_held_call_of_the_stand_in() {
+    use std::os::unix::process::ExitStatusExt;
+    for (hold, running, args) in I1461_HOLDS {
+        let dir = scratch(&format!("i1461-{hold}"));
+        stand_in_for_git(&dir);
+        let mut child = i1461_held_call(&dir, hold, running, args);
+        let pid = child.id();
+        assert!(alive(pid), "the held `{}` of {hold} runs", args.join(" "));
+        b860_kept_support::release_every_hold(&dir);
+        let hold_left = dir.join(hold).exists();
+        let ended = i1461_gone_within(pid, b860_kept_support::RELEASE_WAIT);
+        if !ended {
+            let _ = child.kill();
+        }
+        let status = child.wait().unwrap();
+        assert!(
+            !hold_left,
+            "TRIGGER PRESENT: the hold file {hold} is still there after the release"
+        );
+        assert!(
+            ended,
+            "TRIGGER PRESENT: the held `{}` of {hold} still ran after the release",
+            args.join(" ")
+        );
+        assert_eq!(
+            status.signal(),
+            None,
+            "the held call of {hold} ended by itself once its hold was gone: {status:?}"
+        );
+    }
+}
+
+/// Issue 1461: a held call that cannot see its hold go (it is stopped) is ended by KILL once the release's bound has passed.
+#[test]
+fn i1461_a_held_call_that_outlives_its_hold_is_ended_by_kill() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = scratch("i1461-stopped");
+    stand_in_for_git(&dir);
+    let mut child = i1461_held_call(
+        &dir,
+        "keep-hold",
+        "keep-running",
+        &["pack-objects", "--revs"],
+    );
+    let pid = child.id();
+    let stopped = std::process::Command::new("kill")
+        .args(["-s", "STOP", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(stopped.success(), "the held shell {pid} is stopped");
+    b860_kept_support::release_every_hold(&dir);
+    let hold_left = dir.join("keep-hold").exists();
+    let ended = i1461_gone_within(pid, b860_kept_support::RELEASE_WAIT);
+    if !ended {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    assert!(
+        !hold_left,
+        "TRIGGER PRESENT: the hold file keep-hold is still there after the release"
+    );
+    assert!(
+        ended,
+        "TRIGGER PRESENT: the stopped held call {pid} still ran after the release"
+    );
+    assert_eq!(
+        status.signal(),
+        Some(9),
+        "the stopped held call was ended by KILL: {status:?}"
+    );
+}
+
+/// Issue 1461: a running file that names a process the stand-in of the folder did not start never gets that process signalled:
+/// the test's own process, a process that runs another program, and a process that has ended. The hold file goes all the same.
+#[test]
+fn i1461_a_running_file_that_names_another_process_is_never_signalled() {
+    let dir = scratch("i1461-other");
+    stand_in_for_git(&dir);
+    std::fs::write(dir.join("keep-hold"), "").unwrap();
+    std::fs::write(
+        dir.join("keep-running"),
+        format!("{}\n", std::process::id()),
+    )
+    .unwrap();
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::fs::write(dir.join("add-running"), format!("{}\n", other.id())).unwrap();
+    let mut ended = std::process::Command::new("true").spawn().unwrap();
+    let ended_pid = ended.id();
+    ended.wait().unwrap();
+    std::fs::write(dir.join("check-running"), format!("{ended_pid}\n")).unwrap();
+    std::fs::write(dir.join("bundle-running"), "not a number\n").unwrap();
+    b860_kept_support::release_every_hold(&dir);
+    let other_runs = i1461_still_runs_a_second_later(&mut other);
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(
+        alive(std::process::id()),
+        "the test's own process still runs"
+    );
+    assert!(
+        other_runs,
+        "TRIGGER PRESENT: the release signalled a process the stand-in did not start"
+    );
+    assert!(
+        !dir.join("keep-hold").exists(),
+        "TRIGGER PRESENT: the hold file keep-hold is still there after the release"
+    );
+}
+
+/// Issue 1461: the tests' own clean-up after a red run ([`i1461_clear`]) never signals a process that this folder's stand-in did
+/// not start, also where it was given no start time: a number named by a second process that has ended may by then be another
+/// process's.
+#[test]
+fn i1461_the_tests_own_clean_up_never_signals_another_process() {
+    let dir = scratch("i1461-clear-other");
+    stand_in_for_git(&dir);
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    i1461_clear(&dir, "keep-hold", other.id(), None);
+    let other_runs = i1461_still_runs_a_second_later(&mut other);
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(
+        other_runs,
+        "TRIGGER PRESENT: the tests' own clean-up signalled a process the stand-in did not start"
+    );
+}
+
+/// Issue 1461: every hold of the stand-in for git is one that [`b860_kept_support::release_every_hold`] knows, with the running
+/// file its held call writes: a hold that the stand-in gains later and the release does not know would leave its shell behind.
+#[test]
+fn i1461_every_hold_of_the_stand_in_is_one_the_release_knows() {
+    let dir = scratch("i1461-holds");
+    let script = std::fs::read_to_string(stand_in_for_git(&dir).join("git")).unwrap();
+    let at = format!("'{}/", dir.display());
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut running = None;
+    for line in script.lines().map(str::trim) {
+        let named = line
+            .split_once(&at)
+            .and_then(|(_, rest)| rest.split_once('\''));
+        if line.starts_with("echo $$ > ") {
+            running = named.map(|(name, _)| name.to_string());
+        } else if line.starts_with("while [ -e ") {
+            let hold = named.map(|(name, _)| name.to_string()).unwrap_or_default();
+            found.push((hold, running.take().unwrap_or_default()));
+        }
+    }
+    found.sort();
+    let mut known: Vec<(String, String)> = b860_kept_support::HOLDS
+        .iter()
+        .map(|(hold, running)| ((*hold).to_string(), (*running).to_string()))
+        .collect();
+    known.sort();
+    assert_eq!(found.len(), 6, "the stand-in's holds: {found:?}");
+    assert_eq!(
+        found, known,
+        "TRIGGER PRESENT: the holds of the stand-in and the holds the release knows differ"
     );
 }

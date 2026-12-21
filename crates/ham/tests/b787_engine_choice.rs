@@ -47,6 +47,7 @@ fn composer() -> App {
             ..DirectSettings::default()
         },
     );
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(app.screen(), Screen::Composer);
     app
@@ -167,6 +168,7 @@ fn b787_default_engine_of_the_file_is_where_the_box_opens_and_is_not_sent_by_the
         },
     );
     app.set_default_engine(Some("opencode"));
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     let text = screen_of(&app, 120, 40);
     assert!(
@@ -183,6 +185,7 @@ fn b787_default_engine_of_the_file_is_where_the_box_opens_and_is_not_sent_by_the
     // A word that is no engine falls back to the default engine on the screen; the start refuses it with the layer named.
     let mut app = App::new_direct("n".into(), None, DirectSettings::default());
     app.set_default_engine(Some("nonesuch"));
+    crate::formfx::form_layout(&mut app);
     press(&mut app, KeyCode::Char('n'));
     assert!(screen_of(&app, 120, 40).contains("(•) Cline"));
 }
@@ -198,6 +201,7 @@ fn b787_slash_engine_chooses_the_engine_for_the_runs_of_the_session_and_the_comp
             && text.contains("your choice for this session"),
         "{text}"
     );
+    crate::formfx::form_layout(&mut app);
     chat_support::send(&mut app, &mut clock, "/new");
     assert_eq!(app.screen(), Screen::Composer);
     let text = chat_support::screen(&app);
@@ -226,6 +230,7 @@ fn b787_slash_engine_with_a_word_that_is_no_choice_changes_nothing_and_says_why(
         text.contains("not available in this release") || text.contains("pi"),
         "{text}"
     );
+    crate::formfx::form_layout(&mut app);
     chat_support::send(&mut app, &mut clock, "/new");
     assert!(chat_support::screen(&app).contains("(•) Cline"));
 }

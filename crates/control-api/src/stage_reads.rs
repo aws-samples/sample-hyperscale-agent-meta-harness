@@ -423,6 +423,10 @@ impl<E: Execution> Execution for StageReads<E> {
         self.inner.help_prompt(prompt).await
     }
 
+    async fn request_tag_synonyms(&self, run_ids: &[String]) -> Result<bool, StoreError> {
+        self.inner.request_tag_synonyms(run_ids).await
+    }
+
     async fn start_hold(&self, name: &str, input: &Value) -> Result<(), StoreError> {
         self.inner.start_hold(name, input).await
     }
