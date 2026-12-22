@@ -52,7 +52,7 @@ const HEAD_B: &str = "3333333333333333333333333333333333333333";
 // ---- the scripted engine ------------------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
-enum Step {
+pub(crate) enum Step {
     Update(Value),
     Finish(&'static str, Option<Value>),
     ErrorWith(i64, &'static str),
@@ -62,13 +62,13 @@ enum Step {
     Die,
 }
 
-fn chunk(text: &str) -> Step {
+pub(crate) fn chunk(text: &str) -> Step {
     Step::Update(
         json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
     )
 }
 
-fn end_turn(text: &str) -> Vec<Step> {
+pub(crate) fn end_turn(text: &str) -> Vec<Step> {
     vec![chunk(text), Step::Finish("end_turn", None)]
 }
 
@@ -76,7 +76,7 @@ fn frame(v: Value) -> String {
     format!("{v}\n")
 }
 
-type Received = Arc<Mutex<Vec<Value>>>;
+pub(crate) type Received = Arc<Mutex<Vec<Value>>>;
 
 /// One engine process with one session; `prompts[n]` is what the n-th `session/prompt` is answered with.
 fn spawn_engine(prompts: Vec<Vec<Step>>) -> (DuplexStream, DuplexStream, Received) {
@@ -156,7 +156,7 @@ fn spawn_engine(prompts: Vec<Vec<Step>>) -> (DuplexStream, DuplexStream, Receive
 // ---- the doubles of the work tree and git -------------------------------------------------------------------------------------
 
 /// The changed files the tree reports, one entry per call; the last repeats. `paths` are listed as far as the limit asked for.
-struct Tree {
+pub(crate) struct Tree {
     totals: Mutex<VecDeque<Option<u32>>>,
     last: Mutex<Option<u32>>,
     paths: Vec<String>,
@@ -306,23 +306,23 @@ impl DirectHook for LateMessage {
 
 // ---- running the driver ------------------------------------------------------------------------------------------------------
 
-struct Setup {
-    prompts: Vec<Vec<Step>>,
-    totals: Vec<Option<u32>>,
-    paths: Vec<&'static str>,
-    review: Option<ReviewOptions>,
-    stage_on: bool,
-    guard: Duration,
-    timeout_s: u64,
-    silence_s: u64,
-    heads: Vec<Option<&'static str>>,
-    fingerprints: Vec<&'static str>,
-    hooks: Vec<Arc<dyn DirectHook>>,
-    cancel: Option<watch::Receiver<bool>>,
+pub(crate) struct Setup {
+    pub(crate) prompts: Vec<Vec<Step>>,
+    pub(crate) totals: Vec<Option<u32>>,
+    pub(crate) paths: Vec<&'static str>,
+    pub(crate) review: Option<ReviewOptions>,
+    pub(crate) stage_on: bool,
+    pub(crate) guard: Duration,
+    pub(crate) timeout_s: u64,
+    pub(crate) silence_s: u64,
+    pub(crate) heads: Vec<Option<&'static str>>,
+    pub(crate) fingerprints: Vec<&'static str>,
+    pub(crate) hooks: Vec<Arc<dyn DirectHook>>,
+    pub(crate) cancel: Option<watch::Receiver<bool>>,
 }
 
 impl Setup {
-    fn new(prompts: Vec<Vec<Step>>) -> Self {
+    pub(crate) fn new(prompts: Vec<Vec<Step>>) -> Self {
         Self {
             prompts,
             totals: vec![Some(3)],
@@ -340,11 +340,11 @@ impl Setup {
     }
 }
 
-struct Ran {
-    end: DriverEnd,
-    received: Received,
-    events: Vec<Value>,
-    tree: Arc<Tree>,
+pub(crate) struct Ran {
+    pub(crate) end: DriverEnd,
+    pub(crate) received: Received,
+    pub(crate) events: Vec<Value>,
+    pub(crate) tree: Arc<Tree>,
 }
 
 fn plan(timeout_s: u64, silence_s: u64, cancel: Option<watch::Receiver<bool>>) -> PromptPlan {
@@ -381,7 +381,7 @@ fn kind_of(e: &Envelope) -> Option<Value> {
     value.get("kind").is_some().then(|| value.clone())
 }
 
-async fn run(s: Setup) -> Ran {
+pub(crate) async fn run(s: Setup) -> Ran {
     let (r, w, received) = spawn_engine(s.prompts);
     let (_keep_cancel, cancel_rx) = match s.cancel {
         Some(rx) => (None, rx),
@@ -458,7 +458,7 @@ async fn run(s: Setup) -> Ran {
 }
 
 /// The texts of the `session/prompt` requests the engine received, in order.
-fn prompts_sent(r: &Received) -> Vec<String> {
+pub(crate) fn prompts_sent(r: &Received) -> Vec<String> {
     r.lock()
         .unwrap()
         .iter()
@@ -472,14 +472,14 @@ fn prompts_sent(r: &Received) -> Vec<String> {
         .collect()
 }
 
-fn review_events(events: &[Value]) -> Vec<&Value> {
+pub(crate) fn review_events(events: &[Value]) -> Vec<&Value> {
     events
         .iter()
         .filter(|v| v["kind"] == "review-round")
         .collect()
 }
 
-fn label(end: &DriverEnd, files: u32) -> DirectOutcome {
+pub(crate) fn label(end: &DriverEnd, files: u32) -> DirectOutcome {
     refine(
         classify(&end.raw),
         TreeFacts {
@@ -876,7 +876,7 @@ async fn a_guard_of_the_request_replaces_the_stage_guard() {
 
 /// The work-tree fingerprints of a round that changed no file (issue 1378): the head moved, the tree did not, so a failed round puts the turn
 /// before it back.
-const UNCHANGED: [&str; 2] = ["a\nt1", "b\nt1"];
+pub(crate) const UNCHANGED: [&str; 2] = ["a\nt1", "b\nt1"];
 
 async fn failed_round(second: Vec<Step>) -> Ran {
     let mut s = Setup::new(vec![end_turn("Added percent_change."), second]);

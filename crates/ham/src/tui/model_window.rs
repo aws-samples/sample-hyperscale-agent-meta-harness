@@ -17,7 +17,7 @@ const TITLE_KEYS: &str = "(↑↓ picks for this run, d saves it as your default
 /// `total` is the number of models, `picked` the position of the model the screen is on, `height` the height of the screen's area and
 /// `backend_rows` the rows of the Backend box (3 with two backends or more, else 0). The count is the height less [`KEPT_ROWS`] and the
 /// Backend box, at least one row and at most the whole list. It reads the height only, so the list does not move when a message appears
-/// under it: at 24 rows it is 6, and from 26 rows up eight models all show. The window keeps the picked row near its middle and stops at
+/// under it: at 24 rows it is 6, and from 27 rows up nine models all show. The window keeps the picked row near its middle and stops at
 /// both ends of the list, so the picked row always shows. A terminal shorter than the kept rows shows the picked row alone; an empty
 /// list has no rows.
 pub fn model_window(total: usize, picked: usize, height: u16, backend_rows: u16) -> (usize, usize) {

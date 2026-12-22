@@ -16,13 +16,13 @@ use axum::routing::post;
 use common::{CANARY_TOKEN, creds};
 use std::sync::{Arc, Mutex};
 
-const HOST: &str = "hamh-live-800000000022.d.codeartifact.us-west-2.amazonaws.com";
+const HOST: &str = "hamh-live-111122223333.d.codeartifact.us-west-2.amazonaws.com";
 const TOKEN: &str = "eyJ2ZXIiOjF9.tok-1_x";
 
 fn ix(endpoint: Option<String>) -> PackagesIndex {
     PackagesIndex {
         domain: "hamh-live".into(),
-        owner: "800000000022".into(),
+        owner: "111122223333".into(),
         repository: "packages".into(),
         api_endpoint: endpoint,
     }
@@ -42,7 +42,7 @@ fn the_index_comes_from_the_environment_or_is_off() {
     assert_eq!(Config::from_vars(vars(&[])).packages, None);
     let c = Config::from_vars(vars(&[
         ("AGENTD_PACKAGES_DOMAIN", "hamh-live"),
-        ("AGENTD_PACKAGES_OWNER", "800000000022"),
+        ("AGENTD_PACKAGES_OWNER", "111122223333"),
     ]));
     assert_eq!(c.packages, Some(ix(None)));
     // A domain without its owner is off, never half-configured.
@@ -70,13 +70,13 @@ fn urls_follow_the_codeartifact_api() {
     assert_eq!(
         token_url(&ix(None), "us-west-2", 1200),
         "https://codeartifact.us-west-2.amazonaws.com/v1/authorization-token\
-         ?domain=hamh-live&domain-owner=800000000022&duration=1200"
+         ?domain=hamh-live&domain-owner=111122223333&duration=1200"
     );
     assert_eq!(repository_host(&ix(None), "us-west-2"), HOST);
     assert_eq!(
         token_url(&ix(Some("http://127.0.0.1:9".into())), "us-west-2", 900),
         "http://127.0.0.1:9/v1/authorization-token\
-         ?domain=hamh-live&domain-owner=800000000022&duration=900"
+         ?domain=hamh-live&domain-owner=111122223333&duration=900"
     );
 }
 
@@ -154,7 +154,7 @@ async fn the_token_is_minted_with_the_callers_credentials() {
     let (query, headers) = &g.calls[0];
     assert_eq!(
         query.as_deref(),
-        Some("domain=hamh-live&domain-owner=800000000022&duration=1200")
+        Some("domain=hamh-live&domain-owner=111122223333&duration=1200")
     );
     assert!(
         header(headers, "authorization").contains("/us-west-2/codeartifact/aws4_request"),
@@ -167,7 +167,7 @@ async fn the_token_is_minted_with_the_callers_credentials() {
 async fn a_denied_mint_names_the_reason() {
     let (url, _) = server((
         StatusCode::FORBIDDEN,
-        "{\"message\":\"User: arn:aws:sts::800000000022:assumed-role/hamh-live-dispatcher/x is not authorized to perform: codeartifact:GetAuthorizationToken\"}",
+        "{\"message\":\"User: arn:aws:sts::111122223333:assumed-role/hamh-live-dispatcher/x is not authorized to perform: codeartifact:GetAuthorizationToken\"}",
     ))
     .await;
     let e = mint_token(

@@ -364,9 +364,11 @@ async fn i1263b_one_backend_prints_the_decisions_of_before() {
     assert_eq!(j.code, 0, "{}", said(&j));
     let expected: harness_protocol::decisions::DecisionsResponse =
         serde_json::from_value(work_decisions()).unwrap();
-    assert_eq!(
-        j.out,
-        format!("{}\n", serde_json::to_string(&expected).unwrap())
+    // Issue 1485: the JSON output is compared as a parsed value, as member order is no part of its contract.
+    crate::support::assert_same_json_doc(
+        &j.out,
+        &format!("{}\n", serde_json::to_string(&expected).unwrap()),
+        "ham decisions --json",
     );
 }
 

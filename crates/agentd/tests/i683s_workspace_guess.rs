@@ -147,10 +147,22 @@ async fn report_of_plan(
         cargo_config: None,
         tmp: None,
     };
+    report_in_env(&env, s, started, root, steps, notes).await
+}
+
+/// [`report_of_plan`] with the steps' environment given (a stage's launcher, review of issue 1484).
+async fn report_in_env(
+    env: &RunEnv,
+    s: &Settings,
+    started: Instant,
+    root: &Path,
+    steps: &[PlannedStep],
+    notes: &PlanNotes,
+) -> (TestReport, Vec<ReportProgress>) {
     let rec = EventRecorder::new("R1", "direct");
     let progress = Progress::new(rec.clone());
     let (done, status, reason) =
-        run_planned(&env, steps, notes, root, s, started, &progress, &[], &[]).await;
+        run_planned(env, steps, notes, root, s, started, &progress, &[], &[]).await;
     let running = rec
         .drain()
         .iter()
@@ -235,6 +247,257 @@ async fn i683s_a_guessed_cargo_test_of_a_workspace_is_listed_as_not_run_and_neve
         "{:?}",
         s.plan_note()
     );
+}
+
+/// Issue 1473: the default report of the two-member workspace lists the guess as not run, and the note of the summary, which EVIDENCE.md
+/// prints, says that the command would run the whole workspace and was not started, never that it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1473_the_note_of_the_left_out_guess_says_it_would_run_and_was_not_started() {
+    let root = workspace("i1473-default", &[]);
+    let (programs, marker) = bin("i1473-default");
+    let (r, _) = report_of("i1473-default", &root, programs, &settings(&[])).await;
+    assert!(!marker.exists(), "the guess was started: {r:?}");
+    assert_left_out(&r, 0);
+    let s = r.summary();
+    assert_eq!(s.sentence(), format!("NOT RUN: `cargo test` ({REASON})."));
+    let note = s.plan_note().unwrap_or_default();
+    assert!(note.contains("would run"), "{note}");
+    assert!(note.contains("2 members"), "{note}");
+    assert!(note.contains("but it was not started"), "{note}");
+    assert!(!note.contains("It runs"), "{note}");
+}
+
+/// Issue 1473: with the stage switch on, the guess runs, and its note still says that it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1473_with_the_stage_switch_on_the_note_still_says_it_runs() {
+    let root = workspace("i1473-on", &[]);
+    let (programs, marker) = bin("i1473-on");
+    let vars = [("AGENTD_REPORT_GUESS_WORKSPACE", "on")];
+    let (r, _) = report_of("i1473-on", &root, programs, &settings(&vars)).await;
+    assert!(marker.exists(), "the guess was not started: {r:?}");
+    let s = r.summary();
+    let note = s.plan_note().unwrap_or_default();
+    assert!(
+        note.contains("It runs the tests of the whole workspace, 2 members."),
+        "{note}"
+    );
+    assert!(!note.contains("would run"), "{note}");
+    assert!(!note.contains("not started"), "{note}");
+}
+
+/// A folder whose `cargo` the kernel cannot start: one line, `#!` and the absolute path of a file that is not there, so the step runner starts
+/// it directly (it has an interpreter line) and the start fails with "No such file or directory" (issue 1484). No shell reads it.
+fn unstartable_bin(label: &str) -> PathBuf {
+    let dir = common::scratch(&format!("{label}-bin"));
+    let missing = dir.join("no-such-interpreter");
+    assert!(!missing.exists());
+    let p = dir.join("cargo");
+    std::fs::write(&p, format!("#!{}\n", missing.display())).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+
+/// Issue 1484: with the stage switch on, a guessed workspace `cargo test` whose process cannot be started is listed as not run with the reason
+/// "the command could not be started: <cause>", no limit, no exit code and no time, and the note says it would run and was not started.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1484_a_guessed_workspace_test_that_cannot_be_started_is_not_run() {
+    let root = workspace("i1484-guess", &[]);
+    let programs = unstartable_bin("i1484-guess");
+    let vars = [("AGENTD_REPORT_GUESS_WORKSPACE", "on")];
+    let (r, running) = report_of("i1484-guess", &root, programs.clone(), &settings(&vars)).await;
+    // The screen heard that the command starts before the start failed; that event stays (issue 1484 leaves it as it is).
+    assert_eq!(running.len(), 1, "{running:?}");
+    assert_eq!(
+        running[0].command.as_deref(),
+        Some("cargo test"),
+        "{running:?}"
+    );
+    let cause = std::io::Error::from_raw_os_error(2).to_string();
+    let reason = format!("the command could not be started: {cause}");
+    assert_eq!(r.status, TestReportStatus::Ran, "{r:?}");
+    assert_eq!(r.reason, None, "{r:?}");
+    assert_eq!(r.steps.len(), 1, "{r:?}");
+    let step = &r.steps[0];
+    assert_eq!(step.command, "cargo test", "{r:?}");
+    assert!(step.is_not_run(), "{r:?}");
+    assert!(!step.timed_out, "{r:?}");
+    assert_eq!(step.not_run_reason(), Some(reason.as_str()), "{r:?}");
+    assert!(
+        reason.starts_with("the command could not be started: "),
+        "{reason}"
+    );
+    assert!(reason.chars().count() <= 120, "{reason}");
+    assert_eq!(step.limit_s, None, "{r:?}");
+    assert_eq!(step.exit_code, None, "{r:?}");
+    assert_eq!(step.counts, None, "{r:?}");
+    assert_eq!(step.duration_ms, 0, "{r:?}");
+    assert_eq!(step.counts_from.as_deref(), Some("not run"), "{r:?}");
+    assert_eq!(step.plan_note_members(), Some(2), "{r:?}");
+    assert!(
+        !step
+            .output_tail
+            .contains(programs.to_string_lossy().as_ref()),
+        "{r:?}"
+    );
+    let s = r.summary();
+    assert_eq!(s.status, TestReportStatus::Ran, "{s:?}");
+    assert_eq!(s.failed_command, None, "{s:?}");
+    assert_eq!(s.claim(), None, "{s:?}");
+    assert_eq!(s.sentence(), format!("NOT RUN: `cargo test` ({reason})."));
+    let note = s.plan_note().unwrap_or_default();
+    assert_eq!(
+        note,
+        "The repository names no test command, so the harness chose `cargo test` from the manifest (Cargo.toml). \
+         It would run the tests of the whole workspace, 2 members, but it was not started. \
+         A `.ham/test-command` file in the repository names a narrower command.",
+        "{note}"
+    );
+    assert!(
+        note.contains(
+            "It would run the tests of the whole workspace, 2 members, but it was not started."
+        ),
+        "{note}"
+    );
+    assert!(!note.contains("It runs"), "{note}");
+}
+
+/// The steps' environment of a stage (review of issue 1484): the stand-ins of `bin` on the search path behind a launcher. With `sandbox` the
+/// launcher is a stand-in for agentd's sandbox launcher (it installs no filter and no domain); without it a test user (this process's own ids, so no real switch) and a stand-in `setpriv`
+/// first on the search path. Each stand-in executes the program and, when that exec fails, prints the real launcher's line and exits with its
+/// code (122 for the sandbox launcher; 127 for setpriv when the program was not found). Python programs; no network.
+fn stage_env(label: &str, bin: PathBuf, sandbox: bool) -> Option<RunEnv> {
+    use std::os::unix::fs::MetadataExt;
+    let Some(python) = ["/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3"]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    else {
+        common::not_run(Err(
+            "no python3 in /usr/bin, /bin or /usr/local/bin".to_string()
+        ));
+        return None;
+    };
+    let launchers = common::scratch(&format!("{label}-launchers"));
+    let write = |name: &str, body: String| {
+        let p = launchers.join(name);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    let work = common::scratch(&format!("{label}-work"));
+    let mut env = RunEnv {
+        sandbox: None,
+        work: work.clone(),
+        run_as: None,
+        path: vec![bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
+        engine_env: BTreeMap::new(),
+        engine_home: None,
+        cargo_config: None,
+        tmp: None,
+    };
+    if sandbox {
+        let launcher = write(
+            "launcher",
+            format!(
+                "#!{}\nimport os, sys\nprogram = sys.argv[5]\ntry:\n    os.execv(program, sys.argv[5:])\nexcept OSError as e:\n    \
+                 sys.stderr.write('{}%s: %s (os error %d)\\n' % (program, os.strerror(e.errno), e.errno))\n    \
+                 sys.exit(122)\n",
+                python.display(),
+                // The launcher's line (`agentd::sandbox::NOT_STARTED_PREFIX`), written out so the test builds on a tree without it; split as in
+                // `direct_report_command.rs`.
+                concat!("agentd sandbox", "-exec: could not start ")
+            ),
+        );
+        env.sandbox = Some(agentd::sandbox::Sandbox {
+            launcher,
+            policy: std::sync::Arc::new(agentd::sandbox::Policy::for_config(
+                &agentd::config::Config::from_vars(|_| None),
+                None,
+            )),
+            identity_helper: None,
+        });
+    } else {
+        write(
+            "setpriv",
+            format!(
+                "#!{}\nimport errno, os, sys\nargs = sys.argv[sys.argv.index('--') + 1:]\ntry:\n    os.execvp(args[0], args)\nexcept OSError as e:\n    \
+                 sys.stderr.write('setpriv: failed to execute %s: %s\\n' % (args[0], os.strerror(e.errno)))\n    \
+                 sys.exit(127 if e.errno == errno.ENOENT else 126)\n",
+                python.display()
+            ),
+        );
+        env.path.insert(0, launchers.clone());
+        let me = std::fs::metadata(&work).unwrap();
+        env.run_as = Some((me.uid(), me.gid()));
+    }
+    Some(env)
+}
+
+/// Review of issue 1484, finding 1: on a stage the guessed workspace `cargo test` starts behind a launcher, which starts; the program it cannot
+/// start fails inside it. Behind the sandbox launcher and behind setpriv the step reads NOT RUN with the same words as a start agentd itself could
+/// not make, has no limit, and the plan note says it would run and was not started.
+#[tokio::test(flavor = "multi_thread")]
+async fn d1484fix_a_guessed_workspace_test_its_launcher_could_not_start_is_not_run() {
+    for sandbox in [true, false] {
+        let label = format!(
+            "d1484fix-guess-{}",
+            if sandbox { "sandbox" } else { "setpriv" }
+        );
+        let root = workspace(&label, &[]);
+        let programs = unstartable_bin(&label);
+        let Some(env) = stage_env(&label, programs.clone(), sandbox) else {
+            return;
+        };
+        let vars = [("AGENTD_REPORT_GUESS_WORKSPACE", "on")];
+        let (Plan::Steps(steps), notes) = plan_with_notes(&root) else {
+            panic!("no steps");
+        };
+        let (r, _) = report_in_env(
+            &env,
+            &settings(&vars),
+            Instant::now(),
+            &root,
+            &steps,
+            &notes,
+        )
+        .await;
+        let reason = format!(
+            "the command could not be started: {}",
+            std::io::Error::from_raw_os_error(2)
+        );
+        assert_eq!(r.status, TestReportStatus::Ran, "{sandbox}: {r:?}");
+        assert_eq!(r.steps.len(), 1, "{sandbox}: {r:?}");
+        let step = &r.steps[0];
+        assert_eq!(step.command, "cargo test", "{r:?}");
+        assert!(step.is_not_run(), "{sandbox}: {r:?}");
+        assert_eq!(
+            step.not_run_reason(),
+            Some(reason.as_str()),
+            "{sandbox}: {r:?}"
+        );
+        assert_eq!(step.limit_s, None, "{sandbox}: {r:?}");
+        assert_eq!(step.exit_code, None, "{sandbox}: {r:?}");
+        assert_eq!(step.counts, None, "{sandbox}: {r:?}");
+        assert_eq!(step.duration_ms, 0, "{sandbox}: {r:?}");
+        assert!(
+            !step
+                .output_tail
+                .contains(programs.to_string_lossy().as_ref()),
+            "{sandbox}: {r:?}"
+        );
+        let s = r.summary();
+        assert_eq!(s.failed_command, None, "{sandbox}: {s:?}");
+        assert!(!s.all_exit_zero, "{sandbox}: {s:?}");
+        assert_eq!(s.sentence(), format!("NOT RUN: `cargo test` ({reason})."));
+        let note = s.plan_note().unwrap_or_default();
+        assert!(
+            note.contains(
+                "It would run the tests of the whole workspace, 2 members, but it was not started."
+            ),
+            "{sandbox}: {note}"
+        );
+        assert!(!note.contains("It runs"), "{sandbox}: {note}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

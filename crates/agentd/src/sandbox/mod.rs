@@ -19,8 +19,8 @@ pub use identity::{
 };
 pub use ipc::SysvIpc;
 pub use launch::{
-    Execer, FdSource, ProcFds, REFUSED_EXIT, RealExecer, SandboxError, main_sandbox_exec,
-    parse_args, run, run_with,
+    Execer, FdSource, NOT_STARTED_EXIT, NOT_STARTED_PREFIX, ProcFds, REFUSED_EXIT, RealExecer,
+    SandboxError, exec_cause, main_sandbox_exec, not_started_line, parse_args, run, run_with,
 };
 pub use mode::{
     ENV_VAR, Mode, Setting, note_process_mode, ownership_changes_allowed, set_non_dumpable,

@@ -237,9 +237,11 @@ pub const REVIEW_SKIP_NO_TIME: &str = "no_time";
 /// stop), so no prompt follows that answer, the review prompt included.
 pub const REVIEW_SKIP_STOP_MESSAGE: &str = "stop_message";
 
-/// `DirectReview.result` of a round whose turn ended with a message from Cline.
+/// `DirectReview.result` of a round whose turn ended with a final message from Cline: `end_turn` with text the engine wrote after the
+/// round's last tool call (issue 1489).
 pub const REVIEW_COMPLETED: &str = "completed";
-/// `DirectReview.result` of a round whose turn ended any other way: the run keeps the outcome the turn before the round had.
+/// `DirectReview.result` of a round whose turn ended any other way (no message, an error, a stop, or words only before its last tool call):
+/// the run keeps the outcome the turn before the round had, unless the round changed files (issue 1378).
 pub const REVIEW_FAILED: &str = "failed";
 /// `DirectReview.result` of a round the user's cancel ended: the run ends as the user's stop.
 pub const REVIEW_CANCELLED: &str = "cancelled";
@@ -532,8 +534,10 @@ impl DirectReview {
                 ));
             }
             Some(REVIEW_FAILED) => {
+                // Issue 1489: the round did not end with a final message (none, an error, or words only before its last tool call), so the
+                // turn before it was put back: its message is the run's last message, and the round's own words stay in the conversation.
                 s.push_str(&format!(
-                    " The round ended without a message from {name}, so the outcome of the run is the one the turn before it had."
+                    " The round did not end with a final message from {name}, so the outcome of the run is the one the turn before it had, and the run's last message is {name}'s message from before the round; {name}'s words in the round are kept in the run's conversation."
                 ));
             }
             Some(REVIEW_CANCELLED) => s.push_str(" You cancelled the run during the round."),

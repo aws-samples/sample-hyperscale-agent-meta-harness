@@ -550,19 +550,22 @@ async fn i1406_a_bundle_refused_on_the_root_volume_goes_through_the_checkouts_mo
 #[test]
 fn i1406_only_a_refusal_of_the_storage_leaves_the_root_volume() {
     use agentd::direct::end_files::refused_by_storage;
+    // Issue 1428: an I/O error of the device (EIO) is a refusal of the storage too; agentd's own write of an end file then takes
+    // issue 1406's ways around the root volume.
     for errno in [
         libc::ENOSPC,
         libc::EDQUOT,
         libc::EROFS,
         libc::EACCES,
         libc::EPERM,
+        libc::EIO,
     ] {
         assert!(
             refused_by_storage(&std::io::Error::from_raw_os_error(errno)),
             "{errno}"
         );
     }
-    for errno in [libc::EISDIR, libc::ENOTDIR, libc::ENOENT, libc::EIO] {
+    for errno in [libc::EISDIR, libc::ENOTDIR, libc::ENOENT] {
         assert!(
             !refused_by_storage(&std::io::Error::from_raw_os_error(errno)),
             "{errno}"

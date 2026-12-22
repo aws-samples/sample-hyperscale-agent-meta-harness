@@ -316,12 +316,31 @@ impl Git {
         remote: &Remote,
         args: &[&str],
     ) -> Result<String, DeliveryError> {
+        self.run_remote_with(call, dir, remote, args, None).await
+    }
+
+    /// [`Self::run_remote`] with `input` on git's standard input on each try (issue 1479: `fetch --stdin`); `None` reads none.
+    async fn run_remote_with(
+        &self,
+        call: &str,
+        dir: &Path,
+        remote: &Remote,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<String, DeliveryError> {
         let policy = &self.tries;
         let first = operation_start().unwrap_or_else(|| (policy.clock)());
         let mut tries = 0u32;
         loop {
             tries += 1;
-            let (res, busy, started) = match self.output(dir, Some(remote), args, &[]).await {
+            let out = match input {
+                None => self.output(dir, Some(remote), args, &[]).await,
+                Some(bytes) => {
+                    self.output_with_input_of(dir, Some(remote), args, bytes.to_vec())
+                        .await
+                }
+            };
+            let (res, busy, started) = match out {
                 // git did not start: no answer to try again, but a call tried before still writes its line.
                 Err(e) => (Err(e), false, false),
                 Ok(out) if out.status.success() => {
@@ -409,6 +428,55 @@ impl Git {
         self.run_remote("fetch", repo, remote, &args)
             .await
             .map(|_| ())
+    }
+
+    /// Issue 1479: [`Self::fetch`] of a list of refspecs of any length: `git fetch --stdin` with the same flags and credential, the refspecs one
+    /// line each on standard input in the order given and a line break after the last, so no list meets the kernel's limit on a command line.
+    /// git reads them as it reads arguments (`--stdin` and `--no-write-fetch-head` both need git 2.29). The output is read while the input is
+    /// written, and a busy endpoint is tried again as every remote call is.
+    pub async fn fetch_stdin(
+        &self,
+        repo: &Path,
+        remote: &Remote,
+        refspecs: &[&str],
+    ) -> Result<(), DeliveryError> {
+        let mut input = String::with_capacity(refspecs.iter().map(|r| r.len() + 1).sum());
+        for r in refspecs {
+            input.push_str(r);
+            input.push('\n');
+        }
+        let args = [
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--stdin",
+            remote.url.as_str(),
+        ];
+        self.run_remote_with("fetch", repo, remote, &args, Some(input.as_bytes()))
+            .await
+            .map(|_| ())
+    }
+
+    /// Issue 1479: every branch a remote advertises, as full refs (`git ls-remote --heads <remote>`, one call, the whole answer read). A
+    /// caller looks a branch up by its exact full ref.
+    pub async fn ls_remote_heads(
+        &self,
+        repo: &Path,
+        remote: &Remote,
+    ) -> Result<std::collections::BTreeSet<String>, DeliveryError> {
+        let out = self
+            .run_remote(
+                "ls-remote",
+                repo,
+                remote,
+                &["ls-remote", "--heads", remote.url.as_str()],
+            )
+            .await?;
+        Ok(out
+            .lines()
+            .filter_map(|l| l.split_once('\t').map(|(_, r)| r.to_string()))
+            .collect())
     }
 
     /// The object id a remote advertises for exactly `name`.
@@ -915,8 +983,19 @@ impl Git {
         args: &[&str],
         input: Vec<u8>,
     ) -> Result<std::process::Output, DeliveryError> {
+        self.output_with_input_of(dir, None, args, input).await
+    }
+
+    /// [`Self::output_with_input`] of a call that may reach `remote` with its credential.
+    async fn output_with_input_of(
+        &self,
+        dir: &Path,
+        remote: Option<&Remote>,
+        args: &[&str],
+        input: Vec<u8>,
+    ) -> Result<std::process::Output, DeliveryError> {
         use tokio::io::AsyncWriteExt;
-        let mut c = self.command(dir, None);
+        let mut c = self.command(dir, remote);
         c.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

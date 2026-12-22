@@ -574,7 +574,7 @@ async fn doctor_prints_one_line_per_check_and_lists_the_allowlist() {
     assert_eq!(lines.len(), 8, "{out}");
     assert_eq!(
         lines[0],
-        format!("PASS identity {} account 800000000022", support::ME)
+        format!("PASS identity {} account 111122223333", support::ME)
     );
     assert_eq!(lines[1], format!("PASS api {} answered", fake.endpoint));
     // The versions of the two ends: the stand-in answers with this build's version, as the backend does.
@@ -587,8 +587,8 @@ async fn doctor_prints_one_line_per_check_and_lists_the_allowlist() {
     );
     // The age of the newest smoke record is shown and is never a warning without `--catalog-max-age`, however old the compiled-in list is.
     assert!(
-        // 15: eight Cline rows and seven OpenCode rows; the two Codex rows of issue 1332 are not counted while Codex is not available.
-        lines[3].starts_with("PASS catalog 15 selectable rows, newest smoke "),
+        // 17: nine Cline rows and eight OpenCode rows; the two Codex rows of issue 1332 are not counted while Codex is not available.
+        lines[3].starts_with("PASS catalog 17 selectable rows, newest smoke "),
         "{out}"
     );
     assert_eq!(
@@ -596,8 +596,8 @@ async fn doctor_prints_one_line_per_check_and_lists_the_allowlist() {
         [
             "PASS git-host cc: iam (repo-gateway role credentials; no git secret) | gh: not supported | gl: not supported",
             "PASS allowlist 2 entries",
-            "  cc:hamh-e2e-foo added by arn:aws:sts::800000000022:assumed-role/Admin/testuser at 2026-09-27T03:00:00Z",
-            "  gh:amzn/app added by arn:aws:sts::800000000022:assumed-role/Admin/testuser at 2026-09-27T03:00:00Z",
+            "  cc:hamh-e2e-foo added by arn:aws:sts::111122223333:assumed-role/Admin/exampleuser at 2026-09-27T03:00:00Z",
+            "  gh:amzn/app added by arn:aws:sts::111122223333:assumed-role/Admin/exampleuser at 2026-09-27T03:00:00Z",
         ]
     );
     let o = ham(&h, &["--json", "doctor"]).await;
@@ -631,6 +631,21 @@ async fn doctor_prints_one_line_per_check_and_lists_the_allowlist() {
 }
 
 /// The `catalog` line of a `ham doctor` run and the age it states (the number before ` h old)`).
+/// Issue 1407 part C8: the shared support's caller is the stand-in identity, so `ham doctor` names the stand-in account and alias
+/// (the export's forms), never a maintainer's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1407fix_doctor_names_the_stand_in_identity_and_account() {
+    let fake = direct_fake(false).await;
+    let h = home(&fake, "doctor-stand-in");
+    let o = ham(&h, &["doctor"]).await;
+    let out = text(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{out}{}", text(&o.stderr));
+    assert_eq!(
+        out.lines().next().unwrap(),
+        "PASS identity arn:aws:sts::111122223333:assumed-role/Admin/exampleuser account 111122223333"
+    );
+}
+
 fn catalog_line(out: &str) -> (String, f64) {
     let line = out
         .lines()

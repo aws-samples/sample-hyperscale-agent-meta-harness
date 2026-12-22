@@ -1613,6 +1613,14 @@ impl App {
             .and_then(|d| d.summary.status_reason.clone())
     }
 
+    /// Issue 1470: the count of files `ham` uploaded for the run `run_id`, as its summary stores it (`uploads`), for the goal-loop card.
+    fn detail_uploads(&self, run_id: &str) -> Option<u32> {
+        self.detail
+            .as_ref()
+            .filter(|d| d.summary.run_id == run_id)
+            .and_then(|d| d.summary.uploads)
+    }
+
     fn scroll_chat(&mut self, action: ScrollAction) -> Vec<Effect> {
         self.chat.get_mut().scroll(action);
         self.hist_scrolled()
@@ -1661,7 +1669,10 @@ impl App {
         let events: Vec<_> = state.accepted().cloned().collect();
         self.session_throttled = ham_core::limits::throttle_of(&events);
         let reason = self.detail_reason(&v.run_id);
-        let v = v.with_status_reason(reason.as_deref());
+        let uploads = self.detail_uploads(&v.run_id);
+        let v = v
+            .with_status_reason(reason.as_deref())
+            .with_uploads(uploads);
         self.agent_rows = rows(&v);
         self.list = Vec::with_capacity(self.agent_rows.len() + 2);
         let mut i = 0;
@@ -6357,10 +6368,14 @@ impl App {
                     && self.focused_run() == Some(d.summary.run_id.as_str())
                 {
                     self.detail = Some(*d);
-                    // Issue 1151: the view on screen takes the reason the detail brings.
+                    // Issue 1151: the view on screen takes the reason the detail brings. Issue 1470: and its count of uploaded files.
                     if let Some(v) = self.cached.take() {
                         let reason = self.detail_reason(&v.run_id);
-                        self.cached = Some(v.with_status_reason(reason.as_deref()));
+                        let uploads = self.detail_uploads(&v.run_id);
+                        self.cached = Some(
+                            v.with_status_reason(reason.as_deref())
+                                .with_uploads(uploads),
+                        );
                     }
                     // The prompt comes from the detail.
                     self.rebuild_chat();

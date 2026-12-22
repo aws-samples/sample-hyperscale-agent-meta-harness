@@ -448,6 +448,21 @@ export const I478_ACKNOWLEDGEMENTS: readonly I478Ack[] = [
     reason: "Statements ReadE2eRepositories, PushHarnessBranches and PullRequests let repo-gateway read a run's repository, push the run's branch and open its pull request; the push is bound to refs/heads/harness/* by codecommit:References. The pattern is the stage's repository-name rule (lib/repo-names.ts, default `hamh-e2e-*`); the entry with the earlier repository prefix covers the repositories a stage made before the rename (lib/stacks/delivery.ts `grantedRepositoryNames`).",
   },
   {
+    id: "AwsSolutions-SF1",
+    path: "hamh-direct-delivery/PrCheckMachine",
+    reason: "Open: the pull request check machine (issue 1471) logs no events to CloudWatch Logs; X-Ray tracing is on, the execution history of a Standard machine stays readable in Step Functions, repo-gateway writes one JSON line per pr-check answer after a failed build, and the build writes its own CodeBuild log.",
+  },
+  {
+    id: "AwsSolutions-IAM5[Resource::*]",
+    path: "hamh-direct-delivery/PrCheckStartRole",
+    reason: "Statement Tracing: the X-Ray actions it allows (PutTraceSegments, PutTelemetryRecords and, for a state machine, the sampling reads) take no resource ARN, so IAM accepts only `*`; they write this principal's own trace data and read nothing else.",
+  },
+  {
+    id: "AwsSolutions-IAM5[Resource::arn:aws:lambda:<region>:<account>:function:hamh-direct-repo-gateway:*]",
+    path: "hamh-direct-delivery/PrCheckStartRole",
+    reason: "Statement PlanThroughRepoGateway allows lambda:InvokeFunction on the repo-gateway function and its qualified ARNs (`:*` is a version or alias of that one function), because Step Functions invokes a qualified ARN when a task names one.",
+  },
+  {
     id: "AwsSolutions-IAM5[Resource::arn:aws:codecommit:<region>:<account>:hamh-e2e-*]",
     path: "hamh-direct-delivery/RepoGatewayRole",
     reason: "Statements ReadE2eRepositories, PushHarnessBranches and PullRequests let repo-gateway read a run's repository, push the run's branch and open its pull request; the push is bound to refs/heads/harness/* by codecommit:References. The pattern is the stage's repository-name rule (lib/repo-names.ts, default `hamh-e2e-*`); the entry with the earlier repository prefix covers the repositories a stage made before the rename (lib/stacks/delivery.ts `grantedRepositoryNames`).",
@@ -466,6 +481,11 @@ export const I478_ACKNOWLEDGEMENTS: readonly I478Ack[] = [
     id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/deliverable/verified.bundle]",
     path: "hamh-direct-delivery/RepoGatewayRole",
     reason: "Statement ReadVerifiedBundle allows s3:GetObject on the one key deliverable/verified.bundle of a run, the bundle repo-gateway pushes. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
+  },
+  {
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/input/fetch-branches.json]",
+    path: "hamh-direct-delivery/RepoGatewayFollowUpPolicy",
+    reason: "Statement ReadFetchBranchList allows s3:GetObject on the one key input/fetch-branches.json of a run, the list of branches that run-session writes for the stage step (issue 1479), so the names stay out of the run machine's state. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
   },
   {
     id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/input/fetch/*.bundle]",
@@ -623,6 +643,11 @@ export const I478_ACKNOWLEDGEMENTS: readonly I478Ack[] = [
     id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/evidence/test-report.json]",
     path: "hamh-direct-orchestration/RunSessionRole",
     reason: "Statement TestReportEvidence allows s3:PutObject and s3:GetObject on the one key evidence/test-report.json of a run. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
+  },
+  {
+    id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/input/fetch-branches.json]",
+    path: "hamh-direct-orchestration/RunSessionRole",
+    reason: "Statement FetchBranchList allows s3:PutObject on the one key input/fetch-branches.json of a run, the list of branches prepare writes for the repo-gateway's stage step (issue 1479), so the names stay out of the run machine's state. The run segment is a wildcard because this one function serves every run of the stage; the rest of the key is one fixed shape.",
   },
   {
     id: "AwsSolutions-IAM5[Resource::arn:aws:s3:::hamh-direct-harness-<account>/runs/*/input/request.json]",

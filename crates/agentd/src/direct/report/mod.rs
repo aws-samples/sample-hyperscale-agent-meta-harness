@@ -41,27 +41,23 @@ pub mod progress;
 pub mod room;
 pub mod run;
 pub mod services;
+pub mod store;
 
 use crate::BoxFuture;
-use crate::direct::TEST_REPORT_OBJECT;
-use crate::direct::classify::{
-    not_replaced_text, scrub_detail, upload_conflict_payload, upload_conflict_text,
+use crate::direct::classify::scrub_detail;
+use crate::direct::hooks::{
+    DirectHook, HookEnv, Limits, Report, Shutdown, StartupCtx, report_ceiling,
 };
-use crate::direct::hooks::{DirectHook, HookEnv, Report, Shutdown, StartupCtx};
-use crate::s3::{PutNew, S3Objects};
 use crate::time::{format_rfc3339, now_unix};
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
     DEADLINE_BETWEEN_REASON, DEADLINE_NOT_STARTED, DEADLINE_REASON, DEFAULT_REPORT_STEP_S,
-    DEFAULT_REPORT_TAIL_BYTES, DirectOutcome, MAX_REPORT_BYTES, MAX_REPORT_STEP_S,
-    MAX_REPORT_TAIL_BYTES, NEEDS_PREFIX, NO_TIME_FOR_CHOICE, OWN_LIMIT_REASON, PLAN_NOTE_COMMAND,
-    REPORT_SKIPPED_NO_TIME, REST_OF_TIME_REASON, STAGE_TIME_BETWEEN_REASON, STAGE_TIME_NOT_STARTED,
-    STOPPED_CHOICE, TestCommandSource, TestReport, TestReportStatus, TestStep, TestStepRole,
-    announces_tests, check_test_command, in_place_line, left_out_line_of, ran_in_line,
-    report_step_s_ok, s3,
+    DEFAULT_REPORT_TAIL_BYTES, DirectOutcome, MAX_REPORT_STEP_S, MAX_REPORT_TAIL_BYTES,
+    NEEDS_PREFIX, NO_TIME_FOR_CHOICE, OWN_LIMIT_REASON, PLAN_NOTE_COMMAND, REPORT_SKIPPED_NO_TIME,
+    REST_OF_TIME_REASON, STAGE_TIME_BETWEEN_REASON, STAGE_TIME_NOT_STARTED, STOPPED_CHOICE,
+    TestCommandSource, TestReport, TestReportStatus, TestStep, TestStepRole, announces_tests,
+    check_test_command, in_place_line, left_out_line_of, ran_in_line, report_step_s_ok,
 };
-use harness_protocol::envelope::EventType;
-use harness_protocol::output_pins::OutputPin;
 use plan::{Install, NotAgain, Plan, PlanNotes, PlannedStep};
 use progress::Progress;
 use run::{RunEnv, SKIPPED_FOR_DISK, checkout, ran_out_of_disk, run_step_scanned_building};
@@ -78,9 +74,6 @@ pub const DEADLINE_MARGIN: Duration = Duration::from_secs(180);
 pub const MIN_BUDGET: Duration = Duration::from_secs(60);
 /// The part of the overall budget kept for the upload of the report: the checkout and the steps end this much before it.
 const UPLOAD_RESERVE: Duration = Duration::from_secs(15);
-/// The report object is written with three tries (the first and two more), whether it is the create-only write or the write over a
-/// foreign object.
-const REPORT_PUT_RETRIES: u32 = 2;
 
 /// The overall time one report may use given `time_left` before the session's deadline (issue 1296; issue 1339: the clock is the session's
 /// prompt deadline, which for the run's last session is the run's own): what is left of the deadline after [`DEADLINE_MARGIN`], or the
@@ -494,6 +487,8 @@ impl DirectHook for ReportHook {
 
     fn on_report<'a>(&'a self, r: &'a Report<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            // Issue 1488: the moment the call began, from which the driver's ceiling for it is counted.
+            let called = Instant::now();
             // Issue 590: a base leg that still runs is stopped first; the end report never waits for it.
             self.stop_base().await;
             let kept = self.startup.lock().ok().and_then(|mut s| s.take());
@@ -504,6 +499,13 @@ impl DirectHook for ReportHook {
                 return;
             }
             let env = r.env;
+            // Issue 1488: when the driver's ceiling for this call ends (`report_ceiling` with the module's ask), counted from the moment the
+            // call began; the report without the outputs is tried only in the time that is left of it.
+            let ends = called.checked_add(report_ceiling(
+                &Limits::default(),
+                self.report_time(),
+                r.time_left,
+            ));
             let Some(budget) = report_budget(&kept.settings, r.time_left) else {
                 // Issue 1339: too little of the session's own time is left for the report, and the run has time for a report session after
                 // this one: no report is stored, and the service makes it in one more session of the run whose only work is the report of
@@ -525,9 +527,9 @@ impl DirectHook for ReportHook {
                     Some(REPORT_SKIPPED_NO_TIME.to_string()),
                 );
                 skipped.started_at = Some(format_rfc3339(now_unix()));
-                let up = upload(env, skipped, r.head_sha).await;
-                if let Some(pin) = up.pin {
-                    r.stored(pin);
+                let up = store::store(env, skipped, r.head_sha, ends).await;
+                if let Some(pin) = up.saved.pin() {
+                    r.stored(pin.clone());
                 }
                 if let Some(object) = up.conflict {
                     r.upload_conflict(object);
@@ -543,27 +545,34 @@ impl DirectHook for ReportHook {
             };
             let progress = Progress::new(env.rec.clone());
             progress.checkout();
-            let report = make_report(
-                &steps_settings,
-                &kept,
+            // Issue 1488: a panic while the report is made becomes a `not_run` report that is stored and said like any other.
+            let report = store::caught(
+                make_report(
+                    &steps_settings,
+                    &kept,
+                    &env.run_id,
+                    r.head_sha,
+                    r.bundle,
+                    &env.agent_data,
+                    &env.cfg.engine_path,
+                    &progress,
+                    TimeEnd::of(&kept.settings, r.time_left),
+                    &env.cfg.data_root,
+                ),
                 &env.run_id,
                 r.head_sha,
-                r.bundle,
-                &env.agent_data,
-                &env.cfg.engine_path,
-                &progress,
-                TimeEnd::of(&kept.settings, r.time_left),
-                &env.cfg.data_root,
             )
             .await;
-            progress.ended(report.status);
-            let up = upload(env, report, r.head_sha).await;
-            if let Some(pin) = up.pin {
-                r.stored(pin);
+            let status = report.status;
+            let up = store::store(env, report, r.head_sha, ends).await;
+            if let Some(pin) = up.saved.pin() {
+                r.stored(pin.clone());
             }
             if let Some(object) = up.conflict {
                 r.upload_conflict(object);
             }
+            // Issue 1488: said after the store, so the words name what the store holds.
+            progress.ended(status, &up.saved);
         })
     }
 }
@@ -1070,7 +1079,8 @@ async fn run_steps_from(
             step.limit_s = Some(limit_s);
         }
         let timed_out = step.timed_out;
-        // A setup that was not run (a missing service) did not fail; one whose command could not be read stops the steps like a failed one.
+        // A setup that was not run (a missing service) did not fail; one whose command could not be read or whose process could not be started
+        // (issue 1484) stops the steps like a failed one.
         let failed_setup = run::setup_stops_the_run(&step).then(|| run::skipped_for_setup(&step));
         let disk_full = ran_out_of_disk(&step);
         done.push(step);
@@ -1280,111 +1290,4 @@ fn not_again_lines(rows: &[NotAgain]) -> Vec<String> {
         ));
     }
     lines
-}
-
-/// Checks the report, writes it under the run's data directory and uploads it. Ordinary failures are log lines. A refused create-only
-/// write returns the end-object name after recording its single conflict event, so the driver makes it the hard final classification.
-async fn upload(env: &HookEnv, report: TestReport, head: &str) -> Uploaded {
-    let mut pin = None;
-    let conflict = upload_into(env, report, head, &mut pin).await;
-    Uploaded { conflict, pin }
-}
-
-/// What [`upload`] did: the conflict it signals to the driver, and the record of the object agentd stored.
-struct Uploaded {
-    conflict: Option<&'static str>,
-    pin: Option<OutputPin>,
-}
-
-async fn upload_into(
-    env: &HookEnv,
-    report: TestReport,
-    head: &str,
-    stored: &mut Option<OutputPin>,
-) -> Option<&'static str> {
-    let mut report = report.bounded();
-    report.reason = report.reason.take().map(|r| redact(&r));
-    if let Err(why) = report.validate(&env.run_id, head) {
-        env.log.line(&format!(
-            "direct report not uploaded: it breaks its own bounds ({why})"
-        ));
-        return None;
-    }
-    let body = match serde_json::to_vec_pretty(&report) {
-        Ok(b) if b.len() <= MAX_REPORT_BYTES => b,
-        _ => {
-            env.log.line("direct report not uploaded: it is too large");
-            return None;
-        }
-    };
-    let file = env.agent_data.join("test-report.json");
-    if let Err(e) = std::fs::write(&file, &body) {
-        env.log.line(&format!("direct report not written: {e}"));
-        return None;
-    }
-    let creds = match env.creds.current().await {
-        Ok(c) => c,
-        Err(e) => {
-            env.log.line(&format!(
-                "direct report not uploaded: no credentials ({})",
-                scrub_detail(&e.to_string())
-            ));
-            return None;
-        }
-    };
-    let objects = S3Objects::new(env.region.clone(), env.s3_endpoint.clone())
-        .with_upload_time(env.cfg.direct.upload_time());
-    let uri = s3::uri(&env.bucket, &s3::test_report_key_t(&env.run_id, env.turn));
-    let pause = env.cfg.direct.upload_retry_pause;
-    // Create-only (`If-None-Match: *`), three tries. A 412 after a try whose answer was lost is checked against the checksum agentd sent:
-    // agentd's own report counts as stored, another object is a conflict (`S3Objects::put_file_new_retrying`).
-    match objects
-        .put_file_new_retrying_receipt(&uri, &creds, &file, REPORT_PUT_RETRIES, pause)
-        .await
-    {
-        Ok((PutNew::Stored, pin)) => {
-            *stored = pin;
-            env.log.line(&format!(
-                "direct report uploaded: status={:?} steps={}",
-                report.status,
-                report.steps.len()
-            ));
-            None
-        }
-        Ok((PutNew::Exists, _)) => {
-            env.log.line(&format!(
-                "direct report not uploaded: {}",
-                upload_conflict_text(TEST_REPORT_OBJECT)
-            ));
-            env.rec.record(
-                EventType::TurnProgress,
-                upload_conflict_payload(TEST_REPORT_OBJECT),
-            );
-            // The conflict is recorded; agentd's own report now replaces the foreign object (the versioned bucket keeps it as an
-            // earlier version), so the report run-session reads is the one agentd made.
-            match objects
-                .put_file_retrying_receipt(&uri, &creds, &file, REPORT_PUT_RETRIES, pause)
-                .await
-            {
-                Ok(pin) => {
-                    *stored = Some(pin);
-                    env.log.line(&format!(
-                        "direct report replaced: agentd's own report was written over the object that was there: status={:?} steps={}",
-                        report.status,
-                        report.steps.len()
-                    ));
-                }
-                Err(e) => env.log.line(&format!(
-                    "direct report not replaced: {}",
-                    not_replaced_text(&e)
-                )),
-            }
-            Some(TEST_REPORT_OBJECT)
-        }
-        Err(e) => {
-            env.log
-                .line(&format!("direct report not uploaded: {}", scrub_detail(&e)));
-            None
-        }
-    }
 }

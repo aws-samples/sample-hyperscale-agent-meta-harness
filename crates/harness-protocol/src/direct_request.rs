@@ -61,7 +61,7 @@ pub fn event_body_bytes(body: &[u8]) -> usize {
 }
 
 /// `n` with a comma between thousands: `6,225,920`.
-fn group(n: usize) -> String {
+pub(crate) fn group(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {

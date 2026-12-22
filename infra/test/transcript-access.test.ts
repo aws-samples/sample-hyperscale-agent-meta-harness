@@ -32,7 +32,9 @@ describe("the finalize-time indexer", () => {
     // Issue 1157: RemoveRunUploads deletes under a run's upload prefix at the run's end, never in the transcript prefix.
     // dnew-r43fix (row R43): SeriesRequestCopy puts the copy of a run's stored request for the next run of a series, the one key
     // runs/*/input/request.json, never in the transcript prefix.
-    expect(writes.map((s) => s.Sid).sort()).toEqual(["Evidence", "RemoveRunUploads", "RiskModelRecord", "SeriesRequestCopy", "SessionNonce", "SetAsideDecision", "SliceRecords", "TestReportEvidence"]);
+    // Issue 1479: FetchBranchList puts a run's fetch-branch list, the one key runs/*/input/fetch-branches.json, never in the transcript prefix.
+    expect(writes.map((s) => s.Sid).sort()).toEqual(["Evidence", "FetchBranchList", "RemoveRunUploads", "RiskModelRecord", "SeriesRequestCopy", "SessionNonce", "SetAsideDecision", "SliceRecords", "TestReportEvidence"]);
+    expect(rs.find((s) => s.Sid === "FetchBranchList")!.Resource).toBe(`${bucket}/runs/*/input/fetch-branches.json`);
     expect(JSON.stringify(rs.find((s) => s.Sid === "RiskModelRecord")!.Resource)).toContain("/evidence/risk-model.json");
     expect(JSON.stringify(rs.find((s) => s.Sid === "RemoveRunUploads")!.Resource)).toContain("/input/upload/*");
     expect(rs.find((s) => s.Sid === "SeriesRequestCopy")!.Resource).toBe(`${bucket}/runs/*/input/request.json`);

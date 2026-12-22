@@ -2,7 +2,7 @@
   "version": "bedrock-us-west-2-2026-10-05",
   "currency": "USD",
   "unit": "1M tokens",
-  "source": "AWS Pricing API GetProducts, region us-west-2; GPT-6.1 Sol, GPT-6 Astra and Claude Sonnet 5.5 (global profile) from the model cards and Price List files named in their rows; GPT-6.2 Sol and GPT-6.2 Astra from their Bedrock model cards and GLM 5.3 from the Amazon Bedrock pricing page, read on 9 December 2026; the Codex rows of GPT-6.2 Sol and GPT-6.2 Astra (issue 1332) from the In-Region rows of the same model cards, read on 13 December 2026; as their rows say. Every model of engine/catalog/models.json has a row.",
+  "source": "AWS Pricing API GetProducts, region us-west-2; GPT-6.1 Sol, GPT-6 Astra and Claude Sonnet 5.5 (global profile) from the model cards and Price List files named in their rows; GPT-6.2 Sol and GPT-6.2 Astra from their Bedrock model cards and GLM 5.3 from the Amazon Bedrock pricing page, read on 9 December 2026; the Codex rows of GPT-6.2 Sol and GPT-6.2 Astra (issue 1332) from the In-Region rows of the same model cards, read on 13 December 2026; Claude Opus 5.6 from the AWS Pricing API GetProducts, region us-west-2, read on 21 December 2026 (issue 1490); as their rows say. Every model of engine/catalog/models.json has a row.",
   "models": [
     {
       "modelId": "us.anthropic.claude-opus-5-5",
@@ -134,6 +134,11 @@
         "output": 66.00,
         "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html, section Pricing, table Standard - Commercial Regions, long context (more than 272K input tokens), row In-Region (bedrock-mantle); the request billed whole at these rates when its input exceeds 272,000 tokens; read on 13 December 2026"
       }
+    },
+    {
+      "modelId": "us.anthropic.claude-opus-5-6",
+      "input": 4.40, "cacheWrite": 5.50, "cacheRead": 0.22, "output": 22.00,
+      "source": "AmazonBedrockFoundationModels, Claude Opus 5.6 (Amazon Bedrock Edition), USW2-MP:USW2_*_tokens_standard-Units; cacheWrite is the 5-minute TTL"
     }
   ]
 }

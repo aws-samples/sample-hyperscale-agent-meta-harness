@@ -109,6 +109,10 @@ pub struct FinalCard {
     /// (`StoredChat::answered_tokens`), on the run screen only (line mode reads no stored conversation). `None` where neither is
     /// known; the card then has no `Outside` row.
     pub outside_prompts: Option<u64>,
+    /// Issue 1475: the blocks of the last lines of each failed step's output, printed directly under the `Tests` line, already clean for a
+    /// screen. `ham pull` and `ham watch` fill it from the report (`ui.failed_output_lines`); empty by default, and the terminal app leaves it
+    /// empty.
+    pub failed_output: Vec<String>,
 }
 
 /// The `Session` row of the card: which session the run ended in and how often it continued in a new one.
@@ -388,6 +392,9 @@ pub const LINK_LABEL: &str = "Link      ";
 /// The label of the card's test report line (`FinalCard::tests`).
 pub const TESTS_LABEL: &str = "Tests     ";
 
+/// The label of the card's row for the files a brake's stop found changed.
+pub const FILES_LABEL: &str = "Files     ";
+
 /// The label of the card's row for the tokens outside the answered prompts (`FinalCard.outside_prompts`).
 pub const OUTSIDE_LABEL: &str = "Outside   ";
 
@@ -567,6 +574,19 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
             let detail = failover::tidy(d, |id| ended_text(id, chosen));
             lines.push(format!("Detail    {detail}"));
         }
+        // Issue 686: the files the run had changed when the harness's brake stopped it, so a stop for no progress in a stretch never reads
+        // as an empty run.
+        if let Some(n) = v
+            .goal_brake
+            .as_ref()
+            .and_then(|b| b.files_changed)
+            .filter(|n| *n >= 1)
+        {
+            lines.push(format!(
+                "{FILES_LABEL}{}",
+                crate::goal_card::files_at_stop(n)
+            ));
+        }
         // What the run said about its session's storage, from its notice events: every session, however the run ended.
         lines.extend(storage_rows(v));
     } else if let Some(waited) = card.label_missing_after {
@@ -661,6 +681,7 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
     }
     if let Some(t) = card.tests.as_deref().filter(|t| !t.trim().is_empty()) {
         lines.push(format!("{TESTS_LABEL}{t}"));
+        lines.extend(card.failed_output.iter().cloned());
     }
     if let Some(f) = card.flow.as_deref().filter(|f| !f.trim().is_empty()) {
         lines.push(format!("{FLOW_LABEL}{f}"));
@@ -682,19 +703,33 @@ pub fn storage_rows(v: &RunView) -> Vec<String> {
     crate::storage_notice::card_rows(&v.storage, &v.run_id)
 }
 
+/// Issue 1466: the hold `v` shows: its `held` while the run has not ended by its own events (a view whose events say `blocked`, `cleared`
+/// or `complete` never shows one). The status line, the `Next:` line and the JSON view of `ham watch` read it.
+pub fn held_shown(v: &RunView) -> Option<&crate::held::HeldView> {
+    v.held.as_ref().filter(|_| !v.has_ended())
+}
+
 /// One line per run for the watch loop and the dashboard header: no gate counts (a direct run has none), and the harness's label
 /// last, once it has said how Cline ended.
 pub fn status_line(v: &RunView) -> String {
+    // Issue 1466: a run the stage holds reads `active (held)`, also before an event gave its status, and ends with what it waits for.
+    let held = held_shown(v);
     // While the clean-checkout test report runs, the stored phase (still `green`) is not what the run is doing.
-    let phase = if v.report_running() {
+    let phase = if held.is_some() {
+        crate::held::HELD_PHASE.to_string()
+    } else if v.report_running() {
         crate::report_progress::PHASE_WORDS.to_string()
     } else {
         phase_listed_for(v.status, v.phase, v.status_reason.as_deref())
     };
+    let status = match held {
+        Some(_) => status_str(Some(GoalStatus::Active)),
+        None => status_str(v.status),
+    };
     let mut s = format!(
         "run {} {} ({}) agents {}",
         v.run_id,
-        status_str(v.status),
+        status,
         phase,
         v.agents.len()
     );
@@ -715,6 +750,9 @@ pub fn status_line(v: &RunView) -> String {
     }
     if let Some(q) = v.input.waiting() {
         s.push_str(&format!(" needs input: {}", q.title));
+    }
+    if let Some(h) = held {
+        s.push_str(&format!(" \u{b7} {}", h.words));
     }
     s
 }

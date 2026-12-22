@@ -15,7 +15,7 @@ use ham_core::runsearch::SearchResponse;
 use harness_protocol::api::v1::RunSummary;
 use serde_json::{Value, json};
 
-const ARN: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
+const ARN: &str = "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser";
 const R1: &str = "01M5A00000000000000000R001";
 const R2: &str = "01M5A00000000000000000R002";
 const R3: &str = "01M5A00000000000000000R003";

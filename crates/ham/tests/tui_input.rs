@@ -939,10 +939,10 @@ fn the_runs_screen_marks_a_run_that_needs_input() {
     let mut app = App::new_direct("n".into(), None, DirectSettings::default());
     let runs: Vec<harness_protocol::api::v1::RunSummary> = serde_json::from_value(json!([
         {"runId": RUN, "status": "active", "phase": "green", "target": {"mode": "s3-only"},
-         "createdAt": "2026-10-15T13:00:00Z", "ownerPrincipalArn": "arn:aws:iam::700000000011:role/test",
+         "createdAt": "2026-10-15T13:00:00Z", "ownerPrincipalArn": "arn:aws:iam::444455556666:role/test",
          "needsInput": {"requestId": REQ, "reason": "engine_stop", "title": "Cline stopped its own prompt", "expiresAt": EXPIRES}},
         {"runId": "01K6A0000000000000000000R0", "status": "active", "phase": "green", "target": {"mode": "s3-only"},
-         "createdAt": "2026-10-15T12:00:00Z", "ownerPrincipalArn": "arn:aws:iam::700000000011:role/test"}
+         "createdAt": "2026-10-15T12:00:00Z", "ownerPrincipalArn": "arn:aws:iam::444455556666:role/test"}
     ]))
     .unwrap();
     app.update(Msg::Runs(Ok(runs)));

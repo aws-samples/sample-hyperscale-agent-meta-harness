@@ -399,7 +399,7 @@ async fn s3_put_and_get_round_trip_with_signed_requests() {
     std::fs::write(&src, b"git bundle bytes").unwrap();
     let s3 = S3Objects::new("us-west-2".into(), Some(base.clone()));
     let c = creds(&format_rfc3339(now_unix() + 3600));
-    let uri = "s3://hamh-live-harness-800000000022/runs/run1/agents/a1/turns/1/bundle";
+    let uri = "s3://hamh-live-harness-111122223333/runs/run1/agents/a1/turns/1/bundle";
     s3.put_file(uri, &c, &src).await.unwrap();
     let dest = d.join("back");
     s3.get_to_file(uri, &c, &dest).await.unwrap();
@@ -407,7 +407,7 @@ async fn s3_put_and_get_round_trip_with_signed_requests() {
     assert_sigv4(&seen.lock().unwrap().requests[0].1, "s3");
     let missing = s3
         .get_to_file(
-            "s3://hamh-live-harness-800000000022/runs/run1/input/none",
+            "s3://hamh-live-harness-111122223333/runs/run1/input/none",
             &c,
             &d.join("x"),
         )

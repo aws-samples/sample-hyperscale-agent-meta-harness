@@ -47,19 +47,19 @@ fn github_targets_need_app_mode() {
 
 #[test]
 fn gitlab_targets_carry_the_full_project_path() {
-    let t: RepoTarget = "gl:testuser/hyperscale-agent-meta-harness-output"
+    let t: RepoTarget = "gl:exampleuser/hyperscale-agent-meta-harness-output"
         .parse()
         .unwrap();
     assert_eq!(
         t,
         RepoTarget::GitLab {
-            path: "testuser/hyperscale-agent-meta-harness-output".to_string()
+            path: "exampleuser/hyperscale-agent-meta-harness-output".to_string()
         }
     );
     assert_eq!(t.credential_mode(), CredentialMode::GitlabCi);
     assert_eq!(
         t.allowlist_key(),
-        "REPOALLOW#gl:testuser/hyperscale-agent-meta-harness-output"
+        "REPOALLOW#gl:exampleuser/hyperscale-agent-meta-harness-output"
     );
     let nested: RepoTarget = "gl:group/sub.group/project_1".parse().unwrap();
     assert_eq!(nested.to_string(), "gl:group/sub.group/project_1");

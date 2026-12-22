@@ -1,0 +1,1634 @@
+{
+  "evaluator": "delivery-risk/1",
+  "policySha256": "ea81d027f0c132ad434a920d2766da77ef39d0269fc553a219ebd4011b0d4d68",
+  "contentRules": {
+    "marker": "\\b(TODO|FIXME|XXX|TBD)\\b",
+    "destructive": "(?i)\\b(drop\\s+(table|column|schema|database)|truncate\\s+table|delete\\s+from|alter\\s+table\\s+\\S+\\s+drop)\\b",
+    "patterns": [
+      "\"?Effect\"?\\s*:\\s*\"(Allow|Deny)\"",
+      "credential_process",
+      "AWS_EC2_METADATA_DISABLED"
+    ]
+  },
+  "cases": [
+    {
+      "id": "protocol-raise-1-82",
+      "commit": "379f43a25d7b95b490a2e2e13a098dd37c525423",
+      "base": "8b086ce4961655dd5fc84784745f3f083bf4a10b",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "Cargo.lock",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/control-api/src/direct.rs",
+          "from": null,
+          "added": 177,
+          "deleted": 16
+        },
+        {
+          "status": "M",
+          "path": "crates/control-api/src/handler.rs",
+          "from": null,
+          "added": 4,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "crates/control-api/tests/handler.rs",
+          "from": null,
+          "added": 10,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/Cargo.toml",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/src/api/mod.rs",
+          "from": null,
+          "added": 6,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/src/api/v1.rs",
+          "from": null,
+          "added": 49,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/src/export.rs",
+          "from": null,
+          "added": 5,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "protocol-raise-1-49",
+      "commit": "1f845784c3c5daedb1663c14a31bbfa4622410de",
+      "base": "81148a2063bd29d14641f0fa8d6bd0dde1eed9bb",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "Cargo.lock",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/agentd/tests/direct_engine_config.rs",
+          "from": null,
+          "added": 2,
+          "deleted": 2
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/AGENTS.md",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/Cargo.toml",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/src/direct.rs",
+          "from": null,
+          "added": 2,
+          "deleted": 2
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/wire_direct_attempts.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/wire_direct_failover.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/wire_direct_identity.rs",
+          "from": null,
+          "added": 4,
+          "deleted": 4
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/wire_direct_input.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/wire_direct_runtime.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/wire_engine_config.rs",
+          "from": null,
+          "added": 3,
+          "deleted": 3
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/wire_messages.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/wire_report_card.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/wire_research.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/wire_transcript.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "contract-text-command-window",
+      "commit": "d2f388bb14efb1b63bc148e24cc4ec8a36b2e0db",
+      "base": "8085ca9c289556c03e3a1eb08a98f9bb42b9a1e5",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/src/api/v1.rs",
+          "from": null,
+          "added": 2,
+          "deleted": 2
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/schemas.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/snapshots/all__schemas__openapi-v1.snap",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "schemas/openapi-v1.json",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "grant-failure-text-read",
+      "commit": "0cd5d10210d3539356bf653a43c5cd757b65edd8",
+      "base": "ed23e91f1663a6fbc16637510dafa07d451eed7e",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/control-api/AGENTS.md",
+          "from": null,
+          "added": 2,
+          "deleted": 3
+        },
+        {
+          "status": "M",
+          "path": "infra/AGENTS.md",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "infra/lib/stacks/control.ts",
+          "from": null,
+          "added": 4,
+          "deleted": 2
+        },
+        {
+          "status": "M",
+          "path": "infra/test/control.test.ts",
+          "from": null,
+          "added": 3,
+          "deleted": 2
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {
+        "infra/lib/stacks/control.ts": [
+          {
+            "number": 301,
+            "text": "            { Sid: \"FailedStageText\", Effect: \"Allow\", Action: [\"s3:PutObject\", \"s3:GetObject\"], Resource: `arn:aws:s3:::${bucket}/runs/${RUN_ID}/input/fetch/m-${RUN_ID}.bundle` },"
+          }
+        ]
+      }
+    },
+    {
+      "id": "operator-run-list-grant",
+      "commit": "447e2dfd815fbc61604e21f38f7d3fd1adb6629e",
+      "base": "67e7bd0f9eb20c311e0918a805ad0a3640287302",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "infra/lib/stacks/control.ts",
+          "from": null,
+          "added": 3,
+          "deleted": 0
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {
+        "infra/lib/stacks/control.ts": [
+          {
+            "number": 230,
+            "text": "            { Sid: \"OperatorRunList\", Effect: \"Allow\", Action: [\"dynamodb:Scan\"], Resource: `${table}/index/GSI1` },"
+          }
+        ]
+      }
+    },
+    {
+      "id": "runner-kms-decrypt",
+      "commit": "82da10a069cf16600b57cd99b636842c38ce6690",
+      "base": "9a5b4001ab293dfd0c52d89c715eee65295e720c",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "infra/setup-runner-policy.json",
+          "from": null,
+          "added": 11,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "infra/setup-runner.yaml",
+          "from": null,
+          "added": 11,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {
+        "infra/setup-runner-policy.json": [
+          {
+            "number": 351,
+            "text": "      \"Effect\": \"Allow\","
+          }
+        ]
+      }
+    },
+    {
+      "id": "storage-endpoint-policy",
+      "commit": "9abffa82b07522ab4818d284b2052d10efe08a20",
+      "base": "35b408b66ff129e66c4b28e75bbc0cce522aaa3a",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "infra/lib/stacks/network.ts",
+          "from": null,
+          "added": 39,
+          "deleted": 3
+        },
+        {
+          "status": "M",
+          "path": "infra/test/target.test.ts",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        "crates",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {
+        "infra/lib/stacks/network.ts": [
+          {
+            "number": 255,
+            "text": "          Sid: \"HarnessBuckets\", Effect: \"Allow\", Principal: \"*\", Action: \"s3:*\","
+          },
+          {
+            "number": 260,
+            "text": "          Sid: \"AgentCoreSessionStorage\", Effect: \"Allow\", Principal: \"*\", Action: \"s3:*\","
+          }
+        ]
+      }
+    },
+    {
+      "id": "cline-fork-rebase",
+      "commit": "5d130b9c7704613c832a7b9179b411b10214ac44",
+      "base": "d22f2ded5f493a281ad0c154c8a75b8ddb4200a1",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "engine/cline/lock.toml",
+          "from": null,
+          "added": 63,
+          "deleted": 97
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/0001-feat-llms-route-Bedrock-Mantle-models-through-SigV4-.patch",
+          "from": null,
+          "added": 16,
+          "deleted": 16
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/0002-build-cli-compile-telemetry-out-unless-the-build-opt.patch",
+          "from": null,
+          "added": 7,
+          "deleted": 7
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/0003-fix-llms-advance-Bedrock-prompt-cache-checkpoints-th.patch",
+          "from": null,
+          "added": 15,
+          "deleted": 15
+        },
+        {
+          "status": "D",
+          "path": "engine/cline/patches/0004-feat-cli-honor-a-harness-system-prompt-under-ACP-add.patch",
+          "from": null,
+          "added": 0,
+          "deleted": 369
+        },
+        {
+          "status": "R",
+          "path": "engine/cline/patches/0004-fix-cli-fail-loud-on-an-ACP-model-pin-instead-of-fal.patch",
+          "from": "engine/cline/patches/0005-fix-cli-fail-loud-on-an-ACP-model-pin-instead-of-fal.patch",
+          "added": 12,
+          "deleted": 12
+        },
+        {
+          "status": "R",
+          "path": "engine/cline/patches/0005-fix-cli-honor-data-dir-under-ACP-and-run-the-local-b.patch",
+          "from": "engine/cline/patches/0006-fix-cli-honor-data-dir-under-ACP-and-run-the-local-b.patch",
+          "added": 62,
+          "deleted": 32
+        },
+        {
+          "status": "R",
+          "path": "engine/cline/patches/0006-fix-cli-never-send-the-ACP-placeholder-key-as-a-bear.patch",
+          "from": "engine/cline/patches/0007-fix-cli-never-send-the-ACP-placeholder-key-as-a-bear.patch",
+          "added": 11,
+          "deleted": 11
+        },
+        {
+          "status": "R",
+          "path": "engine/cline/patches/0007-fix-cli-report-the-turn-s-token-usage-in-the-ACP-ses.patch",
+          "from": "engine/cline/patches/0008-fix-cli-report-the-turn-s-token-usage-in-the-ACP-ses.patch",
+          "added": 10,
+          "deleted": 10
+        },
+        {
+          "status": "R",
+          "path": "engine/cline/patches/0008-fix-core-keep-providers.json-maxTokens-when-no-per-t.patch",
+          "from": "engine/cline/patches/0009-fix-core-keep-providers.json-maxTokens-when-no-per-t.patch",
+          "added": 9,
+          "deleted": 9
+        },
+        {
+          "status": "R",
+          "path": "engine/cline/patches/0009-fix-cli-carry-a-provider-failure-s-structure-into-th.patch",
+          "from": "engine/cline/patches/0011-fix-cli-carry-a-provider-failure-s-structure-into-th.patch",
+          "added": 147,
+          "deleted": 178
+        },
+        {
+          "status": "R",
+          "path": "engine/cline/patches/0010-feat-cli-compact-the-context-under-ACP-from-provider.patch",
+          "from": "engine/cline/patches/0012-feat-cli-compact-the-context-under-ACP-from-provider.patch",
+          "added": 44,
+          "deleted": 51
+        },
+        {
+          "status": "D",
+          "path": "engine/cline/patches/0010-fix-cli-show-the-model-the-harness-reason-of-a-refus.patch",
+          "from": null,
+          "added": 0,
+          "deleted": 207
+        },
+        {
+          "status": "R",
+          "path": "engine/cline/patches/0011-fix-llms-send-a-Mantle-model-that-cannot-turn-reason.patch",
+          "from": "engine/cline/patches/0013-fix-llms-send-a-Mantle-model-that-cannot-turn-reason.patch",
+          "added": 23,
+          "deleted": 14
+        },
+        {
+          "status": "D",
+          "path": "engine/cline/patches/0014-fix-core-honor-Stop-issued-while-a-turn-is-still-bei.patch",
+          "from": null,
+          "added": 0,
+          "deleted": 856
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/tdd/0003-test-only.patch",
+          "from": null,
+          "added": 8,
+          "deleted": 7
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/tdd/0004-test-only.patch",
+          "from": null,
+          "added": 136,
+          "deleted": 159
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/tdd/0005-test-only.patch",
+          "from": null,
+          "added": 149,
+          "deleted": 146
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/tdd/0006-test-only.patch",
+          "from": null,
+          "added": 174,
+          "deleted": 118
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/tdd/0007-test-only.patch",
+          "from": null,
+          "added": 250,
+          "deleted": 168
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/tdd/0008-test-only.patch",
+          "from": null,
+          "added": 385,
+          "deleted": 237
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/tdd/0009-test-only.patch",
+          "from": null,
+          "added": 1145,
+          "deleted": 371
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/tdd/0010-test-only.patch",
+          "from": null,
+          "added": 1139,
+          "deleted": 99
+        },
+        {
+          "status": "M",
+          "path": "engine/cline/patches/tdd/0011-test-only.patch",
+          "from": null,
+          "added": 445,
+          "deleted": 1084
+        },
+        {
+          "status": "D",
+          "path": "engine/cline/patches/tdd/0012-test-only.patch",
+          "from": null,
+          "added": 0,
+          "deleted": 1174
+        },
+        {
+          "status": "D",
+          "path": "engine/cline/patches/tdd/0013-test-only.patch",
+          "from": null,
+          "added": 0,
+          "deleted": 564
+        },
+        {
+          "status": "D",
+          "path": "engine/cline/patches/tdd/0014-test-only.patch",
+          "from": null,
+          "added": 0,
+          "deleted": 832
+        }
+      ],
+      "base_folders": [
+        "crates",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {
+        "engine/cline/patches/tdd/0006-test-only.patch": [
+          {
+            "number": 144,
+            "text": "+\t\tprocess.env.AWS_EC2_METADATA_DISABLED = \"true\";"
+          }
+        ],
+        "engine/cline/patches/tdd/0008-test-only.patch": [
+          {
+            "number": 107,
+            "text": "+\t\tprocess.env.AWS_EC2_METADATA_DISABLED = \"true\";"
+          },
+          {
+            "number": 356,
+            "text": "+\t\tprocess.env.AWS_EC2_METADATA_DISABLED = \"true\";"
+          }
+        ],
+        "engine/cline/patches/tdd/0011-test-only.patch": [
+          {
+            "number": 198,
+            "text": "+\t\tprocess.env.AWS_EC2_METADATA_DISABLED = \"true\";"
+          }
+        ]
+      }
+    },
+    {
+      "id": "credential-socket-accept",
+      "commit": "0ec09e5d4653b91f153e957caaf4c6270cf17e52",
+      "base": "0a79d69258dcebb63468bdcee37a4d332213812e",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/agentd/AGENTS.md",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/agentd/src/creds_socket.rs",
+          "from": null,
+          "added": 86,
+          "deleted": 4
+        },
+        {
+          "status": "M",
+          "path": "crates/agentd/tests/all.rs",
+          "from": null,
+          "added": 2,
+          "deleted": 0
+        },
+        {
+          "status": "A",
+          "path": "crates/agentd/tests/i1388_creds_accept.rs",
+          "from": null,
+          "added": 270,
+          "deleted": 0
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "archive-module-split",
+      "commit": "54400e4eaca39fbed9064841cad18d7a67e2838c",
+      "base": "cafd70435689e256e7571007de2c13b89bb0fda0",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/research-api/AGENTS.md",
+          "from": null,
+          "added": 4,
+          "deleted": 0
+        },
+        {
+          "status": "D",
+          "path": "crates/research-api/src/archive.rs",
+          "from": null,
+          "added": 0,
+          "deleted": 1
+        },
+        {
+          "status": "A",
+          "path": "crates/research-api/src/archive/filter.rs",
+          "from": null,
+          "added": 159,
+          "deleted": 0
+        },
+        {
+          "status": "A",
+          "path": "crates/research-api/src/archive/mod.rs",
+          "from": null,
+          "added": 491,
+          "deleted": 0
+        },
+        {
+          "status": "A",
+          "path": "crates/research-api/src/archive/tar.rs",
+          "from": null,
+          "added": 515,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "crates/research-api/src/licence.rs",
+          "from": null,
+          "added": 543,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/research-api/tests/job_archive.rs",
+          "from": null,
+          "added": 195,
+          "deleted": 41
+        },
+        {
+          "status": "M",
+          "path": "crates/research-api/tests/job_licence.rs",
+          "from": null,
+          "added": 232,
+          "deleted": 51
+        },
+        {
+          "status": "M",
+          "path": "crates/research-api/tests/job_support/mod.rs",
+          "from": null,
+          "added": 26,
+          "deleted": 6
+        }
+      ],
+      "base_folders": [
+        ".config",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "sweep-test-removed",
+      "commit": "e8e99e1c4807bc502743eedc448fa645694c1427",
+      "base": "20624ae92037c829d7f88d2b50c1d9567dc4baae",
+      "deltas": [
+        {
+          "status": "D",
+          "path": "crates/orchestrator/tests/zz_sweep.rs",
+          "from": null,
+          "added": 0,
+          "deleted": 55
+        }
+      ],
+      "base_folders": [
+        "crates",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "gap-verdict-tests-replaced",
+      "commit": "6bd18eca523bf51773e45144004f2074413095b5",
+      "base": "b3b7746e2309ce052be6baa7dca42c968f22565b",
+      "deltas": [
+        {
+          "status": "D",
+          "path": "crates/orchestrator/tests/evaluate_omission.rs",
+          "from": null,
+          "added": 0,
+          "deleted": 83
+        },
+        {
+          "status": "A",
+          "path": "crates/orchestrator/tests/gap_common/mod.rs",
+          "from": null,
+          "added": 351,
+          "deleted": 0
+        },
+        {
+          "status": "A",
+          "path": "crates/orchestrator/tests/gapless_verdict.rs",
+          "from": null,
+          "added": 542,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "crates/orchestrator/tests/goal_step_gap_rounds.rs",
+          "from": null,
+          "added": 283,
+          "deleted": 277
+        }
+      ],
+      "base_folders": [
+        "crates",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "agents-test-names",
+      "commit": "0dff6599fb99c74254655b7801076953b4e31442",
+      "base": "a2e472d52e3c02bec38dc340ca7ada06b8c09b77",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/agentd/AGENTS.md",
+          "from": null,
+          "added": 3,
+          "deleted": 3
+        },
+        {
+          "status": "M",
+          "path": "crates/ham-e2e/AGENTS.md",
+          "from": null,
+          "added": 3,
+          "deleted": 2
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "ham-stand-ins-contract",
+      "commit": "d79e0a4b044250b50acafaed2869ebebcc97e97b",
+      "base": "1a3938098b2e24316b93952712a9956a75595716",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/ham/AGENTS.md",
+          "from": null,
+          "added": 4,
+          "deleted": 0
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "guide-title-member",
+      "commit": "8995ef2dd871660b81692c81903c8acc950359b1",
+      "base": "3b23d99a1f68dd18aa172f345e88a30385b34328",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "docs/user-guide.md",
+          "from": null,
+          "added": 2,
+          "deleted": 2
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "infra-agents-scope",
+      "commit": "13b98c058ba91766b907febab0f405e0c58d252c",
+      "base": "2f55a39e035694a28fbf5cc6cdbbeafd0418b3a3",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "infra/AGENTS.md",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "stage-pending-test",
+      "commit": "b416ea381e0ec090b071da8c65182f4df5583aa8",
+      "base": "a6d7a6e1008ab9fb552debbe286d3185ed941d91",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/control-api/tests/messages.rs",
+          "from": null,
+          "added": 43,
+          "deleted": 0
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "stage-key-403-test",
+      "commit": "8acfb453a0f20487c0894bbce6e3666310d81293",
+      "base": "1f8cd1670fbacc67fa5998585fefec4339ab7eb4",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/agentd/tests/i1393_message_stage.rs",
+          "from": null,
+          "added": 49,
+          "deleted": 0
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "failed-prompt-staging-test",
+      "commit": "554af5cfe30759cd5b0c68399086523ceac0c184",
+      "base": "9880e1b9685005fc9de99a31a35064b133ed2ece",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/agentd/tests/i1393_message_stage.rs",
+          "from": null,
+          "added": 98,
+          "deleted": 0
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "failed-stage-grant-pin",
+      "commit": "ed23e91f1663a6fbc16637510dafa07d451eed7e",
+      "base": "970fc2ef5db91c45068eb8ae492a555ea7fc19e8",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "infra/test/control.test.ts",
+          "from": null,
+          "added": 3,
+          "deleted": 2
+        },
+        {
+          "status": "M",
+          "path": "infra/test/i1393-gateway-async.test.ts",
+          "from": null,
+          "added": 4,
+          "deleted": 3
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {
+        "infra/test/i1393-gateway-async.test.ts": [
+          {
+            "number": 63,
+            "text": "      Sid: \"FailedStageText\", Effect: \"Allow\", Action: [\"s3:PutObject\", \"s3:GetObject\"],"
+          }
+        ]
+      }
+    },
+    {
+      "id": "support-binds-test",
+      "commit": "33e16c28459aab2661a6d361e352d514e176c68c",
+      "base": "11a335361ea7904dff2f27327f90aa7a104f989c",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/ham/tests/all.rs",
+          "from": null,
+          "added": 2,
+          "deleted": 0
+        },
+        {
+          "status": "A",
+          "path": "crates/ham/tests/i1322_support_binds.rs",
+          "from": null,
+          "added": 144,
+          "deleted": 0
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "query-grant-comment",
+      "commit": "6d17bccaa3e1a889cf4a0d54e60c5b5f9dc7e4fa",
+      "base": "326b359301e9c750c577a87ac3bd3cc43b05d02f",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/run-session/AGENTS.md",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "infra/lib/stacks/orchestration-direct.ts",
+          "from": null,
+          "added": 2,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "stage-name-split",
+      "commit": "76995b373e68107b793cd3dd5f33d54798ba1608",
+      "base": "00ccf9b1f2dd27c9b179897e1d42ae82ccb21bb5",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "infra/lib/stacks/orchestration-direct.ts",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "stage-default-model",
+      "commit": "f594d4dec64c837caede1214c7428c14b9e407aa",
+      "base": "f34c3a2d47a9c4ec7ffa30fcf3db767939018931",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "infra/lib/config.ts",
+          "from": null,
+          "added": 28,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "infra/lib/stacks/control.ts",
+          "from": null,
+          "added": 6,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "finished-list-whole",
+      "commit": "11a335361ea7904dff2f27327f90aa7a104f989c",
+      "base": "1e7bdf15d80b1088a5224972ba4118267b1b4520",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/src/test_report.rs",
+          "from": null,
+          "added": 20,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/i1296_stop_words.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "watch-once-row",
+      "commit": "953e52a011301efd849562c1591ea2861bc783a1",
+      "base": "f068279d968f9ee83cae12b177529818a36e3434",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/ham/AGENTS.md",
+          "from": null,
+          "added": 2,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "crates/ham/src/watch.rs",
+          "from": null,
+          "added": 83,
+          "deleted": 5
+        },
+        {
+          "status": "M",
+          "path": "crates/ham/tests/all.rs",
+          "from": null,
+          "added": 2,
+          "deleted": 0
+        },
+        {
+          "status": "A",
+          "path": "crates/ham/tests/i1363_watch_once_row.rs",
+          "from": null,
+          "added": 521,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "docs/user-guide.md",
+          "from": null,
+          "added": 3,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {
+        "crates/ham/tests/i1363_watch_once_row.rs": [
+          {
+            "number": 187,
+            "text": "/// A temp HOME with `~/.config/ham/config.toml` naming the fake, and a `credential_process` profile that prints the test stand-ins."
+          },
+          {
+            "number": 211,
+            "text": "            \"[profile ham-test]\\ncredential_process = {}\\nregion = {}\\n\","
+          },
+          {
+            "number": 238,
+            "text": "        .env(\"AWS_EC2_METADATA_DISABLED\", \"true\")"
+          }
+        ]
+      }
+    },
+    {
+      "id": "quote-count-multiple",
+      "commit": "c33833a42b21c610fa890f19976b7f68d5dada0a",
+      "base": "0328116d271198cf69bf655e32e1350d4afad002",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/agentd/tests/i1324_unfinished_round_error.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/ham-core/src/goal_card.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/src/direct.rs",
+          "from": null,
+          "added": 1,
+          "deleted": 1
+        }
+      ],
+      "base_folders": [
+        ".config",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "vite-advisory-lock",
+      "commit": "9947c9fcff2481998fbe1b6a76a82d1be8564ca9",
+      "base": "a699efcd3018033433a905002a8ff9f809dc9738",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "infra/pnpm-lock.yaml",
+          "from": null,
+          "added": 153,
+          "deleted": 87
+        }
+      ],
+      "base_folders": [
+        ".config",
+        ".github",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    },
+    {
+      "id": "stage-name-reserved",
+      "commit": "bd94495259daae56fb4ed28b360af689d9b654fb",
+      "base": "ab94a81f62fbc4c20b085700dc3b3de3378bff6e",
+      "deltas": [
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/src/accounts.rs",
+          "from": null,
+          "added": 52,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "crates/harness-protocol/tests/stage_name_reserved.rs",
+          "from": null,
+          "added": 12,
+          "deleted": 3
+        },
+        {
+          "status": "M",
+          "path": "infra/lib/config.ts",
+          "from": null,
+          "added": 13,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "scripts/codebuild-run.sh",
+          "from": null,
+          "added": 3,
+          "deleted": 1
+        },
+        {
+          "status": "M",
+          "path": "scripts/lib/aws_target.py",
+          "from": null,
+          "added": 15,
+          "deleted": 2
+        },
+        {
+          "status": "M",
+          "path": "scripts/setup/empty-bucket.sh",
+          "from": null,
+          "added": 2,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "scripts/setup/runner-build.sh",
+          "from": null,
+          "added": 2,
+          "deleted": 0
+        },
+        {
+          "status": "M",
+          "path": "setup.sh",
+          "from": null,
+          "added": 4,
+          "deleted": 0
+        }
+      ],
+      "base_folders": [
+        ".config",
+        "compat",
+        "crates",
+        "docs",
+        "engine",
+        "fixtures",
+        "images",
+        "infra",
+        "lifecycle",
+        "probes",
+        "schemas",
+        "scripts",
+        "security",
+        "statemachines"
+      ],
+      "unread": [],
+      "added": {}
+    }
+  ]
+}

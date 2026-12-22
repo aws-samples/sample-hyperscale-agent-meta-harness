@@ -25,8 +25,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-const ME: &str = "arn:aws:sts::700000000011:assumed-role/Admin/testuser";
-const OTHER: &str = "arn:aws:sts::700000000011:assumed-role/Admin/someone";
+const ME: &str = "arn:aws:sts::444455556666:assumed-role/Admin/exampleuser";
+const OTHER: &str = "arn:aws:sts::444455556666:assumed-role/Admin/someone";
 const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
 const REQ: &str = "01M5A2R7K3C9XJ4D8E6FQ0WT1N";
 const GEN: &str = "01M5G000000000000000000001";
@@ -54,7 +54,7 @@ fn run_item_of(id: &str, status: &str) -> RunItem {
 fn agent(status: &str, controls: &[&str]) -> AgentItem {
     serde_json::from_value(json!({
         "runId": RUN, "agentId": "direct", "taskId": "root", "attempt": 1,
-        "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:700000000011:runtime/hamh_direct_harness_worker_python-x",
+        "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:444455556666:runtime/hamh_direct_harness_worker_python-x",
         "runtimeSessionId": format!("{RUN}-direct-g1"), "generation": 1, "engine": "cline",
         "engineVersion": "3.0.71", "transport": "acp", "modelId": "us.anthropic.claude-sonnet-5-5",
         "pool": "direct", "status": status, "harnessControls": controls, "version": 1
@@ -573,7 +573,7 @@ impl Blobs for &Fake {
         Ok(format!("s3://b/{key}"))
     }
     fn bucket(&self) -> &str {
-        "hamh-direct-harness-700000000011"
+        "hamh-direct-harness-444455556666"
     }
     async fn presign_get(&self, _: &str, _: Duration) -> Result<DownloadUrlResponse, StoreError> {
         Err(StoreError::Unavailable("not used".into()))
@@ -749,7 +749,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         store: f,
         blobs: f,
         execution: f,
-        account: "700000000011".into(),
+        account: "444455556666".into(),
         operators: vec![],
         controllers: vec![],
         repo_names: Default::default(),

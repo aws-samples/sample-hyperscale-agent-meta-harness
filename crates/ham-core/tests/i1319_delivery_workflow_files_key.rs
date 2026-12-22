@@ -74,12 +74,14 @@ fn i1319_the_help_says_the_refusal_needs_the_stage_setting_off_too() {
     );
 }
 
+// The registry holds 86 client keys: issue 1472's `aws_env_credentials` is the 37th, so every key after it moved down one place. The test's
+// name keeps the position the key had before issue 1472.
 #[test]
 fn i1319_the_key_is_the_72nd_after_the_approved_model_list() {
-    assert_eq!(Key::ALL.len(), 84);
-    assert_eq!(Key::ALL[70], Key::RunAllowedModels);
-    assert_eq!(Key::ALL[71], Key::lookup(KEY).unwrap());
-    assert_eq!(ham_core::config::KEYS[71], (KEY, KEY));
+    assert_eq!(Key::ALL.len(), 86);
+    assert_eq!(Key::ALL[71], Key::RunAllowedModels);
+    assert_eq!(Key::ALL[72], Key::lookup(KEY).unwrap());
+    assert_eq!(ham_core::config::KEYS[72], (KEY, KEY));
 }
 
 #[test]

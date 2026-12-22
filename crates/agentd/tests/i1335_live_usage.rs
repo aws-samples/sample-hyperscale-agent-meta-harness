@@ -3,6 +3,9 @@
 //! prompts (else the engine's streamed figure) plus what the modules saw outside the answered prompts so far. It rides on every plain
 //! heartbeat once the session has one, the same figure again when it did not change; never on the session's first heartbeat, never on the
 //! notice of an end, and never with `AGENTD_LIVE_USAGE=off`. The flusher makes no other call for it: N beats are N heartbeats.
+//! An engine that streams its session figure (`update._meta.harness.sessionUsage`) moves it on the beats after each model call: the base
+//! sealed at the session's start plus that figure, when it is no lower in any count than the figure above (modules `session_whole`,
+//! `session_collector` and `session_recorder`); the turn's final usage does not take it.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -733,5 +736,778 @@ mod drops {
             "the stopped source is dropped"
         );
         assert_eq!(rec.live_usage(), None);
+    }
+}
+
+// ---- the engine's session figure (`update._meta.harness.sessionUsage`): whole turns against the fake engine -------------------------
+
+/// Issue 1335: an engine that reports each model call streams what the ACP session spent so far under `_meta.harness.sessionUsage`. The
+/// beats after such an update carry it; the turn's usage at its end (`summary.json`, `turn-complete`) is what it was before the member.
+mod session_whole {
+    use super::*;
+    use agentd::config::Config;
+
+    /// The two session figures `session_usage_streams` and `session_usage_no_answer_usage` stream, in order.
+    pub const FIRST: Usage = Usage {
+        input_tokens: 1200,
+        output_tokens: 340,
+        cache_read_input_tokens: 56000,
+        cache_write_input_tokens: 7800,
+    };
+    pub const SECOND: Usage = Usage {
+        input_tokens: 2500,
+        output_tokens: 610,
+        cache_read_input_tokens: 118000,
+        cache_write_input_tokens: 9100,
+    };
+    /// What the answer of `session_usage_streams` reports, deliberately unlike either session figure.
+    const ANSWERED: Usage = Usage {
+        input_tokens: 900,
+        output_tokens: 70,
+        cache_read_input_tokens: 40000,
+        cache_write_input_tokens: 5000,
+    };
+    /// The session figure of `session_usage_fresh`, the scenario of the restarted engine's fresh session.
+    const FRESH_FIGURE: Usage = Usage {
+        input_tokens: 300,
+        output_tokens: 45,
+        cache_read_input_tokens: 9000,
+        cache_write_input_tokens: 1200,
+    };
+    /// What the answer of `session_usage_fresh` reports.
+    const FRESH_ANSWERED: Usage = Usage {
+        input_tokens: 350,
+        output_tokens: 90,
+        cache_read_input_tokens: 0,
+        cache_write_input_tokens: 0,
+    };
+
+    /// A run of `scenario` whose engine holds its reply until the test lets it go.
+    async fn held(
+        steps: &std::path::Path,
+        scenario: &'static str,
+        mut engine_env: Vec<(&'static str, String)>,
+        edit_cfg: Option<CfgEdit>,
+    ) -> Direct {
+        std::fs::write(steps, HOLD).unwrap();
+        engine_env.push(("FAKE_ACP_STEP_FILE", steps.display().to_string()));
+        Direct::start(Opts {
+            scenario,
+            engine_env,
+            timeout_s: TURN_LIMIT_S,
+            edit_cfg,
+            ..Opts::default()
+        })
+        .await
+    }
+
+    /// The session figures the fake engine has written so far, over every process of the run.
+    fn figures_written(d: &Direct) -> usize {
+        d.fake_engine_log()
+            .lines()
+            .filter(|l| l.starts_with("out ") && l.contains("sessionUsage"))
+            .count()
+    }
+
+    /// The figures of the next three beats after `from` beats.
+    fn usage_from(d: &Direct, from: usize) -> Vec<Option<Usage>> {
+        d.aws
+            .heartbeats()
+            .into_iter()
+            .skip(from)
+            .map(|h| h.usage)
+            .collect()
+    }
+
+    /// Lets the engine write up to its `step`-th message, waits until it wrote its `figures`-th session figure, gives the collector two
+    /// beats to read it and returns the figures of the three beats after those.
+    async fn beats_after(
+        d: &Direct,
+        steps: &std::path::Path,
+        step: u32,
+        figures: usize,
+    ) -> Vec<Option<Usage>> {
+        std::fs::write(steps, format!("{step}\n")).unwrap();
+        until(d, "the engine wrote its session figure", || {
+            figures_written(d) >= figures
+        })
+        .await;
+        n_more_beats(d, 2, "two beats after the engine's session figure").await;
+        let from = n_more_beats(d, 3, "three beats with the session figure").await;
+        usage_from(d, from)
+    }
+
+    /// The prompt is with the engine, which holds its reply; the figures of three beats before any message of the reply.
+    async fn prompted(d: &Direct) -> Vec<Option<Usage>> {
+        let (code, text) = d.post().await;
+        assert_eq!(code, 200, "{text}");
+        until(d, "the engine got its prompt", || {
+            !d.prompts_received().is_empty()
+        })
+        .await;
+        let from = n_more_beats(d, 3, "three beats before any figure").await;
+        usage_from(d, from)
+    }
+
+    /// The usage of the turn's end: `summary.json` and the `turn-complete` request.
+    fn end_usage(d: &Direct) -> (Option<Usage>, Option<Usage>) {
+        let complete = d.aws.complete();
+        assert_eq!(complete.len(), 1, "one turn-complete: {complete:?}");
+        (d.summary().usage, complete[0].usage)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn i1335_a_held_turn_sends_each_session_figure_on_the_beats_after_it_and_none_before() {
+        let dir = common::scratch("i1335-session");
+        let steps = dir.join("steps");
+        let d = held(&steps, "session_usage_streams", Vec::new(), None).await;
+        let before = prompted(&d).await;
+        // The reply's messages: two of the edit (1, 2), the first figure (3), words (4), the second figure (5), the answer (6).
+        std::fs::write(&steps, "2\n").unwrap();
+        until(&d, "the engine wrote the edit", || {
+            d.fake_engine_log().contains("tool_call_update")
+        })
+        .await;
+        n_more_beats(&d, 2, "two beats after the edit").await;
+        let from = n_more_beats(&d, 3, "three beats after the edit").await;
+        let after_the_edit = usage_from(&d, from);
+        let first = beats_after(&d, &steps, 3, 1).await;
+        let second = beats_after(&d, &steps, 5, 2).await;
+        std::fs::write(&steps, GO_ON).unwrap();
+        let resp = d.wait_result().await;
+        assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+        // The turn's own usage is the answer's, as before the member: the session figures reach no part of it.
+        assert_eq!(end_usage(&d), (Some(ANSWERED), Some(ANSWERED)));
+        assert!(
+            before.iter().chain(&after_the_edit).all(Option::is_none),
+            "a beat before the engine's first session figure carried a figure: {before:?} {after_the_edit:?}"
+        );
+        assert_eq!(
+            first,
+            [Some(FIRST); 3],
+            "the beats after the first session figure"
+        );
+        assert_eq!(
+            second,
+            [Some(SECOND); 3],
+            "the beats after the second session figure"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn i1335_an_answer_that_reports_no_usage_leaves_the_turns_usage_none_though_the_beats_carried_the_session_figure()
+     {
+        let dir = common::scratch("i1335-session-none");
+        let steps = dir.join("steps");
+        let d = held(&steps, "session_usage_no_answer_usage", Vec::new(), None).await;
+        prompted(&d).await;
+        let second = beats_after(&d, &steps, 5, 2).await;
+        std::fs::write(&steps, GO_ON).unwrap();
+        let resp = d.wait_result().await;
+        assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+        assert_eq!(
+            end_usage(&d),
+            (None, None),
+            "the session figure became the turn's usage"
+        );
+        assert_eq!(second, [Some(SECOND); 3]);
+    }
+
+    /// The restart of `crates/agentd/tests/direct_input_auto.rs`: the engine dies once and the harness starts a fresh session itself.
+    fn restarts() -> Option<CfgEdit> {
+        Some(Box::new(|c: &mut Config| {
+            c.direct.provider_retries = 3;
+            c.direct.engine_stop_resumes = 1;
+            c.direct.provider_retry_pause = Duration::from_millis(10);
+            c.direct.input_margin = Duration::ZERO;
+            c.direct.input_min_window = Duration::from_secs(1);
+        }))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn i1335_after_a_fresh_session_the_beats_carry_the_sealed_figure_plus_the_new_sessions_own()
+     {
+        let dir = common::scratch("i1335-session-fresh");
+        let steps = dir.join("steps");
+        let d = held(
+            &steps,
+            "session_usage_dies_then_fresh",
+            vec![
+                ("FAKE_ACP_DIE_ON_PROMPT", "3".to_string()),
+                (
+                    "FAKE_ACP_RESTART_SCENARIO",
+                    "session_usage_fresh".to_string(),
+                ),
+            ],
+            restarts(),
+        )
+        .await;
+        prompted(&d).await;
+        // The first process: a read (1) and its session figure (2); its words (3) wait, and after them it dies with the prompt open.
+        let old = beats_after(&d, &steps, 2, 1).await;
+        // Step 3 lets the first process write its words and die. The restarted process counts its messages from 1 again (the step file
+        // counts per process): two of the edit (1, 2) and its own session figure (3); its words (4) and its answer wait.
+        let new = beats_after(&d, &steps, 3, 2).await;
+        std::fs::write(&steps, GO_ON).unwrap();
+        let resp = d.wait_result().await;
+        assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+        let fresh = d.aws.progress("new-session");
+        assert_eq!(fresh.len(), 1, "one fresh session: {fresh:?}");
+        // The turn's usage is the answered prompt's, as before the member.
+        assert_eq!(end_usage(&d), (Some(FRESH_ANSWERED), Some(FRESH_ANSWERED)));
+        assert_eq!(old, [Some(FIRST); 3], "the first session's figure");
+        let sum = Usage {
+            input_tokens: FIRST.input_tokens + FRESH_FIGURE.input_tokens,
+            output_tokens: FIRST.output_tokens + FRESH_FIGURE.output_tokens,
+            cache_read_input_tokens: FIRST.cache_read_input_tokens
+                + FRESH_FIGURE.cache_read_input_tokens,
+            cache_write_input_tokens: FIRST.cache_write_input_tokens
+                + FRESH_FIGURE.cache_write_input_tokens,
+        };
+        assert_eq!(
+            new,
+            [Some(sum); 3],
+            "the sealed figure of the first session plus the fresh session's own"
+        );
+    }
+
+    /// The lines of the fake engine's log that wrote the session figure of `session_usage_fresh` (its cache read count is its own).
+    fn fresh_figures_written(d: &Direct) -> usize {
+        d.fake_engine_log()
+            .lines()
+            .filter(|l| {
+                l.starts_with("out ")
+                    && l.contains("sessionUsage")
+                    && l.contains("\"cachedReadTokens\":9000")
+            })
+            .count()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn i1335fix_after_a_restart_that_loaded_the_session_the_beats_carry_the_sealed_figure_plus_the_loaded_sessions_own()
+     {
+        let dir = common::scratch("i1335fix-session-loaded");
+        let steps = dir.join("steps");
+        let d = held(
+            &steps,
+            "session_usage_dies_then_fresh",
+            vec![
+                ("FAKE_ACP_DIE_ON_PROMPT", "3".to_string()),
+                (
+                    "FAKE_ACP_RESTART_SCENARIO",
+                    "session_usage_fresh".to_string(),
+                ),
+                ("FAKE_ACP_LOAD_SESSION", "serve".to_string()),
+            ],
+            restarts(),
+        )
+        .await;
+        prompted(&d).await;
+        // The first process: a read (1) and its session figure (2); its words (3) wait, and after them it dies with the prompt open.
+        let old = beats_after(&d, &steps, 2, 1).await;
+        // Step 3 lets the first process write its words and die. The restarted process offers `loadSession` and loads the session (its
+        // replay is the old conversation and no step); its reply to the resume counts its messages from 1: two of the edit (1, 2) and the
+        // loaded session's own figure, counted from 0 in the new process (3); its words (4) and its answer wait.
+        std::fs::write(&steps, "3\n").unwrap();
+        until(&d, "the loaded session wrote its own figure", || {
+            fresh_figures_written(&d) >= 1
+        })
+        .await;
+        n_more_beats(&d, 2, "two beats after the loaded session's figure").await;
+        let from = n_more_beats(&d, 3, "three beats with the loaded session's figure").await;
+        let loaded = usage_from(&d, from);
+        std::fs::write(&steps, GO_ON).unwrap();
+        let resp = d.wait_result().await;
+        assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+        let sessions = d.engine_sessions();
+        assert!(
+            sessions
+                .iter()
+                .any(|l| l == "load-session fake-session-0001 generation=1"),
+            "the restarted engine did not load the session: {sessions:?}"
+        );
+        assert!(
+            d.aws.progress("new-session").is_empty(),
+            "a load is no fresh session"
+        );
+        // The turn's usage is the answered prompt's, as before the member.
+        assert_eq!(end_usage(&d), (Some(FRESH_ANSWERED), Some(FRESH_ANSWERED)));
+        assert_eq!(old, [Some(FIRST); 3], "the first session's figure");
+        let sum = Usage {
+            input_tokens: FIRST.input_tokens + FRESH_FIGURE.input_tokens,
+            output_tokens: FIRST.output_tokens + FRESH_FIGURE.output_tokens,
+            cache_read_input_tokens: FIRST.cache_read_input_tokens
+                + FRESH_FIGURE.cache_read_input_tokens,
+            cache_write_input_tokens: FIRST.cache_write_input_tokens
+                + FRESH_FIGURE.cache_write_input_tokens,
+        };
+        assert_eq!(
+            loaded,
+            [Some(sum); 3],
+            "the figure sealed before the load plus the loaded session's own"
+        );
+    }
+}
+// ---- the engine's session figure: the collector ---------------------------------------------------------------------------------
+
+mod session_collector {
+    use super::session_whole::{FIRST, SECOND};
+    use super::*;
+    use agentd::acp::AcpHandler;
+    use agentd::direct::collector::DirectCollector;
+    use agentd::events::EventRecorder;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    pub fn counts(u: Usage) -> Value {
+        json!({
+            "inputTokens": u.input_tokens,
+            "outputTokens": u.output_tokens,
+            "cachedReadTokens": u.cache_read_input_tokens,
+            "cachedWriteTokens": u.cache_write_input_tokens,
+        })
+    }
+
+    /// What an engine sends on a model call of the session: `usage_update` with the session figure under `_meta.harness`.
+    pub fn session_update(u: Usage) -> Value {
+        json!({
+            "sessionId": "s-1",
+            "update": {"sessionUpdate": "usage_update", "_meta": {"harness": {"sessionUsage": counts(u)}}},
+        })
+    }
+
+    fn plain(input: u64, output: u64) -> Usage {
+        Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_input_tokens: 0,
+            cache_write_input_tokens: 0,
+        }
+    }
+
+    #[test]
+    fn i1335_the_collector_keeps_its_own_usage_and_hands_the_session_figure_to_the_heartbeats() {
+        let rec = EventRecorder::new("r1", "direct");
+        rec.send_live_usage(Arc::new(|| None));
+        let mut collector = DirectCollector::new(rec.clone());
+        // A streamed `usage` member: the collector's usage and the heartbeats' figure, as before.
+        collector.on_notification(
+            "session/update",
+            &json!({"sessionId": "s-1", "update": {"sessionUpdate": "usage_update", "usage": {"inputTokens": 120, "outputTokens": 45}}}),
+        );
+        assert_eq!(collector.usage(), Some(plain(120, 45)));
+        assert_eq!(rec.live_usage(), Some(plain(120, 45)));
+        // A session figure, deliberately unlike the streamed one: the collector's usage does not move.
+        collector.on_notification("session/update", &session_update(FIRST));
+        assert_eq!(
+            collector.usage(),
+            Some(plain(120, 45)),
+            "the session figure moved the collector's usage"
+        );
+        assert_eq!(rec.live_usage(), Some(FIRST));
+        // One update with both: the collector takes `usage`, the session figure goes to the recorder.
+        collector.on_notification(
+            "session/update",
+            &json!({"sessionId": "s-1", "update": {"sessionUpdate": "usage_update", "usage": {"inputTokens": 130, "outputTokens": 46},
+                "_meta": {"harness": {"sessionUsage": counts(SECOND)}}}}),
+        );
+        assert_eq!(collector.usage(), Some(plain(130, 46)));
+        assert_eq!(
+            rec.live_usage(),
+            Some(SECOND),
+            "the heartbeats' figure is the engine's session figure"
+        );
+    }
+
+    #[test]
+    fn i1335_the_opencode_usage_update_sends_what_the_base_sends() {
+        // The `usage_update` frame of a real OpenCode 2.2.6 turn (`used`, `size` and `cost`, no token counts), then the answer's usage.
+        let trace = std::fs::read_to_string(
+            common::repo_root()
+                .join("crates/agentd/tests/b791_traces/opencode-2.2.6-plain-turn-tools.jsonl"),
+        )
+        .unwrap();
+        let frame: Value = trace
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .map(|v| v["msg"]["params"].clone())
+            .find(|p| p["update"]["sessionUpdate"] == "usage_update")
+            .expect("the trace holds a usage_update");
+        assert!(frame["update"].get("_meta").is_none(), "{frame}");
+        let rec = EventRecorder::new("r1", "direct");
+        rec.send_live_usage(Arc::new(|| None));
+        let mut collector = DirectCollector::new(rec.clone());
+        collector.on_notification("session/update", &frame);
+        assert_eq!(collector.usage(), None);
+        assert_eq!(
+            rec.live_usage(),
+            None,
+            "a frame with no token counts gave a figure"
+        );
+        // The answer of the prompt reported 480 and 20: the driver's tally, the base's figure.
+        rec.note_tally(Some(plain(480, 20)));
+        collector.on_notification("session/update", &frame);
+        assert_eq!(rec.live_usage(), Some(plain(480, 20)));
+        assert_eq!(collector.usage(), None);
+    }
+
+    #[test]
+    fn i1335_a_session_figure_with_a_partial_member_names_reads_missing_counts_as_zero() {
+        // The names `read_usage` accepts, in their Converse and snake_case forms, and a missing count read as 0.
+        let rec = EventRecorder::new("r1", "direct");
+        rec.send_live_usage(Arc::new(|| None));
+        let mut collector = DirectCollector::new(rec.clone());
+        collector.on_notification(
+            "session/update",
+            &json!({"sessionId": "s-1", "update": {"sessionUpdate": "usage_update", "_meta": {"harness": {"sessionUsage":
+                {"input_tokens": 7, "outputTokens": 3, "cacheReadInputTokens": 11}}}}}),
+        );
+        assert_eq!(
+            rec.live_usage(),
+            Some(Usage {
+                input_tokens: 7,
+                output_tokens: 3,
+                cache_read_input_tokens: 11,
+                cache_write_input_tokens: 0,
+            })
+        );
+        assert_eq!(collector.usage(), None);
+        // A member that is no object gives nothing.
+        let other = EventRecorder::new("r1", "direct");
+        other.send_live_usage(Arc::new(|| None));
+        let mut c2 = DirectCollector::new(other.clone());
+        c2.on_notification(
+            "session/update",
+            &json!({"sessionId": "s-1", "update": {"sessionUpdate": "usage_update", "_meta": {"harness": {"sessionUsage": 5}}}}),
+        );
+        assert_eq!(other.live_usage(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn i1335_with_the_switch_off_no_beat_carries_the_session_figure() {
+        let dir = common::scratch("i1335-session-off");
+        let steps = dir.join("steps");
+        std::fs::write(&steps, HOLD).unwrap();
+        let off: CfgEdit = Box::new(|cfg| cfg.direct.live_usage = false);
+        let d = Direct::start(Opts {
+            scenario: "session_usage_streams",
+            engine_env: vec![("FAKE_ACP_STEP_FILE", steps.display().to_string())],
+            timeout_s: TURN_LIMIT_S,
+            edit_cfg: Some(off),
+            ..Opts::default()
+        })
+        .await;
+        let (code, text) = d.post().await;
+        assert_eq!(code, 200, "{text}");
+        until(&d, "the engine got its prompt", || {
+            !d.prompts_received().is_empty()
+        })
+        .await;
+        std::fs::write(&steps, "5\n").unwrap();
+        until(&d, "the engine wrote both session figures", || {
+            d.fake_engine_log().matches("sessionUsage").count() >= 2
+        })
+        .await;
+        n_more_beats(&d, 5, "five beats after the session figures").await;
+        let all = d.aws.heartbeats();
+        assert!(
+            all.iter().all(|h| h.usage.is_none()),
+            "AGENTD_LIVE_USAGE=off sends no member: {all:?}"
+        );
+        std::fs::write(&steps, GO_ON).unwrap();
+        let resp = d.wait_result().await;
+        assert_eq!(resp.outcome, TurnOutcome::Completed, "{resp:?}");
+    }
+}
+
+// ---- the engine's session figure: the recorder ----------------------------------------------------------------------------------
+
+/// Issue 1335: the recorder keeps the engine's newest session figure for the session it belongs to (`note_session_usage`), seals it at a
+/// fresh session (`note_session_start`) and sends it only when it is no lower in any count than the figure of today.
+mod session_recorder {
+    use super::flusher::{Sink, flushing, u};
+    use super::*;
+    use agentd::events::EventRecorder;
+    use std::sync::{Arc, Mutex};
+
+    fn of(input: u64, output: u64, read: u64, write: u64) -> Usage {
+        Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_input_tokens: read,
+            cache_write_input_tokens: write,
+        }
+    }
+
+    fn told() -> Arc<EventRecorder> {
+        let rec = EventRecorder::new("r1", "direct");
+        rec.send_live_usage(Arc::new(|| None));
+        rec
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn i1335_two_beats_inside_one_open_prompt_carry_two_rising_session_figures_with_their_four_counts()
+     {
+        let rec = told();
+        let sink = Arc::new(Sink::default());
+        // An answered prompt: the tally is set.
+        rec.note_tally(Some(u(1)));
+        let f = flushing(&rec, &sink, None);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let at_start = sink.beats().len();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        // The next prompt is open: the engine reports two model calls of its session, one before each beat.
+        rec.note_session_usage(1, of(2_000, 300, 50_000, 7_000));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        rec.note_session_usage(1, of(4_100, 620, 101_000, 7_900));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let usage: Vec<Option<Usage>> = sink.beats()[at_start..].iter().map(|b| b.usage).collect();
+        assert_eq!(
+            usage,
+            [
+                Some(u(1)),
+                Some(of(2_000, 300, 50_000, 7_000)),
+                Some(of(4_100, 620, 101_000, 7_900)),
+            ],
+            "the tally, then each session figure exactly"
+        );
+        f.stop().await;
+    }
+
+    #[test]
+    fn i1335_the_first_sessions_figure_counts_with_no_session_start() {
+        let rec = told();
+        rec.note_session_usage(1, of(10, 20, 30, 40));
+        assert_eq!(rec.live_usage(), Some(of(10, 20, 30, 40)));
+        // A figure of a session that never started is no figure of this one.
+        let other = told();
+        other.note_session_usage(2, of(10, 20, 30, 40));
+        assert_eq!(other.live_usage(), None);
+        other.note_session_usage(0, of(10, 20, 30, 40));
+        assert_eq!(other.live_usage(), None);
+    }
+
+    #[test]
+    fn i1335_a_fresh_session_seals_the_base_once_and_ignores_late_lower_and_old_figures() {
+        let rec = told();
+        rec.note_session_usage(1, of(1_000, 100, 20_000, 3_000));
+        rec.note_session_start(2);
+        // No figure of session 2 is held yet: the answer is today's figure (no tally and no outside part here, so none).
+        assert_eq!(rec.live_usage(), None);
+        // A late update of the old session is ignored.
+        rec.note_session_usage(1, of(5_000, 500, 90_000, 9_000));
+        assert_eq!(rec.live_usage(), None);
+        // The new session's own figure is added to the sealed base, exactly.
+        rec.note_session_usage(2, of(200, 20, 4_000, 600));
+        assert_eq!(rec.live_usage(), Some(of(1_200, 120, 24_000, 3_600)));
+        // A lower snapshot, and one lower in one cache count only, are ignored; a duplicate keeps the figure.
+        rec.note_session_usage(2, of(100, 10, 2_000, 300));
+        assert_eq!(rec.live_usage(), Some(of(1_200, 120, 24_000, 3_600)));
+        rec.note_session_usage(2, of(900, 90, 9_000, 599));
+        assert_eq!(rec.live_usage(), Some(of(1_200, 120, 24_000, 3_600)));
+        rec.note_session_usage(2, of(200, 20, 4_000, 600));
+        assert_eq!(rec.live_usage(), Some(of(1_200, 120, 24_000, 3_600)));
+        rec.note_session_usage(2, of(300, 20, 4_000, 600));
+        assert_eq!(rec.live_usage(), Some(of(1_300, 120, 24_000, 3_600)));
+        // A second start with the same number seals nothing again: the base stays what it was, and the held figure still bounds the next.
+        rec.note_session_start(2);
+        assert_eq!(rec.live_usage(), Some(of(1_300, 120, 24_000, 3_600)));
+        rec.note_session_usage(2, of(100, 10, 2_000, 300));
+        assert_eq!(rec.live_usage(), Some(of(1_300, 120, 24_000, 3_600)));
+    }
+
+    #[test]
+    fn i1335_a_seal_with_no_figure_of_its_session_held_is_taken_again_at_the_next_start() {
+        // A start seals and then never begins its session (it fails before the collector gets the new number, and no load tells the recorder
+        // `note_session_loaded`): a figure under the old number is ignored, and the start tried again under the same number seals again with
+        // the figure of its own moment (here the tally, above the old base in every count).
+        let rec = told();
+        rec.note_session_usage(1, of(1_000, 100, 20_000, 3_000));
+        rec.note_tally(Some(of(1_000, 100, 20_000, 3_000)));
+        rec.note_session_start(2);
+        // A figure under number 1 is ignored, and the figure is today's.
+        rec.note_session_usage(1, of(400, 40, 8_000, 900));
+        assert_eq!(rec.live_usage(), Some(of(1_000, 100, 20_000, 3_000)));
+        rec.note_tally(Some(of(1_500, 150, 30_000, 4_000)));
+        assert_eq!(rec.live_usage(), Some(of(1_500, 150, 30_000, 4_000)));
+        // The next fresh session gets number 2: the seal is taken again, at this moment.
+        rec.note_session_start(2);
+        rec.note_session_usage(2, of(10, 1, 100, 10));
+        assert_eq!(rec.live_usage(), Some(of(1_510, 151, 30_100, 4_010)));
+    }
+
+    #[test]
+    fn i1335fix_a_second_seal_under_the_same_number_keeps_the_larger_whole_figure() {
+        // A start under number 2 seals the first session's whole figure; the start fails before its session begins and is tried again
+        // under the same number with no figure of session 2 held. Today's figure (the tally) is lower than the sealed base: the base stays.
+        let rec = told();
+        rec.note_tally(Some(of(100, 10, 1_000, 100)));
+        rec.note_session_usage(1, of(1_000, 100, 20_000, 3_000));
+        rec.note_session_start(2);
+        assert_eq!(rec.live_usage(), Some(of(100, 10, 1_000, 100)));
+        rec.note_session_start(2);
+        rec.note_session_usage(2, of(10, 1, 100, 10));
+        assert_eq!(
+            rec.live_usage(),
+            Some(of(1_010, 101, 20_100, 3_010)),
+            "the second seal dropped what the first session spent"
+        );
+        // Today's figure above the old base in one count and below it in another is no larger whole figure: the old base stays.
+        let mixed = told();
+        mixed.note_session_usage(1, of(1_000, 100, 20_000, 3_000));
+        mixed.note_session_start(2);
+        mixed.note_tally(Some(of(2_000, 50, 20_000, 3_000)));
+        mixed.note_session_start(2);
+        mixed.note_session_usage(2, of(10, 1, 100, 10));
+        assert_eq!(
+            mixed.live_usage(),
+            Some(of(2_000, 50, 20_000, 3_000)),
+            "the candidate below today's figure in one count gives today's"
+        );
+        mixed.note_session_usage(2, of(1_000, 1, 100, 10));
+        assert_eq!(mixed.live_usage(), Some(of(2_000, 101, 20_100, 3_010)));
+        // No figure of today at the second seal (no tally and no outside part): the base before stays.
+        let none = told();
+        none.note_session_usage(1, of(1_000, 100, 20_000, 3_000));
+        none.note_session_start(2);
+        assert_eq!(none.live_usage(), None);
+        none.note_session_start(2);
+        none.note_session_usage(2, of(10, 1, 100, 10));
+        assert_eq!(
+            none.live_usage(),
+            Some(of(1_010, 101, 20_100, 3_010)),
+            "a second seal with no figure of today dropped the base"
+        );
+    }
+
+    #[test]
+    fn i1335fix_a_seal_after_a_loaded_session_that_sent_no_figure_keeps_the_larger_whole_figure() {
+        // The engine dies and the restarted one loads the session: the start sealed number 2 and the load moved the recorder back to 1. The
+        // loaded session sends no figure and the engine dies again: the next start seals number 2 again with no figure held, and today's
+        // figure (the tally) is below what the first session spent. The base sealed before stays.
+        let rec = told();
+        rec.note_tally(Some(of(100, 10, 1_000, 100)));
+        rec.note_session_usage(1, of(1_000, 100, 20_000, 3_000));
+        rec.note_session_start(2);
+        rec.note_session_loaded(1);
+        rec.note_session_start(2);
+        rec.note_session_usage(2, of(10, 1, 100, 10));
+        assert_eq!(
+            rec.live_usage(),
+            Some(of(1_010, 101, 20_100, 3_010)),
+            "the seal after the load dropped what the first session spent"
+        );
+    }
+
+    #[test]
+    fn i1335fix_a_seal_with_a_session_figure_held_takes_the_figure_of_the_moment() {
+        // A session figure is held, and today's figure won the selector (the candidate is below it in one count) while it is below the
+        // old base in another: a fresh start with a figure held seals the figure of the moment, never the old base.
+        let rec = told();
+        rec.note_session_usage(1, of(100, 100, 100, 100));
+        rec.note_session_start(2);
+        rec.note_session_usage(2, of(0, 0, 0, 0));
+        rec.note_tally(Some(of(200, 50, 100, 100)));
+        assert_eq!(rec.live_usage(), Some(of(200, 50, 100, 100)));
+        rec.note_session_start(3);
+        rec.note_session_usage(3, of(1, 1, 1, 1));
+        assert_eq!(
+            rec.live_usage(),
+            Some(of(201, 51, 101, 101)),
+            "the seal with a figure held kept the old base"
+        );
+    }
+
+    #[test]
+    fn i1335_a_start_that_another_start_overtook_while_it_read_the_figure_writes_nothing() {
+        // The seal reads the modules' part with no lock held. A start that runs meanwhile (here from inside that read) moves the session on:
+        // the overtaken start writes nothing, so the inner start's base and number stay.
+        let rec = told();
+        rec.note_session_usage(1, of(100, 10, 1_000, 100));
+        let inner = Arc::downgrade(&rec);
+        let entered = Arc::new(Mutex::new(false));
+        let e = entered.clone();
+        rec.send_live_usage(Arc::new(move || {
+            let mut first = e.lock().unwrap();
+            if !*first {
+                *first = true;
+                drop(first);
+                if let Some(r) = inner.upgrade() {
+                    r.note_session_start(3);
+                }
+            }
+            None
+        }));
+        // Start 2 reads the figure; inside its read start 3 seals the figure of that moment (the session-1 figure) and takes number 3.
+        rec.note_session_start(2);
+        assert!(*entered.lock().unwrap(), "the source was read");
+        // Session 3 is current: a figure of session 2 is ignored (no session-3 figure is held yet, so the answer is today's: none here),
+        // and session 3's figure is added to the base the inner start sealed.
+        rec.note_session_usage(2, of(7, 7, 7, 7));
+        assert_eq!(rec.live_usage(), None);
+        rec.note_session_usage(3, of(1, 1, 1, 1));
+        assert_eq!(rec.live_usage(), Some(of(101, 11, 1_001, 101)));
+    }
+
+    #[test]
+    fn i1335_the_seal_takes_the_figure_of_the_moment_with_the_tally_and_the_outside_part() {
+        let rec = EventRecorder::new("r1", "direct");
+        let outside = Arc::new(Mutex::new(Some(of(1, 1, 1, 1))));
+        let o = outside.clone();
+        rec.send_live_usage(Arc::new(move || *o.lock().unwrap()));
+        rec.note_tally(Some(of(10, 10, 10, 10)));
+        rec.note_session_usage(1, of(50, 50, 50, 50));
+        assert_eq!(rec.live_usage(), Some(of(50, 50, 50, 50)));
+        // The driver seals the session (its tally takes what the session used), then the new session begins.
+        rec.note_tally(Some(of(60, 60, 60, 60)));
+        rec.note_session_start(2);
+        assert_eq!(rec.live_usage(), Some(of(61, 61, 61, 61)));
+        rec.note_session_usage(2, of(5, 5, 5, 5));
+        assert_eq!(rec.live_usage(), Some(of(66, 66, 66, 66)));
+        // The base is the sealed figure of that moment: a later rise of the outside part is no part of it.
+        *outside.lock().unwrap() = Some(of(2, 2, 2, 2));
+        assert_eq!(rec.live_usage(), Some(of(66, 66, 66, 66)));
+    }
+
+    #[test]
+    fn i1335_the_selector_takes_the_whole_candidate_or_the_whole_figure_of_today() {
+        let rec = told();
+        rec.note_tally(Some(of(100, 100, 100, 100)));
+        // Below today's figure in one count: today's figure, whole.
+        rec.note_session_usage(1, of(500, 500, 500, 99));
+        assert_eq!(rec.live_usage(), Some(of(100, 100, 100, 100)));
+        // Equal counts: the candidate.
+        let eq = told();
+        eq.note_tally(Some(of(100, 100, 100, 100)));
+        eq.note_session_usage(1, of(100, 100, 100, 100));
+        assert_eq!(eq.live_usage(), Some(of(100, 100, 100, 100)));
+        // Equal in one count, above in the others: the candidate.
+        let mixed = told();
+        mixed.note_tally(Some(of(100, 100, 100, 100)));
+        mixed.note_session_usage(1, of(100, 200, 300, 400));
+        assert_eq!(mixed.live_usage(), Some(of(100, 200, 300, 400)));
+        // No figure of today: the candidate.
+        let alone = told();
+        alone.note_session_usage(1, of(0, 0, 0, 0));
+        assert_eq!(alone.live_usage(), Some(of(0, 0, 0, 0)));
+    }
+
+    #[test]
+    fn i1335_a_recorder_never_told_and_a_stopped_recorder_send_no_session_figure() {
+        // Never told (with `AGENTD_LIVE_USAGE=off` `direct::mod` never calls `send_live_usage`).
+        let rec = EventRecorder::new("r1", "direct");
+        rec.note_session_usage(1, of(10, 20, 30, 40));
+        assert_eq!(rec.live_usage(), None);
+        rec.note_session_start(2);
+        rec.note_session_usage(2, of(10, 20, 30, 40));
+        assert_eq!(rec.live_usage(), None);
+        // Stopped: no figure from then on, though a session figure is held.
+        let stopped = told();
+        stopped.note_session_usage(1, of(10, 20, 30, 40));
+        assert_eq!(stopped.live_usage(), Some(of(10, 20, 30, 40)));
+        stopped.stop_live_usage();
+        assert_eq!(stopped.live_usage(), None);
+        stopped.note_session_usage(1, of(11, 21, 31, 41));
+        assert_eq!(stopped.live_usage(), None);
     }
 }

@@ -135,6 +135,7 @@ fn card() -> FinalCard {
         flow: None,
         session: None,
         outside_prompts: None,
+        failed_output: Vec::new(),
         // Issue 1354: no check row on this card.
         check: None,
     }

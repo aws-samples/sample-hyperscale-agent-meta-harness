@@ -1,0 +1,732 @@
+From 34d6fd57db64402c2644fd431788a06337e2a63f Mon Sep 17 00:00:00 2001
+From: ham agent <agent@harness.invalid>
+Date: Sun, 20 Dec 2026 11:58:41 +0000
+X-Harness-Test-Only: commit=34d6fd57db64402c2644fd431788a06337e2a63f parent=87ceb6c6f87c442d1510c0dc4e750d6841b25d06 tree=0f4ca79ef00b1bfa065d7ba914b0c8412a540287
+Subject: [PATCH] test(cli): stream the session's token use in ACP session
+ updates (red first)
+
+Issue 1335: an ACP client sees a run's token figure only in the
+session/prompt answer (fork patch 0007), so a long turn shows none for
+minutes. The new tests drive the agent-event listener of a mocked core
+and expect, after each model call, one session/update whose
+_meta.harness.sessionUsage holds inputTokens, outputTokens,
+cachedReadTokens and cachedWriteTokens (the keys of agentd's recorded
+frame), parsed with the pinned SDK's zSessionNotification:
+
+- two calls in one prompt: two figures in order, before the answer;
+- a second prompt: the stream stays cumulative, the answer turn-only;
+- primary and spawned-agent calls counted, another session's never;
+- session/load with restored usage: only new work is counted;
+- a callback of the earlier core session after a reload is dropped;
+- cancel: a late figure is still sent, a lower one never;
+- a rejected send: the next figure arrives, one stderr line;
+- a stderr line that cannot be written: the turn and later figures go on;
+- no core usage: no figure, the answer as before.
+
+Red: bun -F @cline/cli test:unit (session CLINE_*/AWS_*/HAMH_WAIT_*
+variables unset) exits 1, Tests 8 failed | 1345 passed (1353), each
+failure an AssertionError (no figure sent yet).
+---
+ .../src/acp/acpAgent.session-usage.test.ts    | 690 ++++++++++++++++++
+ 1 file changed, 690 insertions(+)
+ create mode 100644 apps/cli/src/acp/acpAgent.session-usage.test.ts
+
+diff --git a/apps/cli/src/acp/acpAgent.session-usage.test.ts b/apps/cli/src/acp/acpAgent.session-usage.test.ts
+new file mode 100644
+index 0000000..588f0dc
+--- /dev/null
++++ b/apps/cli/src/acp/acpAgent.session-usage.test.ts
+@@ -0,0 +1,690 @@
++import { mkdtempSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import type {
++	AgentSideConnection,
++	PromptResponse,
++	SessionNotification,
++} from "@agentclientprotocol/sdk";
++import { zSessionNotification } from "@agentclientprotocol/sdk/dist/schema/zod.gen.js";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++const mocks = vi.hoisted(() => ({
++	/** Cores handed out by createCliCore, in order. */
++	cores: [] as unknown[],
++	/** The agent-event listener the ACP agent subscribed for each core. */
++	listeners: new Map<unknown, (event: unknown) => void>(),
++}));
++
++vi.mock("../session/session", () => ({
++	createCliCore: vi.fn(async () => {
++		const core = mocks.cores.shift();
++		if (!core) {
++			throw new Error("unexpected createCliCore");
++		}
++		return core;
++	}),
++}));
++vi.mock("../runtime/session-events", () => ({
++	subscribeToAgentEvents: (
++		core: unknown,
++		listener: (event: unknown) => void,
++	) => {
++		mocks.listeners.set(core, listener);
++		return () => {};
++	},
++}));
++vi.mock("../runtime/prompt", () => ({
++	resolveSystemPrompt: vi.fn(async () => "PROMPT"),
++}));
++vi.mock("@cline/core", async (importOriginal) => {
++	const actual = await importOriginal<typeof import("@cline/core")>();
++	return {
++		...actual,
++		Llms: {
++			...actual.Llms,
++			getModelsForProvider: vi.fn(async () => ({
++				"us.anthropic.claude-sonnet-5": { name: "Claude Sonnet 5" },
++			})),
++			getProvider: vi.fn(async (id: string) => ({
++				id,
++				name: id,
++				defaultModelId: "us.anthropic.claude-sonnet-5",
++			})),
++		},
++	};
++});
++
++import { AcpAgent } from "./acpAgent";
++
++// Fork patch 0020 (issue 1335): after each model call the ACP agent sends a
++// session/update whose update._meta.harness.sessionUsage holds what the
++// session spent since it was opened in this process, so a client shows the
++// token figure while a turn is open. agentd's recorder replays this frame
++// (copied verbatim from its tests):
++const REFERENCE_FRAME = `{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "fake-session-0001", "update": {"_meta": {"harness": {"sessionUsage": {"cachedReadTokens": 56000, "cachedWriteTokens": 7800, "inputTokens": 1200, "outputTokens": 340}}}, "sessionUpdate": "usage_update"}}}`;
++
++/** Core usage totals: `inputTokens` includes cache reads and writes. */
++interface Totals {
++	inputTokens: number;
++	outputTokens: number;
++	cacheReadTokens: number;
++	cacheWriteTokens: number;
++	totalCost: number;
++}
++
++/** The four counts of `_meta.harness.sessionUsage`. */
++interface Figure {
++	inputTokens: number;
++	outputTokens: number;
++	cachedReadTokens: number;
++	cachedWriteTokens: number;
++}
++
++const ZERO: Totals = {
++	inputTokens: 0,
++	outputTokens: 0,
++	cacheReadTokens: 0,
++	cacheWriteTokens: 0,
++	totalCost: 0,
++};
++
++function totals(
++	inputTokens: number,
++	outputTokens: number,
++	cacheReadTokens = 0,
++	cacheWriteTokens = 0,
++): Totals {
++	return {
++		inputTokens,
++		outputTokens,
++		cacheReadTokens,
++		cacheWriteTokens,
++		totalCost: 0.001,
++	};
++}
++
++function add(a: Totals, b: Totals): Totals {
++	return {
++		inputTokens: a.inputTokens + b.inputTokens,
++		outputTokens: a.outputTokens + b.outputTokens,
++		cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
++		cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
++		totalCost: a.totalCost + b.totalCost,
++	};
++}
++
++/** The figure ACP reports for core totals: cache reads and writes apart. */
++function figureOf(t: Totals): Figure {
++	return {
++		inputTokens: t.inputTokens - t.cacheReadTokens - t.cacheWriteTokens,
++		outputTokens: t.outputTokens,
++		cachedReadTokens: t.cacheReadTokens,
++		cachedWriteTokens: t.cacheWriteTokens,
++	};
++}
++
++function sleep(ms: number): Promise<void> {
++	return new Promise((resolve) => setTimeout(resolve, ms));
++}
++
++type Who = "primary" | "spawned";
++
++interface FakeCore {
++	/** The primary agent's session totals (`usage`). */
++	primary: Totals;
++	/** Primary plus spawned agents (`aggregateUsage`). */
++	aggregate: Totals;
++	/** Delays (ms) of the next usage reads, one per read; default 5. */
++	readDelays: number[];
++	/** The next read answers with this older snapshot instead (a late reply). */
++	staleNext?: Totals;
++	/** What the next send() does before it answers. */
++	onSend?: () => Promise<void>;
++	finishReason: string;
++	start: ReturnType<typeof vi.fn>;
++	readMessages: ReturnType<typeof vi.fn>;
++	dispose: ReturnType<typeof vi.fn>;
++	abort: ReturnType<typeof vi.fn>;
++	getAccumulatedUsage: ReturnType<typeof vi.fn>;
++	send: ReturnType<typeof vi.fn>;
++}
++
++/**
++ * A ClineCore stand-in that accounts usage the way the local runtime host
++ * does: a call is added to the session totals before its usage event is
++ * emitted, `usage` for the primary agent and `aggregateUsage` for the primary
++ * agent plus spawned agents. A read captures the totals when it is made and
++ * answers after a delay, as a hub reply does.
++ */
++function fakeCore(
++	options: {
++		restored?: Totals;
++		summary?: boolean;
++		messages?: unknown[];
++		sessionId?: string;
++	} = {},
++): FakeCore {
++	const core: FakeCore = {
++		primary: { ...(options.restored ?? ZERO) },
++		aggregate: { ...(options.restored ?? ZERO) },
++		readDelays: [],
++		finishReason: "completed",
++		start: vi.fn(async () => ({
++			sessionId: options.sessionId ?? "core-session",
++		})),
++		readMessages: vi.fn(async () => options.messages ?? []),
++		dispose: vi.fn(async () => {}),
++		abort: vi.fn(async () => {}),
++		getAccumulatedUsage: vi.fn(async () => {
++			if (options.summary === false) {
++				return undefined;
++			}
++			const stale = core.staleNext;
++			core.staleNext = undefined;
++			const snapshot = stale
++				? { usage: { ...stale }, aggregateUsage: { ...stale } }
++				: {
++						usage: { ...core.primary },
++						aggregateUsage: { ...core.aggregate },
++					};
++			await sleep(core.readDelays.shift() ?? 5);
++			return snapshot;
++		}),
++		send: vi.fn(async () => {
++			const primaryBefore = { ...core.primary };
++			const script = core.onSend;
++			core.onSend = undefined;
++			await script?.();
++			return {
++				text: "done",
++				usage: {
++					inputTokens: core.primary.inputTokens - primaryBefore.inputTokens,
++					outputTokens: core.primary.outputTokens - primaryBefore.outputTokens,
++				},
++				messages: [],
++				toolCalls: [],
++				iterations: 1,
++				finishReason: core.finishReason,
++				model: { id: "us.anthropic.claude-sonnet-5", provider: "bedrock" },
++				startedAt: new Date(0),
++				endedAt: new Date(0),
++				durationMs: 0,
++			};
++		}),
++	};
++	return core;
++}
++
++/** One model call: the core accounts it, then emits its usage event. */
++function modelCall(core: FakeCore, who: Who, spent: Totals): void {
++	if (who === "primary") {
++		core.primary = add(core.primary, spent);
++	}
++	core.aggregate = add(core.aggregate, spent);
++	const listener = mocks.listeners.get(core);
++	if (!listener) {
++		throw new Error("the agent did not subscribe to the core's events");
++	}
++	listener({
++		type: "usage",
++		agentId: who === "primary" ? "agent-root" : "agent-child",
++		...(who === "spawned" ? { parentAgentId: "agent-root" } : {}),
++		inputTokens: spent.inputTokens,
++		outputTokens: spent.outputTokens,
++		cacheReadTokens: spent.cacheReadTokens,
++		cacheWriteTokens: spent.cacheWriteTokens,
++		cost: spent.totalCost,
++		totalInputTokens: core.aggregate.inputTokens,
++		totalOutputTokens: core.aggregate.outputTokens,
++	});
++}
++
++type Entry =
++	| { kind: "update"; params: SessionNotification }
++	| { kind: "answer"; sessionId: string; response: PromptResponse };
++
++let log: Entry[] = [];
++/** Figure sends to reject before one goes through. */
++let rejectFigureSends = 0;
++
++function sessionUsageOf(
++	params: SessionNotification,
++): Record<string, unknown> | undefined {
++	const meta = params.update._meta as
++		| { harness?: { sessionUsage?: Record<string, unknown> } }
++		| null
++		| undefined;
++	return meta?.harness?.sessionUsage;
++}
++
++const conn = {
++	sessionUpdate: vi.fn(async (params: SessionNotification) => {
++		if (sessionUsageOf(params) && rejectFigureSends > 0) {
++			rejectFigureSends--;
++			throw new Error("ACP connection closed");
++		}
++		log.push({ kind: "update", params });
++	}),
++} as unknown as AgentSideConnection;
++
++/** The figure notifications sent for an ACP session, in order. */
++function figureNotifications(sessionId: string): SessionNotification[] {
++	return log.flatMap((e) =>
++		e.kind === "update" &&
++		e.params.sessionId === sessionId &&
++		sessionUsageOf(e.params)
++			? [e.params]
++			: [],
++	);
++}
++
++function figures(sessionId: string): Figure[] {
++	return figureNotifications(sessionId).map(
++		(n) => sessionUsageOf(n) as unknown as Figure,
++	);
++}
++
++async function prompt(
++	agent: AcpAgent,
++	sessionId: string,
++	text: string,
++): Promise<PromptResponse> {
++	const response = await agent.prompt({
++		sessionId,
++		prompt: [{ type: "text", text }],
++	});
++	log.push({ kind: "answer", sessionId, response });
++	return response;
++}
++
++async function newSession(agent: AcpAgent): Promise<string> {
++	const created = await agent.newSession({
++		cwd: process.cwd(),
++		mcpServers: [],
++	});
++	return created.sessionId;
++}
++
++const HISTORY = [
++	{ role: "user", content: "earlier question" },
++	{ role: "assistant", content: "earlier answer" },
++];
++
++describe("ACP live session usage (issue 1335)", () => {
++	const saved = { ...process.env };
++	let stderr: { mock: { calls: unknown[][] }; mockRestore(): void };
++
++	beforeEach(() => {
++		const dir = mkdtempSync(join(tmpdir(), "acp-session-usage-"));
++		process.env = { ...saved };
++		for (const key of Object.keys(process.env)) {
++			if (/^(CLINE|AWS)_/.test(key)) delete process.env[key];
++		}
++		process.env.HOME = join(dir, "home");
++		process.env.CLINE_DATA_DIR = join(dir, "data");
++		process.env.CLINE_PROVIDER = "bedrock";
++		process.env.CLINE_MODEL = "us.anthropic.claude-sonnet-5";
++		process.env.CLINE_API_KEY = "unused";
++		mocks.cores = [];
++		mocks.listeners.clear();
++		log = [];
++		rejectFigureSends = 0;
++		stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
++	});
++
++	afterEach(() => {
++		stderr.mockRestore();
++		process.env = { ...saved };
++	});
++
++	it("sends one figure per model call, in order, in the recorded frame and before the answer", async () => {
++		const core = fakeCore();
++		mocks.cores.push(core);
++		const agent = new AcpAgent(conn);
++		const sessionId = await newSession(agent);
++		const call1 = totals(1300, 40, 1000, 200);
++		const call2 = totals(1500, 10, 1400, 0);
++		core.onSend = async () => {
++			// Both reads answer after the run result is in.
++			core.readDelays.push(20, 20);
++			modelCall(core, "primary", call1);
++			modelCall(core, "primary", call2);
++		};
++		const response = await prompt(agent, sessionId, "turn 1");
++
++		expect(figures(sessionId)).toEqual([
++			figureOf(call1),
++			figureOf(add(call1, call2)),
++		]);
++		expect(figures(sessionId)[1]).toEqual({
++			inputTokens: 200,
++			outputTokens: 50,
++			cachedReadTokens: 2400,
++			cachedWriteTokens: 200,
++		});
++
++		// The keys are exactly those of agentd's recorded frame.
++		const reference = JSON.parse(REFERENCE_FRAME) as {
++			params: SessionNotification;
++		};
++		const referenceKeys = Object.keys(
++			sessionUsageOf(reference.params) ?? {},
++		).sort();
++		expect(referenceKeys).toEqual([
++			"cachedReadTokens",
++			"cachedWriteTokens",
++			"inputTokens",
++			"outputTokens",
++		]);
++		// The recorded usage_update with only _meta is not valid under the
++		// pinned SDK schema (usage_update needs `used` and `size`), so the
++		// figure rides a session_info_update that carries only _meta.
++		expect(zSessionNotification.safeParse(reference.params).success).toBe(
++			false,
++		);
++		for (const notification of figureNotifications(sessionId)) {
++			const parsed = zSessionNotification.safeParse(notification);
++			expect(parsed.success).toBe(true);
++			// Nothing was stripped: no field the schema does not know.
++			expect(parsed.data).toEqual(notification);
++			expect(notification.update.sessionUpdate).toBe("session_info_update");
++			expect(Object.keys(notification.update).sort()).toEqual([
++				"_meta",
++				"sessionUpdate",
++			]);
++			const meta = notification.update._meta as { harness: object };
++			expect(Object.keys(meta)).toEqual(["harness"]);
++			expect(Object.keys(meta.harness)).toEqual(["sessionUsage"]);
++			const usage = sessionUsageOf(notification) ?? {};
++			expect(Object.keys(usage).sort()).toEqual(referenceKeys);
++			for (const value of Object.values(usage)) {
++				expect(Number.isInteger(value)).toBe(true);
++			}
++		}
++
++		// Both figures went out before the prompt answer.
++		const order = log
++			.filter(
++				(e) =>
++					e.kind === "answer" ||
++					(e.kind === "update" && sessionUsageOf(e.params)),
++			)
++			.map((e) => e.kind);
++		expect(order).toEqual(["update", "update", "answer"]);
++		// Patch 0007's answer is the turn's usage, unchanged.
++		expect(response.usage).toEqual({
++			inputTokens: 200,
++			outputTokens: 50,
++			cachedReadTokens: 2400,
++			cachedWriteTokens: 200,
++			totalTokens: 2850,
++		});
++	});
++
++	it("keeps the stream cumulative over prompts while each answer stays turn-only", async () => {
++		const core = fakeCore();
++		mocks.cores.push(core);
++		const agent = new AcpAgent(conn);
++		const sessionId = await newSession(agent);
++		const call1 = totals(1300, 40, 1000, 200);
++		const call2 = totals(1500, 10, 1400, 0);
++		core.onSend = async () => modelCall(core, "primary", call1);
++		const first = await prompt(agent, sessionId, "turn 1");
++		core.onSend = async () => modelCall(core, "primary", call2);
++		const second = await prompt(agent, sessionId, "turn 2");
++
++		expect(figures(sessionId)).toEqual([
++			figureOf(call1),
++			figureOf(add(call1, call2)),
++		]);
++		expect(first.usage).toEqual({
++			inputTokens: 100,
++			outputTokens: 40,
++			cachedReadTokens: 1000,
++			cachedWriteTokens: 200,
++			totalTokens: 1340,
++		});
++		expect(second.usage).toEqual({
++			inputTokens: 100,
++			outputTokens: 10,
++			cachedReadTokens: 1400,
++			cachedWriteTokens: 0,
++			totalTokens: 1510,
++		});
++	});
++
++	it("counts concurrent primary and spawned-agent calls, and never another session's", async () => {
++		const coreA = fakeCore({ sessionId: "core-a" });
++		const coreB = fakeCore({ sessionId: "core-b" });
++		mocks.cores.push(coreA, coreB);
++		const agent = new AcpAgent(conn);
++		const sessionA = await newSession(agent);
++		const sessionB = await newSession(agent);
++		const primaryCall = totals(300, 20, 200, 0);
++		const spawnedCall = totals(700, 30, 500, 100);
++		const otherCall = totals(9000, 900, 0, 0);
++		coreA.onSend = async () => {
++			// Both calls land before either read answers; the first read
++			// answers last.
++			coreA.readDelays.push(30, 5);
++			modelCall(coreA, "primary", primaryCall);
++			modelCall(coreA, "spawned", spawnedCall);
++		};
++		const answerA = await prompt(agent, sessionA, "turn A");
++		coreB.onSend = async () => modelCall(coreB, "primary", otherCall);
++		await prompt(agent, sessionB, "turn B");
++
++		expect(figures(sessionA)).toEqual([
++			figureOf(primaryCall),
++			figureOf(add(primaryCall, spawnedCall)),
++		]);
++		expect(figures(sessionB)).toEqual([figureOf(otherCall)]);
++		expect(answerA.usage).toEqual({
++			inputTokens: 200,
++			outputTokens: 50,
++			cachedReadTokens: 700,
++			cachedWriteTokens: 100,
++			totalTokens: 1050,
++		});
++	});
++
++	it("counts only new work after session/load of a session with restored usage", async () => {
++		const restored = totals(56000, 3000, 50000, 4000);
++		const core = fakeCore({ restored, messages: HISTORY });
++		mocks.cores.push(core);
++		const agent = new AcpAgent(conn);
++		const sessionId = "acp-restored-session";
++		await agent.loadSession({
++			sessionId,
++			cwd: process.cwd(),
++			mcpServers: [],
++		});
++		const newWork = totals(1300, 40, 1000, 200);
++		core.onSend = async () => modelCall(core, "primary", newWork);
++		const response = await prompt(agent, sessionId, "after load");
++
++		expect(figures(sessionId)).toEqual([figureOf(newWork)]);
++		expect(response.usage).toEqual({
++			inputTokens: 100,
++			outputTokens: 40,
++			cachedReadTokens: 1000,
++			cachedWriteTokens: 200,
++			totalTokens: 1340,
++		});
++	});
++
++	it("drops a callback of the earlier core session after a reload and goes on from the figure reached", async () => {
++		const first = fakeCore({ sessionId: "core-first", messages: HISTORY });
++		const reloaded = fakeCore({
++			sessionId: "core-reloaded",
++			restored: totals(20000, 900, 15000, 1000),
++			messages: HISTORY,
++		});
++		mocks.cores.push(first, reloaded);
++		const agent = new AcpAgent(conn);
++		const sessionId = await newSession(agent);
++		const call1 = totals(1300, 40, 1000, 200);
++		first.onSend = async () => modelCall(first, "primary", call1);
++		await prompt(agent, sessionId, "turn 1");
++
++		// A provider change tears the core session down; session/load then
++		// restores the conversation into a new core session.
++		delete process.env.CLINE_PROVIDER;
++		await agent.setSessionConfigOption({
++			sessionId,
++			configId: "provider",
++			value: "openai-codex",
++		});
++		await agent.loadSession({ sessionId, cwd: process.cwd(), mcpServers: [] });
++		expect(reloaded.start).toHaveBeenCalledTimes(1);
++
++		// A late callback of the earlier core session is dropped.
++		modelCall(first, "primary", totals(5000, 500, 0, 0));
++		await sleep(30);
++		expect(figures(sessionId)).toEqual([figureOf(call1)]);
++
++		const call2 = totals(1500, 10, 1400, 0);
++		reloaded.onSend = async () => modelCall(reloaded, "primary", call2);
++		await prompt(agent, sessionId, "turn 2");
++		expect(figures(sessionId)).toEqual([
++			figureOf(call1),
++			figureOf(add(call1, call2)),
++		]);
++	});
++
++	it("still sends a late figure after a cancel, and never a lower one", async () => {
++		const core = fakeCore();
++		mocks.cores.push(core);
++		const agent = new AcpAgent(conn);
++		const sessionId = await newSession(agent);
++		const call1 = totals(1300, 40, 1000, 200);
++		core.onSend = async () => {
++			modelCall(core, "primary", call1);
++			await agent.cancel({ sessionId });
++			core.finishReason = "aborted";
++		};
++		const response = await prompt(agent, sessionId, "turn 1");
++		expect(response.stopReason).toBe("cancelled");
++		expect(figures(sessionId)).toEqual([figureOf(call1)]);
++
++		// The cancelled call is accounted late: its figure still goes out.
++		const late = totals(900, 5, 800, 0);
++		modelCall(core, "primary", late);
++		await vi.waitFor(() => expect(figures(sessionId)).toHaveLength(2));
++		expect(figures(sessionId)[1]).toEqual(figureOf(add(call1, late)));
++
++		// A reply that answers with an older reading is not sent.
++		core.staleNext = { ...call1 };
++		modelCall(core, "spawned", ZERO);
++		await sleep(30);
++		expect(figures(sessionId)).toHaveLength(2);
++
++		// The next turn goes on from the figure reached.
++		const call3 = totals(400, 10, 300, 0);
++		core.finishReason = "completed";
++		core.onSend = async () => modelCall(core, "primary", call3);
++		await prompt(agent, sessionId, "turn 2");
++		expect(figures(sessionId)).toEqual([
++			figureOf(call1),
++			figureOf(add(call1, late)),
++			figureOf(add(add(call1, late), call3)),
++		]);
++	});
++
++	it("goes on after a rejected send: the next figure arrives and the answer is intact", async () => {
++		const core = fakeCore();
++		mocks.cores.push(core);
++		const agent = new AcpAgent(conn);
++		const sessionId = await newSession(agent);
++		const call1 = totals(1300, 40, 1000, 200);
++		const call2 = totals(1500, 10, 1400, 0);
++		rejectFigureSends = 1;
++		core.onSend = async () => {
++			modelCall(core, "primary", call1);
++			modelCall(core, "primary", call2);
++		};
++		const response = await prompt(agent, sessionId, "turn 1");
++
++		expect(figures(sessionId)).toEqual([figureOf(add(call1, call2))]);
++		expect(response.stopReason).toBe("end_turn");
++		expect(response.usage).toEqual({
++			inputTokens: 200,
++			outputTokens: 50,
++			cachedReadTokens: 2400,
++			cachedWriteTokens: 200,
++			totalTokens: 2850,
++		});
++		// One line on stderr (stdout is the ACP channel).
++		const lines = stderr.mock.calls
++			.map((args) => String(args[0]))
++			.filter((text) => text.includes("session usage"));
++		expect(lines).toHaveLength(1);
++		expect(lines[0]?.trimEnd().split("\n")).toHaveLength(1);
++		expect(lines[0]).toContain("ACP connection closed");
++	});
++
++	it("keeps the turn and later figures when the stderr line itself cannot be written", async () => {
++		const core = fakeCore();
++		mocks.cores.push(core);
++		const agent = new AcpAgent(conn);
++		const sessionId = await newSession(agent);
++		const call1 = totals(1300, 40, 1000, 200);
++		const call2 = totals(1500, 10, 1400, 0);
++		rejectFigureSends = 1;
++		// stderr fails with an error other than a broken pipe, which
++		// writeDiagnostic passes on.
++		vi.mocked(process.stderr.write).mockImplementation(((text: unknown) => {
++			if (String(text).includes("session usage")) {
++				throw Object.assign(new Error("stderr is gone"), { code: "EIO" });
++			}
++			return true;
++		}) as typeof process.stderr.write);
++		core.onSend = async () => {
++			modelCall(core, "primary", call1);
++			modelCall(core, "primary", call2);
++		};
++		const response = await prompt(agent, sessionId, "turn 1");
++
++		expect(response.stopReason).toBe("end_turn");
++		expect(response.usage).toEqual({
++			inputTokens: 200,
++			outputTokens: 50,
++			cachedReadTokens: 2400,
++			cachedWriteTokens: 200,
++			totalTokens: 2850,
++		});
++		expect(figures(sessionId)).toEqual([figureOf(add(call1, call2))]);
++
++		// The stream goes on in the next turn.
++		const call3 = totals(400, 10, 300, 0);
++		core.onSend = async () => modelCall(core, "primary", call3);
++		await prompt(agent, sessionId, "turn 2");
++		expect(figures(sessionId)).toEqual([
++			figureOf(add(call1, call2)),
++			figureOf(add(add(call1, call2), call3)),
++		]);
++	});
++
++	it("sends no figure when the core keeps no usage, and answers as before", async () => {
++		const core = fakeCore({ summary: false });
++		mocks.cores.push(core);
++		const agent = new AcpAgent(conn);
++		const sessionId = await newSession(agent);
++		core.onSend = async () => {
++			modelCall(core, "primary", totals(50, 5));
++			modelCall(core, "spawned", totals(70, 7));
++		};
++		const response = await prompt(agent, sessionId, "turn 1");
++		await sleep(30);
++
++		expect(figures(sessionId)).toEqual([]);
++		expect(response.usage).toEqual({
++			inputTokens: 50,
++			outputTokens: 5,
++			cachedReadTokens: 0,
++			cachedWriteTokens: 0,
++			totalTokens: 55,
++		});
++	});
++});
+-- 
+2.50.1
+

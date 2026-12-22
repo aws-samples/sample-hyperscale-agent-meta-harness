@@ -368,9 +368,9 @@ fn i763_the_two_rows_have_no_default_and_bounds_from_the_constants() {
             ..
         }
     ));
-    assert_eq!(ROWS[ROWS.len() - 9].key, cases);
-    assert_eq!(ROWS[ROWS.len() - 8].key, agreement);
-    assert_eq!(ROWS[ROWS.len() - 7].key, Key::UiKeyboardEnhancement);
+    assert_eq!(ROWS[ROWS.len() - 10].key, cases);
+    assert_eq!(ROWS[ROWS.len() - 9].key, agreement);
+    assert_eq!(ROWS[ROWS.len() - 8].key, Key::UiKeyboardEnhancement);
     let cfg = parse_config(
         "configVersion = 1\n[risk]\ngate_min_cases = 20\ngate_min_agreement_percent = 90\n",
     )

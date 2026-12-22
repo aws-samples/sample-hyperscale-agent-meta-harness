@@ -148,6 +148,10 @@ export class DirectOrchestrationStack extends Stack {
       { Sid: "StartWaitingRun", Effect: "Allow", Action: ["states:StartExecution"], Resource: runMachineArn },
       // The run's stored request (the prompt and the rules live there only).
       { Sid: "RunInputs", Effect: "Allow", Action: ["s3:GetObject"], Resource: `${bucketArn}/runs/*/input/request.json` },
+      // Issue 1479: `prepare` writes the run's `fetchBranches` as one object of its input, which the repo-gateway's stage step reads, so the
+      // names stay out of the run machine's state (256 KiB). A put replaces it, so a prepare run again writes the same bytes. That one key
+      // shape; the data key through S3 is DataKeyThroughServices.
+      { Sid: "FetchBranchList", Effect: "Allow", Action: ["s3:PutObject"], Resource: `${bucketArn}/runs/*/input/fetch-branches.json` },
       // Row R43: the hold's look writes the next run of a series (crates/run-session/src/series.rs, write_next): the conditional put
       // (If-None-Match: *) of the copy of the stored request, Blobs::put_if_absent. GetObject on the key is RunInputs; the data key through S3 is
       // DataKeyThroughServices. The one key of a run's request: nothing else under input/.

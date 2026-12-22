@@ -246,7 +246,13 @@ async fn i1367_the_chat_boxs_runner_prints_the_shells_error_line() {
     )
     .await;
     assert_eq!(boxed.code, 1, "{boxed:?}");
-    assert_eq!(boxed.stdout_text(), shell_said.out, "{boxed:?}");
+    // Issue 1485: standard output is JSON by the command's contract (`--json`), so it is compared as a parsed value; standard error
+    // and the exit code stay byte for byte.
+    support::assert_same_json_doc(
+        &boxed.stdout_text(),
+        &shell_said.out,
+        &format!("link --json in the chat box and in the shell: {boxed:?}"),
+    );
     assert_eq!(boxed.stderr_text(), shell_said.err, "{boxed:?}");
 }
 

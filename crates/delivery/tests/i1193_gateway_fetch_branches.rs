@@ -2,7 +2,8 @@
 //! protocol's one check (with the target) before any call; each branch is asked of the repository before anything is written, and a branch it
 //! lacks ends the stage `Invalid` with the sentence form of `--read`. After the base bundle, each branch is fetched into the same scratch and
 //! written as `runs/<run>/input/fetch/<i>.bundle`: the branch at `refs/hamh/fetch/<i>`, with what the base reaches left out. The base bundle
-//! itself is what it was without the member. The CodeCommit fake's repositories are bare repositories, so git runs for real.
+//! itself is what it was without the member. The CodeCommit fake's repositories are bare repositories, so git runs for real. Issue 1479:
+//! the output names the number of bundles (`fetchBranchCount`) in place of one entry per branch; each bundle in the bucket names its tip.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -141,13 +142,14 @@ async fn i1193_a_feature_branch_is_staged_with_its_history_beside_an_unchanged_b
     let (main, tip) = with_target(&w);
     let out = w.gw.stage(&req(repo_target(), &["feature"])).await.unwrap();
     assert_eq!(out.base_sha, main[1]);
-    assert_eq!(out.fetch_branches.len(), 1);
-    let f = &out.fetch_branches[0];
-    assert_eq!(f.branch, "feature");
-    assert_eq!(f.git_ref, "refs/heads/feature");
-    assert_eq!(f.sha, tip);
-    assert_eq!(f.key, s3::fetch_bundle_key(RUN, 0));
-    assert!(f.key.starts_with(&s3::input_prefix(RUN)));
+    assert_eq!(out.fetch_branch_count, 1);
+    let key = s3::fetch_bundle_key(RUN, 0);
+    assert!(key.starts_with(&s3::input_prefix(RUN)));
+    assert!(
+        w.gw.blobs
+            .meta(&key)
+            .is_some_and(|m| m.sha256_hex.len() == 64)
+    );
     // The base bundle names HEAD and main only, as without the member.
     let heads = base_heads(&w);
     assert_eq!(heads.lines().count(), 2, "{heads}");
@@ -157,7 +159,7 @@ async fn i1193_a_feature_branch_is_staged_with_its_history_beside_an_unchanged_b
     );
     // The branch bundle names the one ref of its place and leaves out what the base holds.
     let b = w.root.join("feature.bundle");
-    std::fs::write(&b, w.gw.blobs.get(&f.key).unwrap()).unwrap();
+    std::fs::write(&b, w.gw.blobs.get(&key).unwrap()).unwrap();
     let listed = git(&w.root, &["bundle", "list-heads", b.to_str().unwrap()]);
     assert_eq!(listed, format!("{tip} refs/hamh/fetch/0"));
     let header = String::from_utf8_lossy(&std::fs::read(&b).unwrap()[..200]).to_string();
@@ -165,7 +167,7 @@ async fn i1193_a_feature_branch_is_staged_with_its_history_beside_an_unchanged_b
     assert!(header.contains(&format!("-{} ", main[0])), "{header}");
     assert!(!header.contains(&format!("-{tip}")), "{header}");
     // A clone of the base takes the bundle: the branch's tip, its own commit and the commit it shares with main are there.
-    let dir = clone_with_branches(&w, std::slice::from_ref(&f.key), "clone-feature");
+    let dir = clone_with_branches(&w, std::slice::from_ref(&key), "clone-feature");
     assert_eq!(git(&dir, &["rev-parse", "refs/hamh/got/0"]), tip);
     assert!(ancestor(&dir, &main[0], "refs/hamh/got/0"));
     assert!(!ancestor(&dir, &main[1], "refs/hamh/got/0"));
@@ -174,9 +176,8 @@ async fn i1193_a_feature_branch_is_staged_with_its_history_beside_an_unchanged_b
         "def login(): pass"
     );
     let v = serde_json::to_value(&out).unwrap();
-    assert_eq!(v["fetchBranches"][0]["branch"], "feature");
-    assert_eq!(v["fetchBranches"][0]["ref"], "refs/heads/feature");
-    assert_eq!(v["fetchBranches"][0]["key"], s3::fetch_bundle_key(RUN, 0));
+    assert_eq!(v["fetchBranchCount"], 1);
+    assert!(v.get("fetchBranches").is_none(), "{v}");
 }
 
 #[tokio::test]
@@ -190,24 +191,15 @@ async fn i1193_branches_the_base_already_reaches_are_staged_too_each_at_its_plac
         ))
         .await
         .unwrap();
-    let got: Vec<(String, String, String)> = out
-        .fetch_branches
-        .iter()
-        .map(|f| (f.branch.clone(), f.sha.clone(), f.key.clone()))
-        .collect();
-    assert_eq!(
-        got,
-        vec![
-            (
-                "merged".into(),
-                main[0].clone(),
-                s3::fetch_bundle_key(RUN, 0)
-            ),
-            ("feature".into(), tip.clone(), s3::fetch_bundle_key(RUN, 1)),
-            ("main".into(), main[1].clone(), s3::fetch_bundle_key(RUN, 2)),
-        ]
-    );
-    let keys: Vec<String> = out.fetch_branches.iter().map(|f| f.key.clone()).collect();
+    assert_eq!(out.fetch_branch_count, 3);
+    // Each branch's bundle at its place names that branch's tip.
+    for (i, sha) in [&main[0], &tip, &main[1]].into_iter().enumerate() {
+        let b = w.root.join(format!("three-{i}.bundle"));
+        std::fs::write(&b, w.gw.blobs.get(&s3::fetch_bundle_key(RUN, i)).unwrap()).unwrap();
+        let listed = git(&w.root, &["bundle", "list-heads", b.to_str().unwrap()]);
+        assert_eq!(listed, format!("{sha} refs/hamh/fetch/{i}"));
+    }
+    let keys: Vec<String> = (0..3).map(|i| s3::fetch_bundle_key(RUN, i)).collect();
     let dir = clone_with_branches(&w, &keys, "clone-three");
     assert_eq!(git(&dir, &["rev-parse", "refs/hamh/got/0"]), main[0]);
     assert_eq!(git(&dir, &["rev-parse", "refs/hamh/got/1"]), tip);
@@ -273,11 +265,13 @@ async fn i1193_a_list_the_check_refuses_makes_no_call() {
             "{e:?}"
         );
     }
-    let nine: Vec<String> = (1..=9).map(|i| format!("f{i}")).collect();
-    let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
-    let e = w.gw.stage(&req(repo_target(), &nine)).await.unwrap_err();
+    // Issue 1479: the list has no count of 8; a list that nests is still refused before any call.
+    let e =
+        w.gw.stage(&req(repo_target(), &["f1", "f2", "f1/x"]))
+            .await
+            .unwrap_err();
     assert!(
-        matches!(&e, DeliveryError::Invalid(m) if m.contains("at most 8")),
+        matches!(&e, DeliveryError::Invalid(m) if m.contains("a branch inside its folder")),
         "{e:?}"
     );
     assert!(w.gw.codecommit.calls().is_empty(), "no CodeCommit call");
@@ -290,10 +284,11 @@ async fn i1193_a_stage_without_the_member_writes_what_it_wrote_and_says_nothing_
     let w = world();
     with_target(&w);
     let out = w.gw.stage(&req(repo_target(), &[])).await.unwrap();
-    assert!(out.fetch_branches.is_empty());
+    assert_eq!(out.fetch_branch_count, 0);
     assert_eq!(w.gw.blobs.keys(), vec![s3::repo_bundle_key(RUN)]);
     let v = serde_json::to_value(&out).unwrap();
     assert!(v.get("fetchBranches").is_none(), "{v}");
+    assert!(v.get("fetchBranchCount").is_none(), "{v}");
 }
 
 #[test]

@@ -16,6 +16,7 @@ members = [
   "crates/run-session",
   "crates/message-ledger",
   "crates/research-api",
+  "crates/aws-error-text",
 ]
 
 [workspace.package]
@@ -48,6 +49,7 @@ pkgproxy = { path = "crates/pkgproxy" }
 run-session = { path = "crates/run-session" }
 message-ledger = { path = "crates/message-ledger" }
 research-api = { path = "crates/research-api" }
+aws-error-text = { path = "crates/aws-error-text" }
 # Third-party, pinned exactly; keep sorted.
 # The one-pass matcher of the run's secret values (harness-core `redact::ValueMatcher`, issue 1167): the version Cargo.lock already
 # holds through regex, so the lock gains no crate.

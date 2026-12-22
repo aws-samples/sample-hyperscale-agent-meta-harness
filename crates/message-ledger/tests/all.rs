@@ -29,6 +29,8 @@ mod i1360_sealed_words;
 
 mod i1393_fetch_staged;
 
+mod i1465_table_error_text;
+
 mod lifecycle;
 
 mod model;

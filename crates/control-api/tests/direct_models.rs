@@ -10,7 +10,7 @@ use control_api::direct_models::{
 use serde_json::{Value, json};
 
 /// The Cline rows in file order. File order is the order of failover targets, so a new model is appended.
-const LISTED: [(&str, &str, u32); 8] = [
+const LISTED: [(&str, &str, u32); 9] = [
     ("us.anthropic.claude-opus-5-5", "converse", 1_000_000),
     ("global.anthropic.claude-sonnet-5-5", "converse", 1_000_000),
     // The Cline rows of the two OpenAI models carry the input Bedrock accepts, not the maker's window.
@@ -20,6 +20,7 @@ const LISTED: [(&str, &str, u32); 8] = [
     ("global.anthropic.claude-fable-5-2", "converse", 1_000_000),
     ("us.openai.gpt-6.2-sol", "converse", 920_000),
     ("us.openai.gpt-6.2-astra", "converse", 920_000),
+    ("us.anthropic.claude-opus-5-6", "converse", 990_000),
 ];
 
 /// GPT-6.2 Sol and GPT-6.2 Astra stand on the committed audits `engine/catalog/smoke-us.openai.gpt-6.2-sol.json` and
@@ -32,6 +33,11 @@ const FABLE: &str = "global.anthropic.claude-fable-5-2";
 const FABLE_ALTERNATE: &str = "us.anthropic.claude-fable-5-2";
 
 const AUDITED: [&str; 1] = ["us.zai.glm-5.3"];
+
+/// Claude Opus 5.6 (issue 1490) stands on the committed audit `engine/catalog/smoke-us.anthropic.claude-opus-5-6.json` of 2026-12-21: the S6 pass of both
+/// Converse routes, with the measured output and input limits.
+const OPUS_56: &str = "us.anthropic.claude-opus-5-6";
+const OPUS_56_ALTERNATE: &str = "global.anthropic.claude-opus-5-6";
 
 fn doc(models: Value) -> String {
     json!({"schemaVersion": 1, "models": models}).to_string()
@@ -148,6 +154,51 @@ fn every_built_in_model_has_a_smoke_record_a_window_and_a_real_route() {
                 assert!(!text.contains(&format!("\"{key}\"")), "{key}");
             }
             assert!(!text.contains("arn:"));
+        } else if x.id == OPUS_56 {
+            let file = format!("smoke-{}.json", x.id);
+            assert_eq!(
+                id,
+                format!("s6:{}:us-east-1:converse+audit:2026-12-21/{file}", x.id)
+            );
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../engine/catalog")
+                .join(&file);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let rec: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(rec["profileId"], x.id.as_str());
+            assert_eq!(rec["alsoVerified"], json!([OPUS_56_ALTERNATE]));
+            assert_eq!(rec["bedrockBaseModelId"], x.base_model_id.as_str());
+            assert_eq!(rec["protocol"], x.protocol.as_str());
+            assert_eq!(rec["limits"]["maxOutputTokens"], x.max_output_tokens);
+            // The window of the row is at or below the largest input Bedrock accepted: the engine reads it as the most input it may send.
+            let measured = rec["limits"]["contextTokensMeasured"].as_u64().unwrap();
+            assert!(
+                u64::from(x.context_tokens) <= measured,
+                "{}: the row says {} and Bedrock accepted {measured}",
+                x.id,
+                x.context_tokens
+            );
+            assert_eq!(rec["regions"][x.region.as_str()], "pass");
+            assert_eq!(rec["results"]["routes"][x.id.as_str()]["result"], "pass");
+            assert_eq!(
+                rec["results"]["routes"][OPUS_56_ALTERNATE]["result"],
+                "pass"
+            );
+            assert_eq!(x.alternate_routes.len(), 1, "{}", x.id);
+            assert_eq!(x.alternate_routes[0].id, OPUS_56_ALTERNATE);
+            // The record carries no account number, profile name or host.
+            assert!(
+                !text
+                    .chars()
+                    .collect::<Vec<_>>()
+                    .windows(12)
+                    .any(|w| w.iter().all(char::is_ascii_digit)),
+                "a twelve-digit number in the audit record"
+            );
+            for key in ["account", "accountAlias", "profile", "host"] {
+                assert!(!text.contains(&format!("\"{key}\"")), "{key}");
+            }
+            assert!(!text.contains("arn:"));
         } else if AUDITED.contains(&x.id.as_str()) {
             assert!(
                 id.starts_with(&format!("s6:{}:", x.id)) && id.contains("+audit:2026-10-13/"),
@@ -229,8 +280,8 @@ fn the_alternate_routes_equal_the_committed_models_json() {
         }
     }
     assert_eq!(
-        checked, 7,
-        "Opus, Sonnet, the four OpenAI models and Fable each carry one other profile"
+        checked, 8,
+        "Opus, Sonnet, the four OpenAI models, Fable and Opus 5.6 each carry one other profile"
     );
 }
 
@@ -240,16 +291,16 @@ fn the_list_a_client_sees_does_not_show_the_alternate_routes() {
     let ids: Vec<String> = builtin().list().models.into_iter().map(|m| m.id).collect();
     assert_eq!(
         ids.len(),
-        8,
-        "the seven that need nothing and Claude Fable 5.2, which needs provider data sharing"
+        9,
+        "the seven that need nothing and Claude Fable 5.2 and Claude Opus 5.6, which need provider data sharing"
     );
     assert!(
         ids.iter()
             .all(|i| !i.starts_with("global.anthropic.claude-opus"))
     );
     let rows = models_response().rows;
-    // The eight Cline rows, the seven OpenCode rows and the two Codex rows (issue 1332); no row is a route the control plane adds.
-    assert_eq!(rows.len(), 17);
+    // The nine Cline rows, the eight OpenCode rows and the two Codex rows (issue 1332); no row is a route the control plane adds.
+    assert_eq!(rows.len(), 19);
     assert!(
         rows.iter()
             .all(|r| r.profile_id != "global.anthropic.claude-opus-5-5")
@@ -368,6 +419,6 @@ fn the_models_endpoint_lists_only_the_models_that_can_be_selected() {
         ["us.example.smoked"]
     );
     assert_eq!(rows[0].smoke_record_id, "s6:x+K3:y");
-    // the endpoint over the built-in list shows the eight Cline models, the seven OpenCode rows and the two Codex rows (issue 1332)
-    assert_eq!(models_response().rows.len(), 17);
+    // the endpoint over the built-in list shows the nine Cline models, the eight OpenCode rows and the two Codex rows (issue 1332)
+    assert_eq!(models_response().rows.len(), 19);
 }

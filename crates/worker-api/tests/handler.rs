@@ -326,7 +326,7 @@ fn deps_with(
 
 fn caller_arn() -> Option<String> {
     Some(format!(
-        "arn:aws:sts::800000000022:assumed-role/{ROLE}/R1.a1"
+        "arn:aws:sts::111122223333:assumed-role/{ROLE}/R1.a1"
     ))
 }
 
@@ -444,7 +444,7 @@ async fn missing_or_foreign_callers_are_rejected() {
     r.caller_arn = None;
     assert_eq!(handle(r, &d).await.status, 403);
     let mut r = post("/internal/creds", creds_body("n0"));
-    r.caller_arn = Some("arn:aws:sts::800000000022:assumed-role/Admin/testuser".into());
+    r.caller_arn = Some("arn:aws:sts::111122223333:assumed-role/Admin/exampleuser".into());
     assert_eq!(handle(r, &d).await.status, 403);
 }
 
@@ -1125,7 +1125,7 @@ pub(crate) fn direct_post(path: &str, body: String) -> InternalRequest {
         method: "POST".into(),
         path: path.into(),
         caller_arn: Some(format!(
-            "arn:aws:sts::700000000011:assumed-role/{ROLE}/R1.direct"
+            "arn:aws:sts::444455556666:assumed-role/{ROLE}/R1.direct"
         )),
         completion_key: None,
         body,

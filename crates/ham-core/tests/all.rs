@@ -518,7 +518,17 @@ mod i1437_review_start;
 
 mod i1459_lookup_wait_key;
 
+mod i1466_held_view;
+
 mod i1432_empty_attach_read;
+
+mod i1470_wording;
+
+mod i1475_failed_output_key;
+
+mod i1472_aws_env_credentials_key;
+
+mod i1479_fetch_branch_option;
 
 mod i21_costs_render;
 
@@ -757,3 +767,7 @@ mod utility_seams;
 mod i1335_costs_active;
 
 mod i590_report_tests_row;
+
+mod i686_card_files;
+
+mod i1490_opus_5_6;

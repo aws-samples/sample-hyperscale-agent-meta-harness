@@ -38,6 +38,8 @@ pub mod followup;
 pub mod goal_card;
 pub mod gzip;
 pub mod head;
+/// Issue 1466: the one rule of a run the stage holds, for `ham runs` and `ham watch`.
+pub mod held;
 pub mod help;
 pub mod history;
 pub mod input;

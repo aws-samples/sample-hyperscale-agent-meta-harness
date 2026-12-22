@@ -2055,6 +2055,76 @@ pub struct Snapshotter {
     listed_note: std::sync::Mutex<Option<String>>,
     /// Issue 1345: the last such step failed and that was noted; it is noted again only after one that went through.
     listed_failing: AtomicBool,
+    /// Issue 1428: the copies left the private repository on the root volume for one on the checkout's mount ([`Self::move_to`]).
+    /// False while the copies are on the root volume; once set, it stays set for the session.
+    moved: bool,
+    /// Issue 1428: every step of the copy in progress that wrote this repository and was refused by the storage it is on, each with the
+    /// part it wrote and the error it failed with, oldest first. Cleared when a copy starts (a look, the copy of the end) and by
+    /// [`Self::take_refused_write`], which names the part of the one whose error the copy failed with.
+    refused: std::sync::Mutex<Vec<(PrivateWrite, String)>>,
+}
+
+/// Issue 1428: the part of the private repository a step of a copy writes, named when the storage refused that write
+/// ([`Snapshotter::take_refused_write`]). Only such a refusal moves the copies off the root volume. A step names its part when a line of
+/// its error holds the words of a storage refusal and is no git line about a read of a file of the work tree ([`refused_own_write`]);
+/// a git call that writes nothing here (the read of the engine's head, an upload) names none. An I/O error that a step which writes this
+/// repository meets while git reads the engine's objects through the alternate is not told apart from a refusal of its own write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivateWrite {
+    /// The staging of the tree in the repository's own index (`add -A`, `write-tree`, the copy of the ignore rules it stages with).
+    Index,
+    /// The objects of the copy's commit (`commit-tree`), and the objects a staging writes when git's words name the object store.
+    Objects,
+    /// The ref of the copies (`update-ref refs/heads/snapshot`).
+    Refs,
+    /// The bundle of the copy (`snapshot.bundle`).
+    Bundle,
+}
+
+impl PrivateWrite {
+    /// The part a staging of the tree wrote when it failed with `e`: the objects when git's words name the object store (`adding an
+    /// object to repository database`, `loose object`), else the index.
+    fn of_staging(e: &str) -> Self {
+        let t = e.to_lowercase();
+        if t.contains("repository database") || t.contains("loose object") {
+            Self::Objects
+        } else {
+            Self::Index
+        }
+    }
+
+    /// The part's word, for the worker's log.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::Objects => "objects",
+            Self::Refs => "refs",
+            Self::Bundle => "bundle",
+        }
+    }
+}
+
+/// Issue 1428: whether `text`, the error of a step that writes the private repository at `git_dir`, says that the storage refused
+/// that write: a line of it holds the words of a storage refusal (`end_files::storage_refusal_text`) and is no line of git's about a
+/// read of a file of the work tree (`read error while indexing <file>: Input/output error`, `open("<file>")`, `lstat`, `readlink`,
+/// `unable to stat '<file>'`, `could not stat '<file>'`, `could not stat file '<file>'`), unless it names the private repository itself.
+/// A work tree whose device answers an I/O error to a read leaves the copies where they are.
+pub fn refused_own_write(git_dir: &Path, text: &str) -> bool {
+    const WORK_TREE_READS: [&str; 7] = [
+        "while indexing",
+        "open(\"",
+        "stat(\"",
+        "readlink(",
+        "unable to read symlink",
+        "unable to stat '",
+        "could not stat",
+    ];
+    let own = git_dir.display().to_string();
+    text.lines().any(|line| {
+        let lower = line.to_lowercase();
+        crate::direct::end_files::storage_refusal_text(line)
+            && (line.contains(&own) || !WORK_TREE_READS.iter().any(|w| lower.contains(w)))
+    })
 }
 
 /// The lock files a git that was killed in the middle can leave in the private repository: the index's, the ref's, the bundle's
@@ -2214,6 +2284,8 @@ impl Snapshotter {
             steps: LookSteps::default(),
             listed_note: std::sync::Mutex::new(None),
             listed_failing: AtomicBool::new(false),
+            moved: false,
+            refused: std::sync::Mutex::new(Vec::new()),
         };
         made.keep.kept = kept;
         made.keep.free = free.into_iter().collect();
@@ -2299,6 +2371,98 @@ impl Snapshotter {
         self.count = before;
     }
 
+    /// Issue 1428: whether the copies left the root volume ([`Self::move_to`]).
+    pub fn is_moved(&self) -> bool {
+        self.moved
+    }
+
+    /// Issue 1428: the part of this repository whose write the storage refused in the last copy, once, when the copy failed with `e`
+    /// and `e` holds the error of such a refusal: a step of that copy that wrote the part named it ([`PrivateWrite`],
+    /// [`refused_own_write`]). Every refusal of the copy is kept, so a refusal that the copy got past (the staging tried again, the whole
+    /// tree after a `write-tree` that failed) hides none that came after it, in that copy or in a later one. `None` only when no
+    /// refusal of the copy is in `e`: the copy failed for another reason (a read of a file of the work tree, a git call that writes
+    /// nothing here, a look that was given up, a lock another git holds), or it did not fail. Only such a refusal moves the copies. The
+    /// refusals of the copy are forgotten with this call.
+    pub fn take_refused_write(&self, e: &str) -> Option<PrivateWrite> {
+        let tagged = std::mem::take(&mut *self.refused.lock().unwrap_or_else(|p| p.into_inner()));
+        tagged
+            .into_iter()
+            .find(|(_, text)| !text.is_empty() && e.contains(text.as_str()))
+            .map(|(part, _)| part)
+    }
+
+    /// Issue 1428: `e` is the error of a step of the copy in progress that writes `part` of this repository; when it says that the
+    /// storage refused that write ([`refused_own_write`]), the part and `e` are kept for [`Self::take_refused_write`], beside every
+    /// earlier refusal of the copy.
+    fn tag_refusal(&self, part: PrivateWrite, e: String) -> String {
+        if refused_own_write(&self.git_dir, &e) {
+            self.refused
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((part, e.clone()));
+        }
+        e
+    }
+
+    /// Issue 1428: a copy starts: no refusal of an earlier copy is one of this copy's.
+    fn forget_refusals(&self) {
+        self.refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+
+    /// The private repository the copies are made in now: `<agent_data>/snapshot.git`, or the one of [`Self::move_to`].
+    pub fn git_dir(&self) -> &Path {
+        &self.git_dir
+    }
+
+    /// Issue 1428: the copies leave the private repository on the root volume, which refused a write of a copy, for `git_dir` (the
+    /// caller names `<workspace root>/<run>/copies.git`, in the run's own folder on the checkout's mount, beside the end bundle and
+    /// outside the engine's folder). It is made by [`ScratchRepo::open`] as the root's is, with its alternate naming the work
+    /// repository's objects only, never the root's repository, and its index is seeded with the base tree. The copies stay there
+    /// for the rest of the session: a copy that fails there is tried again by the timer and never returns to the root volume.
+    ///
+    /// Its clean-up has the size marks only (64 MiB or 6,700 objects), never the free-space mark, because `statvfs` of the
+    /// checkout's mount does not show its use. It keeps no pack ([`Self::set_keep_commits`]): the keep's rule reads `statvfs` too, and
+    /// no later worker opens this repository. The next copy is made whatever changed. It stands on the parent a copy on the root volume
+    /// would have (the engine's head when this repository reads it, else the last head a copy read, else the base; [`Self::commit_copy`]),
+    /// so a later slice that the service starts from it finds the run's base behind it (`slice::check_restored`), and its bundle leaves
+    /// out what the base holds. The numbers, the form and the floors are the session's. A move asked a second time does nothing.
+    pub async fn move_to(&mut self, git_dir: PathBuf) -> Result<(), String> {
+        if self.moved {
+            return Ok(());
+        }
+        let mut scratch = ScratchRepo::open(git_dir.clone(), &self.repo)
+            .await?
+            .tuned()
+            .await
+            .with_listed_gate();
+        scratch.set_tidy_marks(TidyMarks {
+            free_bytes: 0,
+            ..self.scratch.marks
+        });
+        let cwd = git_dir.parent().unwrap_or(Path::new("/")).to_path_buf();
+        git_with_env(
+            &cwd,
+            &["config", "core.logAllRefUpdates", "false"],
+            &[("GIT_DIR", &git_dir)],
+        )
+        .await
+        .map_err(ws)?;
+        scratch.seed(&self.base).await?;
+        scratch.git_dir_reader = GitDirQuestion(self.scratch.git_dir_reader.0.clone());
+        self.scratch = scratch;
+        self.git_dir = git_dir;
+        self.set_keep_commits(false);
+        self.last_tree.clear();
+        self.head_before_copy = None;
+        self.gave_up = false;
+        self.tidy_due = false;
+        self.moved = true;
+        Ok(())
+    }
+
     /// What the bundles of this session's copies hold. Called once, before the first copy.
     pub fn set_form(&mut self, form: BundleForm) {
         self.form = form;
@@ -2381,9 +2545,11 @@ impl Snapshotter {
     /// ignore rule now matches, and the run is told that a copy was stored. The reason is kept for the worker's log
     /// ([`Self::take_whole_note`]), so that whoever reads why such a copy has no parent finds it.
     async fn current_tree(&self) -> Result<String, String> {
+        // Issue 1428: the staging and the tree write the index this repository keeps and its objects.
         let staged = match self.scratch.stage().await {
             Ok(()) => Ok(()),
             Err(e) => {
+                let e = self.tag_refusal(PrivateWrite::of_staging(&e), e);
                 self.clear_stale_locks();
                 if self.scratch.given_up().await {
                     Err(e)
@@ -2398,7 +2564,7 @@ impl Snapshotter {
         let (e, staging_failed) = match staged {
             Ok(()) => match self.scratch.write_kept_tree().await {
                 Ok(tree) => return Ok(tree),
-                Err(e) => (e, false),
+                Err(e) => (self.tag_refusal(PrivateWrite::of_staging(&e), e), false),
             },
             Err(e) => (e, true),
         };
@@ -2412,9 +2578,22 @@ impl Snapshotter {
                 }
                 Ok(whole)
             }
-            Err(_) => {
+            Err(whole_error) => {
                 self.clear_stale_locks();
-                Err(e)
+                // Issue 1428: a copy of the whole tree that the storage refused is the copy's refusal, whatever made the tree of the
+                // kept index fail (an index whose entries name objects no store holds any more): its error is the copy's error, so
+                // the refusal moves the copies ([`Self::take_refused_write`]).
+                let whole_error =
+                    self.tag_refusal(PrivateWrite::of_staging(&whole_error), whole_error);
+                if refused_own_write(&self.git_dir, &whole_error)
+                    && !refused_own_write(&self.git_dir, &e)
+                {
+                    // The kept index failed for another reason (its tree names objects no store holds): the copy failed with the
+                    // whole tree's refusal. A kept index the storage refused keeps its own error, which `tag_refusal` named too.
+                    Err(whole_error)
+                } else {
+                    Err(e)
+                }
             }
         }
     }
@@ -2501,7 +2680,9 @@ impl Snapshotter {
             .await
     }
 
-    /// [`Self::commit_copy`] with the subject of the commit given.
+    /// [`Self::commit_copy`] with the subject of the commit given. Issue 1428: a copy in the moved repository ([`Self::move_to`]), the
+    /// first one too, is made the same way: its alternate reads the engine's commits, so it stands on `parent` as a copy on the root
+    /// volume does.
     async fn commit_with(
         &self,
         tree: String,
@@ -2521,10 +2702,14 @@ impl Snapshotter {
                     &[("GIT_DIR", gd)],
                 )
                 .await
-                .map_err(ws)?;
+                .map_err(|e| self.tag_refusal(PrivateWrite::Objects, ws(e)))?;
             return Ok((commit, tree));
         }
-        let whole = self.scratch.whole_tree().await?;
+        let whole = self
+            .scratch
+            .whole_tree()
+            .await
+            .map_err(|e| self.tag_refusal(PrivateWrite::of_staging(&e), e))?;
         let commit = self
             .scratch
             .git(
@@ -2533,7 +2718,7 @@ impl Snapshotter {
                 &[("GIT_DIR", gd)],
             )
             .await
-            .map_err(ws)?;
+            .map_err(|e| self.tag_refusal(PrivateWrite::Objects, ws(e)))?;
         Ok((commit, whole))
     }
 
@@ -2697,6 +2882,8 @@ impl Snapshotter {
             steps: LookSteps::default(),
             listed_note: std::sync::Mutex::new(None),
             listed_failing: AtomicBool::new(false),
+            moved: false,
+            refused: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -2978,6 +3165,8 @@ impl Snapshotter {
         // The copy of the end times its steps as a look does, for the worker's save line ([`Self::take_look_steps`]); it reads no
         // head of the engine, so `head` stays 0.
         self.steps = LookSteps::default();
+        // Issue 1428: a refusal a step of an earlier copy named is no refusal of this one.
+        self.forget_refusals();
         let at = Instant::now();
         // The copy of the end has its caller's budget; a look that was aborted in the middle must not leave its own limit behind.
         self.scratch.give_up = None;
@@ -3017,6 +3206,8 @@ impl Snapshotter {
                 if tree == self.scratch.tree_of(head).await? {
                     (head.to_string(), tree)
                 } else {
+                    // Issue 1428: also after a move, the copy on top of the end commit stands on it: a later session carries the
+                    // files it adds only from a copy whose one parent is that head (`slice::carry_into_tree`).
                     self.commit_copy(tree, Some(head), n).await?
                 }
             }
@@ -3035,10 +3226,13 @@ impl Snapshotter {
                 &[("GIT_DIR", gd)],
             )
             .await
-            .map_err(ws)?;
+            .map_err(|e| self.tag_refusal(PrivateWrite::Refs, ws(e)))?;
         self.steps.commit = at.elapsed();
         let at = Instant::now();
-        let (bundle, bundle_bytes, _) = self.write_bundle(self.form).await?;
+        let (bundle, bundle_bytes, _) = self
+            .write_bundle(self.form)
+            .await
+            .map_err(|e| self.tag_refusal(PrivateWrite::Bundle, e))?;
         self.steps.bundle = at.elapsed();
         self.last_tree = tree;
         // The copy of the end is no copy of a look: nothing is put back for it.
@@ -3089,6 +3283,8 @@ impl Snapshotter {
 
     async fn look(&mut self) -> Result<Option<SnapshotMade>, String> {
         self.steps = LookSteps::default();
+        // Issue 1428: a refusal a step of an earlier copy named is no refusal of this one.
+        self.forget_refusals();
         let at = Instant::now();
         // Root invariant 9 over the keep comes first, before anything is written into the private repository.
         self.keep_gives_way();
@@ -3159,11 +3355,14 @@ impl Snapshotter {
                 &[("GIT_DIR", gd)],
             )
             .await
-            .map_err(ws)?;
+            .map_err(|e| self.tag_refusal(PrivateWrite::Refs, ws(e)))?;
         self.steps.commit = at.elapsed();
         let at = Instant::now();
         self.keep_check(head.as_deref()).await;
-        let (bundle, bundle_bytes, written) = self.write_bundle(self.form).await?;
+        let (bundle, bundle_bytes, written) = self
+            .write_bundle(self.form)
+            .await
+            .map_err(|e| self.tag_refusal(PrivateWrite::Bundle, e))?;
         self.steps.bundle = at.elapsed();
         // A look that read the kept pack is followed by no keep at once.
         self.keep.look_read_kept = self.keep.use_kept;

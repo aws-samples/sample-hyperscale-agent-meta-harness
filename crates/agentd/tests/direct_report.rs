@@ -739,6 +739,8 @@ async fn a_report_object_that_was_there_first_stays_current_when_the_report_step
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upload_that_fails_loses_the_report_and_nothing_else() {
+    // Twenty failures refuse the three puts of the whole report and the three of the report without the outputs (issue 1488), so
+    // nothing is stored; `i1488_report_saved.rs` pins what the run then says.
     let d = Direct::start(Opts {
         scenario: "report_green",
         timeout_s: 3600,

@@ -3,7 +3,7 @@
  "kind": "k0",
  "createdAt": "2026-09-25T01:09:49Z",
  "host": "build-host-0000000000000001.region-a.example.test",
- "account": "800000000022",
+ "account": "111122223333",
  "region": "us-west-2",
  "stage": "none",
  "codeSha": "86b16b9a90ba908ed62d8609150f3130ead20664",

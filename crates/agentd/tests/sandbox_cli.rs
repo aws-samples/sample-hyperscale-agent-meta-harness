@@ -1,7 +1,8 @@
 //! The real launcher binary: `agentd sandbox-exec` refuses, with its own exit code, whatever is wrong, and never starts the program then.
 #![allow(clippy::unwrap_used)]
 
-use agentd::sandbox::{Policy, REFUSED_EXIT};
+use crate::common;
+use agentd::sandbox::{NOT_STARTED_EXIT, Policy, REFUSED_EXIT};
 use std::process::{Command, Output};
 
 fn bin() -> &'static str {
@@ -146,4 +147,95 @@ fn where_the_kernel_has_abi_six_the_program_runs_inside_the_domain_without_the_i
         "{}",
         text(&listed.stdout)
     );
+}
+
+/// Review of issue 1484: when the launcher's exec of the program fails, it says so with a code of its own (`NOT_STARTED_EXIT`, distinct from
+/// `REFUSED_EXIT` and from the codes programs and shells use) and one line `agentd sandbox-exec: could not start <program>: <cause>`, where the
+/// cause is the system's text of the error (no other text of the system, which can name a path). A refusal for any other reason keeps
+/// `REFUSED_EXIT`. The program here is a file in a scratch folder whose interpreter line names a file that is not there.
+#[test]
+fn d1484fix_a_program_the_launcher_cannot_execute_exits_with_its_own_code_and_line() {
+    assert_eq!(NOT_STARTED_EXIT, 122);
+    assert_ne!(NOT_STARTED_EXIT, REFUSED_EXIT);
+    // No program commonly exits with it: not 0 to 2, the sysexits range, cargo's 101, `timeout`'s 124, the shells' 126 and 127, or a signal's.
+    assert!(
+        !(0..=2).contains(&NOT_STARTED_EXIT)
+            && !(64..=78).contains(&NOT_STARTED_EXIT)
+            && ![101, 124, 125, 126, 127].contains(&NOT_STARTED_EXIT)
+            && NOT_STARTED_EXIT < 128
+    );
+    if !kernel_has_abi_six() {
+        eprintln!(
+            "NOT RUN: this kernel is older than Linux 6.12 (no Landlock ABI 6): the launcher refuses before its exec; the exec runs on the Instances machine"
+        );
+        return;
+    }
+    let dir = common::scratch("sbx-d1484fix");
+    let program = dir.join("unstartable");
+    std::fs::write(
+        &program,
+        format!("#!{}\n", dir.join("no-such-interpreter").display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    // The domain grants the scratch folder, so the kernel gets to the interpreter line (a folder no grant names refuses the exec itself).
+    let granted = Policy::for_config(&agentd::config::Config::from_vars(|_| None), None)
+        .with_read_write(&dir)
+        .to_json();
+    let start = |program: &std::path::Path| {
+        Command::new(bin())
+            .args([
+                "sandbox-exec",
+                "--policy-json",
+                &granted,
+                "--",
+                &program.display().to_string(),
+                "--all",
+            ])
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    let out = start(&program);
+    let err = text(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(NOT_STARTED_EXIT)),
+        "{err}"
+    );
+    assert_eq!(
+        err,
+        format!(
+            "agentd sandbox-exec: could not start {}: {}\n",
+            program.display(),
+            std::io::Error::from_raw_os_error(2)
+        )
+    );
+    assert!(!err.contains("refused"), "{err}");
+    // A program that is not there at all gives the same code and words.
+    let gone = dir.join("not-there");
+    let out = start(&gone);
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(NOT_STARTED_EXIT)),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        text(&out.stderr),
+        format!(
+            "agentd sandbox-exec: could not start {}: {}\n",
+            gone.display(),
+            std::io::Error::from_raw_os_error(2)
+        )
+    );
+    // A program that is no absolute path is refused before any exec: the refusal keeps its code.
+    let out = launch(&policy(6), "relative-program", &[]);
+    assert_eq!(out.status.code(), Some(i32::from(REFUSED_EXIT)));
+    assert!(text(&out.stderr).contains("agentd sandbox-exec: refused"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

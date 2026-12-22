@@ -103,6 +103,7 @@ Rules for every step
   While run.end is empty, wait again. JOB-GONE: the job ended without a code, so read run.txt. If run.txt stops growing, read it and check that the job
   still runs. A parallel run takes other file names. Keep focused tests in the foreground.
 - Run no destructive command outside the repository (force-push, data deletion, system changes).
+- In a script, make a temp folder with a checked assignment (`t=$(mktemp -d) || exit 1`); only then set its cleanup, for exactly "$t", quoted.
 - Put no password, key, token or signed URL in a file, a log or a commit message. Never create a persistent password: use
   roles, short-lived tokens, or a random secret made at run time and kept in memory. If the task cannot work without a
   persistent password, stop and end with BLOCKED:.

@@ -34,7 +34,6 @@
 
 use crate::handler::{DeployLock, DeployedAs, Execution, StoreError};
 use crate::version::{LabelParameters, LabelStore};
-use aws_sdk_dynamodb::error::DisplayErrorContext;
 use aws_sdk_dynamodb::types::AttributeValue;
 use harness_protocol::api::v1::PromptHelpResponse;
 use serde_json::Value;
@@ -157,6 +156,21 @@ fn not_a_lock(what: &str) -> StoreError {
     StoreError::Unavailable(format!("the deploy lock item {what}"))
 }
 
+/// Issue 1465: the words of a failed read of the lock item, issue 1463's short form (`aws_error_text::sdk_error_text`), with the whole text
+/// as one `aws-error` line on the function's log (standard output).
+fn lock_item_words(
+    e: &aws_sdk_dynamodb::error::SdkError<
+        aws_sdk_dynamodb::operation::get_item::GetItemError,
+        aws_sdk_dynamodb::config::http::HttpResponse,
+    >,
+) -> String {
+    println!(
+        "{}",
+        aws_error_text::error_line(&aws_error_text::whole_text(e))
+    );
+    aws_error_text::sdk_error_text(e)
+}
+
 impl LockItem for DynamoLockItem {
     async fn read(&self) -> Result<Option<DeployLock>, StoreError> {
         let res = self
@@ -177,9 +191,9 @@ impl LockItem for DynamoLockItem {
                 if e.as_service_error()
                     .is_some_and(|s| s.is_resource_not_found_exception()) =>
             {
-                return Err(StoreError::NotSetUp(DisplayErrorContext(e).to_string()));
+                return Err(StoreError::NotSetUp(lock_item_words(&e)));
             }
-            Err(e) => return Err(StoreError::Unavailable(DisplayErrorContext(e).to_string())),
+            Err(e) => return Err(StoreError::Unavailable(lock_item_words(&e))),
         };
         // No Item is no lock. An Item map, even one that holds neither attribute under the projection, is an item at the lock key: without its
         // text it is no lock this module can judge, never taken for no lock.

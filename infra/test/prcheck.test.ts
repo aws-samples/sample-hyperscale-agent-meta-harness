@@ -91,38 +91,32 @@ describe("PR check", () => {
     });
     expect(r.Targets).toHaveLength(1);
     const target = r.Targets[0];
-    expect(target.Arn).toEqual({ "Fn::GetAtt": ["PrCheck", "Arn"] });
+    // Issue 1471: the target is the machine hamh-direct-prcheck, which starts the project (test/i1471-prcheck-machine.test.ts).
+    expect(target.Arn).toEqual({ Ref: "PrCheckMachine" });
     expect(target.RoleArn).toEqual({ "Fn::GetAtt": ["PrCheckEventsRole", "Arn"] });
     expect(target.InputTransformer.InputPathsMap).toEqual({
       prId: "$.detail.pullRequestId", revId: "$.detail.revisionId", src: "$.detail.sourceCommit",
       dst: "$.detail.destinationCommit", repo: "$.detail.repositoryNames[0]",
     });
-    // The template is StartBuild input once EventBridge fills the placeholders.
+    // Issue 1471: the template is the machine's input once EventBridge fills the placeholders; repo-gateway's op pr-check builds the StartBuild input
+    // from `pr` with the same five variables (crates/delivery/tests/i1471_pr_check.rs).
     const filled = String(target.InputTransformer.InputTemplate)
       .replace("<prId>", "7").replace("<revId>", "rev-7").replace(/<src>/g, "s".repeat(40))
       .replace("<dst>", "d".repeat(40)).replace(/<repo>/g, "hamh-e2e-python-calc");
     expect(JSON.parse(filled)).toEqual({
-      sourceVersion: "s".repeat(40),
-      sourceTypeOverride: "CODECOMMIT",
-      sourceLocationOverride: `https://git-codecommit.${REGION}.amazonaws.com/v1/repos/hamh-e2e-python-calc`,
-      environmentVariablesOverride: [
-        { name: "PR_ID", value: "7", type: "PLAINTEXT" },
-        { name: "PR_REVISION", value: "rev-7", type: "PLAINTEXT" },
-        { name: "SRC_COMMIT", value: "s".repeat(40), type: "PLAINTEXT" },
-        { name: "DEST_COMMIT", value: "d".repeat(40), type: "PLAINTEXT" },
-        { name: "REPO", value: "hamh-e2e-python-calc", type: "PLAINTEXT" },
-      ],
+      pr: { repository: "hamh-e2e-python-calc", pullRequestId: "7", revisionId: "rev-7", sourceCommit: "s".repeat(40), destinationCommit: "d".repeat(40) },
+      tries: 0, pausedS: 0, budgetS: 480, failure: null,
     });
   });
 
-  test("the events role may start only this project", () => {
+  test("the events role may start only the machine of the check", () => {
     const r = role("hamh-direct-prcheck-events");
     expect(r.Path).toBeUndefined();
     expect(r.AssumeRolePolicyDocument.Statement).toEqual([
       { Effect: "Allow", Principal: { Service: "events.amazonaws.com" }, Action: "sts:AssumeRole",
         Condition: { StringEquals: { "aws:SourceAccount": ACCOUNT } } },
     ]);
-    expect(stmts(r)).toEqual([{ Sid: "StartThePrCheck", Effect: "Allow", Action: "codebuild:StartBuild", Resource: { "Fn::GetAtt": ["PrCheck", "Arn"] } }]);
+    expect(stmts(r)).toEqual([{ Sid: "StartThePrCheckMachine", Effect: "Allow", Action: "states:StartExecution", Resource: { Ref: "PrCheckMachine" } }]);
   });
 
   test("the build role reads hamh-e2e-* repositories and those of the earlier prefix, approves and comments, and nothing else on CodeCommit", () => {
@@ -207,12 +201,18 @@ describe("nothing else may approve or start the check", () => {
     expect([...new Set(approvers)]).toEqual(["hamh-direct-prcheck-build"]);
   });
 
-  test("only the events role may start the PR-check project", () => {
+  test("only the machine role may start the PR-check project, and only the events role may start the machine", () => {
     const starters = allows()
       .filter(([, s]) => list(s.Action).some((a) => wild(a, "codebuild:StartBuild")))
       .filter(([, s]) => resources(s).some((r) => r.includes("PrCheck") || wild(r, PROJECT_ARN)))
       .map(([o]) => o);
-    expect([...new Set(starters)]).toEqual(["hamh-direct-prcheck-events"]);
+    // Issue 1471: the machine hamh-direct-prcheck starts the build as role hamh-direct-prcheck-start.
+    expect([...new Set(starters)]).toEqual(["hamh-direct-prcheck-start"]);
+    const machineStarters = allows()
+      .filter(([, s]) => list(s.Action).some((a) => wild(a, "states:StartExecution")))
+      .filter(([, s]) => resources(s).some((r) => r.includes("PrCheckMachine")))
+      .map(([o]) => o);
+    expect([...new Set(machineStarters)]).toEqual(["hamh-direct-prcheck-events"]);
   });
 
   test("no role may override, edit or delete approval rules or merge", () => {

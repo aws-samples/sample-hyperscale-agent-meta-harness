@@ -21,6 +21,7 @@ harness-core.workspace = true
 harness-protocol.workspace = true
 message-ledger.workspace = true
 aws-config.workspace = true
+aws-error-text.workspace = true
 # Issue 54: the provider of the download signer (src/signer.rs) and the fake of its tests; already in the lock through aws-config.
 aws-credential-types.workspace = true
 # Issue 1283: GetMetricData of the measured use of a model's tokens-per-minute quota (EstimatedTPMQuotaUsage); research note 01.

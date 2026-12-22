@@ -68,8 +68,8 @@ export interface BuildOptions {
    */
   workTreeEfs?: string;
   /**
-   * The stage settings that were constants: `HAMH_LOG_RETENTION_DAYS`, `HAMH_PR_CHECK_MINUTES`, `HAMH_PR_CHECK_COMPUTE` and the five instance words, as the deploy was
-   * given them. A member left out keeps the old value; a value outside its range throws and names its variable (`resolveStageSettings`).
+   * The stage settings that were constants: `HAMH_LOG_RETENTION_DAYS`, `HAMH_PR_CHECK_MINUTES`, `HAMH_PR_CHECK_COMPUTE`, `HAMH_PR_CHECK_THROTTLE_WAIT_S` (issue 1471)
+   * and the five instance words, as the deploy was given them. A member left out keeps the old value; a value outside its range throws and names its variable (`resolveStageSettings`).
    */
   settings?: StageSettingsRaw;
   /** Issue 1247 part B: the CDK context `liveVersions` of the deploy, the version each runtime's `live` stays on (RuntimesStackProps.liveVersions). */

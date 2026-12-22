@@ -25,7 +25,7 @@ fn row() -> CatalogRow {
         cache_support: true,
         lease_class: "cached".into(),
         iam_resource_arns: vec![
-            "arn:aws:bedrock:us-west-2:800000000022:inference-profile/us.anthropic.claude-sonnet-5"
+            "arn:aws:bedrock:us-west-2:111122223333:inference-profile/us.anthropic.claude-sonnet-5"
                 .into(),
         ],
         retention_allowed_modes: vec!["default".into()],

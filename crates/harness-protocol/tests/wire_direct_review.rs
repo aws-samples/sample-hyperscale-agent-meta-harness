@@ -321,7 +321,17 @@ fn the_sentence_says_what_happened_and_claims_nothing_about_the_work() {
             .sentence()
             .contains("the outcome of the run is the one the turn before it had")
     );
-    assert!(!quiet.sentence().contains("from before the round"));
+    // Issue 1489: the quiet round says that the last message is the one from before the round; it never carries the clause of a round that
+    // changed files (issue 1378).
+    assert!(quiet.sentence().contains(
+        "the run's last message is Cline's message from before the round; Cline's words in the round are kept in the run's conversation."
+    ));
+    assert!(
+        !quiet
+            .sentence()
+            .contains("does not describe the delivered head")
+    );
+    assert!(!quiet.sentence().contains("the round's own end"));
     let mut cancelled = ran();
     cancelled.result = Some(REVIEW_CANCELLED.into());
     assert!(cancelled.sentence().contains("You cancelled the run"));
@@ -394,7 +404,8 @@ fn i1378_a_failed_round_that_changed_files_names_its_own_end_and_the_older_repor
     assert_eq!(failed.sentence(), failed.sentence_for("Cline"));
 }
 
-/// A failed round on a tree it did not change, or whose change the harness could not tell, keeps today's text byte for byte.
+/// A failed round on a tree it did not change, or whose change the harness could not tell: the text byte for byte, the sentence of issue 1489
+/// (the round did not end with a final message, and the run's last message is the one from before the round).
 #[test]
 fn i1378_a_failed_round_that_changed_no_file_or_an_unknown_change_keeps_its_text() {
     let mut failed = ran();
@@ -409,7 +420,7 @@ fn i1378_a_failed_round_that_changed_no_file_or_an_unknown_change_keeps_its_text
         assert_eq!(
             r.sentence_for("OpenCode"),
             format!(
-                "The harness asked OpenCode once to review its own delivery as the maintainer who must merge it. It took 312 s, it used 4321 input (not cached) and 876 output tokens.{middle} The head commit went from aaaaaaaaaaaa to bbbbbbbbbbbb. The round ended without a message from OpenCode, so the outcome of the run is the one the turn before it had. The harness made no judgment of the result."
+                "The harness asked OpenCode once to review its own delivery as the maintainer who must merge it. It took 312 s, it used 4321 input (not cached) and 876 output tokens.{middle} The head commit went from aaaaaaaaaaaa to bbbbbbbbbbbb. The round did not end with a final message from OpenCode, so the outcome of the run is the one the turn before it had, and the run's last message is OpenCode's message from before the round; OpenCode's words in the round are kept in the run's conversation. The harness made no judgment of the result."
             ),
             "{changed:?}"
         );

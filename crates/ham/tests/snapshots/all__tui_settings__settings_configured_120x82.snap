@@ -50,6 +50,7 @@ ham · Settings · config.toml
    Gate agreement       none                                                                     default  now
    Keyboard flags       on                                                                       default  restart
    Tags by meaning      on                                                                       default  now
+   Failed output        16 lines                                                                 default  now
  Paths
    Default repository   none                                                                     default  next composer
    Download folder      current folder                                                           default  restart
@@ -81,6 +82,5 @@ ham · Settings · config.toml
    Earlier records      on                                                                       default  next run
    Memory guard         on                                                                       default  next run
    Memory floor         1024 MiB                                                                 default  next run
-   Memory interval      100 ms                                                                   default  next run
 
 Enter change · u use the default · e edit the file · Esc back · q quit

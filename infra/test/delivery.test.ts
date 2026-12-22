@@ -84,9 +84,9 @@ describe("delivery stack, phase 1 (no delivery image)", () => {
 
   test("the three function roles exist before the functions, so their policies can be validated", () => {
     const names = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => (r.Properties as any).RoleName).sort();
-    // The two PR-check roles (test/prcheck.test.ts) live in the same stack.
+    // The three PR-check roles (test/prcheck.test.ts; the machine's of issue 1471, test/i1471-prcheck-machine.test.ts) live in the same stack.
     expect(names).toEqual(["hamh-direct-bundle-validator", "hamh-direct-packager", "hamh-direct-prcheck-build", "hamh-direct-prcheck-events",
-      "hamh-direct-repo-gateway"]);
+      "hamh-direct-prcheck-start", "hamh-direct-repo-gateway"]);
     for (const n of FUNCTIONS.map((f) => `hamh-direct-${f}`)) {
       const role = Object.values(resourcesOf(t, "AWS::IAM::Role")).map((r) => r.Properties as any).find((p) => p.RoleName === n);
       expect(role.AssumeRolePolicyDocument.Statement).toEqual([
@@ -213,7 +213,8 @@ describe("repo-gateway role", () => {
 
   test("reads hamh-e2e-* repositories and those of the earlier prefix only", () => {
     const s = sid(st, "ReadE2eRepositories");
-    expect(list(s.Action).sort()).toEqual(["codecommit:GetRepository", "codecommit:GitPull"]);
+    // Issue 1471: GetFolder lists the root of a pull request's source commit for the op pr-check.
+    expect(list(s.Action).sort()).toEqual(["codecommit:GetFolder", "codecommit:GetRepository", "codecommit:GitPull"]);
     expect(s.Resource).toEqual(E2E);
     expect(s.Condition).toBeUndefined();
   });
@@ -315,7 +316,11 @@ describe("repo-gateway role", () => {
     const get = sid(st, "ReadVerifiedBundle");
     expect(get.Action).toBe("s3:GetObject");
     expect(get.Resource).toBe(`${BUCKET}/runs/*/deliverable/verified.bundle`);
-    expect(allowed(st).filter((x) => x.startsWith("s3:")).sort()).toEqual(["s3:GetObject", "s3:PutObject"]);
+    // Issue 1479: and the run's fetch-branch list object, which run-session writes (ReadFetchBranchList, the role's managed policy).
+    const list479 = sid(st, "ReadFetchBranchList");
+    expect(list479.Action).toBe("s3:GetObject");
+    expect(list479.Resource).toBe(`${BUCKET}/runs/*/input/fetch-branches.json`);
+    expect(allowed(st).filter((x) => x.startsWith("s3:")).sort()).toEqual(["s3:GetObject", "s3:GetObject", "s3:PutObject"]);
     // Issue 455: the follow-up intent record adds one GetItem and one PutItem (FollowUpIntents, its own key family; the next tests).
     expect(allowed(st).filter((x) => x.startsWith("dynamodb:")).sort()).toEqual([
       "dynamodb:GetItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
@@ -373,7 +378,8 @@ describe("repo-gateway role", () => {
       expect(policy.Properties.Groups).toBeUndefined();
       // Issue 1393: the stage of a message's branch is started with an asynchronous invoke whose on-failure destination is control-api, and the
       // one grant for that sits here too (the inline policies are at their margin): the follow-up record and that one invoke.
-      expect(policy.Properties.PolicyDocument.Statement.map((s: Stmt) => s.Sid)).toEqual(["FollowUpIntents", "FailedStageToControlApi"]);
+      // Issue 1479: and the read of a run's fetch-branch list object, for the same reason.
+      expect(policy.Properties.PolicyDocument.Statement.map((s: Stmt) => s.Sid)).toEqual(["FollowUpIntents", "FailedStageToControlApi", "ReadFetchBranchList"]);
       expect(JSON.stringify(policy.Properties.PolicyDocument).replace(/\s/g, "").length).toBeLessThan(6_144);
       // No inline copy: the role's own policies do not name the record's key family.
       expect(JSON.stringify(json.Resources[roleId].Properties.Policies)).not.toContain("FOLLOWUP#");

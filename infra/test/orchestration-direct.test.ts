@@ -219,7 +219,7 @@ describe("run-ended", () => {
 describe("the run-session role is least privilege", () => {
   test("exactly these statements", () => {
     expect(sids(runSession).sort()).toEqual([
-      "AgentOutputs", "DataKeyThroughServices", "DeployLockParameter", "Evidence", "HarnessTable", "ImageProtocols", "InvokeUtilityModel",
+      "AgentOutputs", "DataKeyThroughServices", "DeployLockParameter", "Evidence", "FetchBranchList", "HarnessTable", "ImageProtocols", "InvokeUtilityModel",
       "InvokeWorkers", "ListForAbsentKeys", "MintWorkerSessions", "OwnLogs", "PackageRead", "PackageToken", "PackageTokenBearer",
       "PinnedAgentOutputs", "RecoveryCopies", "RemoveRunUploads", "ResearchPolicyRow", "RiskModelRecord", "RiskRecords", "RunCreatedEvent",
       "RunInputs", "RunMessages", "RuntimeArn", "SeriesRequestCopy", "SessionNonce", "SessionNonceKey", "SetAsideDecision", "SliceRecords",
@@ -246,12 +246,13 @@ describe("the run-session role is least privilege", () => {
     // The machine the statement names is the hold machine this stack creates.
     const machines = Object.values(resourcesOf(orch, "AWS::StepFunctions::StateMachine")).map((r) => (r.Properties as any).StateMachineName);
     expect(machines).toContain("hamh-direct-hold");
-    // No other statement of the role writes under input/.
+    // No other statement of the role writes under input/ but FetchBranchList, the one key of a run's fetch-branch list (issue 1479).
     const inputWrites = runSession
       .filter((x) => x.Effect === "Allow" && actions(x).some((a) => /^s3:Put/.test(a)))
       .flatMap((x) => resources(x))
       .filter((r) => typeof r === "string" && r.includes("/input/"));
-    expect(inputWrites).toEqual([`${bucket}/runs/*/input/request.json`]);
+    expect(inputWrites.sort()).toEqual([`${bucket}/runs/*/input/fetch-branches.json`, `${bucket}/runs/*/input/request.json`]);
+    expect(resources(byId(runSession, "FetchBranchList"))).toEqual([`${bucket}/runs/*/input/fetch-branches.json`]);
   });
 
   // Issue 1205: finalize starts the runs held with --after the run it delivered: it finds them with a Query of the index GSI1 (the run's

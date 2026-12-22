@@ -13,8 +13,8 @@ use std::sync::Mutex;
 
 pub const RUN: &str = "01M4ZHFBV5SDX7J92E6YRH4QTW";
 pub const RUN2: &str = "01M4ZHFBV5SDX7J92E6YRH4QTX";
-pub const OWNER: &str = "arn:aws:sts::700000000011:assumed-role/Admin/testuser";
-pub const OTHER: &str = "arn:aws:sts::700000000011:assumed-role/Admin/someone";
+pub const OWNER: &str = "arn:aws:sts::444455556666:assumed-role/Admin/exampleuser";
+pub const OTHER: &str = "arn:aws:sts::444455556666:assumed-role/Admin/someone";
 /// 2026-10-16T14:02:11Z
 pub const T0: i64 = 1_792_159_331;
 

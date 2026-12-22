@@ -23,8 +23,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 use support::{Access, Bucket, NoExecution, Tables};
 
-const ME: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
-const YOU: &str = "arn:aws:sts::800000000022:assumed-role/Admin/someone";
+const ME: &str = "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser";
+const YOU: &str = "arn:aws:sts::111122223333:assumed-role/Admin/someone";
 const RUN: &str = "01K83D1111111111111111111A";
 const RUN_B: &str = "01K83D1111111111111111111B";
 const INC_A: &str = "01K83DA0A0A0A0A0A0A0A0A0A0";
@@ -156,7 +156,7 @@ fn deps<'a>(t: &'a Tables, b: &'a Bucket) -> Deps<&'a Tables, &'a Bucket, NoExec
         store: t,
         blobs: b,
         execution: NoExecution,
-        account: "800000000022".into(),
+        account: "111122223333".into(),
         operators: vec![],
         controllers: vec![],
         repo_names: Default::default(),

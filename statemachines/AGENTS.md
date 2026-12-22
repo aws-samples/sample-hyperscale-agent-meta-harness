@@ -2,15 +2,16 @@
 
 ## Purpose
 
-Amazon States Language definitions of the three Standard state machines of stage `direct`: `direct`
-(the run machine `hamh-direct-run`), `direct-run-ended` (what clears a run whose execution ended early) and `direct-hold` (what holds a
-run the stage starts itself). The orchestration stack reads
-each file as its definition and binds its `${...}` placeholders with DefinitionSubstitutions.
+Amazon States Language definitions of the four Standard state machines of stage `direct`: `direct`
+(the run machine `hamh-direct-run`), `direct-run-ended` (what clears a run whose execution ended early), `direct-hold` (what holds a
+run the stage starts itself) and `prcheck` (the pull request check `hamh-direct-prcheck`, issue 1471). The stack that deploys a machine reads
+its file as the definition and binds its `${...}` placeholders with DefinitionSubstitutions.
 
 ## Ownership
 
 Owned by the root contract. The orchestration stack (`infra/lib/stacks/orchestration-direct.ts`) deploys
-them; `crates/run-session` answers every Task they route.
+the first three; `crates/run-session` answers every Task they route. The delivery stack (`infra/lib/stacks/delivery.ts`, `prCheck()`) deploys `prcheck.asl.json`;
+repo-gateway (op `pr-check`, `crates/delivery/src/pr_check.rs`) answers its `Plan` and CodeBuild runs its `Check`.
 
 ## Local Contracts
 
@@ -79,6 +80,18 @@ them; `crates/run-session` answers every Task they route.
   input as `Launch`, so `Launch` can meet an execution that run-session started (running with the same input: a success; closed: `Done`); the
   definition did not change for it (`crates/run-session/tests/i1205_wake.rs`).
 
+- `prcheck.asl.json` (stage `direct`, machine `hamh-direct-prcheck`, issue 1471; no `TimeoutSeconds` of its own): 9 states. Input `{pr, tries: 0, pausedS: 0, budgetS, failure: null}`
+  from the rule `hamh-direct-prcheck`'s input transformer (`budgetS` is the number of `HAMH_PR_CHECK_THROTTLE_WAIT_S`, never a substitution). `Plan` (`lambda:invoke`,
+  repo-gateway, payload `{operation: pr-check, pr, tries, pausedS, budgetS, failure}`, `ResultSelector` from `$.Payload` to `$.plan`, the delivery Lambdas' retry set:
+  `Unavailable` and Lambda's three errors, 5 s, 5 attempts, backoff 2; every other error into the Fail state `PrCheckNotStarted`) -> `Carry` (a Pass that keeps
+  `$.plan.tries` and `$.plan.pausedS` as `$.tries` and `$.pausedS`) -> `Route` (Choice on `$.plan.action` with `StringEquals`: `none` to the Succeed state
+  `NoChecksToRun`, `start` to `Check`, `pause` to `Pause`, anything else to the Fail state `PrCheckFailed`, cause `$.plan.message`) ; `Pause` (Wait, `SecondsPath`
+  `$.plan.pauseS`) -> `Check` (`codebuild:startBuild.sync`, project `${ProjectName}`, the pinned start arguments of `$.plan.start`; success to the Succeed state
+  `Checked`; every error caught with `ResultPath` `$.failure` back to `Plan`). Placeholders: `RepoGatewayArn`, `ProjectName`. `MAX_PR_CHECK_TRIES` (780) is the
+  loops of `Plan`, `Carry`, `Route`, `Pause` and `Check` at their worst that fit 25,000 history events after the first pass; the test
+  `i1471_max_tries_fit_the_history` computes it from this file. `infra/test/i1471-prcheck-machine.test.ts` compares the deployed `DefinitionString` with the file;
+  `crates/run-session/tests/i1471_prcheck_machine.rs` walks it over the real op.
+
 ## Work Guidance
 
 ## Verification
@@ -87,6 +100,7 @@ them; `crates/run-session` answers every Task they route.
 cd infra && ../scripts/node.sh pnpm test   # statemachines-direct.test.ts and statemachines-direct-run-ended.test.ts parse the definitions and check every route, retry and catch
 scripts/cargo-slot.sh cargo nextest run -p run-session -E 'binary(=all) & test(/^machine::/)'   # walks direct.asl.json over fakes: done with a pull request, --s3-only, a new repository, a lost session, a failed validation, push, packager and a retried start
 scripts/cargo-slot.sh cargo test -p run-session --test all i1145_hold::   # the hold's look: wait, start after the launch write, or a block when the named run did not deliver
+cargo nextest run -p run-session --test all -E 'test(/i1471_/)'   # prcheck.asl.json over the op pr-check: two builds and one pause, no build without a buildspec, one build for a test failure, the bounds
 ```
 
 ## Child DOX Index

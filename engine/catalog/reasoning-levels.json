@@ -1,21 +1,24 @@
 {
  "schemaVersion": 1,
- "about": "The live table behind the `reasoning` rows of models.json. `route` cells: one Converse call on the route with the request fields the pinned engine sends (Claude: thinking adaptive plus output_config.effort; GPT-6.1 Sol and GPT-6 Astra: reasoning.effort; GLM 5.3: reasoning_effort), at each word the route might take. `launch` cells: one coding turn through the pinned engine launched with `--thinking <level>`; `wire` is the word the engine sent. `hardRuns`: one no-tool counting prompt per model and level, to see whether the engine's own idle limit (`idleLimitS`, no stream event for that long) ends the turn. A row of models.json lists as `accepted` the launch levels whose launch cell is accepted; `default` is chosen from the hard runs. crates/ham-core/tests/model_reasoning.rs holds the two together. The rows of model `fable` were recorded on 2026-11-10 with the same engine, time in `recordedAtByModel`; its `hardRuns` rows carry `prompt` (`matrices-8x8` is the counting prompt of the other rows, `matrices-6x6` its smaller form) and are repeated: three runs of the 8 by 8 form and one of the 6 by 6 form at each level, because the 8 by 8 form ended in the provider's content filter every time. The rows of models `sol` and `astra` (GPT-6.2 Sol and GPT-6.2 Astra) were recorded on 2026-11-17, time in `recordedAtByModel`, with the engine build named in `engineByModel`; their route cells carry the field of the other GPT rows (reasoning.effort), `idleLimitSByModel` is the idle limit measured on that build, and their `hardRuns` rows carry `prompt` and are repeated: three runs of the counting prompt at each level.",
+ "about": "The live table behind the `reasoning` rows of models.json. `route` cells: one Converse call on the route with the request fields the pinned engine sends (Claude: thinking adaptive plus output_config.effort; GPT-6.1 Sol and GPT-6 Astra: reasoning.effort; GLM 5.3: reasoning_effort), at each word the route might take. `launch` cells: one coding turn through the pinned engine launched with `--thinking <level>`; `wire` is the word the engine sent. `hardRuns`: one no-tool counting prompt per model and level, to see whether the engine's own idle limit (`idleLimitS`, no stream event for that long) ends the turn. A row of models.json lists as `accepted` the launch levels whose launch cell is accepted; `default` is chosen from the hard runs. crates/ham-core/tests/model_reasoning.rs holds the two together. The rows of model `fable` were recorded on 2026-11-10 with the same engine, time in `recordedAtByModel`; its `hardRuns` rows carry `prompt` (`matrices-8x8` is the counting prompt of the other rows, `matrices-6x6` its smaller form) and are repeated: three runs of the 8 by 8 form and one of the 6 by 6 form at each level, because the 8 by 8 form ended in the provider's content filter every time. The rows of models `sol` and `astra` (GPT-6.2 Sol and GPT-6.2 Astra) were recorded on 2026-11-17, time in `recordedAtByModel`, with the engine build named in `engineByModel`; their route cells carry the field of the other GPT rows (reasoning.effort), `idleLimitSByModel` is the idle limit measured on that build, and their `hardRuns` rows carry `prompt` and are repeated: three runs of the counting prompt at each level. The rows of model `opus-5.6` (Claude Opus 5.6) were recorded on 2026-12-21, time in `recordedAtByModel`, with the engine build named in `engineByModel`; its route cells carry the fields of the other Claude rows (thinking adaptive plus output_config.effort), `idleLimitSByModel` is the idle limit measured on that build, and its `hardRuns` rows carry `prompt`.",
  "recordedAt": "2026-10-27T16:03:59Z",
  "recordedAtByModel": {
   "fable": "2026-11-10T01:05:55Z",
   "sol": "2026-11-17T19:45:06Z",
-  "astra": "2026-11-17T19:45:06Z"
+  "astra": "2026-11-17T19:45:06Z",
+  "opus-5.6": "2026-12-21T20:40:06Z"
  },
  "engine": "Cline 3.0.71 series with the 15 patches of engine/cline (tree bb25f432eac0)",
  "engineByModel": {
   "sol": "Cline 3.0.71 series with the 16 patches of engine/cline (tree 62d51afae34a), linux-x64 development build 3ca4d8ed7548",
-  "astra": "Cline 3.0.71 series with the 16 patches of engine/cline (tree 62d51afae34a), linux-x64 development build 3ca4d8ed7548"
+  "astra": "Cline 3.0.71 series with the 16 patches of engine/cline (tree 62d51afae34a), linux-x64 development build 3ca4d8ed7548",
+  "opus-5.6": "Cline 3.0.71 series with the 16 patches of engine/cline (tree 62d51afae34a), linux-x64 development build 3ca4d8ed7548"
  },
  "idleLimitS": 360.4,
  "idleLimitSByModel": {
   "sol": 361.8,
-  "astra": 361.8
+  "astra": 361.8,
+  "opus-5.6": 361.6
  },
  "cells": [
   {
@@ -1496,6 +1499,230 @@
    "detail": "Unsupported value: 'none' is not supported with the 'global.openai.gpt-6.2-astra' model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'."
   },
   {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "low",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "low"
+    }
+   },
+   "accepted": true,
+   "detail": null
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "medium",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "medium"
+    }
+   },
+   "accepted": true,
+   "detail": null
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "high",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "high"
+    }
+   },
+   "accepted": true,
+   "detail": null
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "xhigh",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "xhigh"
+    }
+   },
+   "accepted": true,
+   "detail": null
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "max",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "max"
+    }
+   },
+   "accepted": true,
+   "detail": null
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "minimal",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "minimal"
+    }
+   },
+   "accepted": false,
+   "detail": "The provided request is not valid"
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "none",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "none"
+    }
+   },
+   "accepted": false,
+   "detail": "The provided request is not valid"
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "global.anthropic.claude-opus-5-6",
+   "level": "low",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "low"
+    }
+   },
+   "accepted": true,
+   "detail": null
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "global.anthropic.claude-opus-5-6",
+   "level": "medium",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "medium"
+    }
+   },
+   "accepted": true,
+   "detail": null
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "global.anthropic.claude-opus-5-6",
+   "level": "high",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "high"
+    }
+   },
+   "accepted": true,
+   "detail": null
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "global.anthropic.claude-opus-5-6",
+   "level": "xhigh",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "xhigh"
+    }
+   },
+   "accepted": true,
+   "detail": null
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "global.anthropic.claude-opus-5-6",
+   "level": "max",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "max"
+    }
+   },
+   "accepted": true,
+   "detail": null
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "global.anthropic.claude-opus-5-6",
+   "level": "minimal",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "minimal"
+    }
+   },
+   "accepted": false,
+   "detail": "The provided request is not valid"
+  },
+  {
+   "kind": "route",
+   "model": "opus-5.6",
+   "route": "global.anthropic.claude-opus-5-6",
+   "level": "none",
+   "sent": {
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "none"
+    }
+   },
+   "accepted": false,
+   "detail": "The provided request is not valid"
+  },
+  {
    "kind": "launch",
    "model": "opus",
    "route": "us.anthropic.claude-opus-5-5",
@@ -1782,6 +2009,42 @@
    "wire": "max",
    "accepted": true,
    "detail": "turn ended end_turn, file written, 11.1 s"
+  },
+  {
+   "kind": "launch",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "low",
+   "wire": "low",
+   "accepted": true,
+   "detail": "turn ended end_turn, file written, 3.9 s"
+  },
+  {
+   "kind": "launch",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "medium",
+   "wire": "medium",
+   "accepted": true,
+   "detail": "turn ended end_turn, file written, 3.9 s"
+  },
+  {
+   "kind": "launch",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "high",
+   "wire": "high",
+   "accepted": true,
+   "detail": "turn ended end_turn, file written, 4.0 s"
+  },
+  {
+   "kind": "launch",
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "xhigh",
+   "wire": "max",
+   "accepted": true,
+   "detail": "turn ended end_turn, file written, 13.1 s"
   }
  ],
  "hardRuns": [
@@ -2161,6 +2424,32 @@
    "wallS": 187.2,
    "longestSilentGapS": 180.0,
    "events": 869,
+   "idleLimitHit": false,
+   "end": "end_turn",
+   "detail": null
+  },
+  {
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "high",
+   "prompt": "matrices-8x8",
+   "finished": true,
+   "wallS": 193.7,
+   "longestSilentGapS": 180.5,
+   "events": 281,
+   "idleLimitHit": false,
+   "end": "end_turn",
+   "detail": null
+  },
+  {
+   "model": "opus-5.6",
+   "route": "us.anthropic.claude-opus-5-6",
+   "level": "xhigh",
+   "prompt": "matrices-8x8",
+   "finished": true,
+   "wallS": 294.4,
+   "longestSilentGapS": 279.7,
+   "events": 311,
    "idleLimitHit": false,
    "end": "end_turn",
    "detail": null

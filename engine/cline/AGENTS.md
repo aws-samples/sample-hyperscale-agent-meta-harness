@@ -12,10 +12,9 @@ Owned by `engine/AGENTS.md`. This directory owns `lock.toml`, `rebase.sh` and `p
 
 ## Local Contracts
 
-- Upstream: `https://github.com/cline/cline.git`, tag `cli-v3.0.71`, commit `1a5c3f84e0933268a9dba14a55a6383a6578414d` (tag object `7418804b1460929f3ff701bcccc8184fb69c8e26`). After patches 0001-0019 the tree is `ab6fa72d7368e247c1ba0d6e59e96384fd347cab`. History includes series-13 build `491020e731f2`, patches 0001-0013, series-14 build `6c12d3927676`, patches 0001-0014, and series-15 build `248ea4c01c87`, patches 0001-0015 (tree `bb25f432eac07048189f7dec52e78e6da14ba3fa`). `engine/lock.toml` pins the promoted linux-arm64 build of the 18-patch tree `c6151fe14536` (patches 0001-0018), the series before 0019; until the 19-patch build is promoted
-  its `[cline] tree` is the 19-patch series tree while its binary fields name that build. Its first 12 SHA-256 characters are `4f11152fefdd`. CodeBuild ARM build `3b21d986` (the `builtBy` line of the lock) at code `1797248f` printed `FORK-BUILD PASS series=18 tree=c6151fe14536`; code `1797248f` is a commit whose engine/cline tree equals the integration's. It was promoted to the harness bucket at the `artifact` URL of `engine/lock.toml`. Native probe build `3a17f064` ran it on arm64 first (`FORK-PROBE PASS bin=4f11152fefdd version=3.0.71 elf=aarch64 fk1=3 default=hung blankkey=accepted enginestop=16 waits=6`). Before it, the promoted series-16
-  build `6cb5fad761a0` (CodeBuild ARM build `65762baa` at code `06c3ac22`, native probe `c35d1ec2`, patches 0001-0016, tree `62d51afae34a`) was pinned. The development linux-x64 build `3ca4d8ed7548` of the 16-patch tree (a build host; `FORK-BUILD PASS series=16 tree=62d51afae34a bin=3ca4d8ed7548`, SHA-256 `3ca4d8ed7548c300048cf4350efc761a376a8962dce547f61edb7a4dcab2c0d4`) is a record only: the engine-stop measurement (`ENGINESTOP PASS cases=16`) and the wait probe with the 100 second case (`WAITPROBE PASS cases=7`) ran on it. It is not pinned. Builds are not bit-reproducible. A change to the series needs a new promotion ("Promoting a series"
-  below). Until then a worker image ships a binary that does not match the lock tree.
+- Upstream: `https://github.com/cline/cline.git`, tag `cli-v3.0.71`, commit `1a5c3f84e0933268a9dba14a55a6383a6578414d` (tag object `7418804b1460929f3ff701bcccc8184fb69c8e26`). After patches 0001-0020 the tree is `950c21263d4b1363e56b41d8e216e76662aef593`. History includes series-13 build `491020e731f2`, patches 0001-0013, series-14 build `6c12d3927676`, patches 0001-0014, and series-15 build `248ea4c01c87`, patches 0001-0015 (tree `bb25f432eac07048189f7dec52e78e6da14ba3fa`). `engine/lock.toml` pins the promoted linux-arm64 build of the 20-patch tree `950c21263d4b` (patches 0001-0020). Its first 12 SHA-256 characters are `855a4c085cf8`. CodeBuild ARM build `9ad1e659` (the `builtBy` line of the lock) at code `f8b97e0a` printed `FORK-BUILD PASS series=20 tree=950c21263d4b`; code
+  `f8b97e0a` is a commit whose engine/cline tree equals this branch's. It was promoted to the harness bucket at the `artifact` URL of `engine/lock.toml`. Native probe build `7bfc2b7c` ran it on arm64 first (`FORK-PROBE PASS bin=855a4c085cf8 version=3.0.71 elf=aarch64 fk1=3 default=hung blankkey=accepted enginestop=16 waits=6`). Before it, the promoted series-18 build `4f11152fefdd` (CodeBuild ARM build `3b21d986` at code `1797248f`, native probe `3a17f064`, patches 0001-0018, tree `c6151fe14536`) was pinned, and the 19-patch series was never promoted. Before it, the promoted series-16 build `6cb5fad761a0` (CodeBuild ARM build `65762baa` at code `06c3ac22`, native probe `c35d1ec2`, patches 0001-0016, tree `62d51afae34a`) was pinned. The development linux-x64 build `3ca4d8ed7548`
+  of the 16-patch tree (a build host; `FORK-BUILD PASS series=16 tree=62d51afae34a bin=3ca4d8ed7548`, SHA-256 `3ca4d8ed7548c300048cf4350efc761a376a8962dce547f61edb7a4dcab2c0d4`) is a record only: the engine-stop measurement (`ENGINESTOP PASS cases=16`) and the wait probe with the 100 second case (`WAITPROBE PASS cases=7`) ran on it. It is not pinned. Builds are not bit-reproducible. A change to the series needs a new promotion ("Promoting a series" below). Until then a worker image ships a binary that does not match the lock tree.
 - `lock.toml` holds `schema`; `[upstream]` url, tag, commit; `[series]` tree; one `[[patches]]`
   table per patch in apply order (file, sha256); one `[[tdd]]` table per test-only patch (a file under
   `patches/tdd/`, sha256, commit, parent, tree); `[toolchain]` bun version, the bun
@@ -25,7 +24,7 @@ Owned by `engine/AGENTS.md`. This directory owns `lock.toml`, `rebase.sh` and `p
   `key = "string"`, and full-line comments. Unknown keys fail.
 - `patches/` holds exactly the series files the lock lists, byte for byte as `git format-patch`
   wrote them. The numbering has no gaps.
-- `patches/tdd/` holds exactly the test-only patches the lock lists (0003 to 0019): the failing-test commit of
+- `patches/tdd/` holds exactly the test-only patches the lock lists (0003 to 0020): the failing-test commit of
   each built patch, exported from the fork checkout, with an
   `X-Harness-Test-Only: commit=<sha> parent=<sha> tree=<sha>` header after `Date:`. Applied with
   `git am` onto the tag plus the series patches before its number, it gives the recorded tree;
@@ -91,6 +90,7 @@ Patch series:
 | 0017 | `CLINE_MODEL_IDLE_TIMEOUT_MS` sets the idle limit for Bedrock model requests in whole milliseconds from 60,000 to 3,600,000. In `model-idle-timeout.ts`, `resolveModelIdleTimeout` and `withModelIdleTimeout` apply Bun's per-request `timeout` to each Converse and Mantle fetch call. When unset, the original fetch is returned and requests are byte-identical to before. An unusable value is ignored with one stderr line per distinct text, leaving stdout as the ACP channel. Bun's default five-minute fetch idle timer was coarse: it ended a silent request about 360 seconds after start, cutting off long silent Claude turns at reasoning xhigh. | `patches/tdd/0017-test-only.patch` (`model-idle-timeout.test.ts` and `bedrock-idle-timeout.wire.test.ts`). On the compiled binary, the fork's fake silent stream ended after 64 seconds with `60000`, 480 seconds with `420000`, and 360 seconds when unset. |
 | 0018 | The ACP session offers an `effort` config option in the `thought_level` category only when launched with reasoning, with values low, medium, high, and xhigh and an initial value resolved from `--thinking` (issue 1198). In `acpAgent.ts` and the new `effort.ts`, `setSessionConfigOption` stores the level for that session only and returns `invalidParams` for an unknown value or a session without reasoning. For a live session it calls `updateSessionConnection` with the new level, and `buildConfig` uses the session's level so the next model request sends it for both `thinking` and `reasoningEffort` with the same model and history. Bedrock's content filter blocks Claude at xhigh (sent as max), while high answers, so the harness's failover uses this option to step the same model down to high. | `patches/tdd/0018-test-only.patch` (`acpAgent.effort.test.ts`). The recorded Converse body carries effort max, then high after the option is set. A second session keeps its level, an unknown value is refused, a launch without reasoning lists no option, and a session reloaded by a new process lists its level. |
 | 0019 | The ripgrep results of the search tool (`search_codebase`) keep the matching line, marked `>`, with the lines of its own file within the context radius. In `search.ts`, rg's match and context events are collected per file and line, even at the result limit, and each match then takes its own file's lines; a line loses its line ending and is cut at `MAX_LINE_CHARS`. Before, the matching line was never shown and a context line before a match was dropped or went to the previous file's result | `patches/tdd/0019-test-only.patch` (upstream's `search.ripgrep.test.ts` and the fork's `search.ripgrep.edge.test.ts`: recorded rg events of a generated tree and an eight-file comparison with the fallback scan) |
+| 0020 | Cline reports the session's token use after each model call during a turn (issue 1335). On each core usage event (one per model call of the primary agent or a spawned agent) the ACP agent sends one `session/update` for that ACP session whose `update` is `session_info_update` with only `_meta.harness.sessionUsage` (`inputTokens` uncached, `outputTokens`, `cachedReadTokens`, `cachedWriteTokens`): the session's running totals since the core session started (a baseline read after a `session/load` restore). In `acpAgent.ts` and the new `session-usage.ts`, sends are serialized per session, a figure lower in any count than the last sent is dropped, and `prompt()` waits for the pending figures before it answers; the prompt answer of patch 0007 is unchanged | `patches/tdd/0020-test-only.patch` (`acpAgent.session-usage.test.ts`) |
 
 Cline fork binary in a stage:
 
@@ -144,14 +144,14 @@ before it clones. The bare `NNNN` is accepted when no record is written. The com
 ancestry check is not possible here. Run it a second time on the updated lock after step 4, with `--record-dir`, so the record covers the patch files the
 lock names.
 
-Keep one commit per patch, `git format-patch` the new patch into `patches/`, export the test-only commit to a numbered `-test-only.patch` file in
-`patches/tdd/` with its `X-Harness-Test-Only` header, and add both to the lock with the new tree. Run upstream's gitleaks check on the staged
-diff for every commit; commit with hooks off, because the upstream pre-commit hook runs a VS Code lint-staged step that does not apply here.
+Keep one commit per patch, `git format-patch` the new patch into `patches/`, export the test-only commit to a numbered `-test-only.patch` file in `patches/tdd/` with its
+`X-Harness-Test-Only` header, and add both to the lock with the new tree. Run upstream's gitleaks check on the staged diff for every commit; commit with hooks off, because
+the upstream pre-commit hook runs a VS Code lint-staged step that does not apply here.
 
 Promoting a series (the procedure for every promotion):
 
 1. Build the linux-arm64 binary of this lock in CodeBuild ARM. `images/codebuild/cline-fork-arm64.yml` greps for the series number the build must print (`FORK-BUILD PASS
-   series=19`), and `images/AGENTS.md` names the same number: change both to the new patch count first. The build prints `FORK-BUILD PASS series=<n> tree=<12> bin=<12>
+   series=20`), and `images/AGENTS.md` names the same number: change both to the new patch count first. The build prints `FORK-BUILD PASS series=<n> tree=<12> bin=<12>
    telemetry=off leaks=0`. It must end `FORK-PROBE PASS`; promote only after that.
 2. Promote the artifact with the conditional put (a create-only put; a 412 means the object exists: download it and compare), then in one commit replace `engine/lock.toml`
    `[cline]` `binarySha256`, `artifact`, `builtBy` and the FORK-BUILD comment line and `engine/profiles/cline.toml`
@@ -164,9 +164,9 @@ Promoting a series (the procedure for every promotion):
 ```bash
 export CLINE_FORK_WORK_DIR="$TMPDIR/<label>/work"
 scripts/build-cline-fork.sh --verify-only        # last line VERIFY PASS
-engine/cline/rebase.sh cli-v3.0.71               # last line REBASE-PASS ... patches=19
+engine/cline/rebase.sh cli-v3.0.71               # last line REBASE-PASS ... patches=20
 scripts/build-cline-fork.sh --target linux-x64
-                                                 # FORK-BUILD PASS series=19 tree=<12> bin=<12> telemetry=off leaks=0
+                                                 # FORK-BUILD PASS series=20 tree=<12> bin=<12> telemetry=off leaks=0
 uv run --no-project --python 3.12 python -m unittest scripts/tests/test_build_cline_fork.py
                                                  # FK1 PASS lines: the command limit of patch 0015 through the real binary under ACP
 ```

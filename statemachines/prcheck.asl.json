@@ -1,0 +1,138 @@
+{
+  "Comment": "hamh-direct-prcheck: the pull request check of one harness pull request into main (issue 1471). The rule hamh-direct-prcheck starts one execution per pull request event with {pr, tries: 0, pausedS: 0, budgetS, failure: null}. repo-gateway (op pr-check) decides every step; this machine only sequences them: list the root of the source commit and start no build without a root buildspec.yml, run the CodeBuild project hamh-direct-prcheck on the event's pinned commit and wait for it, and after a failed build ask again: only a build whose source fetch met a busy CodeCommit endpoint (HTTP 429 or a 5xx) or whose start was throttled is tried again, after a pause, within budgetS seconds of pauses (HAMH_PR_CHECK_THROTTLE_WAIT_S) and the tries one execution's history holds. A test failure is never tried again. The machine posts nothing to the pull request.",
+  "StartAt": "Plan",
+  "States": {
+    "Plan": {
+      "Type": "Task",
+      "Comment": "repo-gateway pr-check: on the first call (failure null) the root listing of the source commit; after a failed build whether it is tried again. Its answer is kept at $.plan.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${RepoGatewayArn}",
+        "Payload": {
+          "operation": "pr-check",
+          "pr.$": "$.pr",
+          "tries.$": "$.tries",
+          "pausedS.$": "$.pausedS",
+          "budgetS.$": "$.budgetS",
+          "failure.$": "$.failure"
+        }
+      },
+      "ResultSelector": {
+        "action.$": "$.Payload.action",
+        "start.$": "$.Payload.start",
+        "pauseS.$": "$.Payload.pauseS",
+        "tries.$": "$.Payload.tries",
+        "pausedS.$": "$.Payload.pausedS",
+        "message.$": "$.Payload.message"
+      },
+      "ResultPath": "$.plan",
+      "TimeoutSeconds": 930,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Unavailable",
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 5,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.planFailure",
+          "Next": "PrCheckNotStarted"
+        }
+      ],
+      "Next": "Carry"
+    },
+    "Carry": {
+      "Type": "Pass",
+      "Comment": "Keeps the counts of the answer for the next call and the pinned start arguments for every later try.",
+      "Parameters": {
+        "pr.$": "$.pr",
+        "budgetS.$": "$.budgetS",
+        "failure.$": "$.failure",
+        "tries.$": "$.plan.tries",
+        "pausedS.$": "$.plan.pausedS",
+        "plan.$": "$.plan"
+      },
+      "Next": "Route"
+    },
+    "Route": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.plan.action",
+          "StringEquals": "none",
+          "Next": "NoChecksToRun"
+        },
+        {
+          "Variable": "$.plan.action",
+          "StringEquals": "start",
+          "Next": "Check"
+        },
+        {
+          "Variable": "$.plan.action",
+          "StringEquals": "pause",
+          "Next": "Pause"
+        }
+      ],
+      "Default": "PrCheckFailed"
+    },
+    "Pause": {
+      "Type": "Wait",
+      "Comment": "The full-jitter pause pr-check drew (1 s doubling to 20 s at most), counted against budgetS.",
+      "SecondsPath": "$.plan.pauseS",
+      "Next": "Check"
+    },
+    "Check": {
+      "Type": "Task",
+      "Comment": "Runs the project's build on the event's pinned commit and revision and waits for it; the project's own timeout bounds each build. A failed build goes back to Plan with its failure.",
+      "Resource": "arn:aws:states:::codebuild:startBuild.sync",
+      "Parameters": {
+        "ProjectName": "${ProjectName}",
+        "SourceVersion.$": "$.plan.start.SourceVersion",
+        "SourceTypeOverride.$": "$.plan.start.SourceTypeOverride",
+        "SourceLocationOverride.$": "$.plan.start.SourceLocationOverride",
+        "EnvironmentVariablesOverride.$": "$.plan.start.EnvironmentVariablesOverride"
+      },
+      "ResultPath": null,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.failure",
+          "Next": "Plan"
+        }
+      ],
+      "Next": "Checked"
+    },
+    "Checked": {
+      "Type": "Succeed",
+      "Comment": "The build ran to its end; it approves the pull request revision itself when its checks pass."
+    },
+    "NoChecksToRun": {
+      "Type": "Succeed",
+      "Comment": "No checks to run: the source commit has no file named buildspec.yml at its root, so no pull request check build started. The pull request shows the delivery's comment and no approval rule."
+    },
+    "PrCheckFailed": {
+      "Type": "Fail",
+      "Comment": "The build failed for a reason no retry can change, or the pauses or the tries reached their bound; the cause says which.",
+      "Error": "PrCheckFailed",
+      "CausePath": "$.plan.message"
+    },
+    "PrCheckNotStarted": {
+      "Type": "Fail",
+      "Comment": "repo-gateway could not answer pr-check after its retries (a CodeCommit listing that stayed busy, or the function down); no build started.",
+      "Error": "PrCheckNotStarted",
+      "CausePath": "$.planFailure.Cause"
+    }
+  }
+}

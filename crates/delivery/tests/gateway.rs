@@ -99,6 +99,8 @@ fn stage_req(target: &str) -> StageRequest {
         container_signals: None,
         read_repos: Vec::new(),
         fetch_branches: Vec::new(),
+        fetch_branch_count: None,
+        fetch_branches_sha256: None,
     }
 }
 
@@ -112,6 +114,8 @@ fn s3_only_req() -> StageRequest {
         container_signals: None,
         read_repos: Vec::new(),
         fetch_branches: Vec::new(),
+        fetch_branch_count: None,
+        fetch_branches_sha256: None,
     }
 }
 
@@ -273,7 +277,7 @@ async fn stage_of_github_and_gitlab_targets_is_refused_with_no_call() {
     );
     let gl = refused(
         w.gw.stage(&stage_req(
-            "gl:testuser/hyperscale-agent-meta-harness-output",
+            "gl:exampleuser/hyperscale-agent-meta-harness-output",
         ))
         .await,
     );
@@ -862,7 +866,7 @@ async fn an_existing_rule_with_other_content_fails_the_push_pr() {
         .unwrap();
     w.gw.codecommit.rules.lock().unwrap().insert(
         ("1".into(), "hamh-prcheck-required".into()),
-        r#"{"Version":"2018-11-08","Statements":[{"Type":"Approvers","NumberOfApprovalsNeeded":1,"ApprovalPoolMembers":["arn:aws:sts::800000000022:assumed-role/Admin/*"]}]}"#.into(),
+        r#"{"Version":"2018-11-08","Statements":[{"Type":"Approvers","NumberOfApprovalsNeeded":1,"ApprovalPoolMembers":["arn:aws:sts::111122223333:assumed-role/Admin/*"]}]}"#.into(),
     );
     let err =
         w.gw.push_pr(&push_req(&head, "Add percent_change"))

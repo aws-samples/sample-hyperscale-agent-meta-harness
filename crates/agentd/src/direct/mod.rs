@@ -1983,6 +1983,8 @@ async fn start_and_prompt(
         // sit under a folder the engine is granted, the shared scratch directories included.
         .with_private(&agent_data.join("turns"))
         .with_private(&agent_data.join("snapshot.git"))
+        // Issue 1428: the private repository the copies move to on the checkout's mount when the root volume refuses them.
+        .with_private(&moved_copies_dir(&cfg.workspace_root, run))
         .with_private(&agent_data.join("facts.git"))
         .with_private(&agent_data.join("probe.git"))
         .with_private(&cfg.runtime_dir);
@@ -2467,7 +2469,9 @@ async fn start_and_prompt(
                 )
                 .with_log(app.log.clone())
                 .with_lower_effort(lower_effort)
-                .with_model_idle_limit(model_idle);
+                .with_model_idle_limit(model_idle)
+                // Issue 1428: each disk stop stores its machine report through the run's audit sink (`disk-stop-<n>.txt`).
+                .with_audit(audit.clone());
                 let retry = match &disk_check {
                     Some(check) => retry.with_disk(check.clone()),
                     None => retry,
@@ -2865,13 +2869,24 @@ impl AuditSink for S3Audit {
     fn put<'a>(&'a self, file: &'a str, bytes: Vec<u8>) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let done = async {
-                std::fs::create_dir_all(&self.dir)
-                    .map_err(|e| format!("{}: {e}", self.dir.display()))?;
+                // Issue 1428: when the root volume refuses the folder or the file (`end_files::refused_by_storage`), the same bytes go
+                // up from a file in memory that lives through the upload, under the same key and with the same retries.
                 let path = self.dir.join(file);
-                std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                let wrote = std::fs::create_dir_all(&self.dir)
+                    .map_err(|e| (self.dir.clone(), e))
+                    .and_then(|()| std::fs::write(&path, &bytes).map_err(|e| (path.clone(), e)));
+                let memory = match wrote {
+                    Ok(()) => None,
+                    Err((_, e)) if end_files::refused_by_storage(&e) => Some(
+                        end_files::MemoryFile::with(file, &bytes)
+                            .map_err(|m| format!("{}: {e}; in memory: {m}", path.display()))?,
+                    ),
+                    Err((at, e)) => return Err(format!("{}: {e}", at.display())),
+                };
+                let from = memory.as_ref().map_or(path.as_path(), |m| m.path());
                 let creds = self.creds.current().await.map_err(|e| e.to_string())?;
                 let uri = s3::uri(&self.bucket, &audit_key_t(&self.run, self.turn, file));
-                upload_file(&self.s3, &uri, &creds, &path, self.pause).await
+                upload_file(&self.s3, &uri, &creds, from, self.pause).await
             }
             .await;
             // An audit copy is never worth the run: the failure is logged and the caller goes on.
@@ -3117,7 +3132,25 @@ struct Copies {
     /// ([`start_snapshots`]). Every look that stores a copy sets it with its line ([`Copies::stored_line`]), so it says what
     /// the line that waits is for; without such a line no keep starts, whatever it says.
     keep_at_once_waits: Arc<std::sync::atomic::AtomicBool>,
+    /// Issue 1428: where the copies go when the root volume refuses a write of their private repository: `<workspace root>/<run>/
+    /// copies.git`, in the run's own folder on the checkout's mount ([`Copies::move_off_root`]).
+    moved_to: PathBuf,
+    /// Issue 1428: why the copies moved, until the first copy made in the moved repository is stored and the line that says so is
+    /// written (once a session); `None` before the move and after that line.
+    move_said: Arc<Mutex<Option<String>>>,
 }
+
+/// Issue 1428: the private repository the copies move to when the root volume refuses them: `<workspace root>/<run>/copies.git`, in
+/// the run's own folder on the checkout's mount, beside the end bundle (`end_files::checkout_bundle`) and never under the engine's folder.
+pub fn moved_copies_dir(workspace_root: &Path, run: &str) -> PathBuf {
+    workspace_root.join(run).join(MOVED_COPIES)
+}
+
+/// Issue 1428: the name of the private repository of the copies on the checkout's mount ([`moved_copies_dir`]).
+pub const MOVED_COPIES: &str = "copies.git";
+
+/// Issue 1428: the words that begin the one line that says the copies moved to the checkout's mount, with why after them.
+pub const COPIES_MOVED: &str = "direct turn copies moved to the checkout's mount: ";
 
 /// Writes `marker` as the marker of `run`: through the watch of the session's storage when the session has one
 /// (`storage_watch::StorageWatch::marker_write_for`, which reads the result as it reads a test write's), else as before the watch
@@ -4253,6 +4286,8 @@ impl Copies {
             keep_line: Arc::default(),
             keep_in_flight: Arc::default(),
             keep_at_once_waits: Arc::default(),
+            moved_to: moved_copies_dir(&app.cfg.workspace_root, &req.run_id),
+            move_said: Arc::default(),
         })
     }
 
@@ -4430,6 +4465,83 @@ impl Copies {
         Looked::Failed
     }
 
+    /// Issue 1428: a copy failed with `e`. When the step that failed writes the private repository on the root volume (its index,
+    /// objects, refs or bundle) and its error says that the storage refused that write (`Snapshotter::take_refused_write`, which each
+    /// such step tags with `snapshot::refused_own_write`, beside `end_files::storage_refusal_text`), and the copies are still on the root
+    /// volume, they move to [`moved_copies_dir`] for the rest of the session (`Snapshotter::move_to`): `Some(Ok(()))`, and the caller
+    /// makes the copy again at once, under the lock it holds. `Some(Err(why))` when the move itself failed; `None` when no such write
+    /// was refused (a read of a file of the work tree that met an I/O error, an upload, a look that was given up) or the copies moved
+    /// already (a copy that fails there goes on with the timer and never returns to the root volume).
+    ///
+    /// Whatever comes of the move and of the copy made again, an `e` whose refusal was taken here and that names no space left has the
+    /// root volume looked at, as a copy that failed for want of room has ([`Self::count_failed`], issue 1129): after a move the copy made
+    /// again replaces `e`, and a copy of the end that fails here can still be stored by its copy of the tree, so the look and its notice
+    /// are the one sign that the root volume, which also holds the engine's temp folder, refused a write. When no refusal is taken, `e`
+    /// goes on to [`Self::count_failed`], which asks for the look itself.
+    async fn move_off_root(
+        &self,
+        snapshotter: &mut Snapshotter,
+        e: &str,
+    ) -> Option<Result<(), String>> {
+        let refused = snapshotter.take_refused_write(e);
+        let part = refused.filter(|_| !snapshotter.is_moved())?;
+        if copy_named_no_space(e)
+            && let Some(watch) = &self.storage
+        {
+            watch.wake_after_failed_copy();
+        }
+        let moved = snapshotter.move_to(self.moved_to.clone()).await;
+        if moved.is_ok() {
+            *self.move_said.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(format!("{}: {}", part.word(), scrub_detail(e)));
+        }
+        Some(moved)
+    }
+
+    /// Issue 1428: one copy of the end (`head` and `whole` as [`Copies::save_final_unbounded`] has them, [`Snapshotter::final_copy`] or
+    /// [`Snapshotter::final_copy_whole`]), and when the root volume refused a write of it, the move ([`Self::move_off_root`]) and the
+    /// same copy once more in the moved repository.
+    async fn final_copy_moving(
+        &self,
+        snapshotter: &mut Snapshotter,
+        head: Option<&str>,
+        whole: bool,
+    ) -> Result<SnapshotMade, String> {
+        let made = match head {
+            Some(h) if whole => snapshotter.final_copy_whole(h).await,
+            _ => snapshotter.final_copy(head).await,
+        };
+        match made {
+            Err(e) => match self.move_off_root(snapshotter, &e).await {
+                Some(Ok(())) => match head {
+                    Some(h) if whole => snapshotter.final_copy_whole(h).await,
+                    _ => snapshotter.final_copy(head).await,
+                },
+                Some(Err(why)) => Err(format!("{e}; the copies could not move: {why}")),
+                None => Err(e),
+            },
+            made => made,
+        }
+    }
+
+    /// Issue 1428: the one line that says the copies moved, written after the first copy made in the moved repository is stored.
+    fn say_moved(&self, snapshotter: &Snapshotter) {
+        if !snapshotter.is_moved() {
+            return;
+        }
+        let why = self
+            .move_said
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(why) = why {
+            self.log.line(&format!(
+                "{COPIES_MOVED}{} after the root volume refused a write of a copy ({why})",
+                snapshotter.git_dir().display()
+            ));
+        }
+    }
+
     /// A copy failed: it is counted and logged. The run is not told here.
     fn count_failed(&self, what: &str, e: &str) {
         note_failed(&self.stats, e);
@@ -4518,6 +4630,16 @@ impl Copies {
         // What the spacing counts of a look that fails starts here: a look that never got this far ran no git.
         bound.git_starts();
         let looked = snapshotter.snapshot_until(&bound.git).await;
+        // Issue 1428: a step of the look that writes the private repository was refused by the storage it is on: the copies move to
+        // the checkout's mount for the rest of the session, and the look makes its copy again there at once, under the same lock.
+        let looked = match looked {
+            Err(e) => match self.move_off_root(&mut snapshotter, &e).await {
+                Some(Ok(())) => snapshotter.snapshot_until(&bound.git).await,
+                Some(Err(why)) => Err(format!("{e}; the copies could not move: {why}")),
+                None => Err(e),
+            },
+            looked => looked,
+        };
         self.log_tidy(&mut snapshotter);
         let (steps, kept) = (snapshotter.take_look_steps(), snapshotter.kept_bytes());
         bound.note(|n| {
@@ -4677,6 +4799,7 @@ impl Copies {
     /// was not asked to end, when it may (`Snapshotter::keep_at_once_may_follow`). The rule of the second look follows no
     /// look of a tool call, as before.
     fn stored_line(&self, bound: &LookBound, snapshotter: &Snapshotter) {
+        self.say_moved(snapshotter);
         let line = bound.line(true);
         let by_timer = bound.by == LookBy::Timer && !bound.was_asked_to_end();
         // Whether the line waits for a keep at once, which starts also after a taken wake.
@@ -4954,11 +5077,10 @@ impl Copies {
         self.keep_line_now("0");
         let mut snapshotter = self.snapshotter.lock().await;
         set(note, |n| n.step = "git");
-        let made = match head {
-            Some(h) if whole => snapshotter.final_copy_whole(h).await,
-            _ => snapshotter.final_copy(head).await,
-        };
-        let made = match made {
+        // Issue 1428: the copy of the end can make the move too: a refusal first met here moves the copies and the copy of the end is
+        // made again there, as it was asked for. So can its copy of the tree after a copy of the head that failed for another reason
+        // (a head this repository cannot read): that copy is made again in the moved repository.
+        let made = match self.final_copy_moving(&mut snapshotter, head, whole).await {
             Ok(made) => Ok(made),
             Err(e) if head.is_some() => {
                 self.log_tidy(&mut snapshotter);
@@ -4966,7 +5088,7 @@ impl Copies {
                     "direct turn final copy of the head failed, copying the tree: {}",
                     scrub_detail(&e)
                 ));
-                snapshotter.final_copy(None).await
+                self.final_copy_moving(&mut snapshotter, None, false).await
             }
             Err(e) => Err(e),
         };
@@ -4993,6 +5115,7 @@ impl Copies {
         };
         match stored {
             Ok(()) => {
+                self.say_moved(&snapshotter);
                 self.end_line(note, true);
                 None
             }

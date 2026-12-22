@@ -11,9 +11,9 @@ const EVENT: &str = r#"{
   "queryStringParameters": null, "multiValueQueryStringParameters": null, "pathParameters": null,
   "stageVariables": null, "isBase64Encoded": false, "body": "{\"runId\":\"R1\"}",
   "requestContext": {
-    "accountId": "800000000022", "resourceId": "abc", "stage": "live", "requestId": "req-1",
+    "accountId": "111122223333", "resourceId": "abc", "stage": "live", "requestId": "req-1",
     "resourcePath": "/internal/creds", "httpMethod": "POST", "apiId": "api123", "path": "/live/internal/creds",
-    "identity": {"userArn": "arn:aws:sts::800000000022:assumed-role/hamh-live-harness-worker-session/R1.a1",
+    "identity": {"userArn": "arn:aws:sts::111122223333:assumed-role/hamh-live-harness-worker-session/R1.a1",
                  "sourceIp": "10.40.0.10", "vpceId": "vpce-0123"}
   }
 }"#;
@@ -30,14 +30,14 @@ fn the_caller_method_path_and_body_come_from_the_event() {
     );
     assert_eq!(
         internal.caller_arn.as_deref(),
-        Some("arn:aws:sts::800000000022:assumed-role/hamh-live-harness-worker-session/R1.a1")
+        Some("arn:aws:sts::111122223333:assumed-role/hamh-live-harness-worker-session/R1.a1")
     );
     assert_eq!(internal.body, "{\"runId\":\"R1\"}");
 }
 
 #[test]
 fn an_event_without_identity_has_no_caller() {
-    let event = EVENT.replace(r#""userArn": "arn:aws:sts::800000000022:assumed-role/hamh-live-harness-worker-session/R1.a1","#, "");
+    let event = EVENT.replace(r#""userArn": "arn:aws:sts::111122223333:assumed-role/hamh-live-harness-worker-session/R1.a1","#, "");
     let req = lambda_http::request::from_str(&event).unwrap();
     assert_eq!(to_internal(&req).caller_arn, None);
 }
@@ -65,7 +65,7 @@ fn the_access_line_names_caller_route_and_status_and_never_the_body() {
     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(
         v["caller"],
-        "arn:aws:sts::800000000022:assumed-role/hamh-live-harness-worker-session/R1.a1"
+        "arn:aws:sts::111122223333:assumed-role/hamh-live-harness-worker-session/R1.a1"
     );
     assert_eq!(v["method"], "POST");
     assert!(v["path"].as_str().unwrap().ends_with("/internal/creds"));

@@ -80,7 +80,7 @@ struct Inner {
     /// The candidate of the open hold and the hold's number.
     open: Option<(String, u32)>,
     released: bool,
-    /// Review of issue 1354 (finding 4): a seal closed admission (`limit-reached`, `terminal`, or the real seal); no result can be admitted
+    /// Issue 1354: a seal closed admission (`limit-reached`, `terminal`, or the real seal); no result can be admitted
     /// any more, so a hold ends at once.
     sealed: bool,
     /// The newest result for each head, oldest first.

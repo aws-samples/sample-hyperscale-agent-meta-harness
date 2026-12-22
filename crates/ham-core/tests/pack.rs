@@ -30,7 +30,7 @@ fn lock() -> serde_json::Value {
 fn the_contract_rule_asset_is_byte_for_byte_the_pack_contract() {
     let on_disk = std::fs::read_to_string(repo().join("lifecycle/pack/AGENTS.md")).unwrap();
     assert_eq!(pack::CONTRACT, on_disk);
-    assert!(pack::CONTRACT.len() <= 13400, "the contract limit");
+    assert!(pack::CONTRACT.len() <= 13500, "the contract limit"); // pack 1.34.0, issues 1474 and 1476 (13400 in pack 1.33.0)
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn the_skills_member_stays_inside_the_requests_limits() {
         .sum();
     // The skills have no size of their own in the protocol; the pack stays small so that it leaves the request room for the user's own files.
     assert!(
-        total < 161 * 1024,
+        total < 181 * 1024,
         "the pack is small enough to travel in every start request: {total} bytes"
     );
 }

@@ -15,6 +15,29 @@ use std::process::ExitCode;
 /// The exit code of a launcher that refused: a start that did not happen, not an engine that ran.
 pub const REFUSED_EXIT: u8 = 125;
 
+/// The exit code of a launcher whose checks passed and whose exec of the program failed (review of issue 1484): the program was not started. It
+/// is none of the codes a program or a shell commonly ends with (0 to 2, the sysexits 64 to 78, cargo's 101, `timeout`'s 124, [`REFUSED_EXIT`],
+/// the shells' 126 and 127, 128 and up for a signal). The launcher prints one line with it, [`not_started_line`]; the clean-checkout report
+/// reads the two together as a step that was never started.
+pub const NOT_STARTED_EXIT: u8 = 122;
+
+/// How the line of [`NOT_STARTED_EXIT`] starts: `agentd sandbox-exec: could not start <program>: <cause>`.
+pub const NOT_STARTED_PREFIX: &str = "agentd sandbox-exec: could not start ";
+
+/// The one line the launcher prints when its exec of `program` failed, `cause` from [`exec_cause`].
+pub fn not_started_line(program: &str, cause: &str) -> String {
+    format!("{NOT_STARTED_PREFIX}{program}: {cause}")
+}
+
+/// The cause of an exec that failed, as the launcher's line names it: for an error of the system the text of its code alone
+/// (`No such file or directory (os error 2)`), for any other error its kind, never the error's own message.
+pub fn exec_cause(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(code) => std::io::Error::from_raw_os_error(code).to_string(),
+        None => e.kind().to_string(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SandboxError {
     #[error("usage: {0}")]
@@ -47,7 +70,8 @@ pub enum SandboxError {
     Exec(String, String),
 }
 
-/// Replaces the process with the program. The real one never returns on success; a test's records the call and returns `Ok`.
+/// Replaces the process with the program. The real one never returns on success; a test's records the call and returns `Ok`. A failed exec is
+/// [`SandboxError::Exec`] with the program and the cause of [`exec_cause`].
 pub trait Execer {
     fn exec(&self, program: &Path, args: &[String]) -> Result<(), SandboxError>;
 }
@@ -67,7 +91,7 @@ impl Execer for RealExecer {
         let e = std::process::Command::new(program).args(args).exec();
         Err(SandboxError::Exec(
             program.display().to_string(),
-            e.to_string(),
+            exec_cause(&e),
         ))
     }
 }
@@ -188,13 +212,75 @@ pub fn run_with(
     execer.exec(&program, &rest)
 }
 
-/// The real launcher; returns only when the program was not started.
+/// The real launcher; returns only when the program was not started. An exec that failed after every check passed ends with
+/// [`NOT_STARTED_EXIT`] and [`not_started_line`]; every other failure is a refusal, [`REFUSED_EXIT`].
 pub fn main_sandbox_exec(args: &[String]) -> ExitCode {
     match run(args, &LandlockEnforcer, &ProcFds, &RealExecer) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("agentd sandbox-exec: refused: {e}");
-            ExitCode::from(REFUSED_EXIT)
+            let (code, line) = failure_exit(&e);
+            eprintln!("{line}");
+            ExitCode::from(code)
+        }
+    }
+}
+
+/// The exit code and the one line of a launch that did not start the program: [`NOT_STARTED_EXIT`] and [`not_started_line`] for an exec that
+/// failed, [`REFUSED_EXIT`] and the refusal for every other failure.
+fn failure_exit(e: &SandboxError) -> (u8, String) {
+    match e {
+        SandboxError::Exec(program, cause) => (NOT_STARTED_EXIT, not_started_line(program, cause)),
+        e => (REFUSED_EXIT, format!("agentd sandbox-exec: refused: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue 1484: an exec that failed after every check maps to the not-started code and line, with the program and the cause as given.
+    #[test]
+    fn i1484_launch_an_exec_failure_exits_with_the_not_started_code_and_line() {
+        let e = SandboxError::Exec(
+            "/work/unstartable".to_string(),
+            "No such file or directory (os error 2)".to_string(),
+        );
+        assert_eq!(
+            failure_exit(&e),
+            (
+                122,
+                "agentd sandbox-exec: could not start /work/unstartable: No such file or directory (os error 2)".to_string()
+            )
+        );
+    }
+
+    /// Issue 1484: every other failure stays a refusal, with the refusal code and the error's own text.
+    #[test]
+    fn i1484_launch_every_other_failure_is_a_refusal() {
+        let cases = [
+            (
+                SandboxError::Usage("no program follows --".to_string()),
+                "agentd sandbox-exec: refused: usage: no program follows --",
+            ),
+            (
+                SandboxError::Program("relative-program".to_string()),
+                "agentd sandbox-exec: refused: the program relative-program is not an absolute path",
+            ),
+            (
+                SandboxError::NoNewPrivs,
+                "agentd sandbox-exec: refused: no_new_privs is not set",
+            ),
+            (
+                SandboxError::Helper("not the overflow user".to_string()),
+                "agentd sandbox-exec: refused: the nobody helper refused: not the overflow user",
+            ),
+            (
+                SandboxError::InheritedFd(7),
+                "agentd sandbox-exec: refused: file descriptor 7 is open and could not be closed: only standard input, output and error may be inherited",
+            ),
+        ];
+        for (e, line) in cases {
+            assert_eq!(failure_exit(&e), (125, line.to_string()));
         }
     }
 }

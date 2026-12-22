@@ -222,7 +222,7 @@ fn a_profile_or_an_account_and_region_twice_is_refused() {
 fn malformed_fields_are_refused() {
     let base = valid("123456789012", "us-east-1", "my-profile", "active");
     for (key, value, want) in [
-        ("account", serde_json::json!("70000000001"), "account"),
+        ("account", serde_json::json!("44445555666"), "account"),
         ("region", serde_json::json!("useast1"), "region"),
         ("profile", serde_json::json!("acct a01"), "profile"),
         (

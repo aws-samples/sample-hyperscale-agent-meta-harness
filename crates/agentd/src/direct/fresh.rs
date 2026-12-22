@@ -103,6 +103,9 @@ where
     S: Respawn<R = R, W = W>,
 {
     // What the session before used is final from here on, whatever happens next.
+    // Issue 1335: the heartbeats' figure seals what it holds as the base of the next session's figures, under the number that session
+    // will get (`inner.sessions += 1` below gives it to the collector); a late figure of the session before is ignored from now on.
+    collector.note_session_start(inner.sessions.saturating_add(1));
     inner.usage.new_session(collector.usage());
     collector.note_tally(inner.usage.total());
     let initialized = if spec.restart {
@@ -137,6 +140,8 @@ where
     if spec.load && host.loads_sessions() {
         match try_load(client, collector, plan, inner, &initialized, &spec.reason).await {
             Loaded::Yes(sid, answer) => {
+                // Issue 1335: the loaded session keeps its number; the figure sealed above stays its base, and its figures count again.
+                collector.note_session_loaded();
                 // As after any start of the process: the engine's sign for the command time limit is looked for again.
                 if let Some(note) = host.confirm().await {
                     collector.record_notify(crate::engine::direct::LIMIT_REASON, None, &note);

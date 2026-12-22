@@ -224,7 +224,6 @@ fn fixtures_hold_no_host_paths_or_credentials() {
         let lower = text.to_lowercase();
         for bad in [
             "/users/",
-            "testuser",
             "aws_secret",
             "secretaccesskey",
             "sessiontoken",

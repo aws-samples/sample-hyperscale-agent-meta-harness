@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 const RUN: &str = "01M4X3Q7R9S0V1W2X3Y4Z5A6B7";
 const TABLE: &str = "hamh-direct-harness";
-const BUCKET: &str = "hamh-direct-harness-700000000011";
-const OWNER: &str = "arn:aws:sts::700000000011:assumed-role/Admin/testuser";
+const BUCKET: &str = "hamh-direct-harness-444455556666";
+const OWNER: &str = "arn:aws:sts::444455556666:assumed-role/Admin/exampleuser";
 const PREFIX: &str = "runs/01M4X3Q7R9S0V1W2X3Y4Z5A6B7/agents/direct/turns/1/transcript/";
 
 type Reply = (u16, Vec<(&'static str, &'static str)>, Vec<u8>);

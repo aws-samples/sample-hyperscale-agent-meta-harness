@@ -7,7 +7,7 @@ use harness_protocol::store::RunItem;
 use serde_json::json;
 
 const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
-const OWNER: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser-Testacct";
+const OWNER: &str = "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser-exampleacct";
 
 fn run_json() -> serde_json::Value {
     json!({

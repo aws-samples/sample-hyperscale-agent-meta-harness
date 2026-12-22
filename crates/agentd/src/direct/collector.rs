@@ -5,7 +5,7 @@
 //! last line; a tail cut to 2,000 characters starts at a line or word start;
 //! a permission request, which `--auto-approve true` makes rare, is allowed and recorded.
 
-use crate::acp::{AcpHandler, read_usage};
+use crate::acp::{AcpHandler, read_session_usage, read_usage};
 use crate::direct::classify::clean_message;
 use crate::direct::engine_stop::{AttemptFacts, LOOP_GUARD_CALLS};
 use crate::direct::hooks::{Event, Hooks, LadderEvent};
@@ -431,6 +431,12 @@ impl DirectCollector {
         } else {
             self.clean(&self.current)
         }
+    }
+
+    /// Issue 1489: whether the final message is text the engine wrote after its last tool call: the cleaned message being written is not
+    /// blank. A suffix of blanks or control characters is not closing text, and the words before the last tool call never count.
+    pub fn final_is_closing(&self) -> bool {
+        !self.clean(&self.current).trim().is_empty()
     }
 
     /// A provider failure ended a try and another follows after `backoff_s` seconds (`turn.progress`, kind `provider-retry`): the
@@ -906,6 +912,18 @@ impl DirectCollector {
         self.rec.note_tally(tally);
     }
 
+    /// Issue 1335: engine session `session` is about to begin (`fresh::start`, before [`set_session`](Self::set_session) gives it its
+    /// number): the heartbeats' figure seals what it holds as the base of the new session's figures.
+    pub(crate) fn note_session_start(&self, session: u32) {
+        self.rec.note_session_start(session);
+    }
+
+    /// Issue 1335: the restarted engine loaded the saved session, which keeps the collector's number: the heartbeats' figure keeps the
+    /// base the start sealed and adds the loaded session's figures to it.
+    pub(crate) fn note_session_loaded(&self) {
+        self.rec.note_session_loaded(self.session);
+    }
+
     fn progress_if_due(&mut self) {
         // Issue 1183: a line waits for this piece. A hold the timer already ended at the limit lets the piece go on to the spacing below.
         if self.held.is_some() && self.progress_held() {
@@ -1183,6 +1201,11 @@ impl AcpHandler for DirectCollector {
             self.usage = Some(u);
             // Issue 1335: the heartbeats' figure of the open turn.
             self.rec.note_streamed(u);
+        }
+        // Issue 1335: the engine's session figure goes to the heartbeats' figure only, under the number of the session the collector is in
+        // (the client dropped every update of another session id already); never to `usage`, so the turn's usage stays the answers'.
+        if let Some(u) = read_session_usage(update) {
+            self.rec.note_session_usage(self.session, u);
         }
     }
 

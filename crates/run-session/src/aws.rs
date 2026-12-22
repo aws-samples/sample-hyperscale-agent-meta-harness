@@ -8,7 +8,6 @@ use crate::ports::{
     Blobs, ObjectInfo, ObjectPage, PackageTokens, Res, SearchWrite, Sessions, Store, TagMarks,
     Tokens, VocabRead,
 };
-use aws_sdk_dynamodb::error::DisplayErrorContext;
 use aws_sdk_dynamodb::types::{
     AttributeValue, KeysAndAttributes, Put, Select, TransactWriteItem, Update,
 };
@@ -40,8 +39,28 @@ fn s(v: impl Into<String>) -> AttributeValue {
     AttributeValue::S(v.into())
 }
 
-fn context<E: std::error::Error>(e: E) -> String {
-    DisplayErrorContext(e).to_string()
+/// Issue 1465: the words of an error a caller gets back, issue 1463's short form with no HTTP status (`aws_error_text::error_text`); the
+/// whole text goes to the function's log as one `aws-error` line on standard output. An SDK error takes [`sdk_context`].
+pub fn context<E: std::error::Error>(e: E) -> String {
+    println!(
+        "{}",
+        aws_error_text::error_line(&aws_error_text::whole_text(&e))
+    );
+    aws_error_text::error_text(&e)
+}
+
+/// Issue 1465: [`context`] of an SDK error, with the HTTP status of a reply that names no modeled code (`aws_error_text::sdk_error_text`).
+pub fn sdk_context<E>(
+    e: &aws_sdk_dynamodb::error::SdkError<E, aws_sdk_dynamodb::config::http::HttpResponse>,
+) -> String
+where
+    E: std::error::Error + aws_sdk_dynamodb::error::ProvideErrorMetadata + 'static,
+{
+    println!(
+        "{}",
+        aws_error_text::error_line(&aws_error_text::whole_text(e))
+    );
+    aws_error_text::sdk_error_text(e)
 }
 
 fn unavailable(m: impl Into<String>) -> RunSessionError {
@@ -178,7 +197,7 @@ impl DynamoStore {
             .consistent_read(true)
             .send()
             .await
-            .map_err(|e| unavailable(context(e)))?;
+            .map_err(|e| unavailable(sdk_context(&e)))?;
         match out.item {
             Some(item) => serde_dynamo::from_item(item)
                 .map(Some)
@@ -204,7 +223,7 @@ impl DynamoStore {
             {
                 Ok(false)
             }
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -265,7 +284,7 @@ impl DynamoStore {
         match update.send().await {
             Ok(_) => Ok(true),
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -289,7 +308,7 @@ impl DynamoStore {
             .projection_expression(projection.join(", "))
             .send()
             .await
-            .map_err(|e| unavailable(context(e)))?;
+            .map_err(|e| unavailable(sdk_context(&e)))?;
         Ok(out.item)
     }
 
@@ -400,7 +419,7 @@ impl DynamoStore {
         match update.update_expression(expression).send().await {
             Ok(_) => Ok(()),
             Err(e) if conditional_failed(&e) => Ok(()),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 }
@@ -428,7 +447,7 @@ impl Store for DynamoStore {
             .limit(25)
             .send()
             .await
-            .map_err(|e| unavailable(context(e)))?;
+            .map_err(|e| unavailable(sdk_context(&e)))?;
         for item in page.items.unwrap_or_default() {
             let Ok(e) = serde_dynamo::from_item::<_, EventItem>(item) else {
                 continue;
@@ -463,7 +482,7 @@ impl Store for DynamoStore {
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
-                .map_err(|e| unavailable(context(e)))?;
+                .map_err(|e| unavailable(sdk_context(&e)))?;
             for item in page.items.unwrap_or_default() {
                 let Ok(e) = serde_dynamo::from_item::<_, EventItem>(item) else {
                     continue;
@@ -501,7 +520,7 @@ impl Store for DynamoStore {
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
-                .map_err(|e| unavailable(context(e)))?;
+                .map_err(|e| unavailable(sdk_context(&e)))?;
             for item in page.items.unwrap_or_default() {
                 let Ok(e) = serde_dynamo::from_item::<_, EventItem>(item) else {
                     continue;
@@ -588,7 +607,7 @@ impl Store for DynamoStore {
         match res {
             Ok(_) => Ok(true),
             Err(e) if put_conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -615,7 +634,7 @@ impl Store for DynamoStore {
             Ok(_) => Ok(true),
             // The item is at another generation, has no credential binding or does not exist: nothing to fence.
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -646,7 +665,7 @@ impl Store for DynamoStore {
             Ok(_) => Ok(()),
             // The item names the copy of this session or of a later one already: nothing to move.
             Err(e) if conditional_failed(&e) => Ok(()),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -679,7 +698,7 @@ impl Store for DynamoStore {
         match res {
             Ok(_) => Ok(true),
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -703,7 +722,7 @@ impl Store for DynamoStore {
             Ok(_) => Ok(()),
             // No pause, or the pause of another session: nothing to remove.
             Err(e) if conditional_failed(&e) => Ok(()),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -726,7 +745,7 @@ impl Store for DynamoStore {
             Ok(_) => Ok(()),
             // The number is already this or higher: nothing to raise.
             Err(e) if conditional_failed(&e) => Ok(()),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -760,7 +779,7 @@ impl Store for DynamoStore {
             Ok(_) => Ok(()),
             // No Agent item, or one with no credential binding: nothing to revoke.
             Err(e) if conditional_failed(&e) => Ok(()),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -792,7 +811,7 @@ impl Store for DynamoStore {
             .send()
             .await
             .map(|_| ())
-            .map_err(|e| unavailable(context(e)))
+            .map_err(|e| unavailable(sdk_context(&e)))
     }
 
     async fn mark_turn_invoked(&self, run_id: &str, agent_id: &str, n: u32) -> Res<()> {
@@ -812,7 +831,7 @@ impl Store for DynamoStore {
             .send()
             .await
             .map(|_| ())
-            .map_err(|e| unavailable(context(e)))
+            .map_err(|e| unavailable(sdk_context(&e)))
     }
 
     async fn pin_runtime(&self, run_id: &str, pin: &Pin, protocol: Option<&str>) -> Res<Pin> {
@@ -849,7 +868,7 @@ impl Store for DynamoStore {
                     RunSessionError::Invalid(format!("run {run_id} has no Run item to pin"))
                 })
             }
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -870,7 +889,7 @@ impl Store for DynamoStore {
             Ok(_) => Ok(()),
             // The pin moved (a repin) or the run is gone: the protocol of this session's image is not the run's to record.
             Err(e) if conditional_failed(&e) => Ok(()),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -885,7 +904,7 @@ impl Store for DynamoStore {
             .projection_expression("imageProtocol")
             .send()
             .await
-            .map_err(|e| unavailable(context(e)))?;
+            .map_err(|e| unavailable(sdk_context(&e)))?;
         Ok(out
             .item
             .and_then(|i| i.get("imageProtocol").and_then(|v| v.as_s().ok()).cloned()))
@@ -920,7 +939,7 @@ impl Store for DynamoStore {
                     RunSessionError::Invalid(format!("run {run_id} has no Run item to pin"))
                 })
             }
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -945,7 +964,7 @@ impl Store for DynamoStore {
         match res {
             Ok(_) => Ok(true),
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -960,7 +979,7 @@ impl Store for DynamoStore {
             .send()
             .await
             .map(|_| ())
-            .map_err(|e| unavailable(context(e)))
+            .map_err(|e| unavailable(sdk_context(&e)))
     }
 
     async fn set_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<()> {
@@ -976,7 +995,7 @@ impl Store for DynamoStore {
             .send()
             .await
             .map(|_| ())
-            .map_err(|e| unavailable(context(e)))
+            .map_err(|e| unavailable(sdk_context(&e)))
     }
 
     async fn set_active_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<bool> {
@@ -997,7 +1016,7 @@ impl Store for DynamoStore {
         match res {
             Ok(_) => Ok(true),
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -1022,7 +1041,7 @@ impl Store for DynamoStore {
         match req.send().await {
             Ok(_) => Ok(true),
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -1045,7 +1064,7 @@ impl Store for DynamoStore {
         match res {
             Ok(_) => Ok(true),
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -1083,7 +1102,7 @@ impl Store for DynamoStore {
         match res {
             Ok(_) => Ok(true),
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -1114,7 +1133,7 @@ impl Store for DynamoStore {
         match res {
             Ok(_) => Ok(true),
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -1138,7 +1157,7 @@ impl Store for DynamoStore {
         match res {
             Ok(_) => Ok(true),
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -1182,7 +1201,7 @@ impl Store for DynamoStore {
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
-                .map_err(|e| unavailable(context(e)))?;
+                .map_err(|e| unavailable(sdk_context(&e)))?;
             ids.extend(
                 page.items
                     .unwrap_or_default()
@@ -1286,7 +1305,7 @@ impl Store for DynamoStore {
             .send()
             .await
             .map(|_| ())
-            .map_err(|e| unavailable(context(e)))
+            .map_err(|e| unavailable(sdk_context(&e)))
     }
 
     async fn put_run_index_start(
@@ -1326,7 +1345,7 @@ impl Store for DynamoStore {
             .send()
             .await
             .map(|_| ())
-            .map_err(|e| unavailable(context(e)))
+            .map_err(|e| unavailable(sdk_context(&e)))
     }
 
     async fn run_name(&self, run: &RunItem) -> Res<Option<String>> {
@@ -1341,7 +1360,7 @@ impl Store for DynamoStore {
             .projection_expression("runName")
             .send()
             .await
-            .map_err(|e| unavailable(context(e)))?;
+            .map_err(|e| unavailable(sdk_context(&e)))?;
         Ok(out
             .item
             .and_then(|item| item.get("runName").and_then(|v| v.as_s().ok()).cloned()))
@@ -1379,7 +1398,7 @@ impl Store for DynamoStore {
         {
             Ok(_) => Ok(true),
             Err(e) if conditional_failed(&e) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -1428,7 +1447,10 @@ impl Store for DynamoStore {
         if let Some(filter) = &spec.filter {
             query = query.filter_expression(filter);
         }
-        let page = query.send().await.map_err(|e| unavailable(context(e)))?;
+        let page = query
+            .send()
+            .await
+            .map_err(|e| unavailable(sdk_context(&e)))?;
         let mut read = VocabRead::default();
         for item in page.items.unwrap_or_default() {
             match serde_dynamo::from_item::<_, VocabRow>(item) {
@@ -1686,7 +1708,7 @@ impl Store for DynamoStore {
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
-                .map_err(|e| unavailable(context(e)))?;
+                .map_err(|e| unavailable(sdk_context(&e)))?;
             for control in out
                 .items()
                 .iter()
@@ -1778,7 +1800,7 @@ impl Store for DynamoStore {
             {
                 Ok(())
             }
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 }
@@ -1859,7 +1881,7 @@ impl Tokens for KmsTokens {
             .encryption_context("turn", ctx.turn.to_string())
             .send()
             .await
-            .map_err(|e| unavailable(context(e)))?;
+            .map_err(|e| unavailable(sdk_context(&e)))?;
         let blob = out
             .ciphertext_blob
             .ok_or_else(|| unavailable("KMS returned no ciphertext"))?;
@@ -1888,9 +1910,9 @@ impl Tokens for KmsTokens {
                     se.is_invalid_ciphertext_exception() || se.is_incorrect_key_exception()
                 }) =>
             {
-                return Err(RunSessionError::Invalid(context(e)));
+                return Err(RunSessionError::Invalid(sdk_context(&e)));
             }
-            Err(e) => return Err(unavailable(context(e))),
+            Err(e) => return Err(unavailable(sdk_context(&e))),
         };
         let plain = out
             .plaintext
@@ -1983,7 +2005,7 @@ impl Blobs for S3Blobs {
             .send()
             .await
             .map(|_| ())
-            .map_err(|e| unavailable(context(e)))
+            .map_err(|e| unavailable(sdk_context(&e)))
     }
 
     async fn get(&self, key: &str) -> Res<Option<Vec<u8>>> {
@@ -2004,7 +2026,7 @@ impl Blobs for S3Blobs {
                 Ok(Some(body.into_bytes().to_vec()))
             }
             Err(e) if e.as_service_error().is_some_and(|se| se.is_no_such_key()) => Ok(None),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -2019,7 +2041,7 @@ impl Blobs for S3Blobs {
         {
             Ok(_) => Ok(true),
             Err(e) if e.as_service_error().is_some_and(|se| se.is_not_found()) => Ok(false),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -2050,7 +2072,7 @@ impl Blobs for S3Blobs {
             {
                 Ok(Some(Vec::new()))
             }
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -2064,7 +2086,7 @@ impl Blobs for S3Blobs {
             .send()
             .await
             .map(|_| ())
-            .map_err(|e| unavailable(context(e)))
+            .map_err(|e| unavailable(sdk_context(&e)))
     }
 
     async fn put_if_absent(&self, key: &str, body: &[u8]) -> Res<bool> {
@@ -2088,7 +2110,7 @@ impl Blobs for S3Blobs {
             {
                 Ok(false)
             }
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -2108,7 +2130,7 @@ impl Blobs for S3Blobs {
         if let Some(after) = start_after {
             req = req.start_after(after);
         }
-        let out = req.send().await.map_err(|e| unavailable(context(e)))?;
+        let out = req.send().await.map_err(|e| unavailable(sdk_context(&e)))?;
         Ok(ObjectPage {
             objects: out
                 .contents()
@@ -2175,7 +2197,7 @@ impl Blobs for S3Blobs {
             {
                 Ok(None)
             }
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -2201,7 +2223,7 @@ impl Blobs for S3Blobs {
                 version_id: out.version_id().map(str::to_string),
             })),
             Err(e) if e.as_service_error().is_some_and(|se| se.is_not_found()) => Ok(None),
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 }
@@ -2316,7 +2338,7 @@ impl Sessions for AgentCoreSessions {
             {
                 Ok(())
             }
-            Err(e) => Err(unavailable(context(e))),
+            Err(e) => Err(unavailable(sdk_context(&e))),
         }
     }
 
@@ -2416,7 +2438,10 @@ impl Sessions for AgentCoreSessions {
                 // Issue 1463: the whole text for the log, the chain's words for the reason.
                 println!(
                     "{}",
-                    agentcore_error_line(&format!("GetAgentRuntimeEndpoint: {}", context(&e)))
+                    agentcore_error_line(&format!(
+                        "GetAgentRuntimeEndpoint: {}",
+                        aws_error_text::whole_text(&e)
+                    ))
                 );
                 Err(unavailable(dispatcher::aws::sdk_error_text(&e)))
             }
@@ -2530,10 +2555,10 @@ pub(crate) fn lock_of(read: SsmRead) -> Res<crate::ports::StageLock> {
                 })
             })),
         Err(e) if is_not_found(&e) => Ok(crate::ports::StageLock::Absent),
-        Err(e) if e.code() == Some("AccessDeniedException") => {
-            Ok(crate::ports::StageLock::Unreadable(context(e)))
-        }
-        Err(e) => Err(unavailable(context(e))),
+        Err(e) if e.code() == Some("AccessDeniedException") => Ok(
+            crate::ports::StageLock::Unreadable(aws_error_text::sdk_error_text(&e)),
+        ),
+        Err(e) => Err(unavailable(sdk_context(&e))),
     }
 }
 
@@ -2542,7 +2567,7 @@ pub(crate) fn protocol_of(read: SsmRead) -> Res<Option<String>> {
     match read {
         Ok(out) => Ok(protocol_in(out.parameter.and_then(|x| x.value))),
         Err(e) if is_not_found(&e) => Ok(None),
-        Err(e) => Err(unavailable(context(e))),
+        Err(e) => Err(unavailable(sdk_context(&e))),
     }
 }
 
@@ -2570,7 +2595,7 @@ pub(crate) fn capacity_provider_of(read: SsmRead, parameter: &str) -> Res<String
         Ok(out) => out,
         Err(e) => {
             let missing = is_not_found(&e);
-            let text = context(e);
+            let text = sdk_context(&e);
             return Err(if missing {
                 provider_not_set_up(format!("SSM parameter {parameter} does not exist ({text})"))
             } else {
@@ -2618,7 +2643,7 @@ pub(crate) fn runtime_arn_of(read: SsmRead, parameter: &str, what: &str) -> Res<
         Ok(out) => out,
         Err(e) => {
             let missing = is_not_found(&e);
-            let text = context(e);
+            let text = sdk_context(&e);
             return Err(if missing {
                 not_deployed(
                     what,

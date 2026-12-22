@@ -93,6 +93,8 @@ fn follow_up(head: &str) -> StageRequest {
         container_signals: None,
         read_repos: Vec::new(),
         fetch_branches: Vec::new(),
+        fetch_branch_count: None,
+        fetch_branches_sha256: None,
     }
 }
 

@@ -1,6 +1,7 @@
 //! Issue 1193: `--fetch-branch <branch>` gives the session's clone the history of a branch of the run's own repository (`--repo cc:<name>`) as
 //! `origin/<branch>`. The option is repeatable, goes into the request's `fetchBranches` in the order given, and is checked with the protocol's
-//! one check before anything is sent: at most eight, each once, each a branch name by the rule of `--read`, and only beside `--repo`.
+//! one check before anything is sent: each once, each a branch name by the rule of `--read`, and only beside `--repo` (no count of its own since
+//! issue 1479: the start request's size bounds the list).
 
 #![allow(clippy::unwrap_used)]
 
@@ -104,11 +105,8 @@ fn i1193_a_list_the_check_refuses_is_a_usage_error_with_the_checks_words() {
         nine.push(format!("feature/f{i}"));
     }
     let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
-    let many = usage(&with(&nine));
-    assert!(
-        many.contains("--fetch-branch is given 9 times; a run fetches at most 8 branches"),
-        "{many}"
-    );
+    // Issue 1479: nine branches are no usage error.
+    assert_eq!(direct(&with(&nine)).fetch_branches.len(), 9);
     let mut eight = nine.clone();
     eight.truncate(16);
     assert_eq!(direct(&with(&eight)).fetch_branches.len(), 8);

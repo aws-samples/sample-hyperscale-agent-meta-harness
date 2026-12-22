@@ -5,23 +5,25 @@ use crate::credential::{AwsKeys, git_credential, repo_url};
 use crate::error::DeliveryError;
 use crate::follow_up::{FollowUpIntent, intent_pk};
 use crate::gateway::{
-    CodeCommit, Created, NewComment, NewPullRequest, PullRequestInfo, Remotes, RepoMeta,
+    CodeCommit, Created, FolderFile, FolderListing, NewComment, NewPullRequest, PullRequestInfo,
+    Remotes, RepoMeta,
 };
 use crate::git::Remote;
 use crate::ports::{Allowlist, Artifacts, Blobs, FollowUpIntents, PutMeta};
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider};
+use aws_sdk_codecommit::config::http::HttpResponse;
 use aws_sdk_codecommit::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_codecommit::operation::create_branch::CreateBranchError;
 use aws_sdk_codecommit::operation::create_pull_request::CreatePullRequestError;
 use aws_sdk_codecommit::operation::create_pull_request_approval_rule::CreatePullRequestApprovalRuleError;
 use aws_sdk_codecommit::operation::create_repository::CreateRepositoryError;
+use aws_sdk_codecommit::operation::get_folder::GetFolderError;
 use aws_sdk_codecommit::operation::get_pull_request::GetPullRequestError;
 use aws_sdk_codecommit::operation::get_repository::GetRepositoryError;
 use aws_sdk_codecommit::operation::post_comment_for_pull_request::PostCommentForPullRequestError;
 use aws_sdk_codecommit::operation::update_default_branch::UpdateDefaultBranchError;
 use aws_sdk_codecommit::operation::update_pull_request_status::UpdatePullRequestStatusError;
 use aws_sdk_codecommit::types::PullRequestStatusEnum;
-use aws_sdk_dynamodb::error::DisplayErrorContext;
 use aws_sdk_dynamodb::types::AttributeValue;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -32,25 +34,51 @@ use std::collections::HashMap;
 use std::path::Path;
 use tokio::io::AsyncWriteExt;
 
-fn unavailable<E: std::error::Error>(e: E) -> DeliveryError {
-    DeliveryError::Unavailable(DisplayErrorContext(e).to_string())
+/// Issue 1465: the `Unavailable` of an error a caller gets back: issue 1463's short form with no HTTP status (`aws_error_text::error_text`);
+/// the whole text goes to the function's log as one `aws-error` line on standard error. An SDK error takes [`sdk_unavailable`].
+pub fn unavailable<E: std::error::Error>(e: E) -> DeliveryError {
+    eprintln!(
+        "{}",
+        aws_error_text::error_line(&aws_error_text::whole_text(&e))
+    );
+    DeliveryError::Unavailable(aws_error_text::error_text(&e))
+}
+
+/// Issue 1465: [`unavailable`] of an SDK error, with the HTTP status of a reply that names no modeled code
+/// (`aws_error_text::sdk_error_text`).
+pub fn sdk_unavailable<E>(e: &SdkError<E, HttpResponse>) -> DeliveryError
+where
+    E: std::error::Error + ProvideErrorMetadata + 'static,
+{
+    eprintln!(
+        "{}",
+        aws_error_text::error_line(&aws_error_text::whole_text(e))
+    );
+    DeliveryError::Unavailable(aws_error_text::sdk_error_text(e))
 }
 
 /// An S3 failure: `AccessDenied` (the role has no grant for the key or the action, or the key is missing and the role
 /// cannot list: the same answer on every retry) is its own error type, which the run machine catches without a retry
 /// (retrying it only delays the end of the run). Every other S3 failure stays `Unavailable`.
 /// CodeCommit access errors are not mapped here: right after a push they can be a propagation race and are retried.
-fn s3_error<E, R>(what: &str, e: SdkError<E, R>) -> DeliveryError
+fn s3_error<E>(what: &str, e: SdkError<E, HttpResponse>) -> DeliveryError
 where
     E: std::error::Error + ProvideErrorMetadata + 'static,
-    R: std::fmt::Debug,
 {
     if e.as_service_error()
         .is_some_and(|s| s.code() == Some("AccessDenied"))
     {
-        return DeliveryError::AccessDenied(format!("{what}: {}", DisplayErrorContext(e)));
+        // Issue 1465: one log line, printed here as `sdk_unavailable` prints it for every other S3 failure.
+        eprintln!(
+            "{}",
+            aws_error_text::error_line(&aws_error_text::whole_text(&e))
+        );
+        return DeliveryError::AccessDenied(format!(
+            "{what}: {}",
+            aws_error_text::sdk_error_text(&e)
+        ));
     }
-    unavailable(e)
+    sdk_unavailable(&e)
 }
 
 /// A CodeCommit answer no retry can change is `Invalid`, which the run machine catches without a
@@ -61,11 +89,19 @@ where
 /// which right after a push can name a reference the API does not see yet. Issue 1395: its text names
 /// the service and the operation (`CodeCommit <op>: <SDK text>`), so a run blocked by it says which call failed; a throttle's text is
 /// `CodeCommit <op>: <code>: <message>`, and the SDK text of any other answer has a throttle's words spaced apart.
-fn codecommit_error<E, R>(op: &str, e: SdkError<E, R>, permanent: fn(&E) -> bool) -> DeliveryError
+fn codecommit_error<E>(
+    op: &str,
+    e: SdkError<E, HttpResponse>,
+    permanent: fn(&E) -> bool,
+) -> DeliveryError
 where
     E: std::error::Error + ProvideErrorMetadata + 'static,
-    R: std::fmt::Debug,
 {
+    // Issue 1465: the whole text to the log, once for every arm; the arms below build the words a person reads.
+    eprintln!(
+        "{}",
+        aws_error_text::error_line(&aws_error_text::whole_text(&e))
+    );
     match e.as_service_error() {
         Some(s) if permanent(s) => DeliveryError::Invalid(format!(
             "CodeCommit {op}: {}: {}",
@@ -84,7 +120,7 @@ where
         // Any other answer: its text keeps no throttle's words, so a message that quotes them is no throttle.
         _ => DeliveryError::Unavailable(format!(
             "CodeCommit {op}: {}",
-            crate::throttle::without_throttle_words(&DisplayErrorContext(e).to_string())
+            crate::throttle::without_throttle_words(&aws_error_text::sdk_error_text(&e))
         )),
     }
 }
@@ -136,6 +172,30 @@ fn create_pull_request_permanent(e: &CreatePullRequestError) -> bool {
             // A follow-up whose old branch moved between two attempts repeats a token with a changed request: no retry changes that.
             | E::IdempotencyParameterMismatchException(_)
             | E::SourceAndDestinationAreSameException(_)
+    )
+}
+
+/// Issue 1471: a GetFolder answer no retry can change, which the op `pr-check` answers `fail`: no such commit, repository or folder, the
+/// input-validation answers and the answers about the repository's encryption key (denied, disabled, not found, unavailable, failed integrity
+/// checks), so a key problem ends the check PrCheckFailed and not PrCheckNotStarted. Access denied is told apart by its code (`access_denied`), as
+/// for S3. Everything else (a throttle, a 5xx, no answer) stays `Unavailable`.
+fn get_folder_permanent(e: &GetFolderError) -> bool {
+    use GetFolderError as E;
+    matches!(
+        e,
+        E::CommitDoesNotExistException(_)
+            | E::EncryptionIntegrityChecksFailedException(_)
+            | E::EncryptionKeyAccessDeniedException(_)
+            | E::EncryptionKeyDisabledException(_)
+            | E::EncryptionKeyNotFoundException(_)
+            | E::EncryptionKeyUnavailableException(_)
+            | E::FolderDoesNotExistException(_)
+            | E::InvalidCommitException(_)
+            | E::InvalidPathException(_)
+            | E::InvalidRepositoryNameException(_)
+            | E::PathRequiredException(_)
+            | E::RepositoryDoesNotExistException(_)
+            | E::RepositoryNameRequiredException(_)
     )
 }
 
@@ -432,6 +492,76 @@ impl CodeCommit for CodeCommitApi {
             .map_err(|e| codecommit_error("PostCommentForPullRequest", e, post_comment_permanent))
     }
 
+    /// Issue 1471: one request per call, as GetRepository: the SDK's own retries are off for this operation alone, because
+    /// `codecommit_reads::CodeCommitReads` tries a busy listing again, and the tries must not multiply with the SDK's.
+    async fn get_folder(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+    ) -> Result<FolderListing, DeliveryError> {
+        let out = self
+            .client
+            .get_folder()
+            .repository_name(repository)
+            .commit_specifier(commit)
+            .folder_path(path)
+            .customize()
+            .config_override(
+                aws_sdk_codecommit::config::Builder::default()
+                    .retry_config(aws_sdk_codecommit::config::retry::RetryConfig::disabled()),
+            )
+            .send()
+            .await;
+        let out = match out {
+            Ok(o) => o,
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|s| s.code() == Some("AccessDeniedException")) =>
+            {
+                // Issue 1465: one log line and the short text, as `s3_error` writes S3's access denied.
+                eprintln!(
+                    "{}",
+                    aws_error_text::error_line(&aws_error_text::whole_text(&e))
+                );
+                return Err(DeliveryError::AccessDenied(format!(
+                    "CodeCommit GetFolder: {}",
+                    aws_error_text::sdk_error_text(&e)
+                )));
+            }
+            Err(e) => return Err(codecommit_error("GetFolder", e, get_folder_permanent)),
+        };
+        let path_of = |p: Option<&str>| p.unwrap_or_default().to_string();
+        Ok(FolderListing {
+            files: out
+                .files()
+                .iter()
+                .map(|f| FolderFile {
+                    relative_path: path_of(f.relative_path()),
+                    file_mode: f
+                        .file_mode()
+                        .map(|m| m.as_str().to_string())
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            sub_folders: out
+                .sub_folders()
+                .iter()
+                .map(|f| path_of(f.relative_path()))
+                .collect(),
+            symbolic_links: out
+                .symbolic_links()
+                .iter()
+                .map(|f| path_of(f.relative_path()))
+                .collect(),
+            sub_modules: out
+                .sub_modules()
+                .iter()
+                .map(|f| path_of(f.relative_path()))
+                .collect(),
+        })
+    }
+
     async fn close_pull_request(&self, pull_request_id: &str) -> Result<(), DeliveryError> {
         self.client
             .update_pull_request_status()
@@ -637,7 +767,7 @@ impl DynamoTable {
             .consistent_read(true)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         match out.item {
             Some(item) => serde_dynamo::from_item(item)
                 .map(Some)
@@ -684,7 +814,7 @@ impl Allowlist for DynamoTable {
                     ))
                 })?)
             }
-            Err(e) => return Err(unavailable(e)),
+            Err(e) => return Err(sdk_unavailable(&e)),
         };
         // The listing `ham doctor` reads (idempotent; skipped for a key naming another target).
         if existing.as_ref().is_none_or(|x| x.target == item.target) {
@@ -700,7 +830,7 @@ impl Allowlist for DynamoTable {
                 )
                 .send()
                 .await
-                .map_err(unavailable)?;
+                .map_err(|e| sdk_unavailable(&e))?;
         }
         Ok(existing)
     }
@@ -733,7 +863,7 @@ impl Artifacts for DynamoTable {
                     )))
                 }
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 }
@@ -778,7 +908,7 @@ impl FollowUpIntents for DynamoTable {
                     ))
                 })?))
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 }

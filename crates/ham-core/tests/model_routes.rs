@@ -28,6 +28,8 @@ const NEW_SOL_US: &str = "us.openai.gpt-6.2-sol";
 const NEW_SOL_GL: &str = "global.openai.gpt-6.2-sol";
 const NEW_ASTRA_US: &str = "us.openai.gpt-6.2-astra";
 const NEW_ASTRA_GL: &str = "global.openai.gpt-6.2-astra";
+const OPUS_56: &str = "us.anthropic.claude-opus-5-6";
+const OPUS_56_GL: &str = "global.anthropic.claude-opus-5-6";
 
 fn ids(chosen: &str) -> Vec<String> {
     builtin()
@@ -223,7 +225,7 @@ fn b862_the_real_lists_are_those_of_the_design() {
             .map(|r| r.id)
             .collect()
     };
-    let lists: [(&str, [&str; 8]); 8] = [
+    let lists: [(&str, [&str; 8]); 9] = [
         (
             OPUS_US,
             [
@@ -279,13 +281,22 @@ fn b862_the_real_lists_are_those_of_the_design() {
                 SONNET_GL,
             ],
         ),
+        // Claude Opus 5.6 (issue 1490): its other profile, then Claude Opus 5.5 and Claude Sonnet 5.5 (the four routes of its vendor), then
+        // the other vendors; Claude Fable 5.2, which it may reach only with sharing on, is past the cut at eight either way.
+        (
+            OPUS_56,
+            [
+                OPUS_56_GL, OPUS_US, OPUS_GL, SONNET_GL, SONNET_US, SOL_US, SOL_GL, ASTRA_US,
+            ],
+        ),
     ];
     // Every row of the list is a home here, in file order.
     let homes: Vec<&str> = builtin().models().iter().map(|m| m.id.as_str()).collect();
     assert_eq!(homes, lists.map(|(home, _)| home));
     for (home, want) in lists {
         assert_eq!(ids(home), strs(&want), "{home}");
-        // Provider data sharing changes no list: the one model that needs it keeps the routes it had.
+        // Provider data sharing changes no list of this engine: Claude Fable 5.2 keeps the routes it had (Claude Opus 5.6 is past its cut at
+        // eight), and the list of Claude Opus 5.6 has Claude Fable 5.2 past its own cut.
         assert_eq!(with_sharing(home, true), strs(&want), "{home} with sharing");
     }
     let is_new = |id: &str| id.contains("gpt-6.2");
@@ -317,7 +328,7 @@ fn b862_the_real_lists_are_those_of_the_design() {
 /// answered no call (every call was throttled) and Claude Fable 5.2 answered none (the accounts of the record lacked the data retention mode
 /// it needs), so no conversation reached either model, to or from GPT-6.2 Sol and GPT-6.2 Astra. A pair names the two models by the ids of
 /// their rows and covers every route of both.
-const NOT_MEASURED: [(&str, &str); 8] = [
+const NOT_MEASURED: [(&str, &str); 10] = [
     (GLM, NEW_SOL_US),
     (GLM, NEW_ASTRA_US),
     (FABLE_GL, NEW_SOL_US),
@@ -326,6 +337,9 @@ const NOT_MEASURED: [(&str, &str); 8] = [
     (NEW_SOL_US, FABLE_GL),
     (NEW_ASTRA_US, GLM),
     (NEW_ASTRA_US, FABLE_GL),
+    // Issue 1490: the switch record of Claude Opus 5.6 moved a conversation along every pair with it, both ways; GLM 5.3 answered no call.
+    (GLM, OPUS_56),
+    (OPUS_56, GLM),
 ];
 
 /// The lists the release ships for the other engine, id by id, beside the lists of the default engine above. Its rows have no
@@ -335,7 +349,7 @@ const NOT_MEASURED: [(&str, &str); 8] = [
 fn b862_the_lists_of_the_other_engine_are_those_of_the_design() {
     let catalog = builtin_catalog();
     let list = catalog.for_engine(Engine::OPENCODE).unwrap();
-    let lists: [(&str, &[&str]); 7] = [
+    let lists: [(&str, &[&str]); 8] = [
         (
             OPUS_US,
             &[SONNET_GL, SOL_US, ASTRA_US, NEW_SOL_US, NEW_ASTRA_US],
@@ -352,7 +366,8 @@ fn b862_the_lists_of_the_other_engine_are_those_of_the_design() {
             ASTRA_US,
             &[SOL_US, NEW_SOL_US, NEW_ASTRA_US, OPUS_US, SONNET_GL],
         ),
-        // The model that needs provider data sharing keeps the list it had before the two models: its pairs with them were not measured.
+        // The model that needs provider data sharing keeps the list it had before the two models: its pairs with them were not measured. With
+        // sharing on it also has Claude Opus 5.6 (issue 1490; `with_sharing` below).
         (FABLE_GL, &[OPUS_US, SONNET_GL, SOL_US, ASTRA_US]),
         (
             NEW_SOL_US,
@@ -361,6 +376,34 @@ fn b862_the_lists_of_the_other_engine_are_those_of_the_design() {
         (
             NEW_ASTRA_US,
             &[SOL_US, ASTRA_US, NEW_SOL_US, OPUS_US, SONNET_GL],
+        ),
+        // Claude Opus 5.6 (issue 1490), without provider data sharing; with it, Claude Fable 5.2 follows Claude Sonnet 5.5 (below).
+        (
+            OPUS_56,
+            &[
+                OPUS_US,
+                SONNET_GL,
+                SOL_US,
+                ASTRA_US,
+                NEW_SOL_US,
+                NEW_ASTRA_US,
+            ],
+        ),
+    ];
+    // The lists that sharing changes: a home that needs it may switch to the other model that needs it (issue 1490).
+    let with_sharing: [(&str, &[&str]); 2] = [
+        (FABLE_GL, &[OPUS_US, SONNET_GL, OPUS_56, SOL_US, ASTRA_US]),
+        (
+            OPUS_56,
+            &[
+                OPUS_US,
+                SONNET_GL,
+                FABLE_GL,
+                SOL_US,
+                ASTRA_US,
+                NEW_SOL_US,
+                NEW_ASTRA_US,
+            ],
         ),
     ];
     // Every row of that engine's list is a home here, in file order.
@@ -373,6 +416,10 @@ fn b862_the_lists_of_the_other_engine_are_those_of_the_design() {
                 .into_iter()
                 .map(|r| r.id)
                 .collect();
+            let want = with_sharing
+                .iter()
+                .find(|(h, _)| sharing && *h == home)
+                .map_or(want, |(_, w)| *w);
             assert_eq!(got, strs(want), "{home} with sharing {sharing}");
         }
     }

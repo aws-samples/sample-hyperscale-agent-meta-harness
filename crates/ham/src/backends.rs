@@ -47,6 +47,23 @@ pub type BoxBuild<P> = Pin<Box<dyn Future<Output = Result<P, BuildFailure>> + Se
 /// How a plane is made from the config of one backend (the live one signs with the backend's profile).
 pub trait PlaneFactory<P>: Send + Sync + 'static {
     fn build(&self, def: BackendDef) -> BoxBuild<P>;
+
+    /// Whether the `AWS_*` environment credentials sign for `def` in place of the profile it names (issue 1472), and where the `first` that
+    /// makes them sign came from: the hint of a lapsed sign-in then names the environment and the way back. A factory that does not sign
+    /// says no (`None`).
+    fn environment_signs(&self, _def: &BackendDef) -> Option<FirstFrom> {
+        None
+    }
+}
+
+/// Where `aws_env_credentials = "first"` came from (issue 1472): the way back to the profile differs. Unsetting `HAMH_AWS_ENV_CREDENTIALS`
+/// undoes the variable, never the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstFrom {
+    /// `HAMH_AWS_ENV_CREDENTIALS=first` in the environment of the command.
+    Variable,
+    /// `aws_env_credentials = "first"` in config.toml.
+    File,
 }
 
 impl<P, F> PlaneFactory<P> for F
@@ -307,7 +324,10 @@ impl<P: ControlPlane> Backends<P> {
                     }
                     Answer::SignInLapsed => {
                         e.health = Health::SignedOut {
-                            fix: sign_in_words(e.def.aws_profile.as_deref()),
+                            fix: sign_in_words(
+                                e.def.aws_profile.as_deref(),
+                                self.factory.environment_signs(&e.def),
+                            ),
                         };
                     }
                     Answer::Slow => e.health = Health::Slow,
@@ -1006,11 +1026,22 @@ struct Asked {
     first_404: Option<Response>,
 }
 
-/// The words that tell a person with a lapsed login how to sign in again.
-fn sign_in_words(profile: Option<&str>) -> String {
-    match profile.filter(|p| !p.is_empty()) {
-        Some(p) => format!("the sign-in has lapsed; run: aws sso login --profile {p}"),
-        None => "the sign-in has lapsed; sign in again".to_string(),
+/// The words that tell a person with a lapsed login how to sign in again. When the `AWS_*` environment credentials sign in place of the
+/// profile (`environment`, issue 1472), they name the environment and the way back to the profile by where `first` came from, never
+/// `aws sso login`: from the variable, unset the `AWS_*` variables or the variable, and, because config.toml may say `first` too (the
+/// factory does not read the file), the way past the file as well; from config.toml, set the key (or the variable for one command) to
+/// `when_no_profile`.
+fn sign_in_words(profile: Option<&str>, environment: Option<FirstFrom>) -> String {
+    let var = ham_core::config::AWS_ENV_CREDENTIALS_VAR;
+    match (profile.filter(|p| !p.is_empty()), environment) {
+        (Some(p), Some(FirstFrom::Variable)) => format!(
+            "the sign-in has lapsed; the AWS_* environment variables sign for this backend in place of the profile {p}: export them again, or unset them or {var} to sign with the profile (when config.toml says aws_env_credentials = \"first\" too, set {var}=when_no_profile or run `ham config set aws_env_credentials when_no_profile`)"
+        ),
+        (Some(p), Some(FirstFrom::File)) => format!(
+            "the sign-in has lapsed; the AWS_* environment variables sign for this backend in place of the profile {p} (aws_env_credentials = \"first\" in config.toml): export them again, or run `ham config set aws_env_credentials when_no_profile` (or set {var}=when_no_profile for one command) to sign with the profile"
+        ),
+        (Some(p), None) => format!("the sign-in has lapsed; run: aws sso login --profile {p}"),
+        (None, _) => "the sign-in has lapsed; sign in again".to_string(),
     }
 }
 
@@ -1344,14 +1375,33 @@ pub async fn aim<P: ControlPlane>(
 }
 
 /// The factory of the live client: a plane is a SigV4 signer from the backend's profile and Region, and an HTTPS connection to its endpoint. A
-/// failure to sign reads as `credentials`; the text of a failure is what the client has always printed for it.
-pub fn https_factory() -> impl PlaneFactory<crate::https::HttpsPlane> {
-    |def: BackendDef| -> BoxBuild<crate::https::HttpsPlane> {
+/// failure to sign reads as `credentials`; the text of a failure is what the client has always printed for it. Every signer it builds
+/// follows `policy` (`aws_env_credentials`, issue 1472) and takes its credentials from `registry`, so the backends of one client that read
+/// the same profile resolve it once, and so does the rebuild of a backend that could not be built.
+pub fn https_factory(
+    policy: ham_core::config::AwsEnvCredentials,
+    registry: crate::sigv4::Registry,
+) -> HttpsFactory {
+    HttpsFactory { policy, registry }
+}
+
+/// The factory [`https_factory`] makes: the policy and the one registry of the client.
+#[derive(Debug)]
+pub struct HttpsFactory {
+    policy: ham_core::config::AwsEnvCredentials,
+    registry: crate::sigv4::Registry,
+}
+
+impl PlaneFactory<crate::https::HttpsPlane> for HttpsFactory {
+    fn build(&self, def: BackendDef) -> BoxBuild<crate::https::HttpsPlane> {
+        let (policy, registry) = (self.policy, self.registry.clone());
         Box::pin(async move {
             let endpoint = def.api_endpoint.clone().unwrap_or_default();
-            let signer = crate::sigv4::Signer::from_profile(
+            let signer = crate::sigv4::Signer::from_profile_with(
                 def.aws_profile.as_deref(),
                 def.region.as_deref(),
+                policy,
+                &registry,
             )
             .await
             .map_err(|e| BuildFailure {
@@ -1362,6 +1412,21 @@ pub fn https_factory() -> impl PlaneFactory<crate::https::HttpsPlane> {
                 text: format!("apiEndpoint: {e}"),
                 credentials: false,
             })
+        })
+    }
+
+    fn environment_signs(&self, def: &BackendDef) -> Option<FirstFrom> {
+        if !crate::sigv4::environment_wins(def.aws_profile.as_deref(), self.policy) {
+            return None;
+        }
+        // `aws_env_credentials` takes the policy from the variable whenever it is set and not empty (a bad value ended the command), so a
+        // `first` with the variable set came from it, and one without it from config.toml.
+        let variable =
+            std::env::var(ham_core::config::AWS_ENV_CREDENTIALS_VAR).is_ok_and(|v| !v.is_empty());
+        Some(if variable {
+            FirstFrom::Variable
+        } else {
+            FirstFrom::File
         })
     }
 }

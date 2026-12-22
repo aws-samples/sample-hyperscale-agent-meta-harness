@@ -24,9 +24,9 @@ fn dispatch() -> Dispatch {
         engine: Engine::CLINE,
         engine_version: "3.0.65".into(),
         model_id: MODEL.into(),
-        runtime_arn: "arn:aws:bedrock-agentcore:us-west-2:800000000022:runtime/w-abc".into(),
+        runtime_arn: "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/w-abc".into(),
         runtime_session_id: runtime_session_id(RUN, "a1", 1),
-        tenant: "testuser".into(),
+        tenant: "exampleuser".into(),
         mode: "repo".into(),
     }
 }
@@ -62,7 +62,10 @@ fn the_agent_item_binds_the_nonce_hash_the_tags_and_the_session_policy() {
     let c = agent.creds.as_ref().unwrap();
     assert!(c.nonce_matches(&nonce));
     assert!(!c.revoked);
-    assert_eq!((c.tenant.as_str(), c.mode.as_str()), ("testuser", "repo"));
+    assert_eq!(
+        (c.tenant.as_str(), c.mode.as_str()),
+        ("exampleuser", "repo")
+    );
     assert_eq!(c.session_policy, policy);
 
     assert_eq!(agent.key().pk, format!("RUN#{RUN}"));
@@ -92,7 +95,7 @@ fn the_mint_plan_is_exactly_what_a_refresh_reproduces() {
         [
             ("run", RUN),
             ("agent", "a1"),
-            ("tenant", "testuser"),
+            ("tenant", "exampleuser"),
             ("mode", "repo"),
             ("engine", "cline"),
         ]

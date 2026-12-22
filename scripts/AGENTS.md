@@ -47,7 +47,18 @@ Owned by the root contract. Each script documents its inputs, outputs, and exit 
     checks its SHA-256; a failed transfer or a mismatch is fetched again after a pause,
     a zip already in
     `<work>/tools` that does not match is removed and fetched afresh, and after the last attempt the build fails with exit 8 in the words of
-    that attempt; a malformed setting exits 2 before the lock is read. Unless
+    that attempt; a malformed setting exits 2 before the lock is read. The pinned build image (issue 1486) comes from the daemon when it holds
+    the pin or its mirror reference, else from a mirror of Docker Official Images: `CLINE_FORK_IMAGE_MIRROR`, a registry prefix that the script
+    alone reads (unset: `public.ecr.aws/docker/library`, which does not use Docker Hub's anonymous pull allowance that CodeBuild builds share;
+    empty: the lock's pin from Docker Hub; a value that is no registry prefix or does not begin with a registry host exits 2 before any docker
+    call), pulled as `<mirror>/<name>@sha256:<digest>` (the tag dropped; the copy of `node.sh`'s `mirror_ref`) with the same `HAMH_RETRY_*`
+    settings and one `retry:` line each; an answer that the image does not exist fails at once, and a pulled image must list the pin's digest
+    in its RepoDigests. Each failure exits 8 on the `FAIL:` line: a throttled pull names the rate limit of the registry contacted (Docker Hub's
+    with the remedy of setting the variable to a mirror, or the mirror's host with the remedy of running again later or another mirror), every
+    other one names the variable's value. There is no fallback to Docker Hub after the mirror fails. Every later container runs the reference
+    the daemon holds with `--pull=never`; `build-metadata.json` and the record keep the lock's pin, and the `ok image` line names both. Setup's
+    CodeBuild fork build (`images/codebuild/cline-fork-arm64.yml`) uses the default: setup does not forward the variable, which must be set in
+    the environment of the build that runs the script. Unless
     `--no-gate`, it then runs the gate in the pinned build image as the host uid with a passwd
     entry, on the unpatched tag and on the patched tree: `bun install --frozen-lockfile`,
     `bun run build:sdk`, the five package suites and `bun run types`, every step green (exit 10
@@ -74,7 +85,7 @@ Owned by the root contract. Each script documents its inputs, outputs, and exit 
     `imageDigest`, the record's freshness key; without it the value is null.
   - Exit codes: 0 pass, 2 usage or unsafe environment, 3 invalid lock or patch set, 4 patch
     SHA-256 mismatch, 5 commit mismatch, 6 clone or `git am` failure, 7 tree mismatch (series or
-    test-only), 8 toolchain mismatch, 9 build failure, 10 gate failure.
+    test-only), 8 toolchain or build image fetch or mismatch, 9 build failure, 10 gate failure.
 
 - `image-key-guard.sh [--root DIR] [--staged] [--update]`: the worker image is tagged `in-<image key>` and a new key builds a new image, so the key must move only on purpose. The
   guard recomputes it exactly as `lib/digests.py` does for `deploy.py` and compares it with `engine/policy/image-key.pin` (outside the key). Prints `IMAGE-KEY PASS <key>` (exit 0),

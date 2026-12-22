@@ -492,16 +492,16 @@ async fn list_and_json_shapes_and_exit_codes_are_unchanged_except_for_the_new_li
     assert_eq!(
         out(&o),
         format!(
-            "api_endpoint = https://abc.execute-api.us-east-1.amazonaws.com/direct/v1\nregion = us-east-1\naws_profile = ham-test\ndefault_repo = (not set)\ndownload_dir = (not set)\ndefault_model = {OPUS}\ninput_wait_minutes = (not set)\nmouse = (not set)\nreport_tests = (not set)\nrun.goal = (not set)\nrun.rules = (not set)\nrun.skills = (not set)\nresearch.enabled = (not set)\nui.notify = (not set)\nui.bell = (not set)\nui.mascot = (not set)\nrun.report_command_minutes = (not set)\nrun.stall_calls = (not set)\nrun.stall_window_minutes = (not set)\nrun.stall_min_calls = (not set)\nrun.command_grace_minutes = (not set)\nrun.final_message = (not set)\nrun.lifecycle_flow = (not set)\nrun.review_round = (not set)\nrun.compute = (not set)\nrun.stall_new_calls = (not set)\nrun.cargo_no_debug_info = (not set)\nrun.cargo_no_incremental = (not set)\nrun.exclude_target_dir = (not set)\nrun.outside_checkout_note = (not set)\nui.deprecation_notices = (not set)\nui.mascot_motion = (not set)\nrun.max_run_hours = (not set)\nrun.provider_sharing = (not set)\ndefault_backend = (not set)\ncustomer_content = (not set)\nui.copy_limit_kib = (not set)\nrun.max_interrupts = (not set)\nrun.max_questions = (not set)\nrun.max_fresh_sessions = (not set)\nresearch.max_file_mib = (not set)\nresearch.max_unpacked_mib = (not set)\nresearch.max_run_mib = (not set)\nrun.container_signals = (not set)\ndefault_engine = (not set)\nupdate_source = (not set)\nrun.copy_every_minutes = (not set)\nrun.copy_every_seconds = (not set)\nrun.delivery_note = (not set)\nrun.recover_after_stop = (not set)\nui.update_notice = (not set)\nrun.remove_earlier_records = (not set)\nrun.prompt_as_goal = (not set)\nrun.prompt_help = (not set)\nrun.memory_guard = (not set)\nrun.memory_guard_floor_mib = (not set)\nrun.memory_guard_every_ms = (not set)\nrun.idle_timeout_retries = (not set)\nrun.content_filter_switch = (not set)\nrun.content_filter_lower_effort = (not set)\nrun.content_filter_other_vendor = (not set)\nrun.pr_into_base = (not set)\nrun.wait_for_stage_update = (not set)\nrun.keep_uploads = (not set)\nrun.secret_repair = (not set)\nui.new_run_layout = (not set)\nui.signed_links = (not set)\nrun.runway_ask_hours = (not set)\nrun.same_ticket = (not set)\nrun.watch_session = (not set)\nrun.allowed_models = (not set)\nrun.delivery_workflow_files = (not set)\nrun.silence_minutes = (not set)\nrun.check_wait_minutes = (not set)\nengine.preview = (not set)\nrisk.gate_min_cases = (not set)\nrisk.gate_min_agreement_percent = (not set)\nui.keyboard_enhancement = (not set)\nrun.command_window_minutes = (not set)\nrun.test_account = (not set)\nrun.watch_no_progress_after_minutes = (not set)\nrun.dox = (not set)\napi_endpoint_lookup_wait_seconds = (not set)\ntags.meaning_search = (not set)\n"
+            "api_endpoint = https://abc.execute-api.us-east-1.amazonaws.com/direct/v1\nregion = us-east-1\naws_profile = ham-test\ndefault_repo = (not set)\ndownload_dir = (not set)\ndefault_model = {OPUS}\ninput_wait_minutes = (not set)\nmouse = (not set)\nreport_tests = (not set)\nrun.goal = (not set)\nrun.rules = (not set)\nrun.skills = (not set)\nresearch.enabled = (not set)\nui.notify = (not set)\nui.bell = (not set)\nui.mascot = (not set)\nrun.report_command_minutes = (not set)\nrun.stall_calls = (not set)\nrun.stall_window_minutes = (not set)\nrun.stall_min_calls = (not set)\nrun.command_grace_minutes = (not set)\nrun.final_message = (not set)\nrun.lifecycle_flow = (not set)\nrun.review_round = (not set)\nrun.compute = (not set)\nrun.stall_new_calls = (not set)\nrun.cargo_no_debug_info = (not set)\nrun.cargo_no_incremental = (not set)\nrun.exclude_target_dir = (not set)\nrun.outside_checkout_note = (not set)\nui.deprecation_notices = (not set)\nui.mascot_motion = (not set)\nrun.max_run_hours = (not set)\nrun.provider_sharing = (not set)\ndefault_backend = (not set)\ncustomer_content = (not set)\naws_env_credentials = (not set)\nui.copy_limit_kib = (not set)\nrun.max_interrupts = (not set)\nrun.max_questions = (not set)\nrun.max_fresh_sessions = (not set)\nresearch.max_file_mib = (not set)\nresearch.max_unpacked_mib = (not set)\nresearch.max_run_mib = (not set)\nrun.container_signals = (not set)\ndefault_engine = (not set)\nupdate_source = (not set)\nrun.copy_every_minutes = (not set)\nrun.copy_every_seconds = (not set)\nrun.delivery_note = (not set)\nrun.recover_after_stop = (not set)\nui.update_notice = (not set)\nrun.remove_earlier_records = (not set)\nrun.prompt_as_goal = (not set)\nrun.prompt_help = (not set)\nrun.memory_guard = (not set)\nrun.memory_guard_floor_mib = (not set)\nrun.memory_guard_every_ms = (not set)\nrun.idle_timeout_retries = (not set)\nrun.content_filter_switch = (not set)\nrun.content_filter_lower_effort = (not set)\nrun.content_filter_other_vendor = (not set)\nrun.pr_into_base = (not set)\nrun.wait_for_stage_update = (not set)\nrun.keep_uploads = (not set)\nrun.secret_repair = (not set)\nui.new_run_layout = (not set)\nui.signed_links = (not set)\nrun.runway_ask_hours = (not set)\nrun.same_ticket = (not set)\nrun.watch_session = (not set)\nrun.allowed_models = (not set)\nrun.delivery_workflow_files = (not set)\nrun.silence_minutes = (not set)\nrun.check_wait_minutes = (not set)\nengine.preview = (not set)\nrisk.gate_min_cases = (not set)\nrisk.gate_min_agreement_percent = (not set)\nui.keyboard_enhancement = (not set)\nrun.command_window_minutes = (not set)\nrun.test_account = (not set)\nrun.watch_no_progress_after_minutes = (not set)\nrun.dox = (not set)\napi_endpoint_lookup_wait_seconds = (not set)\ntags.meaning_search = (not set)\nui.failed_output_lines = (not set)\n"
         )
     );
     let o = ham(&h, &["config", "get"]).await;
-    assert_eq!(out(&o).lines().count(), 84);
-    // The JSON object: the eighty-four names in snake case with the value or null, and `path`: 85 members.
+    assert_eq!(out(&o).lines().count(), 86);
+    // The JSON object: the eighty-six names in snake case with the value or null, and `path`: 87 members. Issue 1472 added `aws_env_credentials`.
     let o = ham(&h, &["config", "--json"]).await;
     let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
     let obj = v.as_object().unwrap();
-    assert_eq!(obj.len(), 85);
+    assert_eq!(obj.len(), 87);
     assert_eq!(v["region"], "us-east-1");
     assert!(v["run.goal"].is_null() && v["default_repo"].is_null());
     assert_eq!(v["default_model"], OPUS);
@@ -513,10 +513,18 @@ async fn list_and_json_shapes_and_exit_codes_are_unchanged_except_for_the_new_li
     assert_eq!((code(&o), out(&o).as_str()), (1, ""));
     assert!(err(&o).contains("ham: run.goal is not set"), "{}", err(&o));
     let o = ham(&h, &["config", "get", "region", "--json"]).await;
-    assert_eq!(out(&o).trim(), r#"{"key":"region","value":"us-east-1"}"#);
+    support::assert_same_json_doc(
+        out(&o).trim(),
+        r#"{"key":"region","value":"us-east-1"}"#,
+        "config get region --json",
+    );
     let o = ham(&h, &["config", "get", "run.goal", "--json"]).await;
     assert_eq!(code(&o), 1);
-    assert_eq!(out(&o).trim(), r#"{"key":"run.goal","value":null}"#);
+    support::assert_same_json_doc(
+        out(&o).trim(),
+        r#"{"key":"run.goal","value":null}"#,
+        "config get run.goal --json",
+    );
     // `set` and `unset` keep their object shapes.
     let o = ham(&h, &["config", "set", "mouse", "off", "--json"]).await;
     let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
@@ -525,7 +533,11 @@ async fn list_and_json_shapes_and_exit_codes_are_unchanged_except_for_the_new_li
     assert!(v["path"].as_str().unwrap().ends_with("ham/config.toml"));
     assert_eq!(v.as_object().unwrap().len(), 3);
     let o = ham(&h, &["config", "unset", "mouse", "--json"]).await;
-    assert_eq!(out(&o).trim(), r#"{"key":"mouse","value":null}"#);
+    support::assert_same_json_doc(
+        out(&o).trim(),
+        r#"{"key":"mouse","value":null}"#,
+        "config unset mouse --json",
+    );
     // Usage errors are exit 2; an unknown key is exit 1 and lists the keys.
     assert_eq!(code(&ham(&h, &["config", "set", "mouse"]).await), 2);
     assert_eq!(code(&ham(&h, &["config", "frobnicate"]).await), 2);
@@ -640,7 +652,7 @@ async fn show_prints_origin_and_applies_for_every_key_then_the_locked_rows() {
     let o = ham_env(&h, &["config", "show", "--json"], &env).await;
     let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
     let keys = v["settings"].as_array().unwrap();
-    assert_eq!(keys.len(), 84);
+    assert_eq!(keys.len(), 86);
     assert_eq!(keys[0]["key"], "api_endpoint");
     assert_eq!(keys[5]["key"], "default_model");
     assert_eq!(keys[5]["origin"], "env HAMH_MODEL");
@@ -829,8 +841,8 @@ async fn docs_prints_the_reference_table_of_the_registry() {
     assert_eq!(out(&o), ham_core::settings::reference_markdown());
     assert_eq!(
         out(&o).lines().count(),
-        88,
-        "a header, a rule, eighty-four client rows and two engine rows"
+        90,
+        "a header, a rule, eighty-six client rows and two engine rows"
     );
     assert!(!path(&h).exists());
 }

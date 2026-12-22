@@ -561,6 +561,14 @@ mod direct_review_config;
 
 mod direct_review_run;
 
+mod i1489_round_result;
+
+mod i1489_collector_closing;
+
+mod i1489_review_round_closing;
+
+mod i1489_review_round_run;
+
 mod direct_rules;
 
 mod direct_serve_process;
@@ -726,6 +734,8 @@ mod i1371_record_shorthand;
 mod i1193_fetch_branches;
 
 mod i1194_large_listings;
+
+mod i1491_preflight_not_started;
 
 mod i1195_model_idle_launch;
 
@@ -1013,6 +1023,8 @@ mod i1388_creds_accept;
 
 mod i1406_end_record_on_full_root;
 
+mod i1428_copies_off_root;
+
 mod i1387_accept_retry;
 
 mod i1384_loaded_route_switch;
@@ -1037,6 +1049,8 @@ mod i1339b_report_owed;
 mod d1339rfix_repair_report_owed;
 
 mod i1335_live_usage;
+
+mod i1335p_cline_frames;
 
 mod i1437_review_seed;
 
@@ -1083,3 +1097,13 @@ mod d590qfixfixfix_base;
 mod d590fix4_base;
 
 mod i1432_empty_attachment_placed;
+
+mod i1475_bootstrap_install;
+
+mod i686_brake_words;
+
+mod i1488_report_saved;
+
+mod i1488_report_from_memory;
+
+mod i1488_store_parts;

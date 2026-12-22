@@ -7,7 +7,8 @@ use delivery::checks::codecommit_arn;
 use delivery::error::DeliveryError;
 use delivery::follow_up::FollowUpIntent;
 use delivery::gateway::{
-    CodeCommit, Created, NewComment, NewPullRequest, PullRequestInfo, Remotes, RepoMeta,
+    CodeCommit, Created, FolderFile, FolderListing, NewComment, NewPullRequest, PullRequestInfo,
+    Remotes, RepoMeta,
 };
 use delivery::git::Remote;
 use delivery::ports::{Allowlist, Artifacts, Blobs, FollowUpIntents, PutMeta};
@@ -21,7 +22,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 pub const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
-pub const BUCKET: &str = "hamh-live-harness-800000000022";
+pub const BUCKET: &str = "hamh-live-harness-111122223333";
 pub const FIXTURE: &str = "hamh-e2e-python-calc-20260925";
 /// PostCommentForPullRequest's answer when `beforeCommitId` equals `afterCommitId` (the live text), as
 /// the adapter (`aws.rs`) words it.
@@ -336,7 +337,7 @@ impl FakeAllowlist {
 fn allow_item(t: &str) -> RepoAllowItem {
     RepoAllowItem {
         target: t.parse().unwrap(),
-        added_by: format!("arn:aws:sts::{ACCOUNT}:assumed-role/Admin/testuser"),
+        added_by: format!("arn:aws:sts::{ACCOUNT}:assumed-role/Admin/exampleuser"),
         added_at: "2026-09-25T20:00:00Z".into(),
     }
 }
@@ -832,6 +833,60 @@ impl CodeCommit for FakeCodeCommit {
         }
         info.open = false;
         Ok(())
+    }
+
+    /// Issue 1471: GetFolder of the root (`/`) of `commit`, listed from the bare repository as CodeCommit lists it: blobs as files of mode
+    /// NORMAL, EXECUTABLE or (a link) SYMLINK, trees as subfolders, gitlinks as submodules. A missing repository or commit is the refusal
+    /// CodeCommit answers (`Invalid`, as the adapter words it).
+    async fn get_folder(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+    ) -> Result<FolderListing, DeliveryError> {
+        self.call(format!("GetFolder {repository} {commit} {path}"));
+        self.injected("GetFolder")?;
+        assert_eq!(path, "/", "the fake lists the root only");
+        if !self.bare(repository).exists() {
+            return Err(DeliveryError::invalid(format!(
+                "CodeCommit GetFolder: RepositoryDoesNotExistException: {repository} does not exist"
+            )));
+        }
+        let out = Command::new("git")
+            .current_dir(self.bare(repository))
+            .args(["ls-tree", "-z", commit])
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            return Err(DeliveryError::invalid(format!(
+                "CodeCommit GetFolder: CommitDoesNotExistException: {commit} does not exist in {repository}"
+            )));
+        }
+        let mut listing = FolderListing::default();
+        for entry in String::from_utf8_lossy(&out.stdout)
+            .split('\0')
+            .filter(|e| !e.is_empty())
+        {
+            let (meta, name) = entry.split_once('\t').unwrap();
+            let mode = meta.split(' ').next().unwrap();
+            let name = name.to_string();
+            match mode {
+                "100644" | "100755" => listing.files.push(FolderFile {
+                    relative_path: name,
+                    file_mode: if mode == "100755" {
+                        "EXECUTABLE"
+                    } else {
+                        "NORMAL"
+                    }
+                    .into(),
+                }),
+                "120000" => listing.symbolic_links.push(name),
+                "040000" => listing.sub_folders.push(name),
+                "160000" => listing.sub_modules.push(name),
+                other => panic!("unknown tree mode {other}"),
+            }
+        }
+        Ok(listing)
     }
 }
 

@@ -57,7 +57,7 @@ fn the_pinned_table_prices_the_direct_models_per_million_tokens() {
     // An invocation log may name a profile by ARN.
     assert_eq!(
         model_of(
-            "arn:aws:bedrock:us-west-2:800000000022:inference-profile/global.anthropic.claude-sonnet-5-5"
+            "arn:aws:bedrock:us-west-2:111122223333:inference-profile/global.anthropic.claude-sonnet-5-5"
         ),
         SONNET
     );
@@ -79,7 +79,7 @@ fn the_pinned_table_prices_the_direct_models_per_million_tokens() {
 fn every_direct_model_is_priced_except_the_ones_named_as_gaps() {
     let p = pinned();
     let ids: Vec<&str> = builtin().models().iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids.len(), 8, "{ids:?}");
+    assert_eq!(ids.len(), 9, "{ids:?}");
     for id in &ids {
         let priced = p.price(id).is_some();
         assert_eq!(
@@ -118,7 +118,7 @@ fn a_price_table_is_usd_per_million_tokens_with_one_non_negative_row_per_model()
 fn agent(model: &str) -> AgentItem {
     serde_json::from_value(json!({
         "runId": RUN, "agentId": "direct", "taskId": "root", "attempt": 1,
-        "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:700000000011:runtime/hamh_direct_harness_worker_python-x",
+        "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:444455556666:runtime/hamh_direct_harness_worker_python-x",
         "runtimeSessionId": format!("{RUN}-direct-g1"), "generation": 1, "engine": "cline",
         "engineVersion": "3.0.71", "transport": "acp", "modelId": model,
         "pool": "direct", "status": "stopped", "version": 1

@@ -1176,6 +1176,20 @@ pub fn read_usage(v: &Value) -> Option<Usage> {
         .pointer("/_meta/usage")
         .or_else(|| v.get("usage"))
         .filter(|u| u.is_object())?;
+    Some(usage_counts(u))
+}
+
+/// Issue 1335: the session figure an engine streamed in an update (`_meta.harness.sessionUsage`: what the ACP session spent since it was
+/// opened in the engine process), with the names [`read_usage`] accepts; `None` when the update carries no such object.
+pub fn read_session_usage(update: &Value) -> Option<Usage> {
+    update
+        .pointer("/_meta/harness/sessionUsage")
+        .filter(|u| u.is_object())
+        .map(usage_counts)
+}
+
+/// The four counts of a usage object; a count that is missing or no whole number is 0.
+fn usage_counts(u: &Value) -> Usage {
     // Converse names, their snake_case form, and the ACP `Usage` names (`cachedReadTokens`,
     // `cachedWriteTokens`: 1.18.32 and fork patch 0008). Input excludes cache tokens.
     let n = |names: &[&str]| {
@@ -1185,7 +1199,7 @@ pub fn read_usage(v: &Value) -> Option<Usage> {
             .and_then(Value::as_u64)
             .unwrap_or(0)
     };
-    Some(Usage {
+    Usage {
         input_tokens: n(&["inputTokens", "input_tokens"]),
         output_tokens: n(&["outputTokens", "output_tokens"]),
         cache_read_input_tokens: n(&[
@@ -1198,5 +1212,5 @@ pub fn read_usage(v: &Value) -> Option<Usage> {
             "cache_write_input_tokens",
             "cachedWriteTokens",
         ]),
-    })
+    }
 }

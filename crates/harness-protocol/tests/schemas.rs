@@ -1165,11 +1165,11 @@ const FROZEN: &[(&str, &str)] = &[
     // `RepoDownloadInput`, `JobWaitInput`); a call's result is text, a failure starting with a `failureWord` (unchanged). They are the tools agentd
     // serves as adapters over the research module's loopback API. Issue 309: `EventsBatchResponse` (openapi-internal.json), the 200 answer of
     // `/internal/events`, gains the optional `reminted`, an object of strings: the id each event worker-api's append point re-minted is stored
-    // under, by the id agentd gave. It is left out when empty, so every other answer is byte for byte one of 1.90.0. Issue 1456: the
-    // descriptions of `DirectLeftOut`, of the observation kind `untracked_files_left_out` and of the summary's `leftOut` (runtime and
-    // orchestration schemas) say the end of a session also leaves out the untracked files that match `.hamignore` at the run's base; no
-    // member changes. No request type of any API changes and no invocation or slice member changes. Both OpenAPI documents change their
-    // info.version. The line is unreleased.
+    // under, by the id agentd gave. It is left out when empty, so every other answer is byte for byte one of 1.90.0.
+    // Issue 1456: the description of the observation kind `untracked_files_left_out` (runtime and orchestration schemas) and those of
+    // `DirectLeftOut` and of the summary's `leftOut` (runtime schema only) say the end of a session also leaves out the untracked files
+    // that match `.hamignore` at the run's base; no member changes. No request type of any API changes and no invocation or slice member
+    // changes. Both OpenAPI documents change their info.version. The line is unreleased.
     // Issue 1432 joins the line: a zero-byte attachment is valid, and `Attachment` and `Upload` (openapi-v1.json) change only their
     // descriptions; no member changes.
     (

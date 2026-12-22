@@ -44,7 +44,7 @@ fn one_run() -> Vec<RunSummary> {
         serde_json::from_value(
             json!({"runId": "01M5A00000000000000000R001", "status": "complete", "phase": "planning",
             "target": {"mode": "s3-only"}, "createdAt": "2026-10-16T08:00:00Z",
-            "ownerPrincipalArn": "arn:aws:sts::800000000022:assumed-role/Admin/testuser"}),
+            "ownerPrincipalArn": "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser"}),
         )
         .unwrap(),
     ]

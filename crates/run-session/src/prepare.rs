@@ -502,6 +502,23 @@ where
                     .and_then(|c| c.container_signals.clone())
                     .unwrap_or_else(|| vec![ham_core::container_signals::DEFAULT_WORD.to_string()])
             });
+    // Issue 1479: the branches leave the run machine's state, whose input and output hold 256 KiB. The list is written as one object of the
+    // run's input, in the request's order (a put replaces it, so a prepare run again writes the same bytes), and the payload names its
+    // count and digest. A put that fails fails prepare: no payload with a count goes out without its object.
+    let fetch_list = match request.fetch_branches.as_slice() {
+        [] => None,
+        list => {
+            let body = serde_json::to_vec(&json!({ "fetchBranches": list }))
+                .map_err(|e| RunSessionError::Invalid(e.to_string()))?;
+            deps.blobs
+                .put(
+                    &harness_protocol::store::s3::fetch_branches_key(run_id),
+                    &body,
+                )
+                .await?;
+            Some((list.len(), harness_protocol::direct::sha256_hex(&body)))
+        }
+    };
     let stage_of = |target: Value| {
         let mut v = json!({"operation": "stage", "runId": run_id, "target": target});
         if let Some(list) = &container_signals {
@@ -522,9 +539,11 @@ where
         if !request.read_repos.is_empty() {
             v["readRepos"] = json!(request.read_repos);
         }
-        // Issue 1193: the branches of the run's own repository that the session's clone gets; the gateway checks and stages each one.
-        if !request.fetch_branches.is_empty() {
-            v["fetchBranches"] = json!(request.fetch_branches);
+        // Issue 1193: the branches of the run's own repository that the session's clone gets; the gateway checks and stages each one. Issue
+        // 1479: the names are in the object written below, and the payload carries only their count and the object's digest.
+        if let Some((count, sha)) = &fetch_list {
+            v["fetchBranchCount"] = json!(count);
+            v["fetchBranchesSha256"] = json!(sha);
         }
         v
     };

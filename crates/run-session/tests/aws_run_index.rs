@@ -12,7 +12,7 @@ use run_session::ports::Store;
 use serde_json::{Value, json};
 
 const RUN: &str = "01M4X3Q7R9S0V1W2X3Y4Z5A6B7";
-const OWNER: &str = "arn:aws:sts::700000000011:assumed-role/Admin/testuser";
+const OWNER: &str = "arn:aws:sts::444455556666:assumed-role/Admin/exampleuser";
 const CCF: &str = r#"{"__type":"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException","message":"The conditional request failed"}"#;
 const DDB_500: &str =
     r#"{"__type":"com.amazonaws.dynamodb.v20120810#InternalServerError","message":"boom"}"#;

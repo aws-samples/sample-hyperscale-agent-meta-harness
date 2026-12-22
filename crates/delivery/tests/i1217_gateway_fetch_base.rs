@@ -156,10 +156,13 @@ async fn i1217_a_follow_up_checks_its_branches_against_main() {
 async fn i1217_the_base_itself_is_staged_beside_the_base() {
     let w = world();
     let out = w.gw.stage(&req(None, &["main", "feature"])).await.unwrap();
-    let got: Vec<&str> = out
-        .fetch_branches
-        .iter()
-        .map(|f| f.branch.as_str())
-        .collect();
-    assert_eq!(got, vec!["main", "feature"]);
+    // Issue 1479: the output counts the bundles; each is at its place in the list.
+    assert_eq!(out.fetch_branch_count, 2);
+    for i in 0..2 {
+        assert!(
+            w.gw.blobs
+                .get(&harness_protocol::store::s3::fetch_bundle_key(RUN, i))
+                .is_some()
+        );
+    }
 }

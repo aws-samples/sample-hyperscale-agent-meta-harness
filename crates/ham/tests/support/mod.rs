@@ -44,14 +44,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const REGION: &str = harness_protocol::target::E2E_REGION;
 /// The runtime ARN the fake's Agent items name.
 pub const RUNTIME_ARN: &str =
-    "arn:aws:bedrock-agentcore:us-west-2:800000000022:runtime/hamh_live_worker-abc123";
+    "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/hamh_live_worker-abc123";
 pub const STAGE: &str = "live";
-pub const BUCKET: &str = "hamh-live-harness-800000000022";
+pub const BUCKET: &str = "hamh-live-harness-111122223333";
 /// Test-only identity: not an AWS key.
 pub const AKID: &str = "AKIDTESTONLY";
 pub const SECRET: &str = "test-secret-not-a-key";
 pub const TOKEN: &str = "test-session-token-value";
-pub const ME: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
+pub const ME: &str = "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser";
 /// Issue 1361: a second test-only identity, a caller outside the stage's operator pattern (a coordinator that starts runs from a verifier
 /// machine under a role of its own). Not an AWS key.
 pub const AKID_VERIFIER: &str = "AKIDTESTVERIFIER";
@@ -165,6 +165,82 @@ impl AsRef<std::path::Path> for &Scratch {
 impl AsRef<std::ffi::OsStr> for &Scratch {
     fn as_ref(&self) -> &std::ffi::OsStr {
         self.path.as_os_str()
+    }
+}
+
+/// Issue 1485: asserts that `actual`, the standard output of a command whose contract is JSON (it carries `--json`), is the JSON document
+/// `expected`. Member order is not part of any `--json` contract: a build of another package set in the same target directory relinks
+/// `<target>/debug/ham` with serde_json's `preserve_order` on or off, so a test compares the JSON output of a compiled binary as parsed
+/// values. Both texts must each be one JSON document; the two values must be equal, object members in any order, while array order,
+/// the form of a number (`1` is not `1.0`) and every member count; and the framing must match: the same number of lines, the same
+/// last line end and the same kind of line end (`\r\n` is not `\n`). A failure names `what`, the first difference and both texts.
+/// Choose it by the output's contract, never because a line happens to parse: `true`, `1` and a quoted string are JSON too.
+#[track_caller]
+pub fn assert_same_json_doc(actual: &str, expected: &str, what: &str) {
+    let both = format!("--- actual\n{actual}\n--- expected\n{expected}\n---");
+    let parse = |side: &str, text: &str| -> Value {
+        serde_json::from_str(text).unwrap_or_else(|e| {
+            panic!("{what}: the {side} text is not one JSON document ({e})\n{both}")
+        })
+    };
+    let (a, e) = (parse("actual", actual), parse("expected", expected));
+    if let Some(diff) = first_json_difference("$", &a, &e) {
+        panic!("{what}: the JSON values differ at {diff}\n{both}");
+    }
+    // The framing: the number of lines, whether the text ends with a line feed, and whether a carriage return stands before a line
+    // feed, so `\r\n` is not `\n` (`str::lines` strips the carriage return).
+    let frame = |t: &str| {
+        (
+            t.lines().count(),
+            if t.ends_with('\n') { "yes" } else { "no" },
+            if t.contains("\r\n") { "CRLF" } else { "LF" },
+        )
+    };
+    let ((al, ae, ac), (el, ee, ec)) = (frame(actual), frame(expected));
+    assert!(
+        (al, ae, ac) == (el, ee, ec),
+        "{what}: the framing differs: actual {al} line(s), ends with a line end: {ae}; expected {el} line(s), ends with a line end: {ee} (line ends: actual {ac}, expected {ec})\n{both}"
+    );
+}
+
+/// The first place where two JSON values differ, as `<path>: <how>`, or `None` when they are equal. Object members are compared by
+/// name in sorted order, so the answer is the same whichever order a build keeps; arrays are compared item by item.
+fn first_json_difference(path: &str, a: &Value, e: &Value) -> Option<String> {
+    match (a, e) {
+        (Value::Object(am), Value::Object(em)) => {
+            let names: std::collections::BTreeSet<&String> = am.keys().chain(em.keys()).collect();
+            names.into_iter().find_map(|name| {
+                let at = if !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    format!("{path}.{name}")
+                } else {
+                    format!("{path}[{}]", Value::String(name.clone()))
+                };
+                match (am.get(name), em.get(name)) {
+                    (Some(x), Some(y)) => first_json_difference(&at, x, y),
+                    (None, _) => Some(format!("{at}: the actual object has no member {name}")),
+                    (_, None) => Some(format!("{at}: the expected object has no member {name}")),
+                }
+            })
+        }
+        (Value::Array(aa), Value::Array(ea)) => aa
+            .iter()
+            .zip(ea)
+            .enumerate()
+            .find_map(|(i, (x, y))| first_json_difference(&format!("{path}[{i}]"), x, y))
+            .or_else(|| {
+                (aa.len() != ea.len()).then(|| {
+                    format!(
+                        "{path}: the actual array has {} item(s), the expected {}",
+                        aa.len(),
+                        ea.len()
+                    )
+                })
+            }),
+        // Numbers compare by their kind and value: `1` (an integer) is not `1.0` (a float).
+        _ if a == e => None,
+        _ => Some(format!("{path}: actual {a}, expected {e}")),
     }
 }
 
@@ -2570,8 +2646,8 @@ impl Fake {
             store: self.mem.clone(),
             blobs: self.mem.clone(),
             execution: self.mem.clone(),
-            account: "800000000022".into(),
-            operators: vec!["arn:aws:sts::800000000022:assumed-role/Admin/*".into()],
+            account: "111122223333".into(),
+            operators: vec!["arn:aws:sts::111122223333:assumed-role/Admin/*".into()],
             controllers: self.mem.inner.lock().unwrap().controllers.clone(),
             repo_names,
             default_model: None,

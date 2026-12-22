@@ -134,11 +134,12 @@ fn b862_the_refusal_of_a_name_states_the_rule() {
 
 #[test]
 fn b862_the_listing_keeps_its_columns_with_a_longer_name() {
-    // A list of short names prints as it always did: this is the header line of every release so far.
+    // The header line of the shipped list. Up to release 5.76 every name had at most seven characters and the column had its floor of seven;
+    // `opus-5.6` (issue 1490) has eight, so the column is one wider.
     let today = render_models(&builtin().list(), None);
     assert_eq!(
         today.lines().next().unwrap(),
-        "  alias   model id                            name                context  notes"
+        "  alias    model id                            name                context  notes"
     );
     // A name of nine characters widens the column for the header, for every row and for the notes.
     let mut noted = row("us.v.n-1", Some("n"));

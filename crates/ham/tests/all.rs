@@ -527,6 +527,22 @@ mod i1437_review_start_commit;
 
 mod i1432_empty_attach_start;
 
+mod i1477_runs_json_question;
+
+mod i1470_doctor_fix;
+
+mod i1470_watch_once_next;
+
+mod i1470fix_brake_read;
+
+mod i1475_failed_output;
+
+mod i1472_env_credentials;
+
+mod i1472_registry;
+
+mod i1485_json_text;
+
 mod i21_costs_cli;
 
 mod i277v_other_vendor_start;
@@ -907,4 +923,8 @@ mod i1459_stage_lookup_wait;
 
 mod i1462_one_period;
 
+mod i1466_watch_held;
+
 mod i1459_dashboard_tries;
+
+mod i1488_tests_line;

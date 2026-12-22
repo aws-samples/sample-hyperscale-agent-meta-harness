@@ -6,7 +6,7 @@ AGENTS.md and README) and the git history, and prints one line per check:
 
   LC-1 research    .ham/research/*.md: Question, Sources, Findings with labels, Decision (a heading inside a fenced code block is none)
   LC-2 context     .ham/context/INDEX.md: origin, date, sha256, licence per row the run added or changed; hashes recompute; size caps
-  LC-3 red-first   .ham/lifecycle/red/*.txt: a failing run kept for each behavior; a test-only commit before the first code commit
+  LC-3 red-first   .ham/lifecycle/red/*.txt: a failing run kept for each behavior; a test-only commit before the first code commit, among the run's own first-parent commits
   LC-4 tests-kept  no test file deleted, no skip added (a guarded NOT RUN: skip call is named), no assertions lost: with a base, none below its level
                    and none but the run's own; with none, none below the peak ("test-fix:" commits are exempt)
   LC-5 build-test  .ham/lifecycle/LOG.md: well formed, last test run green (this script, the scanner kit and a run noted (at BASE) are no test run), written after the last code commit, no uncommitted code
@@ -14,7 +14,7 @@ AGENTS.md and README) and the git history, and prints one line per check:
   LC-7 delivery    root AGENTS.md (build and test, unless your own is unchanged), README.md (run), last commit message (what, why, evidence); a goal
                    card that says to write no AGENTS.md asks for no root file and fails when the run wrote one; a card check that limits the changed
                    paths notes an untouched README.md
-  LC-8 order       research or context before the first code commit; no secret-shaped string in the records
+  LC-8 order       research or context before the first code commit; no secret-shaped string in the records; no cleanup trap that removes more than a checked temp folder
 
 The records sit in the places named above unless the repository holds `.ham/records`: its first line is `off` or a folder that takes the place of .ham (the records are then in
 <folder>/lifecycle, <folder>/research and <folder>/context; the value docs gives the layout the pack had before 1.2.0). With a folder the script reads those places and prints a first line `LAYOUT records in <folder> (from .ham/records)`;
@@ -26,6 +26,9 @@ with `off` it prints `LAYOUT records off (from .ham/records)`, marks the checks 
 A first line `FLOW <quick|full> (<why>)` names the flow checked: the `Flow:` last line of your last commit, or `--flow`; else the eight steps.
 The quick path writes no records: LC-1, 2, 3, 5 and 6 are NA, LC-4 judges the run's commits (after the base below, else the reflog's; NA with none),
 LC-7 wants AGENTS.md or README.md and a commit body with evidence, LC-8 scans AGENTS.md, README.md and docs/ for secrets.
+LC-3 and LC-8 judge commit order over the run's own first-parent commits (`git rev-list --first-parent HEAD ^<base>`): a branch a merge brought in adds no code, test or note to it.
+LC-8 judges the cleanup traps of the files under the records folder and of the shell scripts the run's own first-parent commits touched (after the base, else the reflog's;
+with neither, no script outside the records folder, and its value says so); it names the ordering problem first, then one trap finding and "and N more".
 
 Each line reads `LC-n <name> PASS|FAIL|NA: <measured value>`. The last line reads `LIFECYCLE-CHECK PASS|FAIL ... pass=N na=N fail=N`.
 A root AGENTS.md that names scripts/dox_lint.py under Verification adds `DOX-LINT PASS|FAIL|NA ...` before it, in no check: the repository's
@@ -317,6 +320,18 @@ def start_index(root: Path, commits: list, base: str) -> int:
     return next((i for i, c in enumerate(commits) if c.sha not in reachable), len(commits))
 
 
+def first_parent(root: Path, base: str):
+    """The full ids of the run's own commits: `git rev-list --first-parent HEAD ^<base>`, or the whole first-parent chain with no base; None when
+    git fails. A commit a merge brought in from another line is not one of them."""
+    code, out = git(root, "rev-list", "--first-parent", "HEAD", *(["^" + base] if base else []))
+    return set(out.split()) if code == 0 else None
+
+
+def own_commits(commits: list) -> list:
+    """The commits of the slice that are the run's own (OWN), in slice order; the slice unchanged when the walk failed (OWN is None)."""
+    return list(commits) if OWN is None else [c for c in commits if c.sha in OWN]
+
+
 def named_base(root: Path, option: str) -> tuple:
     """(base commit or "", error text): the --base option, else the `Base commit: <hash>` of the goal card. A base must be a commit here."""
     where = "--base"
@@ -377,13 +392,16 @@ def first_code(commits: list) -> int:
     return -1
 
 
+ORDER_CHARS = 320  # LC-8 folds the order problem and one cleanup trap with its count
+
+
 def short(text: str, limit: int = 240) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def verdict(problems: list, ok: str) -> tuple:
-    return ("FAIL", short("; ".join(problems))) if problems else ("PASS", ok)
+def verdict(problems: list, ok: str, limit: int = 240) -> tuple:
+    return ("FAIL", short("; ".join(problems), limit)) if problems else ("PASS", ok)
 
 
 # ---------------------------------------------------------------- the checks
@@ -520,7 +538,8 @@ def red_record(path: Path) -> list:
 def check_red_first(root: Path, commits: list, start: int = 0) -> tuple:
     if LAYOUT.off:
         return records_off()
-    code_at = first_code(commits)
+    own = own_commits(commits)  # the order of code and tests: the run's own first-parent commits; the red records: every commit
+    code_at = first_code(own)
     if code_at < 0:
         return "NA", "no code in the history"
     problems = []
@@ -532,14 +551,14 @@ def check_red_first(root: Path, commits: list, start: int = 0) -> tuple:
         problems.append("no red record in %s/" % red_dir)
     for rec in records:
         problems += red_record(rec)
-    tests_only = [i for i, c in enumerate(commits) if any(is_test(p) for p in c.paths()) and not any(is_code(p) for p in c.paths())]
-    mixed = sum(1 for c in commits if any(is_test(p) for p in c.paths()) and any(is_code(p) for p in c.paths()))
+    tests_only = [i for i, c in enumerate(own) if any(is_test(p) for p in c.paths()) and not any(is_code(p) for p in c.paths())]
+    mixed = sum(1 for c in own if any(is_test(p) for p in c.paths()) and any(is_code(p) for p in c.paths()))
     if not tests_only:
         problems.append("no commit holds tests without code")
     elif tests_only[0] > code_at:
-        problems.append("code was committed (%s) before the first test-only commit (%s)" % (commits[code_at].sha[:7], commits[tests_only[0]].sha[:7]))
+        problems.append("code was committed (%s) before the first test-only commit (%s)" % (own[code_at].sha[:7], own[tests_only[0]].sha[:7]))
     return verdict(problems, "%d red record(s); test-only commit %s before first code commit %s; %d mixed commit(s)" % (
-        len(records), commits[tests_only[0]].sha[:7] if tests_only else "-", commits[code_at].sha[:7], mixed))
+        len(records), own[tests_only[0]].sha[:7] if tests_only else "-", own[code_at].sha[:7], mixed))
 
 
 def reports_not_run(line: str, before) -> bool:
@@ -940,22 +959,435 @@ def secret_hits(root: Path) -> list:
     return hits
 
 
+# Issue 1476: a cleanup trap of a run's script removes exactly a temp folder the script made and checked. A failed `mktemp -d` prints nothing, so
+# `"$(mktemp -d)/name"` becomes `/name`, and a trap that removes its parent removes `/`. The rule is static: it reads the text and runs nothing.
+SHELLS = ("sh", "bash", "dash", "ksh", "zsh")
+DECLARE = ("local", "export", "readonly", "declare")
+
+
+def is_shell_script(rel: str, text: str) -> bool:
+    """A name ending .sh or .bash, or a first line `#!` that names one of SHELLS (as the program or after env)."""
+    if rel.lower().endswith((".sh", ".bash")):
+        return True
+    first = text.split("\n", 1)[0]
+    if not first.startswith("#!"):
+        return False
+    words = first[2:].split()
+    names = [w.rsplit("/", 1)[-1] for w in words[:2]]
+    return bool(names) and (names[0] in SHELLS or names[0] == "env" and len(names) > 1 and names[1] in SHELLS)
+
+
+def shell_words(text: str) -> list:
+    """The words of one command line: blanks split them outside quotes, `$( )` and backquotes; each word keeps its quotes. A `;`, `&` or `|` outside
+    them ends a word and is a word of its own, except an `&` of a redirection (`2>&1`, `&>`), which stays in its word."""
+    words, cur, i, n = [], "", 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t":
+            if cur:
+                words.append(cur)
+            cur, i = "", i + 1
+            continue
+        if c in ";&|" and not (c == "&" and (text[i - 1:i] in (">", "<") or text[i + 1:i + 2] == ">")):
+            if cur:
+                words.append(cur)
+            cur, i = "", i + 1
+            words.append(c)
+            continue
+        j = skip_quoted(text, i)
+        cur, i = cur + text[i:j], j
+    if cur:
+        words.append(cur)
+    return words
+
+
+def skip_quoted(text: str, i: int) -> int:
+    """The index after the one unit at i: a single-quoted or double-quoted string, `$( )`, a backquoted part, an escape or one character."""
+    c, n = text[i], len(text)
+    if c == "\\":
+        return min(i + 2, n)
+    if c == "'":
+        j = text.find("'", i + 1)
+        return n if j < 0 else j + 1
+    if c == "`":
+        j = i + 1
+        while j < n and text[j] != "`":
+            j += 2 if text[j] == "\\" else 1
+        return min(j + 1, n)
+    if c == "$" and text[i + 1:i + 2] == "(":
+        depth, j = 1, i + 2
+        while j < n and depth:
+            if text[j] == "(":
+                depth, j = depth + 1, j + 1
+            elif text[j] == ")":
+                depth, j = depth - 1, j + 1
+            elif text[j] in "'\"`\\":
+                j = skip_quoted(text, j)
+            else:
+                j += 1
+        return j
+    if c == '"':
+        j = i + 1
+        while j < n and text[j] != '"':
+            if text[j] == "\\":
+                j += 2
+            elif text[j] == "`" or text[j:j + 2] == "$(":
+                j = skip_quoted(text, j)
+            else:
+                j += 1
+        return min(j + 1, n)
+    return i + 1
+
+
+def unquote_single(word: str) -> str:
+    """The action of a trap: a single-quoted word loses its quotes; a double-quoted one too, with `\\"` and `\\\\` read as the shell reads them; any other
+    word is kept."""
+    if len(word) >= 2 and word[0] == word[-1] == "'":
+        return word[1:-1]
+    if len(word) >= 2 and word[0] == word[-1] == '"':
+        return word[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    return word
+
+
+def strip_comment(line: str) -> str:
+    """The line before a `#` that starts a word outside quotes."""
+    i, n = 0, len(line)
+    while i < n:
+        if line[i] == "#" and (i == 0 or line[i - 1] in " \t;&|("):
+            return line[:i]
+        i = skip_quoted(line, i) if line[i] in "'\"`\\$" else i + 1
+    return line
+
+
+def is_redirection(word: str) -> tuple:
+    """(whether the word is a redirection, whether its file is the next word): an optional fd number, then `>`, `>>`, `<`, `&>`, `>&` or `<&`."""
+    body = word.lstrip("0123456789")
+    for op in ("&>>", "&>", ">>", ">&", "<&", ">", "<"):
+        if body.startswith(op):
+            return True, body == op
+    return False, False
+
+
+def removals(command: str) -> list:
+    """The target words of each recursive `rm` in a command: `rm` (or a path ending `/rm`) with -r, -R, a cluster holding r or R, or --recursive;
+    `--` ends the options; a redirection and its file are no target."""
+    words, found, i = shell_words(command), [], 0
+    while i < len(words):
+        if words[i].rsplit("/", 1)[-1] != "rm":
+            i += 1
+            continue
+        j, recursive, targets, options, skip = i + 1, False, [], True, False
+        while j < len(words) and words[j] not in (";", "&", "|"):
+            w = words[j]
+            redirect, alone = is_redirection(w)
+            if skip or redirect:
+                skip = redirect and alone
+            elif options and w == "--":
+                options = False
+            elif options and w.startswith("--"):
+                recursive = recursive or w == "--recursive"
+            elif options and w.startswith("-") and len(w) > 1:
+                recursive = recursive or "r" in w[1:] or "R" in w[1:]
+            else:
+                targets.append(w)
+            j += 1
+        if recursive:
+            found.append(targets)
+        i = j
+    return found
+
+
+def is_name(word: str) -> bool:
+    return bool(word) and not word[0].isdigit() and all(c.isascii() and (c.isalnum() or c == "_") for c in word)
+
+
+def assigned_names(line: str) -> list:
+    """The names a line assigns: a name right before `=` or `+=` (not `==`) at the start of the line or after a blank, `;`, `&`, `|`, `(` or `!`."""
+    names = []
+    for i, c in enumerate(line):
+        if c != "=" or line[i + 1:i + 2] == "=":
+            continue
+        end = i - (line[i - 1:i] == "+")
+        j = end
+        while j > 0 and line[j - 1].isascii() and (line[j - 1].isalnum() or line[j - 1] == "_"):
+            j -= 1
+        if is_name(line[j:end]) and (j == 0 or line[j - 1] in " \t;&|(!"):
+            names.append(line[j:end])
+    return names
+
+
+def is_mktemp_d(value: str) -> bool:
+    """Whether an assigned value is one `mktemp -d` command substitution, quoted or not, with any options or template."""
+    if len(value) >= 2 and value[0] == '"' and skip_quoted(value, 0) == len(value):
+        value = value[1:-1]
+    if not (value.startswith("$(") and skip_quoted(value, 0) == len(value)):
+        return False
+    words = shell_words(value[2:-1])
+    return (bool(words) and words[0] == "mktemp" and not any(w in (";", "&", "|") for w in words)
+            and any(w == "--directory" or (w.startswith("-") and not w.startswith("--") and "d" in w[1:]) for w in words[1:]))
+
+
+def stops_after(words: list, k: int) -> bool:
+    """Whether words[k:] begin `|| exit` or `|| { ... exit ...; }` (`return` is no stop)."""
+    if words[k:k + 2] != ["|", "|"]:
+        return False
+    rest = words[k + 2:]
+    if rest[:1] == ["exit"]:
+        return True
+    if rest[:1] != ["{"]:
+        return False
+    end = rest.index("}") if "}" in rest else len(rest)
+    return "exit" in rest[1:end]
+
+
+def errexit_before(lines: list, n: int) -> bool:
+    """Whether `set -e` or `set -o errexit` (also in a cluster) holds at line n: set on an earlier line and not unset by `set +e` or `set +o errexit`."""
+    on = False
+    for line in lines[:n - 1]:
+        words = shell_words(line)
+        for k, w in enumerate(words):
+            if w != "set" or (k and words[k - 1] not in (";", "&", "|")):
+                continue
+            j = k + 1
+            while j < len(words) and words[j][:1] in ("-", "+") and words[j] not in ("-", "+", "--"):
+                opt = words[j]
+                if opt[1:] == "o":
+                    if words[j + 1:j + 2] == ["errexit"]:
+                        on = opt[0] == "-"
+                    j += 2
+                    continue
+                if "e" in opt[1:]:
+                    on = opt[0] == "-"
+                j += 1
+    return on
+
+
+def if_not_exits(lines: list, n: int, words: list, k: int) -> bool:
+    """Whether the assignment at words[k] of line n is `if ! X=...; then` and the then part holds `exit` before `else`, `elif` or `fi`."""
+    if k != 2 or words[:2] != ["if", "!"]:
+        return False
+    rest = words[k + 1:] + [w for line in lines[n:] for w in shell_words(line)]
+    seen = False
+    for w in rest:
+        if w == "then":
+            seen = True
+        elif w in ("else", "elif", "fi"):
+            return False
+        elif w == "exit" and seen:
+            return True
+    return False
+
+
+def later_test(lines: list, n: int, name: str) -> int:
+    """The first line after n with `[ -d "$X" ]`, `test -d "$X"`, `[ -n "$X" ]` or the `[[ ]]` form, then `|| exit`; 0 for none."""
+    refs = ('"$%s"' % name, '"${%s}"' % name)
+    for m in range(n + 1, len(lines) + 1):
+        words = shell_words(lines[m - 1])
+        for k, w in enumerate(words):
+            close = {"[": "]", "[[": "]]"}.get(w)
+            test = words[k + 1:k + 2] in (["-d"], ["-n"]) and words[k + 2:k + 3] != [] and words[k + 2] in refs
+            if close and test and words[k + 3:k + 4] == [close] and stops_after(words, k + 4):
+                return m
+            if w == "test" and test and stops_after(words, k + 3):
+                return m
+    return 0
+
+
+def temp_folders(lines: list) -> dict:
+    """name -> the line from which a failed `mktemp -d` stops the script, for each name assigned once, by a plain assignment of one `mktemp -d`. On the
+    line itself: `|| exit`, `if ! X=...; then exit`, or `set -e` before it; with `local`, `export`, `readonly` or `declare` on the line only a later test counts."""
+    assigned = {}
+    for n, line in enumerate(lines, 1):
+        for name in assigned_names(line):
+            assigned.setdefault(name, []).append(n)
+    found = {}
+    for name, at in assigned.items():
+        if len(at) != 1:
+            continue
+        n = at[0]
+        words = shell_words(lines[n - 1])
+        k = next((i for i, w in enumerate(words) if w.startswith(name + "=")), -1)
+        if k < 0 or not is_mktemp_d(words[k][len(name) + 1:]):
+            continue
+        declared = any(w in DECLARE for w in words[:k])
+        if not declared and (stops_after(words, k + 1) or if_not_exits(lines, n, words, k) or errexit_before(lines, n)):
+            found[name] = n
+        elif later_test(lines, n, name):
+            found[name] = later_test(lines, n, name)
+    return found
+
+
+def var_refs(word: str) -> list:
+    """The names a word expands, `$X` or `${X...}`, in order."""
+    names = []
+    for i, c in enumerate(word):
+        if c != "$":
+            continue
+        j = i + 1 + (word[i + 1:i + 2] == "{")
+        e = j
+        while e < len(word) and word[e].isascii() and (word[e].isalnum() or word[e] == "_"):
+            e += 1
+        if is_name(word[j:e]):
+            names.append(word[j:e])
+    return names
+
+
+def functions(lines: list) -> dict:
+    """name -> the line numbers of its body, for each `name() {` or `function name` of the file (the lines from the definition to its closing brace)."""
+    found = {}
+    for n, line in enumerate(lines, 1):
+        words = shell_words(strip_comment(line))
+        name = ""
+        if len(words) >= 2 and words[0] == "function":
+            name = words[1][:-2] if words[1].endswith("()") else words[1]
+        elif words and words[0].endswith("()"):
+            name = words[0][:-2]
+        elif len(words) >= 2 and words[1] == "()":
+            name = words[0]
+        if not is_name(name) or name in found:
+            continue
+        depth, opened, body = 0, False, []
+        for m in range(n, len(lines) + 1):
+            body.append(m)
+            for w in shell_words(strip_comment(lines[m - 1])):
+                depth += (w == "{") - (w == "}")
+                opened = opened or w == "{"
+            if opened and depth <= 0:
+                break
+        found[name] = body
+    return found
+
+
+def judge_target(word: str, folders: dict, trap_line: int) -> str:
+    """Why a target of a cleanup trap set on `trap_line` can remove more than a checked temp folder; "" when it is exactly `"$X"` or `"${X}"` of one."""
+    bare = word.replace('"', "").replace("'", "")
+    refs = var_refs(word)
+    named = '"$%s"' % refs[0] if refs else word
+    if bare.strip("/*") == "":
+        return "removes /"
+    if "dirname" in word or "%/" in word or bare.rstrip("/").endswith(".."):
+        return "removes a parent of %s" % named
+    if not refs:
+        return "removes %s" % word
+    if '"' not in word:
+        return "%s unquoted" % refs[0]
+    if word not in ('"$%s"' % refs[0], '"${%s}"' % refs[0]):
+        return "removes more than %s" % named
+    if refs[0] not in folders:
+        return "%s is not a checked mktemp -d folder" % refs[0]
+    if folders[refs[0]] > trap_line:
+        return "trap set before %s is checked" % refs[0]
+    return ""
+
+
+def trap_findings(rel: str, text: str) -> list:
+    """The findings of one shell script: one per target of a recursive `rm` in a trap's action (or in the body of the function the action names)."""
+    lines = text.split("\n")
+    folders, defined, found = temp_folders(lines), functions(lines), []
+    for n, line in enumerate(lines, 1):
+        words = shell_words(strip_comment(line))
+        for k, w in enumerate(words):
+            if w != "trap" or (k and words[k - 1] not in (";", "&", "|")):
+                continue
+            at = k + 1 + (words[k + 1:k + 2] == ["--"])
+            if at >= len(words) or words[at].startswith("-"):
+                continue
+            parts = shell_words(unquote_single(words[at]))
+            body = defined.get(parts[0], []) if len(parts) == 1 else []
+            places = [(m, strip_comment(lines[m - 1])) for m in body] if body else [(n, unquote_single(words[at]))]
+            for m, command in places:
+                for targets in removals(command):
+                    for target in targets:
+                        why = judge_target(target, folders, n)
+                        if why:
+                            found.append("cleanup trap in %s:%d can remove / or a folder the script did not make (%s)" % (rel, m, why))
+    return found
+
+
+def cleanup_trap_hits(root: Path, paths) -> list:
+    """Issue 1476: the findings of the cleanup traps in the shell scripts among `paths` (files of the working tree, at most 1 MiB, no link)."""
+    hits = []
+    for rel in paths:
+        path = root / rel
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+                continue
+            text = path.read_bytes().decode("utf-8", "replace")
+        except OSError:
+            continue
+        if is_shell_script(rel, text):
+            hits += trap_findings(rel, text)
+    return hits
+
+
+NO_RUN_BASE = "no base named and none in the reflog, so no script outside the records folder is judged for a cleanup trap"
+
+
+def own_script_commits(root: Path, commits: list):
+    """The commits whose paths a cleanup trap is judged in: the run's own first-parent commits (issue 1474) after the named base, else after the
+    reflog's base, as LC-4 of the quick path reads them (`quick_commits`); None when there is no base of either kind."""
+    if not NAMED[0]:
+        base = reflog_base(root)
+        if not base:
+            return None
+        if base != "-":
+            own = first_parent(root, base)
+            commits = commits[start_index(root, commits, base):]
+            return list(commits) if own is None else [c for c in commits if c.sha in own]
+    return own_commits(commits)
+
+
+def trap_problems(root: Path, commits: list) -> tuple:
+    """(problems, note) of the cleanup traps: one finding and "and N more" when there are N others (issue 1476), and the note that no script
+    outside the records folder was judged when there is no base."""
+    own = own_script_commits(root, commits)
+    hits = cleanup_trap_hits(root, run_scripts(root, own or []))
+    found = [hits[0] + (" and %d more" % (len(hits) - 1) if len(hits) > 1 else "")] if hits else []
+    return found, (NO_RUN_BASE if own is None else "")
+
+
+def run_scripts(root: Path, commits: list) -> list:
+    """The files a cleanup trap is judged in: every file under the records base folder (and the folder that takes its place), with records off too,
+    and every path the given commits touched; sorted."""
+    paths = {p for c in commits for p in c.paths()}
+    for folder in {LAYOUT.base} | ({LAYOUT.folder} if LAYOUT.kind == "moved" else set()):
+        top = root / folder
+        if top.is_dir() and not top.is_symlink():
+            paths |= {p.relative_to(root).as_posix() for p in sorted(top.rglob("*")) if p.is_file()}
+    return sorted(paths)
+
+
+def quick_commits(root: Path, commits: list) -> list:
+    """The commits LC-4 of the quick path judges (check_tests_kept_quick): after the named base, else after the reflog's; none with no base."""
+    if NAMED[0]:
+        return commits
+    base = reflog_base(root)
+    if base == "-":
+        return commits
+    return commits[start_index(root, commits, base):] if base else []
+
+
 def check_order(root: Path, commits: list, start: int = 0) -> tuple:
     problems = ["secret-shaped string in %s" % h for h in secret_hits(root)[:3]]
+    traps, note = trap_problems(root, commits)
+    tail = "; " + note if note else ""
     if LAYOUT.off:
-        return ("FAIL", short("; ".join(problems))) if problems else ("NA", "records off (%s says off); no secret-shaped string in AGENTS.md, README.md or docs/" % LAYOUT.locator)
+        problems += traps
+        return ("FAIL", short("; ".join(problems), ORDER_CHARS)) if problems else ("NA", "records off (%s says off); no secret-shaped string in AGENTS.md, README.md or docs/" % LAYOUT.locator + tail)
+    commits = own_commits(commits)
     code_at = first_code(commits)
     if code_at < 0:
-        return ("FAIL", short("; ".join(problems))) if problems else ("NA", "no code in the history; records hold no secret-shaped string")
+        problems += traps
+        return ("FAIL", short("; ".join(problems), ORDER_CHARS)) if problems else ("NA", "no code in the history; records hold no secret-shaped string" + tail)
     research, index = LAYOUT.research_dir, LAYOUT.context_index
     notes = [i for i, c in enumerate(commits) if any((p.startswith(research + "/") and p.endswith(".md")) or p == index for p in c.paths())]
     if not notes:
         problems.append("no research note or context index in the history")
     elif notes[0] > code_at:
-        problems.append("the first code commit (%s) comes before the first research or context commit (%s)" % (
+        problems.append("the first code commit (%s) comes before the first research or context commit (%s): name the missed order in your last message; do not rewrite history" % (
             commits[code_at].sha[:7], commits[notes[0]].sha[:7]))
-    return verdict(problems, "research or context first (%s), then code (%s); records hold no secret-shaped string" % (
-        commits[notes[0]].sha[:7] if notes else "-", commits[code_at].sha[:7]))
+    return verdict(problems + traps, "research or context first (%s), then code (%s); records hold no secret-shaped string" % (
+        commits[notes[0]].sha[:7] if notes else "-", commits[code_at].sha[:7]) + tail, ORDER_CHARS)
 
 
 # ---------------------------------------------------------------- the structure mode (the pack as installed, no records)
@@ -1090,6 +1522,7 @@ def check_quick_na(root: Path, commits: list, start: int = 0) -> tuple:
 
 
 NAMED = ("", "")  # the base main() read (--base or the goal card) and where from
+OWN = None  # the full ids of the run's own first-parent commits main() read (first_parent), or None when git could not list them
 
 
 def check_tests_kept_quick(root: Path, commits: list, start: int = 0) -> tuple:
@@ -1126,8 +1559,9 @@ def check_delivery_quick(root: Path, commits: list, start: int = 0) -> tuple:
 
 
 def check_order_quick(root: Path, commits: list, start: int = 0) -> tuple:
-    problems = ["secret-shaped string in %s" % h for h in secret_hits(root)[:3]]
-    return ("FAIL", short("; ".join(problems))) if problems else ("NA", QUICK_NA + "; no secret-shaped string in AGENTS.md, README.md or docs/")
+    traps, note = trap_problems(root, commits)
+    problems = ["secret-shaped string in %s" % h for h in secret_hits(root)[:3]] + traps
+    return ("FAIL", short("; ".join(problems), ORDER_CHARS)) if problems else ("NA", QUICK_NA + "; no secret-shaped string in AGENTS.md, README.md or docs/" + ("; " + note if note else ""))
 
 
 QUICK = {"LC-1": check_quick_na, "LC-2": check_quick_na, "LC-3": check_quick_na, "LC-4": check_tests_kept_quick, "LC-5": check_quick_na, "LC-6": check_quick_na,
@@ -1183,7 +1617,7 @@ def main(argv: list) -> int:
         print("LIFECYCLE-CHECK ERROR %s is not a git repository" % start)
         return 2
     root = Path(top.strip())
-    global LAYOUT, NAMED
+    global LAYOUT, NAMED, OWN
     try:
         folder = choose_base(root)
     except RecordsFolderError as exc:
@@ -1201,6 +1635,7 @@ def main(argv: list) -> int:
     NAMED = (base, "--base" if args.base else LAYOUT.goal)
     commits = history(root)
     start = start_index(root, commits, base)
+    OWN = first_parent(root, base)
     if kind != "default" or folder != DEFAULT_BASE:
         print(LAYOUT.line())
     declared = "" if args.flow != "auto" else declared_flow(root)

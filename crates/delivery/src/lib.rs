@@ -35,6 +35,7 @@ pub mod lambda;
 pub mod outgoing;
 pub mod packager;
 pub mod ports;
+pub mod pr_check;
 pub mod proxy_lockfiles;
 pub mod repo_names;
 pub mod rewrite;

@@ -24,7 +24,11 @@
 # branch just before its series patch and requiring its tree; require HEAD^{tree} to equal the
 # locked tree. A build then fetches the pinned bun zip into <work>/tools, checks its SHA-256 (a failed
 # transfer or a mismatch is fetched again after a pause: HAMH_RETRY_ATTEMPTS, default 4, and
-# HAMH_RETRY_PAUSES, default "5 15 45", as images/tools/fetch.sh reads them), and, unless --no-gate, runs the gate inside the pinned build image as the host uid with a
+# HAMH_RETRY_PAUSES, default "5 15 45", as images/tools/fetch.sh reads them). It takes the pinned build image (issue 1486) from the
+# daemon when it holds the pin or its mirror reference, else pulls <mirror>/<name>@sha256:<digest> from a mirror of Docker Official Images
+# (CLINE_FORK_IMAGE_MIRROR below), retries a failed pull with the same settings (a missing manifest fails at once), requires the pin's digest
+# in the pulled image's RepoDigests, and fails with exit 8 naming the registry and, for a throttled pull, its rate limit and the variable.
+# Every later container runs that reference with --pull=never. Unless --no-gate, it runs the gate inside the pinned build image as the host uid with a
 # passwd entry: on the unpatched tag and on the patched tree, bun install --frozen-lockfile,
 # bun run build:sdk, the five package suites (@cline/llms test, @cline/core test:unit,
 # @cline/shared test:unit, @cline/agents test, @cline/cli test:unit) and bun run types, every
@@ -50,9 +54,14 @@
 # <folder>/cline/<tag>.git.tar and never from upstream.url: the tar is unpacked by scripts/lib/upstream_copy.py into <run>/copy, which refuses
 # any member but a directory or a regular file under upstream.git/, and the tag is cloned from there. Unset or empty: the clone of the URL.
 #
+# The build image's registry (issue 1486): CLINE_FORK_IMAGE_MIRROR, a registry prefix whose first part is a registry host (a dot or a port,
+# or localhost; else exit 2). Unset: public.ecr.aws/docker/library, ECR Public's mirror of Docker Official Images, which does not count
+# against Docker Hub's anonymous pull allowance that CodeBuild builds share. Empty: the lock's pinned reference from Docker Hub. Set it in the
+# environment of the build that runs this script; setup does not forward it to its CodeBuild fork build, which uses the default.
+#
 # Exit codes: 0 pass; 2 usage or unsafe environment; 3 invalid lock or patch set; 4 patch
 # SHA-256 mismatch; 5 upstream commit mismatch; 6 clone or git am failure; 7 tree mismatch
-# (series or test-only); 8 toolchain fetch or SHA-256 mismatch; 9 build failure; 10 gate
+# (series or test-only); 8 toolchain fetch, build image pull or digest, or SHA-256 mismatch; 9 build failure; 10 gate
 # failure (a suite, build:sdk or types step).
 
 set -euo pipefail
@@ -615,12 +624,88 @@ say "ok bun $L_toolchain_bun_version $BUN_ZIP sha256 $actual"
 
 IMAGE=$L_toolchain_build_image
 DOCKER_ENV=(env HOME="$RUN_DIR/home" DOCKER_CONFIG="$RUN_DIR/home/.docker")
-if ! "${DOCKER_ENV[@]}" docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  say "pulling $IMAGE"
-  "${DOCKER_ENV[@]}" docker pull -q "$IMAGE" >"$RUN_DIR/pull.log" 2>&1 ||
-    die 8 "docker pull $IMAGE failed: $(tail -n 3 "$RUN_DIR/pull.log" | tr '\n' ' ')"
+# The build image (issue 1486). CodeBuild builds share outbound addresses, so other builds can use up Docker Hub's anonymous pulls; the pin is
+# therefore pulled by its digest from a mirror of Docker Official Images. CLINE_FORK_IMAGE_MIRROR is a registry prefix: unset, ECR Public's
+# mirror; empty, the lock's pinned reference from Docker Hub. A value must name a registry host first (a `.` or a `:`, or localhost), because
+# Docker reads `corp/cache` as a Docker Hub namespace. The daemon's copy of the pin is used first, then its copy of the mirror reference, else
+# the mirror reference (the pin when the variable is empty) is pulled with the download retries above; a pulled image must list the pin's
+# digest in its RepoDigests. $IMAGE stays the pin in every record; the later docker steps run $RUN_IMAGE, the reference the daemon holds.
+IMAGE_MIRROR=${CLINE_FORK_IMAGE_MIRROR-public.ecr.aws/docker/library}
+PIN_DIGEST=${IMAGE##*@sha256:}
+MIRROR_IMAGE=""
+# <mirror>/<name>@<digest> for a pin of the form <name>[:<tag>]@sha256:<digest> (an official image: no namespace); 1 when it cannot be mirrored.
+# A copy of the function of scripts/node.sh; scripts/tests/test_i1486_fork_image_pull.py runs both on the same inputs.
+mirror_ref() { # <pin> <mirror prefix>
+  local re='^([a-z0-9][a-z0-9._-]*)(:[A-Za-z0-9._-]+)?@(sha256:[0-9a-f]{64})$'
+  [[ $1 =~ $re ]] || return 1
+  printf '%s/%s@%s\n' "${2%/}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}"
+}
+mirror_note() { # the variable's value as the failure lines name it
+  if [ -n "$IMAGE_MIRROR" ]; then printf '(CLINE_FORK_IMAGE_MIRROR=%s)' "$IMAGE_MIRROR"; else printf '(CLINE_FORK_IMAGE_MIRROR=empty: Docker Hub)'; fi
+}
+last_line() { # <text>: its last non-empty line cut to 200 characters, or "no output"
+  local line last=""
+  while IFS= read -r line; do
+    [ -z "${line//[[:space:]]/}" ] || last=$line
+  done <<<"$1"
+  [ -n "$last" ] || last="no output"
+  printf '%s' "${last:0:200}"
+}
+# docker pull with the download retries: HAMH_RETRY_ATTEMPTS pulls in all and the HAMH_RETRY_PAUSES pauses. An answer that the image does not
+# exist fails at once; anything else (toomanyrequests, 429, 5xx, a reset, a timeout) is pulled again. Each attempt branches on docker's exit
+# status and the failed attempt's whole text is classified, matched on a here-string (no pipeline into a quiet grep under pipefail).
+pull_image() { # <ref>
+  local ref=$1 attempt=1 out="" last pause
+  while :; do
+    if out=$("${DOCKER_ENV[@]}" docker pull -q "$ref" 2>&1); then return 0; fi
+    last=$(last_line "$out")
+    if grep -Eiq 'manifest unknown|name unknown|not found|invalid reference|no matching manifest' <<<"$out"; then
+      die 8 "docker pull $ref failed and is not retried: $last $(mirror_note)"
+    fi
+    [ "$attempt" -lt "$RETRY_ATTEMPTS" ] || break
+    pause=$(retry_pause "$attempt")
+    printf '%s: retry: docker pull %s attempt %s of %s: %s; pulling again in %ss\n' "$PROG" "$ref" "$attempt" "$RETRY_ATTEMPTS" "$last" "$pause" >&2
+    sleep "$pause" || :
+    attempt=$((attempt + 1))
+  done
+  if grep -Eiq 'toomanyrequests|too many requests|(^|[^0-9a-z])429([^0-9a-z]|$)' <<<"$out"; then
+    if [ -z "$IMAGE_MIRROR" ]; then
+      die 8 "docker pull $ref was refused by Docker Hub's pull rate limit after $attempt attempts ($last); Docker Hub limits anonymous pulls and CodeBuild builds share outbound addresses: set CLINE_FORK_IMAGE_MIRROR to a mirror of Docker Official Images (default public.ecr.aws/docker/library) in the environment of the build"
+    fi
+    die 8 "docker pull $ref was refused by the pull rate limit of ${IMAGE_MIRROR%%/*} after $attempt attempts ($last); run the build again later, or set CLINE_FORK_IMAGE_MIRROR to another mirror of Docker Official Images (now $IMAGE_MIRROR)"
+  fi
+  die 8 "docker pull $ref failed after $attempt attempts: $last $(mirror_note)"
+}
+check_digest() { # <ref>: the pulled image lists the pin's digest in its RepoDigests
+  local ref=$1 listed=""
+  if ! listed=$("${DOCKER_ENV[@]}" docker image inspect --format '{{json .RepoDigests}}' "$ref" 2>&1); then
+    die 8 "docker image inspect $ref failed after the pull, so its digest cannot be checked against the pin's sha256:$PIN_DIGEST: $(last_line "$listed")"
+  fi
+  grep -Eq "@sha256:$PIN_DIGEST\"" <<<"$listed" ||
+    die 8 "docker pull $ref gave an image without the pin's digest sha256:$PIN_DIGEST; the daemon lists RepoDigests $(last_line "$listed")"
+}
+if [ -n "$IMAGE_MIRROR" ]; then
+  mirror_re='^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)*/?$'
+  [[ $IMAGE_MIRROR =~ $mirror_re ]] ||
+    die 2 "CLINE_FORK_IMAGE_MIRROR is not a registry prefix like public.ecr.aws/docker/library (got '$IMAGE_MIRROR'); set it empty to pull the pin from Docker Hub"
+  case ${IMAGE_MIRROR%%/*} in
+    *.* | *:* | localhost) ;;
+    *) die 2 "CLINE_FORK_IMAGE_MIRROR must begin with a registry host (a name with a dot or a port, or localhost), got '$IMAGE_MIRROR': Docker reads it as a Docker Hub namespace" ;;
+  esac
+  MIRROR_IMAGE=$(mirror_ref "$IMAGE" "$IMAGE_MIRROR") ||
+    die 2 "toolchain.build_image $IMAGE cannot be mirrored (it must be <name>[:tag]@sha256:<digest>, no namespace or registry): set CLINE_FORK_IMAGE_MIRROR empty to pull it as pinned (now $IMAGE_MIRROR)"
 fi
-say "ok image $IMAGE"
+if "${DOCKER_ENV[@]}" docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  RUN_IMAGE=$IMAGE
+elif [ -n "$MIRROR_IMAGE" ] && "${DOCKER_ENV[@]}" docker image inspect "$MIRROR_IMAGE" >/dev/null 2>&1; then
+  RUN_IMAGE=$MIRROR_IMAGE
+else
+  RUN_IMAGE=${MIRROR_IMAGE:-$IMAGE}
+  say "pulling $RUN_IMAGE"
+  pull_image "$RUN_IMAGE"
+  check_digest "$RUN_IMAGE"
+fi
+say "ok image $IMAGE as $RUN_IMAGE"
 
 # ---- gate --------------------------------------------------------------------------------------
 
@@ -634,18 +719,18 @@ handover() { # give everything the host created so far to the container uid (roo
   chown -R "$CUSER" "$RUN_DIR" "$WORK_DIR/cache" || die 2 "could not hand the run dir to uid $CUSER"
 }
 PASSWD="$RUN_DIR/passwd"
-"${DOCKER_ENV[@]}" docker run --rm "$IMAGE" cat /etc/passwd >"$PASSWD" 2>/dev/null ||
-  die 8 "could not read /etc/passwd from $IMAGE"
+"${DOCKER_ENV[@]}" docker run --rm --pull=never "$RUN_IMAGE" cat /etc/passwd >"$PASSWD" 2>/dev/null ||
+  die 8 "could not read /etc/passwd from $RUN_IMAGE"
 printf 'fork-build:x:%s:%s::%s:/bin/bash\n' "${CUSER%%:*}" "${CUSER##*:}" "$RUN_DIR/home" >>"$PASSWD"
 
 in_image() { # <workdir> <log> <command>
-  "${DOCKER_ENV[@]}" docker run --rm --user "$CUSER" \
+  "${DOCKER_ENV[@]}" docker run --rm --pull=never --user "$CUSER" \
     -v "$RUN_DIR:$RUN_DIR" -v "$WORK_DIR/cache:$WORK_DIR/cache" -v "$RUN_DIR/ctmp:/tmp" \
     -v "$PASSWD:/etc/passwd:ro" -w "$1" \
     -e HOME="$RUN_DIR/home" -e TMPDIR="$RUN_DIR/tmp" -e XDG_CACHE_HOME="$RUN_DIR/home/.cache" \
     -e BUN_INSTALL_CACHE_DIR="$WORK_DIR/cache/bun-install" -e CLINE_BUILD_TELEMETRY=off -e CI=true \
     -e PATH="$BUN_DIR:/usr/local/bin:/usr/bin:/bin" \
-    "$IMAGE" bash -c "set -e; $3" >"$2" 2>&1
+    "$RUN_IMAGE" bash -c "set -e; $3" >"$2" 2>&1
 }
 
 # The @cline/core step runs its test files one at a time (vitest --no-file-parallelism), on the unpatched tag and on the
@@ -703,12 +788,12 @@ BUILD_CMD="bun install --frozen-lockfile && cd apps/cli && bun script/build.ts $
 say "building $TARGET in $IMAGE: $BUILD_CMD"
 handover
 set +e
-"${DOCKER_ENV[@]}" docker run --rm --user "$CUSER" \
+"${DOCKER_ENV[@]}" docker run --rm --pull=never --user "$CUSER" \
   -v "$RUN_DIR:$RUN_DIR" -v "$WORK_DIR/cache:$WORK_DIR/cache" -v "$RUN_DIR/ctmp:/tmp" -w "$SRC" \
   -e HOME="$RUN_DIR/home" -e TMPDIR="$RUN_DIR/tmp" -e XDG_CACHE_HOME="$RUN_DIR/home/.cache" \
   -e BUN_INSTALL_CACHE_DIR="$WORK_DIR/cache/bun-install" -e CLINE_BUILD_TELEMETRY=off \
   -e PATH="$BUN_DIR:/usr/local/bin:/usr/bin:/bin" \
-  "$IMAGE" bash -c "set -e; bun --version; $BUILD_CMD" >"$RUN_DIR/build.log" 2>&1
+  "$RUN_IMAGE" bash -c "set -e; bun --version; $BUILD_CMD" >"$RUN_DIR/build.log" 2>&1
 build_rc=$?
 set -e
 [ "$build_rc" = 0 ] || die 9 "build exited $build_rc; log $RUN_DIR/build.log: $(tail -n 5 "$RUN_DIR/build.log" | tr '\n' ' ')"

@@ -116,6 +116,7 @@ fn value_of(key: Key, cfg: &Config) -> Option<EditValue> {
         Slot::Review(s) => s.map(|m| EditValue::Str(m.word().to_string())),
         Slot::Compute(s) => s.map(|m| EditValue::Str(m.word().to_string())),
         Slot::SameTicket(s) => s.map(|m| EditValue::Str(m.word().to_string())),
+        Slot::AwsEnv(s) => s.map(|m| EditValue::Str(m.word().to_string())),
         Slot::List(s) => s.clone().map(EditValue::StrList),
         Slot::Mouse(s) => s.map(|m| match m {
             MouseMode::On => EditValue::Bool(true),

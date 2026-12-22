@@ -86,11 +86,11 @@ fn i616_the_row_is_a_limit_of_the_file_on_the_wire_member() {
 
 #[test]
 fn i616_the_key_is_the_74th_after_engine_preview() {
-    assert_eq!(Key::ALL.len(), 84);
-    assert_eq!(ROWS.len(), 84);
-    assert_eq!(Key::ALL[74], Key::EnginePreview);
-    assert_eq!(Key::ALL.get(78).copied(), Key::lookup(KEY));
-    assert_eq!(ham_core::config::KEYS.get(78).copied(), Some((KEY, KEY)));
+    assert_eq!(Key::ALL.len(), 86);
+    assert_eq!(ROWS.len(), 86);
+    assert_eq!(Key::ALL[75], Key::EnginePreview);
+    assert_eq!(Key::ALL.get(79).copied(), Key::lookup(KEY));
+    assert_eq!(ham_core::config::KEYS.get(79).copied(), Some((KEY, KEY)));
 }
 
 /// Issue 616, the review of the command window: the key takes up to 1,440 minutes (86,400 s, the longest command grace) and refuses 1,441.

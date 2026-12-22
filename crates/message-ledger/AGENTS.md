@@ -17,7 +17,7 @@
 - This is a library crate.
 - It has no binary.
 - It has no Lambda.
-- It depends on harness-protocol and aws-sdk-dynamodb.
+- It depends on harness-protocol, aws-error-text and aws-sdk-dynamodb.
 - It uses no other new third-party crate.
 
 ## Local Contracts
@@ -58,6 +58,10 @@
   - `Contended` reports a conflict or throttling.
   - Those failures are retried.
   - `Invalid` reports a validation error.
+  - `transact` decides `Invalid` from the code (`e.code() == Some("ValidationException")`) before it builds a text (issue 1465). A header or a message that names the word makes no `Invalid`.
+  - The words of an error come from the crate `aws-error-text` (issue 1465; tests `tests/i1465_table_error_text.rs`): `sdk_error_text`, the message once with its code, the HTTP status of a reply with no modeled code, no debug view.
+  - A returned `Unavailable` or `Invalid` prints one `{"warning":"aws-error","detail":<whole text>}` line on standard output (`sdk_unavailable`). A `Contended` error, which callers retry, prints none.
+  - Log-only sites: none; no `DisplayErrorContext` is left in `src`.
   - A Put needs `dynamodb:PutItem`.
   - An Update needs `dynamodb:UpdateItem`.
   - The first control item write is an Update.

@@ -12,7 +12,7 @@ const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
 
 fn run_json() -> serde_json::Value {
     json!({
-        "runId": RUN, "ownerPrincipalArn": "arn:aws:sts::800000000022:assumed-role/Admin/x",
+        "runId": RUN, "ownerPrincipalArn": "arn:aws:sts::111122223333:assumed-role/Admin/x",
         "promptSha256": "p", "target": {"mode": "s3-only"}, "status": "active", "phase": "planning",
         "enginePolicyVersion": 0, "createdAt": "2026-09-27T10:00:00Z", "runtimeVersion": "50", "version": 1
     })
@@ -21,7 +21,7 @@ fn run_json() -> serde_json::Value {
 fn agent_json() -> serde_json::Value {
     json!({
         "runId": RUN, "agentId": "planner", "taskId": "root", "attempt": 1,
-        "runtimeArn": "arn:aws:bedrock-agentcore:us-west-2:800000000022:runtime/hamh_live_harness_worker_python-ZfYv83FaP0",
+        "runtimeArn": "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/hamh_live_harness_worker_python-ZfYv83FaP0",
         "runtimeSessionId": format!("{RUN}-planner-g1"), "generation": 1, "engine": "cline",
         "engineVersion": "3.0.65", "transport": "acp", "modelId": "m", "pool": "p", "status": "running",
         "runtimeVersion": "50", "version": 1

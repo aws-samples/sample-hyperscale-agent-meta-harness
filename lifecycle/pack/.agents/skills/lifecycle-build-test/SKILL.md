@@ -28,4 +28,10 @@ The record paths below (.ham/lifecycle, .ham/research, .ham/context) follow `.ha
 7. Install packages from the source your session provides. Do not write a local address of that source (such as 127.0.0.1)
    into a lockfile, a config file or a commit.
 8. Once the build and the tests have run, write their commands in backticks as the "Build:" and "Test:" lines of the root AGENTS.md project part if it still begins "Replace this paragraph", and keep the docs current as you work.
-9. When all checks of the goal card pass, go to lifecycle-delivery; when one fails, go back to lifecycle-loop.
+9. Temp folders in scripts. Make the folder in its own assignment and stop if that fails:
+   t=$(mktemp -d) || { echo "cannot make a temp folder" >&2; exit 1; }
+   Never put `local`, `export`, `readonly` or `declare` on that line, because they hide the failure. Build paths from "$t"
+   only after that line, never as `"$(mktemp -d)/name"`, and keep `t` unchanged. Set the cleanup trap only after the folder
+   exists, and make it remove exactly "$t", quoted. Never let it remove a parent (`dirname`, `${t%/*}`, `/..`), a child or a
+   glob, a literal path, or anything that can be empty or `/`. The self-check (LC-8) fails a trap that removes more.
+10. When all checks of the goal card pass, go to lifecycle-delivery; when one fails, go back to lifecycle-loop.

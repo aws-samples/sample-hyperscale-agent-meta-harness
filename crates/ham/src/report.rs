@@ -11,7 +11,8 @@ use crate::pull::Pulled;
 use ham_core::render::{FinalCard, TESTS_LABEL};
 use ham_core::sanitize::sanitize_line;
 use harness_protocol::direct::{
-    MAX_REPORT_BYTES, TestReport, TestReportSummary, raise_limit_advice, suggested_report_minutes,
+    MAX_REPORT_BYTES, MAX_SUMMARY_DETAIL_CHARS, TestReport, TestReportSummary, raise_limit_advice,
+    suggested_report_minutes,
 };
 use harness_protocol::store::ArtifactKind;
 use std::io::Read;
@@ -26,8 +27,9 @@ fn is_report_entry(name: &str) -> bool {
         && parts[2] == "test-report.json"
 }
 
-/// The summary of `evidence/test-report.json` in the delivered zip at `path`; `None` when the zip has none or it cannot be read.
-pub fn summary_of_zip(path: &Path) -> Option<TestReportSummary> {
+/// `evidence/test-report.json` of the delivered zip at `path`, parsed: the one read of the zip; `None` when the zip has none, it is too large
+/// or it cannot be read.
+pub fn report_of_zip(path: &Path) -> Option<TestReport> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
     let name = (0..zip.len()).find_map(|i| {
@@ -45,8 +47,55 @@ pub fn summary_of_zip(path: &Path) -> Option<TestReportSummary> {
     if u64::try_from(body.len()).ok()? > limit {
         return None;
     }
-    let report: TestReport = serde_json::from_slice(&body).ok()?;
-    Some(report.summary())
+    serde_json::from_slice(&body).ok()
+}
+
+/// The summary of `evidence/test-report.json` in the delivered zip at `path`, recomputed from its steps ([`report_of_zip`]); `None` when the
+/// zip has none or it cannot be read.
+pub fn summary_of_zip(path: &Path) -> Option<TestReportSummary> {
+    report_of_zip(path).map(|r| r.summary())
+}
+
+/// The mark that leads a block whose step printed more lines than it shows.
+pub const EARLIER_LINES: &str = "(earlier lines not shown)";
+
+/// The blocks under the `Tests` line (issue 1475): for each step of `report`, in order, that exited with a code other than 0 or timed out and
+/// kept output, the heading ``Last output of `<command>`:`` and the last `lines` non-blank lines of its `outputTail`, oldest first, indented,
+/// each through [`sanitize_line`] and cut to [`MAX_SUMMARY_DETAIL_CHARS`] characters; [`EARLIER_LINES`] first when lines were left out. A step
+/// that never started (its tail is only the `NOT RUN:` reason) has no block, and `lines` 0 gives none. agentd redacted the text when it kept
+/// it; nothing more is redacted here.
+pub fn failed_output(report: &TestReport, lines: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    if lines == 0 {
+        return out;
+    }
+    for step in &report.steps {
+        let failed = step.timed_out || step.exit_code.is_some_and(|c| c != 0);
+        let kept: Vec<&str> = step
+            .output_tail
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        if !failed || kept.is_empty() {
+            continue;
+        }
+        out.push(format!(
+            "Last output of `{}`:",
+            sanitize_line(&step.command)
+        ));
+        let start = kept.len().saturating_sub(lines);
+        if start > 0 {
+            out.push(format!("  {EARLIER_LINES}"));
+        }
+        for line in &kept[start..] {
+            let line: String = sanitize_line(line)
+                .chars()
+                .take(MAX_SUMMARY_DETAIL_CHARS)
+                .collect();
+            out.push(format!("  {line}"));
+        }
+    }
+    out
 }
 
 /// The setting that raises the time one command may run.
@@ -118,12 +167,17 @@ pub fn tests_of_zip(path: &Path) -> Option<String> {
     summary_of_zip(path).map(|s| screen_text(&s))
 }
 
-/// The summary of the report in the zip `pulled` names, when it is the delivered zip and holds one: the one read of the zip for a caller
-/// that needs the summary itself (`ham pull` adds it to `--json`).
-pub fn summary_of_pulled(pulled: &Pulled) -> Option<TestReportSummary> {
+/// The report in the zip `pulled` names, when it is the delivered zip and holds one: the one read of the zip for a caller that needs the
+/// summary itself (`ham pull` adds it to `--json`) and the blocks of the failed steps ([`failed_output`]).
+pub fn report_of_pulled(pulled: &Pulled) -> Option<TestReport> {
     (pulled.artifact.kind == ArtifactKind::Zip)
-        .then(|| summary_of_zip(&pulled.path))
+        .then(|| report_of_zip(&pulled.path))
         .flatten()
+}
+
+/// The summary of the report in the zip `pulled` names ([`report_of_pulled`]).
+pub fn summary_of_pulled(pulled: &Pulled) -> Option<TestReportSummary> {
+    report_of_pulled(pulled).map(|r| r.summary())
 }
 
 /// `card` with the `Tests` line of `summary`, the report of a zip that was already read; no summary, no line.
@@ -134,8 +188,19 @@ pub fn with_summary(card: FinalCard, summary: Option<&TestReportSummary>) -> Fin
     }
 }
 
-/// `card` with the `Tests` line of the zip `pulled` names, when it is the delivered zip and holds a report. Reads the zip once: a caller that
-/// draws the card again and again keeps the line instead (the terminal app).
-pub fn with_tests(card: FinalCard, pulled: Option<&Pulled>) -> FinalCard {
-    with_summary(card, pulled.and_then(summary_of_pulled).as_ref())
+/// `card` with the `Tests` line of `report` and, under it, the blocks of its failed steps with the last `lines` lines of each
+/// ([`failed_output`], issue 1475); no report, no line and no block.
+pub fn with_report(card: FinalCard, report: Option<&TestReport>, lines: usize) -> FinalCard {
+    let summary = report.map(TestReport::summary);
+    FinalCard {
+        failed_output: report.map_or_else(Vec::new, |r| failed_output(r, lines)),
+        ..with_summary(card, summary.as_ref())
+    }
+}
+
+/// `card` with the `Tests` line of the zip `pulled` names, when it is the delivered zip and holds a report, and the blocks of its failed
+/// steps with the last `lines` lines of each. Reads the zip once: a caller that draws the card again and again keeps the line instead (the
+/// terminal app).
+pub fn with_tests(card: FinalCard, pulled: Option<&Pulled>, lines: usize) -> FinalCard {
+    with_report(card, pulled.and_then(report_of_pulled).as_ref(), lines)
 }

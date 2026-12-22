@@ -65,6 +65,7 @@ fn config_round_trips_and_holds_only_the_documented_keys() {
         config_version: Some(1),
         default_backend: None,
         customer_content: None,
+        aws_env_credentials: None,
         backend: None,
         engine: None,
         risk: None,
@@ -90,6 +91,7 @@ fn config_round_trips_and_holds_only_the_documented_keys() {
             deprecation_notices: None,
             keyboard_enhancement: None,
             new_run_layout: None,
+            failed_output_lines: None,
         }),
     };
     let text = render_config(&cfg);

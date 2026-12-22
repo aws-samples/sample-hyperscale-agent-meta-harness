@@ -941,6 +941,10 @@ export function resolveUtilityPurposes(setting: string | undefined, model: Resol
  *    (crates/control-api/src/version.rs `READ_TIMEOUT_VARIABLE`, `READ_TIMEOUT_MS_BOUNDS`).
  *  - `HAMH_PR_CHECK_MINUTES`: the build time of the pull request check, 5 to 480 minutes (default 60); `HAMH_PR_CHECK_COMPUTE`: its ARM machine, one of
  *    small, medium, large, xlarge, 2xlarge (default small).
+ *  - `HAMH_PR_CHECK_THROTTLE_WAIT_S` (issue 1471): the seconds one pull request check may pause, summed, between tries of a build whose source fetch met a busy
+ *    CodeCommit endpoint, 0 to 28,800 (480 minutes, the largest `HAMH_PR_CHECK_MINUTES`); 0 means no build retry. Unset is 480, the length of the one throttle
+ *    measured in the stage's account and Region (issue 1395). The value reaches the machine hamh-<stage>-prcheck as the number `budgetS` of the rule's input
+ *    template (lib/stacks/delivery.ts), so a stage that keeps the default has the template of every other stage.
  *  - `HAMH_INSTANCES_TYPES` (comma list of Graviton types, default `DEFAULT_INSTANCE_TYPES`, m7g.4xlarge and m6g.4xlarge), `HAMH_INSTANCES_ROOT_FREE_GIB` (default 100), `HAMH_INSTANCES_WORKSPACE_GIB` (default 150),
  *    `HAMH_INSTANCES_LIFETIME_S` (28,800 to 1,209,600, default 28,800) and `HAMH_INSTANCES_IDLE_S` (60 to 1,209,600, default 1,800): the machine of the Instances part. They
  *    matter only with `HAMH_COMPUTE_INSTANCES=on`; a changed value is a different capacity provider (`names.capacityProvider`).
@@ -955,6 +959,9 @@ export const DEFAULT_PR_CHECK_COMPUTE: PrCheckCompute = "small";
 export const DEFAULT_PR_CHECK_MINUTES = 60;
 export const MIN_PR_CHECK_MINUTES = 5;
 export const MAX_PR_CHECK_MINUTES = 480;
+/** The default and the largest `HAMH_PR_CHECK_THROTTLE_WAIT_S` (issue 1471): the one throttle of issue 1395, and 480 minutes in seconds. */
+export const DEFAULT_PR_CHECK_THROTTLE_WAIT_S = 480;
+export const MAX_PR_CHECK_THROTTLE_WAIT_S = 28_800;
 /** The words of `HAMH_DELIVERY_WORKFLOW_FILES` (issue 1319) and its default. */
 export const DELIVERY_WORKFLOW_FILES_WORDS = ["off", "on"] as const;
 export const DEFAULT_DELIVERY_WORKFLOW_FILES = "off";
@@ -998,6 +1005,8 @@ export interface StageSettingsRaw {
   secretRepairHistory?: string;
   prCheckMinutes?: string;
   prCheckCompute?: string;
+  /** `HAMH_PR_CHECK_THROTTLE_WAIT_S` (issue 1471): whole seconds, 0 to 28,800. */
+  prCheckThrottleWaitS?: string;
   instancesTypes?: string;
   instancesRootFreeGiB?: string;
   instancesWorkspaceGiB?: string;
@@ -1009,6 +1018,8 @@ export interface StageSettingsRaw {
 export interface PrCheckConfig {
   buildMinutes: number;
   compute: PrCheckCompute;
+  /** Issue 1471: the seconds one check may pause between tries of a busy source fetch, summed: `budgetS` of the rule's input template. */
+  throttleWaitS: number;
 }
 export interface StageSettings {
   logRetentionDays: number;
@@ -1122,6 +1133,12 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
   if (repairWord !== "" && !(SECRET_REPAIR_HISTORY_WORDS as readonly string[]).includes(repairWord)) {
     throw new Error(`HAMH_SECRET_REPAIR_HISTORY="${raw.secretRepairHistory}" is not one of ${SECRET_REPAIR_HISTORY_WORDS.join(", ")} (unset or empty means ${DEFAULT_SECRET_REPAIR_HISTORY})`);
   }
+  // Issue 1471: 0 is a value (no build retry), so the parse is its own, as for HAMH_DELIVERY_THROTTLE_WAIT_S; no leading zero.
+  const checkWaitWord = trimSetting(raw.prCheckThrottleWaitS ?? "");
+  const checkWait = checkWaitWord === "" ? undefined : /^(0|[1-9][0-9]{0,9})$/.test(checkWaitWord) ? Number(checkWaitWord) : Number.NaN;
+  if (checkWait !== undefined && !(checkWait >= 0 && checkWait <= MAX_PR_CHECK_THROTTLE_WAIT_S)) {
+    throw new Error(`HAMH_PR_CHECK_THROTTLE_WAIT_S="${raw.prCheckThrottleWaitS}" is not a whole number of seconds from 0 to ${MAX_PR_CHECK_THROTTLE_WAIT_S} (unset or empty means ${DEFAULT_PR_CHECK_THROTTLE_WAIT_S})`);
+  }
   const types = instanceTypesOf(raw.instancesTypes);
   const root = settingNumber(raw.instancesRootFreeGiB, "HAMH_INSTANCES_ROOT_FREE_GIB", 1, MAX_INSTANCES_DISK_GIB, `a whole number of GiB from 1 to ${MAX_INSTANCES_DISK_GIB}`);
   const workspace = settingNumber(raw.instancesWorkspaceGiB, "HAMH_INSTANCES_WORKSPACE_GIB", 1, MAX_INSTANCES_DISK_GIB, `a whole number of GiB from 1 to ${MAX_INSTANCES_DISK_GIB}`);
@@ -1140,7 +1157,10 @@ export function resolveStageSettings(raw: StageSettingsRaw = {}): StageSettings 
     ...(workflowWord === "on" ? { deliveryWorkflowFiles: true as const } : {}),
     ...(wait === undefined || wait === DEFAULT_DELIVERY_THROTTLE_WAIT_S ? {} : { deliveryThrottleWaitS: wait }),
     ...(repairWord === "flatten" ? { secretRepairHistory: "flatten" as const } : {}),
-    prCheck: { buildMinutes: minutes ?? DEFAULT_PR_CHECK_MINUTES, compute: word === "" ? DEFAULT_PR_CHECK_COMPUTE : (word as PrCheckCompute) },
+    prCheck: {
+      buildMinutes: minutes ?? DEFAULT_PR_CHECK_MINUTES, compute: word === "" ? DEFAULT_PR_CHECK_COMPUTE : (word as PrCheckCompute),
+      throttleWaitS: checkWait ?? DEFAULT_PR_CHECK_THROTTLE_WAIT_S,
+    },
     instances: {
       ...(types === undefined ? {} : { instanceTypes: types.types, vcpus: types.vcpus }),
       ...(root === undefined ? {} : { rootFreeGiB: root }),
@@ -1242,7 +1262,7 @@ export interface StageConfig {
   deliveryThrottleWaitS?: number;
   /** `HAMH_SECRET_REPAIR_HISTORY` (issue 1340): the bundle-validator function's stage setting; present gives it the variable `flatten`, absent is keep. */
   secretRepairHistory?: "flatten";
-  /** The pull request check (delivery stack): its build time and ARM machine; `HAMH_PR_CHECK_MINUTES` and `HAMH_PR_CHECK_COMPUTE`. */
+  /** The pull request check (delivery stack): its build time, ARM machine and pauses; `HAMH_PR_CHECK_MINUTES`, `HAMH_PR_CHECK_COMPUTE` and `HAMH_PR_CHECK_THROTTLE_WAIT_S`. */
   prCheck: PrCheckConfig;
   worker: WorkerLifecycle;
   /** The machine and disks of the Instances part; read only with `HAMH_COMPUTE_INSTANCES=on`. */

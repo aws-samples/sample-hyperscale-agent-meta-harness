@@ -1153,7 +1153,7 @@ fn artifact(id: &str, kind: ArtifactKind, key: &str, size: u64) -> ArtifactView 
     ArtifactView {
         artifact_id: id.into(),
         kind,
-        s3_uri: format!("s3://hamh-live-harness-800000000022/{key}"),
+        s3_uri: format!("s3://hamh-live-harness-111122223333/{key}"),
         sha256: format!("{:0>64}", id.to_lowercase()),
         size_bytes: size,
     }

@@ -16,13 +16,13 @@ ham · New run · model: GPT-6 Astra (HAMH_MODEL)
 ┌ Base ref (optional) ─────┐┌ Options ─────────────────────────────────────────┐
 │                          ││--no-rules · --rules · --continue · --input-wait  │
 └──────────────────────────┘└──────────────────────────────────────────────────┘
-┌ Model 1-6 of 8 (↑↓ picks for this run, d saves it as your default) ──────────┐
-│ ( ) opus    Claude Opus 5.5    ctx 1,000,000                                 │
-│ ( ) sonnet  Claude Sonnet 5.5  ctx 1,000,000                                 │
-│ ( ) sol-6.1 GPT-6.1 Sol        ctx   920,000                                 │
-│ (•) astra-6 GPT-6 Astra        ctx   920,000  default (HAMH_MODEL)           │
-│ ( ) glm     GLM 5.3            ctx 1,048,576                                 │
-│ ( ) fable   Claude Fable 5.2   ctx 1,000,000  needs provider data sharing    │
+┌ Model 1-6 of 9 (↑↓ picks for this run, d saves it as your default) ──────────┐
+│ ( ) opus     Claude Opus 5.5    ctx 1,000,000                                │
+│ ( ) sonnet   Claude Sonnet 5.5  ctx 1,000,000                                │
+│ ( ) sol-6.1  GPT-6.1 Sol        ctx   920,000                                │
+│ (•) astra-6  GPT-6 Astra        ctx   920,000  default (HAMH_MODEL)          │
+│ ( ) glm      GLM 5.3            ctx 1,048,576                                │
+│ ( ) fable    Claude Fable 5.2   ctx 1,000,000  needs provider data sharing   │
 └──────────────────────────────────────────────────────────────────────────────┘
   [ Submit ]  (Ctrl-S)
 Tab next field · Shift-Tab previous · Ctrl-S submit · Esc cancel

@@ -19,6 +19,7 @@ path = "src/main.rs"
 harness-protocol.workspace = true
 message-ledger.workspace = true
 aws-config.workspace = true
+aws-error-text.workspace = true
 aws-sdk-dynamodb.workspace = true
 aws-sdk-kms.workspace = true
 aws-sdk-sfn.workspace = true

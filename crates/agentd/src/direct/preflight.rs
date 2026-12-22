@@ -191,12 +191,9 @@ pub async fn run_listing(spec: &LaunchSpec) -> Result<Vec<ListedRule>, String> {
     if !out.status.success() {
         let mut why = format!("rules preflight: the listing exited with {}", out.status);
         // The launcher of a Landlock sandbox says why it did not start the program; nothing else of the listing's stderr is kept.
+        let stderr = String::from_utf8_lossy(&out.stderr);
         if spec.sandbox.is_some()
-            && out.status.code() == Some(i32::from(crate::sandbox::REFUSED_EXIT))
-            && let Some(line) = String::from_utf8_lossy(&out.stderr).lines().find(|l| {
-                l.starts_with("agentd sandbox-exec: refused")
-                    || l.starts_with("ham-nobody-exec: refused")
-            })
+            && let Some(line) = launcher_line(out.status.code(), &stderr)
         {
             why.push_str(": ");
             why.push_str(&crate::direct::classify::scrub_detail(line));
@@ -204,4 +201,26 @@ pub async fn run_listing(spec: &LaunchSpec) -> Result<Vec<ListedRule>, String> {
         return Err(why);
     }
     parse_rules_listing(&out.stdout).map_err(|e| format!("rules preflight: {e}"))
+}
+
+/// The line in which the launcher of a Landlock sandbox said why the listing program did not start, read by the listing's exit `code`:
+/// for [`crate::sandbox::REFUSED_EXIT`] the first line that starts with a refusal (of `agentd sandbox-exec` or `ham-nobody-exec`); for
+/// [`crate::sandbox::NOT_STARTED_EXIT`] the first line, only when it starts with [`crate::sandbox::NOT_STARTED_PREFIX`] (issue 1491): the
+/// launcher prints that one line and nothing else ran, so a line further down, or any other first line, is a program's own exit 122. Any
+/// other code has none. The prefix alone is matched, not the program's name: the text is a diagnostic, not a claim that the listing did not start.
+fn launcher_line(code: Option<i32>, stderr: &str) -> Option<&str> {
+    let code = code?;
+    if code == i32::from(crate::sandbox::REFUSED_EXIT) {
+        stderr.lines().find(|l| {
+            l.starts_with("agentd sandbox-exec: refused")
+                || l.starts_with("ham-nobody-exec: refused")
+        })
+    } else if code == i32::from(crate::sandbox::NOT_STARTED_EXIT) {
+        stderr
+            .lines()
+            .next()
+            .filter(|l| l.starts_with(crate::sandbox::NOT_STARTED_PREFIX))
+    } else {
+        None
+    }
 }

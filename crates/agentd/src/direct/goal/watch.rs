@@ -848,11 +848,12 @@ impl Watch {
     }
 
     /// The sentence of the stop when the helper calls stayed open after the harness cancelled them `times` times: the last guard of
-    /// the wait for helper agents, in the words of the other stops.
+    /// the wait for helper agents, in the words of the other stops. The cancels are counted across the run and no look at the tree goes with
+    /// them, so the sentence says nothing about the files.
     pub fn helper_gave_up(&self, times: u32) -> Brake {
         self.stop(
             &format!(
-                "{} made no progress: helper agent calls stayed open after the harness cancelled them {times} times, and no file changed",
+                "{} made no progress: helper agent calls stayed open after the harness cancelled them {times} times",
                 self.limits.who
             ),
             CpuView::Unknown,

@@ -57,13 +57,14 @@ fn new_row(base: &str, name: &str, engine: Option<&str>) -> Value {
     row
 }
 
-/// The shipped list as it was before the two models of the update: their rows taken out again.
+/// The shipped list as it was before the two models of the update: their rows taken out again, and the rows of Claude Opus 5.6 (issue 1490),
+/// which were appended after them, too.
 fn earlier_text() -> String {
     let mut doc: Value = serde_json::from_str(SHIPPED).unwrap();
-    doc["models"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|r| !r["id"].as_str().unwrap().contains("gpt-6.2"));
+    doc["models"].as_array_mut().unwrap().retain(|r| {
+        let id = r["id"].as_str().unwrap();
+        !id.contains("gpt-6.2") && id != "us.anthropic.claude-opus-5-6"
+    });
     // Issue 277: the rows copied here name GPT-6.2 Sol for the step after a content filter; this list has none, and these tests read failover routes only.
     for r in doc["models"].as_array_mut().unwrap() {
         r.as_object_mut().unwrap().remove("contentFilterNext");

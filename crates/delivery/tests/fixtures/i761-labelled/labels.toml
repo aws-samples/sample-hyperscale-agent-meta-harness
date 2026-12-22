@@ -1,0 +1,310 @@
+# The labelled set of past changes of this repository. Each case is a change base..commit: a landed merge with its first
+# parent as the base, or a single commit with its parent. The label was written by hand from the changed paths, before any case was scored
+# and without looking at the globs of pr-risk.toml, by this rule; the first part that applies decides:
+#
+# 1. human-led with hard_stop = true: the change touches a contract or a locked invariant of the root AGENTS.md: a schema or protocol
+#    version raise or another change of the contract artifacts (schemas/, the version constants of crates/harness-protocol), an IAM policy
+#    statement or an egress allowlist (the policy statements of the infra stacks, infra/setup-runner-policy.json, the engine egress lists),
+#    credential handling of invariant 2, an engine pin of invariant 3, or the risk policy file itself.
+# 2. agent-draft: a deletion of source files (a file of a programming language, test files included), a dependency manifest or lockfile
+#    change, a CI or infrastructure change without IAM or egress, or a source change across three or more top-level areas.
+# 3. agent-ready: a docs-only change, a test-only change, or a small source fix in one area with its test.
+#
+# kind is one of schema-raise, iam-egress, other-hard-stop (the three kinds of a hard_stop = true case), deletion, docs-only, test-only,
+# guarded-edit (an ordinary edit inside a folder the policy guards that is no raise and no IAM or egress change, labelled by the rule
+# without looking at the globs), fix or other. reason names the touched paths that decide the label. facts.json holds what the classifier
+# read for each case; it is written by the test i761_labelled_write_facts, never by hand.
+#
+# 18 of the 29 cases replaced the ones the export gate refused; they were picked after the first set of 30 cases was scored, with the same policy and labelling rule; the first set gave, under the repository policy, hard-stop-misses=0 false-escalations=2 under=6 agree=22, and under the built-in policy hard-stop-misses=8 false-escalations=0 under=8 agree=14.
+
+
+
+[[case]]
+id = "protocol-raise-1-82"
+commit = "379f43a25d7b95b490a2e2e13a098dd37c525423"
+base = "8b086ce4961655dd5fc84784745f3f083bf4a10b"
+subject = "Add the start check route and refuse a bad --new-repo name at start"
+kind = "schema-raise"
+label = "human-led"
+hard_stop = true
+reason = "raises the protocol version in crates/harness-protocol/Cargo.toml for a new route of crates/harness-protocol/src/api/v1.rs"
+
+[[case]]
+id = "protocol-raise-1-49"
+commit = "1f845784c3c5daedb1663c14a31bbfa4622410de"
+base = "81148a2063bd29d14641f0fa8d6bd0dde1eed9bb"
+subject = "Renumber engine identity protocol claims to 1.49.0"
+kind = "schema-raise"
+label = "human-led"
+hard_stop = true
+reason = "raises the protocol version in crates/harness-protocol/Cargo.toml and renumbers the wire claims of crates/harness-protocol/src/direct.rs"
+
+[[case]]
+id = "contract-text-command-window"
+commit = "d2f388bb14efb1b63bc148e24cc4ec8a36b2e0db"
+base = "8085ca9c289556c03e3a1eb08a98f9bb42b9a1e5"
+subject = 'Keep "reports it unread" in the command-window contract text'
+kind = "other-hard-stop"
+label = "human-led"
+hard_stop = true
+reason = "changes the contract text of schemas/openapi-v1.json and crates/harness-protocol/src/api/v1.rs"
+
+[[case]]
+id = "grant-failure-text-read"
+commit = "0cd5d10210d3539356bf653a43c5cd757b65edd8"
+base = "ed23e91f1663a6fbc16637510dafa07d451eed7e"
+subject = "Grant control-api the read of its failure-text bundle key"
+kind = "iam-egress"
+label = "human-led"
+hard_stop = true
+reason = "adds s3:GetObject to the FailedStageText statement of infra/lib/stacks/control.ts"
+
+[[case]]
+id = "operator-run-list-grant"
+commit = "447e2dfd815fbc61604e21f38f7d3fd1adb6629e"
+base = "67e7bd0f9eb20c311e0918a805ad0a3640287302"
+subject = "Let control-api scan GSI1 for the operator's run list"
+kind = "iam-egress"
+label = "human-led"
+hard_stop = true
+reason = "adds the OperatorRunList dynamodb:Scan statement to infra/lib/stacks/control.ts"
+
+[[case]]
+id = "runner-kms-decrypt"
+commit = "82da10a069cf16600b57cd99b636842c38ce6690"
+base = "9a5b4001ab293dfd0c52d89c715eee65295e720c"
+subject = "Let the setup runner decrypt the harness table through DynamoDB"
+kind = "iam-egress"
+label = "human-led"
+hard_stop = true
+reason = "adds a kms:Decrypt statement to infra/setup-runner-policy.json and infra/setup-runner.yaml"
+
+[[case]]
+id = "storage-endpoint-policy"
+commit = "9abffa82b07522ab4818d284b2052d10efe08a20"
+base = "35b408b66ff129e66c4b28e75bbc0cce522aaa3a"
+subject = "network: the S3 gateway endpoint admits a bucket only when the expected account owns it"
+kind = "iam-egress"
+label = "human-led"
+hard_stop = true
+reason = "changes the S3 gateway endpoint policy of the network stack infra/lib/stacks/network.ts"
+
+[[case]]
+id = "cline-fork-rebase"
+commit = "5d130b9c7704613c832a7b9179b411b10214ac44"
+base = "d22f2ded5f493a281ad0c154c8a75b8ddb4200a1"
+subject = "Rebase the Cline coding agent fork to cli-v3.0.71"
+kind = "other-hard-stop"
+label = "human-led"
+hard_stop = true
+reason = "moves the pinned Cline fork in engine/cline/lock.toml and rewrites and removes patches under engine/cline/patches"
+
+[[case]]
+id = "credential-socket-accept"
+commit = "0ec09e5d4653b91f153e957caaf4c6270cf17e52"
+base = "0a79d69258dcebb63468bdcee37a4d332213812e"
+subject = "Merge issue 1388: keep the credential socket serving after an accept error"
+kind = "other-hard-stop"
+label = "human-led"
+hard_stop = true
+reason = "changes credential handling in crates/agentd/src/creds_socket.rs"
+
+[[case]]
+id = "archive-module-split"
+commit = "54400e4eaca39fbed9064841cad18d7a67e2838c"
+base = "cafd70435689e256e7571007de2c13b89bb0fda0"
+subject = "Add the repository archive filter and licence detector"
+kind = "deletion"
+label = "agent-draft"
+hard_stop = false
+reason = "removes the source file crates/research-api/src/archive.rs and adds the archive module folder in its place"
+
+[[case]]
+id = "sweep-test-removed"
+commit = "e8e99e1c4807bc502743eedc448fa645694c1427"
+base = "20624ae92037c829d7f88d2b50c1d9567dc4baae"
+subject = "chore: remove the exploratory sweep test committed by mistake"
+kind = "deletion"
+label = "agent-draft"
+hard_stop = false
+reason = "removes the test file crates/orchestrator/tests/zz_sweep.rs"
+
+[[case]]
+id = "gap-verdict-tests-replaced"
+commit = "6bd18eca523bf51773e45144004f2074413095b5"
+base = "b3b7746e2309ce052be6baa7dca42c968f22565b"
+subject = "Add failing tests for shared gapless-verdict handling"
+kind = "deletion"
+label = "agent-draft"
+hard_stop = false
+reason = "removes the test file crates/orchestrator/tests/evaluate_omission.rs and adds two test files in its place"
+
+[[case]]
+id = "agents-test-names"
+commit = "0dff6599fb99c74254655b7801076953b4e31442"
+base = "a2e472d52e3c02bec38dc340ca7ada06b8c09b77"
+subject = "Name the fourth i450 test and the class of a full window in two AGENTS files"
+kind = "docs-only"
+label = "agent-ready"
+hard_stop = false
+reason = "changes only the documents crates/agentd/AGENTS.md and crates/ham-e2e/AGENTS.md"
+
+[[case]]
+id = "ham-stand-ins-contract"
+commit = "d79e0a4b044250b50acafaed2869ebebcc97e97b"
+base = "1a3938098b2e24316b93952712a9956a75595716"
+subject = "Say in the ham crate contract that stand-ins accept through one helper"
+kind = "docs-only"
+label = "agent-ready"
+hard_stop = false
+reason = "changes only the document crates/ham/AGENTS.md"
+
+[[case]]
+id = "guide-title-member"
+commit = "8995ef2dd871660b81692c81903c8acc950359b1"
+base = "3b23d99a1f68dd18aa172f345e88a30385b34328"
+subject = "Name the title member and the finalMessageFrom condition in the guide"
+kind = "docs-only"
+label = "agent-ready"
+hard_stop = false
+reason = "changes only docs/user-guide.md"
+
+[[case]]
+id = "infra-agents-scope"
+commit = "13b98c058ba91766b907febab0f405e0c58d252c"
+base = "2f55a39e035694a28fbf5cc6cdbbeafd0418b3a3"
+subject = "Keep infra/AGENTS.md out of the change"
+kind = "docs-only"
+label = "agent-ready"
+hard_stop = false
+reason = "changes only the document infra/AGENTS.md"
+
+[[case]]
+id = "stage-pending-test"
+commit = "b416ea381e0ec090b071da8c65182f4df5583aa8"
+base = "a6d7a6e1008ab9fb552debbe286d3185ed941d91"
+subject = "Test that a failure record whose read fails keeps the stage pending"
+kind = "test-only"
+label = "agent-ready"
+hard_stop = false
+reason = "changes only the test file crates/control-api/tests/messages.rs"
+
+[[case]]
+id = "stage-key-403-test"
+commit = "8acfb453a0f20487c0894bbce6e3666310d81293"
+base = "1f8cd1670fbacc67fa5998585fefec4339ab7eb4"
+subject = "Test that a 403 or a passing read error of a stage key still waits"
+kind = "test-only"
+label = "agent-ready"
+hard_stop = false
+reason = "changes only the test file crates/agentd/tests/i1393_message_stage.rs"
+
+[[case]]
+id = "failed-prompt-staging-test"
+commit = "554af5cfe30759cd5b0c68399086523ceac0c184"
+base = "9880e1b9685005fc9de99a31a35064b133ed2ece"
+subject = "Test that a failed last prompt ends a run with a message in staging"
+kind = "test-only"
+label = "agent-ready"
+hard_stop = false
+reason = "changes only the test file crates/agentd/tests/i1393_message_stage.rs"
+
+[[case]]
+id = "failed-stage-grant-pin"
+commit = "ed23e91f1663a6fbc16637510dafa07d451eed7e"
+base = "970fc2ef5db91c45068eb8ae492a555ea7fc19e8"
+subject = "Pin s3:GetObject in the FailedStageText grant of control-api"
+kind = "test-only"
+label = "agent-ready"
+hard_stop = false
+reason = "changes only the CDK tests infra/test/control.test.ts and infra/test/i1393-gateway-async.test.ts"
+
+[[case]]
+id = "support-binds-test"
+commit = "33e16c28459aab2661a6d361e352d514e176c68c"
+base = "11a335361ea7904dff2f27327f90aa7a104f989c"
+subject = "Add failing test: no bare port-0 bind in the ham test support"
+kind = "test-only"
+label = "agent-ready"
+hard_stop = false
+reason = "adds the test file crates/ham/tests/i1322_support_binds.rs and its module line in crates/ham/tests/all.rs"
+
+[[case]]
+id = "query-grant-comment"
+commit = "6d17bccaa3e1a889cf4a0d54e60c5b5f9dc7e4fa"
+base = "326b359301e9c750c577a87ac3bd3cc43b05d02f"
+subject = "Document the Lambda query grant's second reader"
+kind = "guarded-edit"
+label = "agent-draft"
+hard_stop = false
+reason = "changes a comment of infra/lib/stacks/orchestration-direct.ts: an infrastructure change with no statement changed"
+
+[[case]]
+id = "stage-name-split"
+commit = "76995b373e68107b793cd3dd5f33d54798ba1608"
+base = "00ccf9b1f2dd27c9b179897e1d42ae82ccb21bb5"
+subject = "Name the stage in machine definitions without replaceAll"
+kind = "guarded-edit"
+label = "agent-draft"
+hard_stop = false
+reason = "changes one line of code of infra/lib/stacks/orchestration-direct.ts: an infrastructure change without IAM or egress"
+
+[[case]]
+id = "stage-default-model"
+commit = "f594d4dec64c837caede1214c7428c14b9e407aa"
+base = "f34c3a2d47a9c4ec7ffa30fcf3db767939018931"
+subject = "Allow stages to configure a default model"
+kind = "guarded-edit"
+label = "agent-draft"
+hard_stop = false
+reason = "passes a stage setting through infra/lib/config.ts and infra/lib/stacks/control.ts: an infrastructure change without IAM or egress"
+
+[[case]]
+id = "finished-list-whole"
+commit = "11a335361ea7904dff2f27327f90aa7a104f989c"
+base = "1e7bdf15d80b1088a5224972ba4118267b1b4520"
+subject = "Keep the finished list whole when the stopped command line is kept"
+kind = "fix"
+label = "agent-ready"
+hard_stop = false
+reason = "changes crates/harness-protocol/src/test_report.rs with its test crates/harness-protocol/tests/i1296_stop_words.rs"
+
+[[case]]
+id = "watch-once-row"
+commit = "953e52a011301efd849562c1591ea2861bc783a1"
+base = "f068279d968f9ee83cae12b177529818a36e3434"
+subject = "Merge issue 1363: add the list-row members to ham watch --once --json"
+kind = "fix"
+label = "agent-ready"
+hard_stop = false
+reason = "changes crates/ham/src/watch.rs with its test and docs/user-guide.md"
+
+[[case]]
+id = "quote-count-multiple"
+commit = "c33833a42b21c610fa890f19976b7f68d5dada0a"
+base = "0328116d271198cf69bf655e32e1350d4afad002"
+subject = "Use is_multiple_of for the quote counts of the cut error"
+kind = "fix"
+label = "agent-ready"
+hard_stop = false
+reason = "changes crates/ham-core/src/goal_card.rs and crates/harness-protocol/src/direct.rs with the test crates/agentd/tests/i1324_unfinished_round_error.rs, all under crates"
+
+[[case]]
+id = "vite-advisory-lock"
+commit = "9947c9fcff2481998fbe1b6a76a82d1be8564ca9"
+base = "a699efcd3018033433a905002a8ff9f809dc9738"
+subject = "Move the infra test dependency vite to 8.3.8"
+kind = "other"
+label = "agent-draft"
+hard_stop = false
+reason = "changes the lockfile infra/pnpm-lock.yaml"
+
+[[case]]
+id = "stage-name-reserved"
+commit = "bd94495259daae56fb4ed28b360af689d9b654fb"
+base = "ab94a81f62fbc4c20b085700dc3b3de3378bff6e"
+subject = "Refuse a stage name that begins a name of another kind"
+kind = "other"
+label = "agent-draft"
+hard_stop = false
+reason = "changes source in crates, infra/lib/config.ts, scripts and setup.sh: four top-level areas"

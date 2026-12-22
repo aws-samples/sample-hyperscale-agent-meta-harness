@@ -79,11 +79,11 @@ fn new_repo_and_s3_only_targets() {
         start(&[
             "p",
             "--repo",
-            "gl:testuser/hyperscale-agent-meta-harness-output"
+            "gl:exampleuser/hyperscale-agent-meta-harness-output"
         ])
         .target,
         TargetArg::Repo(RepoTarget::GitLab {
-            path: "testuser/hyperscale-agent-meta-harness-output".into()
+            path: "exampleuser/hyperscale-agent-meta-harness-output".into()
         })
     );
 }

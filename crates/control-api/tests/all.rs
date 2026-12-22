@@ -213,6 +213,12 @@ mod i1422_check_compute;
 
 mod i1432_empty_attachments;
 
+mod i1465_error_text;
+
+mod i1477_list_question;
+
+mod i1479_fetch_branches;
+
 mod i21_costs_route;
 
 mod i21_tiers;
@@ -280,3 +286,5 @@ mod transcript_route;
 mod version;
 
 mod i1335_live_usage;
+
+mod i1490_opus_5_6;

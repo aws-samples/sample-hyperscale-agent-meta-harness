@@ -72,6 +72,7 @@ fn card(v: &RunView) -> String {
             check: None,
             session: None,
             outside_prompts: None,
+            failed_output: Vec::new(),
         },
     )
 }

@@ -199,6 +199,34 @@ fn same(what: &str, sh: &Printed, pn: &Printed, sides: &[&Side], runs: &[&str]) 
     );
 }
 
+/// `same` for a command whose standard output is JSON by its contract (it carries `--json`), issue 1485: standard output is compared
+/// as a parsed value after `norm`, as member order is no part of any `--json` contract; the exit code and standard error are compared
+/// as `same` compares them.
+fn same_json(what: &str, sh: &Printed, pn: &Printed, sides: &[&Side], runs: &[&str]) {
+    assert_eq!(
+        sh.code, pn.code,
+        "{what}: exit code\nshell stderr: {}\npanel stderr: {}",
+        sh.err, pn.err
+    );
+    support::assert_same_json_doc(
+        &norm(&pn.out, sides, runs),
+        &norm(&sh.out, sides, runs),
+        &format!("{what}: standard output"),
+    );
+    assert_eq!(
+        norm(&sh.err, sides, runs),
+        norm(&pn.err, sides, runs),
+        "{what}: standard error"
+    );
+}
+
+/// Whether a case of the read-only table prints JSON on standard output.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Out {
+    Text,
+    Json,
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Read-only commands: the panel text is the shell text.
 
@@ -209,35 +237,50 @@ async fn read_only_commands_print_the_same_text_in_the_panel_as_in_the_shell() {
     let (sh, pn) = (side(&fake, "ro-shell"), side(&fake, "ro-panel"));
     let ctx = ctx_for(&run);
     let sides = [&sh, &pn];
-    for (typed, argv) in [
-        ("/runs", vec!["runs"]),
-        ("ham runs --json", vec!["runs", "--json"]),
-        ("/runs --probes", vec!["runs", "--probes"]),
-        ("/models", vec!["models"]),
-        ("/models --json", vec!["models", "--json"]),
-        ("/models --server", vec!["models", "--server"]),
+    for (typed, argv, out) in [
+        ("/runs", vec!["runs"], Out::Text),
+        ("ham runs --json", vec!["runs", "--json"], Out::Json),
+        ("/runs --probes", vec!["runs", "--probes"], Out::Text),
+        ("/models", vec!["models"], Out::Text),
+        ("/models --json", vec!["models", "--json"], Out::Json),
+        ("/models --server", vec!["models", "--server"], Out::Text),
         (
             "ham models --server --json",
             vec!["models", "--server", "--json"],
+            Out::Json,
         ),
-        ("/config", vec!["config"]),
-        ("/config --json", vec!["config", "--json"]),
-        ("/config get region", vec!["config", "get", "region"]),
-        ("/config get nosuchkey", vec!["config", "get", "nosuchkey"]),
+        ("/config", vec!["config"], Out::Text),
+        ("/config --json", vec!["config", "--json"], Out::Json),
+        (
+            "/config get region",
+            vec!["config", "get", "region"],
+            Out::Text,
+        ),
+        (
+            "/config get nosuchkey",
+            vec!["config", "get", "nosuchkey"],
+            Out::Text,
+        ),
         (
             "/config get default_model",
             vec!["config", "get", "default_model"],
+            Out::Text,
         ),
         // No rules directory yet: the same refusal in both.
-        ("/rules show", vec!["rules", "show"]),
+        ("/rules show", vec!["rules", "show"], Out::Text),
         // The focused run is the default run id; the shell is given it.
-        ("/pr", vec!["pr", run.as_str()]),
-        ("/pr --json", vec!["pr", run.as_str(), "--json"]),
-        ("ham pr", vec!["pr", run.as_str()]),
+        ("/pr", vec!["pr", run.as_str()], Out::Text),
+        ("/pr --json", vec!["pr", run.as_str(), "--json"], Out::Json),
+        ("ham pr", vec!["pr", run.as_str()], Out::Text),
     ] {
+        // A case is JSON by its command's contract: it carries `--json`.
+        assert_eq!(out == Out::Json, argv.contains(&"--json"), "{typed}");
         let s = shell(&sh, &argv).await;
         let p = panel(&fake, &pn, typed, &ctx).await;
-        same(typed, &s, &p, &sides, &[&run]);
+        match out {
+            Out::Json => same_json(typed, &s, &p, &sides, &[&run]),
+            Out::Text => same(typed, &s, &p, &sides, &[&run]),
+        }
     }
     // A command that failed said why, on standard error, in both.
     let o = panel(&fake, &pn, "/config get nosuchkey", &ctx).await;

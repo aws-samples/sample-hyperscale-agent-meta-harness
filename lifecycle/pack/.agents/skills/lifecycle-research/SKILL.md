@@ -36,5 +36,6 @@ The record paths below (.ham/lifecycle, .ham/research, .ham/context) follow `.ha
    are leads: label them source-reported or inferred until you open the source.
 6. If a source cannot be reached, write "not fetched: <reason>" and carry the fact as unknown, with its risk.
 7. For a bug, the theory belongs to lifecycle-tdd (step 1). Research only the unknowns the theory names.
+8. On the eight steps, a request that already decides the design (a ruling, a continuation of earlier work, a follow-up) still gets one note: the decision under Question and Decision, the request under Sources read, and what you checked in the repository under Findings. The request is a source you cite, not a verified finding. Commit a research note or .ham/context/INDEX.md before your first code commit, or in the same commit: LC-8 fails a code commit that comes first, and history is not rewritten afterwards.
 
 Stop when every question has a decision, or is marked unknown with its risk. Then go to lifecycle-context.

@@ -1151,6 +1151,15 @@ pub fn credentials_cause(text: &str) -> CredentialsCause {
     }
 }
 
+/// Issue 1470: the text of a credentials failure with what to check when the profile cannot be used ([`PROFILE_NOT_USABLE_FIX`]); a
+/// sign-in matter keeps its own words.
+pub fn with_profile_fix(text: &str) -> String {
+    match credentials_cause(text) {
+        CredentialsCause::SignIn => text.to_string(),
+        CredentialsCause::NotUsable => format!("{text}; {PROFILE_NOT_USABLE_FIX}"),
+    }
+}
+
 /// What the screens show about one backend.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackendInfo {
@@ -1184,10 +1193,9 @@ impl BackendView {
                 Health::Down(why) => Some(format!("{}: not reachable: {why}", b.alias)),
                 Health::SignedOut { fix } => Some(match credentials_cause(fix) {
                     CredentialsCause::SignIn => format!("{}: sign in needed: {fix}", b.alias),
-                    CredentialsCause::NotUsable => format!(
-                        "{}: profile not usable: {fix}; {PROFILE_NOT_USABLE_FIX}",
-                        b.alias
-                    ),
+                    CredentialsCause::NotUsable => {
+                        format!("{}: profile not usable: {}", b.alias, with_profile_fix(fix))
+                    }
                 }),
                 Health::Refused(why) => Some(format!("{}: access refused: {why}", b.alias)),
             })

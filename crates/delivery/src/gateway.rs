@@ -8,6 +8,8 @@
 //!   in the request, then an empty base commit on `main`. The role may not push `main`,
 //!   so the commit is pushed to `refs/heads/harness/<runId>` and `main` is created on
 //!   it with `CreateBranch`, which cannot move an existing branch.
+//! - `pr-check` (issue 1471): the plan of the pull request check machine `hamh-<stage>-prcheck` (`crate::pr_check`): start the build
+//!   of a source commit with a root `buildspec.yml`, try a build whose source fetch was busy again after a pause, or end.
 //! - `push-pr` (P15, C5): push the verified bundle's head to `refs/heads/harness/<runId>` only,
 //!   open one pull request to `main` and attach `hamh-prcheck-required` when the head has a root `buildspec.yml` for
 //!   the check to run and the pull request targets `main`, the one destination the check starts for,
@@ -126,6 +128,23 @@ pub struct NewComment {
     pub client_request_token: String,
 }
 
+/// Issue 1471: one file of a GetFolder listing: its path relative to the folder and its mode (`NORMAL`, `EXECUTABLE` or `SYMLINK`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderFile {
+    pub relative_path: String,
+    pub file_mode: String,
+}
+
+/// Issue 1471: what CodeCommit GetFolder lists in one folder of a commit. The files carry their mode; the subfolders, the symbolic links
+/// and the submodules carry their relative paths.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderListing {
+    pub files: Vec<FolderFile>,
+    pub sub_folders: Vec<String>,
+    pub symbolic_links: Vec<String>,
+    pub sub_modules: Vec<String>,
+}
+
 /// The CodeCommit API calls the gateway makes (`crate::aws::CodeCommitApi`).
 pub trait CodeCommit: Send + Sync {
     /// `None` when the repository does not exist.
@@ -174,6 +193,14 @@ pub trait CodeCommit: Send + Sync {
         &self,
         pull_request_id: &str,
     ) -> impl Future<Output = Result<(), DeliveryError>> + Send;
+    /// Issue 1471: GetFolder of `path` (`/` for the root) at `commit` of `repository`, the listing the op `pr-check` reads. A failed listing is
+    /// an error, never an empty one: a throttle or a 5xx is `Unavailable`, a refusal (access denied, no such commit or repository) is not.
+    fn get_folder(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+    ) -> impl Future<Output = Result<FolderListing, DeliveryError>> + Send;
 }
 
 /// The git remote of a repository, with a freshly signed credential in AWS.
@@ -220,9 +247,20 @@ pub struct StageRequest {
     /// run-session copies it. The list passes `check_fetch_run` with the target and the base branch before any call (a run without `baseRef` is
     /// checked against the repository's default branch once it is read), each branch is asked of the repository
     /// before anything is written, and each is staged as `runs/<run>/input/fetch/<i>.bundle`. Absent or empty: nothing else is staged and the
-    /// output has no `fetchBranches`.
+    /// output has no `fetchBranchCount`. Issue 1479: the run-session of this release sends the list as an object and [`Self::fetch_branch_count`]
+    /// instead; the inline list is what a run-session of an earlier deploy sends, and is never sent beside a count.
     #[serde(default)]
     pub fetch_branches: Vec<String>,
+    /// Issue 1479: the number of branches in `runs/<run>/input/fetch-branches.json` ([`s3::fetch_branches_key`] of the run id), which
+    /// run-session's `prepare` writes so the names stay out of the run machine's state. Present, the stage reads that object, whose SHA-256
+    /// must be [`Self::fetch_branches_sha256`] and whose JSON must be exactly `{"fetchBranches": [...]}` with this many names, before any
+    /// other check ([`resolve_fetch_list`]).
+    #[serde(default)]
+    pub fetch_branch_count: Option<u32>,
+    /// Issue 1479: the SHA-256 (lowercase hex) of the body of `runs/<run>/input/fetch-branches.json`; present exactly when
+    /// [`Self::fetch_branch_count`] is.
+    #[serde(default)]
+    pub fetch_branches_sha256: Option<String>,
     /// Issue 1365 (protocol 1.89.0): the commit the tip of `base_ref` must be, the request's `requiredBaseSha` as run-session copies it. It
     /// must be 40 lowercase hex characters and needs a run of an existing repository with `base_ref` and no `from_run`; each is checked
     /// before any call. [`Gateway::stage`] compares the tip it fetched with it before anything is written, and a tip that differs ends the
@@ -399,6 +437,9 @@ pub enum GatewayRequest {
     /// Protocol 1.90.0 (issue 1393): the same stage, off the request path: control-api invokes it asynchronously and the
     /// gateway writes the bundle, or the failure text, at the message's key.
     StageMessageBranch(StageMessageBranchRequest),
+    /// Issue 1471: the state `Plan` of the pull request check machine (`statemachines/prcheck.asl.json`) asks whether to start the build,
+    /// pause and try it again, or end (`crate::pr_check`). Internal to the delivery Lambda: no wire member.
+    PrCheck(crate::pr_check::PrCheckRequest),
 }
 
 /// Protocol 1.90.0 (issue 1393, operation `stage-message-branch`): the branch of a message, staged within the gateway's own
@@ -481,12 +522,19 @@ pub struct StageOutput {
     /// Issue 1082: the copies written for the request's `readRepos`, in its order. Left out when the request named none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub read_repos: Vec<StagedRead>,
-    /// Issue 1193: the bundles written for the request's `fetchBranches`, in its order. Left out when the request named none.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub fetch_branches: Vec<StagedBranch>,
+    /// Issue 1193: the number of bundles written for the request's branches, `runs/<run>/input/fetch/<i>.bundle` for `i` below it, each
+    /// with its SHA-256 in its S3 metadata. Issue 1479: a count in place of one entry per branch, so the run machine's state holds no list;
+    /// left out when the request named none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub fetch_branch_count: usize,
 }
 
-/// Issue 1193: one bundle that `stage` wrote for a branch of the request's `fetchBranches`.
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Issue 1193: one bundle written for a branch: the answer of [`Gateway::fetch_branch`] (a message's branch, issue 1393), and what
+/// [`Gateway::stage`] writes for each branch of the request's list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StagedBranch {
@@ -536,6 +584,22 @@ fn read_ref(item: &ReadRepo, name: &str, meta: &RepoMeta) -> Result<String, Deli
 }
 
 /// Issue 1193: the refusal of a branch of `fetchBranches` that the run's repository does not hold; `branch` as the user wrote it.
+/// What git writes before the full ref of a refspec the remote does not advertise (`fatal: couldn't find remote ref refs/heads/<branch>`).
+const MISSING_REMOTE_REF: &str = "couldn't find remote ref ";
+
+/// Issue 1479: the body of `runs/<run>/input/fetch-branches.json`, exactly: one member, a list of strings.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FetchList {
+    #[serde(rename = "fetchBranches")]
+    fetch_branches: Vec<String>,
+}
+
+/// Issue 1479: why the list object of a stage cannot be used, in one sentence that names the key.
+fn bad_fetch_list(key: &str, why: &str) -> DeliveryError {
+    DeliveryError::invalid(format!("fetchBranchCount: the list object {key} {why}"))
+}
+
 fn missing_fetch_branch(name: &str, branch: &str) -> DeliveryError {
     DeliveryError::invalid(format!(
         "--fetch-branch {branch}: {branch} does not exist in cc:{name}"
@@ -773,6 +837,16 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 GatewayRequest::StageMessageBranch(r) => {
                     to_value(&Box::pin(self.stage_message_branch(&r)).await?)
                 }
+                // Issue 1471: the pull request check machine's plan; it reads GetFolder alone and writes nothing.
+                GatewayRequest::PrCheck(r) => to_value(
+                    &Box::pin(crate::pr_check::pr_check(
+                        &self.codecommit,
+                        &self.repo_names,
+                        &self.throttle,
+                        &r,
+                    ))
+                    .await?,
+                ),
             }
         })
         .await
@@ -996,6 +1070,14 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
 
     pub async fn stage(&self, r: &StageRequest) -> Result<StageOutput, DeliveryError> {
         harness_ref(&r.run_id)?;
+        // Issue 1479: the branches to fetch, inline or from the run's list object, resolved into one list before any other check reads them.
+        let fetch_list = self.resolve_fetch_list(r).await?;
+        let r = &StageRequest {
+            fetch_branches: fetch_list,
+            fetch_branch_count: None,
+            fetch_branches_sha256: None,
+            ..r.clone()
+        };
         // A bad line of the list is refused before any read, like every other check of the request.
         if let Some(list) = &r.container_signals {
             ham_core::container_signals::resolve(Some(list.as_slice()))
@@ -1150,7 +1232,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             )
             .await?;
         if let Some(name) = target_name {
-            out.fetch_branches = self
+            out.fetch_branch_count = self
                 .stage_branches(
                     &r.run_id,
                     work.path(),
@@ -1247,7 +1329,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 r.container_signals.as_deref(),
             )
             .await?;
-        out.fetch_branches = self
+        out.fetch_branch_count = self
             .stage_branches(
                 &r.run_id,
                 work.path(),
@@ -1303,8 +1385,85 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             sha256,
             container_check,
             read_repos: Vec::new(),
-            fetch_branches: Vec::new(),
+            fetch_branch_count: 0,
         })
+    }
+
+    /// Issue 1479: the branches of the stage as one list, before any other check or call. Without `fetchBranchCount` it is the inline
+    /// `fetchBranches` (a run-session of an earlier deploy). With it, the object at [`s3::fetch_branches_key`] of the run id (never a key of
+    /// the payload) is read into the stage's scratch; its SHA-256 must be `fetchBranchesSha256`, its JSON exactly `{"fetchBranches": [...]}` of
+    /// strings and its length the count. Inline names beside a count, only one of count and digest, a count of 0, an object that is not there
+    /// or that the bucket refuses, and any other difference end the stage `Invalid` with the key named; a transient S3 failure is
+    /// `Unavailable`, which the run machine's Retry covers.
+    async fn resolve_fetch_list(&self, r: &StageRequest) -> Result<Vec<String>, DeliveryError> {
+        let key = s3::fetch_branches_key(&r.run_id);
+        let (count, digest) = match (r.fetch_branch_count, r.fetch_branches_sha256.as_deref()) {
+            (None, None) => return Ok(r.fetch_branches.clone()),
+            (Some(count), Some(digest)) => (count, digest),
+            (Some(_), None) => {
+                return Err(bad_fetch_list(
+                    &key,
+                    "is named by a count without fetchBranchesSha256",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(bad_fetch_list(
+                    &key,
+                    "is named by fetchBranchesSha256 without fetchBranchCount",
+                ));
+            }
+        };
+        if !r.fetch_branches.is_empty() {
+            return Err(bad_fetch_list(
+                &key,
+                "is named beside inline fetchBranches; a stage takes one of the two",
+            ));
+        }
+        if count == 0 {
+            return Err(bad_fetch_list(
+                &key,
+                "is named with a fetchBranchCount of 0; a stage without branches names none",
+            ));
+        }
+        let work = scratch(&self.work_root, "fetch-list-")?;
+        let path = work.path().join("fetch-branches.json");
+        match self.blobs.get_to_file(&key, &path).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(bad_fetch_list(
+                    &key,
+                    "cannot be read: there is no object at the key",
+                ));
+            }
+            Err(DeliveryError::AccessDenied(m)) => {
+                return Err(bad_fetch_list(
+                    &key,
+                    &format!("cannot be read: the bucket refused the read ({m})"),
+                ));
+            }
+            Err(other) => return Err(other),
+        }
+        let (sha256, _) = sha256_file(&path)?;
+        if !sha256.eq_ignore_ascii_case(digest) {
+            return Err(bad_fetch_list(
+                &key,
+                "has a SHA-256 that differs from fetchBranchesSha256",
+            ));
+        }
+        let body = std::fs::read(&path)?;
+        let list: FetchList = serde_json::from_slice(&body).map_err(|_| {
+            bad_fetch_list(&key, "is not the JSON {\"fetchBranches\": [<branch>, ...]}")
+        })?;
+        if list.fetch_branches.len() != usize::try_from(count).unwrap_or(usize::MAX) {
+            return Err(bad_fetch_list(
+                &key,
+                &format!(
+                    "holds {} branches; fetchBranchCount says {count}",
+                    list.fetch_branches.len()
+                ),
+            ));
+        }
+        Ok(list.fetch_branches)
     }
 
     /// Issue 1193: the branches of `fetchBranches`, each asked of the run's own repository before anything is written: `(as the user wrote it,
@@ -1335,18 +1494,19 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         let repo = check.path().join("repo.git");
         self.git.init_bare(&repo).await?;
         let remote = self.remotes.remote(&name).await?;
+        // Issue 1479: one listing of the repository's branches answers the whole list; each branch is looked up by its exact full ref, and
+        // no branch name goes on the command line.
+        let heads = self
+            .git
+            .ls_remote_heads(&repo, &remote)
+            .await
+            .map_err(throttle::planning("git ls-remote", &name))?;
         let mut out = Vec::with_capacity(r.fetch_branches.len());
         for b in &r.fetch_branches {
             let full = read_branch(b).ok_or_else(|| {
                 DeliveryError::invalid(format!("--fetch-branch {b}: {b:?} is not a branch name"))
             })?;
-            if self
-                .git
-                .ls_remote(&repo, &remote, &full)
-                .await
-                .map_err(throttle::planning("git ls-remote", &name))?
-                .is_none()
-            {
+            if !heads.contains(&full) {
                 return Err(missing_fetch_branch(&name, b));
             }
             out.push((b.clone(), full));
@@ -1359,6 +1519,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
     /// base reaches left out (`^<base>`), or, for a branch the base already reaches, with its tip's parents left out (`-1`; a root commit is
     /// bundled whole), since git refuses a bundle with nothing in it. Each bundle is verified and written to
     /// `runs/<run>/input/fetch/<i>.bundle` with its SHA-256 in the metadata. The bundles live in the stage's scratch, which goes with it.
+    /// Answers the number of bundles written (issue 1479: the stage output's `fetchBranchCount`).
     async fn stage_branches(
         &self,
         run_id: &str,
@@ -1367,9 +1528,9 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
         name: &str,
         base_sha: &str,
         branches: &[(String, String)],
-    ) -> Result<Vec<StagedBranch>, DeliveryError> {
+    ) -> Result<usize, DeliveryError> {
         if branches.is_empty() {
-            return Ok(Vec::new());
+            return Ok(0);
         }
         let remote = self.remotes.remote(name).await?;
         let refspecs: Vec<String> = branches
@@ -1378,19 +1539,25 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             .map(|(i, (_, full))| format!("+{full}:{}", fetch_ref(i)))
             .collect();
         let specs: Vec<&str> = refspecs.iter().map(String::as_str).collect();
-        if let Err(e) = self.git.fetch(repo, &remote, &specs).await {
-            // A branch that was deleted between the check and the fetch.
-            if e.to_string().contains("couldn't find remote ref") {
+        // Issue 1479: the refspecs go on standard input, so no list meets the kernel's limit on a command line.
+        if let Err(e) = self.git.fetch_stdin(repo, &remote, &specs).await {
+            // A branch that was deleted between the check and the fetch: git names its full ref, which is compared whole (`feat` is not
+            // `feat-2`).
+            let text = e.to_string();
+            if let Some(at) = text.find(MISSING_REMOTE_REF) {
+                let named = text[at + MISSING_REMOTE_REF.len()..]
+                    .split(|c: char| c.is_whitespace() || c == '|')
+                    .next()
+                    .unwrap_or_default();
                 let gone = branches
                     .iter()
-                    .find(|(b, _)| e.to_string().contains(b.trim_start_matches("refs/heads/")))
+                    .find(|(_, full)| full == named)
                     .map_or("a branch", |(b, _)| b.as_str());
                 return Err(missing_fetch_branch(name, gone));
             }
             return Err(throttle::at_planning("git fetch", name, e));
         }
-        let mut out = Vec::with_capacity(branches.len());
-        for (i, (b, full)) in branches.iter().enumerate() {
+        for (i, (_, full)) in branches.iter().enumerate() {
             let at = fetch_ref(i);
             let sha = self.git.rev_parse(repo, &at).await?.ok_or_else(|| {
                 DeliveryError::unavailable(format!("{full} of cc:{name} fetched but absent"))
@@ -1406,7 +1573,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                 .bundle_create(repo, &bundle, &[at.as_str(), left_out])
                 .await?;
             self.git.bundle_verify(repo, &bundle).await?;
-            let (sha256, size_bytes) = sha256_file(&bundle)?;
+            let (sha256, _) = sha256_file(&bundle)?;
             let key = s3::fetch_bundle_key(run_id, i);
             self.blobs
                 .put_file(
@@ -1414,21 +1581,13 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
                     &bundle,
                     &PutMeta {
                         content_type: "application/octet-stream",
-                        sha256_hex: sha256.clone(),
+                        sha256_hex: sha256,
                     },
                 )
                 .await?;
             let _ = std::fs::remove_file(&bundle);
-            out.push(StagedBranch {
-                branch: fetch_branch_name(b).unwrap_or_else(|| b.clone()),
-                git_ref: full.clone(),
-                sha,
-                key,
-                size_bytes,
-                sha256,
-            });
         }
-        Ok(out)
+        Ok(branches.len())
     }
 
     /// Issue 1082: one repository of `readRepos`, which [`Self::resolve`] has checked and which holds `git_ref` ([`read_ref`]): that

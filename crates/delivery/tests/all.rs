@@ -127,6 +127,10 @@ mod i1340_kept_history;
 
 mod i1451_keep_attempt;
 
+mod i1479_fetch_stdin;
+
+mod i1479_gateway_fetch_list;
+
 mod i1342_fake_service_text;
 
 mod i1347_flat_follow_up;
@@ -147,6 +151,8 @@ mod i1357_gateway_read_refusals;
 
 mod i1395_codecommit_reads;
 
+mod i1465_error_text;
+
 mod i1395b_planning_throttle;
 
 mod i1395b_throttle_class;
@@ -155,11 +161,17 @@ mod i1430_git_tries;
 
 mod i1430_one_bound;
 
+mod i1471_pr_check;
+
+mod i1489_evidence_unfinished_round;
+
 mod i158_manifest_links;
 
 mod i683_build_stop_evidence;
 
 mod i683b_evidence_minutes;
+
+mod i761_labelled_changes;
 
 mod i761_risk_report;
 

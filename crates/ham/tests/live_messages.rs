@@ -273,7 +273,7 @@ impl Agentd {
                 method: "POST".into(),
                 path: format!("/live/internal/{op}"),
                 caller_arn: Some(format!(
-                    "arn:aws:sts::800000000022:assumed-role/{ROLE}/{}.direct",
+                    "arn:aws:sts::111122223333:assumed-role/{ROLE}/{}.direct",
                     self.run
                 )),
                 completion_key: None,

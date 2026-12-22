@@ -794,11 +794,13 @@ pub fn popup_with(prefix: &str, offers: &dyn Fn(&str) -> bool) -> Vec<&'static E
 }
 
 /// The config keys that decide where requests go, who signs them, where downloads land, which backend takes a start that names none and
-/// which backend may take customer content, and where `ham update` reads the code it installs. Changing one is a security change: it needs a
-/// second Enter and the key typed out.
-pub const SECURITY_KEYS: [&str; 7] = [
+/// which backend may take customer content, and where `ham update` reads the code it installs; `aws_env_credentials` (issue 1472) decides
+/// whether the environment's credentials sign in place of the named profile. Changing one is a security change: it needs a second Enter and
+/// the key typed out.
+pub const SECURITY_KEYS: [&str; 8] = [
     "api_endpoint",
     "aws_profile",
+    "aws_env_credentials",
     "region",
     "download_dir",
     "default_backend",

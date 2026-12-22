@@ -9,8 +9,9 @@
 //! The run is over when the card appears, so it asks for no answer in a window: it names the next instruction. Issue 1423: a run that a rule
 //! of `GOAL_NO_PROGRESS_RULES` stopped ends `stalled`, and `ham resume` continues it with the request it was started with, so its card names
 //! `ham resume <runId>` and then the exception of a run started with files `ham` uploaded (`ham continue` with the same `--attach`); every
-//! other card names `ham continue` alone. The run's status, once the view has one that decides ([`GoalBrakeCard::run_status`]), wins over
-//! the rule. No line says
+//! other card names `ham continue` alone. Issue 1470: a resumable card of a run started with uploads ([`GoalBrakeCard::uploaded`], from the
+//! worker's next step or the run's summary) names no `ham resume`, only `ham continue` with the same `--attach`. The run's status, once the
+//! view has one that decides ([`GoalBrakeCard::run_status`]), wins over the rule. No line says
 //! that the work was verified, tested, gated or evaluated; the label of the run stays the one of `run.completed`. Every string that
 //! came from the agent's side passes the sanitizer before it reaches a screen.
 
@@ -28,6 +29,10 @@ const QUOTE: &str = "Its words:";
 /// Where agentd's stop of the brake inside a round names the next step: the card names it on its own lines, so the headline ends
 /// before it (issue 1423: the headline cut the command and the run id short).
 const NEXT_STEP: &str = " Next: ham ";
+
+/// Issue 686: the words of the stop after the helper agent calls stayed open past the harness's cancels, as `Watch::helper_gave_up` of agentd
+/// writes them in the brake's first sentence.
+const HELPER_GAVE_UP: &str = "helper agent calls stayed open after the harness cancelled them";
 
 /// What the card of a brake holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,10 +59,30 @@ pub struct GoalBrakeCard {
     /// Issue 1423: the status of the run as the view knows it (`RunView::status`), set by the view; `None` from [`from_events`]. `stalled` and
     /// `paused` give the resume command, `complete`, `cleared`, `blocked` and the limits none; `active` or none leaves it to the rule.
     pub run_status: Option<GoalStatus>,
+    /// Issue 1470: the run was started with files that `ham` uploaded, so a resume cannot carry them; false by default.
+    pub uploaded: bool,
 }
 
 fn clean(text: &str) -> String {
     redact_tokens(&display_line(text))
+}
+
+/// Issue 1470: the worker's next-step sentence in a stop's words, from `Next: ham ` to the first `. ` (period kept) or the end, cleaned;
+/// `None` for a text without one. Only the harness's words before `Its words:` are read: the engine's quoted line is never a next step.
+pub fn next_step_sentence(text: &str) -> Option<String> {
+    // The engine's own line after `Its words:` is the agent's text, never the harness's next step.
+    let text = text.split(QUOTE).next().unwrap_or(text);
+    let at = text.find(NEXT_STEP.trim_start())?;
+    let rest = &text[at..];
+    let sentence = rest.find(". ").map_or(rest, |end| &rest[..=end]);
+    let cleaned = clean(sentence).trim().to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// Issue 1470: whether a next-step sentence is the one the worker writes for a run started with files `ham` uploaded (agentd's
+/// `next_step_words`): `ham continue` with the same `--attach`. The sentence of a v5.73 worker (`ham pull ... or ham continue ...`) is not.
+fn names_uploads(sentence: &str) -> bool {
+    sentence.starts_with("Next: ham continue ") && sentence.contains("with the same --attach")
 }
 
 /// The number in "<n> rounds in a row" of a stop sentence (agentd's `goal::machine` words: "3 rounds in a row had no tool call",
@@ -146,7 +171,21 @@ pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> Option
         blocked_line: goal_blocked_line(brake),
         files_changed: v.get("filesChanged").and_then(Value::as_u64),
         run_status: None,
+        uploaded: next_step_sentence(words).is_some_and(|s| names_uploads(&s)),
     })
+}
+
+/// Issue 686: the sentence about the `n` files that differed from the code the run started from (the brake's `filesChanged`), for the goal
+/// card's line and the run card's `Files` row (`render::FILES_LABEL`). The count is taken when the brake fired, before the run's last turn.
+pub fn files_at_stop(n: u64) -> String {
+    let files = if n == 1 {
+        "1 file differed".to_string()
+    } else {
+        format!("{n} files differed")
+    };
+    format!(
+        "When the harness's brake fired, {files} from the code the run started from (lifecycle records included)."
+    )
 }
 
 /// [`cut`] at a word (issue 1423): the text before the last space that keeps it within `max` characters with the ellipsis, so a command or a
@@ -190,8 +229,15 @@ impl GoalBrakeCard {
     pub fn explain(&self) -> String {
         let say = |t: &str| crate::engines::say_for(Some(self.engine), t);
         if self.rule == "round-no-progress" {
+            // Issue 686: the helper give-up stop (`Watch::helper_gave_up` of agentd) counts cancels across the run and names no stretch.
+            if self.headline.contains(HELPER_GAVE_UP) {
+                return say(
+                    "{engine}'s helper agent calls stayed open after the harness cancelled them, so the harness ended the run.",
+                );
+            }
+            // Issue 686: the stop is about a stretch of the run (the first line names it), not the whole run.
             return say(
-                "{engine} kept calling tools inside one round, but no file outside the lifecycle records changed and no new text appeared, so the harness ended the run.",
+                "{engine} kept calling tools inside one round with no change outside the lifecycle records for the stretch named above, so the harness ended the run.",
             );
         }
         match self.rule.as_str() {
@@ -237,12 +283,18 @@ impl GoalBrakeCard {
     /// The lines of the card for a screen `width` columns wide: the headline, what the rule means, how far the loop got, the engine's own line,
     /// and the command that goes on from the run; a run that changed no file delivered no code, and the card says so before the command.
     /// A run [`Self::resumable`] names `ham resume <run>` first and then the exception of a run started with files `ham` uploaded,
-    /// `ham continue` with the same `--attach` (issue 1423); any other run names `ham continue <run>` alone.
+    /// `ham continue` with the same `--attach` (issue 1423); any other run names `ham continue <run>` alone. Issue 1470: a run that can be
+    /// resumed and was started with uploads ([`Self::uploaded`]) names no resume: one sentence and one `ham continue <run> '...' --attach
+    /// '<file>'` line, kept whole whatever the width.
     pub fn lines(&self, run_id: &str, width: usize) -> Vec<String> {
         let w = width.max(1);
         let wrap = |text: &str| sanitize_block(text, 8, w);
         let mut out = wrap(&self.headline);
         out.extend(wrap(&self.explain()));
+        // Issue 686: a run that changed files before the stretch the stop is about says so, whatever the rule.
+        if let Some(n) = self.files_changed.filter(|n| *n >= 1) {
+            out.extend(wrap(&files_at_stop(n)));
+        }
         if let Some(c) = self.counter() {
             out.extend(wrap(&c));
         }
@@ -260,6 +312,19 @@ impl GoalBrakeCard {
             out.extend(wrap("To try again from the same start:"));
         } else {
             out.extend(wrap("To go on from the code this run delivered:"));
+        }
+        if self.resumable() && self.uploaded {
+            // Issue 1470: a resume cannot bring the uploaded files to a new run, so the card names the one command that can.
+            out.extend(wrap(
+                "This run was started with files that ham uploaded, which a resume cannot bring to a new run; ham continue with the same --attach options continues it and uploads the files again:",
+            ));
+            // The command is one line whatever the width, so a copied line is the whole command.
+            let command = format!(
+                "ham continue {run_id} '{}' --attach '<file>'",
+                say("<what {engine} should do next>")
+            );
+            out.extend(sanitize_block(&command, 1, w.max(command.chars().count())));
+            return out;
         }
         if self.resumable() {
             out.extend(wrap(&format!("ham resume {run_id}")));

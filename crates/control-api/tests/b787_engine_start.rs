@@ -260,7 +260,7 @@ fn b787_the_model_list_of_a_build_with_only_cline_rows_has_no_engine_member() {
     let c = catalog_with_only_cline_rows();
     let v = serde_json::to_value(c.list()).unwrap();
     let rows = v["models"].as_array().unwrap();
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 9);
     assert!(rows.iter().all(|r| r.get("engine").is_none()), "{v}");
     assert_eq!(v, serde_json::to_value(models::builtin().list()).unwrap());
 }
@@ -273,21 +273,21 @@ async fn b787_the_model_list_route_shows_the_cline_rows_as_ever_then_the_opencod
     assert_eq!(status, 200, "{v}");
     let rows = v["models"].as_array().unwrap();
     // Then the two Codex rows of issue 1332, naming their engine too.
-    assert_eq!(rows.len(), 17, "{v}");
-    assert!(rows[..8].iter().all(|r| r.get("engine").is_none()), "{v}");
-    assert!(rows[8..15].iter().all(|r| r["engine"] == "opencode"), "{v}");
-    assert!(rows[15..].iter().all(|r| r["engine"] == "codex"), "{v}");
-    let cline: Vec<&Value> = rows[..8].iter().collect();
+    assert_eq!(rows.len(), 19, "{v}");
+    assert!(rows[..9].iter().all(|r| r.get("engine").is_none()), "{v}");
+    assert!(rows[9..17].iter().all(|r| r["engine"] == "opencode"), "{v}");
+    assert!(rows[17..].iter().all(|r| r["engine"] == "codex"), "{v}");
+    let cline: Vec<&Value> = rows[..9].iter().collect();
     assert_eq!(
         Value::Array(cline.into_iter().cloned().collect()),
         serde_json::to_value(models::builtin().list().models).unwrap()
     );
-    let open: Vec<&str> = rows[8..15]
+    let open: Vec<&str> = rows[9..17]
         .iter()
         .map(|r| r["id"].as_str().unwrap())
         .collect();
     assert!(!open.contains(&GLM), "{open:?}");
-    assert_eq!(open.len(), 7);
+    assert_eq!(open.len(), 8);
     assert_eq!(
         v,
         serde_json::to_value(models::builtin_catalog().list()).unwrap()
@@ -337,32 +337,32 @@ async fn b787_a_start_on_opencode_with_glm_is_422_model_not_smoked_and_the_messa
 #[test]
 fn b787_the_catalog_rows_of_the_cost_route_name_the_engine_of_each_row() {
     use control_api::direct_models::{models_response, models_response_of_catalog};
-    // The shipped list: the eight Cline rows first, then one row for each model with an OpenCode record, then the two Codex rows (issue 1332).
+    // The shipped list: the nine Cline rows first, then one row for each model with an OpenCode record, then the two Codex rows (issue 1332).
     let today = models_response();
-    assert_eq!(today.rows.len(), 17);
-    assert!(today.rows[..8].iter().all(|r| r.engine == Engine::CLINE));
+    assert_eq!(today.rows.len(), 19);
+    assert!(today.rows[..9].iter().all(|r| r.engine == Engine::CLINE));
     assert!(
-        today.rows[8..15]
+        today.rows[9..17]
             .iter()
             .all(|r| r.engine == Engine::OPENCODE)
     );
     assert!(
-        today.rows[15..]
+        today.rows[17..]
             .iter()
             .all(|r| r.engine == Engine::new("codex").unwrap())
     );
     assert!(
-        today.rows[8..]
+        today.rows[9..]
             .iter()
             .all(|r| !r.smoke_record_id.is_empty())
     );
-    assert!(today.rows[8..].iter().all(|r| r.profile_id != GLM));
+    assert!(today.rows[9..].iter().all(|r| r.profile_id != GLM));
     // With an OpenCode row that has a smoke record, the row names its engine; a row without a record is not selectable and is not shown.
     let c = catalog_with_opencode();
     let rows = models_response_of_catalog(&c).rows;
     assert_eq!(
         rows.len(),
-        9,
+        10,
         "{:?}",
         rows.iter()
             .map(|r| (&r.profile_id, r.engine))

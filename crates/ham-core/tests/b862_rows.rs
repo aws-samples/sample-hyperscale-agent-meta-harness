@@ -19,6 +19,7 @@ const GLM: &str = "us.zai.glm-5.3";
 const FABLE: &str = "global.anthropic.claude-fable-5-2";
 const SOL_62: &str = "us.openai.gpt-6.2-sol";
 const ASTRA_62: &str = "us.openai.gpt-6.2-astra";
+const OPUS_56: &str = "us.anthropic.claude-opus-5-6";
 
 /// (the short name, the model id) of the four OpenAI rows, the same in the list of each engine.
 const NAMES: [(&str, &str); 4] = [
@@ -315,30 +316,36 @@ fn b862_the_cells_of_the_reasoning_table_carry_the_name_of_their_row() {
 fn b862_the_new_rows_are_appended_and_the_old_rows_carry_the_note() {
     // File order is failover order, so a new model is appended: the lists of the models before it stay what they were.
     let ids = |l: &Models| -> Vec<String> { l.models().iter().map(|m| m.id.clone()).collect() };
+    // Claude Opus 5.6 (issue 1490) was appended after them, the last row of each engine.
     assert_eq!(
         ids(cline()),
-        [OPUS, SONNET, SOL_61, ASTRA_6, GLM, FABLE, SOL_62, ASTRA_62]
+        [
+            OPUS, SONNET, SOL_61, ASTRA_6, GLM, FABLE, SOL_62, ASTRA_62, OPUS_56
+        ]
     );
     assert_eq!(
         ids(opencode()),
-        [OPUS, SONNET, SOL_61, ASTRA_6, FABLE, SOL_62, ASTRA_62]
+        [
+            OPUS, SONNET, SOL_61, ASTRA_6, FABLE, SOL_62, ASTRA_62, OPUS_56
+        ]
     );
     // The move of the two names is said where `ham models` already says what to know about a model: the note of the two earlier rows.
     assert_eq!(row(cline(), SOL_61).note.as_deref(), Some(SOL_61_NOTE));
     assert_eq!(row(cline(), ASTRA_6).note.as_deref(), Some(ASTRA_6_NOTE));
-    for id in [OPUS, SONNET, FABLE, SOL_62, ASTRA_62] {
+    for id in [OPUS, SONNET, FABLE, SOL_62, ASTRA_62, OPUS_56] {
         assert!(row(cline(), id).note.is_none(), "{id} carries no note");
     }
     assert!(row(cline(), GLM).note.is_some());
     assert!(opencode().models().iter().all(|m| m.note.is_none()));
-    // The listing prints both notes under the table, each after the name of its row, and keeps the old ids in the table.
+    // The listing prints both notes under the table, each after the name of its row padded to the name column, and keeps the old ids in the
+    // table. The column is eight wide since `opus-5.6` (issue 1490).
     let text = render_models(&cline().list(), None);
     assert!(
-        text.contains(&format!("  sol-6.1 {SOL_61_NOTE}\n")),
+        text.contains(&format!("  sol-6.1  {SOL_61_NOTE}\n")),
         "{text}"
     );
     assert!(
-        text.contains(&format!("  astra-6 {ASTRA_6_NOTE}\n")),
+        text.contains(&format!("  astra-6  {ASTRA_6_NOTE}\n")),
         "{text}"
     );
     for (name, id) in NAMES {
@@ -383,8 +390,8 @@ fn b862_the_list_a_stage_sends_carries_one_name_a_row_and_no_new_member() {
     let rows = v["models"].as_array().unwrap();
     assert_eq!(
         rows.len(),
-        17,
-        "eight Cline rows, seven OpenCode rows and the two Codex rows of issue 1332"
+        19,
+        "nine Cline rows, eight OpenCode rows and the two Codex rows of issue 1332"
     );
     for r in rows {
         for gone in ["otherAliases", "family", "aliases"] {

@@ -837,7 +837,7 @@ SUITE_UNITS = 2
 
 
 def tags(stage: str, **extra: str) -> dict:
-    return {"project": PROJECT, "stage": stage, "owner": "testuser", "managed-by": "cdk", **extra}
+    return {"project": PROJECT, "stage": stage, "owner": "hamh-user", "managed-by": "cdk", **extra}
 
 
 def s(v: str) -> dict:

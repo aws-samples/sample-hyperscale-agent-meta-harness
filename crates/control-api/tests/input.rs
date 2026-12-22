@@ -23,8 +23,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const ME: &str = "arn:aws:sts::700000000011:assumed-role/Admin/testuser";
-const OTHER: &str = "arn:aws:sts::700000000011:assumed-role/Admin/someone";
+const ME: &str = "arn:aws:sts::444455556666:assumed-role/Admin/exampleuser";
+const OTHER: &str = "arn:aws:sts::444455556666:assumed-role/Admin/someone";
 const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
 const RUN2: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X4Z";
 /// The request id: the `eventId` of the `needs-input` event.
@@ -60,7 +60,7 @@ fn run_item(id: &str, status: &str) -> RunItem {
 fn agent(status: &str) -> AgentItem {
     serde_json::from_value(json!({
         "runId": RUN, "agentId": "direct", "taskId": "root", "attempt": 1,
-        "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:700000000011:runtime/hamh_direct_harness_worker_python-x",
+        "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:444455556666:runtime/hamh_direct_harness_worker_python-x",
         "runtimeSessionId": format!("{RUN}-direct-g1"), "generation": 1, "engine": "cline",
         "engineVersion": "3.0.71", "transport": "acp", "modelId": OPUS,
         "pool": "direct", "status": status, "version": 1
@@ -365,7 +365,7 @@ impl Blobs for &Fake {
         Ok(format!("s3://b/{key}"))
     }
     fn bucket(&self) -> &str {
-        "hamh-direct-harness-700000000011"
+        "hamh-direct-harness-444455556666"
     }
     async fn presign_get(&self, _: &str, _: Duration) -> Result<DownloadUrlResponse, StoreError> {
         Err(StoreError::Unavailable("not used".into()))
@@ -386,7 +386,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         store: f,
         blobs: f,
         execution: f,
-        account: "700000000011".into(),
+        account: "444455556666".into(),
         operators: vec![],
         controllers: vec![],
         repo_names: Default::default(),

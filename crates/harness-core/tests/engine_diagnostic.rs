@@ -1741,7 +1741,7 @@ fn a_long_path_with_upper_case_lower_case_and_a_digit_stays_readable() {
         "Error: cannot read app/Http/Controllers/V2/Auth/LoginController",
         "src/main/UserProfileDetailsComponentFactory2/Index",
         // An absolute path whose first directory is not a lower-case name of up to 12 characters.
-        "/Users/testuser/Documents/Projects/MyApp2/Source/Models/UserProfile.swift",
+        "/Users/example/Documents/Projects/MyApp2/Source/Models/UserProfile.swift",
         // A path alone on its line.
         "src/main/resources/templates/fragments/Header2",
     ] {
@@ -2577,7 +2577,7 @@ fn a_public_key_an_s3_object_key_and_a_kms_key_are_no_secret() {
 fn pwd_with_a_path_under_a_well_known_root_is_the_working_directory() {
     for line in [
         "pwd: /home/x",
-        "pwd = /Users/testuser/work",
+        "pwd = /Users/example/work",
         "Pwd: /var/lib/app",
         "pwd=/tmp/build",
         "\"pwd\":\"/workspace/repo\"",

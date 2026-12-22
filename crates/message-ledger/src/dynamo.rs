@@ -29,6 +29,21 @@ fn unavailable<E: std::fmt::Display>(e: E) -> TableError {
     TableError::Unavailable(e.to_string())
 }
 
+/// Issue 1465: the `Unavailable` of an SDK error a caller gets back: issue 1463's short form (`aws_error_text::sdk_error_text`), and the
+/// whole text as one `aws-error` line on the function's log (standard output).
+fn sdk_unavailable<E>(
+    e: &aws_sdk_dynamodb::error::SdkError<E, aws_sdk_dynamodb::config::http::HttpResponse>,
+) -> TableError
+where
+    E: std::error::Error + aws_sdk_dynamodb::error::ProvideErrorMetadata + 'static,
+{
+    println!(
+        "{}",
+        aws_error_text::error_line(&aws_error_text::whole_text(e))
+    );
+    TableError::Unavailable(aws_error_text::sdk_error_text(e))
+}
+
 fn s(v: &str) -> AttributeValue {
     AttributeValue::S(v.to_string())
 }
@@ -114,7 +129,7 @@ impl Table for DynamoTable {
             .consistent_read(true)
             .send()
             .await
-            .map_err(|e| unavailable(aws_sdk_dynamodb::error::DisplayErrorContext(&e)))?;
+            .map_err(|e| sdk_unavailable(&e))?;
         out.item.map(item_of).transpose()
     }
 
@@ -133,7 +148,7 @@ impl Table for DynamoTable {
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
-                .map_err(|e| unavailable(aws_sdk_dynamodb::error::DisplayErrorContext(&e)))?;
+                .map_err(|e| sdk_unavailable(&e))?;
             for item in page.items.unwrap_or_default() {
                 out.push(item_of(item)?);
             }
@@ -167,16 +182,19 @@ impl Table for DynamoTable {
                         || se.is_request_limit_exceeded()
                         || se.is_transaction_in_progress_exception()
                     {
-                        return Err(TableError::Contended(
-                            aws_sdk_dynamodb::error::DisplayErrorContext(&e).to_string(),
-                        ));
+                        return Err(TableError::Contended(aws_error_text::sdk_error_text(&e)));
                     }
                 }
-                let text = aws_sdk_dynamodb::error::DisplayErrorContext(&e).to_string();
-                if text.contains("ValidationException") {
-                    Err(TableError::Invalid(text))
+                // Issue 1465: the code decides, before any text is built; a header or a message that names the word does not.
+                use aws_sdk_dynamodb::error::ProvideErrorMetadata as _;
+                if e.code() == Some("ValidationException") {
+                    println!(
+                        "{}",
+                        aws_error_text::error_line(&aws_error_text::whole_text(&e))
+                    );
+                    Err(TableError::Invalid(aws_error_text::sdk_error_text(&e)))
                 } else {
-                    Err(unavailable(text))
+                    Err(sdk_unavailable(&e))
                 }
             }
         }

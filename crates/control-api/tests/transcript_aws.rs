@@ -12,8 +12,8 @@ use ham_core::transcript::{CompletenessEntry, GapKind, TranscriptSummary};
 use serde_json::{Value, json};
 
 const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
-const OWNER: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
-const BUCKET: &str = "hamh-live-harness-800000000022";
+const OWNER: &str = "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser";
+const BUCKET: &str = "hamh-live-harness-111122223333";
 const PREFIX: &str = "runs/01K5ZQ4T8M3N6P7R9S0V1W2X3Y/agents/direct/turns/1/transcript/";
 
 type Reply = (u16, Vec<(&'static str, &'static str)>, Vec<u8>);

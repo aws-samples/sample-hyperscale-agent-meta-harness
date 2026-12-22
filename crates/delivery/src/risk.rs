@@ -956,8 +956,10 @@ fn kinds(path: &str, generated: &[Glob]) -> Vec<&'static str> {
     k
 }
 
-const MARKER: &str = r"\b(TODO|FIXME|XXX|TBD)\b";
-const DESTRUCTIVE: &str = r"(?i)\b(drop\s+(table|column|schema|database)|truncate\s+table|delete\s+from|alter\s+table\s+\S+\s+drop)\b";
+/// The open-question markers the spec-ambiguity rule counts in added lines (public so that a reduced copy of the facts can keep their lines).
+pub const MARKER: &str = r"\b(TODO|FIXME|XXX|TBD)\b";
+/// The destructive statements the reversibility rule finds in the added lines of a migration or `.sql` file (public for the same reason).
+pub const DESTRUCTIVE: &str = r"(?i)\b(drop\s+(table|column|schema|database)|truncate\s+table|delete\s+from|alter\s+table\s+\S+\s+drop)\b";
 
 /// The report of one change.
 #[derive(Clone, Debug, PartialEq, Serialize)]

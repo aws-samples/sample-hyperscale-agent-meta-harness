@@ -16,10 +16,15 @@
 //! - A read tried more than once writes one JSON line with `codecommitRead`, `repository`, `codecommitReadTries` and `codecommitReadOutcome`
 //!   (`answered`, `unavailable` or `refused`), never the text CodeCommit sent.
 //!
+//! - Issue 1471: GetFolder, the listing of the op `pr-check`, is tried the same way: a busy listing is tried again with the same [`Tries`],
+//!   and after the last try it answers its last error, still `Unavailable`, for the pull request check machine's Retry.
+//!
 //! The clock, the pause and the log are given to [`CodeCommitReads::with`], so the tests move the clock by hand and record the pauses.
 
 use crate::error::DeliveryError;
-use crate::gateway::{CodeCommit, Created, NewComment, NewPullRequest, PullRequestInfo, RepoMeta};
+use crate::gateway::{
+    CodeCommit, Created, FolderListing, NewComment, NewPullRequest, PullRequestInfo, RepoMeta,
+};
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
@@ -39,8 +44,9 @@ pub struct Tries {
     pub bound: Duration,
 }
 
-/// The operation name of the reads this module tries again.
+/// The operation names of the reads this module tries again.
 const GET_REPOSITORY: &str = "GetRepository";
+const GET_FOLDER: &str = "GetFolder";
 
 impl Tries {
     /// The tries of the Lambda: 8 tries, pauses of up to 0.2 s doubling to up to 5 s (ceilings 0.2, 0.4, 0.8, 1.6, 3.2, 5 and 5 s: 16.2 s at
@@ -139,11 +145,26 @@ impl<C: CodeCommit> CodeCommitReads<C> {
 
     /// GetRepository of `name` tried by [`Tries`]: again after an `Unavailable`, answered at once for anything else.
     async fn tried(&self, name: &str) -> Result<Option<RepoMeta>, DeliveryError> {
+        self.tried_call(GET_REPOSITORY, name, || self.inner.get_repository(name))
+            .await
+    }
+
+    /// One read `call` of the repository `name` tried by [`Tries`]: again after an `Unavailable`, answered at once for anything else.
+    async fn tried_call<T, F, Fut>(
+        &self,
+        call: &str,
+        name: &str,
+        read: F,
+    ) -> Result<T, DeliveryError>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<T, DeliveryError>>,
+    {
         let first = (self.clock)();
         let mut tries = 0u32;
         loop {
             tries += 1;
-            let res = self.inner.get_repository(name).await;
+            let res = read().await;
             let pause = match &res {
                 Err(DeliveryError::Unavailable(_)) if tries < self.tries.tries => {
                     let pause = jittered(self.tries.ceiling(tries));
@@ -158,7 +179,7 @@ impl<C: CodeCommit> CodeCommitReads<C> {
             };
             let Some(pause) = pause else {
                 if tries > 1 {
-                    self.said(name, tries, &res);
+                    self.said(call, name, tries, &res);
                 }
                 return res;
             };
@@ -167,15 +188,15 @@ impl<C: CodeCommit> CodeCommitReads<C> {
     }
 
     /// The one line of a read tried more than once: the operation, the repository, the tries and the outcome, never the service's text.
-    fn said(&self, name: &str, tries: u32, res: &Result<Option<RepoMeta>, DeliveryError>) {
+    fn said<T>(&self, call: &str, name: &str, tries: u32, res: &Result<T, DeliveryError>) {
         let outcome = match res {
             Ok(_) => "answered",
             Err(DeliveryError::Unavailable(_)) => "unavailable",
             Err(_) => "refused",
         };
         let line = serde_json::json!({
-            "diagnostic": format!("the CodeCommit read {GET_REPOSITORY} of {name} was tried {tries} times: {outcome}"),
-            "codecommitRead": GET_REPOSITORY,
+            "diagnostic": format!("the CodeCommit read {call} of {name} was tried {tries} times: {outcome}"),
+            "codecommitRead": call,
             "repository": name,
             "codecommitReadTries": tries,
             "codecommitReadOutcome": outcome,
@@ -248,5 +269,18 @@ impl<C: CodeCommit> CodeCommit for CodeCommitReads<C> {
 
     async fn close_pull_request(&self, pull_request_id: &str) -> Result<(), DeliveryError> {
         self.inner.close_pull_request(pull_request_id).await
+    }
+
+    /// Issue 1471: tried as GetRepository is.
+    async fn get_folder(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+    ) -> Result<FolderListing, DeliveryError> {
+        self.tried_call(GET_FOLDER, repository, || {
+            self.inner.get_folder(repository, commit, path)
+        })
+        .await
     }
 }

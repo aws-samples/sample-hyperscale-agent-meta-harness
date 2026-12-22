@@ -21,13 +21,15 @@ use std::time::Duration;
 
 /// The upstream tag of the engine build the rule above was measured on.
 pub const MEASURED_UPSTREAM_TAG: &str = "cli-v3.0.71";
-/// The tree of the engine's patch series on that tag (`[series] tree` of the same lock). Series 19: patch 0019 changes only the search tool, not the loop guard, the mistake limit or the stream path, so
-/// the 16 engine-stop cases measured on the 18-patch tree are carried forward and were not run on the 19-patch tree. Series 18 (patch 0017: an opt-in idle limit of the Bedrock fetch,
-/// `CLINE_MODEL_IDLE_TIMEOUT_MS`, which every launch of the first engine in a direct run sets to the run's silence limit less 120 s, `engine::direct::model_idle_limit`, issue 1195; patch 0018: an ACP
-/// `effort` option, which agentd's content-filter step lowers from xhigh to high after a filter block): the 16 cases were run on the native arm64 build of the 18-patch tree `c6151fe14536` that the lock
-/// pins, in its probe build `3a17f064` (`FORK-PROBE PASS bin=4f11152fefdd version=3.0.71 elf=aarch64 fk1=3 default=hung blankkey=accepted enginestop=16 waits=6`). Series 14 (patch 0014, blank keys of a
-/// replayed Bedrock tool input) and series 13 as its control gave that result earlier.
-pub const MEASURED_SERIES_TREE: &str = "ab6fa72d7368e247c1ba0d6e59e96384fd347cab";
+/// The tree of the engine's patch series on that tag (`[series] tree` of the same lock). Series 20 (patch 0020, issue 1335: the engine reports the session's token use after each model call): patch 0020
+/// changes only the ACP session updates, not the loop guard, the mistake limit or the stream path; the 16 cases ran on the native arm64 build of the 20-patch tree `950c21263d4b` that the lock pins, in its
+/// probe build `7bfc2b7c` (`FORK-PROBE PASS bin=855a4c085cf8 version=3.0.71 elf=aarch64 fk1=3 default=hung blankkey=accepted enginestop=16 waits=6`). Series 19: patch 0019 changes only the search tool,
+/// not the loop guard, the mistake limit or the stream path, so the 16 engine-stop cases measured on the 18-patch tree were carried forward and were not run on the 19-patch tree; series 19 was never
+/// promoted. Series 18 (patch 0017: an opt-in idle limit of the Bedrock fetch, `CLINE_MODEL_IDLE_TIMEOUT_MS`, which every launch of the first engine in a direct run sets to the run's silence limit less
+/// 120 s, `engine::direct::model_idle_limit`, issue 1195; patch 0018: an ACP `effort` option, which agentd's content-filter step lowers from xhigh to high after a filter block): the 16 cases were run on
+/// the native arm64 build of the 18-patch tree `c6151fe14536` that the lock pinned then, in its probe build `3a17f064` (`FORK-PROBE PASS bin=4f11152fefdd version=3.0.71 elf=aarch64 fk1=3 default=hung
+/// blankkey=accepted enginestop=16 waits=6`). Series 14 (patch 0014, blank keys of a replayed Bedrock tool input) and series 13 as its control gave that result earlier.
+pub const MEASURED_SERIES_TREE: &str = "950c21263d4b1363e56b41d8e216e76662aef593";
 
 /// Identical consecutive tool calls at the end of the attempt that show the engine's loop guard (its hard threshold; the soft warning is 3).
 pub const LOOP_GUARD_CALLS: u32 = 5;

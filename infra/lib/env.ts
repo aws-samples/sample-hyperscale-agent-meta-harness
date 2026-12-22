@@ -34,7 +34,7 @@ const setting: VariableRule = { emptyIsUnset: true, selector: false, earlier: tr
 const selector: VariableRule = { emptyIsUnset: true, selector: true, earlier: true };
 const deployInput: VariableRule = { emptyIsUnset: true, selector: false, earlier: false };
 
-/** Every variable the app reads, by the part after the prefix. lib/entry.ts reads twenty-nine, lib/config.ts seven, lib/repo-names.ts one, lib/stacks/network.ts one, lib/owner.ts one. */
+/** Every variable the app reads, by the part after the prefix. lib/entry.ts reads thirty, lib/config.ts seven, lib/repo-names.ts one, lib/stacks/network.ts one, lib/owner.ts one. */
 export const VARIABLES: Readonly<Record<string, VariableRule>> = {
   // Where the app builds: the account, the accounts file and the owner tag.
   AWS_PROFILE: selector,
@@ -70,6 +70,8 @@ export const VARIABLES: Readonly<Record<string, VariableRule>> = {
   SECRET_REPAIR_HISTORY: setting,
   PR_CHECK_MINUTES: setting,
   PR_CHECK_COMPUTE: setting,
+  // Issue 1471: the seconds one pull request check may pause between tries of a busy source fetch (lib/config.ts `resolveStageSettings`).
+  PR_CHECK_THROTTLE_WAIT_S: setting,
   INSTANCES_TYPES: setting,
   INSTANCES_ROOT_FREE_GIB: setting,
   INSTANCES_WORKSPACE_GIB: setting,

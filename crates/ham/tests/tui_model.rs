@@ -500,7 +500,7 @@ fn all_five_model_rows_stay_on_an_80x24_screen_when_the_message_wraps_to_two_lin
     }
 }
 
-/// Picking the fifth model and saving it adds a note under the list; the chosen row stays visible with its mark. With eight models the
+/// Picking the fifth model and saving it adds a note under the list; the chosen row stays visible with its mark. With nine models the
 /// Model box is a window onto the list at 80x24: it follows the pick, so the first row leaves the screen and the picked row stays.
 #[test]
 fn the_picked_fifth_model_and_the_saved_note_fit_together_on_an_80x24_screen() {
@@ -524,7 +524,7 @@ fn the_picked_fifth_model_and_the_saved_note_fit_together_on_an_80x24_screen() {
         "the window shows the rows around the pick at 80x24:\n{text}"
     );
     assert!(
-        text.contains("Model 2-7 of 8 (↑↓ picks for this run, d saves it as your default)"),
+        text.contains("Model 2-7 of 9 (↑↓ picks for this run, d saves it as your default)"),
         "the title says which rows show:\n{text}"
     );
     assert!(

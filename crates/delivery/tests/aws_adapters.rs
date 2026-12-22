@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
 const REPO: &str = "hamh-e2e-python-calc-20260925";
-const ARN: &str = "arn:aws:codecommit:us-west-2:800000000022:hamh-e2e-python-calc-20260925";
+const ARN: &str = "arn:aws:codecommit:us-west-2:111122223333:hamh-e2e-python-calc-20260925";
 
 fn replay(responses: Vec<(u16, &str, &str)>) -> StaticReplayClient {
     StaticReplayClient::new(
@@ -88,7 +88,7 @@ fn service_error(kind: &str) -> String {
 #[tokio::test]
 async fn get_repository_reads_the_arn_account_and_default_branch() {
     let body = json!({"repositoryMetadata": {
-        "accountId": "800000000022", "repositoryName": REPO, "Arn": ARN, "defaultBranch": "main",
+        "accountId": "111122223333", "repositoryName": REPO, "Arn": ARN, "defaultBranch": "main",
         "repositoryDescription": "ham --new-repo for run R",
         "cloneUrlHttp": format!("https://git-codecommit.us-west-2.amazonaws.com/v1/repos/{REPO}")
     }})
@@ -97,7 +97,7 @@ async fn get_repository_reads_the_arn_account_and_default_branch() {
     let meta = cc(&r).get_repository(REPO).await.unwrap().unwrap();
     assert_eq!(meta.name, REPO);
     assert_eq!(meta.arn.as_deref(), Some(ARN));
-    assert_eq!(meta.account_id.as_deref(), Some("800000000022"));
+    assert_eq!(meta.account_id.as_deref(), Some("111122223333"));
     assert_eq!(meta.default_branch.as_deref(), Some("main"));
     assert_eq!(
         meta.description.as_deref(),
@@ -208,7 +208,7 @@ async fn create_branch_and_update_default_branch_send_the_names() {
 fn pr_body(rules: Value) -> String {
     json!({"pullRequest": {
         "pullRequestId": "7", "title": "t", "revisionId": "rev-abc", "pullRequestStatus": "OPEN",
-        "authorArn": "arn:aws:sts::800000000022:assumed-role/hamh-live-repo-gateway/x",
+        "authorArn": "arn:aws:sts::111122223333:assumed-role/hamh-live-repo-gateway/x",
         "pullRequestTargets": [{"repositoryName": REPO, "sourceReference": format!("refs/heads/harness/{RUN}"),
             "destinationReference": "refs/heads/main", "sourceCommit": "s".repeat(40), "destinationCommit": "d".repeat(40)}],
         "approvalRules": rules
@@ -575,7 +575,7 @@ async fn the_remote_is_the_https_endpoint_with_a_credential_signed_from_the_role
 fn s3blobs(r: &StaticReplayClient) -> S3Blobs {
     S3Blobs {
         client: client!(aws_sdk_s3, r),
-        bucket: "hamh-live-harness-800000000022".into(),
+        bucket: "hamh-live-harness-111122223333".into(),
     }
 }
 
@@ -667,7 +667,7 @@ async fn get_to_file_writes_the_body_and_a_missing_key_is_none() {
 /// `s3:ListBucket`. Every other S3 failure stays `Unavailable` and is retried.
 #[tokio::test]
 async fn an_s3_access_denied_is_its_own_error_type_and_other_s3_failures_stay_unavailable() {
-    let denied = "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><Message>User: arn:aws:sts::700000000011:assumed-role/hamh-drill-bundle-validator/x is not authorized to perform: s3:GetObject on resource: arn:aws:s3:::hamh-drill-harness-700000000011/runs/R/input/repo.bundle because no identity-based policy allows the s3:GetObject action</Message><RequestId>R</RequestId></Error>";
+    let denied = "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><Message>User: arn:aws:sts::444455556666:assumed-role/hamh-drill-bundle-validator/x is not authorized to perform: s3:GetObject on resource: arn:aws:s3:::hamh-drill-harness-444455556666/runs/R/input/repo.bundle because no identity-based policy allows the s3:GetObject action</Message><RequestId>R</RequestId></Error>";
     let internal = "<?xml version=\"1.0\"?><Error><Code>InternalError</Code><Message>We encountered an internal error. Please try again.</Message></Error>";
     let t = scratch();
     let f = t.path().join("b.bundle");
@@ -775,7 +775,7 @@ fn bodies(r: &StaticReplayClient) -> Vec<Value> {
 async fn the_allowlist_read_is_a_consistent_get_of_the_target_key() {
     let item = json!({"Item": {
         "PK": {"S": format!("REPOALLOW#cc:{E2E_REGION}:{REPO}")}, "SK": {"S": "META"},
-        "target": {"S": format!("cc:{REPO}")}, "addedBy": {"S": "arn:aws:sts::800000000022:assumed-role/Admin/testuser"},
+        "target": {"S": format!("cc:{REPO}")}, "addedBy": {"S": "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser"},
         "addedAt": {"S": "2026-09-25T20:00:00Z"}
     }})
     .to_string();
@@ -808,7 +808,7 @@ async fn the_harness_allowlist_entry_is_a_conditional_put_and_an_existing_item_i
     const NEW: &str = "hamh-e2e-ntier-web-20261001";
     let stored = json!({"Item": {
         "PK": {"S": format!("REPOALLOW#cc:{E2E_REGION}:{NEW}")}, "SK": {"S": "META"},
-        "target": {"S": format!("cc:{NEW}")}, "addedBy": {"S": "arn:aws:sts::800000000022:assumed-role/Admin/testuser"},
+        "target": {"S": format!("cc:{NEW}")}, "addedBy": {"S": "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser"},
         "addedAt": {"S": "2026-09-25T20:00:00Z"}
     }})
     .to_string();
@@ -827,7 +827,7 @@ async fn the_harness_allowlist_entry_is_a_conditional_put_and_an_existing_item_i
     assert_eq!(existing.target.to_string(), format!("cc:{NEW}"));
     assert_eq!(
         existing.added_by,
-        "arn:aws:sts::800000000022:assumed-role/Admin/testuser"
+        "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser"
     );
     let b = bodies(&r);
     assert_eq!(b[0]["ConditionExpression"], "attribute_not_exists(PK)");
@@ -859,7 +859,7 @@ fn art() -> ArtifactItem {
         run_id: RUN.into(),
         artifact_id: "zip-0123456789abcdef0123".into(),
         kind: ArtifactKind::Zip,
-        s3_uri: format!("s3://hamh-live-harness-800000000022/runs/{RUN}/deliverable/x.zip"),
+        s3_uri: format!("s3://hamh-live-harness-111122223333/runs/{RUN}/deliverable/x.zip"),
         sha256: "ab".repeat(32),
         size_bytes: 1234,
     }
@@ -872,7 +872,7 @@ async fn the_artifact_item_is_a_conditional_put_and_a_retry_of_the_same_item_suc
     let stored = json!({"Item": {
         "PK": {"S": format!("RUN#{RUN}")}, "SK": {"S": "ART#zip-0123456789abcdef0123"}, "runId": {"S": RUN},
         "artifactId": {"S": "zip-0123456789abcdef0123"}, "kind": {"S": "zip"},
-        "s3Uri": {"S": format!("s3://hamh-live-harness-800000000022/runs/{RUN}/deliverable/x.zip")},
+        "s3Uri": {"S": format!("s3://hamh-live-harness-111122223333/runs/{RUN}/deliverable/x.zip")},
         "sha256": {"S": "ab".repeat(32)}, "sizeBytes": {"N": "1234"}
     }})
     .to_string();
@@ -992,7 +992,7 @@ fn merged_pr_body(merge_metadata: Value) -> String {
 #[tokio::test]
 async fn get_pull_request_reads_the_repository_the_branches_the_merge_base_and_the_merge_state() {
     // PullRequestTarget (API reference): repositoryName, sourceReference, destinationReference, mergeBase, mergeMetadata.isMerged.
-    let metadata = json!({"isMerged": true, "mergedBy": "arn:aws:iam::800000000022:user/x", "mergeOption": "SQUASH_MERGE", "mergeCommitId": "m".repeat(40)});
+    let metadata = json!({"isMerged": true, "mergedBy": "arn:aws:iam::111122223333:user/x", "mergeOption": "SQUASH_MERGE", "mergeCommitId": "m".repeat(40)});
     let r = replay(vec![
         (200, J11, &merged_pr_body(metadata)),
         (200, J11, &merged_pr_body(json!({"isMerged": false}))),

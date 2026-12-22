@@ -20,8 +20,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use support::{Bucket, NoExecution, Tables};
 
-const ME: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
-const YOU: &str = "arn:aws:sts::800000000022:assumed-role/Admin/someone";
+const ME: &str = "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser";
+const YOU: &str = "arn:aws:sts::111122223333:assumed-role/Admin/someone";
 
 fn now() -> u64 {
     SystemTime::now()
@@ -78,7 +78,7 @@ fn deps<'a>(t: &'a Tables, b: &'a Bucket) -> Deps<&'a Tables, &'a Bucket, NoExec
         store: t,
         blobs: b,
         execution: NoExecution,
-        account: "800000000022".into(),
+        account: "111122223333".into(),
         operators: vec![],
         controllers: vec![],
         repo_names: Default::default(),
@@ -221,7 +221,7 @@ async fn another_principals_phrase_never_matches_and_its_partition_is_never_read
     // A caller with no items has an empty partition.
     let r = search(
         &t,
-        "arn:aws:sts::800000000022:assumed-role/Admin/nobody",
+        "arn:aws:sts::111122223333:assumed-role/Admin/nobody",
         &[("q", "bluebird")],
     )
     .await;

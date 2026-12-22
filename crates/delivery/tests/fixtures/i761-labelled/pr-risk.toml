@@ -1,0 +1,47 @@
+# The fixture risk policy of the labelled set: the repository policy the cases of labels.toml are scored under. It is test data, read by
+# crates/delivery/tests/i761_labelled_changes.rs, and no example a repository is given. Its hard-stop lists guard the contracts and the locked
+# invariants of the root AGENTS.md that the labelling rule of labels.toml names; no glob names the file of a single case.
+report = "on"
+
+# Generated artifacts, which the diff size, the blast radius and the novelty floors leave out (a hard-stop glob still matches them).
+generated = [
+  "schemas/**", # the contract artifacts that harness-protocol's schema generator writes again from the wire types
+  "crates/*/tests/snapshots/**", # insta snapshots that a test run writes
+  "Cargo.lock", # the workspace lockfile that cargo writes
+  "**/pnpm-lock.yaml", # lockfiles that pnpm writes
+  "**/package-lock.json", # lockfiles that npm writes
+  "engine/policy/image-key.pin", # the worker image key that the image-key guard writes
+  "lifecycle/pack.lock.json", # the hash lock of the lifecycle pack that its lock tool writes
+]
+
+# The labelling rule calls a docs-only and a test-only change agent-ready: a document or a test file raises no hard stop of the two lists.
+exempt = ["docs", "tests"]
+
+[dispositions]
+agent-draft = 6
+human-led = 11
+
+[hard-stops]
+paths = [
+  "schemas/**", # the contract artifacts (JSON Schema, OpenAPI) of harness-protocol
+  "crates/harness-protocol/Cargo.toml", # the protocol version: PROTOCOL_VERSION is the crate version
+  "crates/harness-protocol/src/envelope.rs", # SCHEMA_VERSION of the event envelope
+  "infra/lib/stacks/**", # the policy statements, endpoint policies and egress firewall of the stage stacks
+  "infra/setup-runner-policy.json", # the IAM policy of the setup runner role
+  "infra/setup-runner.yaml", # the runner template that holds the same statements
+  "crates/agentd/src/creds*.rs", # the credential_process helper and its socket (invariant 2)
+  "crates/worker-api/src/creds.rs", # the re-mint of the per-session STS credentials (invariant 2)
+  "crates/pkgproxy/src/**", # the package proxy that holds the registry token away from the engine (invariant 2)
+  "engine/lock.toml", # the engine binaries pinned by hash (invariant 3)
+  "engine/cline/lock.toml", # the pinned Cline fork series (invariant 3)
+  "engine/cline/patches/**", # the patches of the pinned series (invariant 3)
+  "engine/sources/*.toml", # the pinned upstream sources of every engine and plugin (invariant 3)
+  "engine/plugins/lock.json", # the pinned goal plugin (invariant 3)
+  "engine/profiles/*.toml", # the engine profiles: the binary hash and the hardened environment (invariant 3)
+  ".ham/policy/**", # the risk policy file and its locator
+]
+patterns = [
+  '"?Effect"?\s*:\s*"(Allow|Deny)"', # an IAM policy statement, wherever it is added
+  'credential_process', # how an engine gets its session credentials (invariant 2)
+  'AWS_EC2_METADATA_DISABLED', # the switch that keeps the instance credentials away from an engine (invariant 2)
+]

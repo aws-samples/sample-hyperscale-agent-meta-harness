@@ -70,6 +70,7 @@ import subprocess  # nosec B404: tests start the scripts under test and git with
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -96,7 +97,7 @@ ACCT_B2_PROFILE, ACCT_TWO_PROFILE = PROFILE_OF[ACCOUNT], PROFILE_OF[ACCT_TWO]
 OWNER_OF = {t.account: aws_target.owner_of(t) for t in aws_target.load(sf.ACCOUNTS)}
 CLINE_SHA = "d" * 64
 # The series pin of the test repository (engine/cline/lock.toml): the values of the real lock; the fake fork build writes them into its metadata.
-SERIES_TREE = "ab6fa72d7368e247c1ba0d6e59e96384fd347cab"
+SERIES_TREE = "950c21263d4b1363e56b41d8e216e76662aef593"
 UPSTREAM_COMMIT = "1a5c3f84e0933268a9dba14a55a6383a6578414d"
 TOOLCHAIN = {
     "bun_version": "1.4.2",
@@ -106,6 +107,9 @@ TOOLCHAIN = {
 }
 CLINE_LOCK = ('schema = "1"\n\n[upstream]\nurl = "https://github.com/cline/cline.git"\ntag = "cli-v3.0.71"\ncommit = "%s"\n\n[series]\ntree = "%s"\n\n[toolchain]\n'
               % (UPSTREAM_COMMIT, SERIES_TREE) + "".join('%s = "%s"\n' % kv for kv in TOOLCHAIN.items()))
+# The [[patches]] of the real series lock, so that the fake fork build counts the series of the tree it builds (issue 1335: its patch_count).
+CLINE_LOCK += "".join('\n[[patches]]\nfile = "%s"\nsha256 = "%s"\n' % (p["file"], p["sha256"])
+                      for p in tomllib.loads((REPO / "engine" / "cline" / "lock.toml").read_text(encoding="utf-8"))["patches"])
 # The pointer key of a source-built fork: the series tree and the first 12 hex of the SHA-256 of the sorted toolchain lines.
 TOOLCHAIN_DIGEST = hashlib.sha256("\n".join("%s=%s" % kv for kv in sorted(TOOLCHAIN.items())).encode()).hexdigest()[:12]
 POINTER_KEY = f"engine/cline/by-tree/{SERIES_TREE}-{TOOLCHAIN_DIGEST}.json"
@@ -127,6 +131,15 @@ def has(name):
     return os.path.exists(os.path.join(st, name))
 def read(name):
     return open(os.path.join(st, name)).read()
+def load_store(name):
+    # Issue 1480: a file of the parameter store (ssm.json, ssm-meta.json) read once and whole; a missing file is {}. Its writers replace it whole under the
+    # guard (ssm_edit, ssm_meta_edit), so this read sees one whole version of it.
+    try:
+        with open(os.path.join(st, name)) as f:
+            text = f.read()
+    except FileNotFoundError:
+        return {}
+    return json.loads(text)
 def out(obj):
     print(json.dumps(obj)); sys.exit(0)
 def fail(msg, rc=254):
@@ -334,7 +347,7 @@ if (svc, op) == ("dynamodb", "get-item"):
             stage = arg("--table-name")[len("hamh-"):-len("-harness")]
             agents = json.loads(read("agents.json")) if has("agents.json") else {}
             slug = "worker-python-instances" if agents.get(run) == "instances" else "worker-python"
-            params = json.load(open(os.path.join(st, "ssm.json"))) if has("ssm.json") else {}
+            params = load_store("ssm.json")
             protocol = params.get(f"/hamh/{stage}/{slug}-protocol/v{version.group(1)}")
             if protocol:
                 item["imageProtocol"] = {"S": protocol}
@@ -376,20 +389,48 @@ if (svc, op) == ("bedrock-agentcore-control", "get-agent-runtime"):
              ({} if os.environ["FAKE_RUNTIME_SIZE"] == "none" else {"resourceConfigurations": [{"minimumMemoryInMiB": int(os.environ["FAKE_RUNTIME_SIZE"])}]})
              if os.environ.get("FAKE_RUNTIME_SIZE") else ({"resourceConfigurations": state["resourceConfigurations"]} if state.get("resourceConfigurations") else {}))),
          **({"environmentVariables": env} if env else {})})
+GUARD = {"file": None, "depth": 0}
+def guard_take():
+    # The guard of the parameter store (ssm-guard.lock, fcntl LOCK_EX), taken once by this process however deep the helpers nest: a second flock of the
+    # same file on another descriptor of one process would wait for itself.
+    import fcntl
+    if GUARD["depth"] == 0:
+        GUARD["file"] = open(os.path.join(st, "ssm-guard.lock"), "w")
+        fcntl.flock(GUARD["file"], fcntl.LOCK_EX)
+    GUARD["depth"] += 1
+def guard_give():
+    GUARD["depth"] -= 1
+    if GUARD["depth"] == 0:
+        GUARD["file"].close()
+        GUARD["file"] = None
+def replace_whole(name, d):
+    # A file of the parameter store written to a temporary file and moved over the old one, so a reader sees the old file or the new one, never half of one.
+    p = os.path.join(st, name)
+    tmp = "%s.%d.tmp" % (p, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, p)
+def ssm_meta_edit(change):
+    # Issue 1480: the one writer of ssm-meta.json (the Version and the LastModifiedDate SSM keeps for each parameter), under the guard of ssm_edit and
+    # replaced whole, as ssm_edit writes ssm.json. `change` edits the metadata in place.
+    guard_take()
+    try:
+        meta = load_store("ssm-meta.json")
+        change(meta)
+        replace_whole("ssm-meta.json", meta)
+    finally:
+        guard_give()
 def ssm_edit(change):
     # One change of the parameter store at a time, and the file is replaced whole, so a reader never sees half of it: the deploy renews its lock from a
     # thread while it writes its records, and the service changes a parameter in one step. `change` edits the store or returns an error text.
-    import fcntl
-    p = os.path.join(st, "ssm.json")
-    with open(os.path.join(st, "ssm-guard.lock"), "w") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
-        d = json.load(open(p)) if os.path.exists(p) else {}
+    guard_take()
+    try:
+        d = load_store("ssm.json")
         err = change(d)
         if err is None:
-            tmp = "%s.%d.tmp" % (p, os.getpid())
-            with open(tmp, "w") as f:
-                json.dump(d, f)
-            os.replace(tmp, p)
+            replace_whole("ssm.json", d)
+    finally:
+        guard_give()
     if err is not None: fail(err)
     sys.exit(0)
 if (svc, op) == ("ssm", "put-parameter"):
@@ -402,18 +443,16 @@ if (svc, op) == ("ssm", "put-parameter"):
                     "set the overwrite option in the request to true.")
         d[arg("--name")] = arg("--value")
         # Issue 1329, part c: the Version and the LastModifiedDate SSM keeps for each parameter (ssm-meta.json; a parameter it does not know is version 1, written now)
-        meta = json.load(open(os.path.join(st, "ssm-meta.json"))) if has("ssm-meta.json") else {}
-        prev = meta.get(arg("--name"), {}).get("version", 1 if arg("--name") in d else 0) if "--overwrite" in args else 0
-        meta[arg("--name")] = {"version": prev + 1, "at": time.time() + float(os.environ.get("FAKE_SSM_CLOCK_SKEW_S", "0"))}
-        json.dump(meta, open(os.path.join(st, "ssm-meta.json"), "w"))
+        def stamp(meta):
+            prev = meta.get(arg("--name"), {}).get("version", 1 if arg("--name") in d else 0) if "--overwrite" in args else 0
+            meta[arg("--name")] = {"version": prev + 1, "at": time.time() + float(os.environ.get("FAKE_SSM_CLOCK_SKEW_S", "0"))}
+        ssm_meta_edit(stamp)
     ssm_edit(put)
 if (svc, op) == ("ssm", "delete-parameter"):
     def delete(d):
         if arg("--name") not in d: return "An error occurred (ParameterNotFound) when calling the DeleteParameter operation: "
         d.pop(arg("--name"))
-        meta = json.load(open(os.path.join(st, "ssm-meta.json"))) if has("ssm-meta.json") else {}
-        meta.pop(arg("--name"), None)
-        json.dump(meta, open(os.path.join(st, "ssm-meta.json"), "w"))
+        ssm_meta_edit(lambda meta: meta.pop(arg("--name"), None))
     ssm_edit(delete)
 if (svc, op) == ("ssm", "get-parameter") and arg("--name") == "/cdk-bootstrap/hnb659fds/version":
     # The account's CDK bootstrap: FAKE_BOOTSTRAP_VERSION (default 32; `none`: never bootstrapped), or the
@@ -422,10 +461,15 @@ if (svc, op) == ("ssm", "get-parameter") and arg("--name") == "/cdk-bootstrap/hn
     if v == "none": fail("An error occurred (ParameterNotFound) when calling the GetParameter operation")
     out({"Parameter": {"Name": arg("--name"), "Value": v}})
 if (svc, op) == ("ssm", "get-parameter"):
-    p = os.path.join(st, "ssm.json")
-    d = json.load(open(p)) if os.path.exists(p) else {}
+    # The review of issue 1480: both files are read under a shared lock of the guard, so the Value and the Version of one answer come from one put, as in SSM
+    # (a put replaces ssm-meta.json before ssm.json under the exclusive lock).
+    import fcntl
+    with open(os.path.join(st, "ssm-guard.lock"), "w") as guard:
+        fcntl.flock(guard, fcntl.LOCK_SH)
+        d = load_store("ssm.json")
+        meta_of = load_store("ssm-meta.json")
     if arg("--name") not in d: fail("An error occurred (ParameterNotFound) when calling the GetParameter operation")
-    meta = (json.load(open(os.path.join(st, "ssm-meta.json"))) if has("ssm-meta.json") else {}).get(arg("--name")) or {"version": 1, "at": time.time()}
+    meta = meta_of.get(arg("--name")) or {"version": 1, "at": time.time()}
     # The CLI prints LastModifiedDate as ISO 8601, or as Unix seconds with `cli_timestamp_format = wire` (FAKE_CLI_TIMESTAMP=wire)
     at = meta["at"] if os.environ.get("FAKE_CLI_TIMESTAMP") == "wire" else time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(meta["at"])) + ".123000+00:00"
     out({"Parameter": {"Name": arg("--name"), "Value": d[arg("--name")], "Version": meta["version"], "LastModifiedDate": at}})
@@ -832,13 +876,13 @@ if spec == "images/codebuild/cline-fork-arm64.yml":
     bad = os.environ.get("FAKE_FORK_BAD", "")
     tc = lock["toolchain"]
     meta = {"schema": "1", "mode": "build", "upstream": {"url": lock["upstream"]["url"], "tag": lock["upstream"]["tag"], "commit": lock["upstream"]["commit"]},
-            "series": {"tree": lock["series"]["tree"], "patch_count": 19}, "telemetry": "off", "target": "linux-arm64",
+            "series": {"tree": lock["series"]["tree"], "patch_count": len(lock["patches"])}, "telemetry": "off", "target": "linux-arm64",
             "toolchain": {"bun_version": tc["bun_version"], "bun_zip": "bun-linux-aarch64.zip", "bun_zip_sha256": tc["bun_linux_aarch64_zip_sha256"],
                           "build_image": tc["build_image"], "build_command": "bun install --frozen-lockfile && cd apps/cli && bun script/build.ts --single"},
             "binary": {"file": "cline", "size_bytes": len(content), "sha256": bin_sha, "elf_machine": "aarch64", "version": "3.0.71", "expected_version": "3.0.71"},
             "gate": {"ran": True}}
     record = {"kind": "cline-fork-build", "result": "pass", "measurements": {"telemetry": "off", "leaks": 0, "binarySha256": bin_sha,
-              "seriesTree": lock["series"]["tree"], "lastLine": "FORK-BUILD PASS series=19 tree=%s bin=%s telemetry=off leaks=0" % (lock["series"]["tree"][:12], bin_sha[:12])}}
+              "seriesTree": lock["series"]["tree"], "lastLine": "FORK-BUILD PASS series=%d tree=%s bin=%s telemetry=off leaks=0" % (len(lock["patches"]), lock["series"]["tree"][:12], bin_sha[:12])}}
     smoke = {"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"name": "cline", "version": "3.0.71"}}}
     out_id = bid
     if bad == "tree": meta["series"]["tree"] = "0" * 40
@@ -2651,6 +2695,33 @@ class DeployCase(unittest.TestCase):
         image = [json.loads(p.read_text()) for p in self.records.glob("*-image-build-*.json") if '"worker' in p.read_text()][0]
         self.assertEqual(image["measurements"]["clineSha256"], built)
 
+    def test_i1335pfix_the_fake_fork_build_counts_the_patches_of_the_series_lock(self) -> None:
+        # Issue 1335 (review of D1335pin): the fake build's metadata said patch_count 19 while its FORK-BUILD line said series=20. Both follow the
+        # [[patches]] of the series lock (engine/cline/lock.toml of this repository, whose patches the test repository's lock carries).
+        proc = self.fork("build")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        count = len(tomllib.loads((REPO / "engine" / "cline" / "lock.toml").read_text(encoding="utf-8"))["patches"])
+        out = f"builds/out/cline-fork/{git(self.root, 'rev-parse', 'HEAD').strip()}/"
+        meta = json.loads(self.s3_object(self.stage_uri(out + "build-metadata.json")).read_text())
+        record = json.loads(self.s3_object(self.stage_uri(out + "build-record.json")).read_text())
+        self.assertEqual(meta["series"]["patch_count"], count, "build-metadata.json series.patch_count")
+        self.assertTrue(record["measurements"]["lastLine"].startswith(f"FORK-BUILD PASS series={count} "), record["measurements"]["lastLine"])
+
+    def test_i1335pfix_the_fake_fork_build_follows_a_patch_added_to_the_lock(self) -> None:
+        # Issue 1335 (review of D1335pin): a new patch adds a [[patches]] entry to the series lock (engine/cline/AGENTS.md, "Add a patch"); the fake
+        # build's metadata and its FORK-BUILD line then both name the new count, never a number written into the fake.
+        lock = self.root / "engine" / "cline" / "lock.toml"
+        count = len(tomllib.loads(lock.read_text(encoding="utf-8"))["patches"]) + 1
+        lock.write_text(lock.read_text(encoding="utf-8") + '\n[[patches]]\nfile = "%04d-a-new-patch.patch"\nsha256 = "%s"\n' % (count, "e" * 64), encoding="utf-8")
+        git(self.root, "commit", "-q", "-am", "a new patch")
+        proc = self.fork("build")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        out = f"builds/out/cline-fork/{git(self.root, 'rev-parse', 'HEAD').strip()}/"
+        meta = json.loads(self.s3_object(self.stage_uri(out + "build-metadata.json")).read_text())
+        record = json.loads(self.s3_object(self.stage_uri(out + "build-record.json")).read_text())
+        self.assertEqual(meta["series"]["patch_count"], count, "build-metadata.json series.patch_count")
+        self.assertTrue(record["measurements"]["lastLine"].startswith(f"FORK-BUILD PASS series={count} "), record["measurements"]["lastLine"])
+
     def test_a_build_with_nothing_to_copy_and_no_object_builds_in_auto_and_says_why(self) -> None:
         for acct in (ACCOUNT, ACCT_TWO):
             self.s3_object(self.stage_uri(f"engine/cline/{CLINE_SHA}/cline", acct)).unlink()
@@ -2796,7 +2867,7 @@ class DeployCase(unittest.TestCase):
         self.assertIn('printf \'%s\\n\' "$CODEBUILD_BUILD_ID" > "$OUT/build-id.txt"', spec)
         self.assertIn('cp "$OUT"/*-cline-fork-build-arm64-*.json "$OUT/build-record.json"', spec)
         lines = [ln.strip() for ln in spec.splitlines()]
-        pass_check = next(i for i, ln in enumerate(lines) if "FORK-BUILD PASS series=19" in ln)
+        pass_check = next(i for i, ln in enumerate(lines) if "FORK-BUILD PASS series=20" in ln)
         self.assertLess(pass_check, next(i for i, ln in enumerate(lines) if "build-id.txt" in ln), "the files are written after the build passed")
         self.assertLess(next(i for i, ln in enumerate(lines) if "build-record.json" in ln), next(i for i, ln in enumerate(lines) if ln.startswith("finally:")))
 

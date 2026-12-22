@@ -52,6 +52,7 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("run.provider_sharing", "on", "true".into()),
         ("default_backend", "default", "default".into()),
         ("customer_content", "on", "true".into()),
+        ("aws_env_credentials", "first", "first".into()),
         ("ui.copy_limit_kib", "256", "256".into()),
         ("run.max_interrupts", "20", "20".into()),
         ("run.max_questions", "0", "0".into()),
@@ -111,6 +112,7 @@ fn non_defaults() -> Vec<(&'static str, &'static str, String)> {
         ("ui.new_run_layout", "form", "form".into()),
         ("api_endpoint_lookup_wait_seconds", "30", "30".into()),
         ("tags.meaning_search", "off", "false".into()),
+        ("ui.failed_output_lines", "3", "3".into()),
     ]
 }
 
@@ -126,8 +128,8 @@ fn all_set() -> Config {
 fn unset_of_each_new_key_leaves_the_other_sixteen_alone() {
     let full = all_set();
     // `run.copy_every_seconds` is not in the list: it cannot be set beside `run.copy_every_minutes` (tests/b823_copy_seconds_key.rs).
-    assert_eq!(non_defaults().len(), 83);
-    assert_eq!(KEYS.len(), 84);
+    assert_eq!(non_defaults().len(), 85);
+    assert_eq!(KEYS.len(), 86);
     for (key, _, printed) in non_defaults() {
         assert_eq!(
             get_key(&full, key).unwrap().as_deref(),

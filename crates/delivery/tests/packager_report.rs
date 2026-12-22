@@ -386,6 +386,41 @@ fn a_stopped_command_chosen_from_the_manifest_gets_both_notes() {
     assert_eq!(banned_claim_word(&md), None, "{md}");
 }
 
+/// Issue 1473: the step agentd writes for a guessed whole-workspace `cargo test` it lists as not run without starting it.
+fn i1473_left_out_guess() -> TestStep {
+    let reason = "no test command is named and this guess builds every member; name one in .ham/test-command or with --test-command";
+    let mut s = TestStep::not_run(
+        TestStepRole::Test,
+        TestCommandSource::Detected,
+        "cargo test",
+        reason,
+        None,
+    );
+    s.output_tail = format!("NOT RUN: {reason}\nPLAN NOTE: cargo workspace, 2 members");
+    s
+}
+
+#[test]
+fn i1473_evidence_of_the_left_out_guess_says_not_run_and_that_it_was_not_started() {
+    let md = md_with(Some(summary_of(
+        TestReportStatus::Ran,
+        vec![i1473_left_out_guess()],
+        None,
+    )));
+    assert!(
+        md.contains("NOT RUN: `cargo test` (no test command is named and this guess builds every member; name one in .ham/test-command or with --test-command)."),
+        "{md}"
+    );
+    assert!(
+        md.contains("The repository names no test command, so the harness chose `cargo test` from the manifest (Cargo.toml). It would run the tests of the whole workspace, 2 members, but it was not started. A `.ham/test-command` file in the repository names a narrower command."),
+        "{md}"
+    );
+    assert!(!md.contains("It runs the tests"), "{md}");
+    assert!(!md.contains("PLAN NOTE"), "{md}");
+    assert_eq!(md.matches("chose `cargo test`").count(), 1, "{md}");
+    assert_eq!(banned_claim_word(&md), None, "{md}");
+}
+
 #[test]
 fn a_command_the_repository_named_gets_no_note_about_its_choice() {
     let mut named = chosen_from_manifest(Some(101));

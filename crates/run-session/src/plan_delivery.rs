@@ -400,7 +400,7 @@ fn cancel_no_copy_reason(at: Option<&str>) -> String {
 /// Whether a session of the run ran in slices 1 to `upto`: a Turn item that says it was invoked, or an end record of the slice
 /// (`<k>-end.json`) that holds the session's own record that it ran, a heartbeat (`lastHeartbeatAt`) or the worker's notice of its end
 /// (`endedAt`). `invokedAt` is written only after the invoke was accepted, so a session that ran unrecorded leaves only the end record.
-/// Every slice is read, not only the last one's (root invariant 1). Issues 1420, 1464 and 864 set these rules.
+/// Every slice is read, not only the last one's (root invariant 1).
 async fn any_session_invoked<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run_id: &str,
@@ -983,7 +983,8 @@ async fn test_report_summary<B: Blobs>(
     .then(|| report.reason.clone().unwrap_or_default());
     let summary = report.summary();
     report.summary = Some(summary.clone());
-    let Ok(body) = serde_json::to_vec_pretty(&report) else {
+    // Issue 1488: the copy is never over the bound `ham pull` reads from the zip.
+    let Some((summary, body)) = encode_copy(report, summary) else {
         return (None, None);
     };
     let key = s3::evidence_test_report_key(run_id);
@@ -1001,6 +1002,33 @@ async fn test_report_summary<B: Blobs>(
         Ok(_) => (Some(summary), skipped),
         Err(e) => (None, Some(report_fault(run_id, "save-copy", &e, NOTE_COPY))),
     }
+}
+
+/// The bytes of the checked copy of the report (issue 1488), with its summary set, and that summary: pretty JSON when the bytes are within
+/// [`MAX_REPORT_BYTES`], else compact JSON, measured again; when the compact bytes are still over the bound (the summary added bytes after
+/// [`TestReport::bounded`]), the report is bounded again, its summary set again, and encoded once more. The bytes written are the bytes
+/// measured, so the copy in the zip is never over the 16 MiB that `ham pull` reads. `None` when even those are over the bound.
+fn encode_copy(
+    report: TestReport,
+    summary: TestReportSummary,
+) -> Option<(TestReportSummary, Vec<u8>)> {
+    if let Ok(pretty) = serde_json::to_vec_pretty(&report)
+        && pretty.len() <= MAX_REPORT_BYTES
+    {
+        return Some((summary, pretty));
+    }
+    if let Ok(compact) = serde_json::to_vec(&report)
+        && compact.len() <= MAX_REPORT_BYTES
+    {
+        return Some((summary, compact));
+    }
+    let mut again = report.bounded();
+    let summary = again.summary();
+    again.summary = Some(summary.clone());
+    serde_json::to_vec(&again)
+        .ok()
+        .filter(|b| b.len() <= MAX_REPORT_BYTES)
+        .map(|b| (summary, b))
 }
 
 /// What the snapshot bundle of a session says of itself.

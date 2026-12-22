@@ -174,7 +174,7 @@ async fn b632_start_session_reads_the_exact_shape_the_gateway_serializes() {
             }),
         }),
         read_repos: Vec::new(),
-        fetch_branches: Vec::new(),
+        fetch_branch_count: 0,
     };
     let wire = serde_json::to_value(&out).unwrap();
     assert_eq!(

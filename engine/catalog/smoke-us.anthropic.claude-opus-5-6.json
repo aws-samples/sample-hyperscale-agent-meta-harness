@@ -1,0 +1,96 @@
+{
+ "model": "Claude Opus 5.6",
+ "vendor": "Anthropic",
+ "bedrockBaseModelId": "anthropic.claude-opus-5-6",
+ "profileId": "us.anthropic.claude-opus-5-6",
+ "alsoVerified": [
+  "global.anthropic.claude-opus-5-6"
+ ],
+ "protocol": "converse",
+ "regions": {
+  "us-east-1": "pass"
+ },
+ "requiresProviderSharing": true,
+ "date": "2026-12-21",
+ "window": "20:28-20:29 UTC",
+ "probe": "the S6 smoke probe probes/smoke.py (--only anthropic.claude-opus-5-6 --all-candidates) run on the two inference profiles in us-east-1; every check is the probe's own",
+ "limits": {
+  "contextTokens": 999855,
+  "contextTokensDoc": "1M",
+  "contextTokensMeasured": 999855,
+  "contextTokensMeasuredAt": "2026-12-21T20:42:30Z",
+  "contextTokensMeasuredHow": "Converse calls of plain repeated text on both routes: the largest input that was accepted, counted as inputTokens + cacheReadInputTokens + cacheWriteInputTokens of the call's usage, with maxTokens 64 and with maxTokens 128,000",
+  "inputRefusedFromTokens": 999874,
+  "inputRefusal": "ValidationException: The model returned the following errors: The provided request is not valid",
+  "maxOutputTokens": 128000,
+  "maxOutputTokensSource": "Converse ValidationException ceiling probe (maxTokens 10,000,000), both routes"
+ },
+ "results": {
+  "converseTool": "pass",
+  "converseStream": "pass",
+  "toolRoundTrip": "pass",
+  "parallelTools": "pass",
+  "integerArgAbove2e31": "pass",
+  "cachePointSystemAndMessages": "pass",
+  "routes": {
+   "us.anthropic.claude-opus-5-6": {
+    "result": "pass",
+    "protocol": "converse",
+    "toolStreaming": true,
+    "ttftMs": {
+     "converse-tool": 4138,
+     "converse-stream-tool": 877,
+     "parallel-tools": 1876,
+     "integer-arg": 1586,
+     "cache-point": 996
+    },
+    "outputTokens": {
+     "converse-tool": 53,
+     "converse-stream-tool": 53,
+     "parallel-tools": 145,
+     "integer-arg": 97
+    },
+    "cacheUsage": {
+     "cacheReadInputTokens": 0,
+     "cacheWriteInputTokens": 2703
+    },
+    "attempts": 1,
+    "smokedAt": "2026-12-21T20:28:56Z"
+   },
+   "global.anthropic.claude-opus-5-6": {
+    "result": "pass",
+    "protocol": "converse",
+    "toolStreaming": true,
+    "ttftMs": {
+     "converse-tool": 1568,
+     "converse-stream-tool": 1333,
+     "parallel-tools": 2693,
+     "integer-arg": 2410,
+     "cache-point": 1404
+    },
+    "outputTokens": {
+     "converse-tool": 53,
+     "converse-stream-tool": 53,
+     "parallel-tools": 145,
+     "integer-arg": 97
+    },
+    "cacheUsage": {
+     "cacheReadInputTokens": 2703,
+     "cacheWriteInputTokens": 0
+    },
+    "attempts": 1,
+    "smokedAt": "2026-12-21T20:29:07Z"
+   }
+  },
+  "retriedChecks": [],
+  "retentionRefused": [],
+  "throttles": 0
+ },
+ "notes": [
+  "The account's Bedrock data retention mode during the calls, as read before them: aws_review (read 2026-12-21T20:3xZ; last changed 2026-12-21T20:12:56Z).",
+  "contextTokens 999,855 is the largest input Bedrock accepted on both routes, with maxTokens 64 and with maxTokens 128,000 alike (the output limit is not counted against the window); an input of 999,874 tokens was refused with the request-not-valid text above.",
+  "The output ceiling of 128,000 tokens was measured on both routes.",
+  "The cache check is the probe's own: one Converse call with a cache point after a system text; the us. route wrote the cache tokens and the global. route, called seconds later, read them.",
+  "The catalog row's reasoning table is engine/catalog/reasoning-levels.json (cells for model opus-5.6)."
+ ]
+}

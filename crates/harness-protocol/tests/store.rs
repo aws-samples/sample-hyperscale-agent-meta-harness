@@ -44,7 +44,7 @@ fn harness_events_use_shard_zero_and_agent_events_hash_into_32() {
 
 #[test]
 fn idempotency_claims_are_keyed_by_caller_and_key_and_stay_out_of_gsi1() {
-    let owner = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
+    let owner = "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser";
     assert_eq!(
         keys::idempotency_pk(owner, "k-1"),
         format!("IDEM#{owner}#k-1")
@@ -95,7 +95,7 @@ fn a_run_item_names_the_deployment_it_ran_on_and_older_items_still_read() {
     use harness_protocol::store::RunItem;
     // deployment-keyed evidence resolves through the run's META item.
     let v = serde_json::json!({
-        "runId": "r1", "ownerPrincipalArn": "arn:aws:sts::800000000022:assumed-role/Admin/x",
+        "runId": "r1", "ownerPrincipalArn": "arn:aws:sts::111122223333:assumed-role/Admin/x",
         "promptSha256": "p", "target": {"mode": "repo", "repo": "cc:hamh-e2e-python-calc"},
         "status": "active", "phase": "planning", "enginePolicyVersion": 1,
         "createdAt": "2026-09-26T00:00:00Z", "version": 1,

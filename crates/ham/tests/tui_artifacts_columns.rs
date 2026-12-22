@@ -64,7 +64,7 @@ fn artifact(id: &str, kind: ArtifactKind, sha12: char, name: &str, size: u64) ->
     ArtifactView {
         artifact_id: id.into(),
         kind,
-        s3_uri: format!("s3://hamh-live-harness-800000000022/runs/{RUN}/deliverable/{name}"),
+        s3_uri: format!("s3://hamh-live-harness-111122223333/runs/{RUN}/deliverable/{name}"),
         sha256: sha12.to_string().repeat(64),
         size_bytes: size,
     }

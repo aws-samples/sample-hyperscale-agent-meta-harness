@@ -7,9 +7,11 @@
 //! clone as `refs/remotes/origin/<branch>` before the engine starts. Nothing of these refs is delivered except what the engine merges into its
 //! own branch.
 //!
-//! [`check_fetch_branches`] is the one check of `ham`, control-api (400 `invalid-fetch-branches`), the repo-gateway and agentd: at most
-//! [`MAX_FETCH_BRANCHES`], each a branch by the rule of `--read` ([`read_branch`]) other than `HEAD` and a branch inside the folder `HEAD` (the clone's
-//! `origin/HEAD` names the base branch), each branch once, compared as its full ref, and no branch beside a branch inside its folder (git cannot hold both refs).
+//! [`check_fetch_branches`] is the one check of `ham`, control-api (400 `invalid-fetch-branches`), the repo-gateway and agentd: each a branch by
+//! the rule of `--read` ([`read_branch`]) other than `HEAD` and a branch inside the folder `HEAD` (the clone's `origin/HEAD` names the base
+//! branch), each branch once, compared as its full ref, and no branch beside a branch inside its folder (git cannot hold both refs). The list
+//! has no count of its own (issue 1479): the start request's size ([`crate::direct::MAX_REQUEST_BYTES`]) bounds it, and
+//! [`MAX_FETCH_BRANCHES`] is the most names a request within that size can hold.
 //! [`check_fetch_target`] adds the target: only a run of an existing repository has a repository to fetch from.
 //!
 //! [`check_fetch_run`] adds the run's base branch (issue 1217) and is the check those callers make: the session's clone already holds the base
@@ -20,16 +22,21 @@
 
 use crate::direct::read_branch;
 use crate::target::RunTarget;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt;
 
-/// The most branches one run fetches.
-pub const MAX_FETCH_BRANCHES: usize = 8;
+/// The shortest element of `fetchBranches` in the start request's JSON, in bytes: quote, one character, quote, comma.
+pub const MIN_FETCH_BRANCH_JSON_BYTES: usize = 4;
+
+/// The most branches one run fetches: the list has no count of its own, and no start request within
+/// [`crate::direct::MAX_REQUEST_BYTES`] can hold more names than this (each takes at least [`MIN_FETCH_BRANCH_JSON_BYTES`]); issue 1479.
+pub const MAX_FETCH_BRANCHES: usize =
+    crate::direct::MAX_REQUEST_BYTES / MIN_FETCH_BRANCH_JSON_BYTES;
 
 /// Why [`check_fetch_branches`] or [`check_fetch_target`] refused a list. The text names the branch as the user wrote it and the rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FetchBranchError {
-    /// More than [`MAX_FETCH_BRANCHES`] branches; the number given.
+    /// More than [`MAX_FETCH_BRANCHES`] branches, more than a start request within its size can hold; the number given.
     TooMany(usize),
     /// A name that is no branch name.
     BadBranch(String),
@@ -55,7 +62,9 @@ impl fmt::Display for FetchBranchError {
         match self {
             Self::TooMany(n) => write!(
                 f,
-                "--fetch-branch is given {n} times; a run fetches at most {MAX_FETCH_BRANCHES} branches"
+                "--fetch-branch is given {n} times; a start request of at most {} bytes holds at most {} branches",
+                crate::direct_request::group(crate::direct::MAX_REQUEST_BYTES),
+                crate::direct_request::group(MAX_FETCH_BRANCHES)
             ),
             Self::BadBranch(b) => write!(f, "--fetch-branch {b}: {b:?} is not a branch name"),
             Self::Twice(b) => write!(
@@ -91,13 +100,16 @@ impl fmt::Display for FetchBranchError {
 impl std::error::Error for FetchBranchError {}
 
 /// The one check of `fetchBranches`: the count first, then each name in the order of the list; the first one that breaks a rule is named.
+/// A branch that nests with earlier ones is named beside the first of them in the list. Each name costs the number of its folders, never
+/// the length of the list (issue 1479: a list may hold as many names as the start request can carry).
 pub fn check_fetch_branches(branches: &[String]) -> Result<(), FetchBranchError> {
     if branches.len() > MAX_FETCH_BRANCHES {
         return Err(FetchBranchError::TooMany(branches.len()));
     }
-    let mut seen = BTreeSet::new();
-    let mut taken: Vec<(String, &String)> = Vec::with_capacity(branches.len());
-    for b in branches {
+    // Each full ref so far, with its place in the list; and each folder of a ref so far, with the first place of a ref inside it.
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut inside: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, b) in branches.iter().enumerate() {
         let Some(full) = read_branch(b) else {
             return Err(FetchBranchError::BadBranch(b.clone()));
         };
@@ -108,13 +120,28 @@ pub fn check_fetch_branches(branches: &[String]) -> Result<(), FetchBranchError>
         if full.starts_with("refs/heads/HEAD/") {
             return Err(FetchBranchError::InsideHead(b.clone()));
         }
-        if !seen.insert(full.clone()) {
+        if seen.contains_key(&full) {
             return Err(FetchBranchError::Twice(b.clone()));
         }
-        if let Some((_, other)) = taken.iter().find(|(t, _)| nests(&full, t)) {
-            return Err(FetchBranchError::Nested((*other).clone(), b.clone()));
+        // The folders of this ref (`refs/heads/a` and `refs/heads/a/b` of `refs/heads/a/b/c`): an earlier ref that is one of them holds this
+        // one inside its folder, and an earlier ref inside this one's folder was recorded under it.
+        let folders: Vec<&str> = full
+            .char_indices()
+            .filter(|&(at, c)| c == '/' && at > "refs/heads".len())
+            .map(|(at, _)| &full[..at])
+            .collect();
+        let first = folders
+            .iter()
+            .filter_map(|f| seen.get(*f))
+            .chain(inside.get(&full))
+            .min();
+        if let Some(&at) = first {
+            return Err(FetchBranchError::Nested(branches[at].clone(), b.clone()));
         }
-        taken.push((full, b));
+        for f in folders {
+            inside.entry(f.to_string()).or_insert(i);
+        }
+        seen.insert(full, i);
     }
     Ok(())
 }

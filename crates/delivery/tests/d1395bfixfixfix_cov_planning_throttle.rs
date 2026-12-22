@@ -165,8 +165,9 @@ fn throttled_text(r: Result<serde_json::Value, DeliveryError>) -> String {
 #[tokio::test]
 async fn d1395bfixfixfix_cov_a_throttled_fetch_of_a_fetch_branch_answers_throttled_naming_the_repository()
  {
-    // The base fetch serves; the fetch of `feature` into `refs/hamh/fetch/0` is throttled on every try (stage_branches).
-    let w = world("refs/hamh/fetch/");
+    // The base fetch serves; the fetch of `feature` into `refs/hamh/fetch/0` is throttled on every try (stage_branches). Issue 1479: that
+    // fetch takes its refspecs on standard input, so the git in front finds it by its `--stdin`, which no other fetch of the stage passes.
+    let w = world("--stdin");
     let text = throttled_text(w.gw.handle(stage(&["feature"], vec![])).await);
     assert!(
         text.starts_with(&format!("CodeCommit git fetch of {FIXTURE}: ")),

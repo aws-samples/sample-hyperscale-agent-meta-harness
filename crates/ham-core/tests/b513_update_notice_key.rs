@@ -22,11 +22,11 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 
 #[test]
 fn b513_the_switch_is_a_row_of_the_registry() {
-    assert_eq!(Key::ALL.len(), 84);
-    assert_eq!(ROWS.len(), 84);
-    assert_eq!(KEYS.len(), 84);
-    assert_eq!(Key::ALL[50], Key::UiUpdateNotice);
-    assert_eq!(KEYS[50], ("ui.update_notice", "ui.update_notice"));
+    assert_eq!(Key::ALL.len(), 86);
+    assert_eq!(ROWS.len(), 86);
+    assert_eq!(KEYS.len(), 86);
+    assert_eq!(Key::ALL[51], Key::UiUpdateNotice);
+    assert_eq!(KEYS[51], ("ui.update_notice", "ui.update_notice"));
     assert_eq!(Key::lookup("ui.update_notice"), Some(Key::UiUpdateNotice));
 
     let row = Key::UiUpdateNotice.row();
@@ -70,11 +70,11 @@ fn b513_the_switch_is_a_row_of_the_registry() {
 
     // The line `ham config docs` prints for it, which the guide holds between its two markers. The engine row follows the client rows:
     // after it come the rows up to the same ticket, the watch session (issue 1304), the approved model list (issue 1281), the
-    // workflow files (issue 1319), the silence limit (issue 1355), the check hold (issue 1354), the preview engines, the two risk gate settings, the keyboard flags, the command window, the test account the no-progress watch (issue 1350) the DOX starter, the lookup wait (issue 1459) and the search by meaning, then the two
+    // workflow files (issue 1319), the silence limit (issue 1355), the check hold (issue 1354), the preview engines, the two risk gate settings, the keyboard flags, the command window, the test account the no-progress watch (issue 1350) the DOX starter, the lookup wait (issue 1459), the search by meaning and the failed output lines (issue 1475), then the two
     // engine rows.
     let table = reference_markdown();
     assert_eq!(
-        table.lines().rev().nth(35).unwrap(),
+        table.lines().rev().nth(36).unwrap(),
         "| `ui.update_notice` | true or false | on | none | `HAMH_NO_UPDATE_NOTICE` (forces off) | now |"
     );
 }

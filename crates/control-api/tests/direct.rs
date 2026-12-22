@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-const ME: &str = "arn:aws:sts::700000000011:assumed-role/Admin/testuser";
-const BUCKET: &str = "hamh-direct-harness-700000000011";
+const ME: &str = "arn:aws:sts::444455556666:assumed-role/Admin/exampleuser";
+const BUCKET: &str = "hamh-direct-harness-444455556666";
 const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 
 fn hex(b: &[u8]) -> String {
@@ -204,8 +204,8 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         store: f,
         blobs: f,
         execution: f,
-        account: "700000000011".into(),
-        operators: vec!["arn:aws:sts::700000000011:assumed-role/Admin/*".into()],
+        account: "444455556666".into(),
+        operators: vec!["arn:aws:sts::444455556666:assumed-role/Admin/*".into()],
         controllers: vec![],
         repo_names: Default::default(),
         default_model: None,
@@ -463,7 +463,7 @@ async fn an_unknown_model_is_422_before_anything_is_written() {
 
 #[tokio::test]
 async fn the_listed_models_are_all_accepted() {
-    // Claude Fable 5.2 is accepted with the request member `providerSharing: true`; the others need nothing.
+    // Claude Fable 5.2 and Claude Opus 5.6 (issue 1490) are accepted with the request member `providerSharing: true`; the others need nothing.
     for m in builtin().models().iter().filter(|m| m.selectable()) {
         let f = Fake::direct();
         let mut b = body();
@@ -912,9 +912,9 @@ async fn the_model_list_names_the_default_and_marks_what_can_be_chosen() {
     assert_eq!(status, 200, "{v}");
     let list: ham_core::models::ModelList = serde_json::from_value(v.clone()).unwrap();
     assert_eq!(list.default, MODEL, "the default is Claude Sonnet 5.5");
-    // The eight Cline rows (Claude Fable 5.2 among them), then one row for each model with an OpenCode record (seven), then the two Codex rows
-    // (issue 1332).
-    assert_eq!(list.models.len(), 17);
+    // The nine Cline rows (Claude Fable 5.2 and Claude Opus 5.6 among them), then one row for each model with an OpenCode record (eight), then the
+    // two Codex rows (issue 1332).
+    assert_eq!(list.models.len(), 19);
     // One row is marked default for each engine that has rows: the default engine's (no `engine` member), OpenCode's and Codex's.
     let marked: Vec<(&str, bool)> = list
         .models
@@ -936,7 +936,7 @@ async fn the_model_list_names_the_default_and_marks_what_can_be_chosen() {
     assert!(sonnet.selectable);
     // The list is exactly the built-in file: the Cline rows as ever, then the OpenCode rows, then the Codex rows.
     assert_eq!(list, ham_core::models::builtin_catalog().list());
-    assert_eq!(list.models[..8], builtin().list().models[..]);
+    assert_eq!(list.models[..9], builtin().list().models[..]);
     // JSON keys are camelCase for the TUI and scripts.
     assert_eq!(
         v["models"][0]["contextTokens"],
@@ -1327,6 +1327,7 @@ async fn b776_a_prompt_that_would_make_the_reply_too_large_leaves_the_stored_hea
 // ---- provider data sharing ----------------------------------------------------------------------------------------------------
 
 const FABLE: &str = "global.anthropic.claude-fable-5-2";
+const OPUS_56: &str = "us.anthropic.claude-opus-5-6";
 
 #[tokio::test]
 async fn b803_a_model_that_needs_sharing_is_started_only_with_the_member() {
@@ -1401,14 +1402,21 @@ async fn b803_the_model_list_marks_the_row_that_needs_sharing() {
     assert_eq!(out.status, 200, "{}", out.body);
     let v: Value = serde_json::from_str(&out.body).unwrap();
     let rows = v["models"].as_array().unwrap();
-    let fable = rows.iter().find(|m| m["id"] == FABLE).unwrap();
-    assert_eq!(fable["requiresProviderSharing"], json!(true), "{fable}");
-    assert_eq!(
-        fable["selectable"],
-        json!(true),
-        "the row has its live record: {fable}"
-    );
-    for row in rows.iter().filter(|m| m["id"] != FABLE) {
+    // Claude Fable 5.2 and, since issue 1490, Claude Opus 5.6 need provider data sharing; no other row carries the mark.
+    let sharing = [FABLE, OPUS_56];
+    for id in sharing {
+        let row = rows.iter().find(|m| m["id"] == id).unwrap();
+        assert_eq!(row["requiresProviderSharing"], json!(true), "{row}");
+        assert_eq!(
+            row["selectable"],
+            json!(true),
+            "the row has its live record: {row}"
+        );
+    }
+    for row in rows
+        .iter()
+        .filter(|m| !sharing.iter().any(|id| m["id"] == *id))
+    {
         assert!(row.get("requiresProviderSharing").is_none(), "{row}");
     }
 }

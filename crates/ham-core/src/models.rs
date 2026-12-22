@@ -90,8 +90,10 @@ pub const SAME_VENDOR_ROUTES_MAX: usize = 4;
 /// for a run on the other, in every engine's list. A pair names the two rows by their ids and covers their other profiles. A pair
 /// leaves this list when its switch has been measured in both directions and passed. The fifth pair is the two rows on the Mantle Responses
 /// route (issue 1332): no conversation has been moved between GPT-6.2 Sol and GPT-6.2 Astra on that route, so a run on one of them gets no
-/// failover route.
-const UNMEASURED_SWITCH_PAIRS: [(&str, &str); 5] = [
+/// failover route. The sixth pair is GLM 5.3 and Claude Opus 5.6 (issue 1490): the switch record of the Opus 5.6 rows moved a conversation along
+/// every pair with the new model, through the pinned default engine, and for this pair it could not, in either direction: when the record was
+/// made GLM 5.3 answered no call (every call was throttled).
+const UNMEASURED_SWITCH_PAIRS: [(&str, &str); 6] = [
     ("us.zai.glm-5.3", "us.openai.gpt-6.2-sol"),
     ("us.zai.glm-5.3", "us.openai.gpt-6.2-astra"),
     ("global.anthropic.claude-fable-5-2", "us.openai.gpt-6.2-sol"),
@@ -103,6 +105,7 @@ const UNMEASURED_SWITCH_PAIRS: [(&str, &str); 5] = [
         "aws-mantle/openai.gpt-6.2-sol",
         "aws-mantle/openai.gpt-6.2-astra",
     ),
+    ("us.zai.glm-5.3", "us.anthropic.claude-opus-5-6"),
 ];
 
 /// Whether the switch between the rows `a` and `b` is one of [`UNMEASURED_SWITCH_PAIRS`], in either direction.

@@ -121,7 +121,7 @@ fn run_aborted_is_a_harness_event_that_changes_goal_status() {
 
 fn run_json() -> serde_json::Value {
     json!({
-        "runId": RUN, "ownerPrincipalArn": "arn:aws:sts::800000000022:assumed-role/Admin/testuser",
+        "runId": RUN, "ownerPrincipalArn": "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser",
         "promptSha256": "cd".repeat(32), "target": {"mode": "s3-only"}, "status": "cleared",
         "phase": "green", "enginePolicyVersion": 1, "createdAt": "2026-09-29T19:26:27Z",
         "version": 2
@@ -143,7 +143,7 @@ fn the_run_item_and_the_run_summary_carry_why_the_run_ended() {
     let s: RunSummary = serde_json::from_value(json!({
         "runId": RUN, "status": "cleared", "phase": "green", "target": {"mode": "s3-only"},
         "createdAt": "2026-09-29T19:26:27Z",
-        "ownerPrincipalArn": "arn:aws:sts::800000000022:assumed-role/Admin/testuser",
+        "ownerPrincipalArn": "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser",
         "aborted": serde_json::to_value(live_payload()).unwrap(),
     }))
     .unwrap();

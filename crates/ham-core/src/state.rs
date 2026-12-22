@@ -329,6 +329,9 @@ pub struct RunView {
     /// sentence`), cleaned like every API string. No event carries it: the screens set it from the run's detail when they read one
     /// ([`RunView::with_status_reason`]); `None` until then.
     pub status_reason: Option<String>,
+    /// Issue 1466: what the run waits for while the stage holds it, from the run's summary (`startWhen`, `updateWaitSince`). No event
+    /// carries it: `ham watch` sets it from the run's detail ([`RunView::with_held`]); `None` until then and for every run that is not held.
+    pub held: Option<crate::held::HeldView>,
     pub pr_url: Option<String>,
     pub zip: Option<ZipLink>,
     pub agents: BTreeMap<String, AgentLine>,
@@ -650,6 +653,26 @@ impl RunView {
             .map(crate::sanitize::sanitize_line)
             .map(|r| r.trim().to_string())
             .filter(|r| !r.is_empty());
+        self
+    }
+
+    /// Issue 1470: the view with the count of files the run's summary says `ham` uploaded (`RunSummary.uploads`). A known count wins over the
+    /// worker's words: `Some(n)` marks the goal-loop card as a run started with uploads when `n > 0`, and `None` (a run without uploads,
+    /// or an older service) leaves the card as the events built it. Whether the card can be resumed does not change.
+    pub fn with_uploads(mut self, uploads: Option<u32>) -> Self {
+        if let (Some(n), Some(card)) = (uploads, self.goal_brake.as_mut()) {
+            card.uploaded = n > 0;
+        }
+        self
+    }
+
+    /// Issue 1466: the view with the hold of `summary` ([`crate::held::HeldView::of`]): set only while the stage holds the run, its members
+    /// name what it waits for, and the view's own events do not say that the run ended (its status is `active` or not known yet), so a view
+    /// whose events say `blocked`, `cleared` or `complete` never shows a hold, also from an earlier read. Every other summary takes the hold
+    /// off.
+    pub fn with_held(mut self, summary: &harness_protocol::api::v1::RunSummary) -> Self {
+        let waits = !self.has_ended();
+        self.held = crate::held::HeldView::of(summary).filter(|_| waits);
         self
     }
 
@@ -1181,6 +1204,7 @@ impl RunState {
             status: None,
             phase: None,
             status_reason: None,
+            held: None,
             pr_url: None,
             zip: None,
             agents: BTreeMap::new(),

@@ -24,6 +24,13 @@ const CODES: [(&str, &str); 10] = [
     ("aws-mantle/openai.gpt-6.2-astra", "L-5A84392F"),
 ];
 
+/// The models for which Service Quotas lists no tokens-per-minute quota, with the reason: their rows carry no code, on every engine, so the stage
+/// reads nothing for them. A code is never made up.
+const NO_SERVICE_QUOTA: [(&str, &str); 1] = [(
+    "us.anthropic.claude-opus-5-6",
+    "issue 1490: Service Quotas held no tokens-per-minute quota for Claude Opus 5.6 when its rows were added (read 2026-12-21)",
+)];
+
 fn doc() -> Value {
     serde_json::from_str(MODELS_JSON).unwrap()
 }
@@ -50,12 +57,28 @@ fn i1212_every_selectable_row_names_the_tpm_quota_code_of_its_route() {
     let v = doc();
     let rows = v["models"].as_array().unwrap();
     let mut seen = 0;
+    let mut no_quota_rows = 0;
     for row in rows {
         let id = row["id"].as_str().unwrap();
         let selectable = row
             .get("smokeRecordId")
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty());
+        if let Some((_, why)) = NO_SERVICE_QUOTA.iter().find(|(m, _)| *m == id) {
+            assert!(
+                row.get("tpmQuotaCode").is_none(),
+                "row {id} (engine {:?}) names a code, but {why}",
+                row.get("engine")
+            );
+            for alt in row["alternateRoutes"].as_array().into_iter().flatten() {
+                assert!(
+                    alt.get("tpmQuotaCode").is_none(),
+                    "an alternate route carries no code: {alt}"
+                );
+            }
+            no_quota_rows += 1;
+            continue;
+        }
         let Some((_, want)) = CODES.iter().find(|(m, _)| *m == id) else {
             panic!(
                 "row {id} is not one of the models whose code the issue names: add its code with a ListServiceQuotas read"
@@ -81,6 +104,25 @@ fn i1212_every_selectable_row_names_the_tpm_quota_code_of_its_route() {
         seen >= CODES.len(),
         "every model of the issue has a selectable row: {seen}"
     );
+    // Claude Opus 5.6 has a row on Cline and on OpenCode, and neither names a code.
+    assert_eq!(
+        no_quota_rows, 2,
+        "the rows of the models with no Service Quotas entry"
+    );
+    for (id, _) in NO_SERVICE_QUOTA {
+        assert!(
+            !CODES.iter().any(|(m, _)| *m == id),
+            "{id} is in both lists"
+        );
+        for engine in builtin_catalog().engines() {
+            if let Some(m) = builtin_catalog()
+                .for_engine(engine)
+                .and_then(|l| l.models().iter().find(|m| m.id == id))
+            {
+                assert_eq!(m.tpm_quota_code, None, "{id} on {engine}");
+            }
+        }
+    }
     // The shipped document still parses with the member, for both entry points.
     builtin_catalog();
     Catalog::parse(MODELS_JSON).unwrap();

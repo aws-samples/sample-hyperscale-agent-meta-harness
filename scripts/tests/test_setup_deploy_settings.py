@@ -77,6 +77,8 @@ CONTRACT_ROWS = {
     "HAMH_VPC_CIDR": ("yes", "fixed"),
     "HAMH_LOG_RETENTION_DAYS": ("yes", "decrease"),
     "HAMH_PR_CHECK_MINUTES": ("yes", "free"), "HAMH_PR_CHECK_COMPUTE": ("yes", "free"),
+    # Issue 1471: the seconds one pull request check may pause between tries of a busy source fetch.
+    "HAMH_PR_CHECK_THROTTLE_WAIT_S": ("yes", "free"),
     "HAMH_AGENTCORE_STORAGE_ACCOUNTS": ("yes", "remove"), "HAMH_PROVIDER_SILENCE_S": ("yes", "free"), "HAMH_SLICE_DEADLINE_S": ("no", "free"),
     # The test switch of the storage notice, the second setting a stage does not keep.
     "HAMH_TEST_STORAGE_REFUSAL": ("no", "free"),
@@ -227,6 +229,9 @@ if short == "orchestration":
 if short == "delivery":
     res["PrCheck"] = {"Type": "AWS::CodeBuild::Project", "Properties": {"Name": "hamh-direct-prcheck", "TimeoutInMinutes": num("HAMH_PR_CHECK_MINUTES", 60),
                       "Environment": {"Type": "ARM_CONTAINER", "ComputeType": "BUILD_GENERAL1_" + word("HAMH_PR_CHECK_COMPUTE", "small").upper()}}}
+    # Issue 1471: the rule's one target, the machine, with the seconds of pauses as the number budgetS of its input template.
+    res["PrCheckRule"] = {"Type": "AWS::Events::Rule", "Properties": {"Name": "hamh-direct-prcheck", "Targets": [{"Id": "prcheck", "InputTransformer": {
+        "InputTemplate": '{"pr": {"repository": "<repo>"}, "tries": 0, "pausedS": 0, "budgetS": %d, "failure": null}' % num("HAMH_PR_CHECK_THROTTLE_WAIT_S", 480)}}]}}
     # Issue 1413: the pauses of a throttled push-pr call, only when the deploy gives a value other than 480.
     wait = num("HAMH_DELIVERY_THROTTLE_WAIT_S", 480)
     res["RepoGateway"] = {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "hamh-direct-repo-gateway", "Environment": {"Variables": (
@@ -247,9 +252,36 @@ if KEEP == "on" and short != "network":
 json.dump(body, open(path, "w"))
 '''
 
+# Issue 1483: the one way a wrapper of the fake aws changes its parameter store (AWS_WRAPPER here, OPEN_WRAPPER of test_deploy_b843_lock_open.py).
+# It follows `ssm_edit` of the fake aws in test_deploy.py: the guard ssm-guard.lock under flock LOCK_EX (the lock the fake's writers and get-parameter take;
+# a lockf or fcntl lock would not exclude them), ssm.json read once and whole, and a temporary file moved over it,
+# so a reader beside it (the deploy's lock keeper reads from a thread) sees the old store or the new one, never half of one.
+# The temporary file takes the mode of the store before it replaces it (mkstemp makes it 0600).
+# Its name does not start with ssm.json, which the state snapshots list.
+# The guard is released before store_edit returns, so a wrapper never holds it while it execs or runs the fake.
+GUARDED_STORE_EDIT = r'''import fcntl as _fcntl, json as _json, os as _os, tempfile as _tempfile
+def store_edit(st, change):
+    p = _os.path.join(st, "ssm.json")
+    with open(_os.path.join(st, "ssm-guard.lock"), "w") as guard:
+        _fcntl.flock(guard, _fcntl.LOCK_EX)
+        with open(p) as f:
+            d = _json.load(f)
+        change(d)
+        fd, tmp = _tempfile.mkstemp(dir=st, prefix=".store-edit-", suffix=".tmp")
+        try:
+            with _os.fdopen(fd, "w") as f:
+                _json.dump(d, f)
+            _os.chmod(tmp, _os.stat(p).st_mode & 0o7777)
+            _os.replace(tmp, p)
+            tmp = None
+        finally:
+            if tmp is not None:
+                _os.unlink(tmp)
+'''
+
 AWS_WRAPPER = r'''#!/usr/bin/env python3
 import json, os, sys, time
-args = sys.argv[1:]
+''' + GUARDED_STORE_EDIT + r'''args = sys.argv[1:]
 st = os.environ["FAKE_STATE"]
 open(os.path.join(st, "aws-order.log"), "a").write(json.dumps({"n": time.time_ns(), "args": args}) + "\n")
 def arg(name):
@@ -262,11 +294,7 @@ if args[:2] == ["ssm", "get-parameter"] and arg("--name") == os.environ.get("FAK
     sys.stderr.write("An error occurred (AccessDeniedException) when calling the GetParameter operation: not authorized to perform ssm:GetParameter\n"); sys.exit(254)
 if args[:2] == ["ssm", "put-parameter"] and arg("--name") == os.environ.get("FAKE_LOCK_REPLACED_AT_PUT"):
     # Another deploy replaces the deploy lock at this moment, as setup does with a lock it takes for abandoned: FAKE_LOCK_OTHER is that deploy's lock.
-    p = os.path.join(st, "ssm.json")
-    d = json.load(open(p))
-    d["/hamh/direct/deploy-lock"] = os.environ["FAKE_LOCK_OTHER"]
-    with open(p, "w") as f:
-        json.dump(d, f)
+    store_edit(st, lambda d: d.__setitem__("/hamh/direct/deploy-lock", os.environ["FAKE_LOCK_OTHER"]))
 os.execv(sys.executable, [sys.executable, os.environ["FAKE_AWS_REAL"], *args])
 '''
 
@@ -523,6 +551,7 @@ class CodeModel:
         self.workflow_words = ts_words(ts_const("DELIVERY_WORKFLOW_FILES_WORDS", cfg))
         self.throttle_wait = (0, ts_ints(ts_const("DELIVERY_TIMEOUT_S", cfg))[0] - 1)
         self.repair_words = ts_words(ts_const("SECRET_REPAIR_HISTORY_WORDS", cfg))
+        self.check_wait = (0, ts_ints(ts_const("MAX_PR_CHECK_THROTTLE_WAIT_S", cfg))[0])
         m = re.search(r"n < ([0-9_]+) \|\| n > ([0-9_]+)", cfg)
         self.slice = (ts_ints(m.group(1))[0], ts_ints(m.group(2))[0])
         m = re.search(r"count >= ([0-9]+) && count <= ([0-9]+)", cfg)
@@ -602,6 +631,9 @@ class CodeModel:
         if name == "HAMH_DELIVERY_THROTTLE_WAIT_S":
             # config.ts resolveStageSettings: a whole number of seconds with no leading zero, below the function's timeout; 0 is a value.
             return self.number(v, *self.throttle_wait, shape=r"0|[1-9][0-9]{0,9}")
+        if name == "HAMH_PR_CHECK_THROTTLE_WAIT_S":
+            # config.ts resolveStageSettings (issue 1471): a whole number of seconds with no leading zero, 0 to 28,800; 0 is a value.
+            return self.number(v, *self.check_wait, shape=r"0|[1-9][0-9]{0,9}")
         if name == "HAMH_SLICE_DEADLINE_S":
             return self.number(v, *self.slice, shape=r"[0-9]+")
         if name == "HAMH_TEST_STORAGE_REFUSAL":
@@ -685,6 +717,8 @@ class CodeModel:
             return bad + nums(*self.throttle_wait) + ["00", "0480", "480 ", "900", "901", "3600", "480s"]
         if name == "HAMH_SECRET_REPAIR_HISTORY":
             return bad + ["keep", "flatten", "KEEP", "Flatten", "kEeP", "kep", "flat", "flattened", "keep ", "on", "off", "squash"]
+        if name == "HAMH_PR_CHECK_THROTTLE_WAIT_S":
+            return bad + nums(*self.check_wait) + ["00", "0480", "480 ", "28801", "30000", "99999", "100000", "480s"]
         if name == "HAMH_SLICE_DEADLINE_S":
             return bad + nums(*self.slice) + ["0060", "000000300", "028800", "028801"]
         if name == "HAMH_TEST_STORAGE_REFUSAL":
@@ -815,6 +849,7 @@ class RegistryCase(unittest.TestCase):
             "HAMH_DELIVERY_THROTTLE_WAIT_S": ts_const("DEFAULT_DELIVERY_THROTTLE_WAIT_S", cfg),
             "HAMH_SECRET_REPAIR_HISTORY": ts_words(ts_const("DEFAULT_SECRET_REPAIR_HISTORY", cfg))[0],
             "HAMH_WORK_TREE_EFS": ts_words(ts_const("DEFAULT_WORK_TREE_EFS", cfg))[0],
+            "HAMH_PR_CHECK_THROTTLE_WAIT_S": ts_const("DEFAULT_PR_CHECK_THROTTLE_WAIT_S", cfg),
         }
         inst = re.search(r"instances: \{\s*instanceTypes: \[\.\.\.DEFAULT_INSTANCE_TYPES\], vcpus: [0-9]+, rootFreeGiB: ([0-9_]+), workspaceGiB: ([0-9_]+),[^}]*?"
                          r"maxLifetimeS: ([0-9_]+), idleInstanceTimeoutS: ([0-9_]+)", cfg)
@@ -1087,6 +1122,28 @@ class KeepCase(SettingsBase):
         back = self.ok(HAMH_PR_CHECK_MINUTES="default", HAMH_PR_CHECK_COMPUTE="default")
         self.assertEqual(self.settings(back)["HAMH_PR_CHECK_MINUTES"], {"value": "default", "source": "explicit", "old": "240", "new": "60", "class": "free"})
         self.assertTrue(all("HAMH_PR_CHECK_MINUTES" not in c and "HAMH_PR_CHECK_COMPUTE" not in c for c in self.cdk_calls(mark)))
+
+    def test_i1471_update_keeps_the_pr_check_throttle_wait_and_default_takes_it_back(self) -> None:
+        # Issue 1471: a value reaches the rule's input template as budgetS; an update without it keeps the stage's value, read from the record or,
+        # on a stage without one, from the rule's input template; `default` takes 480 back.
+        rule = lambda: self.resource("delivery", "PrCheckRule")["Properties"]["Targets"][0]["InputTransformer"]["InputTemplate"]  # noqa: E731
+        self.ok(HAMH_PR_CHECK_THROTTLE_WAIT_S="120")
+        self.assertIn('"budgetS": 120,', rule())
+        for with_record in (True, False):
+            with self.subTest(record=with_record):
+                if not with_record:
+                    self.drop_record()
+                mark = self.mark()
+                self.assert_kept(self.ok(), {"HAMH_PR_CHECK_THROTTLE_WAIT_S": "120"}, "kept" if with_record else "live", mark)
+                self.assertIn('"budgetS": 120,', rule())
+        mark = self.mark()
+        back = self.ok(HAMH_PR_CHECK_THROTTLE_WAIT_S="default")
+        self.assertEqual(self.settings(back)["HAMH_PR_CHECK_THROTTLE_WAIT_S"], {"value": "default", "source": "explicit", "old": "120", "new": "480", "class": "free"})
+        self.assertTrue(all("HAMH_PR_CHECK_THROTTLE_WAIT_S" not in c for c in self.cdk_calls(mark)))
+        self.assertIn('"budgetS": 480,', rule())
+        # 0 is a value: no build retry.
+        self.ok(HAMH_PR_CHECK_THROTTLE_WAIT_S="0")
+        self.assertIn('"budgetS": 0,', rule())
 
     def test_b812_update_keeps_the_agentcore_storage_accounts(self) -> None:
         pin = "us-west-2=123456789012+210987654321"

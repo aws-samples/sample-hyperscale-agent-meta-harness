@@ -211,6 +211,7 @@ impl Limits {
     pub fn engine_fault(&self, r: &Reading) -> DiskFull {
         DiskFull {
             engine_fault: true,
+            root_failing: false,
             ..self.build(r, None)
         }
     }
@@ -232,6 +233,8 @@ impl Limits {
             storage_refused: false,
             engine: String::new(),
             folders: Vec::new(),
+            root_failing: false,
+            root_errno: None,
         }
     }
 
@@ -273,12 +276,24 @@ pub struct DiskFull {
     /// Issue 1346: the folders that held the space when the stop was recorded ([`DiskProbe::folders`]). The caller sets it for a stop
     /// that names the disk; empty, the words are those of a stop before it.
     pub folders: Vec<FolderUse>,
+    /// Issue 1375: the root volume's own test write ([`DiskProbe::root_check`]) was refused with an I/O error (`EIO`, 5) or a
+    /// read-only file system (`EROFS`, 30). The caller sets it. Such a root volume takes no prompt whatever its free space shows: the
+    /// stop names the disk, its words are the read-only ones, and the run ends with what exists ([`Self::takes_no_prompt`]).
+    pub root_failing: bool,
+    /// Issue 1375: the errno of the root volume's refused test write, when the caller read one. Only a stop with [`Self::root_failing`]
+    /// names it in its words.
+    pub root_errno: Option<i32>,
 }
 
 impl DiskFull {
-    /// The numbers, a test write or the engine's text name the disk (and not only the engine's failure on every route).
+    /// The numbers, a test write or the engine's text name the disk (and not only the engine's failure on every route). Issue 1375: a
+    /// root volume whose test write met EIO or EROFS names it too.
     fn disk_cause(&self) -> bool {
-        self.root_short || self.workspace_short || self.unwritable || self.signal.is_some()
+        self.root_short
+            || self.workspace_short
+            || self.unwritable
+            || self.signal.is_some()
+            || self.root_failing
     }
 
     /// The engine failed everywhere and nothing names the disk. Issue 1346: such a stop names no folder, so the retry loop measures none.
@@ -287,24 +302,28 @@ impl DiskFull {
     }
 
     /// Both numbers were measured, neither is short, and either the engine's text says no space left or the worker's own write
-    /// to the session's storage was refused. The disk is then not full, and the words say what was seen: a refusal with room.
+    /// to the session's storage was refused. The disk is then not full, and the words say what was seen: a refusal with room. Issue
+    /// 1375: a root volume whose test write met EIO or EROFS is no refusal that can end by itself.
     pub fn no_space_with_room(&self) -> bool {
         self.root_free_mb.is_some()
             && self.workspace_used_mb.is_some()
             && !self.root_short
             && !self.workspace_short
+            && !self.root_failing
             && (self.signal == Some(Signal::NoSpace) || self.storage_refused)
     }
 
     /// Issue 1375: the stop takes no prompt, because the root volume has no room: it has 0 MiB free, or a test write failed while it is
-    /// below its low mark. The engine keeps its conversation and the prompt it is given on the root volume (the home folder, `/tmp`,
+    /// below its low mark, or its own test write met EIO or EROFS ([`Self::root_failing`], whatever its free space shows). The engine
+    /// keeps its conversation and the prompt it is given on the root volume (the home folder, `/tmp`,
     /// `/var/lib/agentd`), so with no room there a message can neither reach the engine nor make it free space on the checkout; a
     /// question would hold the run until its window ends. A refusal with room ([`Self::no_space_with_room`], which can end by itself)
     /// and the engine's failure alone are never such a stop, and neither is a read-only text or a refused write with root room.
     pub fn takes_no_prompt(&self) -> bool {
-        !self.no_space_with_room()
-            && !self.only_engine()
-            && (self.root_free_mb == Some(0) || (self.unwritable && self.root_short))
+        self.root_failing
+            || (!self.no_space_with_room()
+                && !self.only_engine()
+                && (self.root_free_mb == Some(0) || (self.unwritable && self.root_short)))
     }
 
     /// The engine's own text says no space left (the first of the two cases of a stop with room).
@@ -327,8 +346,12 @@ impl DiskFull {
         )
     }
 
-    /// The read-only words: the engine's text said so, or a test write failed and no text said full.
+    /// The read-only words: the engine's text said so, or a test write failed and no text said full. Issue 1375: a root volume whose
+    /// test write met EIO or EROFS reads so whatever the text said.
     fn read_only(&self) -> bool {
+        if self.root_failing {
+            return true;
+        }
         match self.signal {
             Some(Signal::ReadOnly) => true,
             Some(Signal::NoSpace) => false,
@@ -394,6 +417,8 @@ impl DiskFull {
     }
 
     /// `The engine's error says: read-only file system. A test write to a folder of the run failed. ` for what named the disk, else nothing.
+    /// Issue 1375: a root volume whose test write met EIO or EROFS says what that write met in place of the second sentence
+    /// (`ham's check found that the root volume refused a test write: Input/output error (os error 5). `).
     fn says(&self) -> String {
         // The cause of a stop with room says it already.
         if self.no_space_with_room() {
@@ -402,7 +427,12 @@ impl DiskFull {
         let mut out = self.signal.map_or_else(String::new, |signal| {
             format!("The engine's error says: {}. ", signal.word())
         });
-        if self.unwritable {
+        if self.root_failing {
+            out.push_str(&format!(
+                "ham's check found that {}. ",
+                root_refused_words(self.root_errno)
+            ));
+        } else if self.unwritable {
             out.push_str("A test write to a folder of the run failed. ");
         }
         out
@@ -585,6 +615,25 @@ pub fn held_words(folders: &[FolderUse]) -> String {
         })
         .collect();
     format!("In use: {}.", parts.join(", "))
+}
+
+/// Issue 1375: what a root volume whose own test write was refused met, for the words of the stop: `the root volume refused a test write:
+/// Input/output error (os error 5)`, the system's text of `errno`; without an errno, what the write met is not named.
+pub fn root_refused_words(errno: Option<i32>) -> String {
+    match errno {
+        Some(errno) => format!(
+            "the root volume refused a test write: {}",
+            std::io::Error::from_raw_os_error(errno)
+        ),
+        None => "the root volume refused a test write".to_string(),
+    }
+}
+
+/// Issue 1375: whether the errno of a refused root test write ([`RootCheck::errno`]) shows a root volume that takes no prompt: an I/O
+/// error of its device (`EIO`, 5) or a read-only file system (`EROFS`, 30, which a read-only remount answers). No space left and a
+/// refused permission are no such errno: the first has its own rule (the free space), the second is no fault of the volume.
+pub fn root_failing_errno(errno: Option<i32>) -> bool {
+    matches!(errno, Some(libc::EIO | libc::EROFS))
 }
 
 /// The title of the question a full disk raises.

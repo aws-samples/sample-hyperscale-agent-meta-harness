@@ -51,7 +51,7 @@ fn refused(r: Result<impl std::fmt::Debug, DeliveryError>) -> String {
 fn allow(t: &str) -> RepoAllowItem {
     RepoAllowItem {
         target: target(t),
-        added_by: format!("arn:aws:sts::{ACCOUNT}:assumed-role/Admin/testuser"),
+        added_by: format!("arn:aws:sts::{ACCOUNT}:assumed-role/Admin/exampleuser"),
         added_at: "2026-09-25T20:00:00Z".into(),
     }
 }
@@ -95,11 +95,11 @@ fn a_github_target_is_refused_because_app_mode_is_not_installed() {
 #[test]
 fn a_gitlab_target_is_refused_because_gitlab_delivery_is_not_supported() {
     let reason = refused(codecommit_name(&target(
-        "gl:testuser/hyperscale-agent-meta-harness-output",
+        "gl:exampleuser/hyperscale-agent-meta-harness-output",
     )));
     assert_eq!(
         reason,
-        "refused: gl:testuser/hyperscale-agent-meta-harness-output is a GitLab target, which is not supported; repo-gateway makes no GitLab call"
+        "refused: gl:exampleuser/hyperscale-agent-meta-harness-output is a GitLab target, which is not supported; repo-gateway makes no GitLab call"
     );
 }
 

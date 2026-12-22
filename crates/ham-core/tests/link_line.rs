@@ -188,6 +188,7 @@ fn the_plain_card_keeps_the_whole_url_and_names_the_push_command() {
         check: None,
         session: None,
         outside_prompts: None,
+        failed_output: Vec::new(),
     };
     let text = final_card(&delivered().view(), &card);
     let link: Vec<&str> = text.lines().filter(|l| l.starts_with("Link ")).collect();

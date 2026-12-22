@@ -1,7 +1,8 @@
 //! `POST /v1/direct/runs` with the `fetchBranches` member (issue 1193, protocol 1.80.0): branches of the run's own repository whose
 //! history the session's clone gets. The one check that `ham`, the repo-gateway and the worker also call refuses a list it cannot take with
-//! a 400 `invalid-fetch-branches` that names the branch and the rule, before anything is written: more than eight branches, a branch named
-//! twice, a name that is no branch name, and any branch beside an `--s3-only` or a `--new-repo` target. A good list is stored as sent (the
+//! a 400 `invalid-fetch-branches` that names the branch and the rule, before anything is written: a branch named twice, a name that is no
+//! branch name, and any branch beside an `--s3-only` or a `--new-repo` target. The list has no count of its own (issue 1479): nine branches are
+//! accepted, and a list longer than a start request can hold is refused by the request's size first. A good list is stored as sent (the
 //! repo-gateway asks the repository for each branch when it stages the run), and a request without the member is stored without it.
 #![allow(clippy::unwrap_used)]
 
@@ -63,11 +64,6 @@ async fn i1193_a_list_the_check_refuses_is_refused_and_nothing_is_written() {
     for (i, (target, branches, words)) in [
         (
             repo(),
-            nine(),
-            "--fetch-branch is given 9 times; a run fetches at most 8 branches".to_string(),
-        ),
-        (
-            repo(),
             json!(["feature", "main", "feature"]),
             "--fetch-branch names feature twice; a run fetches each branch once".to_string(),
         ),
@@ -98,6 +94,11 @@ async fn i1193_a_list_the_check_refuses_is_refused_and_nothing_is_written() {
         assert_eq!(v["message"].as_str().unwrap(), words, "{v}");
         untouched(&w);
     }
+    // Issue 1479: nine branches are no refusal.
+    let w = World::new();
+    w.allow(REPO);
+    let (status, v) = start(&w, "k-nine", &body(repo(), Some(nine()))).await;
+    assert_eq!(status, 201, "{v}");
 }
 
 #[tokio::test]

@@ -329,7 +329,7 @@ async fn json_mode_carries_input_and_sessions_only_when_the_run_has_them() {
 fn summary(extra: Value) -> harness_protocol::api::v1::RunSummary {
     let mut v = json!({"runId": "01M4ZHFBV5SDX7J92E6YRH4QTW", "status": "active", "phase": "planning",
         "target": {"mode": "s3-only"}, "createdAt": "2026-10-15T13:00:00Z",
-        "ownerPrincipalArn": "arn:aws:sts::800000000022:assumed-role/Admin/testuser"});
+        "ownerPrincipalArn": "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser"});
     for (k, x) in extra.as_object().cloned().unwrap_or_default() {
         v[k] = x;
     }

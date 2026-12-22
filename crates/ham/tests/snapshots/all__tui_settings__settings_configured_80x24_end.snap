@@ -3,7 +3,6 @@ source: crates/ham/tests/tui_settings.rs
 expression: "screen_text(&app, 80, 24)"
 ---
 ham · Settings · config.toml
-   Memory floor         1024 MiB                          default  next run
    Memory interval      100 ms                            default  next run
    Idle retries         1 retry                           default  next run
    Filter switch        on                                default  next run
@@ -21,6 +20,7 @@ ham · Settings · config.toml
    AWS profile          ham-test                          file     restart
    Default backend      none                              default  restart
    Customer content     no                                default  restart
+   AWS env credentials  when_no_profile                   default  restart
    Update source        https://github.com/aws-samples/…  default  now
    Address lookup wait  120 seconds                       default  restart
  ▶ Locked by the harness  credentials · provider · telemetry · +4 more

@@ -2,8 +2,8 @@
 //!
 //! One thing changed on the wire: the start request takes the member `fetchBranches`, a list of branch names (`main` or
 //! `refs/heads/main`). Empty (the default) is left out, so a request without it is byte for byte the request of 1.79.0.
-//! [`check_fetch_branches`] is the one check of `ham`, control-api, the repo-gateway and agentd: at most [`MAX_FETCH_BRANCHES`], each a
-//! branch by the rule of `--read` ([`read_branch`]), each once. [`check_fetch_target`] adds the target: only a run of an existing
+//! [`check_fetch_branches`] is the one check of `ham`, control-api, the repo-gateway and agentd: at most [`MAX_FETCH_BRANCHES`] (what a
+//! start request within its size can hold; issue 1479), each a branch by the rule of `--read` ([`read_branch`]), each once. [`check_fetch_target`] adds the target: only a run of an existing
 //! repository (`--repo cc:<name>`) has a repository to fetch from.
 
 #![allow(clippy::unwrap_used)]
@@ -73,8 +73,9 @@ fn i1193_the_member_goes_in_and_comes_out_as_a_list_of_branch_names() {
 }
 
 #[test]
-fn i1193_up_to_eight_branches_pass_the_check() {
-    assert_eq!(MAX_FETCH_BRANCHES, 8);
+fn i1193_a_list_within_the_request_bound_passes_the_check() {
+    // Issue 1479: the count is what a start request within its size can hold, no count of its own.
+    assert_eq!(MAX_FETCH_BRANCHES, 1_556_480);
     assert_eq!(check_fetch_branches(&[]), Ok(()));
     let eight: Vec<String> = (1..=8).map(|i| format!("feature/f{i}")).collect();
     assert_eq!(check_fetch_branches(&eight), Ok(()));
@@ -85,12 +86,14 @@ fn i1193_up_to_eight_branches_pass_the_check() {
 }
 
 #[test]
-fn i1193_a_ninth_branch_is_refused_with_words() {
+fn i1193_nine_branches_pass_and_a_list_past_the_bound_is_refused_with_words() {
+    // Issue 1479: nine branches pass; only a list longer than a start request can hold is refused for its count.
     let nine: Vec<String> = (1..=9).map(|i| format!("feature/f{i}")).collect();
-    let e = check_fetch_branches(&nine).unwrap_err();
+    assert_eq!(check_fetch_branches(&nine), Ok(()));
+    let e = check_fetch_branches(&vec!["a".to_string(); MAX_FETCH_BRANCHES + 1]).unwrap_err();
     assert_eq!(
         e.to_string(),
-        "--fetch-branch is given 9 times; a run fetches at most 8 branches"
+        "--fetch-branch is given 1556481 times; a start request of at most 6,225,920 bytes holds at most 1,556,480 branches"
     );
 }
 

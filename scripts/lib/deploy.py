@@ -211,6 +211,8 @@ record decides: the live value is read only to show a change and to ask for cons
   construct makes for itself, such as the one of the AwsCustomResource provider function, has a name made by an intrinsic function or none and keeps the
   construct's own days, so it is not read); two values among the stage's groups are ambiguous;
 - HAMH_PR_CHECK_MINUTES, HAMH_PR_CHECK_COMPUTE: the CodeBuild project hamh-<stage>-prcheck of the delivery template (TimeoutInMinutes, Environment.ComputeType);
+- HAMH_PR_CHECK_THROTTLE_WAIT_S: `budgetS` of the input template of the rule hamh-<stage>-prcheck in the delivery template (issue 1471; 480 when the rule's
+  target holds no such member, the rule of a stage deployed before it; none when the template has no such rule);
 - HAMH_RELEASE_LABEL_READ_MS: RELEASE_LABEL_READ_MS of the function hamh-<stage>-control-api in the control template;
 - HAMH_DELIVERY_WORKFLOW_FILES: HAMH_DELIVERY_WORKFLOW_FILES of the function hamh-<stage>-control-api in the control template (issue 1319; off when the function has
   no such variable, none when the template has no such function);
@@ -704,7 +706,7 @@ HELD_COST = {"replace": "replaces the machines of the Instances part", "decrease
              "remove": "removes what the setting holds now"}
 INSTANCES_SETTINGS = ("HAMH_INSTANCES_TYPES", "HAMH_INSTANCES_ROOT_FREE_GIB", "HAMH_INSTANCES_WORKSPACE_GIB", "HAMH_INSTANCES_LIFETIME_S", "HAMH_INSTANCES_IDLE_S")
 NUMBER_SETTINGS = (*INSTANCES_SETTINGS[1:], "HAMH_TAVILY_KEY_MAX_AGE_DAYS", "HAMH_LOG_RETENTION_DAYS", "HAMH_PR_CHECK_MINUTES", "HAMH_PROVIDER_SILENCE_S",
-                   "HAMH_SLICE_DEADLINE_S", "HAMH_RELEASE_LABEL_READ_MS", "HAMH_DELIVERY_THROTTLE_WAIT_S")
+                   "HAMH_SLICE_DEADLINE_S", "HAMH_RELEASE_LABEL_READ_MS", "HAMH_DELIVERY_THROTTLE_WAIT_S", "HAMH_PR_CHECK_THROTTLE_WAIT_S")
 LOWER_SETTINGS = ("HAMH_COMPUTE_INSTANCES", "HAMH_TOOLS_MODE", "HAMH_TAVILY_ALARMS", "HAMH_PR_CHECK_COMPUTE", "HAMH_UTILITY_MODEL", "HAMH_UTILITY_PURPOSES",
                   "HAMH_KEEP_TAG", "HAMH_STAGE_KIND", "HAMH_TEST_STORAGE_REFUSAL", "HAMH_DELIVERY_WORKFLOW_FILES", "HAMH_SECRET_REPAIR_HISTORY",
                   "HAMH_WORK_TREE_EFS")
@@ -3152,6 +3154,23 @@ class Deployer:
                 return None if minutes is None else self.scalar(minutes)
             compute = self.scalar((projects[0].get("Environment") or {}).get("ComputeType") or "")
             return compute.removeprefix("BUILD_GENERAL1_").lower() or None
+        if name == "HAMH_PR_CHECK_THROTTLE_WAIT_S":
+            # Issue 1471: the CDK app writes the seconds into the input template of the rule's one target as the number `budgetS`.
+            rules = [r for r in self.resources("delivery", "AWS::Events::Rule") if r.get("Name") == f"{p}-prcheck"]
+            if len(rules) > 1:
+                raise LiveUnknown(f"the delivery template holds {len(rules)} rules named {p}-prcheck")
+            if not rules:
+                return None
+            budgets = set()
+            for target in rules[0].get("Targets") or []:
+                text = ((target or {}).get("InputTransformer") or {}).get("InputTemplate")
+                if not isinstance(text, str):
+                    continue
+                m = re.search(r'"budgetS": *([0-9]+)', text)
+                budgets.add(m.group(1) if m else SETTING_DEFAULTS[name])
+            if len(budgets) > 1:
+                raise LiveUnknown(f"the targets of the rule {p}-prcheck name different budgets ({', '.join(sorted(budgets))})")
+            return next(iter(budgets), SETTING_DEFAULTS[name])
         if name == "HAMH_AGENTCORE_STORAGE_ACCOUNTS":
             conditions = [(stmt.get("Condition") or {}).get("StringEquals") or {} for ep in self.resources("network", "AWS::EC2::VPCEndpoint")
                           for stmt in ((ep.get("PolicyDocument") or {}).get("Statement") or []) if isinstance(stmt, dict) and stmt.get("Sid") == "AgentCoreSessionStorage"]

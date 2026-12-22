@@ -5,8 +5,9 @@
 //! each command (which command, how many, the time limit it was given) and one when the commands are over. They are ordinary agent events: they
 //! change no status and no outcome, are written urgently so the screen moves at once, and carry plain words about what the harness is doing, never
 //! about how the tests went. The command is a line of the repository's own files, so it passes the secret redaction the report applies to its
-//! reasons before it is cut.
+//! reasons before it is cut. The `ended` event comes after the report is stored and names what the store holds (issue 1488, [`ended_text`]).
 
+use super::store::Saved;
 use crate::events::EventRecorder;
 use harness_core::refusal::redact;
 use harness_protocol::direct::{MAX_REPORT_STEP_S, ReportProgress, TestReportStatus};
@@ -73,21 +74,47 @@ impl Progress {
         secs
     }
 
-    /// The commands are over, as `status` says.
-    pub fn ended(&self, status: TestReportStatus) {
-        let text = match status {
-            TestReportStatus::Ran => {
-                // Said before the delivery is decided, so it promises no zip: a run that ends blocked has none.
-                "The repository's test commands ended; the report is saved with the run and goes into the zip when one is delivered."
-            }
-            TestReportStatus::TimedOut => {
-                "The repository's test commands ended: a command timed out or the report's time ran out."
-            }
-            TestReportStatus::NoCommand => "No test command was found, so the report ran none.",
-            TestReportStatus::NotRun | TestReportStatus::Off => {
-                "The clean-checkout test report could not be made."
-            }
-        };
-        self.post(&ReportProgress::ended(status, text));
+    /// The commands are over, as `status` says, and the store holds what `saved` says (issue 1488: said after the store, so a report that
+    /// is not in the store is never said to be saved). A report stored whole keeps the sentences it had; one stored without the commands'
+    /// output says so and why; one that could not be stored says so with status `not_run`, and no test report goes into the zip.
+    pub fn ended(&self, status: TestReportStatus, saved: &Saved) {
+        let (status, text) = ended_text(status, saved);
+        self.post(&ReportProgress::ended(status, &text));
+    }
+}
+
+/// The status and the text of the `ended` event of a report whose commands ended as `status` and whose store holds what `saved` says. The
+/// sentences of a report stored without the outputs or not at all put the news first and fit the 160 characters of the client's notice line
+/// with every fixed reason of `store.rs` (`crates/agentd/tests/i1488_report_from_memory.rs`).
+pub fn ended_text(status: TestReportStatus, saved: &Saved) -> (TestReportStatus, String) {
+    match saved {
+        Saved::Whole { .. } => (status, whole_text(status).to_string()),
+        Saved::WithoutOutputs { why, .. } => (
+            status,
+            format!(
+                "The test report is saved without the commands' output ({why}); it goes into the zip when one is delivered."
+            ),
+        ),
+        Saved::Not { why } => (
+            TestReportStatus::NotRun,
+            format!("The test report could not be saved ({why}), so the zip has none."),
+        ),
+    }
+}
+
+/// The text of a report stored whole, as it was before issue 1488.
+fn whole_text(status: TestReportStatus) -> &'static str {
+    match status {
+        TestReportStatus::Ran => {
+            // Said before the delivery is decided, so it promises no zip: a run that ends blocked has none.
+            "The repository's test commands ended; the report is saved with the run and goes into the zip when one is delivered."
+        }
+        TestReportStatus::TimedOut => {
+            "The repository's test commands ended: a command timed out or the report's time ran out."
+        }
+        TestReportStatus::NoCommand => "No test command was found, so the report ran none.",
+        TestReportStatus::NotRun | TestReportStatus::Off => {
+            "The clean-checkout test report could not be made."
+        }
     }
 }

@@ -176,6 +176,8 @@ mod i1191_task_title;
 
 mod i1193_prepare_fetch_branches;
 
+mod i1479_prepare_fetch_list;
+
 mod i1196_switch_comment;
 
 mod i1205_wake;
@@ -335,6 +337,14 @@ mod i1429_stage_reads;
 mod i1436_stage_values;
 
 mod i1463_blocked_reason_text;
+
+mod i1465_error_text;
+
+mod i1471_prcheck_machine;
+
+mod i1488_copy_size;
+
+mod i1489_unfinished_review_round;
 
 mod i864n5_unseen_last_session;
 

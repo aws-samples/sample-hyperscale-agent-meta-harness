@@ -41,10 +41,11 @@ OPEN = "deploys=no"
 # The AWS CLI stand-in of these cases: the wrapper of test_setup_deploy_settings.py with switches for the write that opens the lock (a put of the lock whose
 # value has the line deploys=no). FAKE_OPEN_FAILS=1 refuses it. FAKE_STALE_AFTER_OPEN=<text> lets the first one through and then puts that text in the lock's place:
 # a renewal of the caller that read the lock before the open and wrote after it. FAKE_READ_BACK_FAILS=1 refuses every read of the lock after the first such write
-# went through, and FAKE_REPAIR_FAILS=1 refuses the write that puts the line back after the caller's write replaced it.
+# went through, and FAKE_REPAIR_FAILS=1 refuses the write that puts the line back after the caller's write replaced it. Issue 1483: the caller's write goes
+# through `store_edit` (ds.GUARDED_STORE_EDIT), under the fake's guard and replacing ssm.json whole, after the open has returned.
 OPEN_WRAPPER = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
-args = sys.argv[1:]
+''' + ds.GUARDED_STORE_EDIT + r'''args = sys.argv[1:]
 st = os.environ["FAKE_STATE"]
 def arg(name):
     return args[args.index(name) + 1] if name in args else None
@@ -65,11 +66,7 @@ if opens and os.environ.get("FAKE_READ_BACK_FAILS") == "1":
     sys.exit(rc)
 if opens and os.environ.get("FAKE_STALE_AFTER_OPEN") and not os.path.exists(marker):
     rc = subprocess.call([sys.executable, os.environ["FAKE_WRAPPED_AWS"], *args])
-    p = os.path.join(st, "ssm.json")
-    d = json.load(open(p))
-    d["/hamh/direct/deploy-lock"] = os.environ["FAKE_STALE_AFTER_OPEN"]
-    with open(p, "w") as f:
-        json.dump(d, f)
+    store_edit(st, lambda d: d.__setitem__("/hamh/direct/deploy-lock", os.environ["FAKE_STALE_AFTER_OPEN"]))
     open(marker, "w").write("1")
     sys.exit(rc)
 os.execv(sys.executable, [sys.executable, os.environ["FAKE_WRAPPED_AWS"], *args])

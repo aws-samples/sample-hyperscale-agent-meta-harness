@@ -134,7 +134,7 @@ fn unavailable_text<T: std::fmt::Debug>(r: Result<T, DeliveryError>) -> String {
 // ---- the reads of the gateway, tried again ------------------------------------------------
 
 use delivery::codecommit_reads::{CodeCommitReads, PauseFuture, Tries};
-use delivery::gateway::{Created, PullRequestInfo, RepoMeta};
+use delivery::gateway::{Created, FolderListing, PullRequestInfo, RepoMeta};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -494,6 +494,16 @@ impl CodeCommit for Recorder {
     async fn close_pull_request(&self, pull_request_id: &str) -> Result<(), DeliveryError> {
         self.saw(format!("UpdatePullRequestStatus {pull_request_id} CLOSED"))
     }
+    // Issue 1471: the listing of the op pr-check, tried inside the call as GetRepository is (tests/i1471_pr_check.rs).
+    async fn get_folder(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+    ) -> Result<FolderListing, DeliveryError> {
+        self.saw(format!("GetFolder {repository} {commit} {path}"))?;
+        Ok(FolderListing::default())
+    }
 }
 
 /// Every call but GetRepository, made through `api`, with the answers.
@@ -654,6 +664,14 @@ impl CodeCommit for FirstThrottled {
     async fn close_pull_request(&self, pull_request_id: &str) -> Result<(), DeliveryError> {
         self.inner.close_pull_request(pull_request_id).await
     }
+    async fn get_folder(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+    ) -> Result<FolderListing, DeliveryError> {
+        self.inner.get_folder(repository, commit, path).await
+    }
 }
 
 #[tokio::test]
@@ -718,6 +736,8 @@ async fn i1395_a_stage_with_8_reads_whose_first_get_repository_is_throttled_is_s
             })
             .collect(),
         fetch_branches: Vec::new(),
+        fetch_branch_count: None,
+        fetch_branches_sha256: None,
     };
     let out = gw.stage(&req).await.unwrap();
     let staged: Vec<String> = out.read_repos.iter().map(|s| s.repo.to_string()).collect();

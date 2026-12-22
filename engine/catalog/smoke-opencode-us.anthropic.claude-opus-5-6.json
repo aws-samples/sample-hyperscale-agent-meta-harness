@@ -1,0 +1,69 @@
+{
+ "engine": "opencode",
+ "engineBinarySha256": "50503d24577fa4117a7c95ee85b2cd679606a87eacf20ca54ed5db5c9e1cf895",
+ "engineVersion": "2.2.6",
+ "fixture": null,
+ "kind": "engine-smoke",
+ "model": {
+  "acpValue": "amazon-bedrock/us.anthropic.claude-opus-5-6",
+  "alias": "opus-5.6",
+  "id": "us.anthropic.claude-opus-5-6"
+ },
+ "result": "pass",
+ "route": {
+  "protocol": "converse",
+  "region": "us-east-1"
+ },
+ "schemaVersion": 1,
+ "smokeRecordId": "smoke-opencode:2.2.6:us.anthropic.claude-opus-5-6:us-east-1:converse:20261221",
+ "smokedAt": "2026-12-21T20:46:20Z",
+ "turn": {
+  "cachedReadTokens": [
+   16430,
+   25382
+  ],
+  "declaredLimit": {
+   "context": 990000,
+   "output": 128000
+  },
+  "fileOk": true,
+  "modelConfirmed": "amazon-bedrock/us.anthropic.claude-opus-5-6",
+  "turns": [
+   {
+    "finalMessage": "`cat hello.txt` printed the single line `hello-from-the-recording`.",
+    "stopReason": "end_turn",
+    "toolCallsCompleted": 2,
+    "toolCallsFailed": 0,
+    "toolKinds": [
+     "edit",
+     "execute"
+    ],
+    "usage": {
+     "cachedReadTokens": 16430,
+     "cachedWriteTokens": 8331,
+     "inputTokens": 8,
+     "outputTokens": 159,
+     "totalTokens": 24928
+    }
+   },
+   {
+    "finalMessage": "`cat hello.txt` printed two lines: `hello-from-the-recording` followed by `second-turn-edit`.",
+    "stopReason": "end_turn",
+    "toolCallsCompleted": 2,
+    "toolCallsFailed": 0,
+    "toolKinds": [
+     "edit",
+     "execute"
+    ],
+    "usage": {
+     "cachedReadTokens": 25382,
+     "cachedWriteTokens": 341,
+     "inputTokens": 8,
+     "outputTokens": 214,
+     "totalTokens": 25945
+    }
+   }
+  ]
+ },
+ "why": []
+}

@@ -419,9 +419,11 @@ async fn i1302_one_backend_prints_the_runs_of_before() {
         {"runId": S2, "status": "active", "phase": "green", "target": {"mode": "s3-only"},
             "createdAt": "2026-11-04T09:00:00Z", "ownerPrincipalArn": OWNER},
     ]});
-    assert_eq!(
-        j.out,
-        format!("{}\n", serde_json::to_string(&expected).unwrap())
+    // Issue 1485: the JSON output is compared as a parsed value, as member order is no part of its contract.
+    crate::support::assert_same_json_doc(
+        &j.out,
+        &format!("{}\n", serde_json::to_string(&expected).unwrap()),
+        "ham runs --json",
     );
 }
 

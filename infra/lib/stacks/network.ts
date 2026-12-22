@@ -34,7 +34,21 @@ export const ALLOWED_EGRESS_DOMAINS: readonly string[] = egressDomains(REGION);
 /** Names the AgentCore microVM platform resolves on its own (its clock
  *  sync queried time.aws.com 25 times in a 24 minute window). DNS only: no firewall pass rule, so
  *  they appear in no rule group; their Resolver queries are accepted. */
-export const PLATFORM_DNS_NAMES: readonly string[] = ["time.aws.com"];
+// Runtime V1 resolves time.aws.com. Runtime V2 resolves 3.amazon.pool.ntp.org for its clock while it builds its start snapshot,
+// before the worker image pull, and in a run; both were read from the stage's Resolver query log (issue 1468).
+export const PLATFORM_DNS_NAMES: readonly string[] = ["time.aws.com", "3.amazon.pool.ntp.org"];
+
+/** Names the AgentCore microVM platform resolves on its own whose label carries an AWS-owned account (issue 1468). In each entry
+ *  `{account}` is exactly 12 digits and `{home}` is the stage's home Region; every other character is literal. The entry is the
+ *  bucket of AgentCore's managed session storage of /mnt/workspace, the family `agentCoreStorageStatement` admits for the AgentCore
+ *  service principal; it is the first lookup of a session, before any lookup by agentd or the engine, and its global S3 name does not
+ *  match the home-Region S3 names of the gateway endpoint. DNS only: no firewall pass rule and no rule group. A lookup of such a name
+ *  reaches no target this stack lets a worker connect to: the gateway endpoint policy admits the family only for that principal,
+ *  and every flow to the internet that the gateway endpoint does not carry leaves through the firewall, which judges it.
+ *  When `STORAGE_ACCOUNTS_VARIABLE` names accounts for the stage's Region, the gateway endpoint policy admits the family only for the
+ *  buckets those accounts own (`aws:ResourceAccount`) in place of the AgentCore service principal (`agentCoreStorageStatement`).
+ *  The stack does not use this list, so the synthesized templates do not change. */
+export const PLATFORM_DNS_PATTERNS: readonly string[] = ["acr-storage-{account}-{home}-an.s3.amazonaws.com"];
 
 /** Home-Region AWS services reached through interface endpoints. AgentCore
  *  pulls VPC-mode container images through the VPC, so ECR needs both of its endpoints; workers

@@ -61,8 +61,8 @@ fn row_mut<'a>(v: &'a mut Value, id: &str) -> &'a mut Value {
 
 #[test]
 fn every_listed_model_has_a_reasoning_row_whose_default_it_accepts() {
-    assert_eq!(builtin().models().len(), 8);
-    // Every row a run can use has one, Claude Fable 5.2 and the two models included.
+    assert_eq!(builtin().models().len(), 9);
+    // Every row a run can use has one, Claude Fable 5.2, the two models and Claude Opus 5.6 (issue 1490) included.
     for m in builtin().models().iter().filter(|m| m.selectable()) {
         let r = m
             .reasoning
@@ -100,6 +100,10 @@ fn the_defaults_are_the_levels_the_live_table_supports() {
         // against an idle limit of 362 s measured on the same engine build.
         ("us.openai.gpt-6.2-sol", "xhigh"),
         ("us.openai.gpt-6.2-astra", "xhigh"),
+        // Claude Opus 5.6 (issue 1490, measured 2026-12-21): both of its hard runs finished, one per level, but the longest silent stretch of the
+        // xhigh run, 279.7 s, is 77 percent of the idle limit of 361.6 s measured on the same engine build, on one run; high matches the other
+        // Claude rows.
+        ("us.anthropic.claude-opus-5-6", "high"),
     ];
     for (id, level) in want {
         assert_eq!(

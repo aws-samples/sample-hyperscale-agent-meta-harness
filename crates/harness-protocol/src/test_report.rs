@@ -1430,7 +1430,7 @@ impl TestReport {
         // hides either.
         let note = self.steps.iter().find_map(|s| {
             s.plan_note_members()
-                .map(|members| plan_note_text(members, s.in_place_of().is_some()))
+                .map(|members| plan_note_text(members, s.in_place_of().is_some(), never_started(s)))
         });
         let reason = match note {
             Some(note) => Some(format!("{}\n{note}", reason.unwrap_or_default())),
@@ -1983,7 +1983,8 @@ fn command_line(command: &str, tail: &str, reserved: usize) -> String {
 }
 
 /// One line of a test command file (`.ham/test-command`, or the file a run sends): `None` for a blank line or a `#` comment, else the role
-/// and the command, without the spaces around it (`setup:` marks an install line).
+/// and the command, without the spaces around it. `setup:` marks an install line, and a [`bootstrap_line`] is a setup line without it
+/// (issue 1475); every other line is a test line.
 pub fn test_command_line(line: &str) -> Option<(TestStepRole, &str)> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
@@ -1991,8 +1992,48 @@ pub fn test_command_line(line: &str) -> Option<(TestStepRole, &str)> {
     }
     Some(match line.strip_prefix("setup:") {
         Some(c) => (TestStepRole::Setup, c.trim()),
+        None if bootstrap_line(line) => (TestStepRole::Setup, line),
         None => (TestStepRole::Test, line),
     })
+}
+
+/// No other word, operator, assignment, quote or expansion: every other line keeps its role, so `npm ci`, a quoted spec, a longer chain and
+/// another package manager stay test lines unless the file writes `setup:`.
+pub fn bootstrap_line(command: &str) -> bool {
+    fn words(s: &str) -> Vec<&str> {
+        s.split([' ', '\t']).filter(|w| !w.is_empty()).collect()
+    }
+    fn name(s: &str) -> bool {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    }
+    fn version(s: &str) -> bool {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+    }
+    let Some((probe, install)) = command.trim().split_once("||") else {
+        return false;
+    };
+    let (probe, install) = (words(probe), words(install));
+    let [program, "--version"] = probe[..] else {
+        return false;
+    };
+    let ["npm", "install" | "i", a, b] = install[..] else {
+        return false;
+    };
+    let global = |w: &str| matches!(w, "-g" | "--global");
+    let spec = match (global(a), global(b)) {
+        (true, false) => b,
+        (false, true) => a,
+        _ => return false,
+    };
+    let (spec_name, spec_version) = match spec.split_once('@') {
+        Some((n, v)) => (n, Some(v)),
+        None => (spec, None),
+    };
+    name(program) && spec_name == program && spec_version.is_none_or(version)
 }
 
 /// The one check of the test command file a run sends (`StartDirectRunRequest.testCommand`, protocol 1.69.0) in `ham`, control-api
@@ -2030,7 +2071,7 @@ pub fn check_test_command(text: &str) -> Result<(), String> {
     }
     if tests == 0 {
         return Err(
-            "the test command file names no test command (a line without `setup:`)".to_string(),
+            "the test command file names no test command (it has no line other than `setup:` lines and bootstrap lines `P --version || npm install -g P`)".to_string(),
         );
     }
     if steps > MAX_REPORT_STEPS {
@@ -2560,16 +2601,33 @@ fn without_plan_lines(tail: String) -> String {
 
 /// The note for a `cargo test` the harness chose from the manifest of a workspace of `members` members. It opens with why the
 /// harness chose the command: the repository names no test command, or, for a step that stands in place of logged commands,
-/// the lifecycle log names only a part of the Rust tests; such a step may stand beside commands the log does name.
-fn plan_note_text(members: u32, in_place: bool) -> String {
+/// the lifecycle log names only a part of the Rust tests; such a step may stand beside commands the log does name. For a step that
+/// was never started (`not_started`, [`never_started`], issue 1473) the second sentence says what the command would run and that it was not
+/// started; the not-run reason is not repeated, because the sentence and the step's detail line carry it.
+fn plan_note_text(members: u32, in_place: bool, not_started: bool) -> String {
     let why = if in_place {
         "The lifecycle log names only a part of the Rust tests"
     } else {
         "The repository names no test command"
     };
+    let runs = if not_started {
+        format!(
+            "It would run the tests of the whole workspace, {members} members, but it was not started."
+        )
+    } else {
+        format!("It runs the tests of the whole workspace, {members} members.")
+    };
     format!(
-        "{why}, so the harness chose `{PLAN_NOTE_COMMAND}` from the manifest (Cargo.toml). It runs the tests of the whole workspace, {members} members. A `.ham/test-command` file in the repository names a narrower command."
+        "{why}, so the harness chose `{PLAN_NOTE_COMMAND}` from the manifest (Cargo.toml). {runs} A `.ham/test-command` file in the repository names a narrower command."
     )
+}
+
+/// Whether agentd listed `step` as not run without starting it, which is how the
+/// summary words the plan note of such a step (issue 1473). It is read from the fields alone, never from the words of the not-run reason: marked not
+/// run, no exit code, no time and no limit.
+/// A step that started has an exit code, a duration or a limit; a stopped step keeps its duration and limit when agentd marks it not run.
+fn never_started(step: &TestStep) -> bool {
+    step.is_not_run() && step.exit_code.is_none() && step.duration_ms == 0 && step.limit_s.is_none()
 }
 
 /// A command as it stands inside backticks in a sentence: a backtick of its own becomes an apostrophe.

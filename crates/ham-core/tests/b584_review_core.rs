@@ -190,6 +190,7 @@ fn b584_the_two_backend_settings_decide_where_requests_go_so_they_are_security_r
         [
             "api_endpoint",
             "aws_profile",
+            "aws_env_credentials",
             "region",
             "download_dir",
             "default_backend",

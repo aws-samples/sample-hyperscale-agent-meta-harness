@@ -67,6 +67,7 @@ fn card() -> FinalCard {
         label_missing_after: None,
         session: None,
         outside_prompts: None,
+        failed_output: Vec::new(),
     }
 }
 

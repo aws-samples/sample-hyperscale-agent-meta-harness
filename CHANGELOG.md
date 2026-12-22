@@ -6,6 +6,50 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.77] - 2026-12-22
+
+### Added
+
+- `opus-5.6` selects Claude Opus 5.6 for Cline and OpenCode. It runs only with provider data sharing on. `opus` still selects Claude Opus 5.5, and the default model is unchanged.
+
+- Under the `Tests` line, `ham pull` and `ham watch` show the last nonblank output lines of each command that exits nonzero or times out. `ham config set ui.failed_output_lines <n>` takes 0 to 16 lines, defaults to 16, and hides the blocks at 0. In `.ham/test-command` or a file supplied with `--test-command`, a line of the exact form `<tool> --version || npm install -g <tool>`, with or without a version, counts as setup without `setup:`.
+
+### Changed
+
+- `ham runs --json` includes an open question as `needsInput`, with `requestId`, `reason`, `title`, `expiresAt` when set, and `askedAt` when it can be read from the request ID. The field stays until the answer or the close is recorded, even past expiry, and is left out when the events cannot be read in time.
+
+- Cline's live token count rises during an engine run, on the next heartbeat after each completed model call. A heartbeat comes every 60 seconds by default, and `AGENTD_LIVE_USAGE=off` turns the live count off.
+
+- `ham watch` shows a run waiting to start as `active (held)`, with what it waits for and what happens next. JSON shows `phase` as `held`, includes `startWhen` and `updateWaitSince` when present, and adds `held` with `words` and `next`.
+
+- `ham watch <runId> --once` prints the next-step sentence of the run detail on its own line after the state. For a stalled or paused run started with uploaded files, the goal-loop card gives `ham continue` with the same `--attach` options instead of `ham resume`. For an unusable profile, `ham doctor` points to `awsProfile` and `region` in `config.toml`.
+
+- The CodeCommit pull request check starts no build unless the source commit has a regular `buildspec.yml` at its root. It tries again after a busy source fetch or a throttled build start; the stage setting `HAMH_PR_CHECK_THROTTLE_WAIT_S` caps the total pause at 0 to 28,800 whole seconds, defaults to 480, and turns retries off at 0.
+
+- The lifecycle pack is 1.34.0. LC-3 and LC-8 judge commit order over the run's own first-parent commits, not commits brought in by a merge. In the eight-step flow, even a request that already decides the design needs a research note or `.ham/context/INDEX.md` committed before the first code commit or with it.
+
+- The lifecycle pack asks scripts to check that `mktemp -d` succeeds before setting a cleanup trap that removes only the quoted temp folder. LC-8 fails a cleanup trap that removes more than the checked folder.
+
+- `--fetch-branch` no longer has a separate count limit. `ham` checks the 6,225,920-byte limit of the start request before sending, and the stage has 900 seconds to stage the branches in turn. A stage of 5.76 or earlier still takes at most eight.
+
+- When the harness stops a goal loop, the goal-loop card and the final card in `ham pull` and `ham watch` show how many files differ from the starting code, including lifecycle records, if any differ. A stop for no progress within a round describes the idle stretch, not the whole run.
+
+### Fixed
+
+- Setup and update take the image that builds Cline from Amazon ECR Public instead of Docker Hub, so a Docker Hub rate limit no longer stops them. `CLINE_FORK_IMAGE_MIRROR` names another registry, and a failed pull is tried again.
+
+- When the root volume refuses a write of a saved copy because it is full, over quota, read-only, or returning an I/O error, the harness makes the copy again on the checkout's storage. It keeps later copies there for the rest of the session. When the worker's own test write on that volume also fails, the run ends with the work it has and asks no question.
+
+- AWS errors in reasons, in answers of the service and in command output show the short message rather than the SDK debug text. Replies without a modeled error code include the HTTP status when available, and the full text stays in the log.
+
+- The clean-checkout report marks a command that cannot start as `NOT RUN` with its cause, without counting it as passed or failed. `EVIDENCE.md` says that a guessed whole-workspace `cargo test` would test the whole workspace but was not started.
+
+- A rules check names the cause when its file listing program cannot start.
+
+- A review round needs a closing message after its last tool call to count as finished. If it fails without that message and changes no files, or the harness cannot tell whether files changed, the run keeps the report from before the review.
+
+- When the worker's disk refuses the clean-checkout test report, the harness stores the whole report from memory. If the whole report still cannot be saved, the harness saves it without command output, keeping exit codes, counts and limits. The run says why the output or the report is missing, and says the report is saved only after storage accepts it.
+
 ## [5.76] - 2026-12-21
 
 ### Added

@@ -13,7 +13,7 @@ use harness_protocol::api::v1::RunSummary;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-const ARN: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
+const ARN: &str = "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser";
 
 fn run(id: &str, status: &str, target: Value, created: &str, extra: Value) -> RunSummary {
     let mut v = json!({"runId": id, "status": status, "phase": "planning", "target": target,

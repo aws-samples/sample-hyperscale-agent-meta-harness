@@ -389,13 +389,11 @@ impl DynamoStore {
                     let reasons: Vec<Option<&str>> =
                         t.cancellation_reasons().iter().map(|r| r.code()).collect();
                     match chunk.cancelled(0, &reasons) {
-                        Cancelled::Other => {
-                            Err(unavailable(aws_sdk_dynamodb::error::DisplayErrorContext(e)))
-                        }
+                        Cancelled::Other => Err(unavailable(sdk_context_error(&e))),
                         c => Ok(Some(c)),
                     }
                 }
-                _ => Err(unavailable(aws_sdk_dynamodb::error::DisplayErrorContext(e))),
+                _ => Err(unavailable(sdk_context_error(&e))),
             },
         }
     }
@@ -1113,11 +1111,15 @@ impl Minter for StsMinter {
                 .map_err(|e| MintError(e.to_string()))?;
             req = req.tags(tag);
         }
-        // The full error chain names the STS code and message ("service error" alone does not).
-        let out = req
-            .send()
-            .await
-            .map_err(|e| MintError(aws_sdk_sts::error::DisplayErrorContext(&e).to_string()))?;
+        // The chain's messages name the STS code and message ("service error" alone does not); issue 1465: in the short form, the whole
+        // text to the log.
+        let out = req.send().await.map_err(|e| {
+            println!(
+                "{}",
+                aws_error_text::error_line(&aws_error_text::whole_text(&e))
+            );
+            MintError(aws_error_text::sdk_error_text(&e))
+        })?;
         let c = out
             .credentials
             .ok_or_else(|| MintError("AssumeRole returned no credentials".into()))?;
@@ -1143,8 +1145,29 @@ pub struct SfnCallbacks {
     pub sfn: aws_sdk_sfn::Client,
 }
 
-fn context_error<E: std::error::Error>(e: E) -> String {
-    aws_sdk_kms::error::DisplayErrorContext(e).to_string()
+/// Issue 1465: the words of an error a caller gets back, issue 1463's short form with no HTTP status (`aws_error_text::error_text`); the
+/// whole text goes to the function's log as one `aws-error` line. An SDK error takes [`sdk_context_error`].
+pub fn context_error<E: std::error::Error>(e: E) -> String {
+    println!(
+        "{}",
+        aws_error_text::error_line(&aws_error_text::whole_text(&e))
+    );
+    aws_error_text::error_text(&e)
+}
+
+/// Issue 1465: [`context_error`] of an SDK error, with the HTTP status of a reply that names no modeled code
+/// (`aws_error_text::sdk_error_text`).
+pub fn sdk_context_error<E>(
+    e: &aws_sdk_kms::error::SdkError<E, aws_sdk_kms::config::http::HttpResponse>,
+) -> String
+where
+    E: std::error::Error + aws_sdk_kms::error::ProvideErrorMetadata + 'static,
+{
+    println!(
+        "{}",
+        aws_error_text::error_line(&aws_error_text::whole_text(e))
+    );
+    aws_error_text::sdk_error_text(e)
 }
 
 impl SfnCallbacks {
@@ -1173,9 +1196,9 @@ impl SfnCallbacks {
                     se.is_invalid_ciphertext_exception() || se.is_incorrect_key_exception()
                 }) =>
             {
-                Err(CallbackError::Closed(context_error(e)))
+                Err(CallbackError::Closed(sdk_context_error(&e)))
             }
-            Err(e) => Err(CallbackError::Unavailable(context_error(e))),
+            Err(e) => Err(CallbackError::Unavailable(sdk_context_error(&e))),
         }
     }
 }
@@ -1206,7 +1229,7 @@ impl Callbacks for SfnCallbacks {
             .map(|_| ())
             .map_err(|e| {
                 let code = e.code().map(str::to_string);
-                closed_or_unavailable(code.as_deref(), context_error(e))
+                closed_or_unavailable(code.as_deref(), sdk_context_error(&e))
             })
     }
 
@@ -1221,7 +1244,7 @@ impl Callbacks for SfnCallbacks {
             .map(|_| ())
             .map_err(|e| {
                 let code = e.code().map(str::to_string);
-                closed_or_unavailable(code.as_deref(), context_error(e))
+                closed_or_unavailable(code.as_deref(), sdk_context_error(&e))
             })
     }
 }

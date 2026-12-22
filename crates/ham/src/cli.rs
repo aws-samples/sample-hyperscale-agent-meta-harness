@@ -156,7 +156,10 @@ async fn connect(cfg: &Config, shown: &str) -> Result<CliApi, String> {
     let backends = crate::backends::Backends::connect(
         defs,
         cfg.default_backend.clone(),
-        crate::backends::https_factory(),
+        crate::backends::https_factory(
+            ham_core::config::aws_env_credentials(&env, cfg)?,
+            crate::sigv4::Registry::new(),
+        ),
     )
     .await?;
     backends.install_title_version();
@@ -171,9 +174,14 @@ async fn connect_single(cfg: &Config, shown: &str) -> Result<Api<HttpsPlane>, St
             "No stage URL is set. You set api_endpoint to your stage URL with `ham config set api_endpoint <url>`. Your stage URL ends in /direct, or in /<stage> for a stage of another name. Your config file is {shown}."
         ));
     };
-    let signer = Signer::from_profile(cfg.aws_profile.as_deref(), cfg.region.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
+    let signer = Signer::from_profile_with(
+        cfg.aws_profile.as_deref(),
+        cfg.region.as_deref(),
+        ham_core::config::aws_env_credentials(&env, cfg)?,
+        &crate::sigv4::Registry::new(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let plane = HttpsPlane::new(endpoint, signer).map_err(|e| format!("apiEndpoint: {e}"))?;
     Ok(Api::new(Arc::new(plane)))
 }
@@ -1013,11 +1021,11 @@ pub async fn execute<P: ControlPlane>(
             catalog_max_age_hours,
         } => {
             let endpoint = ctx.cfg.api_endpoint.clone().unwrap_or_default();
-            let profile = ctx
-                .cfg
-                .aws_profile
-                .clone()
-                .unwrap_or_else(|| "default".into());
+            // Issue 1472: the profile label names the AWS_* environment variables when they sign in place of the named profile.
+            let policy = ham_core::config::aws_env_credentials(&env, ctx.cfg).unwrap_or_default();
+            let label =
+                |p: Option<&String>| crate::doctor::profile_label(p.map(String::as_str), policy);
+            let profile = label(ctx.cfg.aws_profile.as_ref());
             let now = crate::doctor::unix_now();
             // Several backends: the checks of each, every line led by its alias, a versions line of its own, and the allowlist of
             // each backend under its own line (issue 1271, point 4).
@@ -1035,9 +1043,7 @@ pub async fn execute<P: ControlPlane>(
                                 endpoint: def
                                     .and_then(|d| d.api_endpoint.clone())
                                     .unwrap_or_default(),
-                                profile: def
-                                    .and_then(|d| d.aws_profile.clone())
-                                    .unwrap_or_else(|| "default".into()),
+                                profile: label(def.and_then(|d| d.aws_profile.as_ref())),
                             }
                         })
                         .collect();
@@ -2138,7 +2144,8 @@ async fn follow_run(
     };
     // Issue 1236: `ui.signed_links` off (or `HAMH_NO_SIGNED_LINKS`) keeps the signed query of the link out of the card and the JSON.
     let signed = ham_core::config::signed_links_on(&env, cfg);
-    match watch_with_links(api, run_id, &opts, signed, &mut out, &mut err).await {
+    let lines = ham_core::config::failed_output_lines(cfg);
+    match watch_with_links(api, run_id, &opts, signed, lines, &mut out, &mut err).await {
         Ok(done) => {
             // Issue 1276: a run blocked for no EC2 capacity names, on standard error, the other backends where a start could go.
             capacity_hints(api, run_id, &done.view, done.detail.as_ref());
@@ -2471,13 +2478,21 @@ async fn cmd_pull<P: ControlPlane>(
             .as_ref()
             .and_then(|d| d.summary.status_reason.as_deref()),
     );
-    // The clean-checkout test report of the zip, beside the label and never in it: the card carries its `Tests` line. The
-    // zip is read once; the card and the `--json` member use the same summary.
-    let report = crate::report::summary_of_pulled(&pulled);
+    // The clean-checkout test report of the zip, beside the label and never in it: the card carries its `Tests` line and,
+    // under it, the last lines of each failed step (issue 1475, `ui.failed_output_lines`). The zip is read once; the card and the `--json`
+    // member use the same report.
+    let tests = crate::report::report_of_pulled(&pulled);
+    let report = tests
+        .as_ref()
+        .map(harness_protocol::direct::TestReport::summary);
     // The flow the run declared, from the same zip: a fact beside the label, shown as the `Flow` row and the `flow` member of `--json`.
     let flow = crate::flow::flow_of_pulled(&pulled);
     let mut c = crate::flow::with_flow_of(
-        crate::report::with_summary(card(detail.as_ref(), Some(&pulled)), report.as_ref()),
+        crate::report::with_report(
+            card(detail.as_ref(), Some(&pulled)),
+            tests.as_ref(),
+            ham_core::config::failed_output_lines(ctx.cfg),
+        ),
         flow,
     );
     // Issue 1354: the check of the delivered head, from the same zip: a `Check` row beside the label.
@@ -3449,8 +3464,8 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 /// is `delivering`, every other pair as stored. `ham runs`, `ham watch --json` and this JSON agree, except that a run the model provider stopped
 /// reads `provider stopped it; work so far saved` on the line and keeps `delivered` here, where `statusReason` says why (issue 1151), as does
 /// a run whose last session sent no end record (`no end record; ...` on the line, `statusReason` `no_end_record: ...`, issue 1286), and
-/// that a run the stage holds reads `held` here and on the `ham runs` line (`listed_phase`, issue 1220), while the view of `ham watch --once
-/// --json`, which carries no `startWhen`, keeps the stored phase (`planning`).
+/// that a run the stage holds reads `held` here and on the `ham runs` line (`listed_phase`, issue 1220), as the view of `ham watch --once
+/// --json` does from the run's summary, with `startWhen` and `updateWaitSince` (issue 1466).
 /// `providerDetail` is that run's provider's text (issue 1151), as the line shows it. `baseSha` is the commit the run started from (issue
 /// 1161), when the row carries it; `requiredBaseSha`, a member of the summary, is the commit `--base <branch>@<commit>` required (issue 1365). `outcomeCode` is the outcome word (`stopped_other`, the `outcome` of `ham watch --json`) and `goalStop`
 /// the goal loop's stop (`rule`, and `workFiles` when the tree was counted), each when the row carries it (issue 1235): a queue finds a
@@ -3458,6 +3473,8 @@ fn line_with_backend(line: &str, alias: Option<String>) -> String {
 /// `sessionGap` says that an active run goes on without a session that answers, from the row's own facts
 /// (`ham_core::state::SessionGap::of_summary`): `gap` (`cancelling`, `paused` (issue 1420) or `silent`), `words` (what the line prints after the phase) and
 /// `session` (the row's session) when the row names it. Absent for a run whose session answers and for every run that has ended.
+/// `needsInput` (issue 1477) is the run's open question as the service sent it, with `title` and `reason` cleaned and `askedAt` added, the
+/// time the question was asked, read from its ULID request id ([`question_json`]); a row without a question has no member.
 pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     let mut v = serde_json::to_value(&r.summary).unwrap_or_default();
     if let Some(obj) = v.as_object_mut() {
@@ -3527,6 +3544,14 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     if let (Some(gap), Some(obj)) = (session_gap_json(&r.summary), v.as_object_mut()) {
         obj.insert("sessionGap".into(), gap);
     }
+    // Issue 1477: the open question as the summary serialised it, edited in place so a later member of the brief still passes: `title` and
+    // `reason` cleaned like every API string, and `askedAt`, the time of its request id (the question's event id), when that is a ULID.
+    if let Some(brief) = v
+        .get_mut("needsInput")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        question_json(brief);
+    }
     // Row R43: the series a run belongs to, beside the summary's `schedule` and `scheduledFrom`: the first run's id, which is the run's own
     // for the first run of a series. A queue finds every run of one series by it.
     if let (Some(series), Some(obj)) = (ham_core::series::series_id(&r.summary), v.as_object_mut())
@@ -3541,6 +3566,30 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
         obj.insert("finalMessageFrom".into(), json!(from));
     }
     v
+}
+
+/// Issue 1477: the `needsInput` member of a row of `ham runs --json`, as [`run_json`] writes it: `requestId` and `expiresAt` stay as the
+/// service sent them, `title` and `reason` pass `sanitize_line`, and `askedAt` (`YYYY-MM-DDTHH:MM:SSZ`) is the time in the request id when
+/// it is a ULID (agentd gives a question its event id as its request id) whose time has that form; another id, or a time past the year 9999,
+/// gets no `askedAt`.
+fn question_json(brief: &mut serde_json::Map<String, serde_json::Value>) {
+    for key in ["title", "reason"] {
+        if let Some(text) = brief.get(key).and_then(serde_json::Value::as_str) {
+            let clean = sanitize_line(text);
+            brief.insert(key.into(), json!(clean));
+        }
+    }
+    let asked = brief
+        .get("requestId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| harness_protocol::common::is_ulid(id))
+        .and_then(ham_core::stored::ulid_secs)
+        .map(harness_protocol::common::rfc3339_of_unix)
+        // A ULID can hold a time after the year 9999, which has no `YYYY-MM-DDTHH:MM:SSZ` form: no `askedAt` then.
+        .filter(|at| harness_protocol::common::is_utc_timestamp(at));
+    if let Some(at) = asked {
+        brief.insert("askedAt".into(), json!(at));
+    }
 }
 
 /// Issue 1385: `ham watch <runId> --once --json` for a row whose listed `phase` (the member [`run_json`] wrote) is `delivered` and whose
@@ -3591,57 +3640,20 @@ fn stop_words(r: &RunSummary) -> Option<String> {
 pub const UPDATE_WAIT_WORDS: &str =
     "the stage is being updated; the run waits in the stage's queue and starts after the update";
 
-/// Issue 1220: the phase word of a run the stage holds, on the `ham runs` line and in `ham runs --json`.
-pub const HELD_PHASE: &str = "held";
+/// Issue 1220: the phase word of a run the stage holds and whether the stage holds a run, now the one rule of `ham_core::held` (issue
+/// 1466), so `ham runs` and `ham watch` read the same words.
+pub use ham_core::held::{HELD_PHASE, is_held};
 
 /// Issue 1220: the phase `ham runs` and its `--json` write for `r`. A run that is `active` and carries `startWhen` or `updateWaitSince` is
-/// held by the stage (only the stage's launch takes the members off, as [`held_words`] reads them), so its stored phase, `planning`, would
-/// read like a run that has started planning: it reads [`HELD_PHASE`]. Every other run, a run that ended without starting included (it keeps
-/// the members and its `did not start` trailer), reads `stored(r)`. The status is never changed. `render::phase_listed` stays as it is:
-/// `ham watch` and the terminal app use it.
+/// held by the stage (only the stage's launch takes the members off, as `ham_core::held::held_words` reads them), so its stored phase,
+/// `planning`, would read like a run that has started planning: it reads [`HELD_PHASE`]. Every other run, a run that ended without starting
+/// included (it keeps the members and its `did not start` trailer), reads `stored(r)`. The status is never changed. `render::phase_listed`
+/// stays as it is; `ham watch` writes `held` from the view's own hold (`RunView::with_held`, issue 1466), from the same rule.
 fn listed_phase(r: &RunSummary, stored: impl FnOnce(&RunSummary) -> String) -> String {
     if is_held(r) {
         HELD_PHASE.to_string()
     } else {
         stored(r)
-    }
-}
-
-/// Issue 1220: whether the stage holds `r`: it is `active` and carries `startWhen` or `updateWaitSince` (only the stage's launch takes
-/// them off). Issue 1257: `ham say --next` to such a run queues the text for its first prompt.
-pub fn is_held(r: &RunSummary) -> bool {
-    r.status == harness_protocol::goal::GoalStatus::Active
-        && (r.start_when.is_some() || r.update_wait_since.is_some())
-}
-
-/// Issue 1145: what a run the stage holds waits for, from the service's member alone. A run that is `active` and has a start condition
-/// waits; a run that has ended and still has one never started, because only the stage's launch of the run takes the condition off.
-/// A run that waits for the stage's update (`updateWaitSince`, which the service sends only while the run is held) says so first.
-fn held_words(r: &RunSummary) -> Option<String> {
-    let waits = r.status == harness_protocol::goal::GoalStatus::Active;
-    if let Some(since) = r.update_wait_since.as_deref() {
-        return Some(if waits {
-            format!(
-                "waits for the stage's update (since {})",
-                sanitize_line(since)
-            )
-        } else {
-            "did not start (waited for the stage's update)".to_string()
-        });
-    }
-    let w = r.start_when.as_ref()?;
-    match (&w.at, &w.after_run, waits) {
-        (Some(at), _, true) => Some(format!("waits to start at {}", sanitize_line(at))),
-        (None, Some(run), true) => Some(format!(
-            "waits to start when run {} delivers",
-            sanitize_line(run)
-        )),
-        (Some(at), _, false) => Some(format!("did not start (waited for {})", sanitize_line(at))),
-        (None, Some(run), false) => Some(format!(
-            "did not start (waited for run {})",
-            sanitize_line(run)
-        )),
-        _ => None,
     }
 }
 
@@ -3704,7 +3716,7 @@ pub fn runs_line_carried(
     // What the service says about the session of an active run, after the phase: a recorded cancel, else a session it
     // finds silent. The words come from the service's members alone; the client's clock is not asked.
     let session = ham_core::cancel_note::row_trailer(r)
-        .or_else(|| held_words(r))
+        .or_else(|| ham_core::held::held_words(r))
         .map(|words| format!(" \u{b7} {words}"))
         .unwrap_or_default();
     // Row R43: the waiting run of a series says that it repeats, after what it waits for.

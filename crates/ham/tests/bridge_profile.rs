@@ -222,7 +222,7 @@ async fn the_export_credentials_output_signs_every_request_with_its_keys_and_ses
         );
         assert_eq!(
             out.lines().next().unwrap(),
-            format!("PASS identity {} account 800000000022", support::ME)
+            format!("PASS identity {} account 111122223333", support::ME)
         );
         assert!(!out.contains("FAIL"), "{out}");
         let seen = api_calls(&fake);

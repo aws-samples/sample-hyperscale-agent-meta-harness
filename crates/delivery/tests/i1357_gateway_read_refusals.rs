@@ -134,6 +134,8 @@ fn req(reads: Vec<ReadRepo>) -> StageRequest {
         container_signals: None,
         read_repos: reads,
         fetch_branches: Vec::new(),
+        fetch_branch_count: None,
+        fetch_branches_sha256: None,
     }
 }
 

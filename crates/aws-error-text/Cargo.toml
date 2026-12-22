@@ -1,0 +1,29 @@
+[package]
+name = "aws-error-text"
+description = "The short text of an AWS SDK error that a person reads (issues 1463 and 1465): the messages of its chain once, the HTTP status when it carries no modeled code, at most MESSAGE_CHARS characters; the whole text and its one log line for the log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-smithy-runtime-api.workspace = true
+aws-smithy-types.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# `Credentials::for_tests` of the tests' SDK clients (already in the lock through aws-sdk-dynamodb).
+aws-credential-types = { workspace = true, features = ["test-util"] }
+aws-sdk-dynamodb.workspace = true
+aws-smithy-http-client = { workspace = true, features = ["test-util"] }
+http.workspace = true
+tokio.workspace = true
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

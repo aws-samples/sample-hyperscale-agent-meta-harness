@@ -83,13 +83,15 @@ fn each_alias_names_its_model() {
         ("glm", GLM),
         ("sol", "us.openai.gpt-6.2-sol"),
         ("astra", "us.openai.gpt-6.2-astra"),
+        // Claude Opus 5.6 (issue 1490) answers to `opus-5.6`; `opus` stays Claude Opus 5.5.
+        ("opus-5.6", "us.anthropic.claude-opus-5-6"),
     ] {
         assert_eq!(m.find(alias).unwrap().id, id, "{alias}");
         assert_eq!(m.find(id).unwrap().id, id, "the full id of {alias}");
     }
     // Claude Fable 5.2 is the sixth row; it is selectable with its live record (tests/b803_catalog_sharing.rs). The two models
-    // are the seventh and the eighth.
-    assert_eq!(m.models().len(), 8);
+    // are the seventh and the eighth, and Claude Opus 5.6 (issue 1490, tests/i1490_opus_5_6.rs) is the ninth.
+    assert_eq!(m.models().len(), 9);
 }
 
 #[test]

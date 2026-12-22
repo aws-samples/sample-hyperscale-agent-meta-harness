@@ -82,7 +82,7 @@ fn i892_a_list_of_one_engine_prints_as_before() {
     let text = render_models(&builtin().list(), Some((SONNET, ModelSource::BuiltIn)));
     assert_eq!(
         text.lines().next().unwrap(),
-        "  alias   model id                            name                context  notes"
+        "  alias    model id                            name                context  notes"
     );
     assert!(!text.contains("engine"), "{text}");
     assert_eq!(text.matches("next run (").count(), 1, "{text}");

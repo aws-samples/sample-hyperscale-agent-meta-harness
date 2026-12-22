@@ -6,7 +6,7 @@ The pictures that `README.md` shows: the architecture picture under "Architectur
 
 ## Ownership
 
-Owned by `docs/AGENTS.md`. The architecture picture is built with the official AWS Architecture Icons. Their terms of use apply to those files, and `SOURCES.md` names the icon package, its release and the icons used. The architecture SVG is generated, and nobody edits it by hand, with one exception: the two engine labels ("Cline, OpenCode or Codex") are edited in the SVG itself until the generator outside the repository gets the same edit, as `SOURCES.md` says. The ham mascot is artwork of this project and uses no AWS icon: it is an original pixel drawing with no logo or text.
+Owned by `docs/AGENTS.md`. The architecture picture is built with the official AWS Architecture Icons. Their terms of use apply to those files, and `SOURCES.md` names the icon package, its release and the icons used. The architecture SVG is generated, and nobody edits it by hand, with two exceptions: the two engine labels ("Cline, OpenCode or Codex") and the model count under Amazon Bedrock are edited in the SVG itself until the generator outside the repository gets the same edit, as `SOURCES.md` says. The ham mascot is artwork of this project and uses no AWS icon: it is an original pixel drawing with no logo or text.
 
 ## Local Contracts
 

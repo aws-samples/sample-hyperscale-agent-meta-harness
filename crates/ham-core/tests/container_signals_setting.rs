@@ -45,7 +45,7 @@ fn b632_the_registry_has_the_row_as_its_last_key_with_the_default_list_and_the_c
     // row of the approved model list (issue 1281), the row of the workflow files (issue 1319), the silence limit (issue 1355), the row of
     // the check hold (issue 1354), the preview engines, the two rows of the risk gate, the row of the keyboard flags, the row of the
     // command window, the row of the test account, the row of the no-progress watch (issue 1350), and the row of the DOX starter is the newest.
-    let last = Key::ALL.len() - 41;
+    let last = Key::ALL.len() - 42;
     assert_eq!(Key::ALL[last], Key::RunContainerSignals);
     assert_eq!(ROWS.len(), Key::ALL.len());
     assert_eq!(KEYS.len(), Key::ALL.len());

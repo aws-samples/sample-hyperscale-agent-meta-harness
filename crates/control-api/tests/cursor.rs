@@ -7,8 +7,8 @@ use control_api::cursor::{CursorError, MAX_KEY_CHARS, MAX_TOKEN_CHARS, Position,
 
 const RUN: &str = "01K83D1111111111111111111A";
 const OTHER_RUN: &str = "01K83D1111111111111111111B";
-const ME: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
-const YOU: &str = "arn:aws:sts::800000000022:assumed-role/Admin/someone";
+const ME: &str = "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser";
+const YOU: &str = "arn:aws:sts::111122223333:assumed-role/Admin/someone";
 
 fn raw(json: &str) -> String {
     URL_SAFE_NO_PAD.encode(json.as_bytes())
@@ -62,7 +62,7 @@ fn a_token_is_bound_to_its_run_and_its_caller() {
     // The binding does not reveal the run or the caller.
     let text = String::from_utf8(URL_SAFE_NO_PAD.decode(&t).unwrap()).unwrap();
     assert!(
-        !text.contains(RUN) && !text.contains("testuser") && !text.contains("800000000022"),
+        !text.contains(RUN) && !text.contains("exampleuser") && !text.contains("111122223333"),
         "{text}"
     );
 }

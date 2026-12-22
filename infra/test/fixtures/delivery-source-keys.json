@@ -19,7 +19,8 @@
     { "id": "secret-spans-record", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/secret-spans.json", "roles": ["bundle-validator"], "producer": "delivery::rewrite::spans_key: the flatten call reads where the refusal found each flagged string (issue 1340)" },
     { "id": "keep-attempt-marker", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/keep-attempt.json", "roles": ["bundle-validator"], "producer": "delivery::rewrite::attempt_key: the flatten call reads the marker of an earlier keep attempt (issue 1340)" },
     { "id": "export-record", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/export.json", "roles": ["packager"], "producer": "delivery::export::export_key: the counts and the reason EVIDENCE.md names (issue 1340)" },
-    { "id": "research-item-body", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/agents/direct/research/items/i-0001/body.tar.gz", "roles": ["bundle-validator"], "producer": "harness_protocol::research::s3::body_key: the same rule reads the stored page or archive the manifest names" }
+    { "id": "research-item-body", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/agents/direct/research/items/i-0001/body.tar.gz", "roles": ["bundle-validator"], "producer": "harness_protocol::research::s3::body_key: the same rule reads the stored page or archive the manifest names" },
+    { "id": "stage-fetch-list", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/input/fetch-branches.json", "roles": ["repo-gateway"], "producer": "store::s3::fetch_branches_key: the list of fetchBranches that run-session prepare writes and the stage step reads, issue 1479" }
   ],
   "writes": [
     { "id": "write-verified-bundle", "key": "runs/01M4HA6ZFWNP2PFSF6CBJ2MYC9/deliverable/verified.bundle", "roles": ["bundle-validator"], "producer": "store::s3::verified_bundle_key" },

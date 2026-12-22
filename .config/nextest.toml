@@ -9,7 +9,7 @@ fail-fast = false
 seccomp-children = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(~sandbox_) | (binary(=all) & test(/^[A-Za-z0-9_]*sandbox_[A-Za-z0-9_]*::/)) | binary(=direct_messages_reap_sandboxed) | (binary(=all) & test(/^b790_loopback::/)) | (binary(=all) & test(/^b1034_memory_launch_run::/)) | (binary(=all) & test(/^b1062_report_launch_paths::/))'
+filter = 'binary(~sandbox_) | (binary(=all) & test(/^[A-Za-z0-9_]*sandbox_[A-Za-z0-9_]*::/)) | binary(=direct_messages_reap_sandboxed) | (binary(=all) & test(/^b790_loopback::/)) | (binary(=all) & test(/^b1034_memory_launch_run::/)) | (binary(=all) & test(/^b1062_report_launch_paths::/)) | (binary(=all) & test(/^i1475_bootstrap_install::/))'
 test-group = 'seccomp-children'
 
 # Every row with `threads-required = 'num-test-threads'` also has `priority = 100`: nextest starts the tests of the highest priority first, so
@@ -86,6 +86,14 @@ priority = 100
 # processes of the host do is still part of it.
 [[profile.default.overrides]]
 filter = 'binary(=all) & test(=b890_cost::b890_the_checked_write_of_both_files_stays_under_its_bound)'
+threads-required = 'num-test-threads'
+priority = 100
+
+# Issue 1472: the burst test starts 340 `ham run` processes of the built client at once, each of which runs the profile's credential process
+# (a shell) in its first arm, and reaps them only when all are started. Beside other tests those processes take every processor and many
+# descriptors of the host, and the tests beside them would measure that load. It gets every test thread of the run, as the rows above do.
+[[profile.default.overrides]]
+filter = 'binary(=all) & test(=i1472_env_credentials::i1472_a_burst_of_340_parallel_starts_is_accepted_whole_with_the_environment_credentials)'
 threads-required = 'num-test-threads'
 priority = 100
 

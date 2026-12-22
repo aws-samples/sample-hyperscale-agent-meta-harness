@@ -49,8 +49,8 @@ use harness_protocol::direct::{
     DIGEST_BUDGET_BYTES, DIRECT_TURN, DirectAttempt, DirectAttemptKind, DirectAttemptResult,
     DirectFailoverNote, DirectFreshSession, DirectIntervention, DirectOutcome, DirectReview,
     DirectSwitch, DirectSwitchKind, InstructAction, InstructOrigin, MAX_NEEDS_INPUT_FILES,
-    NeedsInputEvidence, NeedsInputModel, NeedsInputReason, REVIEW_CANCELLED, REVIEW_COMPLETED,
-    REVIEW_FAILED, REVIEW_RAN, REVIEW_SKIP_NOT_DONE,
+    NeedsInputEvidence, NeedsInputModel, NeedsInputReason, REVIEW_FAILED, REVIEW_RAN,
+    REVIEW_SKIP_NOT_DONE,
 };
 use harness_protocol::envelope::EventType;
 use serde_json::{Value, json};
@@ -688,6 +688,8 @@ where
         max_silent_gap_s = max_silent_gap_s.max(activity.max_silent_gap_s());
         let cancel_sent = activity.cancel_sent();
         let message = collector.final_message();
+        // Issue 1489: whether that message is text the engine wrote after its last tool call; only a review round's end reads it.
+        let closing = collector.final_is_closing();
         let (watched, setup_error, fresh_failed) = match watched {
             Watched::Done(Ok(done)) => (Watched::Done(Ok(done)), None, false),
             Watched::Done(Err(f)) => {
@@ -771,14 +773,15 @@ where
         .await;
         last_files = files;
         // The stage that just ended was the review round's: it is judged here, once. The answer window is not asked about it (a failed round
-        // must not turn into a question for the user), the modules are asked about a round that ended with a message as about any turn, and about
+        // must not turn into a question for the user), the modules are asked about a round that ended with a message after its last tool call as about
+        // any turn, and about
         // a failed one not at all: its session may be dead or still working, and the turn before the round stands unless the round changed
         // files (issue 1378, `end_round`). The round never repeats.
         let (round_ended, round_failed) = match (round.take(), review.as_ref()) {
             (Some(r), Some(rp)) => {
                 let rec = machine.as_ref().map(|m| m.w.rec.clone());
                 let (note, before) =
-                    end_round(r, rp, &mut raw, plan, &inner, tree, rec.as_deref()).await;
+                    end_round(r, rp, &mut raw, closing, plan, &inner, tree, rec.as_deref()).await;
                 let failed = note.result.as_deref() == Some(REVIEW_FAILED);
                 review_note = Some(note);
                 message_before_review = before;
@@ -2272,33 +2275,30 @@ fn tree_part(f: &str) -> &str {
     f.split_once('\n').map_or(f, |(_, tree)| tree)
 }
 
-/// The round's turn ended. A turn that ended with a message is the run's last turn, and its message is the run's last message. Any other end
-/// of it (the provider failed, the engine died or stalled, the deadline came, the turn had no message or ended for length) puts back the turn
+/// The round's turn ended. A turn that ended `end_turn` with a message the engine wrote after the round's last tool call (`closing`, issue
+/// 1489) is the run's last turn, and its message is the run's last message. Any other end of it (the provider failed, the engine died or
+/// stalled, the deadline came, the turn had no message, its only words came before its last tool call, or it ended for length) puts back the turn
 /// before the round when the harness did not see the round change the work tree, so the run ends with the outcome it would have had without
 /// the round; a failed round that changed files keeps its own end, because the delivered tree is then not the one the work turn reported on
 /// (issue 1378, [`crate::direct::review::puts_back_turn_before`]). The user's cancel is the one exception: the user stopped the run, and it
 /// ends as that. When the turn before is not put back, its message (the work turn's report) is returned beside the record, so that the
 /// summary keeps it.
+#[allow(clippy::too_many_arguments)]
 async fn end_round(
     r: Round,
     rp: &ReviewPlan,
     raw: &mut RawEnd,
+    closing: bool,
     plan: &PromptPlan,
     inner: &Inner,
     tree: &dyn TreeProbe,
     rec: Option<&EventRecorder>,
 ) -> (DirectReview, Option<String>) {
-    let clean = classify(raw).outcome == DirectOutcome::ReportedDone;
+    let reported_done = classify(raw).outcome == DirectOutcome::ReportedDone;
     // The user's stop only when the engine was told to cancel: a cancel that came after the round had failed for its own reason does not make
     // the failure the user's.
     let cancelled = plan.cancel.as_ref().is_some_and(|c| *c.borrow()) && raw.cancel_sent;
-    let result = if clean {
-        REVIEW_COMPLETED
-    } else if cancelled {
-        REVIEW_CANCELLED
-    } else {
-        REVIEW_FAILED
-    };
+    let result = crate::direct::review::round_result(reported_done, closing, cancelled);
     let fp_after = tree.fingerprint().await;
     // Whether the round changed the work tree, known before the turn before is put back: the put-back depends on it (issue 1378).
     let changed_files = (fingerprint_known(&r.fp_before) && fingerprint_known(&fp_after))

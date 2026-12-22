@@ -27,10 +27,10 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-const ME: &str = "arn:aws:sts::700000000011:assumed-role/Admin/testuser";
+const ME: &str = "arn:aws:sts::444455556666:assumed-role/Admin/exampleuser";
 const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
 
-const OTHER: &str = "arn:aws:sts::700000000011:assumed-role/Admin/someone";
+const OTHER: &str = "arn:aws:sts::444455556666:assumed-role/Admin/someone";
 
 struct Fake {
     run: Mutex<RunItem>,
@@ -70,7 +70,7 @@ fn goal_item(status: &str) -> GoalItem {
 fn agent(status: &str) -> AgentItem {
     serde_json::from_value(json!({
         "runId": RUN, "agentId": "direct", "taskId": "root", "attempt": 1,
-        "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:700000000011:runtime/hamh_direct_harness_worker_python-x",
+        "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:444455556666:runtime/hamh_direct_harness_worker_python-x",
         "runtimeSessionId": format!("{RUN}-direct-g1"), "generation": 1, "engine": "cline",
         "engineVersion": "3.0.71", "transport": "acp", "modelId": "us.anthropic.claude-opus-5-5",
         "pool": "direct", "status": status, "version": 1
@@ -198,7 +198,7 @@ impl Blobs for &Fake {
         Ok(format!("s3://b/{key}"))
     }
     fn bucket(&self) -> &str {
-        "hamh-direct-harness-700000000011"
+        "hamh-direct-harness-444455556666"
     }
     async fn presign_get(&self, _: &str, _: Duration) -> Result<DownloadUrlResponse, StoreError> {
         Err(StoreError::Unavailable("not used".into()))
@@ -229,7 +229,7 @@ fn deps(f: &Fake) -> Deps<&Fake, &Fake, &Fake> {
         store: f,
         blobs: f,
         execution: f,
-        account: "700000000011".into(),
+        account: "444455556666".into(),
         operators: vec![],
         controllers: vec![],
         repo_names: Default::default(),
@@ -378,16 +378,16 @@ async fn models_are_the_cline_rows_then_the_opencode_rows_of_models_json_with_no
     assert_eq!(out.status, 200, "{}", out.body);
     let m: ModelsResponse = serde_json::from_str(&out.body).unwrap();
     assert!(m.excluded.is_empty());
-    // `GET /v1/models` shows the rows with a smoke record: all eight, Claude Fable 5.2 among them.
+    // `GET /v1/models` shows the rows with a smoke record: all nine, Claude Fable 5.2 and Claude Opus 5.6 (issue 1490) among them.
     let want: Vec<&str> = builtin()
         .models()
         .iter()
         .filter(|m| m.selectable())
         .map(|m| m.id.as_str())
         .collect();
-    assert_eq!(want.len(), 8);
+    assert_eq!(want.len(), 9);
     let got: Vec<&str> = m.rows.iter().map(|r| r.profile_id.as_str()).collect();
-    assert_eq!(got[..8], want[..]);
+    assert_eq!(got[..9], want[..]);
     // After them come the rows of OpenCode, each naming its engine.
     let opencode: Vec<&str> = ham_core::models::builtin_catalog()
         .for_engine(Engine::OPENCODE)
@@ -396,9 +396,9 @@ async fn models_are_the_cline_rows_then_the_opencode_rows_of_models_json_with_no
         .iter()
         .map(|m| m.id.as_str())
         .collect();
-    assert_eq!(got[8..8 + opencode.len()], opencode[..]);
+    assert_eq!(got[9..9 + opencode.len()], opencode[..]);
     assert!(
-        m.rows[8..8 + opencode.len()]
+        m.rows[9..9 + opencode.len()]
             .iter()
             .all(|r| r.engine == Engine::OPENCODE)
     );
@@ -411,9 +411,9 @@ async fn models_are_the_cline_rows_then_the_opencode_rows_of_models_json_with_no
         .iter()
         .map(|m| m.id.as_str())
         .collect();
-    assert_eq!(got[8 + opencode.len()..], codex_ids[..]);
+    assert_eq!(got[9 + opencode.len()..], codex_ids[..]);
     assert!(
-        m.rows[8 + opencode.len()..]
+        m.rows[9 + opencode.len()..]
             .iter()
             .all(|r| r.engine == codex)
     );

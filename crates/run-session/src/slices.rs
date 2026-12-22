@@ -173,6 +173,9 @@ pub fn start_failure(failure: Option<&crate::ops::StatesFailure>) -> &'static st
         "throttl",
         "toomanyrequests",
         "rate exceeded",
+        // Review of issue 1465: DynamoDB's throttle codes, which the short text of a store error keeps whatever its message says.
+        "provisionedthroughputexceeded",
+        "requestlimitexceeded",
     ]
     .iter()
     .any(|w| reason.contains(w))

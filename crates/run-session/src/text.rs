@@ -3,8 +3,8 @@
 
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{
-    DirectAttempt, DirectOutcome, DirectReview, DirectSummary, DirectSwitch, REVIEW_RAN,
-    TestReportStatus, TestReportSummary, head_chars,
+    DirectAttempt, DirectOutcome, DirectReview, DirectSummary, DirectSwitch, REVIEW_FAILED,
+    REVIEW_RAN, TestReportStatus, TestReportSummary, head_chars,
 };
 
 /// CodeCommit limits (`delivery::checks`): a title of 150 characters, a description or comment of 10,240.
@@ -453,6 +453,25 @@ pub fn review_goal_line(f: &PrFacts<'_>) -> Option<String> {
     f.review?.goal_checks_sentence()
 }
 
+/// Issue 1489: the paragraph right before "<engine>'s last message:" when the summary's review record says the round ran and failed (it did not
+/// end with a final message: none, an error, or words only before its last tool call) and did not change files (`changedFiles` false or
+/// unknown), so the turn before the round was put back and the last message is the engine's message from before the round. Never for a head that
+/// is a snapshot. A failed round that changed files gets none: its description quotes both messages and carries [`review_line`].
+pub fn unfinished_round_paragraph(f: &PrFacts<'_>) -> Option<String> {
+    let r = f.review?;
+    if f.from_snapshot
+        || r.status != REVIEW_RAN
+        || r.result.as_deref() != Some(REVIEW_FAILED)
+        || r.changed_files == Some(true)
+    {
+        return None;
+    }
+    let name = f.engine.display_name();
+    Some(format!(
+        "{name}'s review round did not end with a final message, so the last message below is {name}'s message from before the round."
+    ))
+}
+
 /// The description: the label on its own line; `Run <runId>. Model <modelId>. Wall time <h m s>.`; a blank line; the line about the review
 /// round ([`review_line`]) and a blank line when there is one, then the round's goal-check line ([`review_goal_line`], issue 1321) and a blank
 /// line when there is one; for a follow-up run, the sentence
@@ -638,6 +657,12 @@ fn description_parts(f: &PrFacts<'_>, report: ReportCase, switch_room: usize) ->
     {
         None => match last {
             Some(m) => {
+                // Issue 1489: a review round that did not end with a final message and changed no file (or whose change is unknown) put back
+                // the turn before it, so the last message is the work turn's report: the paragraph says so right before the quote.
+                if let Some(p) = unfinished_round_paragraph(f) {
+                    out.push_str(&p);
+                    out.push_str("\n\n");
+                }
                 out.push_str(&format!("{name}'s last message:\n"));
                 if m.chars().count() > DESCRIPTION_MESSAGE_CHARS {
                     out.push_str(&quote(head_chars(m, DESCRIPTION_MESSAGE_CHARS)));

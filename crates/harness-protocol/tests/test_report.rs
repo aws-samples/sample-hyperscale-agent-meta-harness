@@ -1179,6 +1179,125 @@ fn a_summary_from_the_wire_reads_the_same_two_lines() {
     assert_eq!(old.plan_note(), None);
 }
 
+// ---- the note of a workspace guess that was never started (issue 1473) -----------------------------------------------------------------
+//
+// By default agentd lists a guessed whole-workspace `cargo test` as not run without starting it: no exit code, no time, no limit.
+// The note must not say that the command runs. Every step that started keeps `PLAN_NOTE` byte for byte.
+
+/// The reason agentd gives the left-out guess (`GUESS_WORKSPACE_NOT_RUN` of agentd's report).
+const I1473_REASON: &str = "no test command is named and this guess builds every member; name one in .ham/test-command or with --test-command";
+const I1473_NOTE: &str = "The repository names no test command, so the harness chose `cargo test` from the manifest (Cargo.toml). It would run the tests of the whole workspace, 14 members, but it was not started. A `.ham/test-command` file in the repository names a narrower command.";
+
+/// The step agentd writes for the left-out guess: made by `TestStep::not_run`, with the plan note under the NOT RUN line.
+fn i1473_left_out() -> TestStep {
+    let mut s = TestStep::not_run(
+        TestStepRole::Test,
+        TestCommandSource::Detected,
+        "cargo test",
+        I1473_REASON,
+        None,
+    );
+    s.output_tail = format!("NOT RUN: {I1473_REASON}\n{NOTE_LINE}");
+    s
+}
+
+#[test]
+fn i1473_the_note_of_a_guess_that_never_started_says_it_would_run_and_was_not_started() {
+    let step = i1473_left_out();
+    assert_eq!(step.plan_note_members(), Some(14));
+    let s = report(vec![step]).summary();
+    assert_eq!(
+        s.sentence(),
+        format!("NOT RUN: `cargo test` ({I1473_REASON}).")
+    );
+    let note = s.plan_note().unwrap();
+    assert_eq!(note, I1473_NOTE);
+    assert!(note.contains("would run"), "{note}");
+    assert!(note.contains("was not started"), "{note}");
+    assert!(!note.contains("It runs"), "{note}");
+    // The note does not repeat the reason: the sentence carries it.
+    assert!(!note.contains(I1473_REASON), "{note}");
+    assert_eq!(banned_claim_word(note), None);
+    assert_eq!(s.claim(), None);
+}
+
+#[test]
+fn i1473_a_started_not_run_step_a_stopped_one_and_one_that_ran_keep_the_note_they_had() {
+    let mut missing = cargo_step(
+        TestCommandSource::Detected,
+        Some(127),
+        &format!("NOT RUN: cargo is not installed here\n{NOTE_LINE}\nsh: 1: cargo: not found\n"),
+    );
+    missing.counts_from = Some("not run".to_string());
+    let mut stopped = cargo_step(TestCommandSource::Detected, None, &format!("{NOTE_LINE}\n"));
+    stopped.limit_s = Some(300);
+    let ran = cargo_step(
+        TestCommandSource::Detected,
+        Some(0),
+        &format!("{NOTE_LINE}\nok\n"),
+    );
+    for step in [missing, stopped, ran] {
+        let s = report(vec![step.clone()]).summary();
+        assert_eq!(s.plan_note(), Some(PLAN_NOTE), "{step:?}");
+    }
+}
+
+#[test]
+fn i1473_a_left_out_step_with_an_exit_code_keeps_the_note_of_a_started_step() {
+    let mut step = i1473_left_out();
+    step.exit_code = Some(101);
+    let s = report(vec![step]).summary();
+    assert_eq!(s.plan_note(), Some(PLAN_NOTE));
+}
+
+#[test]
+fn i1473_a_left_out_step_that_took_time_keeps_the_note_of_a_started_step() {
+    let mut step = i1473_left_out();
+    step.duration_ms = 1;
+    let s = report(vec![step]).summary();
+    assert_eq!(s.plan_note(), Some(PLAN_NOTE));
+}
+
+#[test]
+fn i1473_a_left_out_step_with_a_limit_keeps_the_note_of_a_started_step() {
+    let mut step = i1473_left_out();
+    step.limit_s = Some(300);
+    let s = report(vec![step]).summary();
+    assert_eq!(s.plan_note(), Some(PLAN_NOTE));
+}
+
+#[test]
+fn i1473_a_step_not_marked_not_run_keeps_the_note_of_a_started_step() {
+    // The same fields as the left-out step, but agentd did not mark it as not run, so its output opens with the plan note.
+    let mut step = i1473_left_out();
+    step.counts_from = None;
+    step.output_tail = format!("{NOTE_LINE}\n");
+    assert!(!step.is_not_run());
+    assert_eq!(step.plan_note_members(), Some(14));
+    let s = report(vec![step]).summary();
+    assert_eq!(s.plan_note(), Some(PLAN_NOTE));
+}
+
+#[test]
+fn i1473_a_stored_report_of_the_left_out_step_reads_the_new_note() {
+    // A step as a stored test-report.json holds it: no `exitCode`, no `limitS`, `durationMs` 0, marked not run.
+    let step: TestStep = serde_json::from_value(json!({
+        "role": "test",
+        "source": "detected",
+        "command": "cargo test",
+        "durationMs": 0,
+        "countsFrom": "not run",
+        "outputTail": format!("NOT RUN: {I1473_REASON}\n{NOTE_LINE}"),
+    }))
+    .unwrap();
+    assert_eq!(step, i1473_left_out());
+    let s = report(vec![step]).summary();
+    assert_eq!(s.plan_note(), Some(I1473_NOTE));
+    let back: TestReportSummary =
+        serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    assert_eq!(back.plan_note(), Some(I1473_NOTE));
+}
+
 // ---- pytest stopped while collecting the tests --------------------------------------------------------------------
 
 /// The end of the pilot's output: pytest stopped while it collected the tests and ran none.

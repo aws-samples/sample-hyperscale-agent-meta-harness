@@ -16,18 +16,18 @@ const NAME: &str = "api_endpoint_lookup_wait_seconds";
 fn i1459_the_lookup_wait_is_a_row_of_the_registry() {
     let key = Key::lookup(NAME).expect("the registry knows api_endpoint_lookup_wait_seconds");
     assert_eq!(Key::lookup("apiEndpointLookupWaitSeconds"), Some(key));
-    // Issue 569 added `tags.meaning_search` after it: the row is the second from the end.
+    // Issue 569 added `tags.meaning_search` after it and issue 1475 `ui.failed_output_lines` after that: the row is the third from the end.
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 2],
+        Key::ALL[Key::ALL.len() - 3],
         key,
-        "the row is the second from the end"
+        "the row is the third from the end"
     );
-    assert_eq!(ROWS[ROWS.len() - 2].key, key);
+    assert_eq!(ROWS[ROWS.len() - 3].key, key);
     assert_eq!(ROWS.len(), Key::ALL.len());
     assert_eq!(KEYS.len(), Key::ALL.len());
-    assert_eq!(Key::ALL.len(), 84);
+    assert_eq!(Key::ALL.len(), 86);
     assert_eq!(
-        KEYS[KEYS.len() - 2],
+        KEYS[KEYS.len() - 3],
         (
             "apiEndpointLookupWaitSeconds",
             "api_endpoint_lookup_wait_seconds"

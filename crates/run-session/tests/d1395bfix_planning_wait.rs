@@ -127,6 +127,8 @@ impl Lambdas for World {
                 | GatewayRequest::StageMessageBranch(_) => {
                     panic!("the run machine invokes no base-exists or fetch-branch")
                 }
+                // Issue 1471: the pull request check machine asks pr-check; the run machine never does.
+                GatewayRequest::PrCheck(_) => panic!("the run machine invokes no pr-check"),
             },
             "bundle-validator" => Ok(json!({"pass": true, "violations": []})),
             "packager" => Ok(

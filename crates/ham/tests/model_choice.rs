@@ -397,7 +397,7 @@ async fn models_json_carries_the_default_and_the_selection() {
     assert_eq!(v["selected"]["id"], ASTRA);
     assert_eq!(v["selected"]["source"], "HAMH_MODEL");
     let models = v["models"].as_array().unwrap();
-    assert_eq!(models.len(), 8);
+    assert_eq!(models.len(), 9);
     let default_rows: Vec<&str> = models
         .iter()
         .filter(|m| m["default"] == true)

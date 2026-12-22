@@ -17,7 +17,7 @@ use crate::checked_write::{FileCalls, Host};
 use crate::direct::report::command::{self, Parsed, Shorthand, UNREADABLE};
 use crate::direct::report::parse::{OutputScan, last_bytes};
 use crate::direct::report::plan::{PlannedStep, first_words, pytest_words, uses_container_tools};
-use crate::engine::{LaunchSpec, command_argv};
+use crate::engine::{LaunchSpec, command_argv, resolve_program};
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
     IN_PLACE_PREFIX, LEFT_OUT_PREFIX, LoggedRun, MAX_PLAN_LINE_COMMAND_CHARS, NEEDS_PREFIX,
@@ -88,6 +88,16 @@ impl RunEnv {
     /// The commands' own npm cache (issue 1346): `npm-cache` in the work folder, made with the steps' `HOME` and emptied after every command.
     pub fn npm_cache(&self) -> PathBuf {
         self.work.join(crate::direct::report::room::NPM_CACHE_DIR)
+    }
+
+    /// The steps' search list (issue 1475): `<home>/.local/bin` (where `npm install -g` puts programs under the prefix [`step_env`] gives,
+    /// and where `pip install --user`, `uv tool install` and `pipx` put theirs) and then [`RunEnv::path`]. The folder comes first, so a tool a
+    /// setup line installs is the one the later lines run. Program lookup, the child's `PATH` and the reading of a missing program use this
+    /// one list; the shell syntax check keeps [`RunEnv::path`].
+    pub fn step_path(&self, home: &Path) -> Vec<PathBuf> {
+        std::iter::once(home.join(".local/bin"))
+            .chain(self.path.iter().cloned())
+            .collect()
     }
 
     /// The session started a container runtime: the engine's environment names its endpoint.
@@ -336,6 +346,12 @@ fn step_env(env: &RunEnv, home: &Path, tmp: &Path) -> BTreeMap<String, String> {
     out.insert(
         "npm_config_cache".to_string(),
         env.npm_cache().display().to_string(),
+    );
+    // npm (issue 1475): a global install goes to `<home>/.local`, which the steps may write; its `bin` is first on their `PATH`
+    // ([`RunEnv::step_path`]). npm's default is the image's read-only Node folder (exit 243). A line's own `npm_config_prefix=` wins.
+    out.insert(
+        "npm_config_prefix".to_string(),
+        home.join(".local").display().to_string(),
     );
     // In a sandbox the step runs as agentd's own user: its home and temp folder are named for the JVM and for Gradle (see `sandbox::tool_env`).
     if env.sandbox.is_some() {
@@ -1058,7 +1074,12 @@ async fn read_command(env: &RunEnv, text: &str, cwd: &Path) -> Result<Launch, St
         env: prefixes,
         mut argv,
     } = command::classify(text).map_err(|e| e.0)?
-        && let Some(file) = command::find_program_as(&argv[0], &env.path, cwd, env.run_as)
+        && let Some(file) = command::find_program_as(
+            &argv[0],
+            &env.step_path(&env.work.join("home")),
+            cwd,
+            env.run_as,
+        )
         && command::runs_directly(&file)
     {
         // The file that was found is the file that starts, whatever the launcher's search would pick and wherever it starts the program from.
@@ -1080,23 +1101,27 @@ async fn read_command(env: &RunEnv, text: &str, cwd: &Path) -> Result<Launch, St
 }
 
 /// Whether a finished step ends the run of steps because a setup did not give the tests what they need: a setup that failed or hit its limit,
-/// and one whose command could not be read (the tests after an install that did not happen would fail for want of it: a red result the
-/// repository did not earn). A setup that was not run for want of a service or of a program did not fail, and the tests go on.
+/// one whose command could not be read and one whose process could not be started (issue 1484; the tests after an install that did not happen
+/// would fail for want of it: a red result the repository did not earn). A setup that was not run for want of a service or of a program did not
+/// fail, and the tests go on.
 pub fn setup_stops_the_run(step: &TestStep) -> bool {
     step.role == TestStepRole::Setup
         && if step.is_not_run() {
-            step.not_run_reason() == Some(UNREADABLE)
+            step.not_run_reason() == Some(UNREADABLE) || could_not_start(step)
         } else {
             step.timed_out || step.exit_code != Some(0)
         }
 }
 
 /// Why the steps behind `setup`, a setup step that ended the run of steps ([`setup_stops_the_run`]), were not started: `skipped: the
-/// setup step `npm ci` failed`, or `could not be read` for a setup whose command was not run at all. The command is the step's own, redacted
-/// when it was recorded, cut to 120 characters, with a backtick of its own as an apostrophe.
+/// setup step `npm ci` failed`, also for a setup whose process could not be started (issue 1484), or `could not be read` for a setup whose
+/// command could not be read. The command is the step's own, redacted when it was recorded, cut to 120 characters, with a backtick of its own
+/// as an apostrophe.
 pub fn skipped_for_setup(setup: &TestStep) -> String {
-    // The words are the protocol's: the summary reads the setup back out of them.
-    skipped_for_setup_reason(&setup.command, !setup.is_not_run())
+    // The words are the protocol's: the summary reads the setup back out of them. agentd's own not-run mark is read first, so a setup that
+    // ran and printed the words of an unreadable command is still a setup that failed (review of issue 1484).
+    let unreadable = setup.is_not_run() && setup.not_run_reason() == Some(UNREADABLE);
+    skipped_for_setup_reason(&setup.command, !unreadable)
 }
 
 /// The detail line of a step whose command is a record file's shorthand (issue 1371): `Some` for a step of the run log or the goal card whose
@@ -1123,6 +1148,94 @@ fn unreadable(step: &PlannedStep, command: &str, detail: &str) -> TestStep {
     let mut result = TestStep::not_run(step.role, step.source, command, UNREADABLE, step.logged);
     result.output_tail = redact(&format!("{NOT_RUN_PREFIX}{UNREADABLE}\n{detail}"));
     result
+}
+
+/// How the not-run reason of a step starts when its process could not be started (issue 1484): `the command could not be started: <cause>`,
+/// the cause from [`start_failure_cause`].
+pub const COULD_NOT_START: &str = "the command could not be started";
+
+/// The cause of a start that failed, as the reason of the step names it (issue 1484): for an error of the system the text of its code alone
+/// (`No such file or directory (os error 2)`), which never holds a path; for any other error its kind (`invalid input parameter`), never its
+/// own message, because the launcher and the sandbox wrapper build errors whose text can name a path of the session.
+pub fn start_failure_cause(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(code) => std::io::Error::from_raw_os_error(code).to_string(),
+        None => e.kind().to_string(),
+    }
+}
+
+/// A step whose process could not be started (issue 1484): marked not run with [`COULD_NOT_START`] and `cause`. It has no exit code, no counts,
+/// no time and no limit, so it reads as a step that was never started and nothing of it reads as a result of the suite.
+fn not_started(step: &PlannedStep, command: &str, cause: &str) -> TestStep {
+    let reason = format!("{COULD_NOT_START}: {cause}");
+    let mut result = TestStep::not_run(step.role, step.source, command, &reason, step.logged);
+    result.output_tail = redact(&result.output_tail);
+    result
+}
+
+/// Whether `step` was not run because its process could not be started ([`not_started`]).
+fn could_not_start(step: &TestStep) -> bool {
+    step.is_not_run()
+        && step
+            .not_run_reason()
+            .and_then(|r| r.strip_prefix(COULD_NOT_START))
+            .is_some_and(|r| r.starts_with(": "))
+}
+
+/// How util-linux `setpriv` starts the line it prints when its exec of the program failed (`errexec`): `setpriv: failed to execute <program>:
+/// <strerror>`. It then exits 127 when the program was not found and 126 otherwise.
+const SETPRIV_EXEC_FAILED: &str = "setpriv: failed to execute ";
+
+/// The error code whose text the system gives as `words` (`No such file or directory` is 2), as `strerror` prints it without Rust's
+/// `(os error N)`; `None` for words that are no such text.
+fn errno_of_words(words: &str) -> Option<i32> {
+    (1..=200).find(|&code| {
+        std::io::Error::from_raw_os_error(code)
+            .to_string()
+            .strip_suffix(&format!(" (os error {code})"))
+            == Some(words)
+    })
+}
+
+/// The cause of a step whose launcher started and could not start `program` (review of issue 1484), read from that launcher's own signal and from
+/// nothing else: `exit_code` is its code for that case and `output`, the whole captured output of the step, starts with its line for exactly
+/// `program`. For `agentd sandbox-exec` (a launch with a sandbox, behind `ham-nobody-exec` on the nobody route, which passes the code and the
+/// line through) the code is [`crate::sandbox::NOT_STARTED_EXIT`] and the line [`crate::sandbox::not_started_line`]; for `setpriv` (a launch
+/// with a uid split) the line starts with [`SETPRIV_EXEC_FAILED`] and the code is 127 for a program that was not found and 126 otherwise. The
+/// cause is the system's text of the error (`No such file or directory (os error 2)`), never a path. Any other code, or the code with any other
+/// first line, is the program's own exit: `None`. A launch with neither has no launcher: `None`.
+fn launcher_could_not_start(
+    spec: &LaunchSpec,
+    program: &str,
+    exit_code: Option<i32>,
+    output: &str,
+) -> Option<String> {
+    let first = output.lines().next()?;
+    if spec.sandbox.is_some() {
+        if exit_code != Some(i32::from(crate::sandbox::NOT_STARTED_EXIT)) {
+            return None;
+        }
+        let words = first
+            .strip_prefix(crate::sandbox::NOT_STARTED_PREFIX)?
+            .strip_prefix(program)?
+            .strip_prefix(": ")?;
+        let code: i32 = words
+            .rsplit_once(" (os error ")?
+            .1
+            .strip_suffix(')')?
+            .parse()
+            .ok()?;
+        let cause = std::io::Error::from_raw_os_error(code).to_string();
+        return (words == cause).then_some(cause);
+    }
+    spec.run_as?;
+    let words = first
+        .strip_prefix(SETPRIV_EXEC_FAILED)?
+        .strip_prefix(program)?
+        .strip_prefix(": ")?;
+    let code = errno_of_words(words)?;
+    let launcher_code = if code == libc::ENOENT { 127 } else { 126 };
+    (exit_code == Some(launcher_code)).then(|| std::io::Error::from_raw_os_error(code).to_string())
 }
 
 fn blank(step: &PlannedStep) -> TestStep {
@@ -1173,7 +1286,7 @@ pub async fn capture(env: &RunEnv, command: &str, cwd: &Path, limit: Duration) -
         argv: launch.argv,
         env: vars,
         cwd: cwd.to_path_buf(),
-        path: env.path.clone(),
+        path: env.step_path(&home),
         stderr_log: PathBuf::new(),
         run_as: env.run_as,
         sandbox: env.sandbox.clone(),
@@ -1309,7 +1422,7 @@ async fn run_step_files(
         argv: launch.argv,
         env: vars,
         cwd: cwd.to_path_buf(),
-        path: env.path.clone(),
+        path: env.step_path(&home),
         stderr_log: PathBuf::new(),
         run_as: env.run_as,
         sandbox: env.sandbox.clone(),
@@ -1317,15 +1430,28 @@ async fn run_step_files(
     let argv = match command_argv(&spec) {
         Ok(a) => a,
         Err(e) => {
-            result.output_tail = format!("the command could not be started: {e}");
-            return (result, Vec::new(), BuildScan::default());
+            let cause = start_failure_cause(&e);
+            return (
+                not_started(step, &result.command, &cause),
+                Vec::new(),
+                BuildScan::default(),
+            );
         }
     };
+    // The program a launcher is asked to start, as `command_argv` hands it over (review of issue 1484).
+    let program = resolve_program(&spec.argv[0], &spec.path)
+        .display()
+        .to_string();
     let joined = match std::env::join_paths(&spec.path) {
         Ok(j) => j,
-        Err(e) => {
-            result.output_tail = format!("the command could not be started: {e}");
-            return (result, Vec::new(), BuildScan::default());
+        Err(_) => {
+            // A `JoinPathsError` is no system error: the cause is fixed words, never its text.
+            let cause = "an entry of the search path holds a colon";
+            return (
+                not_started(step, &result.command, cause),
+                Vec::new(),
+                BuildScan::default(),
+            );
         }
     };
     // Issue 590: a step of the base leg runs behind the priority programs, and its output and process are watched.
@@ -1349,8 +1475,12 @@ async fn run_step_files(
     {
         Ok(c) => c,
         Err(e) => {
-            result.output_tail = redact(&format!("the command could not be started: {e}"));
-            return (result, Vec::new(), BuildScan::default());
+            let cause = start_failure_cause(&e);
+            return (
+                not_started(step, &result.command, &cause),
+                Vec::new(),
+                BuildScan::default(),
+            );
         }
     };
     let pid = child.id();
@@ -1449,6 +1579,19 @@ async fn run_step_files(
         None
     };
     empty_npm_cache(env).await;
+    // Review of issue 1484: the launcher of a stage (setpriv, agentd sandbox-exec) started, and the program it could not start failed inside it.
+    // Its own code and line, for exactly this program and in an output that was not cut, make the step one that was never started.
+    if !timed_out
+        && !scanned.truncated
+        && let Some(cause) =
+            launcher_could_not_start(&spec, &program, result.exit_code, &scanned.tail)
+    {
+        return (
+            not_started(step, &result.command, &cause),
+            Vec::new(),
+            BuildScan::default(),
+        );
+    }
     let missing_runtime = scanned.container_runtime_missing;
     let missing_program = scanned.missing_program.clone();
     let out_of_disk = scanned.out_of_disk.clone();

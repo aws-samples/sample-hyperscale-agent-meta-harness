@@ -401,6 +401,7 @@ fn shown_value(row: &Row, e: &Effective, models: &Models) -> String {
             | Kind::Review
             | Kind::Compute
             | Kind::SameTicket
+            | Kind::AwsEnvCredentials
             | Kind::Session
             | Kind::Signals
             | Kind::Models
@@ -1021,6 +1022,14 @@ impl SettingsState {
                     None | Some("warn") => "refuse",
                     Some("refuse") => "allow",
                     Some(_) => "warn",
+                };
+                self.propose_now(key, Op::Set(next.to_string()), cx)
+            }
+            Kind::AwsEnvCredentials => {
+                // when_no_profile, then first, then when_no_profile again.
+                let next = match view.in_file.as_deref() {
+                    Some("first") => "when_no_profile",
+                    _ => "first",
                 };
                 self.propose_now(key, Op::Set(next.to_string()), cx)
             }

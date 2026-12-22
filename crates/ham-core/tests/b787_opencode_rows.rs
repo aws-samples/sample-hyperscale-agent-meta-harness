@@ -68,8 +68,8 @@ fn b787_opencode_has_a_row_for_each_model_with_a_passing_record_and_for_no_other
     let passing = passing(&records);
     assert_eq!(
         passing.len(),
-        7,
-        "seven models passed on the pinned release"
+        8,
+        "eight models passed on the pinned release"
     );
     let mut want: Vec<String> = passing
         .iter()
@@ -313,7 +313,9 @@ fn b787_the_cline_list_is_what_it_was() {
             "global.anthropic.claude-fable-5-2",
             // Appended by the model update: file order is failover order, so the rows before them are where they were.
             "us.openai.gpt-6.2-sol",
-            "us.openai.gpt-6.2-astra"
+            "us.openai.gpt-6.2-astra",
+            // Appended by issue 1490, after the last row of the engine.
+            "us.anthropic.claude-opus-5-6"
         ]
     );
     assert!(

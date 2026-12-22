@@ -34,7 +34,7 @@ fn secrets_are_redacted_and_ordinary_text_is_kept() {
         ),
         (
             format!(
-                "pip config set global.index-url https://aws:{opaque}@d-800000000022.d.codeartifact.us-west-2.amazonaws.com/pypi/p/simple/"
+                "pip config set global.index-url https://aws:{opaque}@d-111122223333.d.codeartifact.us-west-2.amazonaws.com/pypi/p/simple/"
             ),
             opaque.clone(),
         ),

@@ -1,11 +1,14 @@
 //! The launcher's flow with its collaborators given: no engine process unless the kernel says the whole policy is in force.
 #![allow(clippy::unwrap_used)]
 
+use crate::common;
 use agentd::sandbox::{
-    Enforcer, Execer, FdSource, Policy, Report, SandboxError, parse_args, run, verify,
+    Enforcer, Execer, FdSource, NOT_STARTED_PREFIX, Policy, REFUSED_EXIT, RealExecer, Report,
+    SandboxError, exec_cause, main_sandbox_exec, not_started_line, parse_args, run, verify,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::rc::Rc;
 
 type Calls = Rc<RefCell<Vec<String>>>;
@@ -417,4 +420,85 @@ fn a_policy_that_turns_the_filter_off_does_not_install_it() {
     out.unwrap();
     assert!(!seen.iter().any(|c| c == "ipc"), "{seen:?}");
     assert!(seen.iter().any(|c| c.starts_with("exec")), "{seen:?}");
+}
+
+/// Issue 1484: the cause of an exec that failed with an error of the system is the text of its code alone.
+#[test]
+fn i1484_launch_the_cause_of_an_os_error_is_the_text_of_its_code() {
+    let e = std::io::Error::from_raw_os_error(2);
+    assert_eq!(
+        exec_cause(&e),
+        std::io::Error::from_raw_os_error(2).to_string()
+    );
+}
+
+/// Issue 1484: the cause of any other error is its kind, never its own message (which can name a path).
+#[test]
+fn i1484_launch_the_cause_of_another_error_is_its_kind_and_not_its_message() {
+    let marker = "/scratch/i1484-marker-path";
+    let e = std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!("cannot open {marker}"),
+    );
+    let cause = exec_cause(&e);
+    assert_eq!(cause, e.kind().to_string());
+    assert!(!cause.contains(marker), "{cause}");
+}
+
+/// Issue 1484: the not-started line is the prefix, the program, a colon and the cause.
+#[test]
+fn i1484_launch_the_not_started_line_names_the_program_and_the_cause() {
+    let cause = std::io::Error::from_raw_os_error(2).to_string();
+    assert_eq!(
+        not_started_line("/work/unstartable", &cause),
+        format!("{NOT_STARTED_PREFIX}/work/unstartable: {cause}")
+    );
+}
+
+/// Issue 1484: whether this test has a process of its own, from the value of `NEXTEST` in its environment (nextest sets it to `1` in every
+/// test process it starts, one per test). A failed exec leaves the process's SIGPIPE handling at its default, so under a runner that runs
+/// tests as threads of one process (`cargo test`) the exec test would change it for every test after it.
+fn own_process_per_test(nextest: Option<&std::ffi::OsStr>) -> Result<(), String> {
+    match nextest {
+        Some(v) if v == "1" => Ok(()),
+        _ => Err("the runner is not nextest, so this test shares its process with other tests and a failed exec would reset that process's SIGPIPE handling".to_string()),
+    }
+}
+
+/// Issue 1484: the precondition of the exec test holds only under nextest's own value.
+#[test]
+fn i1484_launch_the_exec_test_needs_a_process_of_its_own() {
+    assert_eq!(
+        own_process_per_test(Some(std::ffi::OsStr::new("1"))),
+        Ok(())
+    );
+    assert!(own_process_per_test(None).is_err());
+    assert!(own_process_per_test(Some(std::ffi::OsStr::new("0"))).is_err());
+}
+
+/// Issue 1484: the real execer's exec of a program that is not there returns the program and the cause of the system's error. A failed exec
+/// leaves the process's SIGPIPE handling as std set it for the exec; the test runs only with a process of its own (`own_process_per_test`).
+#[test]
+fn i1484_launch_the_real_execer_returns_the_program_and_the_cause_when_the_exec_fails() {
+    if common::not_run(own_process_per_test(std::env::var_os("NEXTEST").as_deref())) {
+        return;
+    }
+    let dir = common::scratch("i1484-exec");
+    let gone = dir.join("not-there");
+    let out = RealExecer.exec(&gone, &["--all".to_string()]);
+    assert_eq!(
+        out,
+        Err(SandboxError::Exec(
+            gone.display().to_string(),
+            std::io::Error::from_raw_os_error(2).to_string()
+        ))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue 1484: the real launcher with no words is refused with the refusal code; it fails in the parse of the arguments, before the
+/// descriptors, the namespaces or Landlock.
+#[test]
+fn i1484_launch_the_real_launcher_without_arguments_exits_with_the_refusal_code() {
+    assert_eq!(main_sandbox_exec(&[]), ExitCode::from(REFUSED_EXIT));
 }

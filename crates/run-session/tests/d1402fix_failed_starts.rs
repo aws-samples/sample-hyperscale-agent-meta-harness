@@ -1409,13 +1409,23 @@ fn check_invoked_block(invoked: &str) {
     );
 }
 
-/// Whether `sentence` names an issue by its number, the kind of sentence the public export drops
-/// from a doc comment when it cannot keep it without the number.
+/// Whether `sentence` names an issue as the public export finds one in a doc comment, the sentence it drops: the export's own pattern
+/// `(?-i:\bissues? #?[0-9]{3}\b)`, written out here: lower case, an
+/// optional `s`, one space, an optional `#` and exactly three digits between word boundaries.
 fn names_an_issue(sentence: &str) -> bool {
-    let low = sentence.to_lowercase();
-    low.match_indices("issue").any(|(at, _)| {
-        let rest = low[at + "issue".len()..].trim_start_matches('s');
-        rest.starts_with(' ') && rest.trim_start().starts_with(|c: char| c.is_ascii_digit())
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    sentence.match_indices("issue").any(|(at, _)| {
+        if sentence[..at].chars().next_back().is_some_and(word) {
+            return false;
+        }
+        let rest = &sentence[at + "issue".len()..];
+        let rest = rest.strip_prefix('s').unwrap_or(rest);
+        let Some(rest) = rest.strip_prefix(' ') else {
+            return false;
+        };
+        let rest = rest.strip_prefix('#').unwrap_or(rest);
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        digits == 3 && !rest[3..].chars().next().is_some_and(word)
     })
 }
 
@@ -1429,13 +1439,14 @@ fn i1464fix_the_doc_comment_check_holds_on_the_public_shape() {
         .map(|l| l.trim_start_matches("///").trim().to_string())
         .collect();
     let joined = block.join(" ");
+    // In the public copy the sentences that name an issue are gone already, and the check holds there too.
     let public: Vec<&str> = joined.split(". ").filter(|s| !names_an_issue(s)).collect();
-    assert!(
-        public.len() < joined.split(". ").count(),
-        "TRIGGER PRESENT: the comment holds a sentence that names an issue: {joined:?}"
-    );
     check_invoked_block(&public.join(". "));
-    assert!(names_an_issue("Issues 1420, 1464 and 864 set these rules"));
+    assert!(names_an_issue(
+        "These rules come from issue 1420, issue 1464 and issue 864"
+    ));
+    assert!(!names_an_issue("Issues 1420, 1464 set these rules"));
+    assert!(!names_an_issue("issue 1464 alone"));
     assert!(names_an_issue("issue 864: `invokedAt` is written"));
     assert!(!names_an_issue(
         "Every slice is read, not only the last one's (root invariant 1)"

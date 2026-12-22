@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 const FABLE: &str = "global.anthropic.claude-fable-5-2";
 const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
 const OPUS: &str = "us.anthropic.claude-opus-5-5";
+const OPUS_56: &str = "us.anthropic.claude-opus-5-6";
 
 fn doc(models: Value) -> String {
     json!({"schemaVersion": 1, "models": models}).to_string()
@@ -46,8 +47,8 @@ fn builtin_with_fable_smoked() -> Models {
 #[test]
 fn b803_the_catalog_lists_claude_fable_5_2_after_the_five() {
     let m = builtin();
-    assert_eq!(m.models().len(), 8);
-    // Claude Fable 5.2 came after the five and is the sixth row; the two models were appended after it.
+    assert_eq!(m.models().len(), 9);
+    // Claude Fable 5.2 came after the five and is the sixth row; the two models and Claude Opus 5.6 (issue 1490) were appended after it.
     let last = &m.models()[5];
     assert_eq!(last.id, FABLE);
     assert_eq!(last.name, "Claude Fable 5.2");
@@ -67,8 +68,14 @@ fn b803_the_catalog_lists_claude_fable_5_2_after_the_five() {
 
 #[test]
 fn b803_only_the_fable_row_needs_sharing() {
+    // Claude Opus 5.6 (issue 1490) needs it too; no other row does.
     for x in builtin().models() {
-        assert_eq!(x.requires_provider_sharing, x.id == FABLE, "{}", x.id);
+        assert_eq!(
+            x.requires_provider_sharing,
+            x.id == FABLE || x.id == OPUS_56,
+            "{}",
+            x.id
+        );
     }
 }
 
@@ -108,8 +115,8 @@ fn b803_the_default_is_still_sonnet_and_the_other_rows_are_unchanged() {
     assert_eq!(m.default_model().unwrap().id, SONNET);
     assert_eq!(
         m.models().iter().filter(|x| x.selectable()).count(),
-        8,
-        "the five that were selectable still are, Claude Fable 5.2 joined them, and the two models added after it follow"
+        9,
+        "the five that were selectable still are, Claude Fable 5.2 joined them, and the three models added after it follow"
     );
 }
 
@@ -135,7 +142,7 @@ fn b803_the_list_carries_the_flag_and_leaves_it_off_the_wire_when_false() {
     for row in wire["models"].as_array().unwrap() {
         assert_eq!(
             row.get("requiresProviderSharing") == Some(&json!(true)),
-            row["id"] == FABLE,
+            row["id"] == FABLE || row["id"] == OPUS_56,
             "{row}"
         );
     }

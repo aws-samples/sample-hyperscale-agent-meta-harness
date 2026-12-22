@@ -156,6 +156,12 @@ pub mod s3 {
     pub fn fetch_bundle_key(run_id: &str, i: usize) -> String {
         format!("{}fetch/{i}.bundle", input_prefix(run_id))
     }
+    /// The branches of the request's `fetchBranches` as one object (issue 1479): `runs/<run>/input/fetch-branches.json`, the body
+    /// `{"fetchBranches":[...]}` in the request's order, written by run-session's `prepare` and read by the repo-gateway's stage step, so the
+    /// names stay out of the run machine's state. The run id names the key; the gateway never takes a key from its payload.
+    pub fn fetch_branches_key(run_id: &str) -> String {
+        format!("{}fetch-branches.json", input_prefix(run_id))
+    }
     /// The bundle of the branch a message brings into a running session (protocol 1.90.0, issue 1393): `runs/<run>/input/fetch/m-<messageId>.bundle`,
     /// written by the repo-gateway only and read by the run's own worker sessions. The message id names the key, so no counter is shared with
     /// the start's bundles.

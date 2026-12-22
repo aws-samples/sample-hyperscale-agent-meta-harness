@@ -18,7 +18,7 @@ fn agent(nonce: &str) -> AgentItem {
         agent_id: "a1".into(),
         task_id: "t1".into(),
         attempt: 1,
-        runtime_arn: "arn:aws:bedrock-agentcore:us-west-2:800000000022:runtime/harness_worker-x"
+        runtime_arn: "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/harness_worker-x"
             .into(),
         runtime_session_id: SESSION.into(),
         generation: 1,
@@ -32,7 +32,7 @@ fn agent(nonce: &str) -> AgentItem {
         creds: Some(CredsBinding {
             nonce_sha256: CredsBinding::hash_nonce(nonce),
             revoked: false,
-            tenant: "testuser".into(),
+            tenant: "exampleuser".into(),
             mode: "repo".into(),
             session_policy: "{\"Version\":\"2012-10-17\",\"Statement\":[]}".into(),
             completion_key_sha256: None,
@@ -81,7 +81,7 @@ fn caller() -> Caller {
 #[test]
 fn parses_the_worker_session_caller() {
     let c = parse_caller(
-        &format!("arn:aws:sts::800000000022:assumed-role/{ROLE}/R1.a1"),
+        &format!("arn:aws:sts::111122223333:assumed-role/{ROLE}/R1.a1"),
         ROLE,
     )
     .unwrap();
@@ -91,11 +91,11 @@ fn parses_the_worker_session_caller() {
 #[test]
 fn rejects_other_roles_and_malformed_arns() {
     for arn in [
-        "arn:aws:sts::800000000022:assumed-role/Admin/R1.a1",
-        &format!("arn:aws:sts::800000000022:assumed-role/{ROLE}/R1a1"),
-        &format!("arn:aws:sts::800000000022:assumed-role/{ROLE}/.a1"),
-        &format!("arn:aws:sts::800000000022:assumed-role/{ROLE}/R1."),
-        &format!("arn:aws:iam::800000000022:role/{ROLE}"),
+        "arn:aws:sts::111122223333:assumed-role/Admin/R1.a1",
+        &format!("arn:aws:sts::111122223333:assumed-role/{ROLE}/R1a1"),
+        &format!("arn:aws:sts::111122223333:assumed-role/{ROLE}/.a1"),
+        &format!("arn:aws:sts::111122223333:assumed-role/{ROLE}/R1."),
+        &format!("arn:aws:iam::111122223333:role/{ROLE}"),
         "",
     ] {
         assert!(parse_caller(arn, ROLE).is_err(), "{arn}");
@@ -119,7 +119,7 @@ fn a_bound_active_agent_with_the_current_nonce_gets_an_identical_plan() {
             tags: vec![
                 ("run".into(), "R1".into()),
                 ("agent".into(), "a1".into()),
-                ("tenant".into(), "testuser".into()),
+                ("tenant".into(), "exampleuser".into()),
                 ("mode".into(), "repo".into()),
                 ("engine".into(), "cline".into())
             ],

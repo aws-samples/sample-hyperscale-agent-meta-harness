@@ -8,7 +8,7 @@ use serde_json::json;
 fn agent_json() -> serde_json::Value {
     json!({
         "runId": "R1", "agentId": "a1", "taskId": "t1", "attempt": 1,
-        "runtimeArn": "arn:aws:bedrock-agentcore:us-west-2:800000000022:runtime/harness_worker-x",
+        "runtimeArn": "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/harness_worker-x",
         "runtimeSessionId": "R1-a1-session-000000000000000000001", "generation": 1,
         "engine": "cline", "engineVersion": "3.0.65", "transport": "acp",
         "modelId": "us.anthropic.claude-sonnet-5", "pool": "us-west-2#sonnet-5", "status": "running",
@@ -32,12 +32,12 @@ fn a_binding_round_trips_in_camel_case() {
     let mut v = agent_json();
     v["creds"] = json!({
         "nonceSha256": CredsBinding::hash_nonce("n0"),
-        "revoked": false, "tenant": "testuser", "mode": "repo",
+        "revoked": false, "tenant": "exampleuser", "mode": "repo",
         "sessionPolicy": "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
     });
     let a: AgentItem = serde_json::from_value(v.clone()).unwrap();
     let b = a.creds.as_ref().unwrap();
-    assert_eq!(b.tenant, "testuser");
+    assert_eq!(b.tenant, "exampleuser");
     assert_eq!(serde_json::to_value(&a).unwrap(), v);
 }
 

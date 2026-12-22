@@ -15,12 +15,12 @@ fn key() -> Key {
 fn i578_the_registry_has_a_run_dox_row_at_the_end_with_three_values_and_default_on() {
     let key = key();
     assert_eq!(
-        Key::ALL[Key::ALL.len() - 3],
+        Key::ALL[Key::ALL.len() - 4],
         key,
-        "the row is the third from the end"
+        "the row is the fourth from the end"
     );
-    assert_eq!(ROWS[ROWS.len() - 3].key, key);
-    assert_eq!(KEYS[KEYS.len() - 3], ("run.dox", "run.dox"));
+    assert_eq!(ROWS[ROWS.len() - 4].key, key);
+    assert_eq!(KEYS[KEYS.len() - 4], ("run.dox", "run.dox"));
     assert_eq!(ROWS.len(), Key::ALL.len());
     assert_eq!(KEYS.len(), Key::ALL.len());
     let row = key.row();

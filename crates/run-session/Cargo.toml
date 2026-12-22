@@ -21,6 +21,8 @@ harness-core.workspace = true
 message-ledger.workspace = true
 # The pure helpers the dispatcher already owns: ids, items, the session policy, the endpoint pin and the AgentCore calls.
 dispatcher.workspace = true
+# Issue 1465: the short text of an AWS SDK error a person reads, and the whole text and its line for the log.
+aws-error-text.workspace = true
 # The token-encryption context, the STS minter and the nonce of the credential refresh.
 worker-api.workspace = true
 # `models::builtin()`: the one list of the supported models (`engine/catalog/models.json`).

@@ -179,7 +179,7 @@ struct Proc {
 
 /// One engine process; `prompts` holds the steps of each `session/prompt` of its one session, in order. `model_value` is the model
 /// it reports for its session: an engine names a model in its own form.
-fn spawn_engine(prompts: Vec<Vec<Step>>, model_value: String) -> Proc {
+fn spawn_engine(prompts: Vec<Vec<Step>>, model_value: String, refuse_switch: bool) -> Proc {
     let (client_w, engine_r) = tokio::io::duplex(1 << 16);
     let (mut out, client_r) = tokio::io::duplex(1 << 16);
     let received: Received = Arc::default();
@@ -213,6 +213,14 @@ fn spawn_engine(prompts: Vec<Vec<Step>>, model_value: String) -> Proc {
                     .await
                     .unwrap();
                 }
+                // Issue 1375: the engine whose machine stopped taking writes refuses every switch with the bare error.
+                "session/set_config_option" if refuse_switch => out
+                    .write_all(
+                        frame(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "Internal error", "data": null}}))
+                            .as_bytes(),
+                    )
+                    .await
+                    .unwrap(),
                 "session/set_config_option" => {
                     model = msg["params"]["value"].as_str().unwrap().to_string();
                     let options = json!([{"id": "model", "currentValue": model, "options": []}]);
@@ -347,6 +355,8 @@ struct Setup {
     storage_wait: bool,
     /// The profile name of the engine that runs; every test but the one that names another runs the default engine.
     engine: &'static str,
+    /// Issue 1375: the engine refuses every switch of route with the bare error -32603; off for every other test.
+    refuse_switch: bool,
 }
 
 impl Setup {
@@ -360,6 +370,7 @@ impl Setup {
             storage: None,
             storage_wait: true,
             engine: "cline",
+            refuse_switch: false,
         }
     }
 }
@@ -380,6 +391,7 @@ fn start(s: Setup) -> Live {
     let p0 = spawn_engine(
         s.prompts,
         agentd::engine::config::acp_model_value(s.engine, MODEL),
+        s.refuse_switch,
     );
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let (tx, rx) = mpsc::channel::<Instruct>(16);
@@ -1472,6 +1484,302 @@ async fn i1375_the_notice_of_a_stop_with_no_root_room_names_ham_continue_and_not
         detail.contains("Cline"),
         "the words name the engine: {detail}"
     );
+}
+
+// ---- issue 1375: the root volume's test write met EIO or EROFS ----------------------------------------------------------------
+//
+// A question was asked on a root volume whose kernel log said "Buffer I/O error on device loop0" and that was remounted read-only; a
+// note on issue 1428 shows a stop with "root 2683 MiB free" after which every tool call failed with `disk I/O error`. The free space
+// showed room, so the rule of 0 MiB free or a refused write below the low mark asked a question that no session could take. A root
+// test write refused with EIO (5) or EROFS (30) ends the run at once, whatever the free space shows.
+
+/// The stop of the note on issue 1428: root 2683 MiB free, workspace 181 MiB.
+fn i1375_root_room() -> Reading {
+    Reading {
+        root_free_mb: Some(2683),
+        workspace_used_mb: Some(181),
+        workspace_partial: false,
+        writable: None,
+    }
+}
+
+/// The words that follow the stop's first sentence for a root test write that met `errno`.
+fn i1375_refused_words(errno: i32) -> String {
+    format!(
+        "the root volume refused a test write: {}",
+        std::io::Error::from_raw_os_error(errno)
+    )
+}
+
+/// A disk stop built as the retry loop builds one, with the errno of the root volume's refused test write when it is given.
+fn i1375_stop(signal: Option<Signal>, storage_refused: bool, root_errno: Option<i32>) -> DiskFull {
+    let mut cause = match signal {
+        Some(_) => Limits::default()
+            .full_with(&i1375_root_room(), signal)
+            .expect("the text names the disk"),
+        None => Limits::default().engine_fault(&i1375_root_room()),
+    };
+    cause.storage_refused = storage_refused;
+    cause.engine = "cline".to_string();
+    cause.root_failing = root_errno.is_some_and(|e| e == libc::EIO || e == libc::EROFS);
+    cause.root_errno = root_errno;
+    cause
+}
+
+#[test]
+fn i1375_a_root_test_write_refused_with_eio_or_erofs_ends_the_run_with_no_question_at_2683_mib_free()
+ {
+    for errno in [libc::EIO, libc::EROFS] {
+        for (signal, storage_refused) in [
+            (Some(Signal::ReadOnly), false),
+            (Some(Signal::NoSpace), false),
+            (Some(Signal::NoSpace), true),
+            (None, true),
+        ] {
+            let cause = i1375_stop(signal, storage_refused, Some(errno));
+            let case = format!("errno {errno}, {signal:?}, storage_refused {storage_refused}");
+            assert!(cause.root_failing, "{case}");
+            assert!(cause.takes_no_prompt(), "{case}: {cause:?}");
+            assert!(!cause.no_space_with_room(), "{case}");
+            assert!(!cause.only_engine(), "{case}");
+            assert_eq!(cause.title(), READ_ONLY_TITLE, "{case}");
+            assert_eq!(i1375_assess(cause.clone()), Assessment::Finish, "{case}");
+            let line = cause.line();
+            assert!(
+                line.starts_with("the session disk is read-only or full, "),
+                "{case}: {line}"
+            );
+            assert!(line.contains("root 2683 MiB free"), "{case}: {line}");
+            let detail = cause.detail();
+            let notice = cause.notice();
+            for text in [&detail, &notice] {
+                assert!(text.contains(&i1375_refused_words(errno)), "{case}: {text}");
+                assert!(text.contains("`ham continue`"), "{case}: {text}");
+                assert!(!text.contains("ham say"), "{case}: {text}");
+            }
+            assert!(
+                detail.starts_with(
+                    "The harness ended the run: the session disk is read-only or full, "
+                ),
+                "{case}: {detail}"
+            );
+            assert!(detail.chars().count() <= harness_protocol::direct::MAX_DIRECT_DETAIL_CHARS);
+        }
+    }
+    assert_eq!(
+        i1375_refused_words(libc::EIO),
+        "the root volume refused a test write: Input/output error (os error 5)"
+    );
+    assert_eq!(
+        i1375_refused_words(libc::EROFS),
+        "the root volume refused a test write: Read-only file system (os error 30)"
+    );
+}
+
+/// The bounds: a root volume that refused its test write with ENOSPC while it has room, a refusal of the checkout's mount alone, and a
+/// root test write refused for want of permission keep their question and their words.
+#[test]
+fn i1375_other_root_refusals_and_a_checkout_only_refusal_keep_their_question() {
+    for (name, cause) in [
+        (
+            "root ENOSPC with room",
+            i1375_stop(Some(Signal::NoSpace), true, Some(libc::ENOSPC)),
+        ),
+        (
+            "checkout only",
+            i1375_stop(Some(Signal::ReadOnly), false, None),
+        ),
+        (
+            "permission",
+            i1375_stop(Some(Signal::ReadOnly), false, Some(libc::EACCES)),
+        ),
+    ] {
+        assert!(!cause.root_failing, "{name}");
+        assert!(!cause.takes_no_prompt(), "{name}: {cause:?}");
+        let a = i1375_assess(cause.clone());
+        assert!(
+            matches!(&a, Assessment::Ask(ask) if ask.options.contains(&InstructAction::ContinueWithPrompt)),
+            "{name}: {a:?}"
+        );
+        let mut before = cause.clone();
+        before.root_errno = None;
+        assert_eq!(
+            cause.notice(),
+            before.notice(),
+            "{name}: the words are today's"
+        );
+        assert_eq!(cause.detail(), before.detail(), "{name}");
+        assert!(
+            !cause
+                .notice()
+                .contains("the root volume refused a test write"),
+            "{name}"
+        );
+    }
+}
+
+/// The words of a refused root test write without an errno name no error.
+#[test]
+fn i1375_the_words_of_a_refused_root_test_write_without_an_errno() {
+    assert_eq!(
+        agentd::direct::disk::root_refused_words(None),
+        "the root volume refused a test write"
+    );
+    assert!(agentd::direct::disk::root_failing_errno(Some(libc::EIO)));
+    assert!(agentd::direct::disk::root_failing_errno(Some(libc::EROFS)));
+    for other in [
+        None,
+        Some(libc::ENOSPC),
+        Some(libc::EACCES),
+        Some(libc::EDQUOT),
+    ] {
+        assert!(
+            !agentd::direct::disk::root_failing_errno(other),
+            "{other:?}"
+        );
+    }
+}
+
+/// The machine report of run B of issue 1428, as [`RootFailing`] answers it.
+const I1428_REPORT: &str = "df /: 8971 MiB, 535 MiB free, inodes 10 of 20 free, mounted read-write\ndf /mnt/workspace: 1024 MiB, 1024 MiB free, inodes 10 of 20 free, mounted read-write\ndmesg: Buffer I/O error on device loop0\ndmesg: EXT4-fs warning (device loop0): ext4_end_bio:343: I/O error 10 writing to inode 144129\n";
+
+/// A probe whose root volume refused its test write with `errno` and that counts its reports and its looks at the root volume.
+#[derive(Debug)]
+struct RootFailing {
+    inner: Arc<Scripted>,
+    errno: i32,
+    reports: AtomicU32,
+    root_checks: AtomicU32,
+}
+
+impl RootFailing {
+    fn new(readings: Vec<Reading>, errno: i32) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Scripted::new(readings),
+            errno,
+            reports: AtomicU32::new(0),
+            root_checks: AtomicU32::new(0),
+        })
+    }
+}
+
+impl DiskProbe for RootFailing {
+    fn measure(&self) -> BoxFuture<'_, Reading> {
+        self.inner.measure()
+    }
+
+    fn diagnose(&self) -> BoxFuture<'_, String> {
+        Box::pin(async move {
+            self.reports.fetch_add(1, Ordering::SeqCst);
+            I1428_REPORT.to_string()
+        })
+    }
+
+    fn root_check(&self) -> BoxFuture<'_, agentd::direct::disk::RootCheck> {
+        Box::pin(async move {
+            self.root_checks.fetch_add(1, Ordering::SeqCst);
+            agentd::direct::disk::RootCheck {
+                free_mb: Some(2683),
+                writable: Some(false),
+                errno: Some(self.errno),
+                unread: None,
+            }
+        })
+    }
+}
+
+/// The stop after an engine error: the engine says no space left while the root volume shows 2683 MiB free and its test write met EIO
+/// or EROFS. The run asks nothing.
+#[tokio::test(start_paused = true)]
+async fn i1375_a_driven_stop_after_an_engine_error_whose_root_test_write_met_eio_or_erofs_asks_nothing()
+ {
+    for errno in [libc::EIO, libc::EROFS] {
+        let probe = RootFailing::new(vec![ample(), i1375_root_room()], errno);
+        let mut s = Setup::new(
+            vec![
+                vec![Step::ErrorWith(
+                    -32603,
+                    "Internal error: No space left on device (os error 28)",
+                    Value::Null,
+                )],
+                end_turn("never"),
+            ],
+            RetryPolicy::new(3, Duration::from_secs(1))
+                .with_disk(DiskCheck::new(probe.clone(), Limits::default())),
+        );
+        s.failover = Some(three_routes());
+        s.policy = policy(1800);
+        let (end, events, received) = start(s).finish().await;
+        assert!(
+            !kinds(&events).iter().any(|k| k == "needs-input"),
+            "errno {errno}: a root volume that refused its test write takes no answer: {events:?}"
+        );
+        assert_eq!(count(&received, "session/prompt"), 1);
+        let cause = end.disk_full.as_ref().expect("the stop names the disk");
+        assert!(cause.root_failing && cause.takes_no_prompt(), "{cause:?}");
+        assert_eq!(cause.root_free_mb, Some(2683));
+        let notes = notices(&events, "disk_stop");
+        assert_eq!(notes.len(), 1, "{events:?}");
+        let detail = notes[0]["detail"].as_str().unwrap();
+        assert!(detail.starts_with(READ_ONLY_TITLE), "{detail}");
+        assert!(detail.contains(&i1375_refused_words(errno)), "{detail}");
+        assert!(detail.contains("`ham continue`"), "{detail}");
+    }
+}
+
+/// Every route answers its small test request.
+#[derive(Debug)]
+struct I1375Healthy;
+
+impl agentd::direct::failover::RouteProbe for I1375Healthy {
+    fn probe<'a>(
+        &'a self,
+        _route: &'a Route,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = agentd::direct::failover::ProbeAnswer> + Send + 'a>,
+    > {
+        Box::pin(async { agentd::direct::failover::ProbeAnswer::Healthy })
+    }
+}
+
+/// The walk over the routes: every route answers its test request and the engine refuses each switch with the bare error.
+fn i1375_walk(probe: &Arc<RootFailing>) -> Setup {
+    let mut s = Setup::new(
+        vec![internal_error(); 12],
+        RetryPolicy::new(3, Duration::from_secs(1))
+            .with_disk(DiskCheck::new(probe.clone(), Limits::default())),
+    );
+    s.failover = Some(three_routes().with_probe(Arc::new(I1375Healthy)));
+    s.refuse_switch = true;
+    s.policy = policy(1800);
+    s
+}
+
+/// The stop at the end of the walk (the second place a disk stop is built), whose root test write met EIO, ends with no question.
+#[tokio::test(start_paused = true)]
+async fn i1375_a_driven_walk_whose_root_test_write_met_eio_ends_with_no_question() {
+    let probe = RootFailing::new(
+        vec![Reading {
+            writable: Some(true),
+            ..i1375_root_room()
+        }],
+        libc::EIO,
+    );
+    let (end, events, _) = start(i1375_walk(&probe)).finish().await;
+    assert!(
+        !kinds(&events).iter().any(|k| k == "needs-input"),
+        "the walk ended on a root volume that refused its test write: {events:?}"
+    );
+    let cause = end.disk_full.as_ref().expect("the walk's stop is recorded");
+    assert!(
+        cause.engine_fault && cause.root_failing && cause.takes_no_prompt(),
+        "{cause:?}"
+    );
+    let notes = notices(&events, "disk_stop");
+    assert_eq!(notes.len(), 1, "{events:?}");
+    let detail = notes[0]["detail"].as_str().unwrap();
+    assert!(detail.starts_with(READ_ONLY_TITLE), "{detail}");
+    assert!(detail.contains(&i1375_refused_words(libc::EIO)), "{detail}");
 }
 
 // ---- the engine's own error text names the disk -----------------------------------------------
@@ -2699,5 +3007,172 @@ async fn b889_the_note_adds_no_reading_to_a_prompt_boundary() {
         3,
         "measure was called {} times, expected 3",
         disk.calls()
+    );
+}
+
+// ---- issue 1428: each disk stop's machine report is an audit copy ---------------------------------------------------------------
+//
+// Log lines of two runs stopped reaching the log group minutes before their sessions ended, so the report of the machine that a disk
+// stop logs was lost with them. Each disk stop now stores that report as `disk-stop-<n>.txt` under the run's audit prefix, beside
+// `stop-digest-<n>.json`, with the same text it logs.
+
+/// An audit sink that keeps what it was given; `fail` makes every put fail.
+#[derive(Default)]
+struct I1428Audit {
+    puts: Mutex<Vec<(String, Vec<u8>)>>,
+    fail: bool,
+}
+
+impl agentd::direct::driver::AuditSink for I1428Audit {
+    fn put<'a>(&'a self, file: &'a str, bytes: Vec<u8>) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.puts.lock().unwrap().push((file.to_string(), bytes));
+            if self.fail {
+                Err("the upload failed".to_string())
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+impl I1428Audit {
+    /// The audit copies of the disk stops that were put, in order.
+    fn disk_stops(&self) -> Vec<(String, String)> {
+        self.puts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(f, _)| f.starts_with("disk-stop-"))
+            .map(|(f, b)| (f.clone(), String::from_utf8(b.clone()).unwrap()))
+            .collect()
+    }
+}
+
+/// The stop after an engine error stores the machine report once, as `disk-stop-1.txt`, with the text the log has.
+#[tokio::test(start_paused = true)]
+async fn i1428_a_disk_stop_after_an_engine_error_stores_its_machine_report() {
+    let probe = RootFailing::new(vec![ample(), i1375_root_room()], libc::EIO);
+    let audit = Arc::new(I1428Audit::default());
+    let log = MemoryLog::new();
+    let mut s = Setup::new(
+        vec![
+            vec![Step::ErrorWith(
+                -32603,
+                "Internal error: Read-only file system (os error 30)",
+                Value::Null,
+            )],
+            end_turn("never"),
+        ],
+        RetryPolicy::new(3, Duration::from_secs(1))
+            .with_log(log.clone())
+            .with_disk(DiskCheck::new(probe.clone(), Limits::default()))
+            .with_audit(audit.clone()),
+    );
+    s.failover = Some(three_routes());
+    let (end, _, _) = start(s).finish().await;
+    assert!(end.disk_full.is_some());
+    assert_eq!(
+        probe.reports.load(Ordering::SeqCst),
+        1,
+        "one report for the one stop"
+    );
+    let stored = audit.disk_stops();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].0, "disk-stop-1.txt");
+    assert_eq!(stored[0].1, I1428_REPORT);
+    let lines = log.lines();
+    assert!(
+        lines.iter().any(|l| l.ends_with(I1428_REPORT)
+            && l.starts_with("direct turn disk stop 1: the machine reports:")),
+        "the log has the same text: {lines:?}"
+    );
+}
+
+/// A bare -32603 that was diagnosed already gives the stop no second report: the one taken for that error is reused.
+#[tokio::test(start_paused = true)]
+async fn i1428_a_stop_reuses_the_report_taken_for_the_same_error() {
+    let probe = RootFailing::new(vec![ample(), refuses_writes()], libc::EIO);
+    let audit = Arc::new(I1428Audit::default());
+    let mut s = Setup::new(
+        vec![internal_error(), end_turn("never")],
+        RetryPolicy::new(3, Duration::from_secs(1))
+            .with_log(MemoryLog::new())
+            .with_disk(DiskCheck::new(probe.clone(), Limits::default()))
+            .with_audit(audit.clone()),
+    );
+    s.failover = Some(three_routes());
+    let (end, _, _) = start(s).finish().await;
+    assert!(end.disk_full.is_some());
+    assert_eq!(probe.reports.load(Ordering::SeqCst), 1);
+    assert_eq!(audit.disk_stops().len(), 1);
+}
+
+/// The stop at the end of a walk over the routes stores its report as well.
+#[tokio::test(start_paused = true)]
+async fn i1428_a_disk_stop_at_the_end_of_a_walk_stores_its_machine_report() {
+    let probe = RootFailing::new(
+        vec![Reading {
+            writable: Some(true),
+            ..i1375_root_room()
+        }],
+        libc::EIO,
+    );
+    let audit = Arc::new(I1428Audit::default());
+    let mut s = i1375_walk(&probe);
+    s.retry = s.retry.with_audit(audit.clone());
+    let (end, _, _) = start(s).finish().await;
+    assert!(end.disk_full.as_ref().is_some_and(|c| c.engine_fault));
+    let stored = audit.disk_stops();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].1, I1428_REPORT);
+    // The walk's bare errors had their report already: the stop takes no second one.
+    assert_eq!(probe.reports.load(Ordering::SeqCst), 1);
+}
+
+/// A put of the report that fails is logged by the sink and changes nothing in the stop: the same outcome and the same notice.
+#[tokio::test(start_paused = true)]
+async fn i1428_a_failed_put_of_the_report_leaves_the_stop_unchanged() {
+    let run = |audit: Option<Arc<I1428Audit>>| async move {
+        let probe = RootFailing::new(vec![ample(), i1375_root_room()], libc::EIO);
+        let mut retry = RetryPolicy::new(3, Duration::from_secs(1))
+            .with_disk(DiskCheck::new(probe.clone(), Limits::default()));
+        if let Some(audit) = audit {
+            retry = retry.with_audit(audit);
+        }
+        let mut s = Setup::new(
+            vec![
+                vec![Step::ErrorWith(
+                    -32603,
+                    "Internal error: Read-only file system (os error 30)",
+                    Value::Null,
+                )],
+                end_turn("never"),
+            ],
+            retry,
+        );
+        s.failover = Some(three_routes());
+        start(s).finish().await
+    };
+    let failing = Arc::new(I1428Audit {
+        fail: true,
+        ..I1428Audit::default()
+    });
+    let (end, events, received) = run(Some(failing.clone())).await;
+    let (plain_end, plain_events, plain_received) = run(None).await;
+    assert_eq!(failing.disk_stops().len(), 1, "the put was tried");
+    assert_eq!(end.disk_full, plain_end.disk_full);
+    assert_eq!(
+        with_disk(classify(&end.raw), end.disk_full.as_ref()),
+        with_disk(classify(&plain_end.raw), plain_end.disk_full.as_ref())
+    );
+    assert_eq!(
+        notices(&events, "disk_stop"),
+        notices(&plain_events, "disk_stop")
+    );
+    assert_eq!(kinds(&events), kinds(&plain_events));
+    assert_eq!(
+        count(&received, "session/prompt"),
+        count(&plain_received, "session/prompt")
     );
 }

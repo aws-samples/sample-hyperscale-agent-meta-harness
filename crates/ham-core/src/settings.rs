@@ -106,7 +106,7 @@
 //! exists only together with a reader that consumes it (rule R-consumer): every row here is read by a start of a run, by the terminal
 //! app or, for `run.lifecycle_flow`, by `ham rules init`. The keys of the engine file and the keys that wait for a backend are added with their readers.
 //!
-//! The row `run.check_wait_minutes` (issue 1354, the 74th, after `run.silence_minutes`) is the minutes a run waits at its last seal for one
+//! The row `run.check_wait_minutes` (issue 1354, the 75th, after `run.silence_minutes`) is the minutes a run waits at its last seal for one
 //! check result from its owner, sent as `checkWaitS` in seconds; unset and 0 hold for none and send no member, and `--check-wait` wins over
 //! it for one run.
 //!
@@ -120,16 +120,16 @@
 //! is one line of the report, `not set` until both are set, and it enforces nothing. They add no member to a request; `crate::risk_decision`
 //! is their one reader.
 //!
-//! The row `run.command_window_minutes` follows the keyboard flags, the 79th: the run's own command window of the stall rule, sent as
+//! The row `run.command_window_minutes` follows the keyboard flags, the 80th: the run's own command window of the stall rule, sent as
 //! `commandWindowS` in seconds; unset sends no member.
 //!
 //! The row `run.test_account` asks, for every run the client starts, for the stage's test-account access; only `true`
 //! reaches a request (the `testAccount` member, protocol 1.90.0), and `--test-account` or `--no-test-account` wins over it for one run.
 //!
-//! The row `run.watch_no_progress_after_minutes` (issue 1350, the 81st) is the threshold of the `no_progress` transitions of a session
+//! The row `run.watch_no_progress_after_minutes` (issue 1350, the 82nd) is the threshold of the `no_progress` transitions of a session
 //! watch; it rides in no request.
 //!
-//! The row `api_endpoint_lookup_wait_seconds` (issue 1459, the 83rd row) is a top-level key of the Connection group: the seconds a line command
+//! The row `api_endpoint_lookup_wait_seconds` (issue 1459, the 84th row) is a top-level key of the Connection group: the seconds a line command
 //! keeps trying a call that is safe to repeat while every try fails its lookup of the stage address, counted from the first try; 120 by default,
 //! 0 to 3,600, and 0 keeps the five tries of before. The terminal app keeps the five tries whatever the file says. It has no flag and no
 //! environment variable, rides in no request, and `config::api_endpoint_lookup_wait` is its one reader.
@@ -139,11 +139,18 @@
 //! `false` reads none and matches the tag text only. It is on unless the file says `false` and rides in no request (`config::meaning_search_on`
 //! is its one reader).
 //!
+//! The row `ui.failed_output_lines` (issue 1475, the 86th and last row) is the count of the last lines of each failed step that `ham pull`
+//! and `ham watch` print under the Tests line; it rides in no request (`config::failed_output_lines` is its one reader).
+//!
+//! The row `aws_env_credentials` (issue 1472, the 37th, after `customerContent`) says whether a complete pair of `AWS_*` environment credentials
+//! signs in place of a named profile: `when_no_profile` (the default) or `first`; `HAMH_AWS_ENV_CREDENTIALS` wins over the file. It rides in no
+//! request; the signer of `ham` reads it.
+//!
 //! The module names no engine: the rows of an engine's settings are not client keys.
 
 use crate::config::{
-    Config, DoxMode, EngineTable, LifecycleFlow, MascotMode, MouseMode, NewRunLayout,
-    ResearchTable, RiskTable, RunTable, TagsTable, UiTable,
+    AwsEnvCredentials, Config, DoxMode, EngineTable, LifecycleFlow, MascotMode, MouseMode,
+    NewRunLayout, ResearchTable, RiskTable, RunTable, TagsTable, UiTable,
 };
 use crate::ticket::SameTicket;
 use harness_protocol::direct::ComputeMode;
@@ -207,6 +214,7 @@ pub enum Key {
     RunProviderSharing,
     DefaultBackend,
     CustomerContent,
+    AwsEnvCredentials,
     UiCopyLimitKib,
     RunMaxInterrupts,
     RunMaxQuestions,
@@ -255,11 +263,12 @@ pub enum Key {
     RunDox,
     ApiEndpointLookupWaitSeconds,
     TagsMeaningSearch,
+    UiFailedOutputLines,
 }
 
 impl Key {
     /// Every key, in registry order.
-    pub const ALL: [Key; 84] = [
+    pub const ALL: [Key; 86] = [
         Key::ApiEndpoint,
         Key::Region,
         Key::AwsProfile,
@@ -296,6 +305,7 @@ impl Key {
         Key::RunProviderSharing,
         Key::DefaultBackend,
         Key::CustomerContent,
+        Key::AwsEnvCredentials,
         Key::UiCopyLimitKib,
         Key::RunMaxInterrupts,
         Key::RunMaxQuestions,
@@ -344,6 +354,7 @@ impl Key {
         Key::RunDox,
         Key::ApiEndpointLookupWaitSeconds,
         Key::TagsMeaningSearch,
+        Key::UiFailedOutputLines,
     ];
 
     /// The row of this key.
@@ -478,9 +489,16 @@ impl Key {
             }
             Key::DefaultBackend => Slot::Text(&mut cfg.default_backend),
             Key::CustomerContent => Slot::Bool(&mut cfg.customer_content),
+            Key::AwsEnvCredentials => Slot::AwsEnv(&mut cfg.aws_env_credentials),
             Key::UiCopyLimitKib => {
                 Slot::Number(&mut cfg.ui.get_or_insert_with(UiTable::default).copy_limit_kib)
             }
+            Key::UiFailedOutputLines => Slot::Number(
+                &mut cfg
+                    .ui
+                    .get_or_insert_with(UiTable::default)
+                    .failed_output_lines,
+            ),
             Key::RunMaxInterrupts => {
                 Slot::Number(&mut cfg.run.get_or_insert_with(RunTable::default).max_interrupts)
             }
@@ -707,6 +725,8 @@ pub(crate) enum Slot<'a> {
     Review(&'a mut Option<ReviewMode>),
     Compute(&'a mut Option<ComputeMode>),
     SameTicket(&'a mut Option<SameTicket>),
+    /// Issue 1472: `aws_env_credentials`.
+    AwsEnv(&'a mut Option<AwsEnvCredentials>),
     /// A list of words, a TOML array of strings in the file.
     List(&'a mut Option<Vec<String>>),
 }
@@ -725,6 +745,7 @@ impl Slot<'_> {
             Slot::Review(s) => s.is_some(),
             Slot::Compute(s) => s.is_some(),
             Slot::SameTicket(s) => s.is_some(),
+            Slot::AwsEnv(s) => s.is_some(),
             Slot::List(s) => s.is_some(),
         }
     }
@@ -742,6 +763,7 @@ impl Slot<'_> {
             Slot::Review(s) => *s = None,
             Slot::Compute(s) => *s = None,
             Slot::SameTicket(s) => *s = None,
+            Slot::AwsEnv(s) => *s = None,
             Slot::List(s) => *s = None,
         }
     }
@@ -760,6 +782,7 @@ impl Slot<'_> {
             Slot::Review(s) => s.map(|m| m.word().to_string()),
             Slot::Compute(s) => s.map(|m| m.word().to_string()),
             Slot::SameTicket(s) => s.map(|m| m.word().to_string()),
+            Slot::AwsEnv(s) => s.map(|m| m.word().to_string()),
             Slot::List(s) => s.as_ref().map(|l| l.join(", ")),
         }
     }
@@ -799,6 +822,8 @@ pub enum Kind {
     Compute,
     /// One of the words `allow`, `warn` and `refuse`: what a start of a ticket does while a run of the same ticket is active.
     SameTicket,
+    /// One of the words `when_no_profile` and `first`: whether the `AWS_*` environment credentials win over a named profile (issue 1472).
+    AwsEnvCredentials,
     /// The name of a coordinator's watch session (issue 1304), by the rule of `harness_protocol::session_watch::check_watch_session`.
     Session,
     /// Container signals: entries separated by semicolons, each a signal or the word `default`, or the one word `none`. Stored as text.
@@ -828,6 +853,7 @@ impl Kind {
             Kind::Review => "review",
             Kind::Compute => "compute",
             Kind::SameTicket => "same-ticket",
+            Kind::AwsEnvCredentials => "aws-env-credentials",
             Kind::Session => "session",
             Kind::Models => "models",
             Kind::Signals => "signals",
@@ -875,6 +901,7 @@ impl Kind {
             Kind::Review => "auto or off".into(),
             Kind::Compute => "auto, microvm or instances".into(),
             Kind::SameTicket => "allow, warn or refuse".into(),
+            Kind::AwsEnvCredentials => "when_no_profile or first".into(),
             Kind::Session => "a session name".into(),
             Kind::Models => "model ids or aliases separated by commas".into(),
             Kind::Signals => "signals separated by semicolons, default or none".into(),
@@ -1050,7 +1077,7 @@ const fn row(
 }
 
 /// The registry, in the order of [`Key`].
-pub static ROWS: [Row; 84] = [
+pub static ROWS: [Row; 86] = [
     Row {
         applies: Applies::Restart,
         security: true,
@@ -1630,6 +1657,25 @@ pub static ROWS: [Row; 84] = [
             Kind::Bool,
             "Customer content",
             "Whether the default backend may receive a run that is marked as customer content (--customer-content). The same key in a [[backend]] table declares that backend. A start marked as customer content on a backend not declared safe is refused.",
+        )
+    },
+    Row {
+        // Issue 1472: the switch of the burst recipe. ham holds the default (`config::aws_env_credentials`, `when_no_profile`).
+        file_alias: Some("aws_env_credentials"),
+        default_text: "when_no_profile",
+        env: crate::config::AWS_ENV_CREDENTIALS_VAR,
+        order: Order::EnvOverFile,
+        applies: Applies::Restart,
+        security: true,
+        since: 1,
+        group: Group::Connection,
+        ..row(
+            Key::AwsEnvCredentials,
+            ("", "awsEnvCredentials"),
+            "aws_env_credentials",
+            Kind::AwsEnvCredentials,
+            "AWS env credentials",
+            "Which credentials sign when a profile is named: when_no_profile (the default) reads the AWS_* environment variables only when no profile is named; first lets a complete pair of AWS_* environment credentials sign for every backend, so no credential_process and no AWS CLI runs. HAMH_AWS_ENV_CREDENTIALS wins over the file.",
         )
     },
     Row {
@@ -2453,6 +2499,27 @@ pub static ROWS: [Row; 84] = [
             Kind::Bool,
             "Tags by meaning",
             "On, the tag explorer (t on the Runs screen) reads the four synonyms the stage keeps for each of your tags when it opens and when you press r, and its find line also accepts a tag when each word you type occurs in the tag or in one of its synonyms; the note names the synonym that matched. false reads no synonym and the find line matches the tag text only. A stage that keeps no synonyms yet answers with none, and the find line then matches the tag text only.",
+        )
+    },
+    Row {
+        // Issue 1475: the client holds the default (`config::failed_output_lines`, 16, the protocol's `MAX_SUMMARY_DETAILS`); the key rides in
+        // no request.
+        default: DefaultValue::Number(crate::config::DEFAULT_FAILED_OUTPUT_LINES),
+        default_text: "16 lines",
+        applies: Applies::Now,
+        since: 1,
+        group: Group::Interface,
+        ..row(
+            Key::UiFailedOutputLines,
+            ("ui", "failed_output_lines"),
+            "ui.failed_output_lines",
+            Kind::Number {
+                min: 0,
+                max: crate::config::DEFAULT_FAILED_OUTPUT_LINES,
+                unit: "lines",
+            },
+            "Failed output",
+            "How many of the last lines of each failed command's output ham pull and ham watch print under the Tests line, one block per command of the clean-checkout test report that exited with a code other than 0 or timed out. The text is the report's own, redacted by the harness before it was kept. 0 prints no block. The terminal app keeps its one Tests line.",
         )
     },
 ];

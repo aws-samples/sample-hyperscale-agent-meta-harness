@@ -438,15 +438,22 @@ pub async fn checks_at<P: ControlPlane>(
     let mut unread: Option<String> = None;
     match who {
         Ok(w) => {
-            out.push(check(
-                "identity",
-                true,
-                format!("{} account {}", w.principal_arn, w.account),
-            ));
+            out.push(check("identity", true, identity_detail(&w, profile)));
             out.push(check("api", true, format!("{endpoint} answered")));
         }
         Err(e) => {
-            out.push(check("identity", false, format!("profile {profile}: {e}")));
+            // Issue 1470: a credentials failure of a profile that cannot be used names what to check, as the banner of `ham runs` does.
+            let cause = match &e {
+                ApiError::Transport(TransportError::Credentials(_) | TransportError::Sign(_)) => {
+                    ham_core::backends::with_profile_fix(&e.to_string())
+                }
+                _ => e.to_string(),
+            };
+            out.push(check(
+                "identity",
+                false,
+                format!("profile {profile}: {cause}"),
+            ));
             out.push(match &e {
                 ApiError::Http { status, .. } => {
                     check("api", true, format!("{endpoint} answered HTTP {status}"))
@@ -455,7 +462,7 @@ pub async fn checks_at<P: ControlPlane>(
             });
             if let ApiError::Transport(te) = &e {
                 unread = Some(match te {
-                    TransportError::Credentials(_) | TransportError::Sign(_) => e.to_string(),
+                    TransportError::Credentials(_) | TransportError::Sign(_) => cause,
                     _ => format!("not reachable: {endpoint}: {e}"),
                 });
             }
@@ -510,6 +517,36 @@ pub async fn checks_at<P: ControlPlane>(
 
 /// How long one backend has for all of its checks when `ham doctor` holds several backends.
 pub const DOCTOR_DEADLINE: Duration = Duration::from_secs(20);
+
+/// The words of the source that signs when the `AWS_*` environment variables win over the profile `profile` names (issue 1472).
+fn environment_source(profile: &str) -> String {
+    format!("signed with the AWS_* environment variables; the profile {profile} is not read")
+}
+
+/// The profile label of `ham doctor` for a backend that names `profile` (`default` when it names none): the name, and under
+/// `aws_env_credentials = "first"` with a complete pair in the environment, the name with the source in parentheses (issue 1472).
+pub fn profile_label(profile: Option<&str>, policy: ham_core::config::AwsEnvCredentials) -> String {
+    match profile.filter(|p| !p.is_empty()) {
+        Some(p) if crate::sigv4::environment_wins(Some(p), policy) => {
+            format!("{p} ({})", environment_source(p))
+        }
+        Some(p) => p.to_string(),
+        None => "default".to_string(),
+    }
+}
+
+/// The detail of a passing identity line: the principal and the account, and the source when the label of [`profile_label`] names the
+/// environment.
+fn identity_detail(w: &harness_protocol::api::v1::WhoAmIResponse, profile: &str) -> String {
+    let id = format!("{} account {}", w.principal_arn, w.account);
+    match profile
+        .split_once(" (")
+        .filter(|(p, rest)| *rest == format!("{})", environment_source(p)))
+    {
+        Some((p, _)) => format!("{id}; {}", environment_source(p)),
+        None => id,
+    }
+}
 
 /// One backend `ham doctor` checks: its alias, its address and the profile that signs for it (the last two for the words of a failure).
 #[derive(Clone, Debug)]
@@ -571,9 +608,11 @@ fn skipped<P: ControlPlane>(api: &Api<P>, t: &DoctorTarget, e: &ApiError) -> Opt
             .and_then(|v| v.info(&t.alias).map(|i| i.health.clone()))
             .is_some_and(|h| matches!(h, ham_core::backends::Health::SignedOut { .. }))
     };
+    // Issue 1470: the cause of a credentials failure names what to check when the profile cannot be used.
+    let fixed = || ham_core::backends::with_profile_fix(&e.to_string());
     Some(match te {
-        TransportError::Credentials(_) | TransportError::Sign(_) => Skip::Profile(e.to_string()),
-        TransportError::Local(_) if signed_out() => Skip::Profile(e.to_string()),
+        TransportError::Credentials(_) | TransportError::Sign(_) => Skip::Profile(fixed()),
+        TransportError::Local(_) if signed_out() => Skip::Profile(fixed()),
         _ => Skip::Unreachable(format!("not reachable: {}: {e}", t.endpoint)),
     })
 }
@@ -602,7 +641,7 @@ async fn backend_checks<P: ControlPlane>(
     }
     let e = match who {
         Ok(w) => {
-            let id = format!("{} account {}", w.principal_arn, w.account);
+            let id = identity_detail(&w, &t.profile);
             push(check("identity", true, id));
             push(check("api", true, format!("{} answered", t.endpoint)));
             None

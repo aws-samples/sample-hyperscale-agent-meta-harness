@@ -355,7 +355,7 @@ fn the_policy_with_the_real_session_tags_stays_under_the_sts_limit_with_room_to_
         model_id: NINE[2].into(),
         runtime_arn: format!("arn:aws:bedrock-agentcore:{REGION}:{ACCOUNT}:runtime/w-abc"),
         runtime_session_id: runtime_session_id("01M4ZHFBV5SDX7J92E6YRH4QTW", "direct", 1),
-        tenant: "testuser".into(),
+        tenant: "exampleuser".into(),
         mode: "s3-only".into(),
     };
     let nonce = "n".repeat(43);

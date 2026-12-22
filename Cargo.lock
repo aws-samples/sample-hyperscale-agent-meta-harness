@@ -182,6 +182,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-error-text"
+version = "0.1.0"
+dependencies = [
+ "aws-credential-types",
+ "aws-sdk-dynamodb",
+ "aws-smithy-http-client",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
+ "http 1.5.0",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "aws-lc-rs"
 version = "1.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1243,6 +1257,7 @@ version = "0.1.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
+ "aws-error-text",
  "aws-sdk-cloudwatch",
  "aws-sdk-dynamodb",
  "aws-sdk-lambda",
@@ -1486,6 +1501,7 @@ version = "0.1.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
+ "aws-error-text",
  "aws-sdk-codecommit",
  "aws-sdk-dynamodb",
  "aws-sdk-s3",
@@ -1588,6 +1604,7 @@ dependencies = [
 name = "dispatcher"
 version = "0.1.0"
 dependencies = [
+ "aws-error-text",
  "aws-sdk-bedrockagentcore",
  "aws-smithy-http-client",
  "aws-smithy-types",
@@ -2750,6 +2767,7 @@ name = "message-ledger"
 version = "0.1.0"
 dependencies = [
  "aws-config",
+ "aws-error-text",
  "aws-sdk-dynamodb",
  "aws-smithy-http-client",
  "aws-smithy-types",
@@ -3638,6 +3656,7 @@ dependencies = [
  "agentd",
  "aws-config",
  "aws-credential-types",
+ "aws-error-text",
  "aws-sdk-bedrockagentcore",
  "aws-sdk-bedrockagentcorecontrol",
  "aws-sdk-dynamodb",
@@ -5052,6 +5071,7 @@ name = "worker-api"
 version = "0.1.0"
 dependencies = [
  "aws-config",
+ "aws-error-text",
  "aws-sdk-dynamodb",
  "aws-sdk-kms",
  "aws-sdk-sfn",

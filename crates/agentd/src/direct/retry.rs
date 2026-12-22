@@ -17,7 +17,7 @@ use crate::acp::{AcpClient, AcpError, Activity};
 use crate::direct::classify::{PromptDone, scrub_detail};
 use crate::direct::collector::DirectCollector;
 use crate::direct::disk::{self, DiskCheck, Limits, Reading};
-use crate::direct::driver::{PromptPlan, send_prompt};
+use crate::direct::driver::{AuditSink, PromptPlan, send_prompt};
 use crate::direct::engine_stop::{StopReport, Verdict};
 use crate::direct::failover::{
     FRUITLESS_PROMPTS_MAX, FailoverPlan, FailoverRecord, Ladder, LadderPolicy, Next, ProbeAnswer,
@@ -202,7 +202,29 @@ pub struct RetryPolicy {
     /// Issue 1195: the idle limit of one model request the launch carried (`CLINE_MODEL_IDLE_TIMEOUT_MS`); the detail of a try that the
     /// engine's limit ended names it ([`idle_limit_note_with`]). `None`: the launch carried none, and the detail says so.
     model_idle: Option<ModelIdleLimit>,
+    /// Issue 1428: where each disk stop's machine report goes as the audit copy `disk-stop-<n>.txt` ([`Self::with_audit`]); `None`
+    /// stores none.
+    audit: Option<StopAudit>,
 }
+
+/// Issue 1428: the audit sink of the run's disk stops, and how many the run has had: the number of the next `disk-stop-<n>.txt`.
+#[derive(Clone)]
+struct StopAudit {
+    sink: Arc<dyn AuditSink>,
+    stops: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl std::fmt::Debug for StopAudit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StopAudit")
+            .field("stops", &self.stops)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Issue 1428: how long the audit copy of a disk stop's machine report may take to store; a put that takes longer is given up, as the
+/// put of a stop's digest is.
+const DISK_STOP_UPLOAD_LIMIT: Duration = Duration::from_secs(30);
 
 impl RetryPolicy {
     /// No retry: one prompt, as before this slice.
@@ -222,6 +244,7 @@ impl RetryPolicy {
             storage: None,
             lower_effort: true,
             model_idle: None,
+            audit: None,
         }
     }
 
@@ -244,6 +267,17 @@ impl RetryPolicy {
     /// after a prompt failed with error -32603 (a short disk stops the call at once, [`prompt_with_retry_from`]).
     pub fn with_disk(mut self, check: DiskCheck) -> Self {
         self.disk = Some(check);
+        self
+    }
+
+    /// Issue 1428: the audit sink of the run (`stop-digest-<n>.json` goes there too): each disk stop stores the machine report it logs
+    /// as `disk-stop-<n>.txt`, `n` counting the run's disk stops from 1. A put that fails is logged by the sink and changes nothing
+    /// in the stop.
+    pub fn with_audit(mut self, sink: Arc<dyn AuditSink>) -> Self {
+        self.audit = Some(StopAudit {
+            sink,
+            stops: Arc::default(),
+        });
         self
     }
 
@@ -975,6 +1009,46 @@ const OUTAGE_ALARM_AFTER: Duration = Duration::from_secs(900);
 /// workspace check is on and the folder reads above `disk::NOTE_ABOVE_MB`, says the note about the session's storage: two `notify`
 /// events with the reason `disk_note`, after the crossings, each with its log line (`direct turn disk note: ...`). The note uses the
 /// reading this boundary takes anyway: it makes no reading, no write and no call of its own, and it raises no ladder event.
+/// Issue 1428: at a disk stop the machine's report is taken once (`DiskProbe::diagnose`, or `taken`, the report already taken for the
+/// same error), logged, and stored as the audit copy `disk-stop-<n>.txt` (`n` counts the run's disk stops), when the policy has an
+/// audit sink, as every session's has ([`RetryPolicy::with_audit`]); a policy without one takes no report at a stop, as before. The
+/// log line and the copy carry the same text. A put that fails is logged by the sink and changes nothing in the stop.
+async fn disk_stop_report(policy: &RetryPolicy, check: &DiskCheck, taken: Option<String>) {
+    let Some(audit) = &policy.audit else {
+        return;
+    };
+    let report = match taken {
+        Some(report) => report,
+        None => check.probe.diagnose().await,
+    };
+    let n = audit
+        .stops
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        .saturating_add(1);
+    if let Some(log) = &policy.log {
+        log.line(&format!(
+            "direct turn disk stop {n}: the machine reports:\n{report}"
+        ));
+    }
+    let file = format!("disk-stop-{n}.txt");
+    let _ = tokio::time::timeout(
+        DISK_STOP_UPLOAD_LIMIT,
+        audit.sink.put(&file, report.into_bytes()),
+    )
+    .await;
+}
+
+/// Issue 1375: the root volume's own test write ([`crate::direct::disk::DiskProbe::root_check`]), asked when a disk stop is built: one
+/// refused with EIO or EROFS sets [`disk::DiskFull::root_failing`] and the errno its words name. Any other answer leaves the stop as it
+/// was, so its question and words stay.
+async fn root_failing_into(full: &mut disk::DiskFull, check: &DiskCheck) {
+    let root = check.probe.root_check().await;
+    if root.writable == Some(false) && disk::root_failing_errno(root.errno) {
+        full.root_failing = true;
+        full.root_errno = root.errno;
+    }
+}
+
 pub(crate) async fn disk_boundary(
     policy: &RetryPolicy,
     collector: &DirectCollector,
@@ -1122,8 +1196,9 @@ where
     let mut noticed = false;
     // The request id of the outage notice while it is open: a prompt that succeeds again closes it `recovered`.
     let mut notice_id: Option<String> = None;
-    // The machine's own report is logged once, at the first -32603 that names no cause.
-    let mut diagnosed = false;
+    // The machine's own report is logged once, at the first -32603 that names no cause. Issue 1428: it is kept, so the disk stop
+    // that the same error ends in reuses it for its audit copy and takes no second report.
+    let mut diagnosed: Option<String> = None;
     // The last try was answered (not an error), and the loop has not returned that answer: when it goes on, the answer is dropped.
     let mut answered = false;
     // Issue 1151: no prompt goes to a model the content filter blocked earlier in the engine session.
@@ -1241,17 +1316,19 @@ where
                 // At the first bare -32603 (the text names neither the disk nor a provider) the log gets what the machine reports:
                 // which folder refused a test write, space and inodes, the mounts and the kernel's last lines. It costs one look,
                 // once per call.
+                let mut taken_now = None;
                 if signal.is_none()
-                    && !diagnosed
+                    && diagnosed.is_none()
                     && local_fault::bare_internal_error(&e.to_string())
                 {
-                    diagnosed = true;
+                    let report = check.probe.diagnose().await;
                     if let Some(log) = &policy.log {
                         log.line(&format!(
-                            "direct turn engine error -32603 names no cause; the machine reports:\n{}",
-                            check.probe.diagnose().await
+                            "direct turn engine error -32603 names no cause; the machine reports:\n{report}"
                         ));
                     }
+                    diagnosed = Some(report.clone());
+                    taken_now = Some(report);
                 }
                 if signal.is_some()
                     || matches!(class, RetryClass::Transient | RetryClass::Permanent)
@@ -1265,6 +1342,11 @@ where
                         full.engine.clone_from(&plan.engine);
                         // Issue 1346: the folders that hold the space, for the question and the notice of the stop.
                         full.folders = check.probe.folders().await;
+                        // Issue 1375: a root volume whose own test write met EIO or EROFS takes no prompt, whatever it shows free.
+                        root_failing_into(full, check).await;
+                        // Issue 1428: the machine's report of the stop reaches the bucket without the log group; a report taken for
+                        // this error above is reused.
+                        disk_stop_report(policy, check, taken_now).await;
                     }
                     full
                 } else {
@@ -1658,6 +1740,13 @@ where
                         // As after the first error, the worker's own write is made beside the measurement.
                         full.storage_refused = policy.storage_refused().await;
                         full.engine.clone_from(&plan.engine);
+                        // Issue 1375: as after the first error, the root volume's own test write is asked; one that met EIO or EROFS
+                        // names the disk and takes no prompt. It is asked before the folders, because it can make the cause name the disk.
+                        if let Some(check) = &policy.disk {
+                            root_failing_into(&mut full, check).await;
+                            // Issue 1428: the walk began on the bare error whose report was taken then: that report is reused.
+                            disk_stop_report(policy, check, diagnosed.clone()).await;
+                        }
                         // Issue 1346: a cause that names the disk names the folders that hold the space; the engine's failure alone names none.
                         if !full.only_engine()
                             && let Some(check) = &policy.disk

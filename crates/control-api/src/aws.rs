@@ -6,7 +6,6 @@ use crate::handler::{
     ObjectPrefix, PauseEnd, PresignedPut, ReadOrRefused, RunUsage, Store, StoreError, TagRead,
 };
 use crate::ids::rfc3339;
-use aws_sdk_dynamodb::error::DisplayErrorContext;
 use aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError;
 use aws_sdk_dynamodb::types::{
     AttributeValue, Delete, KeysAndAttributes, Put, ReturnValue, TransactWriteItem, Update,
@@ -52,8 +51,43 @@ fn out_of_pages(what: &str) -> StoreError {
 
 type Item = HashMap<String, AttributeValue>;
 
-fn unavailable<E: std::error::Error>(e: E) -> StoreError {
-    StoreError::Unavailable(DisplayErrorContext(e).to_string())
+/// Issue 1465: the `Unavailable` of an error a caller gets back: issue 1463's short form with no HTTP status (`aws_error_text::error_text`);
+/// the whole text goes to the function's log as one `aws-error` line on standard output. An SDK error takes [`sdk_unavailable`].
+pub fn unavailable<E: std::error::Error>(e: E) -> StoreError {
+    log_whole(&e);
+    StoreError::Unavailable(aws_error_text::error_text(&e))
+}
+
+/// Issue 1465: [`unavailable`] of an SDK error, with the HTTP status of a reply that names no modeled code
+/// (`aws_error_text::sdk_error_text`).
+pub fn sdk_unavailable<E>(
+    e: &aws_sdk_dynamodb::error::SdkError<E, aws_sdk_dynamodb::config::http::HttpResponse>,
+) -> StoreError
+where
+    E: std::error::Error + aws_sdk_dynamodb::error::ProvideErrorMetadata + 'static,
+{
+    log_whole(e);
+    StoreError::Unavailable(aws_error_text::sdk_error_text(e))
+}
+
+/// Issue 1465: the short text of an SDK error a caller gets back in another variant (`NotSetUp`, `Refused`, an unread limit), with its one
+/// `aws-error` line of the whole text on standard output.
+fn sdk_words<E>(
+    e: &aws_sdk_dynamodb::error::SdkError<E, aws_sdk_dynamodb::config::http::HttpResponse>,
+) -> String
+where
+    E: std::error::Error + aws_sdk_dynamodb::error::ProvideErrorMetadata + 'static,
+{
+    log_whole(e);
+    aws_error_text::sdk_error_text(e)
+}
+
+/// Issue 1465: the one log line of an AWS error, its whole text (`aws_error_text::whole_text`), on the function's log.
+fn log_whole<E: std::error::Error>(e: E) {
+    println!(
+        "{}",
+        aws_error_text::error_line(&aws_error_text::whole_text(e))
+    );
 }
 
 /// The codes with which AWS services answer a request they will not take now but may take later.
@@ -135,8 +169,17 @@ enum Fetched {
     Object(ObjectPrefix),
     /// The store says that the key does not exist (`NoSuchKey`).
     Absent,
-    /// The store refused the read in a way no retry changes; the text is its reason.
-    Refused(String),
+    /// The store refused the read in a way no retry changes; `why` is its reason (issue 1465: the short form), `whole` the whole text, which
+    /// a caller that returns the refusal writes to the log ([`log_refusal`]).
+    Refused {
+        why: String,
+        whole: String,
+    },
+}
+
+/// Issue 1465: the one `aws-error` line of a refusal a caller gets back; a caller that drops the refusal writes none.
+fn log_refusal(whole: &str) {
+    println!("{}", aws_error_text::error_line(whole));
 }
 
 fn s(v: impl Into<String>) -> AttributeValue {
@@ -315,12 +358,15 @@ fn item_of<T: Serialize + Keyed>(t: &T) -> Result<Item, StoreError> {
 
 /// A transaction's answer: a failed condition (a concurrent writer, an existing event id) is
 /// `Conflict`.
-fn transaction_result<T, R>(
-    res: Result<T, aws_sdk_dynamodb::error::SdkError<TransactWriteItemsError, R>>,
-) -> Result<(), StoreError>
-where
-    R: std::fmt::Debug,
-{
+fn transaction_result<T>(
+    res: Result<
+        T,
+        aws_sdk_dynamodb::error::SdkError<
+            TransactWriteItemsError,
+            aws_sdk_dynamodb::config::http::HttpResponse,
+        >,
+    >,
+) -> Result<(), StoreError> {
     match res {
         Ok(_) => Ok(()),
         Err(e) => {
@@ -333,7 +379,7 @@ where
             if conditional {
                 Err(StoreError::Conflict)
             } else {
-                Err(unavailable(e))
+                Err(sdk_unavailable(&e))
             }
         }
     }
@@ -428,7 +474,7 @@ impl DynamoStore {
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
-                .map_err(unavailable)?;
+                .map_err(|e| sdk_unavailable(&e))?;
             let (page_items, skips) = decode_run_index_page(out.items.unwrap_or_default());
             items.extend(page_items);
             if let Some(line) = skip_line(&skips) {
@@ -461,7 +507,7 @@ impl DynamoStore {
             .consistent_read(true)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         match out.item {
             Some(item) => serde_dynamo::from_item(item)
                 .map(Some)
@@ -506,7 +552,7 @@ impl DynamoStore {
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
-                .map_err(unavailable)?;
+                .map_err(|e| sdk_unavailable(&e))?;
             for item in page.items.unwrap_or_default() {
                 out.push(
                     serde_dynamo::from_item::<_, T>(item)
@@ -619,7 +665,7 @@ impl Store for DynamoStore {
                     )
                 })
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 
@@ -666,9 +712,9 @@ impl Store for DynamoStore {
                 .and_then(|v| v.as_s().ok())
                 .cloned()),
             Err(e) if e.code() == Some("AccessDeniedException") => {
-                Err(StoreError::NotSetUp(DisplayErrorContext(e).to_string()))
+                Err(StoreError::NotSetUp(sdk_words(&e)))
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 
@@ -739,7 +785,7 @@ impl Store for DynamoStore {
                     None => AckWrite::NotWatched,
                 })
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 
@@ -777,7 +823,7 @@ impl Store for DynamoStore {
                     .iter()
                     .filter_map(|r| r.code().map(str::to_string))
                     .collect(),
-                _ => return Err(unavailable(e)),
+                _ => return Err(sdk_unavailable(&e)),
             },
         };
         if !reasons.iter().any(|c| c == "ConditionalCheckFailed") {
@@ -824,7 +870,7 @@ impl Store for DynamoStore {
             .set_limit(limit)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         let items = out
             .items
             .unwrap_or_default()
@@ -853,7 +899,7 @@ impl Store for DynamoStore {
             .set_exclusive_start_key(start)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         // A Run item that does not parse (an older shape) is skipped so it cannot hide the rest.
         let runs = out
             .items
@@ -887,7 +933,7 @@ impl Store for DynamoStore {
             .set_exclusive_start_key(start)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         // As in the owner's list: a Run item that does not parse (an older shape) is skipped so it cannot hide the rest.
         let runs = out
             .items
@@ -937,7 +983,7 @@ impl Store for DynamoStore {
                 .key_condition_expression("PK = :pk AND SK >= :floor")
                 .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR)),
         };
-        let out = q.send().await.map_err(unavailable)?;
+        let out = q.send().await.map_err(|e| sdk_unavailable(&e))?;
         let mut items = out.items.unwrap_or_default();
         // Where the page starts: the next expected SEQ. The cursor's own item gives it; a cursor whose item holds no SEQ is looked up,
         // and only when the page holds an item with a SEQ to check.
@@ -1009,7 +1055,7 @@ impl Store for DynamoStore {
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
-                .map_err(unavailable)?;
+                .map_err(|e| sdk_unavailable(&e))?;
             for item in page.items.unwrap_or_default() {
                 out.push(
                     serde_dynamo::from_item::<_, ArtifactItem>(item)
@@ -1174,7 +1220,7 @@ impl Store for DynamoStore {
             .consistent_read(true)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         let targets: Vec<RepoTarget> = match index.item.as_ref().and_then(|i| i.get("targets")) {
             Some(AttributeValue::Ss(v)) => v.iter().filter_map(|t| t.parse().ok()).collect(),
             _ => Vec::new(),
@@ -1206,7 +1252,7 @@ impl Store for DynamoStore {
                     .request_items(&self.table, ka)
                     .send()
                     .await
-                    .map_err(unavailable)?;
+                    .map_err(|e| sdk_unavailable(&e))?;
                 for item in page
                     .responses
                     .unwrap_or_default()
@@ -1259,7 +1305,7 @@ impl Store for DynamoStore {
             .transact_items(self.index_update("ADD", &item.target)?)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         Ok(())
     }
 
@@ -1281,7 +1327,7 @@ impl Store for DynamoStore {
             .transact_items(self.index_update("DELETE", target)?)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         Ok(())
     }
 
@@ -1302,7 +1348,7 @@ impl Store for DynamoStore {
             {
                 Err(StoreError::Conflict)
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 
@@ -1313,7 +1359,7 @@ impl Store for DynamoStore {
             .set_item(Some(item_of(control)?))
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         Ok(())
     }
 
@@ -1342,7 +1388,7 @@ impl Store for DynamoStore {
             {
                 Ok(false)
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 
@@ -1361,7 +1407,7 @@ impl Store for DynamoStore {
             .consistent_read(true)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         // An item that does not parse reads as absent, as the event cursor skips it.
         Ok(out
             .item
@@ -1391,7 +1437,7 @@ impl Store for DynamoStore {
             .expression_attribute_names("#image", "imageProtocol")
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         Ok(out.item.and_then(|item| {
             item.get("imageProtocol")
                 .and_then(|v| v.as_s().ok())
@@ -1423,7 +1469,7 @@ impl Store for DynamoStore {
             {
                 Ok(false)
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 
@@ -1476,7 +1522,7 @@ impl Store for DynamoStore {
                     .key_condition_expression("PK = :pk AND SK >= :floor")
                     .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR)),
             };
-            let out = q.send().await.map_err(unavailable)?;
+            let out = q.send().await.map_err(|e| sdk_unavailable(&e))?;
             events.extend(
                 out.items
                     .unwrap_or_default()
@@ -1529,7 +1575,7 @@ impl Store for DynamoStore {
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
-                .map_err(unavailable)?;
+                .map_err(|e| sdk_unavailable(&e))?;
             // A control of a kind this build cannot read is skipped, as a malformed event is.
             controls.extend(
                 out.items
@@ -1602,7 +1648,7 @@ impl Store for DynamoStore {
             .update_expression(format!("SET {}", sets.join(", ")))
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         Ok(out
             .attributes
             .is_none_or(|old| !old.contains_key("promptHead")))
@@ -1631,7 +1677,7 @@ impl Store for DynamoStore {
         for a in TAG_STATE_ATTRIBUTES {
             get = get.expression_attribute_names(format!("#{a}"), a);
         }
-        let out = get.send().await.map_err(unavailable)?;
+        let out = get.send().await.map_err(|e| sdk_unavailable(&e))?;
         Ok(out.item.map(|raw| decode_tag_read(raw, run)))
     }
 
@@ -1667,7 +1713,7 @@ impl Store for DynamoStore {
             {
                 Err(StoreError::Conflict)
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 
@@ -1883,7 +1929,7 @@ impl Store for DynamoStore {
                 ("SK".to_string(), s(after)),
             ])));
         }
-        let out = q.send().await.map_err(unavailable)?;
+        let out = q.send().await.map_err(|e| sdk_unavailable(&e))?;
         let raw = out.items();
         // An item that cannot be decoded still counts as examined, and its sort key is where a search that goes on goes on after.
         let mut items: Vec<SearchItem> = raw
@@ -1951,7 +1997,7 @@ impl DynamoStore {
                 .set_exclusive_start_key(start.take())
                 .send()
                 .await
-                .map_err(unavailable)?;
+                .map_err(|e| sdk_unavailable(&e))?;
             for item in out.items() {
                 if let Ok(chat) = serde_dynamo::from_item::<_, SearchItem>(item.clone())
                     && !chat.run_id.is_empty()
@@ -2022,8 +2068,11 @@ impl S3Blobs {
                         version_id: None,
                         last_modified: None,
                     })),
-                    _ if s3_may_pass(&e) => Err(unavailable(e)),
-                    _ => Ok(Fetched::Refused(DisplayErrorContext(e).to_string())),
+                    _ if s3_may_pass(&e) => Err(sdk_unavailable(&e)),
+                    _ => Ok(Fetched::Refused {
+                        why: aws_error_text::sdk_error_text(&e),
+                        whole: aws_error_text::whole_text(&e),
+                    }),
                 };
             }
         };
@@ -2072,7 +2121,7 @@ impl Blobs for S3Blobs {
             .body(body.to_vec().into())
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         Ok(format!("s3://{}/{key}", self.bucket))
     }
 
@@ -2103,7 +2152,7 @@ impl Blobs for S3Blobs {
             {
                 Ok(false)
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 
@@ -2122,7 +2171,7 @@ impl Blobs for S3Blobs {
             .max_keys(1)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         Ok(out.contents().iter().any(|o| o.key() == Some(key)))
     }
 
@@ -2135,7 +2184,10 @@ impl Blobs for S3Blobs {
         match self.fetch_prefix(key, None, max_bytes).await? {
             Fetched::Object(object) => Ok(Some(object)),
             Fetched::Absent => Ok(None),
-            Fetched::Refused(why) => Err(StoreError::Unavailable(why)),
+            Fetched::Refused { why, whole } => {
+                log_refusal(&whole);
+                Err(StoreError::Unavailable(why))
+            }
         }
     }
 
@@ -2150,7 +2202,7 @@ impl Blobs for S3Blobs {
     ) -> Result<Option<ObjectPrefix>, StoreError> {
         match self.fetch_prefix(key, Some(version_id), max_bytes).await? {
             Fetched::Object(object) => Ok(Some(object)),
-            Fetched::Absent | Fetched::Refused(_) => Ok(None),
+            Fetched::Absent | Fetched::Refused { .. } => Ok(None),
         }
     }
 
@@ -2164,7 +2216,10 @@ impl Blobs for S3Blobs {
             Fetched::Absent => {
                 ReadOrRefused::Refused("the store has no such key (NoSuchKey)".to_string())
             }
-            Fetched::Refused(why) => ReadOrRefused::Refused(why),
+            Fetched::Refused { why, whole } => {
+                log_refusal(&whole);
+                ReadOrRefused::Refused(why)
+            }
         })
     }
 
@@ -2222,7 +2277,10 @@ impl Blobs for S3Blobs {
                 aws_sdk_s3::config::Builder::default().credentials_provider(creds.clone()),
             );
         }
-        let signed = request.presigned(config).await.map_err(unavailable)?;
+        let signed = request
+            .presigned(config)
+            .await
+            .map_err(|e| sdk_unavailable(&e))?;
         let lapse = match &signing {
             Some(creds) => creds.expiry(),
             None => match &self.credentials {
@@ -2279,7 +2337,7 @@ impl Blobs for S3Blobs {
             .set_tagging(tagging.map(str::to_string))
             .presigned(config)
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         let mut expires = now + ttl;
         if let Some(provider) = &self.credentials
             && let Ok(creds) = provider.provide_credentials().await
@@ -2321,7 +2379,7 @@ impl Blobs for S3Blobs {
             .tagging(set.build().map_err(unavailable)?)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         Ok(())
     }
 
@@ -2334,7 +2392,7 @@ impl Blobs for S3Blobs {
             .key(key)
             .send()
             .await
-            .map_err(unavailable)?;
+            .map_err(|e| sdk_unavailable(&e))?;
         Ok(out
             .tag_set()
             .iter()
@@ -2358,7 +2416,7 @@ impl Blobs for S3Blobs {
         if let Some(after) = start_after {
             req = req.start_after(after);
         }
-        let out = req.send().await.map_err(unavailable)?;
+        let out = req.send().await.map_err(|e| sdk_unavailable(&e))?;
         let objects = out
             .contents()
             .iter()
@@ -2417,7 +2475,7 @@ impl Blobs for S3Blobs {
             {
                 Err(ObjectError::Changed)
             }
-            Err(e) => Err(ObjectError::Store(unavailable(e))),
+            Err(e) => Err(ObjectError::Store(sdk_unavailable(&e))),
         }
     }
 }
@@ -2823,9 +2881,9 @@ fn start_error(
             || se.is_validation_exception()
     });
     if refused {
-        StoreError::Refused(DisplayErrorContext(e).to_string())
+        StoreError::Refused(sdk_words(&e))
     } else {
-        unavailable(e)
+        sdk_unavailable(&e)
     }
 }
 
@@ -2901,7 +2959,7 @@ impl SfnExecution {
                     ),
                     Some(c) if c.contains("Throttl") => format!("the read was throttled ({c})"),
                     Some(c) => format!("CloudWatch refused the read ({c})"),
-                    None => format!("no answer from CloudWatch: {}", DisplayErrorContext(e)),
+                    None => format!("no answer from CloudWatch: {}", sdk_words(&e)),
                 })
             }
         }
@@ -2957,7 +3015,7 @@ impl Execution for SfnExecution {
             {
                 Ok(())
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 
@@ -3066,7 +3124,7 @@ impl Execution for SfnExecution {
             {
                 Ok(())
             }
-            Err(e) => Err(unavailable(e)),
+            Err(e) => Err(sdk_unavailable(&e)),
         }
     }
 
@@ -3123,8 +3181,8 @@ impl Execution for SfnExecution {
             }
             // A throttle, a fault of SSM or no answer may pass on a retry. Anything else SSM refuses (a role without `ssm:GetParameter` on the
             // parameter answers AccessDenied before it looks for the parameter) is the stage's own setup, and a retry cannot help.
-            Err(e) if may_pass(&e) => Err(unavailable(e)),
-            Err(e) => Err(StoreError::NotSetUp(DisplayErrorContext(e).to_string())),
+            Err(e) if may_pass(&e) => Err(sdk_unavailable(&e)),
+            Err(e) => Err(StoreError::NotSetUp(sdk_words(&e))),
         }
     }
 
@@ -3143,8 +3201,8 @@ impl Execution for SfnExecution {
                 Ok(None)
             }
             // The classes of the Instances parameter above: a read that may pass on a retry, and a read the stage's own setup refuses.
-            Err(e) if may_pass(&e) => Err(unavailable(e)),
-            Err(e) => Err(StoreError::NotSetUp(DisplayErrorContext(e).to_string())),
+            Err(e) if may_pass(&e) => Err(sdk_unavailable(&e)),
+            Err(e) => Err(StoreError::NotSetUp(sdk_words(&e))),
         }
     }
 
@@ -3170,8 +3228,8 @@ impl Execution for SfnExecution {
                 Ok(None)
             }
             // The classes of the reads above: a read that may pass on a retry, and a read the stage's own setup refuses.
-            Err(e) if may_pass(&e) => Err(unavailable(e)),
-            Err(e) => Err(StoreError::NotSetUp(DisplayErrorContext(e).to_string())),
+            Err(e) if may_pass(&e) => Err(sdk_unavailable(&e)),
+            Err(e) => Err(StoreError::NotSetUp(sdk_words(&e))),
         }
     }
 
@@ -3232,7 +3290,7 @@ impl Execution for SfnExecution {
                     "the read was throttled (TooManyRequestsException)".into()
                 }
                 Some(_) => "Service Quotas refused the read".into(),
-                None => format!("no answer from Service Quotas: {}", DisplayErrorContext(e)),
+                None => format!("no answer from Service Quotas: {}", sdk_words(&e)),
             }),
         }
     }
@@ -3302,7 +3360,7 @@ impl Execution for SfnExecution {
                 });
                 QuotaRead::Unread(match what {
                     Some(w) => w.to_string(),
-                    None => format!("no answer from Service Quotas: {}", DisplayErrorContext(e)),
+                    None => format!("no answer from Service Quotas: {}", sdk_words(&e)),
                 })
             }
         }
@@ -3325,8 +3383,8 @@ impl Execution for SfnExecution {
             .await
         {
             Ok(out) => out,
-            Err(e) if may_pass(&e) => return Err(unavailable(e)),
-            Err(e) => return Err(StoreError::NotSetUp(DisplayErrorContext(e).to_string())),
+            Err(e) if may_pass(&e) => return Err(sdk_unavailable(&e)),
+            Err(e) => return Err(StoreError::NotSetUp(sdk_words(&e))),
         };
         let value = |name: &str| {
             out.parameters()
@@ -3363,7 +3421,8 @@ impl crate::version::LabelStore for SsmReleaseLabel {
             .names(&tree)
             .send()
             .await
-            .map_err(|e| DisplayErrorContext(e).to_string())?;
+            // Issue 1465: log-only: `ReleaseLabel::miss` writes this text to the log alone (its `diagnostic`), so it keeps the whole text.
+            .map_err(aws_error_text::whole_text)?;
         let value = |name: &str| {
             out.parameters()
                 .iter()

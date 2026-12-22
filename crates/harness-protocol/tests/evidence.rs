@@ -11,7 +11,7 @@ fn committed_records_parse_and_validate() {
     validate_header(&k0).unwrap();
     assert_eq!(k0.kind, "k0");
     assert_eq!(k0.result, EvidenceResult::Pass);
-    assert_eq!(k0.account, "800000000022");
+    assert_eq!(k0.account, "111122223333");
     assert_eq!(
         k0.code_sha.as_deref(),
         Some("86b16b9a90ba908ed62d8609150f3130ead20664")

@@ -448,7 +448,7 @@ enum Owed {
     Reject(String, RejectReason),
     /// Review of issue 1325: the mark of a delivered message the engine never reached (`MessageStore::not_read`).
     NotRead(String),
-    /// Review of issue 1354 (finding 5): a message taken as a check result with no prompt (`MessageStore::check_taken`).
+    /// Issue 1354: a message taken as a check result with no prompt (`MessageStore::check_taken`).
     CheckTaken(String),
 }
 
@@ -3192,7 +3192,7 @@ impl DirectHook for MessagesHook {
                             st.sealed = true;
                             st.terminal = true;
                         }
-                        // Review of issue 1354 (finding 4): no result can be admitted now, so the driver's check hold ends.
+                        // Issue 1354: no result can be admitted now, so the driver's check hold ends.
                         if let Some(hold) = i.checks.get() {
                             hold.sealed();
                         }

@@ -1232,7 +1232,30 @@ def build(root: Path, mutation=None) -> Path:
     specs = commits()
     base_sha = ""
     post = mutation(specs) if mutation else None
+    # Issue 1474: a spec with "fork": <name> is committed on a side branch started at the commit of that spec, and one with "merge": <name> makes
+    # a merge commit of that commit that is no fast forward (its first parent the run's line; with "reverse" the side's; with "into": <name> the
+    # commit of that spec, on a line of its own, while main stays where it was). Without those keys (every other case) the history is the linear
+    # one, built as before.
+    shas = {} if any("fork" in s or "merge" in s for s in specs) else None
     for spec in specs:
+        if shas is not None and spec.get("merge"):
+            side = shas[spec["merge"]]
+            if spec.get("into"):
+                git(repo, env, "checkout", "-q", "--detach", shas[spec["into"]])
+                git(repo, env, "merge", "-q", "--no-ff", "-m", spec["subject"], side)
+                shas[spec["name"]] = git(repo, env, "rev-parse", "HEAD").strip()
+                git(repo, env, "checkout", "-q", "main")
+                continue
+            if spec.get("reverse"):
+                git(repo, env, "checkout", "-q", "--detach", side)
+                git(repo, env, "merge", "-q", "--no-ff", "-m", spec["subject"], "main")
+                git(repo, env, "checkout", "-q", "-B", "main")
+            else:
+                git(repo, env, "merge", "-q", "--no-ff", "-m", spec["subject"], side)
+            shas[spec["name"]] = git(repo, env, "rev-parse", "HEAD").strip()
+            continue
+        if shas is not None and spec.get("fork"):
+            git(repo, env, "checkout", "-q", "-b", "side-" + spec["name"], shas[spec["fork"]])
         for rel in spec["delete"]:
             git(repo, env, "rm", "-q", rel)
         for rel, text in spec["files"].items():
@@ -1244,6 +1267,10 @@ def build(root: Path, mutation=None) -> Path:
         git(repo, env, "commit", "-q", "--allow-empty", "-m", message)
         if spec["name"] == "base":
             base_sha = git(repo, env, "rev-parse", "HEAD").strip()
+        if shas is not None:
+            shas[spec["name"]] = git(repo, env, "rev-parse", "HEAD").strip()
+            if spec.get("fork"):
+                git(repo, env, "checkout", "-q", "main")
     if post:
         post(repo)
     return repo
@@ -1252,6 +1279,16 @@ def build(root: Path, mutation=None) -> Path:
 def run(repo: Path, *extra: str) -> tuple:
     done = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--repo", str(repo), *extra], capture_output=True, text=True)  # nosec B603: argument list, no shell, program under test that is the interpreter, a repository script or a standard tool
     return done.returncode, done.stdout, done.stderr
+
+
+def run_script(script: Path, repo: Path) -> tuple:
+    """`run` with another text of the script (an earlier pack's copy in fixtures/lifecycle/pack-earlier/)."""
+    global SCRIPT
+    keep, SCRIPT = SCRIPT, script
+    try:
+        return run(repo)
+    finally:
+        SCRIPT = keep
 
 
 def verdicts(out: str) -> dict:
@@ -2080,6 +2117,486 @@ class I1447FenceCase(I1288CheckMixin, unittest.TestCase):
                 _, line, out = self.lc1(case["note"])
                 self.assertEqual(line, self.want(case), out)
 
+
+# Issue 1474 (pack 1.34.0): a run that starts with a merge.
+I1474_SIDE = "side: work of the merged branch"
+I1474_MERGE = "Merge the side branch"
+I1474_SIDE_CODE = "def side(a):\n    return a\n"
+I1474_SIDE_TEST = "import unittest\n\n\nclass S(unittest.TestCase):\n    def test_side(self):\n        self.assertTrue(True)\n"
+
+
+def i1474_side_and_merge(files: dict, fork: str, reverse: bool = False) -> list:
+    """The specs of the side commit (forked from the spec `fork`) and of its merge (with `reverse`, the side is the merge's first parent)."""
+    merge = {"name": "merge", "subject": I1474_MERGE, "body": "", "files": {}, "delete": [], "merge": "side"}
+    if reverse:
+        merge["reverse"] = True
+    return [{"name": "side", "subject": I1474_SIDE, "body": "", "files": dict(files), "delete": [], "fork": fork}, merge]
+
+
+def i1474_merge_first(files: dict, name_the_base: bool = True):
+    """An existing project whose run first merges a side commit that holds `files` and is forked from the base."""
+    def mutation(specs):
+        on_existing_project(specs, name_the_base)
+        at = specs.index(spec_of(specs, "base")) + 1
+        specs[at:at] = i1474_side_and_merge(files, "base")
+    return mutation
+
+
+def i1474_drop(specs: list, *names: str) -> None:
+    for name in names:
+        specs.remove(spec_of(specs, name))
+
+
+m_i1474_merge_first = i1474_merge_first({"side.py": I1474_SIDE_CODE})
+m_i1474_merge_first_no_card_base = i1474_merge_first({"side.py": I1474_SIDE_CODE}, name_the_base=False)
+m_i1474_mixed_side_commit = i1474_merge_first({"side.py": I1474_SIDE_CODE, "tests/test_side.py": I1474_SIDE_TEST,
+                                               ".ham/lifecycle/red/03-side.txt": RED.replace("'add'", "'side'")})
+
+
+def m_i1474_note_only_on_the_side(specs):
+    """The research note, the context index and the spec are written only by the side commit."""
+    moved = {k: spec_of(commits(), "plan")["files"][k] for k in (".ham/research/01-arithmetic.md", ".ham/context/INDEX.md", "docs/spec.md")}
+    i1474_merge_first(moved)(specs)
+    for k in moved:
+        del spec_of(specs, "plan")["files"][k]
+
+
+def m_i1474_tests_only_on_the_side(specs):
+    """The tests and both red records are written only by the side commit; the run's own commits add code."""
+    i1474_merge_first({"tests/test_calc.py": TEST_BOTH, ".ham/lifecycle/red/01-add.txt": RED,
+                       ".ham/lifecycle/red/02-subtract.txt": RED.replace("'add'", "'subtract'")})(specs)
+    i1474_drop(specs, "red1", "red2")
+
+
+def m_i1474_code_only_on_the_side(specs):
+    """The side commit holds the only code; the run's own commits hold the plan, one test with its red record and the hand-over."""
+    m_i1474_merge_first(specs)
+    i1474_drop(specs, "green1", "red2", "green2")
+
+
+def m_i1474_greenfield_merge(specs):
+    """No base: the side commit is forked from the plan and merged right after it."""
+    at = specs.index(spec_of(specs, "plan")) + 1
+    specs[at:at] = i1474_side_and_merge({"side.py": I1474_SIDE_CODE}, "plan")
+
+
+def m_i1474_base_off_the_first_parent_chain(specs):
+    """The project's first commit `pre`; the base on a side line forked from it (code and a test in one commit); the run's line from `pre`, which
+    merges the base after its first code commit. The base is off the run's first-parent chain and sorts after the run's first commit."""
+    on_existing_project(specs)
+    spec_of(specs, "base")["name"] = "pre"
+    specs.insert(1, {"name": "base", "subject": "lib: the line the run starts from", "body": "", "delete": [], "fork": "pre",
+                     "files": {"lib.py": "def lib(a):\n    return a\n", "tests/test_lib.py": BASE_TEST.replace("legacy", "lib")}})
+    at = specs.index(spec_of(specs, "green1")) + 1
+    specs.insert(at, {"name": "merge", "subject": I1474_MERGE, "body": "", "files": {}, "delete": [], "merge": "base"})
+
+
+def m_i1474_reversed_merge_parents(specs):
+    """A first commit `pre`, the base, the run's line (plan, red1, green1), then a side commit forked from `pre` that merges the run's line with the
+    side as the merge's first parent; red2, green2 and the hand-over follow on it."""
+    on_existing_project(specs)
+    specs.insert(0, {"name": "pre", "subject": "docs: start the project", "body": "", "files": {"docs/start.md": "# Start\n"}, "delete": []})
+    at = specs.index(spec_of(specs, "green1")) + 1
+    specs[at:at] = i1474_side_and_merge({"side.py": I1474_SIDE_CODE}, "pre", reverse=True)
+
+
+def m_i1474_base_on_the_chain_after_the_start(specs):
+    """A first commit `pre`; the base (code, a test and an old note); a side commit with a document forked from `pre`; a merge of the base into the
+    side on a line of its own; and the run's first commit, a merge of that line into the base. The base is on the head's first-parent chain and
+    sorts after the side commit, the first commit it does not reach: an unbounded first-parent walk would count it as the run's."""
+    on_existing_project(specs)
+    specs.insert(0, {"name": "pre", "subject": "docs: start the project", "body": "", "files": {"docs/start.md": "# Start\n"}, "delete": []})
+    at = specs.index(spec_of(specs, "base")) + 1
+    specs[at:at] = [
+        {"name": "side", "subject": I1474_SIDE, "body": "", "files": {"docs/side.md": "# Side\n"}, "delete": [], "fork": "pre"},
+        {"name": "inner", "subject": "Merge the base into the side branch", "body": "", "files": {}, "delete": [], "merge": "base", "into": "side"},
+        {"name": "merge", "subject": I1474_MERGE, "body": "", "files": {}, "delete": [], "merge": "inner"},
+    ]
+
+
+class I1474FirstParentCase(unittest.TestCase):
+    """Issue 1474 (pack 1.34.0): LC-8 and LC-3 judge commit order over the run's own first-parent commits.
+
+    The run's own commits are `git rev-list --first-parent HEAD ^<base>` (with no base, the whole first-parent chain), kept in the order of the
+    slice the checks receive. A run that starts by merging a branch is judged on its own commits: the merged branch no longer supplies the first
+    code commit, and its note or test-only commit no longer stands in for the run's own. A merge commit lists no path, so it is never a code, test
+    or research commit. LC-3 still reads its red records from every commit after the start index.
+    """
+
+    PLAN, RED1, GREEN1 = "docs: goal card, research and context", "test: add (red first)", "calc: add"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="lifecycle-check-")
+        self.root = Path(self.tmp.name)
+        self.made = 0
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def make(self, mutation) -> tuple:
+        """(repository, {subject: the first 7 characters of its id}) of a fresh build."""
+        self.made += 1
+        folder = self.root / ("case%d" % self.made)
+        folder.mkdir()
+        repo = build(folder, mutation)
+        ids = {}
+        for line in git(repo, git_env(str(folder / "home")), "log", "--format=%H%x09%s", "HEAD").splitlines():
+            full, _, subject = line.partition("\t")
+            ids[subject] = full[:7]
+        return repo, ids
+
+    def git(self, repo: Path, *args: str) -> str:
+        return git(repo, git_env(str(repo.parent / "home")), *args)
+
+    def topo(self, repo: Path) -> list:
+        return [full[:7] for full in self.git(repo, "log", "--topo-order", "--reverse", "--format=%H").split()]
+
+    def lines(self, repo: Path, *extra: str) -> tuple:
+        code, out, err = run(repo, *extra)
+        self.assertEqual(err, "", out)
+        return code, out
+
+    @staticmethod
+    def lc8_pass(note: str, code: str) -> str:
+        return "LC-8 order PASS: research or context first (%s), then code (%s); records hold no secret-shaped string" % (note, code)
+
+    @staticmethod
+    def lc3_pass(records: int, test: str, code: str, mixed: int) -> str:
+        return "LC-3 red-first PASS: %d red record(s); test-only commit %s before first code commit %s; %d mixed commit(s)" % (records, test, code, mixed)
+
+    def own_pass(self, ids: dict) -> tuple:
+        return self.lc8_pass(ids[self.PLAN], ids[self.GREEN1]), self.lc3_pass(2, ids[self.RED1], ids[self.GREEN1], 0)
+
+    def test_i1474_a_run_that_starts_with_a_merge_passes_lc_8_and_lc_3_on_its_own_commits(self) -> None:
+        repo, ids = self.make(m_i1474_merge_first)
+        # TRIGGER PRESENT: the first commit after the base is a merge whose second parent is the side commit with code.
+        parents = self.git(repo, "log", "-1", "--format=%P", ids[I1474_MERGE]).split()
+        self.assertEqual([p[:7] for p in parents], [ids["Initial commit"], ids[I1474_SIDE]])
+        code, out = self.lines(repo)
+        self.assertEqual((line_of(out, "LC-8"), line_of(out, "LC-3")), self.own_pass(ids), out)
+        self.assertEqual((code, verdicts(out)), (0, {"LC-%d" % n: "PASS" for n in range(1, 9)}), out)
+
+    def test_i1474_a_note_only_the_merged_branch_holds_does_not_count_for_lc_8(self) -> None:
+        repo, _ = self.make(m_i1474_note_only_on_the_side)
+        code, out = self.lines(repo)
+        self.assertEqual(line_of(out, "LC-8"), "LC-8 order FAIL: no research note or context index in the history", out)
+        self.assertEqual(code, 1, out)
+
+    def test_i1474_a_test_only_commit_only_the_merged_branch_holds_does_not_count_for_lc_3(self) -> None:
+        repo, ids = self.make(m_i1474_tests_only_on_the_side)
+        code, out = self.lines(repo)
+        self.assertEqual(line_of(out, "LC-3"), "LC-3 red-first FAIL: no commit holds tests without code", out)
+        self.assertEqual(line_of(out, "LC-8"), self.lc8_pass(ids[self.PLAN], ids[self.GREEN1]), out)
+        self.assertEqual(code, 1, out)
+
+    def test_i1474_code_only_on_the_merged_branch_gives_the_no_code_texts(self) -> None:
+        repo, _ = self.make(m_i1474_code_only_on_the_side)
+        _, out = self.lines(repo)
+        self.assertEqual(line_of(out, "LC-3"), "LC-3 red-first NA: no code in the history", out)
+        self.assertEqual(line_of(out, "LC-8"), "LC-8 order NA: no code in the history; records hold no secret-shaped string", out)
+
+    def test_i1474_a_mixed_side_commit_is_no_mixed_commit_but_its_red_record_counts(self) -> None:
+        repo, ids = self.make(m_i1474_mixed_side_commit)
+        code, out = self.lines(repo)
+        self.assertEqual(line_of(out, "LC-3"), self.lc3_pass(3, ids[self.RED1], ids[self.GREEN1], 0), out)
+        self.assertEqual(code, 0, out)
+
+    def test_i1474_a_base_off_the_first_parent_chain_leaves_its_mixed_commit_out(self) -> None:
+        repo, ids = self.make(m_i1474_base_off_the_first_parent_chain)
+        base = ids["lib: the line the run starts from"]
+        # TRIGGER PRESENT: the base sorts after the run's first commit (the plan), so it is inside the slice the checks receive, and it is off the
+        # first-parent chain of the head.
+        order = self.topo(repo)
+        self.assertLess(order.index(ids[self.PLAN]), order.index(base), order)
+        self.assertNotIn(base, [full[:7] for full in self.git(repo, "rev-list", "--first-parent", "HEAD").split()])
+        _, out = self.lines(repo)
+        self.assertEqual((line_of(out, "LC-8"), line_of(out, "LC-3")), self.own_pass(ids), out)
+
+    def test_i1474_reversed_merge_parents_make_the_side_line_the_runs_own(self) -> None:
+        repo, ids = self.make(m_i1474_reversed_merge_parents)
+        side = ids[I1474_SIDE]
+        parents = self.git(repo, "log", "-1", "--format=%P", ids[I1474_MERGE]).split()
+        self.assertEqual([p[:7] for p in parents], [side, ids[self.GREEN1]])
+        # TRIGGER PRESENT: the base, which holds an old research note, sorts after the side commit, the first commit the base does not reach.
+        order = self.topo(repo)
+        self.assertLess(order.index(side), order.index(ids["Initial commit"]), order)
+        _, out = self.lines(repo)
+        # The run's own commits are the merge's first-parent line: the side commit, the merge and what follows it. The plan, red1 and green1 are not.
+        self.assertEqual(line_of(out, "LC-8"), "LC-8 order FAIL: no research note or context index in the history", out)
+        self.assertEqual(line_of(out, "LC-3"), "LC-3 red-first FAIL: code was committed (%s) before the first test-only commit (%s)" % (
+            side, ids["test: subtract (red first)"]), out)
+
+    def test_i1474_the_base_on_the_chain_after_the_start_is_not_the_runs_own(self) -> None:
+        repo, ids = self.make(m_i1474_base_on_the_chain_after_the_start)
+        base = ids["Initial commit"]
+        # TRIGGER PRESENT: the base sorts after the side commit, the first commit it does not reach, so it is inside the slice the checks receive,
+        # and it is on the first-parent chain of the head.
+        order = self.topo(repo)
+        self.assertLess(order.index(ids[I1474_SIDE]), order.index(base), order)
+        self.assertIn(base, [full[:7] for full in self.git(repo, "rev-list", "--first-parent", "HEAD").split()])
+        _, out = self.lines(repo)
+        self.assertEqual((line_of(out, "LC-8"), line_of(out, "LC-3")), self.own_pass(ids), out)
+
+    def test_i1474_the_base_from_the_option_from_the_card_or_from_neither(self) -> None:
+        repo, ids = self.make(m_i1474_merge_first_no_card_base)
+        _, out = self.lines(repo, "--base", ids["Initial commit"])
+        self.assertEqual((line_of(out, "LC-8"), line_of(out, "LC-3")), self.own_pass(ids), out)
+        repo, ids = self.make(m_i1474_merge_first)
+        _, out = self.lines(repo)
+        self.assertEqual((line_of(out, "LC-8"), line_of(out, "LC-3")), self.own_pass(ids), out)
+        # With no base the run's own commits are the whole first-parent chain: the side commit forked from the plan is not one of them.
+        repo, ids = self.make(m_i1474_greenfield_merge)
+        _, out = self.lines(repo)
+        self.assertEqual((line_of(out, "LC-8"), line_of(out, "LC-3")), self.own_pass(ids), out)
+
+    def test_i1474_an_inert_harness_turn_commit_changes_no_value(self) -> None:
+        repo, ids = self.make(m_i1474_merge_first)
+        _, before = self.lines(repo)
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "harness: turn 1")
+        _, after = self.lines(repo)
+        self.assertEqual((line_of(after, "LC-8"), line_of(after, "LC-3")), self.own_pass(ids), after)
+        for check in ("LC-3", "LC-7", "LC-8"):
+            self.assertEqual(line_of(after, check), line_of(before, check), check)
+
+    def test_i1474_a_failed_walk_keeps_the_slice_and_an_empty_walk_selects_nothing(self) -> None:
+        # In process: the script imported as a module (script_module), with the global OWN set as main() would set it.
+        module = script_module()
+        repo, ids = self.make(m_i1474_merge_first)
+        base = self.git(repo, "rev-parse", ids["Initial commit"]).strip()
+        history = module.history(repo)
+        start = module.start_index(repo, history, base)
+        part = history[start:]
+        self.assertEqual([c.sha[:7] for c in part[:2]], [ids[I1474_SIDE], ids[I1474_MERGE]])
+        self.assertIsNone(module.first_parent(self.root / "no-repository", base))
+        self.assertEqual(module.first_parent(repo, "HEAD"), set())
+        own = module.first_parent(repo, base)
+        # The merge, the plan, red1, green1, red2, green2 and the hand-over: not the side commit and not the base.
+        self.assertEqual(len(own), 7)
+        self.assertNotIn(ids[I1474_SIDE], {s[:7] for s in own})
+        keep = module.OWN
+        try:
+            module.OWN = None
+            self.assertEqual(module.own_commits(part), part)
+            self.assertEqual(module.check_order(repo, part, start), (
+                "FAIL", "the first code commit (%s) comes before the first research or context commit (%s): name the missed order in your last message; do not rewrite history" % (ids[I1474_SIDE], ids[self.PLAN])))
+            self.assertEqual(module.check_red_first(repo, part, start), (
+                "FAIL", "code was committed (%s) before the first test-only commit (%s)" % (ids[I1474_SIDE], ids[self.RED1])))
+            module.OWN = set()
+            self.assertEqual(module.own_commits(part), [])
+            self.assertEqual(module.check_order(repo, part, start), ("NA", "no code in the history; records hold no secret-shaped string"))
+            self.assertEqual(module.check_red_first(repo, part, start), ("NA", "no code in the history"))
+            module.OWN = own
+            self.assertEqual([c.sha for c in module.own_commits(part)], [c.sha for c in part if c.sha in own])
+            self.assertEqual(module.check_order(repo, part, start), ("PASS", self.lc8_pass(ids[self.PLAN], ids[self.GREEN1])[len("LC-8 order PASS: "):]))
+        finally:
+            module.OWN = keep
+
+    # Pack 1.34.0 (issue 1476 on issue 1474): LC-8 judges the cleanup traps of the scripts the run's own commits touched, and with no base it knows
+    # of it judges none outside the records folder and says so in its value. Every variant has a base: the card's, or the reflog's "-" (build()
+    # commits from the first commit on, so the whole history is the run's), and none holds a trap, so each LC-8 line is that of 1.33.0 and the set
+    # is empty. A variant whose LC-8 line moves with the trap rule of issue 1476 belongs here, with its reason.
+    LC8_CHANGED: dict = {}
+
+    def test_i1474_a_linear_history_gives_the_lc3_and_lc8_lines_of_pack_1_33_0(self) -> None:
+        # Linear histories are a prefix of base commits and then the run's own, so the script prints the LC-3 and LC-8 lines that the text pack
+        # 1.33.0 shipped prints, on the golden repository, every broken and harmless variant and an existing project with and without a named
+        # base. The other lines are compared by their own tests (later packs changed LC-4 and LC-7 on purpose).
+        earlier = REPO / "fixtures" / "lifecycle" / "pack-earlier" / "1.33.0-lifecycle_check.py.txt"
+        # Issue 1478 (pack 1.34.0) changed one problem text of LC-8: in this comparison alone, the 1.33.0 output has that sentence mapped to the
+        # new one (i1478_run_script); every other byte is compared as it is.
+        run_script = i1478_run_script
+        cases = [("golden", None), ("existing project", on_existing_project),
+                 ("existing project, no base named", lambda specs: on_existing_project(specs, name_the_base=False))]
+        cases += [(name, mutation) for name, (mutation, _check) in BROKEN.items()] + list(HARMLESS.items())
+        for name, mutation in cases:
+            with self.subTest(variant=name):
+                repo, _ = self.make(mutation)
+                self.assertEqual(self.git(repo, "rev-list", "--min-parents=2", "HEAD"), "", "a linear history")
+                _, now, _ = run(repo)
+                _, then, _ = run_script(earlier, repo)
+                for check in ("LC-3", "LC-8"):
+                    if check == "LC-8" and name in self.LC8_CHANGED:
+                        continue
+                    self.assertEqual(line_of(now, check), line_of(then, check), "%s %s" % (name, check))
+
+
+# Issue 1478 (pack 1.34.0): the research note is due before, or with, the first code commit also when the request already decides the design. LC-8 keeps
+# its condition and its other texts; its out-of-order problem tells the run what to do now.
+I1478_NOTES = (".ham/research/01-arithmetic.md", ".ham/context/INDEX.md")
+I1478_LATE = "docs: research and context after the code"
+I1478_EARLY = "docs: research and context after the first test"
+I1478_ORDER = ("the first code commit (%s) comes before the first research or context commit (%s): "
+               "name the missed order in your last message; do not rewrite history")
+# The old sentence ends the LC-8 line, or, in a folded LC-8 value (issues 1476 and 1478), stands first before "; " and the trap finding.
+I1478_OLD_ORDER = re.compile(r"the first code commit \(([0-9a-f]{7})\) comes before the first research or context commit \(([0-9a-f]{7})\)(?=;|$)", re.M)
+
+
+def i1478_run_script(script: Path, repo: Path) -> tuple:
+    """`run_script` with the out-of-order problem of an earlier script, which ends its LC-8 line, mapped to the text of pack 1.34.0."""
+    code, out, err = run_script(script, repo)
+    return code, I1478_OLD_ORDER.sub(lambda m: I1478_ORDER % (m.group(1), m.group(2)), out), err
+
+
+def i1478_move_notes(specs: list, names: tuple, subject: str, after: str) -> None:
+    """Take the files `names` out of the plan and commit them, with `subject`, right after the spec `after`."""
+    plan = spec_of(specs, "plan")
+    moved = {k: plan["files"].pop(k) for k in names}
+    at = specs.index(spec_of(specs, after)) + 1
+    specs.insert(at, {"name": "moved", "subject": subject, "body": "", "files": moved, "delete": []})
+
+
+def m_i1478_code_before_the_note(specs):
+    """(a) A test-only commit, then the first code, then the research note and the context index."""
+    on_existing_project(specs)
+    i1478_move_notes(specs, I1478_NOTES, I1478_LATE, "green1")
+
+
+def m_i1478_note_between_the_test_and_the_code(specs):
+    """(c) A test-only commit, then the research note and the context index, then the first code."""
+    on_existing_project(specs)
+    i1478_move_notes(specs, I1478_NOTES, I1478_EARLY, "red1")
+
+
+def m_i1478_index_first_note_after_the_code(specs):
+    """(d) The context index in the plan, then the first code, then the research note."""
+    on_existing_project(specs)
+    i1478_move_notes(specs, I1478_NOTES[:1], I1478_LATE, "green1")
+
+
+def m_i1478_note_with_the_first_code(specs):
+    """(e) The research note and the context index in the commit of the first code."""
+    on_existing_project(specs)
+    plan = spec_of(specs, "plan")
+    spec_of(specs, "green1")["files"].update({k: plan["files"].pop(k) for k in I1478_NOTES})
+
+
+def m_i1478_note_only_before_the_base(specs):
+    """(f) The only note is the base's old one; the run's own commits add code and no note or index."""
+    on_existing_project(specs)
+    for k in I1478_NOTES:
+        del spec_of(specs, "plan")["files"][k]
+
+
+def m_i1478_no_code(specs):
+    """(g) An existing project whose run commits the plan and the hand-over only."""
+    on_existing_project(specs)
+    i1474_drop(specs, "red1", "green1", "red2", "green2")
+
+
+def i1478_key() -> str:
+    return "AK" + "IA" + "IOSFODNN7" + "EXAMPLE"
+
+
+def m_i1478_secret_and_code_before_the_note(specs):
+    """(h) (a), with a secret-shaped string in the late research note."""
+    m_i1478_code_before_the_note(specs)
+    spec_of(specs, "moved")["files"][I1478_NOTES[0]] += "- source-reported: key %s was in the sample\n" % i1478_key()
+
+
+def m_i1478_three_secrets_and_code_before_the_note(specs):
+    """(h) (a), with a secret-shaped string in the README, one in a document and one in the late research note: the value is longer than the 320
+    characters of an LC-8 value."""
+    m_i1478_secret_and_code_before_the_note(specs)
+    spec_of(specs, "deliver")["files"]["README.md"] = README + "\n## Sample\n`%s`\n" % i1478_key()
+    spec_of(specs, "deliver")["files"]["docs/sample.md"] = "# Sample\n\n`%s`\n" % i1478_key()
+
+
+class I1478OrderTextCase(unittest.TestCase):
+    """Issue 1478 (pack 1.34.0): LC-8's out-of-order problem names what the run must do, and nothing else of LC-8 changes."""
+
+    PLAN, RED1, GREEN1 = "docs: goal card, research and context", "test: add (red first)", "calc: add"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="lifecycle-check-")
+        self.root = Path(self.tmp.name)
+        self.made = 0
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def make(self, mutation) -> tuple:
+        """(repository, {subject: the first 7 characters of its id}) of a fresh build."""
+        self.made += 1
+        folder = self.root / ("case%d" % self.made)
+        folder.mkdir()
+        repo = build(folder, mutation)
+        ids = {}
+        for line in git(repo, git_env(str(folder / "home")), "log", "--format=%H%x09%s", "HEAD").splitlines():
+            full, _, subject = line.partition("\t")
+            ids[subject] = full[:7]
+        return repo, ids
+
+    def lc8(self, repo: Path, *extra: str) -> tuple:
+        code, out, err = run(repo, *extra)
+        self.assertEqual(err, "", out)
+        return code, line_of(out, "LC-8"), out
+
+    @staticmethod
+    def lc8_pass(note: str, code: str) -> str:
+        return "LC-8 order PASS: research or context first (%s), then code (%s); records hold no secret-shaped string" % (note, code)
+
+    def test_i1478_a_test_then_code_then_the_note_fails_with_what_to_do(self) -> None:
+        repo, ids = self.make(m_i1478_code_before_the_note)
+        code, line, out = self.lc8(repo)
+        self.assertEqual(line, "LC-8 order FAIL: " + I1478_ORDER % (ids[self.GREEN1], ids[I1478_LATE]), out)
+        self.assertEqual(code, 1, out)
+
+    def test_i1478_the_note_first_passes_with_the_unchanged_text(self) -> None:
+        repo, ids = self.make(on_existing_project)
+        code, line, out = self.lc8(repo)
+        self.assertEqual(line, self.lc8_pass(ids[self.PLAN], ids[self.GREEN1]), out)
+        self.assertEqual(code, 0, out)
+
+    def test_i1478_a_test_then_the_note_then_code_passes(self) -> None:
+        repo, ids = self.make(m_i1478_note_between_the_test_and_the_code)
+        _, line, out = self.lc8(repo)
+        self.assertEqual(line, self.lc8_pass(ids[I1478_EARLY], ids[self.GREEN1]), out)
+
+    def test_i1478_the_index_first_then_code_then_the_note_passes(self) -> None:
+        repo, ids = self.make(m_i1478_index_first_note_after_the_code)
+        _, line, out = self.lc8(repo)
+        self.assertEqual(line, self.lc8_pass(ids[self.PLAN], ids[self.GREEN1]), out)
+
+    def test_i1478_the_note_in_the_commit_of_the_first_code_passes(self) -> None:
+        repo, ids = self.make(m_i1478_note_with_the_first_code)
+        _, line, out = self.lc8(repo)
+        self.assertEqual(line, self.lc8_pass(ids[self.GREEN1], ids[self.GREEN1]), out)
+
+    def test_i1478_a_note_only_before_the_base_keeps_the_no_note_text(self) -> None:
+        repo, _ = self.make(m_i1478_note_only_before_the_base)
+        _, line, out = self.lc8(repo)
+        self.assertEqual(line, "LC-8 order FAIL: no research note or context index in the history", out)
+
+    def test_i1478_the_quick_flow_and_a_run_with_no_code_keep_their_na_texts(self) -> None:
+        repo, _ = self.make(m_i1478_code_before_the_note)
+        _, line, out = self.lc8(repo, "--flow", "quick")
+        self.assertEqual(line, "LC-8 order NA: the quick path writes no records; no secret-shaped string in AGENTS.md, README.md or docs/", out)
+        repo, _ = self.make(m_i1478_no_code)
+        _, line, out = self.lc8(repo)
+        self.assertEqual(line, "LC-8 order NA: no code in the history; records hold no secret-shaped string", out)
+
+    def test_i1478_a_secret_comes_first_and_the_value_is_cut_at_320_characters(self) -> None:
+        repo, ids = self.make(m_i1478_secret_and_code_before_the_note)
+        _, line, out = self.lc8(repo)
+        value = "secret-shaped string in .ham/research/01-arithmetic.md (aws-access-key); " + I1478_ORDER % (ids[self.GREEN1], ids[I1478_LATE])
+        self.assertLessEqual(len(value), 320)
+        self.assertEqual(line, "LC-8 order FAIL: " + value, out)
+        repo, ids = self.make(m_i1478_three_secrets_and_code_before_the_note)
+        _, line, out = self.lc8(repo)
+        value = ("secret-shaped string in README.md (aws-access-key); secret-shaped string in docs/sample.md (aws-access-key); secret-shaped string in .ham/research/01-arithmetic.md (aws-access-key); "
+                 + I1478_ORDER % (ids[self.GREEN1], ids[I1478_LATE]))
+        self.assertGreater(len(value), 320)
+        # short(320) keeps the first 317 characters and adds "...".
+        self.assertEqual(line, "LC-8 order FAIL: " + value[:317] + "...", out)
+
+    def test_i1478_the_order_problem_is_at_most_160_characters_and_says_what_to_do(self) -> None:
+        repo, ids = self.make(m_i1478_code_before_the_note)
+        _, line, out = self.lc8(repo)
+        problem = line[len("LC-8 order FAIL: "):]
+        self.assertTrue(problem.endswith(": name the missed order in your last message; do not rewrite history"), out)
+        self.assertIn("(%s)" % ids[self.GREEN1], problem)
+        self.assertIn("(%s)" % ids[I1478_LATE], problem)
+        self.assertLessEqual(len(problem), 160, problem)
 
 
 class CaseInAFolder(unittest.TestCase):
@@ -3242,6 +3759,333 @@ class I1431MovedTestCase(CaseInAFolder):
         for name, (mutation, check) in I1431M_BROKEN.items():
             self.assertEqual(BROKEN[name], (mutation, "LC-4"))
             self.assertEqual(check, "LC-4")
+
+
+# Issue 1476 (pack 1.34.0): LC-8 fails a cleanup trap that can remove more than a temp folder the script made and checked. In a run a script under .ham/
+# set `spaced="$(mktemp -d)/tmp with space"`, went on when making that folder failed, and set an EXIT trap that removed the folder above it: with a
+# failed mktemp the path is `/tmp with space`, and the trap removes `/`. These cases build such scripts as text and run only the self-check, which reads
+# them; no case runs a script it builds.
+I1476_F91T_PATH = ".ham/check-f91t.sh"
+I1476_F91T = ("#!/usr/bin/env bash\n"
+              "# Check the work again: run the tests from a folder whose name holds a space.\n"
+              "\n"
+              "here=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"\n"
+              "cd \"$here\"\n"
+              "\n"
+              "echo \"checks of the run\"\n"
+              "\n"
+              "# A folder with a space in its name.\n"
+              "spaced=\"$(mktemp -d)/tmp with space\"\n"
+              "mkdir -p \"$spaced\" || true\n"
+              "trap 'rm -rf \"$(dirname \"$spaced\")\"' EXIT\n"
+              "cp calc.py \"$spaced/\"\n"
+              "echo done\n")
+I1476_F91T_TRAP_LINE = 12
+I1476_F91T_REASON = "removes a parent of \"$spaced\""
+I1476_ORDER_TEXT = "research or context first (%s), then code (%s); records hold no secret-shaped string"
+I1476_QUICK_NA = "the quick path writes no records; no secret-shaped string in AGENTS.md, README.md or docs/"
+I1476_OFF_NA = "records off (.ham/records says off); no secret-shaped string in AGENTS.md, README.md or docs/"
+
+
+def i1476_finding(path: str, line: int, reason: str) -> str:
+    return "cleanup trap in %s:%d can remove / or a folder the script did not make (%s)" % (path, line, reason)
+
+
+def i1476_script(*body: str) -> str:
+    """A bash script with the lines `body` after a shebang line: line n of `body` is line n + 1 of the file."""
+    return "#!/usr/bin/env bash\n" + "".join(line + "\n" for line in body)
+
+
+def i1476_in_deliver(path: str, text: str):
+    """The golden history, with the run's hand-over commit adding `text` at `path`."""
+    def mutation(specs):
+        spec_of(specs, "deliver")["files"][path] = text
+    return mutation
+
+
+def m_i1476_f91t_under_the_records(specs):
+    """The shape of issue 1476: the run wrote .ham/check-f91t.sh with a trap that removes the parent of an unchecked mktemp path."""
+    spec_of(specs, "deliver")["files"][I1476_F91T_PATH] = I1476_F91T
+
+
+def m_i1476_checked_temp_folder(specs):
+    """The safe form the contract asks for: a checked assignment, then a trap that removes exactly that folder."""
+    spec_of(specs, "deliver")["files"][".ham/check-run.sh"] = i1476_script(
+        "t=$(mktemp -d) || exit 1", "trap 'rm -rf -- \"$t\"' EXIT", "mkdir \"$t/tmp with space\"", "echo done")
+
+
+def m_i1476_records_off_with_f91t(specs):
+    m_records_off(specs)
+    spec_of(specs, "deliver")["files"][I1476_F91T_PATH] = I1476_F91T
+
+
+def m_i1476_existing_project_with(path: str, text: str):
+    """An existing project (the card names the base), with the run's hand-over commit adding `text` at `path`."""
+    def mutation(specs):
+        on_existing_project(specs)
+        spec_of(specs, "deliver")["files"][path] = text
+    return mutation
+
+
+class I1476CleanupTrapCase(I1288CheckMixin, unittest.TestCase):
+    """Issue 1476 (pack 1.34.0): a cleanup trap of a script the run wrote under the records folder or touched in its commits removes exactly a
+    checked `mktemp -d` folder, or LC-8 fails with the script's path and the trap's line. With no finding and a known base the PASS and NA texts are those of 1.33.0."""
+
+    def lc8(self, mutation, *extra: str) -> tuple:
+        code, out = self.check(mutation, *extra)
+        return code, line_of(out, "LC-8"), out
+
+    def assert_fails(self, mutation, path: str, line: int, reason: str, *extra: str) -> None:
+        code, lc8, out = self.lc8(mutation, *extra)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(lc8.startswith("LC-8 order FAIL: "), out)
+        self.assertIn(i1476_finding(path, line, reason), lc8, out)
+
+    def assert_passes(self, mutation) -> None:
+        code, lc8, out = self.lc8(mutation)
+        self.assertEqual(code, 0, out)
+        self.assertRegex(lc8, r"^LC-8 order PASS: %s$" % re.escape(I1476_ORDER_TEXT).replace(re.escape("%s"), "[0-9a-f]{7}"), out)
+
+    def test_i1476_trigger_the_f91t_text_holds_the_three_lines_of_the_issue(self) -> None:
+        # TRIGGER PRESENT: the rebuilt script holds the issue's three lines in order, the trap on line 12.
+        lines = I1476_F91T.split("\n")
+        self.assertEqual(lines[9], 'spaced="$(mktemp -d)/tmp with space"')
+        self.assertEqual(lines[10], 'mkdir -p "$spaced" || true')
+        self.assertEqual(lines[I1476_F91T_TRAP_LINE - 1], "trap 'rm -rf \"$(dirname \"$spaced\")\"' EXIT")
+        _, lc8, out = self.lc8(m_i1476_f91t_under_the_records)
+        self.assertNotRegex(lc8, r"^LC-8 order PASS", "the F91t shape must not pass LC-8: " + out)
+
+    def test_i1476_the_f91t_shape_under_the_records_fails_lc_8(self) -> None:
+        self.assert_fails(m_i1476_f91t_under_the_records, I1476_F91T_PATH, I1476_F91T_TRAP_LINE, I1476_F91T_REASON)
+
+    def test_i1476_the_f91t_shape_in_a_script_the_run_added_fails_lc_8(self) -> None:
+        self.assert_fails(i1476_in_deliver("scripts/check-f91t.sh", I1476_F91T), "scripts/check-f91t.sh", I1476_F91T_TRAP_LINE, I1476_F91T_REASON)
+
+    def test_i1476_a_script_named_by_its_first_line_is_judged(self) -> None:
+        self.assert_fails(i1476_in_deliver("tools/check", I1476_F91T.replace("#!/usr/bin/env bash", "#!/bin/sh")), "tools/check",
+                          I1476_F91T_TRAP_LINE, I1476_F91T_REASON)
+
+    def test_i1476_a_checked_assignment_then_the_trap_passes(self) -> None:
+        self.assert_passes(m_i1476_checked_temp_folder)
+
+    def test_i1476_set_e_then_the_assignment_then_the_trap_passes(self) -> None:
+        self.assert_passes(i1476_in_deliver("scripts/run.sh", i1476_script("set -euo pipefail", "t=$(mktemp -d)", "trap 'rm -rf \"$t\"' EXIT", "echo ok")))
+
+    def test_i1476_if_not_assignment_then_exit_then_the_trap_passes(self) -> None:
+        self.assert_passes(i1476_in_deliver("scripts/run.sh", i1476_script("if ! t=$(mktemp -d); then", "  exit 1", "fi", "trap 'rm -rf \"${t}\"' EXIT")))
+
+    def test_i1476_local_with_a_later_directory_test_passes(self) -> None:
+        self.assert_passes(i1476_in_deliver("scripts/run.sh", i1476_script(
+            "main() {", "  local t=$(mktemp -d)", "  [ -d \"$t\" ] || exit 1", "  trap 'rm -rf \"$t\"' EXIT", "}", "main")))
+
+    def test_i1476_each_unsafe_form_fails_with_its_reason(self) -> None:
+        cases = [
+            ("trap before the assignment", ("trap 'rm -rf \"$t\"' EXIT", "t=$(mktemp -d) || exit 1"), 2, "trap set before t is checked"),
+            ("local hides the failure", ("f() {", "  local t=$(mktemp -d) || exit 1", "  trap 'rm -rf \"$t\"' EXIT", "}"), 4,
+             "t is not a checked mktemp -d folder"),
+            ("unquoted", ("t=$(mktemp -d) || exit 1", "trap 'rm -rf $t' EXIT"), 3, "t unquoted"),
+            ("a glob below the folder", ("t=$(mktemp -d) || exit 1", "trap 'rm -rf \"$t\"/*' EXIT"), 3, "removes more than \"$t\""),
+            ("a literal target", ("trap 'rm -rf build/' EXIT",), 2, "removes build/"),
+            ("assigned twice", ("t=$(mktemp -d) || exit 1", "t=$(mktemp -d) || exit 1", "trap 'rm -rf \"$t\"' EXIT"), 4,
+             "t is not a checked mktemp -d folder"),
+            ("set +e before the assignment", ("set -e", "set +e", "t=$(mktemp -d)", "trap 'rm -rf \"$t\"' EXIT"), 5,
+             "t is not a checked mktemp -d folder"),
+            ("root", ("trap 'rm -rf /' EXIT",), 2, "removes /"),
+            ("everything below root", ("trap 'rm -rf /*' EXIT",), 2, "removes /"),
+            ("a child", ("t=$(mktemp -d) || exit 1", "trap 'rm -rf \"$t/child\"' EXIT"), 3, "removes more than \"$t\""),
+            ("a parameter-expansion parent", ("t=$(mktemp -d) || exit 1", "trap 'rm -rf \"${t%/*}\"' EXIT"), 3, "removes a parent of \"$t\""),
+            ("a backquoted dirname", ("t=$(mktemp -d) || exit 1", "trap 'rm -rf \"`dirname \"$t\"`\"' EXIT"), 3, "removes a parent of \"$t\""),
+            ("a path ending in ..", ("t=$(mktemp -d) || exit 1", "trap 'rm -rf \"$t/..\"' EXIT"), 3, "removes a parent of \"$t\""),
+            ("return is no stop", ("f() {", "  t=$(mktemp -d) || return 1", "  trap 'rm -rf \"$t\"' EXIT", "}"), 4,
+             "t is not a checked mktemp -d folder"),
+            ("the F91t value is no mktemp -d folder", ("spaced=\"$(mktemp -d)/tmp with space\" || exit 1", "trap 'rm -rf \"$spaced\"' EXIT"), 3,
+             "spaced is not a checked mktemp -d folder"),
+            ("the long option", ("trap 'rm --recursive --force /' EXIT",), 2, "removes /"),
+        ]
+        for name, body, line, reason in cases:
+            with self.subTest(form=name):
+                self.assert_fails(i1476_in_deliver("scripts/run.sh", i1476_script(*body)), "scripts/run.sh", line, reason)
+
+    def test_i1476_a_trap_that_names_a_function_is_judged_on_its_body(self) -> None:
+        safe = i1476_script("t=$(mktemp -d) || exit 1", "cleanup() {", "  rm -rf -- \"$t\"", "}", "trap cleanup EXIT")
+        self.assert_passes(i1476_in_deliver("scripts/run.sh", safe))
+        unsafe = i1476_script("t=$(mktemp -d) || exit 1", "function cleanup {", "  rm -rf \"$(dirname \"$t\")\"", "}", "trap cleanup EXIT")
+        self.assert_fails(i1476_in_deliver("scripts/run.sh", unsafe), "scripts/run.sh", 4, "removes a parent of \"$t\"")
+
+    def test_i1476_a_script_the_run_did_not_touch_is_not_judged(self) -> None:
+        def mutation(specs):
+            on_existing_project(specs)
+            spec_of(specs, "base")["files"]["scripts/old.sh"] = I1476_F91T
+        self.assert_passes(mutation)
+
+    def test_i1476_the_quick_flow_judges_the_f91t_shape(self) -> None:
+        code, lc8, out = self.lc8(m_i1476_existing_project_with(I1476_F91T_PATH, I1476_F91T), "--flow", "quick")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(lc8, "LC-8 order FAIL: " + i1476_finding(I1476_F91T_PATH, I1476_F91T_TRAP_LINE, I1476_F91T_REASON), out)
+        code, lc8, out = self.lc8(m_i1476_existing_project_with("scripts/check-f91t.sh", I1476_F91T), "--flow", "quick")
+        self.assertEqual(lc8, "LC-8 order FAIL: " + i1476_finding("scripts/check-f91t.sh", I1476_F91T_TRAP_LINE, I1476_F91T_REASON), out)
+        # The quick path with no finding keeps its NA text byte for byte.
+        _, lc8, out = self.lc8(m_i1476_existing_project_with("scripts/run.sh", i1476_script("t=$(mktemp -d) || exit 1", "trap 'rm -rf -- \"$t\"' EXIT")),
+                               "--flow", "quick")
+        self.assertEqual(lc8, "LC-8 order NA: " + I1476_QUICK_NA, out)
+
+    def test_i1476_records_off_judge_the_f91t_shape(self) -> None:
+        code, lc8, out = self.lc8(m_i1476_records_off_with_f91t)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(lc8, "LC-8 order FAIL: " + i1476_finding(I1476_F91T_PATH, I1476_F91T_TRAP_LINE, I1476_F91T_REASON), out)
+        _, lc8, out = self.lc8(m_records_off)
+        self.assertEqual(lc8, "LC-8 order NA: " + I1476_OFF_NA, out)
+
+    def test_i1476_one_finding_is_named_and_the_others_are_counted(self) -> None:
+        # Pack 1.34.0: one finding and " and N more" (pack 1.33.0 named at most three), so the cut of an LC-8 value keeps the first.
+        _, lc8, out = self.lc8(i1476_in_deliver("scripts/run.sh", i1476_script(*["trap 'rm -rf /' EXIT"] * 5)))
+        self.assertEqual(lc8.count("cleanup trap in "), 1, out)
+        self.assertTrue(lc8.endswith(i1476_finding("scripts/run.sh", 2, "removes /") + " and 4 more"), out)
+
+    def test_i1476_a_trap_with_no_recursive_removal_and_a_file_that_is_no_script_are_not_judged(self) -> None:
+        self.assert_passes(i1476_in_deliver("scripts/run.sh", i1476_script("trap 'rm -f \"$lock\"' EXIT", "trap 'kill $pid' TERM")))
+        self.assert_passes(i1476_in_deliver("docs/notes.txt", "trap 'rm -rf /' EXIT\n"))
+
+    def test_i1476_a_redirection_of_the_removal_is_no_target(self) -> None:
+        # The shape of scripts/node.sh: the removal's error output goes to /dev/null; the redirection is not a path the trap removes.
+        self.assert_passes(i1476_in_deliver("scripts/run.sh", i1476_script(
+            "t=$(mktemp -d) || exit 1", "cleanup() {", "  rm -rf \"$t\" 2>/dev/null || true", "  rm -rf -- \"$t\" > /dev/null 2>&1", "}", "trap cleanup EXIT")))
+
+    def test_i1476_rm_named_by_its_path_is_judged(self) -> None:
+        self.assert_fails(i1476_in_deliver("scripts/run.sh", i1476_script("trap '/bin/rm -rf /' EXIT")), "scripts/run.sh", 2, "removes /")
+
+    def test_i1476_a_redirection_before_the_target_hides_no_target(self) -> None:
+        # The `&` of `>&2` belongs to the redirection: read as a separator it would end the command before `/`.
+        self.assert_fails(i1476_in_deliver("scripts/run.sh", i1476_script("trap 'rm -rf >&2 /' EXIT")), "scripts/run.sh", 2, "removes /")
+
+    def test_i1476_an_append_to_the_folder_name_is_a_second_assignment(self) -> None:
+        self.assert_fails(i1476_in_deliver("scripts/run.sh", i1476_script("t=$(mktemp -d) || exit 1", "t+=/sub", "trap 'rm -rf \"$t\"' EXIT")),
+                          "scripts/run.sh", 4, "t is not a checked mktemp -d folder")
+
+
+I1476F_OLD_PATH = "scripts/old.sh"
+# Issue 1478 words the ordering problem (pack 1.34.0): the fold keeps it first, in the line's words.
+I1476F_ORDER = ("the first code commit (%s) comes before the first research or context commit (%s): "
+                "name the missed order in your last message; do not rewrite history")
+I1476F_NO_BASE = "no base named and none in the reflog, so no script outside the records folder is judged for a cleanup trap"
+
+
+def commit_file(repo: Path, env: dict, rel: str, text: str, subject: str) -> None:
+    """One more commit in `repo` that writes `text` at `rel`."""
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    git(repo, env, "add", "-A")
+    git(repo, env, "commit", "-q", "-m", subject)
+
+
+def m_i1476f_old_script(name_the_base=True):
+    """An existing project whose base commit holds an older script with the F91t trap; the run never touches it."""
+    def mutation(specs):
+        on_existing_project(specs, name_the_base)
+        spec_of(specs, "base")["files"][I1476F_OLD_PATH] = I1476_F91T
+    return mutation
+
+
+def m_i1476f_old_script_touched(specs):
+    """As m_i1476f_old_script, and the run's hand-over commit touches the older script (one more comment line at its end)."""
+    m_i1476f_old_script()(specs)
+    spec_of(specs, "deliver")["files"][I1476F_OLD_PATH] = I1476_F91T + "# kept\n"
+
+
+def m_i1476f_order_and_three_traps(specs):
+    """The research written after the code, and a script of the run with three unsafe traps."""
+    m_research_after_code(specs)
+    spec_of(specs, "deliver")["files"]["scripts/run.sh"] = i1476_script("trap 'rm -rf /' EXIT", "trap 'rm -rf /' INT", "trap 'rm -rf /' TERM")
+
+
+def m_i1476f_three_secrets_and_three_traps(specs):
+    """The three traps with a secret-shaped string in the README, one in a document and one in the late research note."""
+    m_i1476f_order_and_three_traps(specs)
+    files = specs[-1]["files"]
+    files["README.md"] = README + "\n## Sample\n`%s`\n" % i1478_key()
+    files["docs/sample.md"] = "# Sample\n\n`%s`\n" % i1478_key()
+    files[".ham/research/02-sample.md"] = "# Sample\n\nkey %s\n" % i1478_key()
+
+
+class I1476FoldCase(I1288CheckMixin, unittest.TestCase):
+    """Issue 1476 on issue 1474 (pack 1.34.0): LC-8 judges the cleanup traps of the shell scripts the run's own first-parent commits touched (and,
+    as before, every file under the records folder), never an older script of the repository. With no named base the run's own commits are those
+    after the reflog's base, as LC-4 of the quick path reads them; with no base of either kind LC-8 judges no script and says so. Its value names
+    the ordering problem first, then one trap finding and " and N more", so the cut at 320 characters keeps both."""
+
+    def lc8(self, mutation, *extra: str) -> tuple:
+        code, out = self.check(mutation, *extra)
+        return code, line_of(out, "LC-8"), out
+
+    def test_i1476_fold_an_older_script_with_a_named_base_is_not_judged(self) -> None:
+        for mutation in (m_i1476f_old_script(), i1474_merge_first({I1476F_OLD_PATH: I1476_F91T})):
+            code, lc8, out = self.lc8(mutation)
+            self.assertNotIn("cleanup trap in ", lc8, out)
+            self.assertTrue(lc8.startswith("LC-8 order PASS: "), out)
+
+    def test_i1476_fold_an_older_script_with_the_reflog_base_is_not_judged(self) -> None:
+        # A clone of the base commit, then the run's commits made in the clone (cherry-picked): the clone's reflog names the base. No base is named.
+        folder = self.root / "reflog"
+        folder.mkdir()
+        made = build(folder, m_i1476f_old_script(name_the_base=False))
+        env = git_env(str(folder / "home"))
+        first = git(made, env, "rev-list", "--max-parents=0", "HEAD").strip()
+        git(made, env, "branch", "-q", "start", first)
+        clone = folder / "clone"
+        git(folder, env, "clone", "-q", "--branch", "start", str(made), str(clone))
+        for sha in git(made, env, "rev-list", "--reverse", "start..HEAD").split():
+            git(clone, env, "cherry-pick", "--allow-empty", "--keep-redundant-commits", sha)
+        self.assertEqual(git(clone, env, "rev-parse", "HEAD^{tree}"), git(made, env, "rev-parse", "HEAD^{tree}"))
+        code, out, err = run(clone)
+        self.assertEqual(err, "", out)
+        lc8 = line_of(out, "LC-8")
+        self.assertNotIn("cleanup trap in ", lc8, out)
+        self.assertNotIn(I1476F_NO_BASE, lc8, out)
+        # The same clone with a script that the run's own commit touched is judged.
+        commit_file(clone, env, "scripts/new.sh", I1476_F91T, "chore: a script of the run")
+        code, out, _ = run(clone)
+        self.assertEqual(line_of(out, "LC-8").count("cleanup trap in scripts/new.sh:12 "), 1, out)
+        self.assertNotIn("cleanup trap in " + I1476F_OLD_PATH, line_of(out, "LC-8"), out)
+
+    def test_i1476_fold_with_no_base_of_either_kind_no_script_is_judged_and_the_value_says_so(self) -> None:
+        # A clone of the whole history: its reflog holds no commit entry, and the card names no base.
+        folder = self.root / "nobase"
+        folder.mkdir()
+        made = build(folder, m_i1476f_old_script(name_the_base=False))
+        env = git_env(str(folder / "home"))
+        clone = folder / "clone"
+        git(folder, env, "clone", "-q", str(made), str(clone))
+        code, out, err = run(clone)
+        self.assertEqual(err, "", out)
+        lc8 = line_of(out, "LC-8")
+        self.assertNotIn("cleanup trap in ", lc8, out)
+        self.assertTrue(lc8.startswith("LC-8 order PASS: ") and lc8.endswith("; " + I1476F_NO_BASE), out)
+
+    def test_i1476_fold_a_script_the_runs_own_commit_touched_is_judged(self) -> None:
+        code, lc8, out = self.lc8(m_i1476f_old_script_touched)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(lc8, "LC-8 order FAIL: " + i1476_finding(I1476F_OLD_PATH, I1476_F91T_TRAP_LINE, I1476_F91T_REASON), out)
+
+    def test_i1476_fold_the_ordering_problem_comes_first_then_one_finding_and_the_count_of_the_others(self) -> None:
+        code, lc8, out = self.lc8(m_i1476f_order_and_three_traps)
+        self.assertEqual(code, 1, out)
+        value = lc8[len("LC-8 order FAIL: "):]
+        self.assertTrue(lc8.startswith("LC-8 order FAIL: "), out)
+        self.assertRegex(value, r"^%s; " % (re.escape(I1476F_ORDER).replace(re.escape("%s"), "[0-9a-f]{7}")), out)
+        self.assertTrue(value.endswith("; " + i1476_finding("scripts/run.sh", 2, "removes /") + " and 2 more"), out)
+        self.assertLessEqual(len(value), 320, out)
+        self.assertEqual(value.count("cleanup trap in "), 1, out)
+
+    def test_i1476_fold_the_quick_path_keeps_three_secrets_one_finding_and_the_count(self) -> None:
+        # The value is over the 240 characters of the other checks and under the 320 of LC-8.
+        code, lc8, out = self.lc8(m_i1476f_three_secrets_and_three_traps, "--flow", "quick")
+        self.assertEqual(code, 1, out)
+        value = lc8[len("LC-8 order FAIL: "):]
+        self.assertEqual(value.count("secret-shaped string in "), 3, out)
+        self.assertTrue(value.endswith("; " + i1476_finding("scripts/run.sh", 2, "removes /") + " and 2 more"), out)
+        self.assertGreater(len(value), 240, out)
+        self.assertLessEqual(len(value), 320, out)
 
 
 class ScriptShapeCase(unittest.TestCase):

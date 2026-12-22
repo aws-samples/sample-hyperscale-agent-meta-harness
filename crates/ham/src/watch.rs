@@ -154,10 +154,13 @@ async fn read_once<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Result<OnceRe
     let detail = api.get_run(run_id).await.map_err(WatchError::Api)?;
     let mut state = RunState::new(run_id);
     api.poll(&mut state).await.map_err(WatchError::Api)?;
-    // Issue 1151: the reason the summary stores; no event carries it.
+    // Issue 1151: the reason the summary stores; no event carries it. Issue 1470: the count of uploaded files, for the goal-loop card.
+    // Issue 1466: the hold of a run the stage holds, from the same summary.
     let view = state
         .view_at(Some(now_unix()))
-        .with_status_reason(detail.summary.status_reason.as_deref());
+        .with_status_reason(detail.summary.status_reason.as_deref())
+        .with_uploads(detail.summary.uploads)
+        .with_held(&detail.summary);
     // Issue 1325: the state of each message the user sent, from the control plane's own record.
     let page = crate::message_states::read(api, run_id).await;
     Ok(OnceRead {
@@ -209,6 +212,16 @@ async fn print_once<P: ControlPlane, O: Write, E: Write>(
         writeln!(out, "{line}").map_err(out_err)?;
     } else {
         writeln!(out, "{}", status_line(view)).map_err(out_err)?;
+        write_held_next(out, view)?;
+        // Issue 1470: the next step the detail of `--json` carries, alone on the line after the status line, as that detail holds it.
+        if let Some(next) = view
+            .result
+            .as_ref()
+            .and_then(|r| r.detail.as_deref())
+            .and_then(ham_core::goal_card::next_step_sentence)
+        {
+            writeln!(out, "{next}").map_err(out_err)?;
+        }
         // Issue 1396: the role that started the run from its owner's run, the role whose cancel was recorded, and each message a role
         // sent, in one line each; nothing for the run owner's.
         let acting = ham_core::acting::started_line(&detail.summary)
@@ -504,6 +517,34 @@ fn enum_str<T: serde::Serialize>(t: &T) -> Value {
     serde_json::to_value(t).unwrap_or(Value::Null)
 }
 
+/// Issue 1466: the members of a view of a run the stage holds (`ham_core::render::held_shown`), as `ham runs --json` writes the row of such
+/// a run: `status` `active` (also before an event gave one), `phase` `held`, the summary's `startWhen` and `updateWaitSince` as it carries
+/// them, and `held` with the words of the status line (`words`) and the sentence of the `Next:` line (`next`). A view without a hold is
+/// left as it is.
+fn insert_held(o: &mut serde_json::Map<String, Value>, v: &RunView) {
+    let Some(h) = ham_core::render::held_shown(v) else {
+        return;
+    };
+    o.insert("status".into(), enum_str(&GoalStatus::Active));
+    o.insert("phase".into(), json!(ham_core::held::HELD_PHASE));
+    if let Some(w) = &h.start_when {
+        o.insert("startWhen".into(), json!(w));
+    }
+    if let Some(since) = &h.update_wait_since {
+        o.insert("updateWaitSince".into(), json!(since));
+    }
+    o.insert("held".into(), json!({"words": h.words, "next": h.next}));
+}
+
+/// Issue 1466: the `Next:` line of a view of a run the stage holds, after its status line: what happens next and the command that follows
+/// the run it waits for. Nothing for a view without a hold.
+fn write_held_next<O: Write>(out: &mut O, v: &RunView) -> Result<(), WatchError> {
+    match ham_core::render::held_shown(v) {
+        Some(h) => writeln!(out, "{}", h.next).map_err(out_err),
+        None => Ok(()),
+    }
+}
+
 /// The run has ended and line mode has a card for it: the run is complete, a pull request or a zip exists, the run is blocked (it
 /// delivered nothing, and the card says where its work is and what it used), or it ended in any other way with a saved copy of its work.
 pub fn card_due(v: &RunView) -> bool {
@@ -546,6 +587,9 @@ pub fn view_json(v: &RunView) -> Value {
     // Only a run whose summary stores a reason carries it (issue 1151): the service's `code: sentence`, as `ham runs --json` writes it.
     if let (Some(r), Some(o)) = (&v.status_reason, out.as_object_mut()) {
         o.insert("statusReason".into(), json!(r));
+    }
+    if let Some(o) = out.as_object_mut() {
+        insert_held(o, v);
     }
     // Only a run whose repository delivery failed carries it (issue 1413), as its `delivery.ready` event names it.
     if let (Some(p), Some(o)) = (&v.delivery_problem, out.as_object_mut()) {
@@ -1226,21 +1270,28 @@ pub async fn watch_settled<P: ControlPlane, O: Write, E: Write>(
     out: &mut O,
     err: &mut E,
 ) -> Result<WatchOutcome, WatchError> {
-    watch_inner(api, run_id, opts, settle, true, out, err).await
+    let card = CardOutput {
+        signed: true,
+        lines: ham_core::config::DEFAULT_FAILED_OUTPUT_LINES as usize,
+    };
+    watch_inner(api, run_id, opts, settle, card, out, err).await
 }
 
 /// [`watch`] with `ui.signed_links` given (issue 1236): `signed` false prints the zip's link of the card and the `download.url` of
 /// `--json` without its signed query and says once on `err` that `ham link <runId>` prints the whole link. The zip is downloaded and
-/// checked either way; `signed` true is [`watch`].
+/// checked either way; `signed` true is [`watch`]. `lines` is `ui.failed_output_lines` (issue 1475): how many of the last lines of each
+/// failed step's output the card prints under its `Tests` line.
 pub async fn watch_with_links<P: ControlPlane, O: Write, E: Write>(
     api: &Api<P>,
     run_id: &str,
     opts: &WatchOptions,
     signed: bool,
+    lines: usize,
     out: &mut O,
     err: &mut E,
 ) -> Result<WatchOutcome, WatchError> {
-    watch_inner(api, run_id, opts, COMPLETED_SETTLE, signed, out, err).await
+    let card = CardOutput { signed, lines };
+    watch_inner(api, run_id, opts, COMPLETED_SETTLE, card, out, err).await
 }
 
 /// The line `ham pull` and `ham watch` write on standard error when `ui.signed_links` is off and the output had a link (issue 1236).
@@ -1250,15 +1301,109 @@ pub fn signed_part_left_out(run_id: &str) -> String {
     )
 }
 
+/// What the end card of a watch prints from settings: the zip's link with its signed query or not (`ui.signed_links`, issue 1236), and how
+/// many of the last lines of each failed step's output stand under its `Tests` line (`ui.failed_output_lines`, issue 1475).
+#[derive(Clone, Copy)]
+struct CardOutput {
+    signed: bool,
+    lines: usize,
+}
+
+/// Issue 1466: what a follow knows of the hold of the run it follows. No event carries the hold, so it is seeded from the owner check's
+/// summary and, while the view is held, read again once a cycle ([`HoldWatch::refresh`], `GET /v1/runs/{runId}`) before the line is built.
+/// A summary without the condition (the stage launched the run) and a view whose events say the run ended take the hold off for good: no
+/// read is made for it after that. A read that fails keeps the last hold and is made again next cycle; its warning goes out once per run
+/// of failures. In line mode the `Next:` line follows the first status line of each distinct hold ([`HoldWatch::tell_next`]).
+struct HoldWatch {
+    /// The newest summary that holds the run; `None` once the hold is off (and from the start for a run that is not held).
+    summary: Option<Box<harness_protocol::api::v1::RunSummary>>,
+    /// A read failed since the last read that answered: its warning was written.
+    warned: bool,
+    /// The words of the hold whose `Next:` line was written last.
+    told: Option<String>,
+}
+
+impl HoldWatch {
+    fn of(first: &harness_protocol::api::v1::RunSummary) -> Self {
+        Self {
+            summary: ham_core::held::HeldView::of(first).map(|_| Box::new(first.clone())),
+            warned: false,
+            told: None,
+        }
+    }
+
+    /// One read of the run for its hold in each cycle while `view` is held: one try, bounded by [`crate::message_states::READ_BOUND`]
+    /// (2 s) per held cycle, so a read that fails never delays the event reads or the end of the follow.
+    async fn refresh<P: ControlPlane, E: Write>(
+        &mut self,
+        api: &Api<P>,
+        run_id: &str,
+        view: &RunView,
+        err: &mut E,
+    ) -> Result<(), WatchError> {
+        if self.summary.is_none() {
+            return Ok(());
+        }
+        if view.has_ended() {
+            self.summary = None;
+            return Ok(());
+        }
+        let once = api.clone().with_retry(crate::api::Retry {
+            attempts: 1,
+            base: Duration::from_millis(1),
+        });
+        let read = tokio::time::timeout(crate::message_states::READ_BOUND, once.get_run(run_id));
+        let failed = match read.await {
+            Ok(Ok(d)) => {
+                self.summary =
+                    ham_core::held::HeldView::of(&d.summary).map(|_| Box::new(d.summary));
+                self.warned = false;
+                return Ok(());
+            }
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => format!(
+                "no answer within {}",
+                wait_text(crate::message_states::READ_BOUND)
+            ),
+        };
+        if !self.warned {
+            self.warned = true;
+            writeln!(err, "ham: reading the run: {failed}").map_err(out_err)?;
+        }
+        Ok(())
+    }
+
+    /// `view` with the hold this follow knows of.
+    fn apply(&self, view: RunView) -> RunView {
+        match &self.summary {
+            Some(s) => view.with_held(s),
+            None => view,
+        }
+    }
+
+    /// After the status line of `view` was written: its `Next:` line, once for each distinct hold.
+    fn tell_next<O: Write>(&mut self, out: &mut O, view: &RunView) -> Result<(), WatchError> {
+        let Some(h) = ham_core::render::held_shown(view) else {
+            return Ok(());
+        };
+        if self.told.as_deref() == Some(h.words.as_str()) {
+            return Ok(());
+        }
+        self.told = Some(h.words.clone());
+        write_held_next(out, view)
+    }
+}
+
 async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
     api: &Api<P>,
     run_id: &str,
     opts: &WatchOptions,
     settle: Duration,
-    signed: bool,
+    card_output: CardOutput,
     out: &mut O,
     err: &mut E,
 ) -> Result<WatchOutcome, WatchError> {
+    let CardOutput { signed, lines } = card_output;
     // The owner check: another caller's run, or no run, is a 404 here.
     let first = api.get_run(run_id).await.map_err(WatchError::Api)?;
     // Issue 1396: the role that started the run from its owner's run, once, before the run's lines.
@@ -1288,6 +1433,14 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
     let mut reason_failures: u32 = 0;
     // The status line held while the reason is read again; printed after the loop when the bound ends the follow first.
     let mut held: Option<String> = None;
+    // Issue 1470: the count of files `ham` uploaded for the run (`RunSummary.uploads`), as the last read of the run that answered says it,
+    // and whether the one read for the goal-loop card was made.
+    let mut uploads: Option<u32> = None;
+    let mut brake_read = false;
+    // Issue 1470: the reason that read found, shown until the read that is due for the reason answers.
+    let mut early_reason: Option<String> = None;
+    // Issue 1466: the hold of a run the stage holds, seeded from the owner check.
+    let mut waiting = HoldWatch::of(&first.summary);
     let view = loop {
         // After a failed read during the wait for `run.completed` the loop goes on with the view it has, so the bound still counts.
         let mut pause = None;
@@ -1330,10 +1483,16 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
             Err(e) => return Err(WatchError::Api(e)),
         }
         let view = state.view_at(Some(now_unix()));
+        // Issue 1470: the count of uploaded files is read once, when the view first holds a goal-loop card that names the resume, before its
+        // lines are printed (the card is printed once per brake, and a brake can come before the run's reason is due); the read of the
+        // reason below is the same read when it is due; an earlier read fills the reason only until the read that is due for it answers.
+        // The read for the card counts as made only when it answers, so a read that fails is made again at the next cycle.
+        let brake_open = !brake_read && view.goal_brake.as_ref().is_some_and(|b| b.resumable());
         // A read that fails is made again on the next cycle. When the run finishes in the cycle whose read failed (the stalled status and
         // `run.completed` in one poll), the follow holds the line and reads again, with growing waits, until a read answers or the bound
         // of the wait for the end (`settle`) has passed; then it prints the line it has and the card reads the run once more.
-        if status_reason.is_none() && reason_due(&view) {
+        let reason_read = status_reason.is_none() && reason_due(&view);
+        if brake_open || reason_read {
             let read = api.get_run(run_id);
             // During the wait for the end the read is held to the bound too.
             let answer = match settling {
@@ -1344,22 +1503,40 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
             };
             match answer {
                 Some(Ok(d)) => {
-                    status_reason = Some(d.summary.status_reason);
-                    reason_failures = 0;
+                    uploads = d.summary.uploads;
+                    brake_read |= brake_open;
+                    if reason_read {
+                        status_reason = Some(d.summary.status_reason);
+                        reason_failures = 0;
+                    } else if status_reason.is_none() {
+                        early_reason = d.summary.status_reason;
+                    }
                 }
                 Some(Err(e)) => {
-                    reason_failures += 1;
+                    // Only a failed read of the reason that was due grows the waits of the reason reads.
+                    if reason_read {
+                        reason_failures += 1;
+                    }
                     writeln!(err, "ham: reading the run: {e}").map_err(out_err)?;
                 }
                 None => {}
             }
         }
+        // Issue 1466: while the view is held, one read of the run for its hold, before the line is built.
+        waiting.refresh(api, run_id, &view, err).await?;
         let reason_open = status_reason.is_none() && reason_due(&view);
         let hold_line = reason_open && finished(&view) && {
             let since = *settling.get_or_insert_with(std::time::Instant::now);
             !settle.saturating_sub(since.elapsed()).is_zero()
         };
-        let view = view.with_status_reason(status_reason.as_ref().and_then(|r| r.as_deref()));
+        let view = view
+            .with_status_reason(
+                status_reason
+                    .as_ref()
+                    .map_or(early_reason.as_deref(), |r| r.as_deref()),
+            )
+            .with_uploads(uploads);
+        let view = waiting.apply(view);
         // Issue 1325: the control plane's record of each message, read at most every few seconds and once more when the run has ended, so
         // the last state of each message is told before the card.
         // Once the run is finished the read is held to what is left of the bound of the wait for the end (the whole bound when the wait
@@ -1381,6 +1558,10 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
             writeln!(out, "{line}").map_err(out_err)?;
             last = Some(line);
             held = None;
+            // Issue 1466: the `Next:` line goes only with a status line written here, never with a line held back.
+            if !opts.json {
+                waiting.tell_next(out, &view)?;
+            }
         }
         if !opts.json
             && let Some(b) = &view.blocked
@@ -1441,14 +1622,22 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
         None => None,
     };
     let detail = api.get_run(run_id).await.ok();
-    // Issue 1151: the card says why the run stopped with the reason the summary stores; no event carries it.
-    let view = view.with_status_reason(
-        detail
-            .as_ref()
-            .and_then(|d| d.summary.status_reason.as_deref()),
+    // Issue 1151: the card says why the run stopped with the reason the summary stores; no event carries it. Issue 1470: the count of
+    // uploaded files of this read, or of the loop's read when this one failed.
+    let view = view
+        .with_status_reason(
+            detail
+                .as_ref()
+                .and_then(|d| d.summary.status_reason.as_deref()),
+        )
+        .with_uploads(detail.as_ref().map_or(uploads, |d| d.summary.uploads));
+    // The `Tests` line of the clean-checkout test report in the zip that was just downloaded, and under it the last lines of each
+    // failed step (issue 1475).
+    let mut c = crate::report::with_tests(
+        card(detail.as_ref(), pulled.as_ref()),
+        pulled.as_ref(),
+        lines,
     );
-    // The `Tests` line of the clean-checkout test report in the zip that was just downloaded.
-    let mut c = crate::report::with_tests(card(detail.as_ref(), pulled.as_ref()), pulled.as_ref());
     // The flow the run declared, from the same zip.
     c = crate::flow::with_flow(c, pulled.as_ref());
     c.label_missing_after = label_missing_after;

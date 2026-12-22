@@ -377,7 +377,7 @@ fn the_repository_allowlist_admin_and_listing_wire_shapes() {
     }
     let view = RepoAllowView {
         target: "cc:hamh-e2e-x".parse().unwrap(),
-        added_by: "arn:aws:sts::800000000022:assumed-role/Admin/testuser".into(),
+        added_by: "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser".into(),
         added_at: "2026-09-27T03:00:00Z".into(),
     };
     assert_eq!(
@@ -386,7 +386,7 @@ fn the_repository_allowlist_admin_and_listing_wire_shapes() {
         })
         .unwrap(),
         json!({"repos": [{"target": "cc:hamh-e2e-x",
-                          "addedBy": "arn:aws:sts::800000000022:assumed-role/Admin/testuser",
+                          "addedBy": "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser",
                           "addedAt": "2026-09-27T03:00:00Z"}]})
     );
     assert_eq!(

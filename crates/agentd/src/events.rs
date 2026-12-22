@@ -228,11 +228,32 @@ pub type LiveOutside = Arc<dyn Fn() -> Option<harness_protocol::common::Usage> +
 /// Issue 1335: the parts of the open turn's usage so far. The driver writes its tally of the answered prompts, the collector the engine's
 /// latest streamed figure, and the direct module the source of what the modules saw outside the answered prompts, once, when the stage
 /// sends the figure (`AGENTD_LIVE_USAGE`). Without that source the recorder answers no figure.
-#[derive(Default)]
+///
+/// The engine's session figure (`update._meta.harness.sessionUsage`, what the ACP session spent since it was opened in the engine process)
+/// belongs to one engine session: `session_gen` is its number (1 for the first, as `DirectCollector` counts them), `session` the newest
+/// figure of that session the recorder accepted, and `session_base` the recorder's figure at the moment that session began (none for the
+/// first session).
 struct LiveFigure {
     tally: Option<harness_protocol::common::Usage>,
     streamed: Option<harness_protocol::common::Usage>,
     outside: Option<LiveOutside>,
+    session_gen: u32,
+    session: Option<harness_protocol::common::Usage>,
+    session_base: Option<harness_protocol::common::Usage>,
+}
+
+impl Default for LiveFigure {
+    fn default() -> Self {
+        Self {
+            tally: None,
+            streamed: None,
+            outside: None,
+            // The first engine session is session 1 from the recorder's start: its figures count with no `note_session_start`.
+            session_gen: 1,
+            session: None,
+            session_base: None,
+        }
+    }
 }
 
 impl std::fmt::Debug for LiveFigure {
@@ -241,8 +262,19 @@ impl std::fmt::Debug for LiveFigure {
             .field("tally", &self.tally)
             .field("streamed", &self.streamed)
             .field("outside", &self.outside.is_some())
+            .field("session_gen", &self.session_gen)
+            .field("session", &self.session)
+            .field("session_base", &self.session_base)
             .finish()
     }
+}
+
+/// Issue 1335: `a` is no lower than `b` in any of the four counts.
+fn no_lower(a: harness_protocol::common::Usage, b: harness_protocol::common::Usage) -> bool {
+    a.input_tokens >= b.input_tokens
+        && a.output_tokens >= b.output_tokens
+        && a.cache_read_input_tokens >= b.cache_read_input_tokens
+        && a.cache_write_input_tokens >= b.cache_write_input_tokens
 }
 
 impl EventRecorder {
@@ -318,17 +350,86 @@ impl EventRecorder {
         self.live.lock().unwrap_or_else(|p| p.into_inner()).streamed = Some(usage);
     }
 
+    /// Issue 1335: the engine streamed its session figure (`update._meta.harness.sessionUsage`) while the collector was in engine session
+    /// `session`. A figure of another session than the recorder's current one is ignored (a late update of a replaced session), and so is
+    /// one lower in any of the four counts than the figure held for the session; an equal one is kept.
+    pub fn note_session_usage(&self, session: u32, usage: harness_protocol::common::Usage) {
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        if session != live.session_gen || live.session.is_some_and(|held| !no_lower(usage, held)) {
+            return;
+        }
+        live.session = Some(usage);
+    }
+
+    /// Issue 1335: engine session `session` begins (called once per new session, before its number is the collector's). The figure of this
+    /// moment becomes the base the new session's figures are added to, and no figure of the session before counts from now on.
+    pub fn note_session_start(&self, session: u32) {
+        let (before, held) = {
+            let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+            // A start whose number is the recorder's and whose session figure is held would count that figure twice: it keeps the base it
+            // has. With no figure held (a start that failed before its session began and is tried again), the base is taken again at
+            // this moment.
+            if session == live.session_gen && live.session.is_some() {
+                return;
+            }
+            (live.session_gen, live.session.is_some())
+        };
+        // The figure of the moment, as the heartbeats would send it; no lock is held while the modules answer.
+        let now = self.figure_now();
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        if live.session_gen != before {
+            return;
+        }
+        // A seal with no session figure held (a start tried again under the same number, or a start after a loaded session that sent no
+        // figure) takes today's figure alone, which can lie below the base sealed before (what the earlier session spent beyond the tally):
+        // the base is the larger whole figure of the two, the base before when neither is the larger in every count, so the figure never
+        // drops below what the earlier session spent.
+        live.session_base = match (live.session_base, now) {
+            (Some(old), Some(today)) if !held && !no_lower(today, old) => Some(old),
+            (Some(old), None) if !held => Some(old),
+            _ => now,
+        };
+        live.session = None;
+        live.session_gen = session;
+    }
+
+    /// Issue 1335: the restarted engine loaded the saved session, which goes on as engine session `session` (the collector's number,
+    /// which the load keeps). The base sealed by the start before the load stays, and the loaded session's figures, counted from 0 in the
+    /// new engine process, are added to it from now on.
+    pub fn note_session_loaded(&self, session: u32) {
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        live.session = None;
+        live.session_gen = session;
+    }
+
     /// Issue 1335: the open turn's usage so far, as the turn's end will count it from what is known now: the tally of the answered prompts,
     /// else the latest streamed figure, plus what the modules saw outside the answered prompts. `None` while nothing is known and on a
     /// recorder that sends no figure. In memory: no file is read and no request is made, and no lock is held while the modules answer.
+    ///
+    /// When the engine streamed a session figure, the answer is the base of its session plus that figure when each of its four counts is at
+    /// least the figure above (or when that one is `None`), else the figure above: one whole figure or the other, never a mix of the two.
+    /// An engine that streams no session figure gets the figure above, as before.
     pub fn live_usage(&self) -> Option<harness_protocol::common::Usage> {
-        let (prompts, outside) = {
+        self.figure_now()
+    }
+
+    fn figure_now(&self) -> Option<harness_protocol::common::Usage> {
+        let (prompts, outside, session) = {
             let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
-            (live.tally.or(live.streamed), live.outside.clone()?)
+            let session = live.session.map(|s| match live.session_base {
+                Some(base) => add_live(base, s),
+                None => s,
+            });
+            (live.tally.or(live.streamed), live.outside.clone()?, session)
         };
-        match (prompts, outside()) {
+        let today = match (prompts, outside()) {
             (Some(a), Some(b)) => Some(add_live(a, b)),
             (a, b) => a.or(b),
+        };
+        match (session, today) {
+            (Some(candidate), Some(l)) if no_lower(candidate, l) => Some(candidate),
+            (Some(candidate), None) => Some(candidate),
+            (_, l) => l,
         }
     }
 

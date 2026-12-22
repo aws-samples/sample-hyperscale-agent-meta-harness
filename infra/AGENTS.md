@@ -9,7 +9,7 @@ The CDK v2 TypeScript app (L1 constructs) that deploys stage `direct` of the har
 ## Ownership
 
 Owned by the root contract. Stack contents follow (network and credentials) (stack table) (CodeCommit
-delivery) and (the run machine and `run-session`). `statemachines/` holds the two machine definitions the orchestration stack reads;
+delivery) and (the run machine and `run-session`). `statemachines/` holds the three machine definitions the orchestration stack reads and the pull request check machine the delivery stack reads (issue 1471);
 `scripts/deploy.sh` and `scripts/teardown.sh` run the app.
 
 ## Local Contracts
@@ -91,6 +91,10 @@ delivery) and (the run machine and `run-session`). `statemachines/` holds the tw
 - The repo-gateway role's `StageInputs` also puts `runs/*/input/read/*.bundle`, the copies of the repositories a run reads, and
   `runs/*/input/fetch/*.bundle`, the branches of the run's own repository that its clone gets (`fetchBranches`, issue 1193); the worker's sessions
   read them through their grant on the run's own input, and the worker role keeps its Deny on every CodeCommit action.
+- The run's `fetchBranches` as one object, `runs/*/input/fetch-branches.json` (issue 1479; test `test/i1479-fetch-list-grants.test.ts`): run-session's
+  `FetchBranchList` puts it (`s3:PutObject` on that one key, beside `RunInputs`) and the repo-gateway's `ReadFetchBranchList` gets it (`s3:GetObject` on that one key,
+  in the managed policy beside `FailedStageToControlApi`, since the inline policies sit at their 9,500-character margin), so no branch name sits in
+  the run machine's state; the data key through S3 is each role's existing statement.
 - The repo-gateway has an event config (`RepoGatewayAsync`, issue 1393; `lib/stacks/delivery.ts`, tests `test/i1393-gateway-async.test.ts`): two retries and an
   on-failure destination, the control-api function, which marks a message's stage failed when the gateway ran out of tries and left no bundle at the key. The one grant is the statement
   `FailedStageToControlApi` (`lambda:InvokeFunction` on that one function) in the managed policy beside `FollowUpIntents`. The nine templates hold three
@@ -233,6 +237,7 @@ delivery) and (the run machine and `run-session`). `statemachines/` holds the tw
   The `DEPLOYABLE_REGIONS` guard stops template builds outside `us-east-1` and `us-west-2`.
   The repository stores no account number for this statement, and the public export does not rewrite it.
   The statement allows `s3:*`, which is wider than the three actions of AWS's example (`s3:GetObject`, `s3:PutObject`, `s3:ListBucket`). AWS does not document the calls the service's storage sync makes, so the actions are not narrowed. The bucket pattern and the principal or owner binding keep another account's bucket out.
+  `PLATFORM_DNS_PATTERNS` (issue 1468) names the same bucket family as a DNS name the platform resolves, `acr-storage-{account}-{home}-an.s3.amazonaws.com`, for K10-X and the stage egress check; the stack does not use it, and it gets no firewall pass rule.
   `test/network.test.ts` and `test/target.test.ts` cover these contracts.
   The `unguardedAllows` guard in `test/network.test.ts` accepts only an owner pin or the exact service-principal shape.
   A test checks the endpoint policy limit of 20,480 characters.
@@ -287,6 +292,15 @@ delivery) and (the run machine and `run-session`). `statemachines/` holds the tw
   `lib/stacks/delivery.ts`; test `test/i1340-secret-repair-history.test.ts`): `keep` or `flatten` in any letter case, default keep; any other word stops the synth by name.
   Flatten gives the bundle-validator function alone `HAMH_SECRET_REPAIR_HISTORY=flatten`; keep leaves the variable out of that function's environment. The two record grants
   `SecretSpansRecord` (bundle validator) and `ReadExportRecord` (packager) are part of every stage's template, whichever value the stage has.
+- Issue 1471, the machine of the pull request check (`lib/stacks/delivery.ts` `prCheck()`; `statemachines/prcheck.asl.json`; test `test/i1471-prcheck-machine.test.ts`):
+  the rule `hamh-<stage>-prcheck` keeps its event pattern and has one target, the Standard machine `hamh-<stage>-prcheck` (`PrCheckMachine`, definition read with
+  `stageDefinition` of `lib/stacks/orchestration-direct.ts`, substitutions `RepoGatewayArn` and `ProjectName`), with the input `{pr, tries: 0, pausedS: 0, budgetS, failure: null}`.
+  The events role `hamh-<stage>-prcheck-events` may only `states:StartExecution` the machine; the machine role `hamh-<stage>-prcheck-start` may invoke repo-gateway, start, stop
+  and read builds of the project, and keep the managed rule `StepFunctionsGetEventForCodeBuildStartBuildRule` (what `startBuild.sync` needs). repo-gateway's
+  `ReadE2eRepositories` holds `codecommit:GetFolder`. The project, its build role and the approval rule are unchanged, and the project sets no `autoRetryLimit` (it would
+  retry a failed test). `HAMH_PR_CHECK_THROTTLE_WAIT_S` (`lib/config.ts` `DEFAULT_PR_CHECK_THROTTLE_WAIT_S` 480, `MAX_PR_CHECK_THROTTLE_WAIT_S` 28,800,
+  `resolveStageSettings` into `prCheck.throttleWaitS`; `lib/env.ts`, `lib/entry.ts`) is written into the input template as the number `budgetS`, never a
+  DefinitionSubstitution, so the definition file stays JSON; a word, a leading zero or more than 28,800 stops the synth by name. It is KEPT `yes`.
 
 ## Work Guidance
 

@@ -14,10 +14,10 @@ const EVENT: &str = r#"{
   "pathParameters": {"runId": "01K5ZQ4T8M3N6P7R9S0V1W2X3Y"},
   "stageVariables": null, "isBase64Encoded": false, "body": "{\"prompt\":\"secret prompt text\"}",
   "requestContext": {
-    "accountId": "800000000022", "resourceId": "abc", "stage": "live", "requestId": "req-1",
+    "accountId": "111122223333", "resourceId": "abc", "stage": "live", "requestId": "req-1",
     "resourcePath": "/v1/runs/{runId}/events", "httpMethod": "GET", "apiId": "api123",
     "path": "/live/v1/runs/01K5ZQ4T8M3N6P7R9S0V1W2X3Y/events",
-    "identity": {"userArn": "arn:aws:sts::800000000022:assumed-role/Admin/testuser", "sourceIp": "203.0.113.9"}
+    "identity": {"userArn": "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser", "sourceIp": "203.0.113.9"}
   }
 }"#;
 
@@ -29,7 +29,7 @@ fn caller_method_path_headers_query_and_body_come_from_the_event() {
     assert_eq!(v1.path, "/v1/runs/01K5ZQ4T8M3N6P7R9S0V1W2X3Y/events");
     assert_eq!(
         v1.caller_arn.as_deref(),
-        Some("arn:aws:sts::800000000022:assumed-role/Admin/testuser")
+        Some("arn:aws:sts::111122223333:assumed-role/Admin/exampleuser")
     );
     assert_eq!(v1.headers["idempotency-key"], "k-1");
     assert_eq!(v1.query["shard"], "00");
@@ -50,7 +50,7 @@ fn a_stage_prefix_on_the_path_is_dropped() {
 #[test]
 fn an_event_without_identity_has_no_caller() {
     let event = EVENT.replace(
-        r#""userArn": "arn:aws:sts::800000000022:assumed-role/Admin/testuser", "#,
+        r#""userArn": "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser", "#,
         "",
     );
     let req = lambda_http::request::from_str(&event).unwrap();
@@ -142,7 +142,7 @@ fn the_access_line_names_caller_route_and_status_and_never_the_body() {
     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(
         v["caller"],
-        "arn:aws:sts::800000000022:assumed-role/Admin/testuser"
+        "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser"
     );
     assert_eq!(v["method"], "GET");
     assert_eq!(v["path"], "/v1/runs/01K5ZQ4T8M3N6P7R9S0V1W2X3Y/events");
@@ -170,17 +170,17 @@ fn the_access_line_names_the_callers_source_ip() {
 fn the_operator_principals_setting_is_a_list_of_arn_patterns() {
     use control_api::lambda::operators_setting;
     assert_eq!(
-        operators_setting("arn:aws:sts::800000000022:assumed-role/Admin/*").unwrap(),
-        ["arn:aws:sts::800000000022:assumed-role/Admin/*"]
+        operators_setting("arn:aws:sts::111122223333:assumed-role/Admin/*").unwrap(),
+        ["arn:aws:sts::111122223333:assumed-role/Admin/*"]
     );
     assert_eq!(
         operators_setting(
-            " arn:aws:iam::800000000022:role/a , arn:aws:sts::800000000022:assumed-role/b/* "
+            " arn:aws:iam::111122223333:role/a , arn:aws:sts::111122223333:assumed-role/b/* "
         )
         .unwrap(),
         [
-            "arn:aws:iam::800000000022:role/a",
-            "arn:aws:sts::800000000022:assumed-role/b/*"
+            "arn:aws:iam::111122223333:role/a",
+            "arn:aws:sts::111122223333:assumed-role/b/*"
         ]
     );
     assert!(

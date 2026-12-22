@@ -90,6 +90,56 @@ impl<'de> Deserialize<'de> for MouseMode {
     }
 }
 
+/// The `aws_env_credentials` setting (issue 1472): which credentials sign when a profile is named and the environment holds a pair.
+/// `WhenNoProfile` (the default) keeps the order ham documents: a profile named in config.toml wins, and the `AWS_*` environment variables
+/// are read only when no profile is named. `First` lets a complete pair of `AWS_*` environment credentials sign for every backend, so no
+/// `credential_process` and no AWS CLI runs; an incomplete pair never displaces the named profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AwsEnvCredentials {
+    #[default]
+    WhenNoProfile,
+    First,
+}
+
+impl AwsEnvCredentials {
+    /// The setting a word names: `when_no_profile` or `first`, exactly. No other word is one.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "when_no_profile" => Some(Self::WhenNoProfile),
+            "first" => Some(Self::First),
+            _ => None,
+        }
+    }
+
+    /// The word `ham config get aws_env_credentials` prints and the file holds.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::WhenNoProfile => "when_no_profile",
+            Self::First => "first",
+        }
+    }
+}
+
+/// The variable that wins over `aws_env_credentials` for one process (issue 1472), with the same two words. It never had an earlier name.
+pub const AWS_ENV_CREDENTIALS_VAR: &str = "HAMH_AWS_ENV_CREDENTIALS";
+
+/// The setting in force: [`AWS_ENV_CREDENTIALS_VAR`] when it is set, else `aws_env_credentials` of the file, else `when_no_profile`. A value
+/// of the variable that is neither word is refused with one sentence that names the variable and the two words; an empty value is unset.
+pub fn aws_env_credentials(
+    env: &dyn Fn(&str) -> Option<String>,
+    cfg: &Config,
+) -> Result<AwsEnvCredentials, String> {
+    match env(AWS_ENV_CREDENTIALS_VAR).filter(|v| !v.is_empty()) {
+        Some(v) => AwsEnvCredentials::parse(&v).ok_or_else(|| {
+            format!(
+                "{AWS_ENV_CREDENTIALS_VAR} takes when_no_profile or first; unset it, or set one of the two, and start the command again"
+            )
+        }),
+        None => Ok(cfg.aws_env_credentials.unwrap_or_default()),
+    }
+}
+
 /// The `ui.mascot` setting: the ham mascot in the look the environment asks for (`Auto`, also the default when the key is absent), in the
 /// ASCII look whatever the environment says (`Ascii`, for a terminal that draws block characters double wide), or not at all (`Off`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,6 +537,10 @@ pub struct UiTable {
     /// Issue 520: how the New run screen opens: `prompt` unless this says `form`. No flag and no environment variable take part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_run_layout: Option<NewRunLayout>,
+    /// Issue 1475: how many of the last lines of each failed step's output `ham pull` and `ham watch` print under the `Tests` line, 0 to 16;
+    /// 16 unless this says otherwise, and 0 prints no block. No flag and no environment variable take part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_output_lines: Option<u32>,
 }
 
 /// The keys of `[engine]`.
@@ -614,6 +668,13 @@ pub struct Config {
         skip_serializing_if = "Option::is_none"
     )]
     pub api_endpoint_lookup_wait_seconds: Option<u32>,
+    /// Which credentials sign when a profile is named and the environment holds a pair (issue 1472); absent is `when_no_profile`.
+    #[serde(
+        default,
+        alias = "aws_env_credentials",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub aws_env_credentials: Option<AwsEnvCredentials>,
     /// `[run]`, `[research]` and `[ui]` come after every top-level key, which the file format needs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunTable>,
@@ -651,7 +712,7 @@ pub enum ConfigError {
 }
 
 /// The settable keys as `(file name, name `ham config` prints)`. A key of a table is dotted in both columns.
-pub const KEYS: [(&str, &str); 84] = [
+pub const KEYS: [(&str, &str); 86] = [
     ("apiEndpoint", "api_endpoint"),
     ("region", "region"),
     ("awsProfile", "aws_profile"),
@@ -688,6 +749,7 @@ pub const KEYS: [(&str, &str); 84] = [
     ("run.provider_sharing", "run.provider_sharing"),
     ("defaultBackend", "default_backend"),
     ("customerContent", "customer_content"),
+    ("awsEnvCredentials", "aws_env_credentials"),
     ("ui.copy_limit_kib", "ui.copy_limit_kib"),
     ("run.max_interrupts", "run.max_interrupts"),
     ("run.max_questions", "run.max_questions"),
@@ -751,6 +813,7 @@ pub const KEYS: [(&str, &str); 84] = [
         "api_endpoint_lookup_wait_seconds",
     ),
     ("tags.meaning_search", "tags.meaning_search"),
+    ("ui.failed_output_lines", "ui.failed_output_lines"),
 ];
 
 /// Issue 1350: the threshold of `no_progress` transitions from the file, in seconds: `run.watch_no_progress_after_minutes`; `None` when unset.
@@ -977,6 +1040,11 @@ pub fn set_key(cfg: &Config, key: &str, value: &str) -> Result<Config, ConfigErr
                     invalid(format!("takes allow, warn or refuse, got {value:?}"))
                 })?);
         }
+        (Kind::AwsEnvCredentials, Slot::AwsEnv(slot)) => {
+            *slot = Some(AwsEnvCredentials::parse(value.trim()).ok_or_else(|| {
+                invalid(format!("takes when_no_profile or first, got {value:?}"))
+            })?);
+        }
         (Kind::Session, Slot::Text(slot)) => {
             let name = value.trim();
             harness_protocol::session_watch::check_watch_session(name)
@@ -1158,6 +1226,22 @@ pub fn meaning_search_on(cfg: &Config) -> bool {
         .as_ref()
         .and_then(|t| t.meaning_search)
         .unwrap_or(true)
+}
+
+/// The lines of each failed step's output `ham pull` and `ham watch` print when `ui.failed_output_lines` says nothing (issue 1475): the
+/// protocol's bound on the lines under the Tests sentence of EVIDENCE.md, [`harness_protocol::direct::MAX_SUMMARY_DETAILS`].
+pub const DEFAULT_FAILED_OUTPUT_LINES: u32 = 16;
+
+/// How many of the last lines of each failed step's output `ham pull` and `ham watch` print under the `Tests` line: `ui.failed_output_lines`
+/// of the file, else [`DEFAULT_FAILED_OUTPUT_LINES`]; 0 prints no block. No flag and no environment variable take part.
+pub fn failed_output_lines(cfg: &Config) -> usize {
+    let n = cfg
+        .ui
+        .as_ref()
+        .and_then(|u| u.failed_output_lines)
+        .unwrap_or(DEFAULT_FAILED_OUTPUT_LINES)
+        .min(DEFAULT_FAILED_OUTPUT_LINES);
+    usize::try_from(n).unwrap_or(0)
 }
 
 /// The KiB one copy to the clipboard carries when `ui.copy_limit_kib` says nothing.
@@ -1560,6 +1644,7 @@ enum Stored {
     Review(ReviewMode),
     Compute(ComputeMode),
     SameTicket(crate::ticket::SameTicket),
+    AwsEnv(AwsEnvCredentials),
     Minutes(u32),
     Number(u32),
     List(Vec<String>),
@@ -1631,6 +1716,10 @@ fn check(row: &Row, value: &DeValue<'_>) -> Result<Stored, (Code, String)> {
             .map(Stored::SameTicket)
             .ok_or_else(|| bad("\"allow\", \"warn\" or \"refuse\"")),
         (Kind::SameTicket, _) => Err(bad("\"allow\", \"warn\" or \"refuse\"")),
+        (Kind::AwsEnvCredentials, DeValue::String(s)) => AwsEnvCredentials::parse(s)
+            .map(Stored::AwsEnv)
+            .ok_or_else(|| bad("\"when_no_profile\" or \"first\"")),
+        (Kind::AwsEnvCredentials, _) => Err(bad("\"when_no_profile\" or \"first\"")),
         (Kind::Signals, DeValue::String(s)) => crate::container_signals::parse_setting(s)
             .map(|entries| Stored::Text(crate::container_signals::setting_text(&entries)))
             .map_err(|e| {
@@ -1716,6 +1805,7 @@ fn assign(cfg: &mut Config, key: Key, value: Stored) {
         (Slot::Review(slot), Stored::Review(v)) => *slot = Some(v),
         (Slot::Compute(slot), Stored::Compute(v)) => *slot = Some(v),
         (Slot::SameTicket(slot), Stored::SameTicket(v)) => *slot = Some(v),
+        (Slot::AwsEnv(slot), Stored::AwsEnv(v)) => *slot = Some(v),
         (Slot::Minutes(slot), Stored::Minutes(v)) => *slot = Some(v),
         (Slot::Number(slot), Stored::Number(v)) => *slot = Some(v),
         (Slot::List(slot), Stored::List(v)) => *slot = Some(v),

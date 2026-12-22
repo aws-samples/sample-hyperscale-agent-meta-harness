@@ -13,12 +13,12 @@ use crate::BoxFuture;
 use crate::direct::classify::{RawEnd, classify};
 use crate::workspace::git_with_env;
 use harness_protocol::direct::{
-    DEFAULT_REVIEW_PROMPT, DirectOutcome, DirectReview, REVIEW_DELIVERED_PATHS, REVIEW_FAILED,
-    REVIEW_PATH_CHARS, REVIEW_RAN, REVIEW_RECORDS_DIR, REVIEW_SKIP_BLOCKED, REVIEW_SKIP_CANCELLED,
-    REVIEW_SKIP_FILES_UNKNOWN, REVIEW_SKIP_FORCED_STOP, REVIEW_SKIP_NO_CHANGED_FILE,
-    REVIEW_SKIP_NO_TIME, REVIEW_SKIP_NOT_DONE, REVIEW_SKIP_OFF, REVIEW_SKIP_QUESTION,
-    REVIEW_SKIP_STOP_MESSAGE, REVIEW_TOKEN_BASE, REVIEW_TOKEN_FACTS, ReviewMode, ReviewOptions,
-    check_review, head_chars,
+    DEFAULT_REVIEW_PROMPT, DirectOutcome, DirectReview, REVIEW_CANCELLED, REVIEW_COMPLETED,
+    REVIEW_DELIVERED_PATHS, REVIEW_FAILED, REVIEW_PATH_CHARS, REVIEW_RAN, REVIEW_RECORDS_DIR,
+    REVIEW_SKIP_BLOCKED, REVIEW_SKIP_CANCELLED, REVIEW_SKIP_FILES_UNKNOWN, REVIEW_SKIP_FORCED_STOP,
+    REVIEW_SKIP_NO_CHANGED_FILE, REVIEW_SKIP_NO_TIME, REVIEW_SKIP_NOT_DONE, REVIEW_SKIP_OFF,
+    REVIEW_SKIP_QUESTION, REVIEW_SKIP_STOP_MESSAGE, REVIEW_TOKEN_BASE, REVIEW_TOKEN_FACTS,
+    ReviewMode, ReviewOptions, check_review, head_chars,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -168,6 +168,20 @@ pub async fn record_delivered(
 /// the run's last turn and a cancelled one the user's stop: neither puts anything back. Pure.
 pub fn puts_back_turn_before(result: &str, changed_files: Option<bool>) -> bool {
     result == REVIEW_FAILED && changed_files != Some(true)
+}
+
+/// Issue 1489: the result of a review round's turn. `completed` only when the turn was reported done (`end_turn` with a message, the
+/// classifier of the engine's stop) and that message is `closing`: text the engine wrote after the round's last tool call
+/// (`DirectCollector::final_is_closing`), so a round that stopped after its working notes and one more tool call is not taken as finished.
+/// `cancelled` when the user's cancel ended a round that did not finish; `failed` for every other end. Pure.
+pub fn round_result(reported_done: bool, closing: bool, cancelled: bool) -> &'static str {
+    if reported_done && closing {
+        REVIEW_COMPLETED
+    } else if cancelled {
+        REVIEW_CANCELLED
+    } else {
+        REVIEW_FAILED
+    }
 }
 
 /// Issue 1321: the payload of the round's third `review-round` progress event, phase `delivered`, which the end sequence records after

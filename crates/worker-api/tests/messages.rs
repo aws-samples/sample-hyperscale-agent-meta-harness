@@ -24,7 +24,7 @@ use worker_api::handler::{
 
 const ROLE: &str = "hamh-direct-harness-worker-session";
 const RUN: &str = "01M4ZHFBV5SDX7J92E6YRH4QTW";
-const OWNER: &str = "arn:aws:sts::700000000011:assumed-role/Admin/testuser";
+const OWNER: &str = "arn:aws:sts::444455556666:assumed-role/Admin/exampleuser";
 const GEN: &str = "01M5G000000000000000000001";
 const GEN2: &str = "01M5G000000000000000000002";
 /// 2026-10-16T14:02:11Z
@@ -266,7 +266,7 @@ fn deps(f: Fake) -> Deps<Fake, NoMint, NoCallbacks> {
 
 fn arn(agent: &str) -> Option<String> {
     Some(format!(
-        "arn:aws:sts::700000000011:assumed-role/{ROLE}/{RUN}.{agent}"
+        "arn:aws:sts::444455556666:assumed-role/{ROLE}/{RUN}.{agent}"
     ))
 }
 
@@ -371,7 +371,7 @@ async fn the_four_routes_take_post_from_the_agents_own_session_only() {
         let out = handle(
             req(
                 op,
-                Some("arn:aws:sts::700000000011:assumed-role/Admin/testuser".into()),
+                Some("arn:aws:sts::444455556666:assumed-role/Admin/exampleuser".into()),
                 &body,
             ),
             &d,

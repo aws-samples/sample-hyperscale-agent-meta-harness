@@ -8,6 +8,10 @@
 //! `TimestampGreaterThanEqualsPath` (with `$$.State.EnteredTime`, the fakes' clock). It runs the real definition against in-process fakes of the four Lambdas, so a wrong path, a
 //! missing key or a mistyped error name fails a test instead of a deployed run.
 //!
+//! Issue 1471: it also walks `statemachines/prcheck.asl.json` ([`prcheck_definition`]): the Choice rule `StringEquals` and a Task of
+//! `arn:aws:states:::codebuild:startBuild.sync` ([`BUILD_SYNC`]), whose build the fake scripts ([`Lambdas::build`]): its success, or an
+//! error whose `Cause` the Catch writes as given (Step Functions puts the build's own JSON there), with `ResultPath` and no Retry.
+//!
 //! Not a general interpreter: a state type or field it does not know is a panic, so the definition cannot grow past
 //! what the tests cover without the walker growing with it.
 #![allow(clippy::unwrap_used)]
@@ -23,6 +27,9 @@ pub const FUNCTIONS: [(&str, &str); 4] = [
     ("${PackagerArn}", "packager"),
 ];
 
+/// Issue 1471: the resource of the build task of `statemachines/prcheck.asl.json`, which runs a CodeBuild build and waits for its end.
+pub const BUILD_SYNC: &str = "arn:aws:states:::codebuild:startBuild.sync";
+
 /// The start time of every walked execution (`$$.Execution.StartTime`): the fakes' clock `T0`, 2026-09-21T14:13:20Z.
 pub const EXECUTION_START: &str = "2026-09-21T14:13:20.000Z";
 
@@ -32,6 +39,9 @@ pub const EXECUTION_START: &str = "2026-09-21T14:13:20.000Z";
 pub const TASK_EVENTS: u64 = 2;
 pub const ATTEMPT_EVENTS: u64 = 3;
 pub const OTHER_STATE_EVENTS: u64 = 2;
+/// Issue 1471: a task that runs a job and waits for it (`.sync`, the build task [`BUILD_SYNC`]) also writes that the job was submitted:
+/// one more event per attempt, counted as a `waitForTaskToken` attempt's token is.
+pub const SYNC_EVENTS: u64 = 1;
 
 /// How a `waitForTaskToken` state ends after its Lambda returned.
 #[derive(Clone, Debug)]
@@ -67,6 +77,11 @@ pub trait Lambdas {
     /// moves that one instead.
     fn sleep(&mut self, seconds: u64) {
         super::fakes::sleep_in_machine(seconds * 1000);
+    }
+    /// Issue 1471: one CodeBuild build of a [`BUILD_SYNC`] task, started with `params` (the state's evaluated `Parameters`): the
+    /// build's JSON when it succeeded, or `(Error, Cause)` as Step Functions reports the task's failure. A fake without builds refuses it.
+    fn build(&mut self, params: Value) -> Result<Value, (String, String)> {
+        panic!("build not supported by this fake: {params}")
     }
 }
 
@@ -113,6 +128,15 @@ pub fn direct_definition() -> Value {
     definition(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../statemachines/direct.asl.json"
+    ))
+}
+
+/// Issue 1471: `statemachines/prcheck.asl.json`, the machine the pull request rule starts. `${ProjectName}` stays as written: no
+/// Lambda stands for it.
+pub fn prcheck_definition() -> Value {
+    definition(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../statemachines/prcheck.asl.json"
     ))
 }
 
@@ -284,6 +308,10 @@ fn choice(rule: &Value, state: &Value) -> bool {
     if let Some(want) = rule.get("BooleanEquals").and_then(Value::as_bool) {
         return found.and_then(Value::as_bool) == Some(want);
     }
+    // Issue 1471: a string compared with a string; a value that is no string compares false, as in Step Functions.
+    if let Some(want) = rule.get("StringEquals").and_then(Value::as_str) {
+        return found.and_then(Value::as_str) == Some(want);
+    }
     // A comparison over a path that is not there fails the execution in Step Functions (States.Runtime): the walker panics.
     let value = || found.unwrap_or_else(|| panic!("the path {var} does not exist in {state}"));
     if let Some(bound) = rule.get("NumericLessThan").and_then(Value::as_f64) {
@@ -407,6 +435,51 @@ pub fn walk(def: &Value, input: Value, lambdas: &mut dyn Lambdas) -> Walked {
                 };
                 failed = Some((text("Error", "ErrorPath"), text("Cause", "CausePath")));
                 break;
+            }
+            // Issue 1471: a CodeBuild build that the state waits for. One attempt (the definition gives it no Retry); its failure is caught
+            // with the Cause as given.
+            "Task" if st["Resource"] == BUILD_SYNC => {
+                assert!(
+                    st.get("Retry").is_none(),
+                    "{name}: this walker gives a build task no Retry"
+                );
+                events += ATTEMPT_EVENTS + SYNC_EVENTS;
+                let cx = Ctx {
+                    input: &state,
+                    token: None,
+                };
+                match lambdas.build(evaluate(&st["Parameters"], &cx)) {
+                    Ok(build) => {
+                        match st.get("ResultPath") {
+                            Some(Value::Null) => {}
+                            Some(Value::String(path)) => set(&mut state, path, build),
+                            None => state = build,
+                            Some(other) => panic!("{name}: ResultPath {other}"),
+                        }
+                        match st.get("Next").and_then(Value::as_str) {
+                            Some(n) => name = n.to_string(),
+                            None => break,
+                        }
+                    }
+                    Err((e, cause)) => {
+                        let catcher = st
+                            .get("Catch")
+                            .and_then(Value::as_array)
+                            .and_then(|cs| cs.iter().find(|c| matches(&c["ErrorEquals"], &e)))
+                            .unwrap_or_else(|| {
+                                panic!("state {name} failed with {e} and has no Catch for it")
+                            });
+                        caught.push((name.clone(), e.clone()));
+                        let failure = json!({"Error": e, "Cause": cause});
+                        match catcher.get("ResultPath") {
+                            Some(Value::Null) => {}
+                            Some(Value::String(path)) => set(&mut state, path, failure),
+                            None => state = failure,
+                            Some(other) => panic!("{name}: Catch ResultPath {other}"),
+                        }
+                        name = catcher["Next"].as_str().unwrap().to_string();
+                    }
+                }
             }
             "Task" => {
                 let wait_for_token = st["Resource"]

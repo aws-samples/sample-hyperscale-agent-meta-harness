@@ -416,6 +416,45 @@ async fn b600_a_service_that_cannot_start_is_a_step_not_run_with_the_reason_and_
     assert!(started.vars.is_empty());
 }
 
+/// Issue 1484: a `ham-services` the kernel cannot start (its interpreter line names a file that is not there) gives a service step not run with
+/// the not-started reason, which the stand-in line repeats, never "it did not end"; no path of the session is in either.
+#[tokio::test]
+async fn i1484_a_helper_that_cannot_be_started_is_a_service_step_not_run_with_that_reason() {
+    let (name, src) = TREES[0];
+    let root = tree_of(name, src, &[REFUSED_PG]);
+    let bin = common::scratch("b600-1484-bin");
+    executable(
+        &bin.join("ham-services"),
+        &format!("#!{}\n", bin.join("no-such-interpreter").display()),
+    );
+    let work = common::scratch("b600-work");
+    let started = services::start(
+        &env_for(&work, Some(&bin)),
+        &root,
+        &services::declared(&root),
+        Instant::now(),
+        Duration::from_secs(300),
+        4096,
+    )
+    .await;
+    let step = &started.steps[0];
+    let reason = format!(
+        "the command could not be started: {}",
+        std::io::Error::from_raw_os_error(2)
+    );
+    assert!(step.is_not_run(), "{step:?}");
+    assert_eq!(step.not_run_reason(), Some(reason.as_str()), "{step:?}");
+    assert_eq!(step.limit_s, None, "{step:?}");
+    let line = step.stand_in().unwrap_or_default();
+    assert!(line.contains(&reason), "{line}");
+    assert!(!step.output_tail.contains("it did not end"), "{step:?}");
+    assert!(
+        !step.output_tail.contains(bin.to_string_lossy().as_ref()),
+        "{step:?}"
+    );
+    assert!(!started.live[0].started);
+}
+
 #[tokio::test]
 async fn b600_a_missing_helper_is_said_to_be_missing() {
     let (name, src) = TREES[0];

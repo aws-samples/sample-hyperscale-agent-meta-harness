@@ -4,16 +4,16 @@
 
 use agentd::s3::s3_error;
 
-const URI: &str = "s3://hamh-live-harness-800000000022/runs/R1/input/repo.bundle";
+const URI: &str = "s3://hamh-live-harness-111122223333/runs/R1/input/repo.bundle";
 
 #[test]
 fn an_s3_error_document_adds_its_code_and_message() {
-    let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>AccessDenied</Code><Message>User: arn:aws:sts::800000000022:assumed-role/hamh-live-harness-worker-session/R1.a1 is not authorized to perform: kms:Decrypt</Message><RequestId>ABC</RequestId></Error>";
+    let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>AccessDenied</Code><Message>User: arn:aws:sts::111122223333:assumed-role/hamh-live-harness-worker-session/R1.a1 is not authorized to perform: kms:Decrypt</Message><RequestId>ABC</RequestId></Error>";
     let e = s3_error("GET", URI, 403, body.as_bytes());
     assert_eq!(
         e,
         format!(
-            "s3 GET {URI} returned 403 AccessDenied: User: arn:aws:sts::800000000022:assumed-role/hamh-live-harness-worker-session/R1.a1 is not authorized to perform: kms:Decrypt"
+            "s3 GET {URI} returned 403 AccessDenied: User: arn:aws:sts::111122223333:assumed-role/hamh-live-harness-worker-session/R1.a1 is not authorized to perform: kms:Decrypt"
         )
     );
 }

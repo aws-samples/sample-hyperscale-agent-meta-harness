@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 const RUN: &str = "01M5A2R7K3C9XJ4D8E6FQ0WT1N";
 const BASE: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
-const ARN: &str = "arn:aws:sts::700000000011:assumed-role/Admin/testuser";
+const ARN: &str = "arn:aws:sts::444455556666:assumed-role/Admin/exampleuser";
 
 fn summary(extra: Value) -> RunSummary {
     let mut v = json!({

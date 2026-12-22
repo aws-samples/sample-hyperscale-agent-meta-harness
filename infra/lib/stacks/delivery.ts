@@ -10,11 +10,13 @@ import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as assets from "aws-cdk-lib/aws-s3-assets";
+import * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import type { Construct } from "constructs";
 import { DEFAULT_REPO_NAMES } from "../repo-names.ts";
 import { ACCOUNT, DELIVERY_FUNCTIONS, DELIVERY_TIMEOUT_S, type DeliveryFunction, OWNER, PROJECT, REPO_NAMES, names, type StageConfig } from "../config.ts";
 import type { DataStack } from "./data.ts";
 import { BUILD_IMAGE } from "./image-build.ts";
+import { stageDefinition } from "./orchestration-direct.ts";
 import type { SecurityStack } from "./security.ts";
 
 const KEEP_IMAGES = JSON.stringify({
@@ -37,6 +39,8 @@ const ORACLE_FANOUT_KATA_24 = new URL("../../../fixtures/fanout-kata-24/oracle",
 const ORACLE_LOAD_KATA = new URL("../../../fixtures/load-kata/oracle", import.meta.url).pathname;
 /** The project's default source; every rule-started build overrides it with the PR's repository. */
 const DEFAULT_CHECK_REPO = "hamh-e2e-python-calc";
+/** Issue 1471: the machine the rule starts for each pull request; it asks repo-gateway's op pr-check what to do and runs the project's build. */
+const PRCHECK_ASL = new URL("../../../statemachines/prcheck.asl.json", import.meta.url);
 /**
  * COMPAT-CAH-DATA: the prefix of the CodeCommit repositories that a stage created before the rename. They stay in the account when that stage is torn
  * down, and the stage accepts them again after an operator allows them (`ham-admin repos allow`). repo-gateway reads, pushes to and opens pull requests in them, the PR check builds there
@@ -134,7 +138,8 @@ export class DeliveryStack extends Stack {
 
     // Grants and item 3 denies; D2 item 6 main Deny.
     const gateway: Statement[] = [
-      { Sid: "ReadE2eRepositories", Effect: "Allow", Action: ["codecommit:GitPull", "codecommit:GetRepository"], Resource: e2e },
+      // Issue 1471: GetFolder lists the root of a pull request's source commit for the op pr-check (is there a root buildspec.yml to run).
+      { Sid: "ReadE2eRepositories", Effect: "Allow", Action: ["codecommit:GitPull", "codecommit:GetRepository", "codecommit:GetFolder"], Resource: e2e },
       // git-receive-pack's first request carries no reference, hence IfExists (CodeCommit user guide).
       { Sid: "PushHarnessBranches", Effect: "Allow", Action: "codecommit:GitPush", Resource: e2e,
         Condition: { StringLikeIfExists: { "codecommit:References": ["refs/heads/harness/*"] } } },
@@ -289,6 +294,10 @@ export class DeliveryStack extends Stack {
           { Sid: "FollowUpIntents", Effect: "Allow", Action: ["dynamodb:GetItem", "dynamodb:PutItem"], Resource: table,
             Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["FOLLOWUP#*"] } } },
           { Sid: "FailedStageToControlApi", Effect: "Allow", Action: "lambda:InvokeFunction", Resource: controlApiArn },
+          // Issue 1479: the branches of a run's `fetchBranches` as one object, which run-session's prepare writes so the names stay out of the
+          // run machine's state; the stage step reads it by the run id. That one key shape, not the run's stored request beside it. Here and
+          // not inline for the same quota as above; the data key through S3 is the inline DataKeyThroughS3AndDynamoDb.
+          { Sid: "ReadFetchBranchList", Effect: "Allow", Action: "s3:GetObject", Resource: `${bucket}/runs/*/input/fetch-branches.json` },
         ],
       },
     });
@@ -344,9 +353,13 @@ export class DeliveryStack extends Stack {
 
   /**
    * The CodeCommit PR check. Rule hamh-<stage>-prcheck
-   * starts project hamh-<stage>-prcheck through role hamh-<stage>-prcheck-events on every open
+   * starts the Standard machine hamh-<stage>-prcheck (issue 1471, statemachines/prcheck.asl.json) through role hamh-<stage>-prcheck-events on every open
    * PR in a repository of the stage's repository-name rule (hamh-e2e-* by default, and then also the earlier prefix of the repositories of a stage deployed before the rename)
-   * from refs/heads/harness/* into main (create and source update). The build runs the
+   * from refs/heads/harness/* into main (create and source update). The machine, as role hamh-<stage>-prcheck-start, asks repo-gateway's op pr-check
+   * whether the source commit has a root buildspec.yml (no build starts without one), runs project hamh-<stage>-prcheck on the event's pinned commit and
+   * waits for it, and tries a build whose source fetch met a busy CodeCommit endpoint again within HAMH_PR_CHECK_THROTTLE_WAIT_S seconds of pauses
+   * (`budgetS` of the rule's input). CodeBuild has no retry of its own source download, and the project's auto-retry would also retry a failed test,
+   * so the project has no AutoRetryLimit. The build runs the
    * source commit's root buildspec.yml as role hamh-<stage>-prcheck-build, the one pool member of
    * hamh-prcheck-required, which may approve and comment but never override, edit rules, merge,
    * push or start builds.
@@ -438,6 +451,37 @@ export class DeliveryStack extends Stack {
       logsConfig: { cloudWatchLogs: { status: "ENABLED", groupName: group.ref } },
     });
 
+    // Issue 1471: the machine of the check, beside the project. Its role may invoke repo-gateway (op pr-check), run and watch builds of this project,
+    // and keep the rule through which Step Functions learns that a build ended (startBuild.sync; the Step Functions guide names the rule).
+    const gatewayArn = `arn:aws:lambda:${region}:${ACCOUNT}:function:${p}-repo-gateway`;
+    const startRole = new iam.CfnRole(this, "PrCheckStartRole", {
+      roleName: names.role(cfg, "prcheck-start"),
+      assumeRolePolicyDocument: trust("states.amazonaws.com"),
+      policies: [{
+        policyName: "prcheck-start",
+        policyDocument: {
+          Version: "2012-10-17",
+          Statement: [
+            { Sid: "PlanThroughRepoGateway", Effect: "Allow", Action: "lambda:InvokeFunction", Resource: [gatewayArn, `${gatewayArn}:*`] },
+            { Sid: "RunThePrCheckBuild", Effect: "Allow", Action: ["codebuild:StartBuild", "codebuild:StopBuild", "codebuild:BatchGetBuilds"], Resource: projectArn },
+            { Sid: "WaitForTheBuild", Effect: "Allow", Action: ["events:PutTargets", "events:PutRule", "events:DescribeRule"],
+              Resource: `arn:aws:events:${region}:${ACCOUNT}:rule/StepFunctionsGetEventForCodeBuildStartBuildRule` },
+            { Sid: "Tracing", Effect: "Allow", Action: ["xray:PutTraceSegments", "xray:PutTelemetryRecords", "xray:GetSamplingRules", "xray:GetSamplingTargets"], Resource: "*" },
+          ],
+        },
+      }],
+    });
+    const machine = new sfn.CfnStateMachine(this, "PrCheckMachine", {
+      stateMachineName: names.stateMachine(cfg, "prcheck"),
+      stateMachineType: "STANDARD",
+      roleArn: startRole.attrArn,
+      definitionString: stageDefinition(PRCHECK_ASL, cfg),
+      definitionSubstitutions: { RepoGatewayArn: gatewayArn, ProjectName: projectName },
+      tracingConfiguration: { enabled: true },
+    });
+    // The machine starts builds of the project, so it is made after it.
+    machine.addResourceDependency(project);
+
     const eventsRole = new iam.CfnRole(this, "PrCheckEventsRole", {
       roleName: names.role(cfg, "prcheck-events"),
       assumeRolePolicyDocument: trust("events.amazonaws.com"),
@@ -445,12 +489,11 @@ export class DeliveryStack extends Stack {
         policyName: "prcheck-events",
         policyDocument: {
           Version: "2012-10-17",
-          Statement: [{ Sid: "StartThePrCheck", Effect: "Allow", Action: "codebuild:StartBuild", Resource: project.attrArn }],
+          Statement: [{ Sid: "StartThePrCheckMachine", Effect: "Allow", Action: "states:StartExecution", Resource: machine.ref }],
         },
       }],
     });
 
-    const env = (name: string, value: string) => `{"name": "${name}", "value": "${value}", "type": "PLAINTEXT"}`;
     new events.CfnRule(this, "PrCheckRule", {
       name: projectName,
       // The default rule keeps its text; a configured rule is not listed here (a description holds 512 characters at most, a rule up to ten entries of 100).
@@ -472,23 +515,24 @@ export class DeliveryStack extends Stack {
       },
       targets: [{
         id: "prcheck",
-        arn: project.attrArn,
+        arn: machine.ref,
         roleArn: eventsRole.attrArn,
         inputTransformer: {
           inputPathsMap: {
             prId: "$.detail.pullRequestId", revId: "$.detail.revisionId", src: "$.detail.sourceCommit",
             dst: "$.detail.destinationCommit", repo: "$.detail.repositoryNames[0]",
           },
-          // StartBuild input: the PR's repository and source commit, and what the buildspec reads.
+          // The machine's input (issue 1471): the pull request of the event, the first counts and the stage's bound of the pauses, a number
+          // literal written here from HAMH_PR_CHECK_THROTTLE_WAIT_S. repo-gateway's op pr-check builds the StartBuild input from `pr`.
           // nosemgrep: html-in-template-string -- the JSON input template of an EventBridge rule, its angle bracket names are input transformer placeholders and not HTML
-          inputTemplate: `{"sourceVersion": "<src>", "sourceTypeOverride": "CODECOMMIT", "sourceLocationOverride": "${repoUrl("<repo>")}", `
-            // nosemgrep: raw-html-join -- the join builds a JSON array of build environment overrides for an EventBridge input template from constants in this file, it is not HTML and no user data enters it
-            + `"environmentVariablesOverride": [${[env("PR_ID", "<prId>"), env("PR_REVISION", "<revId>"), env("SRC_COMMIT", "<src>"),
-              env("DEST_COMMIT", "<dst>"), env("REPO", "<repo>")].join(", ")}]}`,
+          inputTemplate: `{"pr": {"repository": "<repo>", "pullRequestId": "<prId>", "revisionId": "<revId>", "sourceCommit": "<src>", `
+            // nosemgrep: html-in-template-string -- the JSON input template of an EventBridge rule, its angle bracket names are input transformer placeholders and not HTML
+            + `"destinationCommit": "<dst>"}, "tries": 0, "pausedS": 0, "budgetS": ${cfg.prCheck.throttleWaitS}, "failure": null}`,
         },
       }],
     });
     new CfnOutput(this, "PrCheckProjectName", { value: projectName, description: "CodeBuild project of the CodeCommit PR check" });
     new CfnOutput(this, "PrCheckProjectArn", { value: projectArn });
+    new CfnOutput(this, "PrCheckMachineArn", { value: machine.ref, description: "machine of the CodeCommit PR check, one execution per pull request event" });
   }
 }

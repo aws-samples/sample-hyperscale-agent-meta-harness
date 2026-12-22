@@ -16,8 +16,8 @@ use common::*;
 use delivery::codecommit_reads::PauseFuture;
 use delivery::error::DeliveryError;
 use delivery::gateway::{
-    CodeCommit, Created, Gateway, GatewayRequest, NewComment, NewPullRequest, NewRepoRequest,
-    PullRequestInfo, RepoMeta, StageRequest, StageTarget,
+    CodeCommit, Created, FolderListing, Gateway, GatewayRequest, NewComment, NewPullRequest,
+    NewRepoRequest, PullRequestInfo, RepoMeta, StageRequest, StageTarget,
 };
 use delivery::git::Git;
 use delivery::git_tries::GitTries;
@@ -107,6 +107,14 @@ impl CodeCommit for Throttling {
     }
     async fn close_pull_request(&self, pull_request_id: &str) -> Result<(), DeliveryError> {
         self.inner.close_pull_request(pull_request_id).await
+    }
+    async fn get_folder(
+        &self,
+        repository: &str,
+        commit: &str,
+        path: &str,
+    ) -> Result<FolderListing, DeliveryError> {
+        self.inner.get_folder(repository, commit, path).await
     }
 }
 
@@ -206,6 +214,8 @@ fn stage_of(target: &str) -> GatewayRequest {
         container_signals: None,
         read_repos: Vec::new(),
         fetch_branches: Vec::new(),
+        fetch_branch_count: None,
+        fetch_branches_sha256: None,
     })
 }
 

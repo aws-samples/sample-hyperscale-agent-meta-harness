@@ -1,8 +1,12 @@
 //! SigV4 signing for `/v1`. Credentials come from the profile of the config's `awsProfile`,
-//! else the environment and then `AWS_PROFILE` or the default profile. A static-key or `credential_process` profile is read by the
+//! else the environment and then `AWS_PROFILE` or the default profile. The setting `aws_env_credentials = "first"` (or
+//! `HAMH_AWS_ENV_CREDENTIALS=first`, issue 1472) puts a complete pair of `AWS_*` environment credentials before a named profile: they sign,
+//! and no `credential_process` and no AWS CLI runs; an incomplete pair never displaces the named profile. A static-key or `credential_process` profile is read by the
 //! aws-config profile provider. An IAM Identity Center (SSO) or assume-role profile (kinds by [`crate::awsprofile`]) is read by running
 //! the AWS CLI ([`crate::awscli`]: `aws configure export-credentials`, 30 seconds at most), which prints what a `credential_process`
 //! program prints; the expiry check below is the same for every source. Credentials are cached until five minutes before their expiry.
+//! The cache is a [`Registry`] that the client makes once per command and shares between the signers of all its backends: one source per
+//! profile, resolved once (issue 1472).
 //! aws-config is built without its HTTPS client (S11), and its providers get an HTTP client that refuses every call, so a profile that
 //! must call STS, SSO or IMDS itself is refused with [`NO_NETWORK`] (without it, the IMDS client aws-config builds eagerly panics when
 //! cargo did not unify in an HTTPS client).
@@ -24,6 +28,9 @@ use aws_smithy_runtime_api::client::http::{
 };
 use aws_smithy_runtime_api::client::orchestrator::HttpRequest;
 use aws_smithy_runtime_api::client::result::ConnectorError;
+use ham_core::config::AwsEnvCredentials;
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
@@ -62,7 +69,9 @@ fn provider_config(region: &str) -> ProviderConfig {
         .with_http_client(http_client_fn(|_, _| SharedHttpConnector::new(NoNetwork)))
 }
 
-enum Source {
+/// What one source of credentials is. A source is shared by every signer of one client that uses it ([`Registry`], issue 1472); its own
+/// lock makes its resolution single-flight.
+enum How {
     Static(Credentials),
     Provider {
         provider: SharedCredentialsProvider,
@@ -74,6 +83,102 @@ enum Source {
         kind: ProfileKind,
         cache: Mutex<AwsCliCache>,
     },
+    /// The `AWS_*` environment variables, selected by `aws_env_credentials = "first"` (issue 1472): read by ham with the names and the
+    /// blank rule of aws-config's environment provider, and `AWS_CREDENTIAL_EXPIRATION` as their expiry.
+    Environment {
+        env: EnvFn,
+        cached: Mutex<ProviderCache>,
+    },
+}
+
+struct Source {
+    how: How,
+    /// The resolutions of the registry the source belongs to: each run of a provider, of the AWS CLI or each read of the environment.
+    resolutions: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Source {
+    fn of(how: How) -> Self {
+        Self {
+            how,
+            resolutions: Arc::default(),
+        }
+    }
+
+    fn counted(&self) {
+        self.resolutions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A reader of the environment: the process environment in the client, another one in a test of the registry.
+type EnvFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// What a source is kept by in a [`Registry`]: its kind and the profile it reads (for the chain without a named profile, the value of
+/// `AWS_PROFILE` or `default`). The Region is not part of it: no supported source resolves differently per Region (one that would call STS
+/// or SSO is refused with [`NO_NETWORK`] in every Region).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum SourceKey {
+    Environment,
+    AwsCli(String),
+    Profile(String),
+    Chain(String),
+}
+
+/// The credential sources of one client (issue 1472): made once with the client's plane factory, shared by the signer of every backend and
+/// by the rebuild of a backend that could not be built, and never a process-wide static. It holds one source for each [`SourceKey`], so two
+/// backends of one command that name the same profile run its `credential_process` or the AWS CLI once, and again only when the cached
+/// credentials are within five minutes of their expiry or after a failure. The registry's own lock is held only to find or add a source,
+/// never across an await. Nothing is written to disk.
+#[derive(Clone)]
+pub struct Registry {
+    sources: Arc<std::sync::Mutex<HashMap<SourceKey, Arc<Source>>>>,
+    env: EnvFn,
+    resolutions: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registry").finish_non_exhaustive()
+    }
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Registry {
+    /// A registry that reads the process environment.
+    pub fn new() -> Self {
+        Self::with_env(|k| std::env::var(k).ok())
+    }
+
+    /// A registry that reads the environment through `env` (a test gives the variables it needs; the crate forbids changing its own).
+    pub fn with_env(env: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
+        Self {
+            sources: Arc::default(),
+            env: Arc::new(env),
+            resolutions: Arc::default(),
+        }
+    }
+
+    /// How many times a source of this registry resolved credentials: ran a provider or the AWS CLI, or read the environment.
+    pub fn resolutions(&self) -> u64 {
+        self.resolutions.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The source of `key`, made by `how` when the registry holds none yet.
+    fn source(&self, key: SourceKey, how: impl FnOnce() -> How) -> Arc<Source> {
+        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(sources.entry(key).or_insert_with(|| {
+            Arc::new(Source {
+                how: how(),
+                resolutions: Arc::clone(&self.resolutions),
+            })
+        }))
+    }
 }
 
 /// What the AWS CLI gave last: the credentials, or the way it failed and when (a failure is remembered for [`FAILURE_MEMORY`]).
@@ -95,35 +200,154 @@ struct ProviderCache {
     failure: Option<String>,
 }
 
-/// True when the environment holds an access key and its secret, which aws-config reads before any profile.
+/// The variable of the expiry of the environment credentials. aws-config 1.12.0 does not read it, so ham does, when the environment is the
+/// source selected.
+pub const EXPIRATION_VAR: &str = "AWS_CREDENTIAL_EXPIRATION";
+
+/// A value of `env` that is set and not only blanks (aws-config's own rule for the key and the secret).
+fn not_blank(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    env(name).filter(|v| !v.trim().is_empty())
+}
+
+/// True when the environment holds an access key and its secret under the names aws-config 1.12.0's `EnvironmentVariableCredentialsProvider`
+/// reads (`AWS_ACCESS_KEY_ID`, then `AWS_SECRET_ACCESS_KEY` with the fallback `SECRET_ACCESS_KEY`; a blank value counts as unset).
+fn environment_keys_set_in(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    not_blank(env, "AWS_ACCESS_KEY_ID").is_some()
+        && (not_blank(env, "AWS_SECRET_ACCESS_KEY").is_some()
+            || not_blank(env, "SECRET_ACCESS_KEY").is_some())
+}
+
+/// [`environment_keys_set_in`] of the process environment.
 fn environment_keys_set() -> bool {
-    let set = |names: &[&str]| {
-        names
-            .iter()
-            .any(|n| std::env::var_os(n).is_some_and(|v| !v.is_empty()))
+    environment_keys_set_in(&|k| std::env::var(k).ok())
+}
+
+/// Whether the `AWS_*` environment credentials sign in place of the profile `profile` names under `policy` (issue 1472): `first`, a named
+/// profile and a complete pair in the process environment. The doctor's identity line and the hint of a lapsed sign-in say so then.
+pub fn environment_wins(profile: Option<&str>, policy: AwsEnvCredentials) -> bool {
+    policy == AwsEnvCredentials::First
+        && profile.is_some_and(|p| !p.is_empty())
+        && environment_keys_set()
+}
+
+/// The credentials of the environment: the pair, `AWS_SESSION_TOKEN` when it is set and `AWS_CREDENTIAL_EXPIRATION` as the expiry (RFC 3339,
+/// `Z` or an offset; absent is no expiry). A value of the expiry that is not such a time is refused with a sentence that names the variable,
+/// never the value.
+fn environment_credentials(env: &dyn Fn(&str) -> Option<String>) -> Result<Credentials, String> {
+    let (Some(key), Some(secret)) = (
+        not_blank(env, "AWS_ACCESS_KEY_ID"),
+        not_blank(env, "AWS_SECRET_ACCESS_KEY").or_else(|| not_blank(env, "SECRET_ACCESS_KEY")),
+    ) else {
+        return Err(
+            "the AWS_* environment variables hold no access key and secret; export them again and start the command again"
+                .into(),
+        );
     };
-    set(&["AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY"])
-        && set(&["AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY"])
+    let token = not_blank(env, "AWS_SESSION_TOKEN").map(|t| t.trim().to_string());
+    let expiry = match not_blank(env, EXPIRATION_VAR) {
+        None => None,
+        Some(v) => Some(parse_rfc3339(v.trim()).ok_or_else(|| {
+            format!(
+                "{EXPIRATION_VAR} is not a time in RFC 3339 form (such as 2026-01-31T12:00:00Z); export the credentials again, or unset {EXPIRATION_VAR}"
+            )
+        })?),
+    };
+    Ok(Credentials::new(key, secret, token, expiry, "Environment"))
+}
+
+/// A time in RFC 3339 form, `YYYY-MM-DDTHH:MM:SS` with optional fractions of a second and `Z` or an offset `+HH:MM`/`-HH:MM`.
+fn parse_rfc3339(s: &str) -> Option<SystemTime> {
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| -> Option<i64> {
+        let t = s.get(r)?;
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (hh, mm, ss) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = &frac[digits..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        _ => {
+            let sign = match rest.as_bytes().first()? {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let o = rest.as_bytes();
+            if o.len() != 6 || o[3] != b':' {
+                return None;
+            }
+            let oh: i64 = rest[1..3]
+                .parse()
+                .ok()
+                .filter(|_| rest[1..3].bytes().all(|c| c.is_ascii_digit()))?;
+            let om: i64 = rest[4..6]
+                .parse()
+                .ok()
+                .filter(|_| rest[4..6].bytes().all(|c| c.is_ascii_digit()))?;
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            sign * (oh * 3600 + om * 60)
+        }
+    };
+    let yy = if m <= 2 { y - 1 } else { y };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss - offset).ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
 
 /// The profile to run the AWS CLI for, and its kind: the named profile, else (when no keys are in the environment) `AWS_PROFILE` or the
 /// default profile, in each case only when it is an SSO or assume-role profile.
-fn aws_cli_profile(profile: Option<&str>) -> Option<(String, ProfileKind)> {
+fn aws_cli_profile(
+    profile: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, ProfileKind)> {
     let name = match profile {
         Some(p) => p.to_string(),
-        None if environment_keys_set() => return None,
-        None => std::env::var("AWS_PROFILE")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "default".to_string()),
+        None if environment_keys_set_in(env) => return None,
+        None => chain_profile(env),
     };
     let kind = awsprofile::profile_kind(&name);
     kind.uses_aws_cli().then_some((name, kind))
 }
 
+/// The profile the chain reads when no profile is named: `AWS_PROFILE`, else `default`.
+fn chain_profile(env: &dyn Fn(&str) -> Option<String>) -> String {
+    env("AWS_PROFILE")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "default".to_string())
+}
+
 pub struct Signer {
     region: String,
-    source: Source,
+    source: Arc<Source>,
 }
 
 impl std::fmt::Debug for Signer {
@@ -134,20 +358,46 @@ impl std::fmt::Debug for Signer {
     }
 }
 
+/// The words of a refusal of expired environment credentials (issue 1472).
+fn environment_expired(when: &str) -> String {
+    format!(
+        "the AWS_* environment credentials expired at {when}; export them again and start the command again"
+    )
+}
+
 impl Signer {
     /// Fixed credentials (tests and callers that already hold credentials).
     pub fn new(region: &str, credentials: Credentials) -> Self {
         Self {
             region: region.to_string(),
-            source: Source::Static(credentials),
+            source: Arc::new(Source::of(How::Static(credentials))),
         }
     }
 
     /// The profile provider for `profile`, or the environment then the default profile. The
-    /// Region is `region`, else `AWS_REGION`, else the profile's `region`.
+    /// Region is `region`, else `AWS_REGION`, else the profile's `region`. [`Signer::from_profile_with`] with the default policy
+    /// (`when_no_profile`) and a registry of its own.
     pub async fn from_profile(
         profile: Option<&str>,
         region: Option<&str>,
+    ) -> Result<Self, TransportError> {
+        Self::from_profile_with(
+            profile,
+            region,
+            AwsEnvCredentials::WhenNoProfile,
+            &Registry::new(),
+        )
+        .await
+    }
+
+    /// [`Signer::from_profile`] under `policy` (issue 1472), with its source taken from `registry`, which the signers of one client share:
+    /// under `first` a complete pair of `AWS_*` environment credentials signs in place of the named profile, and two signers of one
+    /// registry that read the same profile resolve its credentials once. The Region lookup uses the named profile's `region` either way.
+    pub async fn from_profile_with(
+        profile: Option<&str>,
+        region: Option<&str>,
+        policy: AwsEnvCredentials,
+        registry: &Registry,
     ) -> Result<Self, TransportError> {
         let profile = profile.filter(|p| !p.is_empty());
         let region = match region.filter(|r| !r.is_empty()) {
@@ -170,43 +420,50 @@ impl Signer {
                     })?
             }
         };
-        if let Some((name, kind)) = aws_cli_profile(profile) {
-            return Ok(Self {
-                region,
-                source: Source::AwsCli {
-                    profile: name,
-                    kind,
-                    cache: Mutex::new(AwsCliCache::default()),
-                },
-            });
-        }
-        let provider = match profile {
-            Some(p) => SharedCredentialsProvider::new(
-                ProfileFileCredentialsProvider::builder()
-                    .configure(&provider_config(&region))
-                    .profile_name(p)
-                    .build(),
-            ),
-            None => SharedCredentialsProvider::new(
-                CredentialsProviderChain::first_try(
-                    "Environment",
-                    EnvironmentVariableCredentialsProvider::new(),
-                )
-                .or_else(
-                    "Profile",
-                    ProfileFileCredentialsProvider::builder()
-                        .configure(&provider_config(&region))
-                        .build(),
-                ),
-            ),
-        };
-        Ok(Self {
-            region,
-            source: Source::Provider {
-                provider,
+        let env = &*registry.env;
+        let source = if policy == AwsEnvCredentials::First
+            && profile.is_some()
+            && environment_keys_set_in(env)
+        {
+            registry.source(SourceKey::Environment, || How::Environment {
+                env: Arc::clone(&registry.env),
                 cached: Mutex::new(ProviderCache::default()),
-            },
-        })
+            })
+        } else if let Some((name, kind)) = aws_cli_profile(profile, env) {
+            registry.source(SourceKey::AwsCli(name.clone()), || How::AwsCli {
+                profile: name,
+                kind,
+                cache: Mutex::new(AwsCliCache::default()),
+            })
+        } else {
+            match profile {
+                Some(p) => registry.source(SourceKey::Profile(p.to_string()), || How::Provider {
+                    provider: SharedCredentialsProvider::new(
+                        ProfileFileCredentialsProvider::builder()
+                            .configure(&provider_config(&region))
+                            .profile_name(p)
+                            .build(),
+                    ),
+                    cached: Mutex::new(ProviderCache::default()),
+                }),
+                None => registry.source(SourceKey::Chain(chain_profile(env)), || How::Provider {
+                    provider: SharedCredentialsProvider::new(
+                        CredentialsProviderChain::first_try(
+                            "Environment",
+                            EnvironmentVariableCredentialsProvider::new(),
+                        )
+                        .or_else(
+                            "Profile",
+                            ProfileFileCredentialsProvider::builder()
+                                .configure(&provider_config(&region))
+                                .build(),
+                        ),
+                    ),
+                    cached: Mutex::new(ProviderCache::default()),
+                }),
+            }
+        };
+        Ok(Self { region, source })
     }
 
     pub fn region(&self) -> &str {
@@ -214,11 +471,27 @@ impl Signer {
     }
 
     async fn credentials(&self) -> Result<Credentials, TransportError> {
-        match &self.source {
-            Source::Static(c) => Ok(c.clone()),
-            Source::Provider { provider, cached } => {
+        let source = &*self.source;
+        match &source.how {
+            How::Static(c) => Ok(c.clone()),
+            How::Environment { env, cached } => {
                 let mut cache = cached.lock().await;
                 if !is_fresh(&cache.credentials) {
+                    source.counted();
+                    let c = environment_credentials(&**env).map_err(TransportError::Credentials)?;
+                    cache.credentials = Some(c);
+                }
+                let c = cache
+                    .credentials
+                    .clone()
+                    .ok_or_else(|| TransportError::Credentials("no credentials".into()))?;
+                refuse_expired(&c, environment_expired)?;
+                Ok(c)
+            }
+            How::Provider { provider, cached } => {
+                let mut cache = cached.lock().await;
+                if !is_fresh(&cache.credentials) {
+                    source.counted();
                     let c = match provider.provide_credentials().await {
                         Ok(c) => c,
                         Err(e) => {
@@ -243,7 +516,7 @@ impl Signer {
                     .clone()
                     .ok_or_else(|| TransportError::Credentials("no credentials".into()))
             }
-            Source::AwsCli {
+            How::AwsCli {
                 profile,
                 kind,
                 cache,
@@ -260,6 +533,7 @@ impl Signer {
                 {
                     return Err(TransportError::Credentials(why.clone()));
                 }
+                source.counted();
                 match export_from_aws_cli(profile, *kind).await {
                     Ok(c) => {
                         cache.failure = None;

@@ -157,6 +157,8 @@ const OLD_RESEARCH_1_32_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.32.0-lifecycle-research-SKILL.md.txt");
 const OLD_LOOP_1_32_0: &str =
     include_str!("../../../fixtures/lifecycle/pack-earlier/1.32.0-lifecycle-loop-SKILL.md.txt");
+const OLD_RESEARCH_1_33_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.33.0-lifecycle-research-SKILL.md.txt");
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -975,8 +977,9 @@ fn b766_the_starter_tells_when_to_fill_the_project_part_and_still_holds_no_build
 fn the_pack_is_version_1_27_0_and_its_contract_puts_the_records_in_the_hidden_folder() {
     // Pack 1.32.0: LC-7 and an own root, run.dox, the shipped DOX lint and the self-check line, LC-4 and fixture copies;
     // the contract is unchanged. Pack 1.33.0: the research and loop habits, a goal path limit in the Records paragraph and
-    // LC-7, fenced code in LC-1; the records stay in the hidden folder.
-    assert_eq!(pack::version(), "1.33.0");
+    // LC-7, fenced code in LC-1; the records stay in the hidden folder. Pack 1.34.0 (issues 1474, 1476 and 1478): LC-8 and LC-3 over the run's own
+    // first-parent commits, the cleanup-trap rule of LC-8, the contract's temp-folder bullet, the LC-8 order text and research item 8.
+    assert_eq!(pack::version(), "1.34.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1965,7 +1968,8 @@ fn i1442_the_history_names_the_1_31_0_texts_and_an_install_replaces_them() {
 // LC-1). A machine that holds an unedited 1.32.0 text of any of them gets the new one from `ham rules init`, and an edited copy is kept.
 #[test]
 fn i1447_the_history_names_the_1_32_0_texts_and_an_install_replaces_them() {
-    assert_eq!(pack::version(), "1.33.0");
+    // Pack 1.34.0 (issues 1474 and 1476) keeps the 1.32.0 entries.
+    assert_eq!(pack::version(), "1.34.0");
     for (label, old) in [("auto", OLD_AUTO_1_32_0), ("full", OLD_FULL_1_32_0)] {
         assert_eq!(
             History::pack().earlier_version("AGENTS.md", old.as_bytes()),
@@ -2024,6 +2028,190 @@ fn i1447_the_history_names_the_1_32_0_texts_and_an_install_replaces_them() {
         write(&file, &format!("{old}\n# my own line\n"));
         assert_eq!(
             pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+            Installed::KeptEdited,
+            "{pack_path}"
+        );
+    }
+}
+
+// Pack 1.34.0 (issues 1474 and 1476, folded once over release 5.76's 1.33.0) changed the self-check (LC-8 and LC-3 judge commit order over the
+// run's own first-parent commits; LC-8 fails an unsafe cleanup trap of the run's own scripts), the check skill and the contract texts. A machine that
+// holds an unedited copy of the script pack 1.33.0 shipped (the history names 1.33.0) gets the new one from `ham rules init`, and an edited copy is kept.
+const OLD_CHECK_1_33_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.33.0-lifecycle_check.py.txt");
+
+#[test]
+fn i1474_the_history_names_the_1_33_0_script_and_an_install_replaces_it() {
+    let pack_path = ".agents/skills/lifecycle-check/scripts/lifecycle_check.py";
+    assert_eq!(
+        History::pack().earlier_version(pack_path, OLD_CHECK_1_33_0.as_bytes()),
+        Some("1.33.0")
+    );
+    assert_ne!(OLD_CHECK_1_33_0, pack_text(pack_path));
+    assert!(!OLD_CHECK_1_33_0.contains("def own_commits"));
+    assert!(pack_text(pack_path).contains("def own_commits"));
+    let skills = scratch("i1474-scripts-lifecycle_check.py");
+    let file = skills
+        .join("lifecycle-check")
+        .join("scripts/lifecycle_check.py");
+    write(&file, OLD_CHECK_1_33_0);
+    assert_eq!(
+        pack::install_skill_file(
+            &skills,
+            "lifecycle-check",
+            "scripts/lifecycle_check.py",
+            pack_text(pack_path)
+        )
+        .unwrap(),
+        Installed::Updated {
+            was: "1.33.0".to_string()
+        }
+    );
+    write(&file, &format!("{OLD_CHECK_1_33_0}\n# my own line\n"));
+    assert_eq!(
+        pack::install_skill_file(
+            &skills,
+            "lifecycle-check",
+            "scripts/lifecycle_check.py",
+            pack_text(pack_path)
+        )
+        .unwrap(),
+        Installed::KeptEdited
+    );
+}
+
+// Pack 1.34.0 (issue 1476 in the fold of issues 1474 and 1476): the contract gains a bullet on temp folders in scripts, the build-and-test skill an
+// item on them, and LC-8 of the self-check (with its skill line) fails a cleanup trap that removes more than a checked temp folder. An unedited
+// 1.33.0 text of each changed file is replaced by `ham rules init`, and an edited one is kept.
+const OLD_AUTO_1_33_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.33.0-AGENTS.md.txt");
+const OLD_FULL_1_33_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.33.0-AGENTS-full.md.txt");
+const OLD_QUICK_1_33_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.33.0-AGENTS-quick.md.txt");
+const OLD_BUILD_TEST_1_33_0: &str = include_str!(
+    "../../../fixtures/lifecycle/pack-earlier/1.33.0-lifecycle-build-test-SKILL.md.txt"
+);
+const OLD_CHECK_SKILL_1_33_0: &str =
+    include_str!("../../../fixtures/lifecycle/pack-earlier/1.33.0-lifecycle-check-SKILL.md.txt");
+
+#[test]
+fn i1476_an_install_replaces_an_unedited_1_33_0_text_of_each_changed_file() {
+    assert_eq!(pack::version(), "1.34.0");
+    for (label, old) in [
+        ("auto", OLD_AUTO_1_33_0),
+        ("full", OLD_FULL_1_33_0),
+        ("quick", OLD_QUICK_1_33_0),
+    ] {
+        assert_eq!(
+            History::pack().earlier_version("AGENTS.md", old.as_bytes()),
+            Some("1.33.0"),
+            "{label}"
+        );
+        assert!(!old.contains("mktemp -d) || exit 1"), "{label}");
+        let dir = scratch(&format!("i1476-rule-{label}"));
+        write(&dir.join(pack::CONTRACT_RULE), old);
+        assert_eq!(
+            pack::install_rule(&dir, pack::CONTRACT_RULE, pack::CONTRACT).unwrap(),
+            Installed::Updated {
+                was: "1.33.0".to_string()
+            },
+            "{label}"
+        );
+        assert!(
+            std::fs::read_to_string(dir.join(pack::CONTRACT_RULE))
+                .unwrap()
+                .contains("t=$(mktemp -d) || exit 1")
+        );
+        write(
+            &dir.join(pack::CONTRACT_RULE),
+            &format!("{old}\n- my own line\n"),
+        );
+        assert_eq!(
+            pack::install_rule(&dir, pack::CONTRACT_RULE, pack::CONTRACT).unwrap(),
+            Installed::KeptEdited,
+            "{label}"
+        );
+    }
+    for (skill, path, old) in [
+        ("lifecycle-build-test", "SKILL.md", OLD_BUILD_TEST_1_33_0),
+        ("lifecycle-check", "SKILL.md", OLD_CHECK_SKILL_1_33_0),
+        (
+            "lifecycle-check",
+            "scripts/lifecycle_check.py",
+            OLD_CHECK_1_33_0,
+        ),
+    ] {
+        let pack_path = format!(".agents/skills/{skill}/{path}");
+        assert_eq!(
+            History::pack().earlier_version(&pack_path, old.as_bytes()),
+            Some("1.33.0"),
+            "{pack_path}"
+        );
+        assert_ne!(old, pack_text(&pack_path), "{pack_path}");
+        let skills = scratch(&format!("i1476-{skill}-{}", path.replace('/', "-")));
+        let file = skills.join(skill).join(path);
+        write(&file, old);
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+            Installed::Updated {
+                was: "1.33.0".to_string()
+            },
+            "{pack_path}"
+        );
+        write(&file, &format!("{old}\n# my own line\n"));
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, path, pack_text(&pack_path)).unwrap(),
+            Installed::KeptEdited,
+            "{pack_path}"
+        );
+    }
+}
+
+// Pack 1.34.0 (issue 1478, folded with issues 1474 and 1476) changed the self-check (LC-8's out-of-order problem says what to do) and the
+// research skill (item 8: a request that already decides the design still gets one note before the first code commit). A machine that holds an
+// unedited copy of either text of release 5.76's pack 1.33.0 (the history names 1.33.0) gets the new one from `ham rules init`, and an edited
+// copy is kept.
+#[test]
+fn i1478_the_history_names_the_1_33_0_texts_and_an_install_replaces_them() {
+    let new_line = "name the missed order in your last message; do not rewrite history";
+    let item_8 = "8. On the eight steps, a request that already decides the design";
+    for (skill, file, old, new) in [
+        (
+            "lifecycle-check",
+            "scripts/lifecycle_check.py",
+            OLD_CHECK_1_33_0,
+            new_line,
+        ),
+        (
+            "lifecycle-research",
+            "SKILL.md",
+            OLD_RESEARCH_1_33_0,
+            item_8,
+        ),
+    ] {
+        let pack_path = format!(".agents/skills/{skill}/{file}");
+        assert_eq!(
+            History::pack().earlier_version(&pack_path, old.as_bytes()),
+            Some("1.33.0"),
+            "{pack_path}"
+        );
+        assert_ne!(old, pack_text(&pack_path));
+        assert!(!old.contains(new), "{pack_path}");
+        assert!(pack_text(&pack_path).contains(new), "{pack_path}");
+        let skills = scratch(&format!("i1478-{skill}"));
+        let target = skills.join(skill).join(file);
+        write(&target, old);
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, file, pack_text(&pack_path)).unwrap(),
+            Installed::Updated {
+                was: "1.33.0".to_string()
+            },
+            "{pack_path}"
+        );
+        write(&target, &format!("{old}\n# my own line\n"));
+        assert_eq!(
+            pack::install_skill_file(&skills, skill, file, pack_text(&pack_path)).unwrap(),
             Installed::KeptEdited,
             "{pack_path}"
         );

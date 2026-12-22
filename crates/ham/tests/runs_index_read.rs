@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const ARN: &str = "arn:aws:sts::800000000022:assumed-role/Admin/testuser";
+const ARN: &str = "arn:aws:sts::111122223333:assumed-role/Admin/exampleuser";
 
 #[derive(Default)]
 struct Scripted {

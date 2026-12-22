@@ -1172,8 +1172,8 @@ impl Default for Limits {
     }
 }
 
-/// A future that turns a panic in a poll into an error.
-struct CatchUnwind<F>(F);
+/// A future that turns a panic in a poll into an error. The report module polls its own report step under it too (issue 1488).
+pub(crate) struct CatchUnwind<F>(pub(crate) F);
 
 impl<F: Future + Unpin> Future for CatchUnwind<F> {
     type Output = Result<F::Output, ()>;

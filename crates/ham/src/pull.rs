@@ -934,6 +934,7 @@ pub fn card(detail: Option<&RunDetail>, pulled: Option<&Pulled>) -> FinalCard {
         check: None,
         session: detail.and_then(|d| d.summary.session),
         outside_prompts: detail.and_then(outside_prompts),
+        failed_output: Vec::new(),
     }
 }
 

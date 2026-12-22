@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { Match } from "aws-cdk-lib/assertions";
-import { AGENTCORE_SERVICE_PRINCIPAL, ALLOWED_EGRESS_DOMAINS, DEPLOYABLE_REGIONS, PLATFORM_DNS_NAMES, STORAGE_ACCOUNTS_VARIABLE,
+import { AGENTCORE_SERVICE_PRINCIPAL, ALLOWED_EGRESS_DOMAINS, DEPLOYABLE_REGIONS, PLATFORM_DNS_NAMES, PLATFORM_DNS_PATTERNS, STORAGE_ACCOUNTS_VARIABLE,
   agentCoreStorageStatement, storageAccountOverrides } from "../lib/stacks/network.ts";
 import { ACCOUNT, REGION, REMOTE_INFERENCE_REGIONS } from "../lib/config.ts";
 import { resourcesOf, template } from "./helpers.ts";
@@ -66,11 +66,23 @@ describe("network stack", () => {
 
   test("platform DNS names are resolved by the microVM platform only and get no firewall pass rule", () => {
     // Amendment 2026-09-25: the AgentCore microVM resolves time.aws.com itself.
-    expect([...PLATFORM_DNS_NAMES]).toEqual(["time.aws.com"]);
+    // Issue 1468: Runtime V2 resolves 3.amazon.pool.ntp.org and the session-storage bucket of its own account.
+    expect([...PLATFORM_DNS_NAMES]).toEqual(["time.aws.com", "3.amazon.pool.ntp.org"]);
+    expect([...PLATFORM_DNS_PATTERNS]).toEqual(["acr-storage-{account}-{home}-an.s3.amazonaws.com"]);
     const groups = Object.values(resourcesOf(net, "AWS::NetworkFirewall::RuleGroup"));
     const targets: string[] = (groups[0].Properties as any).RuleGroup.RulesSource.RulesSourceList.Targets;
     for (const n of PLATFORM_DNS_NAMES) {
       expect(targets.includes(n), n).toBe(false);
+      expect(targets.some((t) => t.includes(n)), n).toBe(false);
+    }
+    expect(targets.some((t) => t.includes("acr-storage")), "acr-storage").toBe(false);
+    // The pattern names the bucket family that the session-storage statement admits, in each deployable Region.
+    for (const region of DEPLOYABLE_REGIONS) {
+      for (const p of PLATFORM_DNS_PATTERNS) {
+        const arn = "arn:aws:s3:::" + p.replace(".s3.amazonaws.com", "").replace("{account}", "*").replace("{home}", region);
+        expect(arn, region).toBe(agentCoreStorageStatement(region, undefined).Resource[0]);
+        expect(arn, region).toBe(`arn:aws:s3:::acr-storage-*-${region}-an`);
+      }
     }
   });
 

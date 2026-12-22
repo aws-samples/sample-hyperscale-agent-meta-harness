@@ -13,7 +13,7 @@ use dispatcher::endpoints::LIVE;
 use dispatcher::ids::runtime_session_id;
 
 const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
-const ARN: &str = "arn:aws:bedrock-agentcore:us-west-2:800000000022:runtime/w-abc";
+const ARN: &str = "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/w-abc";
 const CONFLICT: &[u8] =
     br#"{"__type":"RetryableConflictException","message":"Session operation in progress, please retry"}"#;
 

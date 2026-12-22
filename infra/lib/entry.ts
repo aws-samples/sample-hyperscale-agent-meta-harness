@@ -85,7 +85,7 @@ export function entryOptions(env: Record<string, string | undefined>): BuildOpti
   // a value outside its range stops the deploy here by name. The app resolves the same words again.
   const words: StageSettingsRaw = {};
   for (const [member, suffix] of [
-    ["logRetentionDays", "LOG_RETENTION_DAYS"], ["providerSilenceS", "PROVIDER_SILENCE_S"], ["prCheckMinutes", "PR_CHECK_MINUTES"], ["prCheckCompute", "PR_CHECK_COMPUTE"], ["instancesTypes", "INSTANCES_TYPES"],
+    ["logRetentionDays", "LOG_RETENTION_DAYS"], ["providerSilenceS", "PROVIDER_SILENCE_S"], ["prCheckMinutes", "PR_CHECK_MINUTES"], ["prCheckCompute", "PR_CHECK_COMPUTE"], ["prCheckThrottleWaitS", "PR_CHECK_THROTTLE_WAIT_S"], ["instancesTypes", "INSTANCES_TYPES"],
     ["instancesRootFreeGiB", "INSTANCES_ROOT_FREE_GIB"], ["instancesWorkspaceGiB", "INSTANCES_WORKSPACE_GIB"], ["instancesLifetimeS", "INSTANCES_LIFETIME_S"],
     ["instancesIdleS", "INSTANCES_IDLE_S"], ["vpcCidr", "VPC_CIDR"], ["releaseLabelReadMs", "RELEASE_LABEL_READ_MS"],
     ["deliveryWorkflowFiles", "DELIVERY_WORKFLOW_FILES"], ["deliveryThrottleWaitS", "DELIVERY_THROTTLE_WAIT_S"],
