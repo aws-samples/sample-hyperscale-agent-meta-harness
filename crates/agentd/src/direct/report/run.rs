@@ -14,6 +14,7 @@
 //! the tail are redacted before they are kept.
 
 use crate::checked_write::{FileCalls, Host};
+use crate::direct::report::cancel::{Cancel, STOPPED_BY_CANCEL};
 use crate::direct::report::command::{self, Parsed, Shorthand, UNREADABLE};
 use crate::direct::report::parse::{OutputScan, last_bytes};
 use crate::direct::report::plan::{PlannedStep, first_words, pytest_words, uses_container_tools};
@@ -172,21 +173,41 @@ pub fn passes_to_steps(name: &str) -> bool {
 /// the log of the path the checkout's records name, as the base commit holds it; an empty text when the base holds no regular file there. `None` when the
 /// run has no base or the checkout cannot read it, and then every row of the log is read.
 pub async fn base_log(checkout: &Path, base: Option<&str>) -> Option<String> {
-    let base = base.filter(|b| is_head(b))?;
-    let rel = crate::direct::records::Records::read(checkout).log()?;
+    base_log_until(checkout, base, &Cancel::never())
+        .await
+        .flatten()
+}
+
+/// [`base_log`] that the run's cancel ends (review of issue 1494): `None` when it came first, once its git and every helper of it are gone;
+/// else `Some` of what [`base_log`] gives.
+pub(crate) async fn base_log_until(
+    checkout: &Path,
+    base: Option<&str>,
+    cancel: &Cancel,
+) -> Option<Option<String>> {
+    let Some(base) = base.filter(|b| is_head(b)) else {
+        return Some(None);
+    };
+    let Some(rel) = crate::direct::records::Records::read(checkout).log() else {
+        return Some(None);
+    };
     // A commit the checkout's history has not got is no base: `ls-tree` fails. Only a regular file of the base is its log, as only a regular
     // file of the tree is read ([`super::plan`]); a link or a folder is none.
-    let entry = git(Some(checkout), &["ls-tree", "-z", base, "--", &rel])
-        .await
-        .ok()?;
+    let entry = match git_until(Some(checkout), &["ls-tree", "-z", base, "--", &rel], cancel).await
+    {
+        Ok(Some(entry)) => entry,
+        Ok(None) => return None,
+        Err(_) => return Some(None),
+    };
     let blob = match entry.split_whitespace().collect::<Vec<_>>()[..] {
         ["100644" | "100755", "blob", id, ..] => id.to_string(),
-        _ => return Some(String::new()),
+        _ => return Some(Some(String::new())),
     };
-    let out = git_out(Some(checkout), &["cat-file", "blob", &blob])
-        .await
-        .ok()?;
-    Some(String::from_utf8_lossy(&out).into_owned())
+    match git_out_until(Some(checkout), &["cat-file", "blob", &blob], cancel).await {
+        Ok(Some(out)) => Some(Some(String::from_utf8_lossy(&out).into_owned())),
+        Ok(None) => None,
+        Err(_) => Some(None),
+    }
 }
 
 /// The commit whose lifecycle log [`base_log`] reads (issue 1231): the commit that took an earlier request's records out of the work tree
@@ -197,17 +218,28 @@ pub async fn log_base(
     run_base: Option<&str>,
     earlier_records_commit: Option<&str>,
 ) -> Option<String> {
-    if let Some(records) = earlier_records_commit.filter(|c| is_head(c))
-        && git(
-            Some(checkout),
-            &["merge-base", "--is-ancestor", records, "HEAD"],
-        )
+    log_base_until(checkout, run_base, earlier_records_commit, &Cancel::never())
         .await
-        .is_ok()
-    {
-        return Some(records.to_string());
+        .flatten()
+}
+
+/// [`log_base`] that the run's cancel ends (review of issue 1494): `None` when it came first, once its git is gone; else `Some` of what
+/// [`log_base`] gives.
+pub(crate) async fn log_base_until(
+    checkout: &Path,
+    run_base: Option<&str>,
+    earlier_records_commit: Option<&str>,
+    cancel: &Cancel,
+) -> Option<Option<String>> {
+    if let Some(records) = earlier_records_commit.filter(|c| is_head(c)) {
+        let ancestor = ["merge-base", "--is-ancestor", records, "HEAD"];
+        match git_until(Some(checkout), &ancestor, cancel).await {
+            Ok(Some(_)) => return Some(Some(records.to_string())),
+            Ok(None) => return None,
+            Err(_) => {}
+        }
     }
-    run_base.map(str::to_string)
+    Some(run_base.map(str::to_string))
 }
 
 fn is_head(head: &str) -> bool {
@@ -221,6 +253,32 @@ async fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
 
 /// What `git` printed, as it printed it.
 async fn git_out(dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, String> {
+    match git_out_until(dir, args, &Cancel::never()).await? {
+        Some(out) => Ok(out),
+        None => Err(format!("git {}: stopped", args.first().unwrap_or(&""))),
+    }
+}
+
+/// [`git`] that the run's cancel ends: `Ok(None)` when it came first.
+async fn git_until(
+    dir: Option<&Path>,
+    args: &[&str],
+    cancel: &Cancel,
+) -> Result<Option<String>, String> {
+    Ok(git_out_until(dir, args, cancel)
+        .await?
+        .map(|out| String::from_utf8_lossy(&out).trim().to_string()))
+}
+
+/// What `git` printed, as it printed it; `Ok(None)` when the run's cancel came first (review of issue 1494). git runs in a process group of
+/// its own (`workspace::output_in_own_group_until`): at the cancel the group goes, a helper git started with it (a clone from a bundle starts
+/// `git index-pack --fix-thin --stdin`), and the answer comes once no process of the group is alive, within a bound of a few seconds, so a
+/// caller that removes the folder the call wrote finds no writer of the call left.
+async fn git_out_until(
+    dir: Option<&Path>,
+    args: &[&str],
+    cancel: &Cancel,
+) -> Result<Option<Vec<u8>>, String> {
     let mut cmd = Command::new("git");
     cmd.args([
         "-c",
@@ -236,49 +294,71 @@ async fn git_out(dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, String> {
     .env("GIT_CONFIG_NOSYSTEM", "1")
     .env("GIT_CONFIG_GLOBAL", "/dev/null")
     .env("GIT_TERMINAL_PROMPT", "0")
-    .env("GIT_LFS_SKIP_SMUDGE", "1")
-    .stdin(Stdio::null())
-    .kill_on_drop(true);
+    .env("GIT_LFS_SKIP_SMUDGE", "1");
     if let Some(d) = dir {
         cmd.current_dir(d);
     }
-    let out = cmd
-        .output()
+    let what = args.first().unwrap_or(&"");
+    let Some(out) = crate::workspace::output_in_own_group_until(cmd, args, cancel.raised())
         .await
-        .map_err(|e| format!("git {}: {e}", args.first().unwrap_or(&"")))?;
+        .map_err(|e| match e {
+            crate::workspace::WsError::Git(text) => text,
+            other => format!("git {what}: {other}"),
+        })?
+    else {
+        return Ok(None);
+    };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let first: String = err.trim().chars().take(200).collect();
-        return Err(format!("git {}: {first}", args.first().unwrap_or(&"")));
+        return Err(format!("git {what}: {first}"));
     }
-    Ok(out.stdout)
+    Ok(Some(out.stdout))
 }
 
 /// Clones `bundle` into `dest` (which must not exist) and checks out `head`, detached.
 pub async fn checkout(bundle: &Path, head: &str, dest: &Path) -> Result<(), String> {
+    match checkout_until(bundle, head, dest, &Cancel::never()).await? {
+        Some(()) => Ok(()),
+        None => Err("the clean checkout was stopped".into()),
+    }
+}
+
+/// [`checkout`] that the run's cancel ends (review of issue 1494): `Ok(None)` when it came first, once the git that ran and every helper it
+/// started are gone ([`git_out_until`]).
+pub(crate) async fn checkout_until(
+    bundle: &Path,
+    head: &str,
+    dest: &Path,
+    cancel: &Cancel,
+) -> Result<Option<()>, String> {
     if !is_head(head) {
         return Err("the delivered head is not a commit id".into());
     }
     let bundle_arg = bundle.display().to_string();
     let dest_arg = dest.display().to_string();
-    git(
-        None,
-        &[
-            "clone",
-            "-q",
-            "--no-checkout",
-            "--no-hardlinks",
-            &bundle_arg,
-            &dest_arg,
-        ],
-    )
-    .await?;
-    git(Some(dest), &["checkout", "-q", "--detach", head]).await?;
-    let now = git(Some(dest), &["rev-parse", "HEAD"]).await?;
+    let clone = [
+        "clone",
+        "-q",
+        "--no-checkout",
+        "--no-hardlinks",
+        &bundle_arg,
+        &dest_arg,
+    ];
+    if git_until(None, &clone, cancel).await?.is_none() {
+        return Ok(None);
+    }
+    let detach = ["checkout", "-q", "--detach", head];
+    if git_until(Some(dest), &detach, cancel).await?.is_none() {
+        return Ok(None);
+    }
+    let Some(now) = git_until(Some(dest), &["rev-parse", "HEAD"], cancel).await? else {
+        return Ok(None);
+    };
     if now != head {
         return Err("the checkout is not at the delivered head".into());
     }
-    Ok(())
+    Ok(Some(()))
 }
 
 /// Issue 590: a fresh repository at `dest` (which must not exist) holding the one commit `head` of the local repository `repo` and its tree,
@@ -314,12 +394,13 @@ pub async fn checkout_commit(repo: &Path, head: &str, dest: &Path) -> Result<(),
     Ok(())
 }
 
-/// Stops every process of the group `pid` leads.
-async fn kill_group_of(pid: u32) {
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{pid}")])
-        .status()
-        .await;
+/// Stops every process of the group `pid` leads. The wait for the `kill` program has the bound of [`Cancel::within`] once the run's cancel
+/// is up (issue 1494); the program goes on past it.
+async fn kill_group_of(pid: u32, cancel: &Cancel) {
+    let group = format!("-{pid}");
+    let mut kill = Command::new("kill");
+    kill.args(["-KILL", "--", &group]);
+    let _ = cancel.within(kill.status()).await;
 }
 
 fn step_env(env: &RunEnv, home: &Path, tmp: &Path) -> BTreeMap<String, String> {
@@ -946,7 +1027,13 @@ fn copy_home_file(env: &RunEnv, home: &Path, dir: &str, file: &str) {
 /// The steps' `HOME` and `TMPDIR`, made once per report and given to the test user. The `HOME` holds the run's agent as its global git
 /// identity, the Maven settings of the engine's home and the package proxy's cargo configuration. `calls` writes the identity file: the host's
 /// calls ([`crate::checked_write::Host`]) in every report; a test answers one of them as the storage was seen to.
-async fn prepare_dirs(calls: &dyn FileCalls, env: &RunEnv, home: &Path, tmp: &Path) {
+async fn prepare_dirs(
+    calls: &dyn FileCalls,
+    env: &RunEnv,
+    home: &Path,
+    tmp: &Path,
+    cancel: &Cancel,
+) {
     if home.exists() {
         return;
     }
@@ -969,7 +1056,14 @@ async fn prepare_dirs(calls: &dyn FileCalls, env: &RunEnv, home: &Path, tmp: &Pa
         }
     }
     if let Some(owner) = env.run_as {
-        crate::engine::chown_tree(&[home, tmp, &npm_cache], owner).await;
+        // Issue 1494: the cancel ends the change of the owner. No command and no service starts after it, so none meets a folder it cannot
+        // write.
+        for dir in [home, tmp, &npm_cache] {
+            if cancel.is_up() {
+                break;
+            }
+            super::chown_until(dir, owner, cancel).await;
+        }
     }
 }
 
@@ -979,6 +1073,13 @@ async fn prepare_dirs(calls: &dyn FileCalls, env: &RunEnv, home: &Path, tmp: &Pa
 async fn empty_npm_cache(env: &RunEnv) {
     let dir = env.npm_cache();
     let _ = tokio::task::spawn_blocking(move || crate::direct::prune::empty_folder(&dir)).await;
+}
+
+/// [`empty_npm_cache`] after a command, whatever the run's cancel does (review of issue 1494): the removal always starts, and the wait for it
+/// has the bound of [`Cancel::within`] once the cancel came. The removal runs on a blocking thread that starts no process and goes on alone
+/// past the bound.
+async fn empty_npm_cache_until(env: &RunEnv, cancel: &Cancel) {
+    let _ = cancel.within(empty_npm_cache(env)).await;
 }
 
 /// What a step starts once its command is read: the program with its words, and the variables its `NAME=value` prefixes add.
@@ -1066,7 +1167,7 @@ fn limit_words(limit: Duration) -> String {
 /// syntax, a word the shell owns (`exit`, `echo`, `if`), a script with no interpreter line (the shell runs it as a shell script) and a program the
 /// session lacks, so that the shell's own words ("not found", exit 127) reach the NOT RUN reading of a missing program. The shell runs the line
 /// behind [`command::KEEP_FIRST_FAILURE`] (issue 1241): a list joined by `;` or a line break whose earlier command failed ends with that
-/// command's exit code, not with the 0 of its last one; a failure inside a file the line sources is the file's and does not count; `&&`, `||` and pipes give what the shell gives. This holds for every source of a step
+/// command's exit code, not with the 0 of its last one; a failure inside a file the line sources is the file's and does not count; `&&`, `||` and pipes give what the shell gives. A line that ends with its own literal `exit 0` keeps 0, and a kept code that replaces the shell's 0 is named on one line of standard error (issue 1492). This holds for every source of a step
 /// (the file sent with the run, `.ham/test-command` with its `setup:` lines, a row of the log, a check of the goal card) and for [`capture`],
 /// whose helper counts only when it ends with 0. `sh -n` reads the line as written. `Err` is the detail of a command that cannot be read.
 async fn read_command(env: &RunEnv, text: &str, cwd: &Path) -> Result<Launch, String> {
@@ -1162,6 +1263,18 @@ pub fn start_failure_cause(e: &std::io::Error) -> String {
         Some(code) => std::io::Error::from_raw_os_error(code).to_string(),
         None => e.kind().to_string(),
     }
+}
+
+/// The step of a command the run's cancel stopped while it ran, or before it started (issue 1494): not run with [`STOPPED_BY_CANCEL`], no exit
+/// code, no counts, not timed out and no limit.
+fn stopped_by_cancel(step: &PlannedStep, command: &str) -> TestStep {
+    TestStep::not_run(
+        step.role,
+        step.source,
+        command,
+        STOPPED_BY_CANCEL,
+        step.logged,
+    )
 }
 
 /// A step whose process could not be started (issue 1484): marked not run with [`COULD_NOT_START`] and `cause`. It has no exit code, no counts,
@@ -1276,10 +1389,22 @@ pub async fn run_step(
 /// Runs a helper of the report (`ham-services env`, `ham-services stop`) as the steps run, and returns what it printed to standard output, or `None`
 /// when it could not be started, did not end with 0 or did not end in `limit`. Nothing is redacted: the caller reads values that the steps need.
 pub async fn capture(env: &RunEnv, command: &str, cwd: &Path, limit: Duration) -> Option<String> {
+    capture_until(env, command, cwd, limit, &Cancel::never()).await
+}
+
+/// [`capture`] whose wait for the npm cache has a bound once the run's cancel is up ([`empty_npm_cache_until`], issue 1494). The cancel does
+/// not end the helper, which stops the servers after one: it has `limit`.
+pub(crate) async fn capture_until(
+    env: &RunEnv,
+    command: &str,
+    cwd: &Path,
+    limit: Duration,
+    cancel: &Cancel,
+) -> Option<String> {
     let launch = read_command(env, command, cwd).await.ok()?;
     let home = env.work.join("home");
     let tmp = env.step_tmp();
-    prepare_dirs(&Host, env, &home, &tmp).await;
+    prepare_dirs(&Host, env, &home, &tmp, cancel).await;
     let mut vars = step_env(env, &home, &tmp);
     vars.extend(launch.env);
     let spec = LaunchSpec {
@@ -1306,7 +1431,7 @@ pub async fn capture(env: &RunEnv, command: &str, cwd: &Path, limit: Duration) -
         .spawn()
         .ok()?;
     let out = tokio::time::timeout(limit, child.wait_with_output()).await;
-    empty_npm_cache(env).await;
+    empty_npm_cache_until(env, cancel).await;
     let out = out.ok()?.ok()?;
     out.status.success().then(|| {
         String::from_utf8_lossy(&out.stdout)
@@ -1324,8 +1449,43 @@ pub async fn run_step_scanned(
     limit: Duration,
     tail_bytes: usize,
 ) -> (TestStep, Vec<u16>) {
-    let (step, refused, _) = run_step_files(&Host, env, step, cwd, limit, tail_bytes, None).await;
+    let (step, refused, _) = run_step_files(
+        &Host,
+        env,
+        step,
+        cwd,
+        limit,
+        tail_bytes,
+        None,
+        &Cancel::never(),
+    )
+    .await;
     (step, refused)
+}
+
+/// [`run_step_scanned_building`] that the run's cancel also stops (issue 1494): a command that runs when the cancel comes is stopped with its
+/// whole process group by the same steps as a command at its limit, and its result is a step not run with [`STOPPED_BY_CANCEL`], with no exit
+/// code, no counts and not timed out. A command whose result was in when the cancel came keeps it.
+pub(crate) async fn run_step_until(
+    env: &RunEnv,
+    step: &PlannedStep,
+    cwd: &Path,
+    limit: Duration,
+    tail_bytes: usize,
+    build_allowance: Option<Duration>,
+    cancel: &Cancel,
+) -> (TestStep, Vec<u16>, BuildScan) {
+    run_step_files(
+        &Host,
+        env,
+        step,
+        cwd,
+        limit,
+        tail_bytes,
+        build_allowance,
+        cancel,
+    )
+    .await
 }
 
 /// What the scan of a step's whole output stream says about building: whether the command was stopped at its build allowance, and
@@ -1337,6 +1497,8 @@ pub struct BuildScan {
     pub at_allowance: bool,
     /// The whole stream showed build lines and no line of a test that began.
     pub only_building: bool,
+    /// The command's process was started (review of issue 1494: after a cancel the report stops its servers only when a start of one began).
+    pub started: bool,
 }
 
 /// [`run_step_scanned`] for a command that is also stopped once it has run for `build_allowance` while every line it printed so far is build
@@ -1351,7 +1513,17 @@ pub async fn run_step_scanned_building(
     tail_bytes: usize,
     build_allowance: Option<Duration>,
 ) -> (TestStep, Vec<u16>, BuildScan) {
-    run_step_files(&Host, env, step, cwd, limit, tail_bytes, build_allowance).await
+    run_step_files(
+        &Host,
+        env,
+        step,
+        cwd,
+        limit,
+        tail_bytes,
+        build_allowance,
+        &Cancel::never(),
+    )
+    .await
 }
 
 /// [`run_step`] with `calls` writing the files of the steps' home (test hook: a test answers one of the calls as the storage was seen to; every
@@ -1365,14 +1537,24 @@ pub async fn run_step_with_files(
     limit: Duration,
     tail_bytes: usize,
 ) -> TestStep {
-    run_step_files(calls, env, step, cwd, limit, tail_bytes, None)
-        .await
-        .0
+    run_step_files(
+        calls,
+        env,
+        step,
+        cwd,
+        limit,
+        tail_bytes,
+        None,
+        &Cancel::never(),
+    )
+    .await
+    .0
 }
 
 /// How often a running command is looked at for the build allowance of [`run_step_scanned_building`].
 const BUILD_LOOK: Duration = Duration::from_secs(1);
 
+#[allow(clippy::too_many_arguments)]
 async fn run_step_files(
     calls: &dyn FileCalls,
     env: &RunEnv,
@@ -1381,6 +1563,7 @@ async fn run_step_files(
     limit: Duration,
     tail_bytes: usize,
     build_allowance: Option<Duration>,
+    cancel: &Cancel,
 ) -> (TestStep, Vec<u16>, BuildScan) {
     let started = Instant::now();
     let mut result = blank(step);
@@ -1402,8 +1585,16 @@ async fn run_step_files(
             BuildScan::default(),
         );
     }
-    // The command is read before anything is made or started: one that cannot be read is not run.
-    let launch = match read_command(env, &step.command, cwd).await {
+    // The command is read before anything is made or started: one that cannot be read is not run. The shell that reads it goes when
+    // the run's cancel comes first (issue 1494; it is started with `kill_on_drop`).
+    let Some(read) = cancel.or(read_command(env, &step.command, cwd)).await else {
+        return (
+            stopped_by_cancel(step, &result.command),
+            Vec::new(),
+            BuildScan::default(),
+        );
+    };
+    let launch = match read {
         Ok(l) => l,
         Err(detail) => {
             return (
@@ -1415,7 +1606,7 @@ async fn run_step_files(
     };
     let home = env.work.join("home");
     let tmp = env.step_tmp();
-    prepare_dirs(calls, env, &home, &tmp).await;
+    prepare_dirs(calls, env, &home, &tmp, cancel).await;
     let mut vars = step_env(env, &home, &tmp);
     vars.extend(launch.env);
     let spec = LaunchSpec {
@@ -1460,6 +1651,15 @@ async fn run_step_files(
         Some(w) => w.wrap(argv, &spec.path),
         None => argv,
     };
+    // Review of issue 1494: the cancel is looked at once more right before the start, after the shell read the command and the folders were
+    // made: a cancel that came in the meantime starts nothing.
+    if cancel.is_up() {
+        return (
+            stopped_by_cancel(step, &result.command),
+            Vec::new(),
+            BuildScan::default(),
+        );
+    }
     let mut child = match Command::new(&argv[0])
         .args(&argv[1..])
         .env_clear()
@@ -1504,6 +1704,8 @@ async fn run_step_files(
         BUILD_LOOK,
     );
     let mut stopped_building = false;
+    // Issue 1494: the run's cancel stopped the command while it ran (not after its own end).
+    let mut cancelled = false;
     loop {
         let drain_at = drain_until;
         let drain_over = async move {
@@ -1528,20 +1730,36 @@ async fn run_step_files(
             st = child.wait(), if status.is_none() => {
                 status = st.ok();
                 // The command ended: whatever it left running in its group goes with it, and the pipes close.
-                if let Some(p) = pid { kill_group_of(p).await; }
+                if let Some(p) = pid { kill_group_of(p, cancel).await; }
                 drain_until.get_or_insert(tokio::time::Instant::now() + DRAIN);
             }
             () = &mut sleep, if !timed_out && status.is_none() => {
                 timed_out = true;
-                if let Some(p) = pid { kill_group_of(p).await; }
+                if let Some(p) = pid { kill_group_of(p, cancel).await; }
                 let _ = child.start_kill();
                 drain_until.get_or_insert(tokio::time::Instant::now() + DRAIN);
+            }
+            // Issue 1494: the user's cancel stops the command by the same steps as its limit: the group, the child, the drain, the reap. Review
+            // of issue 1494: a command that has ended already, whose end the loop has not seen yet, keeps its exit code: the end is asked for
+            // first, and only a command that still runs is stopped.
+            () = cancel.raised(), if !timed_out && status.is_none() => {
+                if let Ok(Some(st)) = child.try_wait() {
+                    status = Some(st);
+                    if let Some(p) = pid { kill_group_of(p, cancel).await; }
+                    drain_until.get_or_insert(tokio::time::Instant::now() + DRAIN);
+                } else {
+                    timed_out = true;
+                    cancelled = true;
+                    if let Some(p) = pid { kill_group_of(p, cancel).await; }
+                    let _ = child.start_kill();
+                    drain_until.get_or_insert(tokio::time::Instant::now() + DRAIN);
+                }
             }
             _ = look.tick(), if build_allowance.is_some() && !timed_out && status.is_none() => {
                 if scan.only_building() {
                     timed_out = true;
                     stopped_building = true;
-                    if let Some(p) = pid { kill_group_of(p).await; }
+                    if let Some(p) = pid { kill_group_of(p, cancel).await; }
                     let _ = child.start_kill();
                     drain_until.get_or_insert(tokio::time::Instant::now() + DRAIN);
                 }
@@ -1562,6 +1780,19 @@ async fn run_step_files(
     if let Some(w) = &watch {
         w.ended(pid);
     }
+    if cancelled {
+        // The command was stopped, not finished: nothing of it reads as a result. The room of the volume is not measured. The npm cache is
+        // emptied as after any command, since nothing removes the report's work folder, with a bounded wait ([`empty_npm_cache_until`]).
+        empty_npm_cache_until(env, cancel).await;
+        return (
+            stopped_by_cancel(step, &result.command),
+            Vec::new(),
+            BuildScan {
+                started: true,
+                ..BuildScan::default()
+            },
+        );
+    }
     result.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     result.timed_out = timed_out;
     if !timed_out {
@@ -1573,12 +1804,15 @@ async fn run_step_files(
     let only_building = scan.only_building();
     let scanned = scan.finish(&step.command);
     // Issue 1346: a command that may have run out of disk has the room measured before its npm cache is emptied, so the line names what filled it.
+    // Issue 1494: a cancel ends the wait for the measure of the room (a blocking thread that starts no process); the command's result stands,
+    // without the room's line. Review of issue 1494: the npm cache of a command that finished is emptied whenever the cancel comes, with the
+    // bounded wait of a command the cancel stopped ([`empty_npm_cache_until`]).
     let room = if scanned.out_of_disk.is_some() {
-        Some(measure_room(env, cwd).await)
+        cancel.or(measure_room(env, cwd)).await
     } else {
         None
     };
-    empty_npm_cache(env).await;
+    empty_npm_cache_until(env, cancel).await;
     // Review of issue 1484: the launcher of a stage (setpriv, agentd sandbox-exec) started, and the program it could not start failed inside it.
     // Its own code and line, for exactly this program and in an output that was not cut, make the step one that was never started.
     if !timed_out
@@ -1674,6 +1908,7 @@ async fn run_step_files(
         BuildScan {
             at_allowance: stopped_building,
             only_building,
+            started: true,
         },
     )
 }

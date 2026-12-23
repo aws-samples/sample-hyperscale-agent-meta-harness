@@ -1,8 +1,8 @@
-//! Provider data sharing in the AWS account: the pure part of the switch. Before a run on a model that needs provider data sharing, `ham` reads
+//! AWS data review in the AWS account: the pure part of the switch. Before a run on a model that needs AWS data review, `ham` reads
 //! the Bedrock data retention mode of the stage's account in the stage's Region with the user's own credentials, and decides what to do (`plan`): leave a
-//! mode that already lets the model run (`provider_data_share`, `aws_review`), switch `default` or `inherit` to `provider_data_share`, and change nothing
+//! mode that already lets the model run (`provider_data_share`, `aws_review`), switch `default` or `inherit` to `aws_review`, and change nothing
 //! it cannot read, does not know, or that belongs to another account than the credentials. After the switch the answer and a fresh read decide whether
-//! the run may start (`settle`). The texts name the model, what sharing means, the account and the Region.
+//! the run may start (`settle`). The texts name the model, what the review means, the account and the Region.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::sharing::{
@@ -42,7 +42,7 @@ fn b814_the_two_modes_measured_working_let_the_model_run_and_no_other_does() {
     for m in ["default", "inherit", "none", "", "PROVIDER_DATA_SHARE"] {
         assert!(!mode_runs(m), "{m:?}");
     }
-    assert_eq!(SWITCH_TO, "provider_data_share");
+    assert_eq!(SWITCH_TO, "aws_review");
 }
 
 #[test]
@@ -159,12 +159,12 @@ fn b814_the_question_names_the_model_what_sharing_means_the_account_the_region_a
     for want in [
         NAME,
         ID,
-        "provider data sharing",
-        "model's provider",
+        "AWS data review",
+        "not sent to the provider",
         "30 days",
         ACCOUNT,
         REGION,
-        "from default to provider_data_share",
+        "from default to aws_review",
         "every Bedrock call",
         "stays after the run",
     ] {
@@ -195,20 +195,13 @@ fn b814_the_switched_line_names_the_account_the_region_the_modes_the_agreement_a
         (Agreement::Setting, "run.provider_sharing is on"),
         (Agreement::ThisRun, "you agreed for this run"),
     ] {
-        let line = switched_line(
-            NAME,
-            ACCOUNT,
-            REGION,
-            "default",
-            "provider_data_share",
-            agreement,
-        );
+        let line = switched_line(NAME, ACCOUNT, REGION, "default", "aws_review", agreement);
         for want in [
             NAME,
             ACCOUNT,
             REGION,
             "from default",
-            "provider_data_share",
+            "aws_review",
             words,
             "stays after the run",
             &owner_command(REGION, "default"),
@@ -250,22 +243,22 @@ fn switching() -> Switching<'static> {
 fn b814_a_switch_whose_read_back_lets_the_model_run_is_settled() {
     let put = Put::from_answer(
         200,
-        br#"{"mode":"provider_data_share","updatedAt":"2026-11-10T16:00:00Z"}"#,
+        br#"{"mode":"aws_review","updatedAt":"2026-11-10T16:00:00Z"}"#,
     );
     assert_eq!(
-        settle(&put, &mode("provider_data_share"), &switching()),
-        Ok("provider_data_share".to_string())
+        settle(&put, &mode("aws_review"), &switching()),
+        Ok("aws_review".to_string())
     );
     // A read back that is denied leaves the answer of the switch itself.
     assert_eq!(
         settle(&put, &Read::Denied, &switching()),
-        Ok("provider_data_share".to_string())
+        Ok("aws_review".to_string())
     );
 }
 
 #[test]
 fn b814_a_read_back_that_does_not_let_the_model_run_stops_the_run() {
-    let put = Put::from_answer(200, br#"{"mode":"provider_data_share"}"#);
+    let put = Put::from_answer(200, br#"{"mode":"aws_review"}"#);
     let why = settle(&put, &mode("default"), &switching()).unwrap_err();
     assert!(
         why.contains("reads default") && why.contains("No run was started"),
@@ -311,8 +304,8 @@ fn b814_a_switch_that_did_not_answer_is_settled_by_the_read_back() {
         let put = Put::from_answer(status, b"{}");
         assert!(matches!(put, Put::Unsure(_)), "{status}");
         assert_eq!(
-            settle(&put, &mode("provider_data_share"), &switching()),
-            Ok("provider_data_share".to_string())
+            settle(&put, &mode("aws_review"), &switching()),
+            Ok("aws_review".to_string())
         );
         let why = settle(&put, &mode("default"), &switching()).unwrap_err();
         assert!(why.contains("No run was started"), "{why}");

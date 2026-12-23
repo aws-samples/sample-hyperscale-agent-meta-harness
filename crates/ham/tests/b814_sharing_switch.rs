@@ -1,5 +1,5 @@
-//! Provider data sharing in the AWS account: a run on a model that needs provider data sharing turns sharing on in the stage's account
-//! when the user agrees. In the terminal app, a pick of such a model with the setting off asks first: the question names the model, what sharing
+//! AWS data review in the AWS account: a run on a model that needs AWS data review switches the stage's account to `aws_review`
+//! when the user agrees. In the terminal app, a pick of such a model with the setting off asks first: the question names the model, what the review
 //! means and the account and Region it changes, and only `y` starts the run, with the mode switched and read back. `run.provider_sharing` on in
 //! `config.toml` is the user's agreement: the switch runs without a question and the run screen says so in one line. A denied switch or a switch
 //! whose read back does not let the model run stops the start before `POST /v1/direct/runs`, with one plain message; so does `n`.
@@ -242,12 +242,7 @@ fn marker(case: &str, s: &Stage) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b814_a_pick_with_the_setting_off_asks_and_names_the_model_the_meaning_the_account_and_the_region()
  {
-    let s = Stage::new(
-        "b814-ask",
-        vec![mode("default")],
-        mode("provider_data_share"),
-    )
-    .await;
+    let s = Stage::new("b814-ask", vec![mode("default")], mode("aws_review")).await;
     let msg = s.submit(&args(FABLE, &[])).await;
     marker("ask", &s);
     let Msg::SharingAsk(ask) = msg else {
@@ -256,11 +251,11 @@ async fn b814_a_pick_with_the_setting_off_asks_and_names_the_model_the_meaning_t
     for want in [
         "Claude Fable 5.2",
         FABLE,
-        "model's provider",
+        "not sent to the provider",
         "30 days",
         account(),
         support::REGION,
-        "from default to provider_data_share",
+        "from default to aws_review",
     ] {
         assert!(
             ask.question.contains(want),
@@ -279,17 +274,12 @@ async fn b814_a_pick_with_the_setting_off_asks_and_names_the_model_the_meaning_t
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b814_an_explicit_off_is_refused_as_before_and_asks_nothing() {
-    let s = Stage::new(
-        "b814-off",
-        vec![mode("default")],
-        mode("provider_data_share"),
-    )
-    .await;
+    let s = Stage::new("b814-off", vec![mode("default")], mode("aws_review")).await;
     let msg = s.submit(&args(FABLE, &["--provider-sharing", "off"])).await;
     let Msg::Started(Err(e)) = msg else {
         panic!("--provider-sharing off is the user's refusal: {msg:?}")
     };
-    assert!(e.contains("needs provider data sharing"), "{e}");
+    assert!(e.contains("needs AWS data review"), "{e}");
     assert_eq!((s.gets(), s.puts().len(), s.starts().len()), (0, 0, 0));
 }
 
@@ -299,8 +289,8 @@ async fn b814_an_explicit_off_is_refused_as_before_and_asks_nothing() {
 async fn b814_the_answer_y_switches_the_mode_reads_it_back_and_starts_with_one_line() {
     let s = Stage::new(
         "b814-yes",
-        vec![mode("default"), mode("provider_data_share")],
-        mode("provider_data_share"),
+        vec![mode("default"), mode("aws_review")],
+        mode("aws_review"),
     )
     .await;
     let msg = s.submit(&agreed(FABLE)).await;
@@ -309,13 +299,13 @@ async fn b814_the_answer_y_switches_the_mode_reads_it_back_and_starts_with_one_l
         panic!("an agreed switch starts the run and says so: {msg:?}")
     };
     assert!(!response.run_id.is_empty());
-    assert_eq!(s.puts(), vec!["provider_data_share".to_string()]);
+    assert_eq!(s.puts(), vec!["aws_review".to_string()]);
     assert_eq!(s.gets(), 2, "one read before the switch and one read back");
     for want in [
         account(),
         support::REGION,
         "from default",
-        "provider_data_share",
+        "aws_review",
         "you agreed for this run",
         "Claude Fable 5.2",
     ] {
@@ -332,8 +322,8 @@ async fn b814_the_answer_y_switches_the_mode_reads_it_back_and_starts_with_one_l
 async fn b814_the_setting_on_in_the_config_switches_without_a_question_and_says_so_in_one_line() {
     let s = Stage::new(
         "b814-config",
-        vec![mode("inherit"), mode("provider_data_share")],
-        mode("provider_data_share"),
+        vec![mode("inherit"), mode("aws_review")],
+        mode("aws_review"),
     )
     .await;
     s.sharing_on();
@@ -345,7 +335,7 @@ async fn b814_the_setting_on_in_the_config_switches_without_a_question_and_says_
     assert!(note.contains("run.provider_sharing is on"), "{note}");
     assert!(note.contains("from inherit"), "{note}");
     assert!(!note.contains('\n'), "{note}");
-    assert_eq!(s.puts(), vec!["provider_data_share".to_string()]);
+    assert_eq!(s.puts(), vec!["aws_review".to_string()]);
     assert_eq!(s.starts().len(), 1);
 }
 
@@ -362,12 +352,7 @@ async fn b814_a_mode_that_already_lets_the_model_run_is_not_touched() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b814_a_model_that_needs_nothing_reads_no_mode() {
-    let s = Stage::new(
-        "b814-sonnet",
-        vec![mode("default")],
-        mode("provider_data_share"),
-    )
-    .await;
+    let s = Stage::new("b814-sonnet", vec![mode("default")], mode("aws_review")).await;
     s.sharing_on();
     let msg = s.submit(&args(SONNET, &[])).await;
     assert!(matches!(msg, Msg::Started(Ok(_))), "{msg:?}");
@@ -381,7 +366,7 @@ async fn b814_a_read_that_is_denied_changes_nothing_and_the_run_goes_as_before_w
     let s = Stage::new(
         "b814-readdenied",
         vec![answer(403, "{}")],
-        mode("provider_data_share"),
+        mode("aws_review"),
     )
     .await;
     let msg = s.submit(&agreed(FABLE)).await;
@@ -403,7 +388,7 @@ async fn b814_credentials_of_another_account_switch_nothing() {
     let s = Stage::with_whoami(
         "b814-other",
         vec![mode("default")],
-        mode("provider_data_share"),
+        mode("aws_review"),
         Some(whoami),
     )
     .await;
@@ -448,12 +433,7 @@ async fn b814_a_denied_switch_stops_the_start_before_any_model_call() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b814_a_switch_whose_read_back_does_not_let_the_model_run_stops_the_start() {
-    let s = Stage::new(
-        "b814-stale",
-        vec![mode("default")],
-        mode("provider_data_share"),
-    )
-    .await;
+    let s = Stage::new("b814-stale", vec![mode("default")], mode("aws_review")).await;
     let msg = s.submit(&agreed(FABLE)).await;
     let Msg::Started(Err(e)) = msg else {
         panic!("{msg:?}")
@@ -489,6 +469,7 @@ async fn b814_the_follow_up_stops_on_a_denied_switch_as_well() {
             text: "now the docs".into(),
             head: None,
             engine: None,
+            model: None,
             stage_models: Default::default(),
             start_inputs: None,
         },
@@ -500,6 +481,206 @@ async fn b814_the_follow_up_stops_on_a_denied_switch_as_well() {
     };
     assert!(e.contains("bedrock:PutAccountDataRetention"), "{e}");
     assert!(s.starts().is_empty());
+}
+
+// ---- a denied switch for a model that was only the default (issue 1490) ---------------------------------------------------------------------
+
+const OPUS_56: &str = "us.anthropic.claude-opus-5-6";
+
+/// Both ways out of a default model whose switch was denied, and that it was only the default.
+fn assert_ways_out(e: &str) {
+    for want in [
+        "Claude Opus 5.6 was only the default",
+        "--model opus",
+        "ham config set default_model opus",
+        "Claude Opus 5.5",
+        "bedrock:PutAccountDataRetention",
+        "No run was started",
+    ] {
+        assert!(e.contains(want), "{want:?} missing: {e}");
+    }
+    assert!(!e.contains('\n'), "one plain message: {e}");
+}
+
+/// The stage's list as this build serves it: Claude Opus 5.6 is the default of a run that agrees.
+fn stage_models() -> ham_core::models::StageModels {
+    ham_core::models::StageModels::of_list(&control_api::direct_models::stage_list_of(
+        None, None, None,
+    ))
+}
+
+async fn denied(label: &str) -> Stage {
+    let s = Stage::new(label, vec![mode("default")], answer(403, "{}")).await;
+    s.sharing_on();
+    s
+}
+
+/// A start whose settings chose the model: the follow-up of a run with no model on record. The same with the model named says none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1490d_a_denied_switch_for_a_default_model_names_both_ways_out() {
+    for (model, only_default) in [(None, true), (Some(OPUS_56.to_string()), false)] {
+        let s = denied("i1490d-denied").await;
+        let rules = s.home.config.join("ham/rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(rules.join("10-tdd.md"), "Write the test first.\n").unwrap();
+        let done = perform_with_env(
+            &s.api,
+            Job::StartFollowUp {
+                run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
+                text: "now the docs".into(),
+                head: None,
+                engine: None,
+                model,
+                stage_models: stage_models(),
+                start_inputs: None,
+            },
+            &s.env(),
+        )
+        .await;
+        let Done::FollowUpStarted { result: Err(e), .. } = done else {
+            panic!("{done:?}")
+        };
+        if only_default {
+            assert_ways_out(&e);
+        } else {
+            assert!(e.contains("bedrock:PutAccountDataRetention"), "{e}");
+            assert!(!e.contains("only the default"), "{e}");
+        }
+        assert_eq!(s.puts().len(), 1);
+        assert!(s.starts().is_empty());
+    }
+}
+
+/// `ham review` takes no `--model`: its way out for one call is the variable, which it reads as every start does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1490d_a_denied_switch_of_a_review_names_the_variable_and_no_option_it_refuses() {
+    use harness_protocol::store::s3;
+    let s = denied("i1490d-review").await;
+    let request = serde_json::from_value(serde_json::json!({
+        "prompt": "Add div", "target": {"mode": "s3-only"}, "model": SONNET
+    }))
+    .unwrap();
+    let run = s
+        .api
+        .start_direct_run(&request, "i1490d-reviewed")
+        .await
+        .unwrap()
+        .run_id;
+    let (base, head) = ("1".repeat(40), "2".repeat(40));
+    let mem = &s.fake.mem;
+    mem.finish_run(&run);
+    let mut bundle =
+        format!("# v2 git bundle\n{head} refs/heads/harness/{run}\n\nPACK").into_bytes();
+    bundle.extend(std::iter::repeat_n(7u8, 2000));
+    mem.put_object(&s3::verified_bundle_key(&run), bundle);
+    mem.put_object(
+        &ham_core::head::changes_key(&run),
+        serde_json::json!({
+            "schemaVersion": 1, "runId": run, "headSha": head, "base": {"kind": "commit", "sha": base},
+            "total": 1, "omitted": 0, "files": [{"path": "src/calc.py", "status": "M"}]
+        })
+        .to_string()
+        .into_bytes(),
+    );
+    let before = s.starts().len();
+    let cfg = ham_core::config::parse_config("[run]\nprovider_sharing = true\n").unwrap();
+    let resolved = ham_core::request::resolve_run_settings_with_stage_models(
+        &cfg,
+        &|_: &str| None,
+        &ham::review_group::start_args(&run),
+        false,
+        &stage_models(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(resolved.model.id, OPUS_56);
+    let out = ham::output::Output::capture();
+    let spec = ham::review_group::read_spec(None).unwrap();
+    let inputs = ham_core::request::DirectInputs::default();
+    let code = ham::review_group::start(&s.api, &run, &spec, false, &out, async {
+        Ok((resolved, inputs))
+    })
+    .await;
+    let said = out.finish(code).stderr_text();
+    assert_ne!(code, 0, "{said}");
+    for want in [
+        "Claude Opus 5.6 was only the default",
+        "HAMH_MODEL=opus for this run",
+        "ham config set default_model opus",
+    ] {
+        assert!(said.contains(want), "{want:?} missing: {said}");
+    }
+    assert!(
+        !said.contains("--model"),
+        "ham review refuses --model: {said}"
+    );
+    assert_eq!(s.starts().len(), before, "nothing was started");
+}
+
+/// The New run form names its model on every start, and it knows whether that was the default: the refusal then names both ways out, where the
+/// form shows them, also at 80x24, whose message has two rows. A row picked by hand is no default, and another failure of the start says nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1490d_the_form_names_both_ways_out_when_its_default_model_is_denied() {
+    for by_hand in [false, true] {
+        let s = denied("i1490d-form").await;
+        let mut app = App::new_direct(
+            "n".into(),
+            Some("cc:hamh-e2e-python-calc".into()),
+            DirectSettings {
+                no_rules: true,
+                ..DirectSettings::default()
+            },
+        );
+        app.set_review_choice(true, Vec::new());
+        app.set_stage_models(stage_models());
+        press(&mut app, KeyCode::Char('n'));
+        for c in "build x".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        if by_hand {
+            for _ in 0..5 {
+                press(&mut app, KeyCode::Tab);
+            }
+            press(&mut app, KeyCode::End);
+        }
+        assert_eq!(
+            app.chosen_model(),
+            Some(OPUS_56),
+            "{}",
+            screen_text(&app, 120, 40)
+        );
+        let submit = |app: &mut App| {
+            app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        };
+        let mut answer = None;
+        for effect in submit(&mut app) {
+            answer = ham::tui::perform_with_env(&s.api, &s.home.downloads, effect, &s.env()).await;
+        }
+        app.update(answer.expect("the start answered"));
+        let small = flat(&screen_text(&app, 80, 24));
+        let wide = flat(&screen_text(&app, 200, 60));
+        for want in [
+            "Claude Opus 5.6 was only the default",
+            "--model opus",
+            "ham config set default_model opus",
+        ] {
+            assert_eq!(small.contains(want), !by_hand, "{want:?}: {small}");
+        }
+        assert!(
+            wide.contains("ham may not switch the Bedrock data retention mode"),
+            "{wide}"
+        );
+        assert_eq!(s.puts().len(), 1, "{wide}");
+        assert!(s.starts().is_empty());
+        // A start that failed for another reason keeps its words.
+        assert_eq!(submit(&mut app).len(), 1);
+        app.update(Msg::Started(Err("HTTP 503: the stage is busy".into())));
+        let text = flat(&screen_text(&app, 200, 60));
+        assert!(
+            text.contains("the stage is busy") && !text.contains("only the default"),
+            "{text}"
+        );
+    }
 }
 
 // ---- the screen ---------------------------------------------------------------------------------------------------------------------------
@@ -533,7 +714,7 @@ fn composer() -> App {
     app
 }
 
-const QUESTION: &str = "Claude Fable 5.2 (global.anthropic.claude-fable-5-2) needs provider data sharing: the prompts and answers of this run go to the model's provider. ham switches account 111122223333 in us-east-1 from default to provider_data_share.";
+const QUESTION: &str = "Claude Fable 5.2 (global.anthropic.claude-fable-5-2) needs AWS data review: AWS keeps the prompts and answers of this run inside AWS for up to 30 days and may review them; they are not sent to the provider. ham switches account 111122223333 in us-east-1 from default to aws_review.";
 
 fn asked(app: &mut App) {
     app.update(Msg::SharingAsk(Box::new(SharingAsk {
@@ -581,13 +762,7 @@ fn b814_the_question_is_drawn_with_its_keys_at_80x24_and_120x40() {
         let mut app = composer();
         asked(&mut app);
         let text = flat(&screen_text(&app, w, h));
-        for want in [
-            "111122223333",
-            "us-east-1",
-            "provider_data_share",
-            "y ",
-            "Esc",
-        ] {
+        for want in ["111122223333", "us-east-1", "aws_review", "y ", "Esc"] {
             assert!(text.contains(want), "{w}x{h}: {want:?} missing: {text}");
         }
     }
@@ -699,7 +874,7 @@ fn b814_the_whole_switch_line_stays_on_the_run_screen_as_a_card() {
         "111122223333",
         "us-east-1",
         "inherit",
-        "provider_data_share",
+        "aws_review",
         ham_core::sharing::Agreement::ThisRun,
     );
     for (w, h) in [(160, 40), (80, 24)] {
@@ -720,7 +895,7 @@ fn b814_the_whole_switch_line_stays_on_the_run_screen_as_a_card() {
     }
 }
 
-/// A follow-up that started with a line of provider data sharing keeps the line as a card of the new run, whose screen opens; the run it
+/// A follow-up that started with a line of AWS data review keeps the line as a card of the new run, whose screen opens; the run it
 /// followed shows no such card.
 #[test]
 fn b814_a_follow_up_that_started_keeps_its_line_as_a_card_of_the_new_run() {
@@ -729,7 +904,7 @@ fn b814_a_follow_up_that_started_keeps_its_line_as_a_card_of_the_new_run() {
         "111122223333",
         "us-east-1",
         "default",
-        "provider_data_share",
+        "aws_review",
         ham_core::sharing::Agreement::Setting,
     );
     let mut app = composer();
@@ -741,7 +916,7 @@ fn b814_a_follow_up_that_started_keeps_its_line_as_a_card_of_the_new_run() {
     })));
     assert_eq!(app.screen(), Screen::Dashboard);
     let before = flat(&screen_text(&app, 160, 40));
-    assert!(!before.contains("provider data sharing"), "{before}");
+    assert!(!before.contains("AWS data review"), "{before}");
     app.update(Msg::Ext(Done::FollowUpNoted {
         run_id: "01M4ZHFBV5SDX7J92E6YRH4QTW".into(),
         result: Ok("01M4ZHFBV5SDX7J92E6YRH4QTX".into()),
@@ -811,13 +986,8 @@ async fn fix515_y_to_a_question_that_said_nothing_changes_switches_nothing_and_a
     let failed: Answer = Some(Err(TransportError::Network("timed out".into())));
     let s = Stage::new(
         "fix515-ask-failed",
-        vec![
-            failed,
-            mode("inherit"),
-            mode("inherit"),
-            mode("provider_data_share"),
-        ],
-        mode("provider_data_share"),
+        vec![failed, mode("inherit"), mode("inherit"), mode("aws_review")],
+        mode("aws_review"),
     )
     .await;
     let (mut app, ask) = asked_live(&s).await;
@@ -850,7 +1020,7 @@ async fn fix515_y_to_a_question_that_said_nothing_changes_switches_nothing_and_a
         "ham changed nothing and started nothing",
         account(),
         support::REGION,
-        "from inherit to provider_data_share",
+        "from inherit to aws_review",
     ] {
         assert!(
             again.question.contains(want),
@@ -859,16 +1029,14 @@ async fn fix515_y_to_a_question_that_said_nothing_changes_switches_nothing_and_a
         );
     }
     app.update(Msg::SharingAsk(again));
-    let text = flat(&screen_text(&app, 120, 40));
-    assert!(
-        text.contains("from inherit to provider_data_share"),
-        "{text}"
-    );
+    // The side border of the box taken out: the longer question of issue 1495 wraps this phrase across two rows of the box.
+    let text = flat(&screen_text(&app, 120, 40).replace('│', " "));
+    assert!(text.contains("from inherit to aws_review"), "{text}");
     let msg = press_and_run(&s, &mut app, KeyCode::Char('y')).await;
     let Some(Msg::StartedWith { note, .. }) = msg else {
         panic!("the second y agrees to the switch on screen: {msg:?}")
     };
-    assert_eq!(s.puts(), vec!["provider_data_share".to_string()]);
+    assert_eq!(s.puts(), vec!["aws_review".to_string()]);
     assert_eq!(s.starts().len(), 1);
     assert!(
         note.contains("from inherit") && note.contains("you agreed for this run"),
@@ -883,12 +1051,12 @@ async fn fix515_y_does_not_switch_from_another_mode_than_the_question_named() {
     let s = Stage::new(
         "fix515-ask-mode",
         vec![mode("default"), mode("inherit")],
-        mode("provider_data_share"),
+        mode("aws_review"),
     )
     .await;
     let (mut app, ask) = asked_live(&s).await;
     assert!(
-        ask.question.contains("from default to provider_data_share"),
+        ask.question.contains("from default to aws_review"),
         "{}",
         ask.question
     );
@@ -899,9 +1067,7 @@ async fn fix515_y_does_not_switch_from_another_mode_than_the_question_named() {
         panic!("ham asks again with the new facts: {msg:?}")
     };
     assert!(
-        again
-            .question
-            .contains("from inherit to provider_data_share"),
+        again.question.contains("from inherit to aws_review"),
         "{}",
         again.question
     );
@@ -916,7 +1082,7 @@ async fn fix515_y_does_not_start_when_the_read_that_succeeded_now_fails() {
     let s = Stage::new(
         "fix515-ask-fails",
         vec![mode("default"), failed],
-        mode("provider_data_share"),
+        mode("aws_review"),
     )
     .await;
     let (mut app, _) = asked_live(&s).await;
@@ -946,12 +1112,8 @@ async fn fix515_y_does_not_start_when_the_read_that_succeeded_now_fails() {
 async fn fix515_y_to_a_question_whose_facts_still_hold_switches_and_starts() {
     let s = Stage::new(
         "fix515-ask-same",
-        vec![
-            mode("default"),
-            mode("default"),
-            mode("provider_data_share"),
-        ],
-        mode("provider_data_share"),
+        vec![mode("default"), mode("default"), mode("aws_review")],
+        mode("aws_review"),
     )
     .await;
     let (mut app, _) = asked_live(&s).await;
@@ -959,7 +1121,7 @@ async fn fix515_y_to_a_question_whose_facts_still_hold_switches_and_starts() {
     let Some(Msg::StartedWith { note, .. }) = msg else {
         panic!("the facts hold, so y switches and starts: {msg:?}")
     };
-    assert_eq!(s.puts(), vec!["provider_data_share".to_string()]);
+    assert_eq!(s.puts(), vec!["aws_review".to_string()]);
     assert_eq!(s.starts().len(), 1);
     assert!(note.contains("from default"), "{note}");
 }
@@ -972,18 +1134,15 @@ async fn fix515_the_answer_of_the_switch_confirms_the_mode_when_the_read_back_gi
     let s = Stage::new(
         "fix515-noreadback",
         vec![mode("default"), None],
-        mode("provider_data_share"),
+        mode("aws_review"),
     )
     .await;
     let msg = s.submit(&agreed(FABLE)).await;
     let Msg::StartedWith { note, .. } = msg else {
         panic!("{msg:?}")
     };
-    assert!(
-        note.contains("from default to provider_data_share"),
-        "{note}"
-    );
-    assert_eq!(s.puts(), vec!["provider_data_share".to_string()]);
+    assert!(note.contains("from default to aws_review"), "{note}");
+    assert_eq!(s.puts(), vec!["aws_review".to_string()]);
     assert_eq!(s.starts().len(), 1);
 }
 
@@ -993,7 +1152,7 @@ async fn fix515_a_caller_that_cannot_be_told_leaves_the_account_alone() {
     let s = Stage::with_whoami(
         "fix515-whoami",
         vec![mode("default")],
-        mode("provider_data_share"),
+        mode("aws_review"),
         Some("no answer a client can read".into()),
     )
     .await;
@@ -1016,7 +1175,7 @@ async fn fix515_a_switch_that_does_not_answer_is_decided_by_the_read_back() {
     let lost: Answer = Some(Err(TransportError::Timeout("PUT /data-retention".into())));
     let s = Stage::new(
         "fix515-lost-ok",
-        vec![mode("default"), mode("provider_data_share")],
+        vec![mode("default"), mode("aws_review")],
         lost.clone(),
     )
     .await;
@@ -1058,8 +1217,8 @@ async fn fix515_a_backend_that_cannot_switch_the_mode_stops_the_start() {
 async fn fix515_a_start_that_fails_after_the_switch_says_the_switch_first() {
     let s = Stage::new(
         "fix515-startfails",
-        vec![mode("default"), mode("provider_data_share")],
-        mode("provider_data_share"),
+        vec![mode("default"), mode("aws_review")],
+        mode("aws_review"),
     )
     .await;
     *s.plane.refuse_start.lock().unwrap() = Some("the stage takes no run now".into());
@@ -1072,7 +1231,7 @@ async fn fix515_a_start_that_fails_after_the_switch_says_the_switch_first() {
         "{e}"
     );
     assert!(e.contains("the stage takes no run now"), "{e}");
-    assert_eq!(s.puts(), vec!["provider_data_share".to_string()]);
+    assert_eq!(s.puts(), vec!["aws_review".to_string()]);
 }
 
 /// A stage with no AWS account behind it (a stand-in): the question says that ham cannot check the mode and changes nothing, and `y` starts the
@@ -1098,8 +1257,8 @@ async fn fix515_on_a_stage_with_no_account_y_starts_the_run_without_a_line() {
 async fn fix515_the_start_as_a_result_carries_the_run_or_the_refusal() {
     let s = Stage::new(
         "fix515-result",
-        vec![mode("default"), mode("provider_data_share")],
-        mode("provider_data_share"),
+        vec![mode("default"), mode("aws_review")],
+        mode("aws_review"),
     )
     .await;
     let started =
@@ -1107,13 +1266,13 @@ async fn fix515_the_start_as_a_result_carries_the_run_or_the_refusal() {
             .await
             .unwrap();
     assert!(!started.run_id.is_empty());
-    assert_eq!(s.puts(), vec!["provider_data_share".to_string()]);
+    assert_eq!(s.puts(), vec!["aws_review".to_string()]);
     let refused =
         ham::tui::submit_direct_with_env(&s.api, &args(FABLE, &[]), "fix515-result-2", &s.env())
             .await
             .unwrap_err();
     assert!(
-        refused.contains("needs provider data sharing, and the setting is off"),
+        refused.contains("needs AWS data review, and the setting is off"),
         "{refused}"
     );
     assert_eq!(s.starts().len(), 1, "the refused start sent nothing");
@@ -1125,7 +1284,7 @@ async fn fix515_a_config_that_cannot_be_read_stops_the_start_before_any_read() {
     let s = Stage::new(
         "fix515-badconfig",
         vec![mode("default")],
-        mode("provider_data_share"),
+        mode("aws_review"),
     )
     .await;
     std::fs::write(
@@ -1149,7 +1308,7 @@ fn fix515_a_follow_up_that_failed_after_the_switch_shows_the_switch_first() {
         "111122223333",
         "us-east-1",
         "default",
-        "provider_data_share",
+        "aws_review",
         ham_core::sharing::Agreement::Setting,
     );
     let mut app = composer();
@@ -1183,7 +1342,7 @@ fn fix515_a_retry_and_a_resume_that_switched_keep_the_line_as_a_card_of_the_new_
         "111122223333",
         "us-east-1",
         "inherit",
-        "provider_data_share",
+        "aws_review",
         ham_core::sharing::Agreement::Setting,
     );
     const BLOCKED: &str = "01M4ZHFBV5SDX7J92E6YRH4QTW";
@@ -1245,12 +1404,7 @@ async fn fix515_a_stand_in_stage_on_this_machine_is_never_read_or_switched() {
     )
     .unwrap();
     assert!(plane.data_retention(None).await.is_none());
-    assert!(
-        plane
-            .put_data_retention(None, "provider_data_share")
-            .await
-            .is_none()
-    );
+    assert!(plane.put_data_retention(None, "aws_review").await.is_none());
     let api = Api::new(Arc::new(plane));
     let (config, root) = (h.config.display().to_string(), h.root.display().to_string());
     let env = move |k: &str| match k {
@@ -1288,12 +1442,8 @@ async fn b1039_run(s: &Stage, effects: Vec<Effect>) -> Option<Msg> {
 async fn b1039_stage(label: &str) -> Stage {
     Stage::new(
         label,
-        vec![
-            mode("default"),
-            mode("default"),
-            mode("provider_data_share"),
-        ],
-        mode("provider_data_share"),
+        vec![mode("default"), mode("default"), mode("aws_review")],
+        mode("aws_review"),
     )
     .await
 }
@@ -1356,7 +1506,7 @@ async fn b1039_a_single_y_switches_and_starts_when_the_burst_window_has_passed()
     let Some(Msg::StartedWith { note, .. }) = msg else {
         panic!("a y typed alone switches and starts: {msg:?}")
     };
-    assert_eq!(s.puts(), vec!["provider_data_share".to_string()]);
+    assert_eq!(s.puts(), vec!["aws_review".to_string()]);
     assert_eq!(s.starts().len(), 1);
     assert!(note.contains("from default"), "{note}");
 }

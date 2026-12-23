@@ -1,4 +1,4 @@
-//! Provider data sharing as a client setting: the key run.provider_sharing of [run] in config.toml and the flag --provider-sharing on|off of a
+//! The agreement to AWS data review as a client setting: the key run.provider_sharing of [run] in config.toml and the flag --provider-sharing on|off of a
 //! start. Off is the default. On rides in the request as providerSharing: true; off sends no member, so the request is byte for byte what an older client
 //! sends. A model that needs sharing is refused by the client, before any call, while the setting is off.
 
@@ -98,19 +98,19 @@ fn b803_the_row_follows_the_total_run_time_and_rides_in_the_provider_sharing_mem
 fn b803_the_label_and_the_help_say_what_sharing_means() {
     let r = Key::RunProviderSharing.row();
     // The Settings screen draws a label in a column of 20 characters (the registry allows 24); the full phrase opens the help, which the screen shows in full.
-    assert_eq!(r.label, "Data sharing (3P)");
+    assert_eq!(r.label, "AWS data review");
     assert!(r.label.len() <= 20);
     assert!(
-        r.help
-            .starts_with("Share data with the model provider (3P sharing)."),
+        r.help.starts_with("Agree to AWS data review."),
         "{}",
         r.help
     );
     for want in [
         "prompts and answers",
-        "model's provider",
+        "inside AWS",
         "30 days",
-        "safety monitoring",
+        "may review them",
+        "not sent to the provider",
         "needs",
     ] {
         assert!(r.help.contains(want), "{want:?} missing: {}", r.help);
@@ -271,7 +271,7 @@ fn b803_a_model_that_needs_sharing_is_refused_by_the_client_while_the_setting_is
     for want in [
         "Claude Fable 5.2",
         FABLE,
-        "needs provider data sharing",
+        "needs AWS data review",
         "ham config set run.provider_sharing on",
         "--provider-sharing on",
         "Settings screen",

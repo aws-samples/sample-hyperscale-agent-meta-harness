@@ -40,7 +40,7 @@ pub fn new_nonce() -> String {
 
 /// One `POST /v1/direct/runs`, retried with the same key on a transient failure. `request` comes from
 /// `ham_core::request::direct_run_request`, which has already chosen the model (`--model`, `HAMH_MODEL`, `default_model`, else
-/// Claude Sonnet 5.5) and sent nothing when the choice names no selectable model. The prompt is sent as typed.
+/// the default model) and sent nothing when the choice names no selectable model. The prompt is sent as typed.
 pub async fn start_direct<P: ControlPlane>(
     api: &Api<P>,
     request: &StartDirectRunRequest,

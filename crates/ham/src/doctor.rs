@@ -30,10 +30,13 @@
 //!   runtime sessions, with the period Service Quotas answers for it) with the sessions in use (AgentCore `ActiveSessionCount`) and both sources; `throttled-runs` names the caller's active runs whose
 //!   current session holds a throttled retry, with the model and the count, from `GET /v1/limits`. An unread value is named with its reason. A
 //!   stage before the member or the route gives none of these lines. Advice: PASS or WARN, never a failure, never the exit code.
+//! - `default-model` (issue 1490; [`default_model_check`]): the model of a run that names none on this stage and the layer it comes from, as a
+//!   start chooses it, and a WARN with the refusal when a start refuses that model; no line for a backend whose model list was not read. Advice,
+//!   and it makes no call of its own.
 //! - `provider-data-sharing`: whether `run.provider_sharing` is on and which Bedrock data retention mode the account has in the stage's Region,
 //!   read with the user's own credentials (`GET /data-retention`). It is advice and never a failure: it warns when the setting is on and the mode does not
-//!   let such a model run (a mode other than `provider_data_share` and `aws_review`), says that ham switches it when such a run starts and names the AWS
-//!   command the account owner runs, and says `unknown` when the read is denied or does not answer. With several backends, a backend whose checks stopped
+//!   let such a model run (a mode other than `aws_review` and the legacy mode `provider_data_share`), says that ham switches it when such a run starts for `default` and `inherit` and
+//!   leaves it as it is for any other mode, names the AWS command the account owner runs, and says `unknown` when the read is denied or does not answer. With several backends, a backend whose checks stopped
 //!   at one cause is not read and its line is a WARN that says the mode was not read and names the cause ([`sharing_not_checked`], issue 1272). The doctor itself never changes the mode; the start of
 //!   a run does.
 
@@ -79,6 +82,9 @@ impl Check {
 pub struct Doctor {
     pub checks: Vec<Check>,
     pub allowlist: Vec<RepoAllowView>,
+    /// Issue 1490: the model list of each backend that answered it, with the backend's alias (`None` for one backend), for the `default-model` line,
+    /// which needs the user's settings ([`default_model_check`]).
+    pub lists: Vec<(Option<String>, ham_core::models::ModelList)>,
 }
 
 fn check(name: &'static str, pass: bool, detail: impl Into<String>) -> Check {
@@ -229,12 +235,13 @@ pub fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// The Bedrock data retention mode in which a model that needs provider data sharing can run.
-pub const SHARING_MODE: &str = "provider_data_share";
+/// The Bedrock data retention mode in which a model that needs AWS data review can run.
+pub const SHARING_MODE: &str = ham_core::sharing::SWITCH_TO;
 
 /// The `provider-data-sharing` line from one read of the account's mode. `region` is the Region that was asked, `setting_on` is `run.provider_sharing`,
 /// and `read` is the answer or the transport failure. It is never a failure: a read that was denied or did not answer says `unknown`, and only the setting
-/// on with a mode in which such a model does not run (`ham_core::sharing::mode_runs`) is a warning, with the command the account owner runs.
+/// on with a mode in which such a model does not run (`ham_core::sharing::mode_runs`) is a warning, with the command the account owner runs. The warning says that `ham`
+/// switches the mode only for a mode it switches from (`ham_core::sharing::SWITCH_FROM`); for another it says that `ham` leaves it.
 pub fn sharing_check_of(
     region: &str,
     setting_on: bool,
@@ -276,7 +283,7 @@ pub fn sharing_check_of(
         (true, true) => check(
             NAME,
             true,
-            format!("{head}; a model that needs provider data sharing can run"),
+            format!("{head}; a model that needs AWS data review can run"),
         ),
         (true, false) => check(
             NAME,
@@ -285,13 +292,55 @@ pub fn sharing_check_of(
                 "{head}; a run on a model that needs it asks first in the terminal app, or needs the setting on"
             ),
         ),
+        // `ham` switches from `default` and `inherit` alone (`ham_core::sharing::plan`), so only those two get the promise.
+        (false, true) if !ham_core::sharing::SWITCH_FROM.contains(&mode.as_str()) => warning(
+            NAME,
+            format!(
+                "{head}, in which a model that needs AWS data review does not run; ham leaves it as it is. The account owner can run: {}",
+                ham_core::sharing::owner_command(region, SHARING_MODE)
+            ),
+        ),
         (false, true) => warning(
             NAME,
             format!(
-                "{head}; ham switches it to {SHARING_MODE} when a run on a model that needs provider data sharing starts, if your credentials allow bedrock:PutAccountDataRetention. The account owner can also run: aws bedrock put-account-data-retention --region {region} --mode {SHARING_MODE}"
+                "{head}; ham switches it to {SHARING_MODE} when a run on a model that needs AWS data review starts, if your credentials allow bedrock:PutAccountDataRetention. The account owner can also run: aws bedrock put-account-data-retention --region {region} --mode {SHARING_MODE}"
             ),
         ),
         (false, false) => check(NAME, true, head),
+    }
+}
+
+/// The `default-model` line (issue 1490): the engine and the model of a run that names none on the stage that serves `list`, with the layer it comes
+/// from, by the same function as a start (`config_cmd::stage_choice`). A choice a start would refuse is a WARN with the refusal. It is advice: no
+/// call is made for it and nothing is switched.
+pub fn default_model_check(
+    list: &ham_core::models::ModelList,
+    env: &dyn Fn(&str) -> Option<String>,
+    cfg: &ham_core::config::Config,
+) -> Check {
+    const NAME: &str = "default-model";
+    let (engine, choice) = crate::config_cmd::stage_choice(list, env, cfg);
+    let choice = choice.and_then(|r| {
+        ham_core::request::check_choice(
+            &r,
+            crate::config_cmd::sharing_agreed(cfg),
+            &ham_core::config::allowed_models(cfg),
+        )
+        .map(|()| r)
+    });
+    match choice {
+        Ok(r) => check(
+            NAME,
+            true,
+            format!(
+                "a run on {} that names no model uses {} ({}), from {}",
+                engine.display_name(),
+                r.model.name,
+                r.model.id,
+                r.source.label()
+            ),
+        ),
+        Err(e) => warning(NAME, e.to_string()),
     }
 }
 
@@ -512,6 +561,7 @@ pub async fn checks_at<P: ControlPlane>(
     Doctor {
         checks: out,
         allowlist,
+        lists: models.ok().map(|l| (None, l)).into_iter().collect(),
     }
 }
 
@@ -579,6 +629,7 @@ pub fn versions_not_read(client: &str, cause: &str) -> Check {
 struct Partial {
     checks: Vec<Check>,
     allowlist: Vec<RepoAllowView>,
+    list: Option<ham_core::models::ModelList>,
     waiting: (&'static str, &'static str),
     unread: Option<String>,
 }
@@ -731,6 +782,7 @@ async fn later_checks<P: ControlPlane>(
     for c in limits_checks(quotas.as_ref().ok(), limits.as_ref()) {
         push(c);
     }
+    partial(p).list = quotas.ok();
     partial(p).waiting = ("", "");
 }
 
@@ -861,6 +913,8 @@ pub async fn checks_each<P: ControlPlane>(
         all.checks.append(&mut p.checks);
         owners.extend(std::iter::repeat_n(t.alias.clone(), p.allowlist.len()));
         all.allowlist.append(&mut p.allowlist);
+        all.lists
+            .extend(p.list.take().map(|l| (Some(t.alias.clone()), l)));
     }
     Owned {
         doctor: all,

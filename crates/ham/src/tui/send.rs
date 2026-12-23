@@ -1358,7 +1358,13 @@ impl App {
             "Enter starts it \u{b7} Esc keeps editing"
         };
         let changed = self.engine_settings_line(&run);
-        let carried = self.follow_up_carry_lines(&run);
+        let mut carried = self.follow_up_carry_lines(&run);
+        // Issue 1490: a run whose model nobody named: the settings choose the follow-up's, which the panel says before it starts.
+        if self.follow_up_model(&run).is_none() {
+            carried.push_str(
+                "\nThe model of that run is not known here, so your settings choose the model of the new run.",
+            );
+        }
         Panel::not_run(
             "Follow-up",
             &self.engine_say(&format!(
@@ -1444,6 +1450,14 @@ impl App {
         self.run_engine()
     }
 
+    /// Issue 1490: the model a follow-up of `run_id` keeps: the one that run was started with, as this app asked for it or its row of the run list
+    /// names it, else the one its session named. `None` when none of them is known.
+    fn follow_up_model(&self, run_id: &str) -> Option<String> {
+        self.model_fallback(run_id)
+            .or_else(|| self.cached.as_ref().and_then(|v| v.direct_model_id()))
+            .map(str::to_string)
+    }
+
     /// The job the second Enter starts: a finished repository run is followed on its own repository, so the new run opens a pull
     /// there; an `s3-only` run, or one whose summary has not arrived (the confirmation then said s3-only), is followed by a zip alone. The target
     /// is read from the same summary as the confirmation's words, so the run that starts is the one that was confirmed.
@@ -1455,6 +1469,7 @@ impl App {
             harness_protocol::target::RunTarget::S3Only => None,
         });
         let engine = Some(self.follow_up_engine().id.to_string());
+        let model = self.follow_up_model(&run_id);
         // The stage's default models the session read when it started: the follow-up takes the one of its engine, as
         // the composer does.
         // With several backends the New run form's pick lays another backend's defaults over the form's (issue 1271); a follow-up keeps these.
@@ -1471,6 +1486,7 @@ impl App {
                 head,
                 repo,
                 engine,
+                model,
                 stage_models,
                 start_inputs,
             },
@@ -1479,6 +1495,7 @@ impl App {
                 text,
                 head,
                 engine,
+                model,
                 stage_models,
                 start_inputs,
             },
@@ -1688,7 +1705,7 @@ impl App {
     }
 
     /// The answer to the start of a follow-up.
-    /// The answer to a follow-up. `note` is the line of provider data sharing of a start that failed after ham looked at the account.
+    /// The answer to a follow-up. `note` is the line of AWS data review of a start that failed after ham looked at the account.
     fn follow_up_done(
         &mut self,
         source: &str,

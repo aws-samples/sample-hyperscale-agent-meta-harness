@@ -1,5 +1,5 @@
-//! Claude Fable 5.2 in the model catalog and the `requiresProviderSharing` row member. The row is listed and marked as a model that needs provider data
-//! sharing. It carries the live smoke record of both of its routes and its reasoning table (2026-11-10), so it is selectable; a row without a passing smoke
+//! Claude Fable 5.2 in the model catalog and the `requiresProviderSharing` row member. The row is listed and marked as a model that needs AWS data
+//! review. It carries the live smoke record of both of its routes and its reasoning table (2026-11-10), so it is selectable; a row without a passing smoke
 //! record stays pending and refused (root invariant 6). A model that needs sharing is a failover target only for a run that has sharing on.
 
 #![allow(clippy::unwrap_used)]
@@ -110,9 +110,9 @@ fn b803_the_fable_row_carries_the_live_record_of_both_routes_and_is_selectable()
 }
 
 #[test]
-fn b803_the_default_is_still_sonnet_and_the_other_rows_are_unchanged() {
+fn b803_the_default_needs_no_review_and_the_other_rows_are_unchanged() {
     let m = builtin();
-    assert_eq!(m.default_model().unwrap().id, SONNET);
+    assert_eq!(m.default_model().unwrap().id, OPUS);
     assert_eq!(
         m.models().iter().filter(|x| x.selectable()).count(),
         9,
@@ -152,7 +152,7 @@ fn b803_the_list_carries_the_flag_and_leaves_it_off_the_wire_when_false() {
 fn b803_the_text_listing_marks_the_model_and_explains_the_setting() {
     let text = render_models(&builtin().list(), None);
     let line = text.lines().find(|l| l.contains(FABLE)).unwrap();
-    assert!(line.contains("needs provider data sharing"), "{line}");
+    assert!(line.contains("needs AWS data review"), "{line}");
     assert!(
         !line.contains("pending"),
         "the row has its live record, so it is not pending: {line}"
@@ -162,7 +162,7 @@ fn b803_the_text_listing_marks_the_model_and_explains_the_setting() {
         "the listing names the setting and the flag: {text}"
     );
     let other = text.lines().find(|l| l.contains(OPUS)).unwrap();
-    assert!(!other.contains("provider data sharing"), "{other}");
+    assert!(!other.contains("AWS data review"), "{other}");
     // A list with no such row prints no sharing paragraph.
     let plain = render_models(
         &Models::parse(&doc(json!([entry("a.one", "one", "v", true, false)])))
@@ -207,9 +207,9 @@ fn b803_the_refusal_names_the_model_the_reason_and_the_three_ways_to_turn_it_on(
     for want in [
         "Claude Fable 5.2",
         FABLE,
-        "needs provider data sharing",
+        "needs AWS data review",
         "prompts and answers",
-        "model's provider",
+        "not sent to the provider",
         "30 days",
         "ham config set run.provider_sharing on",
         "Settings screen",
@@ -224,9 +224,9 @@ fn b803_the_refusal_names_the_model_the_reason_and_the_three_ways_to_turn_it_on(
     for want in [
         "Claude Fable 5.2",
         FABLE,
-        "needs provider data sharing",
+        "needs AWS data review",
         "prompts and answers",
-        "model's provider",
+        "not sent to the provider",
         "30 days",
         "providerSharing",
     ] {

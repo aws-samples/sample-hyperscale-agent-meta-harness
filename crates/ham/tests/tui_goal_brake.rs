@@ -13,7 +13,7 @@ use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 
 const RUN: &str = "01K6A0000000000000000000R1";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 
 fn draw(app: &App, w: u16, h: u16) -> (String, Terminal<TestBackend>) {
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();

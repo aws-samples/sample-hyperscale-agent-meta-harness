@@ -6,6 +6,32 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.78] - 2026-12-23
+
+### Changed
+
+- For Cline and OpenCode, the built-in default model changes from Claude Sonnet 5.5 to Claude Opus 5.5, or to Claude Opus 5.6 when the run agrees to AWS data review and the stage offers it. Opus costs more per token. A default set on the stage still takes precedence, an older stage keeps its own default, and `ham config set default_model sonnet` keeps Sonnet. `ham doctor` shows the default and its source on a new `default-model` line.
+
+- When `run.allowed_models` leaves out the new default model, a start that names no model is refused, and the message says how to choose one. Add the model to the list or set `default_model`.
+
+- `ham continue` and follow-ups in the terminal app keep the model of the run they continue unless you name another. `ham continue` also keeps its engine. When that run has no recorded model, or the engine you name does not offer it, your settings decide and `ham` says so.
+
+- `ham continue --no-carry` with a target reads the earlier run for its engine and model. Give `--model` and `--engine` as well to start without that read.
+
+- The agreement for Claude Fable 5.2 and Claude Opus 5.6 is now called AWS data review. The setting remains `run.provider_sharing`, and the option remains `--provider-sharing`.
+
+- For a run that agrees to AWS data review, `ham` switches a Bedrock data retention mode of `default` or `inherit` to `aws_review` instead of `provider_data_share`. For models that need the review, AWS keeps prompts and answers inside AWS for up to 30 days and may review them; they are not sent to the model provider.
+
+- Run sessions and the setup and build scripts use pnpm 12.29.0 instead of 12.6.0.
+
+### Fixed
+
+- In the test report, a command line that ends with a literal `exit 0` passes even when an earlier command failed. When an earlier failure decides the result of a line whose last command passed, the command's output names that earlier command.
+
+- `ham say --now` messages sent between turns or while a model call waits to retry interrupt the next turn as it starts instead of waiting for it to end. One sent while the first session is being set up goes out with the first prompt or interrupts that turn.
+
+- `ham cancel` stops a running clean-checkout test report, usually within seconds, or up to about 40 seconds when the report started a local service. Finished commands keep their results, and the others are marked as not run.
+
 ## [5.77] - 2026-12-22
 
 ### Added

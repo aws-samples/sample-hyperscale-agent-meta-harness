@@ -24,6 +24,8 @@ use std::time::Duration;
 const ME: &str = "arn:aws:sts::444455556666:assumed-role/Admin/exampleuser";
 const BUCKET: &str = "hamh-direct-harness-444455556666";
 const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
+/// The default model of the list (issue 1490).
+const DEFAULT: &str = "us.anthropic.claude-opus-5-5";
 
 fn hex(b: &[u8]) -> String {
     Sha256::digest(b)
@@ -822,7 +824,7 @@ async fn b776_more_rule_files_than_the_summary_can_list_are_refused_with_the_cou
     assert!(f.untouched());
 }
 
-// ---- the default model and the model list ----
+// ---- the default model and the model list (issue 1490: Claude Opus 5.5 by default, changeable by the user) ----
 
 async fn get_models(f: &Fake, caller: Option<&str>) -> (u16, Value) {
     let out = handle(req("GET", "/v1/direct/models", caller, None, ""), &deps(f)).await;
@@ -839,7 +841,7 @@ async fn i1065_a_stage_with_a_default_engine_serves_it_through_the_route() {
     assert_eq!(out.status, 200, "{}", out.body);
     let v: serde_json::Value = serde_json::from_str(&out.body).unwrap();
     assert_eq!(v["defaultEngine"], "opencode");
-    assert_eq!(v["default"], MODEL);
+    assert_eq!(v["default"], DEFAULT);
     let (_, plain) = get_models(&f, Some(ME)).await;
     assert!(plain.get("defaultEngine").is_none(), "{plain}");
     assert!(f.untouched());
@@ -864,7 +866,7 @@ async fn b1062_a_stage_with_an_opencode_default_model_serves_it_through_the_rout
     let out = handle(req("GET", "/v1/direct/models", Some(ME), None, ""), &d).await;
     assert_eq!(out.status, 200, "{}", out.body);
     let list: ham_core::models::ModelList = serde_json::from_str(&out.body).unwrap();
-    assert_eq!(list.default, MODEL);
+    assert_eq!(list.default, DEFAULT);
     let marked: Vec<&str> = list
         .models
         .iter()
@@ -901,7 +903,7 @@ async fn i1065_a_stage_with_a_default_model_serves_it_through_the_route() {
     assert_eq!(marked, [other.as_str()]);
     // A stage without the setting serves the list's own default, as before.
     let (_, v) = get_models(&f, Some(ME)).await;
-    assert_eq!(v["default"], MODEL);
+    assert_eq!(v["default"], DEFAULT);
     assert!(f.untouched());
 }
 
@@ -911,7 +913,7 @@ async fn the_model_list_names_the_default_and_marks_what_can_be_chosen() {
     let (status, v) = get_models(&f, Some(ME)).await;
     assert_eq!(status, 200, "{v}");
     let list: ham_core::models::ModelList = serde_json::from_value(v.clone()).unwrap();
-    assert_eq!(list.default, MODEL, "the default is Claude Sonnet 5.5");
+    assert_eq!(list.default, DEFAULT, "the default is Claude Opus 5.5");
     // The nine Cline rows (Claude Fable 5.2 and Claude Opus 5.6 among them), then one row for each model with an OpenCode record (eight), then the
     // two Codex rows (issue 1332).
     assert_eq!(list.models.len(), 19);
@@ -925,8 +927,8 @@ async fn the_model_list_names_the_default_and_marks_what_can_be_chosen() {
     assert_eq!(
         marked,
         [
-            (MODEL, false),
-            (MODEL, true),
+            (DEFAULT, false),
+            (DEFAULT, true),
             ("aws-mantle/openai.gpt-6.2-sol", true)
         ],
         "exactly one row of each engine is marked default"
@@ -1324,7 +1326,7 @@ async fn b776_a_prompt_that_would_make_the_reply_too_large_leaves_the_stored_hea
     );
 }
 
-// ---- provider data sharing ----------------------------------------------------------------------------------------------------
+// ---- AWS data review ----------------------------------------------------------------------------------------------------
 
 const FABLE: &str = "global.anthropic.claude-fable-5-2";
 const OPUS_56: &str = "us.anthropic.claude-opus-5-6";
@@ -1402,7 +1404,7 @@ async fn b803_the_model_list_marks_the_row_that_needs_sharing() {
     assert_eq!(out.status, 200, "{}", out.body);
     let v: Value = serde_json::from_str(&out.body).unwrap();
     let rows = v["models"].as_array().unwrap();
-    // Claude Fable 5.2 and, since issue 1490, Claude Opus 5.6 need provider data sharing; no other row carries the mark.
+    // Claude Fable 5.2 and, since issue 1490, Claude Opus 5.6 need AWS data review; no other row carries the mark.
     let sharing = [FABLE, OPUS_56];
     for id in sharing {
         let row = rows.iter().find(|m| m["id"] == id).unwrap();

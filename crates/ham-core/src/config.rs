@@ -371,7 +371,7 @@ pub struct RunTable {
     /// Fresh sessions the user may ask for in one run; unset leaves the stage's count (3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_fresh_sessions: Option<u32>,
-    /// `true` agrees that the prompts and answers of a run on a model that needs it go to the model's provider. Off is
+    /// `true` agrees to AWS data review for a run on a model that needs it. Off is
     /// the default and sends no member; on is carried as `providerSharing: true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_sharing: Option<bool>,

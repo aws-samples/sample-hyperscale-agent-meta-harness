@@ -29,6 +29,10 @@ pub const KEYS_SCROLL: &str =
 /// nothing, and only a taller window brings the suggestion onto the screen.
 pub const KEYS_TALLER: &str =
     "Make the window taller to read the suggestion · Enter send yours · Esc back";
+/// The keys line of the question about AWS data review while it is whole on the screen, and while it has more rows than its box.
+pub const KEYS_REVIEW: &str = "y agree and start · n or Esc cancel";
+pub const KEYS_REVIEW_SCROLL: &str =
+    "↑↓ PgUp PgDn read the question · y agree and start · n or Esc cancel";
 /// The most rows of text the panel takes.
 pub const MAX_ROWS: usize = 40;
 /// The mark at the end of a typed text that is cut.
@@ -107,25 +111,8 @@ impl View {
 pub fn view(suggested: &str, yours: &str, width: usize, rows: usize, offset: usize) -> View {
     let sug = rows_of(SUGGESTED, suggested, width);
     let total = sug.len();
-    if rows == 0 || total == 0 {
-        return View {
-            lines: Vec::new(),
-            total,
-            first: 0,
-            shown: 0,
-            max_first: 0,
-        };
-    }
-    if total > rows {
-        let max_first = total - rows;
-        let first = offset.min(max_first);
-        return View {
-            lines: sug[first..first + rows].to_vec(),
-            total,
-            first,
-            shown: rows,
-            max_first,
-        };
+    if rows == 0 || total == 0 || total > rows {
+        return window(sug, rows, offset);
     }
     let mut lines = sug;
     let left = rows - total;
@@ -143,6 +130,36 @@ pub fn view(suggested: &str, yours: &str, width: usize, rows: usize, offset: usi
         first: 0,
         shown: total,
         max_first: 0,
+    }
+}
+
+/// The rows of `text` alone in `rows` rows of `width` columns, a window from its row `offset` when it has more: the question about AWS data
+/// review, which has more rows than its box on a short terminal (issue 1490).
+pub fn text_view(text: &str, width: usize, rows: usize, offset: usize) -> View {
+    window(rows_of("", text, width), rows, offset)
+}
+
+/// The window of `rows` rows onto `text` from its row `offset`, kept inside the text.
+fn window(text: Vec<String>, rows: usize, offset: usize) -> View {
+    let total = text.len();
+    if rows == 0 || total == 0 {
+        return View {
+            lines: Vec::new(),
+            total,
+            first: 0,
+            shown: 0,
+            max_first: 0,
+        };
+    }
+    let max_first = total.saturating_sub(rows);
+    let first = offset.min(max_first);
+    let shown = rows.min(total);
+    View {
+        lines: text[first..first + shown].to_vec(),
+        total,
+        first,
+        shown,
+        max_first,
     }
 }
 

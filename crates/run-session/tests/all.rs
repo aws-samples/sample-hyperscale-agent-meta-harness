@@ -349,3 +349,5 @@ mod i1489_unfinished_review_round;
 mod i864n5_unseen_last_session;
 
 mod i616_command_window_waits;
+
+mod i1490d_series_model;

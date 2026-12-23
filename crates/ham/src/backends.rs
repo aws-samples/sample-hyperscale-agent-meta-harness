@@ -864,7 +864,7 @@ impl<P: ControlPlane> Backends<P> {
     /// A follow-up and a held start start where the run they follow is (issue 1268). A backend named for one must be that one: `sure` false checks
     /// it against what the client already knows (the map, which the aim of the command line has taught), as the start itself always did; `sure`
     /// true asks every backend ([`Backends::check_named`]) when the map does not know the run, and refuses a run that no backend holds. The check
-    /// of provider data sharing asks with `sure`, because it changes an account before the start is sent.
+    /// of AWS data review asks with `sure`, because it changes an account before the start is sent.
     async fn start_alias(
         &self,
         target: Option<&str>,

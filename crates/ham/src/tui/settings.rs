@@ -153,6 +153,9 @@ pub struct Snapshot {
     pub preview_engines: Vec<String>,
     /// Issue 1350: `run.watch_no_progress_after_minutes` of the file in seconds, which a typed session watch reads.
     pub watch_no_progress_after_s: Option<u32>,
+    /// Issue 1490: `run.provider_sharing` and `run.allowed_models` of the file, which the New run form reads for its default model.
+    pub provider_sharing: bool,
+    pub allowed_models: Vec<String>,
     /// The selected engine's settings file (`None` until [`snapshot`] has read it).
     pub engine: Option<EngineSnapshot>,
 }
@@ -313,6 +316,8 @@ impl Snapshot {
             default_engine: cfg.default_engine.clone(),
             preview_engines: ham_core::config::preview_engines(cfg),
             watch_no_progress_after_s: ham_core::config::watch_no_progress_after_s(cfg),
+            provider_sharing: config_cmd::sharing_agreed(cfg),
+            allowed_models: ham_core::config::allowed_models(cfg),
             engine: None,
         }
     }

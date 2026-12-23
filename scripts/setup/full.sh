@@ -501,7 +501,7 @@ full_plan() {
   if [ -n "${ACCT_DEFAULT_MODEL:-}" ]; then
     say "  default model: $ACCT_DEFAULT_MODEL. A run on the default engine, Cline, uses it when the user picks no model (--model, HAMH_MODEL or default_model)."
     if full_model_needs_sharing "$ACCT_DEFAULT_MODEL"; then
-      say "                 It needs provider data sharing, so a start on it with sharing off is refused until the user turns sharing on."
+      say "                 It needs AWS data review, so a start on it with run.provider_sharing off is refused until the user agrees."
     fi
   fi
   if [ -n "${ACCT_DEFAULT_ENGINE:-}" ]; then
@@ -513,7 +513,7 @@ full_plan() {
   if [ -n "${ACCT_OPENCODE_DEFAULT_MODEL:-}" ]; then
     say "  OpenCode default model: $ACCT_OPENCODE_DEFAULT_MODEL. A run on OpenCode uses it when the user picks no model (--model, HAMH_MODEL or default_model)."
     if full_model_needs_sharing "$ACCT_OPENCODE_DEFAULT_MODEL" opencode; then
-      say "                 It needs provider data sharing, so a start on it with sharing off is refused until the user turns sharing on."
+      say "                 It needs AWS data review, so a start on it with run.provider_sharing off is refused until the user agrees."
     fi
   fi
   if [ -n "${ACCT_REPO_NAMES:-}" ]; then
@@ -2176,7 +2176,7 @@ full_default_model_id() {
 }
 
 # full_model_needs_sharing <id> [<engine>]: status 0 when the row of the engine (the default engine, the rows with no `engine`, when none is given)
-# with that id in engine/catalog/models.json needs provider data sharing (`requiresProviderSharing`); a model the list does not name needs none here.
+# with that id in engine/catalog/models.json needs AWS data review (`requiresProviderSharing`); a model the list does not name needs none here.
 full_model_needs_sharing() {
   local want=$1 of=${2-} file=$SELF_DIR/engine/catalog/models.json flat n=0 id
   [ -f "$file" ] || return 1

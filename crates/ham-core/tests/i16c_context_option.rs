@@ -52,12 +52,20 @@ fn body_of(cfg: &Config, extra: &[&str], file: Option<&str>) -> Result<Value, St
     }))
 }
 
+/// The runs of these tests are on Claude Sonnet 5.5, which the option names, whatever the default model is.
+fn on_sonnet() -> Config {
+    Config {
+        default_model: Some("sonnet".into()),
+        ..Config::default()
+    }
+}
+
 fn body(extra: &[&str], file: Option<&str>) -> Value {
-    body_of(&Config::default(), extra, file).unwrap()
+    body_of(&on_sonnet(), extra, file).unwrap()
 }
 
 fn refused(extra: &[&str]) -> String {
-    match body_of(&Config::default(), extra, None) {
+    match body_of(&on_sonnet(), extra, None) {
         Ok(v) => panic!("{extra:?} was not refused: {v}"),
         Err(e) => e,
     }

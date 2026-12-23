@@ -128,7 +128,7 @@ fn script() -> Vec<(u64, u8, Value)> {
                 0,
                 "session.started",
                 false,
-                json!({"agentId": AGENT, "engine": "cline", "modelId": ham_core::models::DEFAULT_MODEL_ID}),
+                json!({"agentId": AGENT, "engine": "cline", "modelId": "global.anthropic.claude-sonnet-5-5"}),
             ),
         ),
         (

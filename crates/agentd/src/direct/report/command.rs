@@ -80,7 +80,29 @@ fn unreadable<T>(why: &str) -> Result<T, Unreadable> {
 /// bash (`BASH_VERSION` unset) the line runs as written, with its last command's exit. It stands on the line of the command, so the shell's
 /// line numbers stay those of the command. Each trap sets `$_` back to what it was (the last word of the command before), so a line that reads
 /// it sees what it saw without the traps; a line that turns on `set -x` also sees the traps' own commands in its trace.
-pub const KEEP_FIRST_FAILURE: &str = r#"case ${BASH_VERSION-} in ?*) __hamh_s=$_; __hamh_first=0; __hamh_wait=0; __hamh_r=; __hamh_q=\$?; __hamh_b=\${?}; trap '__hamh_t=$_; case ${#BASH_SOURCE[@]}:$SHELLOPTS:$BASH_COMMAND in 0:*posix*:.\ *|0:*posix*:source\ *) __hamh_r=$BASH_COMMAND ;; esac; : "$__hamh_t"' RETURN; trap '__hamh_u=$_ __hamh_now=$?; case $BASH_COMMAND in "$__hamh_r") __hamh_now=0 ;; esac; : $(( ${#BASH_SOURCE[@]} == 0 && __hamh_first == 0 ? (__hamh_wait = __hamh_now) : 0 )) "$__hamh_u"' ERR; trap '__hamh_d=$_; case $BASH_COMMAND in *"$__hamh_q"*|*"$__hamh_b"*) __hamh_wait=0 ;; esac; : $(( __hamh_wait != 0 ? (__hamh_first = __hamh_wait, __hamh_wait = 0) : 0 )) "$__hamh_d"' DEBUG; trap '__hamh_now=$?; case $__hamh_now:$__hamh_first in 0:0) ;; 0:*) exit "$__hamh_first" ;; esac' EXIT; : "$__hamh_s" ;; esac; "#;
+///
+/// The author's verdict counts (issue 1492): when the line's own shell ends by a literal `exit 0` (the `EXIT` trap sees `BASH_COMMAND` read
+/// `exit 0` and the status 0), the line keeps 0, so `false; echo OK; exit 0` exits 0, and so does an `exit 0` in a function of the line or
+/// behind `&&`. A bare `exit` states no code and `exit "$rc"` states none the trap can read, so both keep the first failure; an `exit 0` inside
+/// a subshell or a command substitution is not the line's own (`false; (exit 0)` exits 1). The trap reads the command as bash keeps it, in
+/// its own spacing and without a comment, so `exit  0` and `exit 0 # done` count, while `exit 00` and `exit 0 2>/dev/null` do not. Known limit, measured on bash 4.2 and 5.2: at the end of `false; true | exit 0` the parent's
+/// `BASH_COMMAND` also reads `exit 0`, so that line keeps 0 too.
+///
+/// The code is explained (issue 1492): when the kept failure changes the code (the shell would end with 0 and the line ends with N), the
+/// `EXIT` trap first writes one line to standard error, [`EXPLAINED_PREFIX`] then
+/// `N is from an earlier command of this line, whose last command exited 0: <the failed command>. End the line with "exit 0" to give your own verdict.`
+/// `<the failed command>` is `BASH_COMMAND` as the `ERR` trap saw it (a variable set from a search that found nothing reads
+/// `n=$(printf '%s\n' "$o" | grep -c x)`), taken together with its code: the `DEBUG` trap keeps it exactly when it keeps the code, so a
+/// failure that `$?` handled leaves no text. Control characters, line breaks among them, become spaces; the text is not cut here, because the
+/// report redacts the output it stores and a cut token could escape the redaction; the tail's own bound cuts it. It is printed with
+/// `printf '%s'` and never evaluated. Nothing is written when the shell itself ends nonzero, when nothing was kept, or under a shell that is no
+/// bash; standard output stays byte for byte what the command wrote ([`super::run::capture`] reads it). The scan of the output reads no fact
+/// from the line that starts with [`EXPLAINED_PREFIX`], also when it follows output with no line break ([`super::parse::before_report_line`]):
+/// the failed command's text may hold any words.
+pub const KEEP_FIRST_FAILURE: &str = r#"case ${BASH_VERSION-} in ?*) __hamh_s=$_; __hamh_first=0; __hamh_wait=0; __hamh_r=; __hamh_e=; __hamh_f=; __hamh_q=\$?; __hamh_b=\${?}; trap '__hamh_t=$_; case ${#BASH_SOURCE[@]}:$SHELLOPTS:$BASH_COMMAND in 0:*posix*:.\ *|0:*posix*:source\ *) __hamh_r=$BASH_COMMAND ;; esac; : "$__hamh_t"' RETURN; trap '__hamh_u=$_ __hamh_now=$? __hamh_e=$BASH_COMMAND; case $BASH_COMMAND in "$__hamh_r") __hamh_now=0 ;; esac; : $(( ${#BASH_SOURCE[@]} == 0 && __hamh_first == 0 ? (__hamh_wait = __hamh_now) : 0 )) "$__hamh_u"' ERR; trap '__hamh_d=$_; case $BASH_COMMAND in *"$__hamh_q"*|*"$__hamh_b"*) __hamh_wait=0 ;; esac; case $__hamh_wait in 0) ;; *) __hamh_f=$__hamh_e ;; esac; : $(( __hamh_wait != 0 ? (__hamh_first = __hamh_wait, __hamh_wait = 0) : 0 )) "$__hamh_d"' DEBUG; trap '__hamh_now=$? __hamh_x=$BASH_COMMAND; case $__hamh_now:$__hamh_first in 0:0) ;; 0:*) case $__hamh_x in "exit 0") ;; *) printf "hamh report: exit %s is from an earlier command of this line, whose last command exited 0: %s. End the line with \"exit 0\" to give your own verdict.\n" "$__hamh_first" "${__hamh_f//[[:cntrl:]]/ }" >&2 || :; exit "$__hamh_first" ;; esac ;; esac' EXIT; : "$__hamh_s" ;; esac; "#;
+
+/// The start of the line the shell of [`KEEP_FIRST_FAILURE`] writes to standard error when the code it keeps replaces the shell's 0 (issue 1492).
+pub const EXPLAINED_PREFIX: &str = "hamh report: exit ";
 
 /// The shell line that runs `command` with [`KEEP_FIRST_FAILURE`] before it (issue 1241).
 pub fn keeping_first_failure(command: &str) -> String {

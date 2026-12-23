@@ -94,17 +94,17 @@ class FlagCase(ModelListCheckout, FullBase):
         self.assertEqual(q.returncode, 0, self.out(q))
         self.assertNotIn("default model:", q.stdout)
 
-    # m7 of the check of issue 1065: a default model whose row needs provider data sharing (Claude Fable 5.2) is a stage default that a start with
-    # sharing off cannot use; the plan says so, and says nothing of it for a model that does not need it.
+    # m7 of the check of issue 1065: a default model whose row needs AWS data review (Claude Fable 5.2) is a stage default that a start with
+    # the setting off cannot use; the plan says so, and says nothing of it for a model that does not need it.
     def test_i1065_m7_the_plan_says_when_the_default_model_needs_provider_data_sharing(self) -> None:
         p = self.run_full(*self.ARGS, "--default-model", "fable", "--dry-run")
         self.assertEqual(p.returncode, 0, self.out(p))
         plan = " ".join(p.stdout.split())
         self.assertIn("default model: global.anthropic.claude-fable-5-2", plan)
-        self.assertIn("It needs provider data sharing", plan)
+        self.assertIn("It needs AWS data review", plan)
         q = self.run_full(*self.ARGS, "--default-model", "opus", "--dry-run")
         self.assertEqual(q.returncode, 0, self.out(q))
-        self.assertNotIn("provider data sharing", " ".join(q.stdout.split()))
+        self.assertNotIn("AWS data review", " ".join(q.stdout.split()))
 
 
 class RefusalCase(ModelListCheckout, FullBase):

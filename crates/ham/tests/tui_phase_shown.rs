@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 const ARN: &str = "arn:aws:sts::111122223333:assumed-role/Admin/tester";
 const RUN: &str = "01K6A0000000000000000000R1";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 
 /// Every status the Runs list can show with a phase the service stored for it: the finished statuses first, then the others.
 const RUNS: [(&str, &str, Option<&str>); 7] = [

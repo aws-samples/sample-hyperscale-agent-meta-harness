@@ -16,7 +16,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 
 const SIZES: [(u16, u16); 2] = [(80, 24), (100, 30)];
 const RUN: &str = "01K6A0000000000000000000R1";

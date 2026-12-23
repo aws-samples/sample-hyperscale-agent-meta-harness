@@ -172,7 +172,7 @@ fn pages_on(app: &mut App, with_question: bool, engine: &str) {
         harness(
             2,
             EventType::SessionStarted,
-            json!({"agentId": "direct", "engine": engine, "modelId": ham_core::models::DEFAULT_MODEL_ID}),
+            json!({"agentId": "direct", "engine": engine, "modelId": "global.anthropic.claude-sonnet-5-5"}),
         ),
         harness(
             3,
@@ -1236,7 +1236,7 @@ async fn started_run_with(a: &Api<HttpsPlane>, dir: &std::path::Path, nonce: &st
         "--no-rules",
         "--direct",
         "--model",
-        ham_core::models::DEFAULT_MODEL_ID,
+        "global.anthropic.claude-sonnet-5-5",
     ]);
     let ham_core::command::Command::StartDirect(args) = parse(&words).unwrap().command else {
         panic!("not a start");

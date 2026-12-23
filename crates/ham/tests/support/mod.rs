@@ -62,7 +62,7 @@ pub fn verifier() -> String {
         .expect("ME is a role session");
     format!("{account}:assumed-role/verifier/coordinator")
 }
-/// The model of a direct run that sets none: Claude Sonnet 5.5, the default of `engine/catalog/models.json`.
+/// The model the runs of these tests name: Claude Sonnet 5.5, which is not the default model.
 pub const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 
 pub fn sha256_hex(b: &[u8]) -> String {
@@ -1898,12 +1898,24 @@ impl Mem {
     /// Agent `agent_id` on task `task_id` (roles test-designer then implementer), as dispatch
     /// records it: the Agent and Task items and the harness `session.started`.
     pub fn add_agent(&self, run_id: &str, agent_id: &str, task_id: &str, status: &str) {
+        self.add_agent_on(run_id, agent_id, task_id, status, MODEL);
+    }
+
+    /// [`Self::add_agent`] for a session on `model`.
+    pub fn add_agent_on(
+        &self,
+        run_id: &str,
+        agent_id: &str,
+        task_id: &str,
+        status: &str,
+        model: &str,
+    ) {
         let engine = "cline";
         let item: AgentItem = serde_json::from_value(json!({
             "runId": run_id, "agentId": agent_id, "taskId": task_id, "attempt": 1,
             "runtimeArn": RUNTIME_ARN, "runtimeSessionId": format!("{run_id}.{agent_id}.g1-session-0000000"),
             "generation": 1, "engine": engine, "engineVersion": "cli-v3.0.65", "transport": "acp",
-            "modelId": MODEL, "pool": format!("{REGION}#{MODEL}"), "status": status, "version": 1
+            "modelId": model, "pool": format!("{REGION}#{model}"), "status": status, "version": 1
         }))
         .unwrap();
         {
@@ -1917,7 +1929,7 @@ impl Mem {
             EventType::SessionStarted,
             Authority::Harness,
             None,
-            json!({"agentId": agent_id, "engine": engine, "modelId": MODEL}),
+            json!({"agentId": agent_id, "engine": engine, "modelId": model}),
         );
         e.task_id = Some(task_id.to_string());
         self.inner.lock().unwrap().events.push(e);
@@ -2217,6 +2229,8 @@ pub struct Faults {
     /// The list of runs (`GET /v1/runs`, every page): wait this many milliseconds before the answer (0 = answer at once). A slow list
     /// is how a loaded host looks to the Runs screen, which draws its frame before the first list arrives.
     pub runs_delay_ms: AtomicU64,
+    /// Issue 1490: the list of runs (`GET /v1/runs`, every page) is answered 403 `forbidden` while this is set, which is not asked again.
+    pub runs_refused: std::sync::atomic::AtomicBool,
     /// The list of runs, only a call that carries a page token (`GET /v1/runs?nextToken=..`): while this is set such a call waits before
     /// its answer until the test clears it. A call without a token (a first page, the timer's read) is answered at once and not counted.
     pub runs_gate: std::sync::atomic::AtomicBool,
@@ -2576,6 +2590,9 @@ impl Fake {
             }
         }
         if method == Method::GET && v1_path == "/v1/runs" {
+            if self.faults.runs_refused.load(Ordering::SeqCst) {
+                return api_error(403, "forbidden", "the list of runs may not be read");
+            }
             let delay = self.faults.runs_delay_ms.load(Ordering::SeqCst);
             if delay > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;

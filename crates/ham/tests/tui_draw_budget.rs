@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use thread_clock::ThreadClock;
 
 const RUN: &str = "01K6A0000000000000000000R1";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 const STEPS: u32 = 17_000;
 const LINES_PER_STEP: u32 = 6;
 

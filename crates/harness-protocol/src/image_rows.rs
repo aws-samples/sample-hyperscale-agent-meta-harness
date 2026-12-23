@@ -743,6 +743,12 @@ pub const ROWS: &[Row] = &[
         controls: CONTROLS_1_90,
         ..row_with("1.91.0", INVOCATION_1_90, SLICE_1_90, REQUEST_1_90)
     },
+    // 1.92.0 (issue 1490): the member `defaultWithReview` of a row of the model list (`ModelRow`) is written by control-api and read by `ham`, no
+    // worker, so the invocation, the slice, the request list and the controls are those of 1.91.0.
+    Row {
+        controls: CONTROLS_1_90,
+        ..row_with("1.92.0", INVOCATION_1_90, SLICE_1_90, REQUEST_1_90)
+    },
 ];
 
 /// The row of `protocol`; `None` for a version the table does not hold (older than [`OLDEST`], or newer than this build).

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 const RUN_A: &str = "01K6A0000000000000000000R1";
 const RUN_B: &str = "01K6A0000000000000000000R2";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 
 fn artifact_of(run: &str) -> String {
     format!("01K6A00000000000000000{}", &run[run.len() - 4..])

@@ -1,7 +1,6 @@
-//! Which model a direct run uses, and how the user changes it.
-//! The real `ham` binary against the local `/v1` API, which runs
+//! Which model a direct run uses, and how the user changes it (cline-direct; Claude Opus 5.5 by default, issue 1490). The real `ham` binary against the local `/v1` API, which runs
 //! the real control-api handler as the `direct` stage. Order, strongest first: `--model <id|alias>`, `HAMH_MODEL`, `default_model`
-//! in `config.toml`, then Claude Sonnet 5.5. `ham config set|get|unset` and `ham models` need no network and no credentials.
+//! in `config.toml`, then Claude Opus 5.5 (issue 1490). `ham config set|get|unset` and `ham models` need no network and no credentials.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -245,7 +244,7 @@ async fn config_get_unset_and_list() {
     let o = ham(&h, &["config", "get", "default_model"], &[]).await;
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(out(&o).trim(), "");
-    assert!(err(&o).contains("Claude Sonnet 5.5"), "{}", err(&o));
+    assert!(err(&o).contains("Claude Opus 5.5"), "{}", err(&o));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -339,13 +338,13 @@ async fn models_lists_the_five_offline_with_the_default_marked() {
         !text.contains("zai.glm-5 ") && !text.contains("zai.glm-5\n"),
         "{text}"
     );
-    let sonnet = text.lines().find(|l| l.contains(SONNET)).unwrap();
+    let own = text.lines().find(|l| l.contains(OPUS)).unwrap();
     assert!(
-        sonnet.contains("default") && sonnet.trim_start().starts_with('*'),
+        own.contains("default") && own.trim_start().starts_with('*'),
         "{text}"
     );
-    assert!(sonnet.contains("built-in default"), "{text}");
-    for other in [OPUS, SOL, ASTRA] {
+    assert!(own.contains("built-in default"), "{text}");
+    for other in [SONNET, SOL, ASTRA] {
         let l = text.lines().find(|l| l.contains(other)).unwrap();
         assert!(
             !l.trim_start().starts_with('*') && !l.contains("default"),
@@ -393,7 +392,7 @@ async fn models_json_carries_the_default_and_the_selection() {
     let o = ham(&h, &["models", "--json"], &[("HAMH_MODEL", "astra-6")]).await;
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
-    assert_eq!(v["default"], SONNET);
+    assert_eq!(v["default"], OPUS);
     assert_eq!(v["selected"]["id"], ASTRA);
     assert_eq!(v["selected"]["source"], "HAMH_MODEL");
     let models = v["models"].as_array().unwrap();
@@ -403,7 +402,7 @@ async fn models_json_carries_the_default_and_the_selection() {
         .filter(|m| m["default"] == true)
         .map(|m| m["id"].as_str().unwrap())
         .collect();
-    assert_eq!(default_rows, [SONNET]);
+    assert_eq!(default_rows, [OPUS]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -414,7 +413,7 @@ async fn models_server_reads_the_direct_stage_list() {
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let line = out(&o)
         .lines()
-        .find(|l| l.contains(SONNET))
+        .find(|l| l.contains(OPUS))
         .unwrap_or_default()
         .to_string();
     assert!(line.contains("default"), "{}", out(&o));
@@ -426,7 +425,7 @@ async fn models_server_reads_the_direct_stage_list() {
     );
     let o = ham(&h, &["models", "--server", "--json"], &[]).await;
     let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
-    assert_eq!(v["default"], SONNET);
+    assert_eq!(v["default"], OPUS);
     // The multi-agent catalog view is gone.
     let o = ham(&h, &["models", "--catalog"], &[]).await;
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
@@ -435,15 +434,15 @@ async fn models_server_reads_the_direct_stage_list() {
 // ---- ham "<prompt>" --direct ---------------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_direct_start_with_nothing_set_runs_claude_sonnet_5_5() {
+async fn a_direct_start_with_nothing_set_runs_claude_opus_5_5() {
     let fake = direct_fake().await;
     let h = home(&fake, "start-default", "");
     let o = ham(&h, &start(&[]), &[]).await;
     assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
-    assert_eq!(posted_model(&fake, 0), SONNET);
+    assert_eq!(posted_model(&fake, 0), OPUS);
     let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
     assert_eq!(
-        first["model"], SONNET,
+        first["model"], OPUS,
         "the JSON line says which model the run uses"
     );
     assert_eq!(first["modelSource"], "built-in default");
@@ -457,7 +456,7 @@ async fn a_direct_start_with_nothing_set_runs_claude_sonnet_5_5() {
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert!(out(&o).starts_with("started run "), "{}", out(&o));
     assert!(
-        err(&o).contains("Claude Sonnet 5.5") && err(&o).contains("built-in default"),
+        err(&o).contains("Claude Opus 5.5") && err(&o).contains("built-in default"),
         "{}",
         err(&o)
     );
@@ -492,7 +491,7 @@ async fn the_flag_beats_the_variable_beats_the_config_file_beats_the_default() {
     );
     let o = ham(&h, &start(&[]), &[]).await;
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
-    assert_eq!(posted_model(&fake, cases.len()), SONNET);
+    assert_eq!(posted_model(&fake, cases.len()), OPUS);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -587,9 +586,9 @@ async fn config_set_follows_a_symlink_keeps_the_mode_and_leaves_no_temp_file() {
 fn a_server_whose_default_differs_from_this_build_is_noted() {
     let mut list = ham_core::models::builtin().list();
     assert_eq!(ham::config_cmd::default_drift(&list), None);
-    list.default = OPUS.into();
+    list.default = GLM.into();
     let note = ham::config_cmd::default_drift(&list).unwrap();
-    assert!(note.contains(OPUS) && note.contains(SONNET), "{note}");
+    assert!(note.contains(GLM) && note.contains(OPUS), "{note}");
     // The note names the command and who can run it for the stage.
     assert!(
         note.ends_with(
@@ -655,19 +654,19 @@ async fn stage_with_default(default: &str) -> std::sync::Arc<Fake> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1065_a_start_with_nothing_set_runs_the_stages_default_model() {
-    let fake = stage_with_default(OPUS).await;
+    let fake = stage_with_default(GLM).await;
     let h = home(&fake, "i1065-stage", "");
     let o = ham(&h, &start(&[]), &[]).await;
     assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
-    assert_eq!(posted_model(&fake, 0), OPUS);
+    assert_eq!(posted_model(&fake, 0), GLM);
     let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
-    assert_eq!(first["model"], OPUS);
+    assert_eq!(first["model"], GLM);
     assert_eq!(first["modelSource"], "stage default");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1065_the_flag_the_variable_and_the_config_file_beat_the_stages_default() {
-    let fake = stage_with_default(OPUS).await;
+    let fake = stage_with_default(GLM).await;
     // The file names the engine as well: a start that names no engine asks the stage for its own default engine (the test below).
     let h = home(
         &fake,
@@ -701,7 +700,7 @@ async fn i1065_the_flag_the_variable_and_the_config_file_beat_the_stages_default
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1065_a_stage_default_this_ham_does_not_list_stops_the_start_before_anything_is_sent() {
     let fake = direct_fake().await;
-    let mut list = control_api::direct_models::stage_list(Some(OPUS));
+    let mut list = control_api::direct_models::stage_list(Some(GLM));
     list.default = "us.example.not-listed-1".into();
     *fake.faults.models_answer.lock().unwrap() = Some(serde_json::to_string(&list).unwrap());
     let h = home(&fake, "i1065-unlisted", "");
@@ -717,20 +716,20 @@ async fn i1065_a_stage_default_this_ham_does_not_list_stops_the_start_before_any
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i1065_models_server_shows_and_selects_the_stages_default_with_no_note_of_two_lists() {
-    let fake = stage_with_default(OPUS).await;
+    let fake = stage_with_default(GLM).await;
     let h = home(&fake, "i1065-models", "");
     let o = ham(&h, &["models", "--server", "--json"], &[]).await;
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
-    assert_eq!(v["default"], OPUS);
-    assert_eq!(v["selected"]["id"], OPUS);
+    assert_eq!(v["default"], GLM);
+    assert_eq!(v["selected"]["id"], GLM);
     assert_eq!(v["selected"]["source"], "stage default");
     assert!(!err(&o).contains("the lists differ"), "{}", err(&o));
 }
 
 #[test]
 fn i1065_a_stage_that_chose_its_default_is_no_drift_of_the_lists() {
-    let list = control_api::direct_models::stage_list(Some(OPUS));
+    let list = control_api::direct_models::stage_list(Some(GLM));
     assert_eq!(ham::config_cmd::default_drift(&list), None);
 }
 
@@ -741,7 +740,7 @@ async fn i1065_a_stage_whose_list_cannot_be_read_leaves_the_built_in_default() {
     let h = home(&fake, "i1065-unread", "");
     let o = ham(&h, &start(&[]), &[]).await;
     assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
-    assert_eq!(posted_model(&fake, 0), SONNET);
+    assert_eq!(posted_model(&fake, 0), OPUS);
     let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
     assert_eq!(first["modelSource"], "built-in default");
 }
@@ -755,7 +754,7 @@ async fn i1065_m2_a_stage_default_does_not_decide_a_start_or_the_selection_on_an
     let h = home(&fake, "i1065-m2-engine", "default_engine = \"opencode\"\n");
     let o = ham(&h, &start(&[]), &[]).await;
     assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
-    assert_eq!(posted_model(&fake, 0), SONNET);
+    assert_eq!(posted_model(&fake, 0), OPUS);
     let first: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
     assert_eq!(first["modelSource"], "built-in default", "{first}");
     let asks = fake
@@ -773,7 +772,7 @@ async fn i1065_m2_a_stage_default_does_not_decide_a_start_or_the_selection_on_an
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
     assert_eq!(v["default"], GLM);
-    assert_eq!(v["selected"]["id"], SONNET, "{v}");
+    assert_eq!(v["selected"]["id"], OPUS, "{v}");
     assert_eq!(v["selected"]["source"], "built-in default", "{v}");
 }
 
@@ -808,7 +807,7 @@ async fn i1065_a_start_that_names_no_engine_runs_on_the_stages_engine() {
     assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
     assert_eq!(posted_engine(&fake, 0).as_deref(), Some("opencode"));
     // The stage's default model is the default engine's, so a run on the stage's engine takes that engine's own default.
-    assert_eq!(posted_model(&fake, 0), SONNET);
+    assert_eq!(posted_model(&fake, 0), OPUS);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

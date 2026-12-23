@@ -36,11 +36,11 @@ fn i1257_a_next_message_with_no_session_waits_for_the_run_to_start_and_its_first
     let m = view(MessageState::Pending, MessageMode::Next, None, 0);
     assert_eq!(
         held_status_line(Some("cline"), &m, 0),
-        "waiting for the run to start: the run has not started, and Cline gets it with its first prompt"
+        "waiting for the run to start: one waiting message goes out with Cline's first prompt, the others after its turns"
     );
     assert_eq!(
         held_status_line(Some("opencode"), &m, 0),
-        "waiting for the run to start: the run has not started, and OpenCode gets it with its first prompt"
+        "waiting for the run to start: one waiting message goes out with OpenCode's first prompt, the others after its turns"
     );
     assert_eq!(
         held_status_line(None, &m, 0),

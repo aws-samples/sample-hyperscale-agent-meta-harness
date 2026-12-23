@@ -31,7 +31,7 @@ const PROMPT: &str = "Add a percent_change(a, b) function with tests";
 const REPO: &str = "cc:hamh-e2e-python-calc";
 const KEYS_LINE: &str = "Tab change settings · Ctrl-S submit · Esc cancel";
 const FABLE: &str = "global.anthropic.claude-fable-5-2";
-const QUESTION: &str = "Claude Fable 5.2 needs provider data sharing for this run. Agree?";
+const QUESTION: &str = "Claude Fable 5.2 needs AWS data review for this run. Agree?";
 
 // ---- helpers ---------------------------------------------------------------------------------------------------------------------
 
@@ -328,7 +328,7 @@ fn i520_snapshots_of_the_prompt_view_with_an_error_the_sharing_question_and_the_
     );
     insta::assert_snapshot!("i520_prompt_view_error_80x24", text);
 
-    // The question about provider data sharing.
+    // The question about AWS data review.
     let mut app = open(fresh());
     type_text(&mut app, PROMPT);
     app.update(Msg::SharingAsk(Box::new(sharing_ask())));
@@ -498,7 +498,7 @@ fn i520_a_tab_inside_a_burst_switches_nothing() {
 
 #[test]
 fn i520_tab_shift_tab_and_ctrl_s_while_an_ask_is_up_do_what_they_do_today() {
-    // The question about provider data sharing takes every key: the view and the question stay.
+    // The question about AWS data review takes every key: the view and the question stay.
     let mut app = open(fresh());
     type_text(&mut app, PROMPT);
     app.update(Msg::SharingAsk(Box::new(sharing_ask())));
@@ -724,7 +724,7 @@ fn i520_the_summary_names_the_engine_the_model_and_the_target_in_run_words() {
     let engine = ham_core::engines::default_engine().name;
     assert_eq!(
         summary(&app, 120, 40),
-        format!(" Runs with: {engine} · Claude Sonnet 5.5 · --repo {REPO}")
+        format!(" Runs with: {engine} · Claude Opus 5.5 · --repo {REPO}")
     );
     let app = prefilled();
     let line = summary(&app, 200, 60);
@@ -814,7 +814,7 @@ fn i520_a_press_where_the_forms_model_box_would_be_does_nothing_in_the_prompt_vi
     let text = screen_text(&form, 80, 24);
     let y = rows(&text)
         .iter()
-        .position(|l| l.contains("Claude Opus 5.5"))
+        .position(|l| l.contains(") opus "))
         .unwrap() as u16;
     let mut app = open(fresh());
     type_text(&mut app, PROMPT);

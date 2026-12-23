@@ -169,7 +169,7 @@ pub fn engine_config_mismatch(r: &StartDirectRunRequest) -> Option<EngineRefusal
 /// The status of the provider-sharing refusal: 400, because the request lacks a member the chosen model needs.
 pub const PROVIDER_SHARING_REFUSAL_STATUS: u16 = 400;
 
-/// Why the request names a model that needs provider data sharing without agreeing to it, or `None`. `models` is the list of the engine the request
+/// Why the request names a model that needs AWS data review without agreeing to it, or `None`. `models` is the list of the engine the request
 /// names. A model this list does not know is the business of the model check, so it
 /// passes here. `providerSharing: false` is the same as no member.
 pub fn provider_sharing_refusal(
@@ -341,7 +341,7 @@ fn refusal_with(catalog: &direct_models::Catalog, r: &StartDirectRunRequest) -> 
     let engine_list = catalog
         .for_engine(Engine::or_default(r.engine))
         .unwrap_or_else(|| catalog.default_list());
-    // A model that needs provider data sharing: the request must agree to it, in the same words `ham` refuses with before it sends anything.
+    // A model that needs AWS data review: the request must agree to it, in the same words `ham` refuses with before it sends anything.
     if let Some(e) = provider_sharing_refusal(engine_list, r) {
         return Some(error(
             PROVIDER_SHARING_REFUSAL_STATUS,
@@ -2293,7 +2293,7 @@ mod b803_tests {
             for want in [
                 "Claude Fable 5.2",
                 FABLE,
-                "needs provider data sharing",
+                "needs AWS data review",
                 "prompts and answers",
                 "30 days",
                 "providerSharing",

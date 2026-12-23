@@ -1,7 +1,6 @@
-//! The model list and the default model.
-//! `engine/catalog/models.json` is the one list; `ham_core::models` reads it for
+//! The model list and the default model (cline-direct; Claude Opus 5.5 since issue 1490). `engine/catalog/models.json` is the one list; `ham_core::models` reads it for
 //! `ham`, control-api and the TUI. Precedence of the choice, strongest first: the `--model` flag, `HAMH_MODEL`, the config file's
-//! `default_model`, the built-in default (Claude Sonnet 5.5). A value that is set and wrong is an error, never a fall-through.
+//! `default_model`, the built-in default (Claude Opus 5.5). A value that is set and wrong is an error, never a fall-through.
 
 #![allow(clippy::unwrap_used)]
 
@@ -56,13 +55,13 @@ fn prefs(env: Option<&str>, config: Option<&str>) -> ModelPrefs {
 }
 
 #[test]
-fn the_built_in_default_is_claude_sonnet_5_5_in_the_constant_and_in_the_file() {
-    assert_eq!(DEFAULT_MODEL_ID, SONNET);
+fn the_built_in_default_is_claude_opus_5_5_in_the_constant_and_in_the_file() {
+    assert_eq!(DEFAULT_MODEL_ID, OPUS);
     let m = builtin();
     let d = m.default_model().unwrap();
-    assert_eq!(d.id, SONNET);
-    assert_eq!(d.name, "Claude Sonnet 5.5");
-    assert_eq!(d.alias.as_deref(), Some("sonnet"));
+    assert_eq!(d.id, OPUS);
+    assert_eq!(d.name, "Claude Opus 5.5");
+    assert_eq!(d.alias.as_deref(), Some("opus"));
     assert!(d.selectable());
     assert_eq!(
         m.models().iter().filter(|x| x.default).count(),
@@ -114,7 +113,7 @@ fn nothing_set_gives_the_default_with_its_source() {
     let r = resolve(builtin(), None, &ModelPrefs::default()).unwrap();
     assert_eq!(
         (r.model.id.as_str(), r.source),
-        (SONNET, ModelSource::BuiltIn)
+        (OPUS, ModelSource::BuiltIn)
     );
     assert_eq!(r.source.label(), "built-in default");
 }
@@ -157,7 +156,7 @@ fn precedence_is_flag_then_env_then_config_then_built_in() {
         (None, Some(OPUS), None, OPUS, ModelSource::Env),
         // An empty or blank value is unset, so the next layer answers.
         (None, Some(""), Some("opus"), OPUS, ModelSource::Config),
-        (None, Some("  "), None, SONNET, ModelSource::BuiltIn),
+        (None, Some("  "), None, OPUS, ModelSource::BuiltIn),
     ];
     for (flag, env, config, want, source) in cases {
         let r = resolve(m, flag, &prefs(env, config)).unwrap();
@@ -357,20 +356,20 @@ fn the_list_view_marks_the_default_and_which_rows_can_be_chosen() {
 #[test]
 fn the_text_listing_marks_the_default_and_the_model_the_next_run_uses() {
     let list = builtin().list();
-    let text = render_models(&list, Some((OPUS, ModelSource::Env)));
+    let text = render_models(&list, Some((SONNET, ModelSource::Env)));
     let line = |id: &str| {
         text.lines()
             .find(|l| l.contains(id))
             .unwrap_or_default()
             .to_string()
     };
-    assert!(line(SONNET).contains("default"), "{text}");
-    assert!(!line(OPUS).contains("default"), "{text}");
+    assert!(line(OPUS).contains("default"), "{text}");
+    assert!(!line(SONNET).contains("default"), "{text}");
     assert!(
-        line(OPUS).contains("next run") && line(OPUS).contains("HAMH_MODEL"),
+        line(SONNET).contains("next run") && line(SONNET).contains("HAMH_MODEL"),
         "{text}"
     );
-    assert!(line(OPUS).trim_start().starts_with('*'), "{text}");
+    assert!(line(SONNET).trim_start().starts_with('*'), "{text}");
     for alias in ["opus", "sonnet", "sol", "astra", "glm"] {
         assert!(text.contains(alias), "{alias}: {text}");
     }
@@ -385,10 +384,10 @@ fn the_text_listing_marks_the_default_and_the_model_the_next_run_uses() {
         "the listing says how to change the choice: {text}"
     );
     // Nothing selected explicitly: the default is the model the next run uses.
-    let plain = render_models(&list, Some((SONNET, ModelSource::BuiltIn)));
-    let sonnet_line = plain.lines().find(|l| l.contains(SONNET)).unwrap();
+    let plain = render_models(&list, Some((OPUS, ModelSource::BuiltIn)));
+    let opus_line = plain.lines().find(|l| l.contains(OPUS)).unwrap();
     assert!(
-        sonnet_line.contains("next run") && sonnet_line.contains("built-in default"),
+        opus_line.contains("next run") && opus_line.contains("built-in default"),
         "{plain}"
     );
     // An unselectable row is shown as pending, never offered.

@@ -16,7 +16,7 @@ use ham_core::models::{
     resolve_with_stage, wants_stage_default,
 };
 use ham_core::request::{
-    DirectInputs, SettingsError, resolve_run_settings, resolve_run_settings_in,
+    DirectInputs, SettingsError, resolve_run_settings, resolve_run_settings_with_stage,
     resolve_run_settings_with_stage_list, wants_stage_model,
 };
 use harness_protocol::common::Engine;
@@ -275,9 +275,9 @@ fn i518_latest_takes_the_stage_default_as_unset_does() {
             models,
             Some("latest"),
             &ModelPrefs::default(),
-            Some(SONNET)
+            Some(OPUS)
         )),
-        (SONNET.to_string(), ModelSource::Flag)
+        (OPUS.to_string(), ModelSource::Flag)
     );
     // A stronger layer that names a model is not the stage's to decide.
     assert_eq!(
@@ -480,15 +480,16 @@ fn i518_moving_the_default_mark_moves_a_stored_latest_and_never_a_stored_id() {
     }
 }
 
-// ---- provider data sharing -----------------------------------------------------------------------------------------------------------
+// ---- AWS data review -----------------------------------------------------------------------------------------------------------
 
 #[test]
-fn i518_a_default_row_that_needs_sharing_is_refused_for_latest_while_sharing_is_off() {
-    let models = builtin_with_default(FABLE);
-    assert!(models.default_model().unwrap().requires_provider_sharing);
+fn i518_a_stage_default_that_needs_sharing_is_refused_for_latest_while_sharing_is_off() {
+    // No list may mark such a row default (issue 1490), so the operator's choice of the stage is the one way to a default that needs the review.
+    let row = builtin().find(FABLE).unwrap();
+    assert!(row.requires_provider_sharing);
     let env = |_: &str| None;
     let args = direct(&["p", "--s3-only", "--direct", "--model", "latest"]);
-    match resolve_run_settings_in(&models, &Config::default(), &env, &args, false) {
+    match resolve_run_settings_with_stage(&Config::default(), &env, &args, false, Some(FABLE)) {
         Err(SettingsError::Model(ModelError::NeedsSharing(refusal))) => {
             assert_eq!(refusal.id, FABLE)
         }
@@ -502,12 +503,12 @@ fn i518_a_default_row_that_needs_sharing_is_refused_for_latest_while_sharing_is_
         }),
         ..Config::default()
     };
-    let r = resolve_run_settings_in(&models, &on, &env, &args, false).unwrap();
+    let r = resolve_run_settings_with_stage(&on, &env, &args, false, Some(FABLE)).unwrap();
     assert_eq!(
         (r.model.id.as_str(), r.model.source),
-        (FABLE, ModelSource::Flag)
+        (FABLE, ModelSource::Stage)
     );
-    // The request is built over the built-in list, whose default row is Sonnet: the arguments carry the concrete id the start chose.
+    // The arguments carry the concrete id the start chose, so the request names it.
     let req = r.request(DirectInputs::default()).unwrap();
     assert_eq!(req.model, FABLE);
     assert_eq!(req.provider_sharing, Some(true));
@@ -591,15 +592,15 @@ fn i518_the_start_request_carries_the_concrete_id_and_never_the_word() {
         let r = resolve_run_settings(&Config::default(), &env, &args, false).unwrap();
         assert_eq!(
             (r.model.id.as_str(), r.model.source),
-            (SONNET, ModelSource::Flag)
+            (OPUS, ModelSource::Flag)
         );
         assert_eq!(
             r.args.model.as_deref(),
-            Some(SONNET),
+            Some(OPUS),
             "the arguments a follow-up reuses"
         );
         let req = r.request(DirectInputs::default()).unwrap();
-        assert_eq!(req.model, SONNET);
+        assert_eq!(req.model, OPUS);
         no_word(&req);
     }
     // HAMH_MODEL and default_model the same way.
@@ -608,19 +609,19 @@ fn i518_the_start_request_carries_the_concrete_id_and_never_the_word() {
     let r = resolve_run_settings(&Config::default(), &by_env, &bare, false).unwrap();
     assert_eq!(
         (r.model.id.as_str(), r.model.source),
-        (SONNET, ModelSource::Env)
+        (OPUS, ModelSource::Env)
     );
     let req = r.request(DirectInputs::default()).unwrap();
-    assert_eq!(req.model, SONNET);
+    assert_eq!(req.model, OPUS);
     no_word(&req);
     let cfg = parse_config("default_model = \"LATEST\"\n").unwrap();
     let r = resolve_run_settings(&cfg, &env, &bare, false).unwrap();
     assert_eq!(
         (r.model.id.as_str(), r.model.source),
-        (SONNET, ModelSource::Config)
+        (OPUS, ModelSource::Config)
     );
     let req = r.request(DirectInputs::default()).unwrap();
-    assert_eq!(req.model, SONNET);
+    assert_eq!(req.model, OPUS);
     no_word(&req);
     // A run on Codex (on its way: `engine.preview` turns it on and `default_engine` names it, since the plain parser refuses `--engine codex`)
     // takes the Codex list's default row.
@@ -667,7 +668,7 @@ fn i518_config_set_default_model_stores_latest_as_typed_and_an_alias_as_its_id()
         assert_eq!(plan.stored.as_deref(), Some("latest"), "{typed:?}");
         let text = plan.text.unwrap();
         assert!(
-            text.contains("\"latest\"") && !text.contains(SONNET),
+            text.contains("\"latest\"") && !text.contains(OPUS),
             "{text}"
         );
     }
@@ -749,14 +750,14 @@ fn i518_a_start_whose_model_latest_named_pins_the_concrete_id_for_the_resend() {
     let r = resolve_run_settings(&Config::default(), &env, &flag, false).unwrap();
     assert_eq!(
         r.resend_pins().as_deref(),
-        Some(format!("--model {SONNET} --engine cline").as_str())
+        Some(format!("--model {OPUS} --engine cline").as_str())
     );
     let file = parse_config("default_model = \"latest\"\ndefault_engine = \"cline\"\n").unwrap();
     let bare = direct(&["p", "--s3-only", "--direct"]);
     let r = resolve_run_settings(&file, &env, &bare, false).unwrap();
     assert_eq!(
         r.resend_pins().as_deref(),
-        Some(format!("--model {SONNET} --engine cline").as_str())
+        Some(format!("--model {OPUS} --engine cline").as_str())
     );
     // A named model and engine are pins, as before.
     let named = direct(&[

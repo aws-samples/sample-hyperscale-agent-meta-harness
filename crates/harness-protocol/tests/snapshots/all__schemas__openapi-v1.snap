@@ -1856,7 +1856,7 @@ expression: value
         "description": "`GET /v1/direct/models` (protocol 1.31.0; served only by the `direct` stage) and `ham models --json`: every\nmodel of the static list (`engine/catalog/models.json`) and which one is the default. `POST /v1/direct/runs` accepts a\n`model` that is the `id` of a row with `selectable` true.",
         "properties": {
           "default": {
-            "description": "The `id` of the default model (Claude Sonnet 5.5 unless the list says otherwise).",
+            "description": "The `id` of the default model (Claude Opus 5.5 unless the list says otherwise).",
             "type": "string"
           },
           "defaultEngine": {
@@ -1955,6 +1955,10 @@ expression: value
           "default": {
             "type": "boolean"
           },
+          "defaultWithReview": {
+            "description": "Protocol 1.92.0 (issue 1490): the row a run on the row's engine uses when its user names no model and the run agrees to AWS data review\n(`providerSharing: true`). At most one row of an engine carries it; the stage serves it only while its operator chose no default model for\nthat engine. In the list a build ships, `default` is a model every run may use; an operator can choose a `default` that needs the agreement too.\nLeft out when false, so every other row is byte for byte a row of 1.91.0, and a client before 1.92.0 ignores it and uses `default`.",
+            "type": "boolean"
+          },
           "engine": {
             "anyOf": [
               {
@@ -1992,7 +1996,7 @@ expression: value
             "type": "string"
           },
           "requiresProviderSharing": {
-            "description": "Protocol 1.59.0: the model runs only in an account in provider data sharing mode, and a run on it sends its prompts and answers to the model's\nprovider. A start request for it needs `providerSharing: true`. Left out when false.",
+            "description": "Protocol 1.59.0: the model needs AWS data review: it runs only in an account whose Bedrock data retention mode is `aws_review` or the legacy\nmode `provider_data_share`, and AWS keeps the prompts and answers of a run on it inside AWS for up to 30 days and may review them; they are not sent to\nthe provider. A start request for it needs `providerSharing: true`. Left out when false.",
             "type": "boolean"
           },
           "selectable": {
@@ -3903,7 +3907,7 @@ expression: value
             "type": "string"
           },
           "providerSharing": {
-            "description": "Protocol 1.59.0: the user agrees that the prompts and answers of this run go to the provider of the model, which may keep them up to 30 days for\nsafety monitoring. Only `true` is ever sent (`ham` sends it when `run.provider_sharing` is on); absent, the default and what every older client sends, is left\nout of the stored request. A model whose row has `requiresProviderSharing` is refused (400 `provider-sharing-required`) without it.",
+            "description": "Protocol 1.59.0: the user agrees to AWS data review for this run: AWS keeps its prompts and answers inside AWS for up to 30 days and may review\nthem, because the model's provider requires that review; they are not sent to the provider. Only `true` is ever sent (`ham` sends it when `run.provider_sharing` is on); absent, the default and what every older client sends, is left\nout of the stored request. A model whose row has `requiresProviderSharing` is refused (400 `provider-sharing-required`) without it.",
             "type": [
               "boolean",
               "null"
@@ -4526,7 +4530,7 @@ expression: value
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.91.0"
+    "version": "1.92.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

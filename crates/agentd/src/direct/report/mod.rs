@@ -8,7 +8,9 @@
 //! records how the engine stopped and never calls a run verified). The one hard failure is a create-only upload that finds
 //! `test-report.json` already present: the module records one `upload-conflict` event and signals the driver to end `stopped_other`.
 //! Every other failure of its own ends as a report that says `not_run` or as no report at all, the hook is bounded by the driver like
-//! every module, and a run that ended by the user's stop, by its deadline or before it started makes no report. A session whose own time is too short
+//! every module, and a run that ended by the user's stop, by its deadline or before it started makes no report. A `ham cancel` that comes while the
+//! report runs stops it within seconds ([`cancel`], issue 1494): the command that runs is stopped with its process group, no command or service starts,
+//! the services it started are stopped, the commands that had finished are stored, and the report is never owed. A session whose own time is too short
 //! for the report and whose run has time for a report session after it (`slice.reportSessionOk`) owes the report to one more session of
 //! the run (issue 1339) and stores none.
 //!
@@ -34,6 +36,7 @@
 //! for it and shares no folder with it.
 
 pub mod base;
+pub mod cancel;
 pub mod command;
 pub mod parse;
 pub mod plan;
@@ -49,6 +52,7 @@ use crate::direct::hooks::{
     DirectHook, HookEnv, Limits, Report, Shutdown, StartupCtx, report_ceiling,
 };
 use crate::time::{format_rfc3339, now_unix};
+use cancel::{BEFORE_A_COMMAND, Cancel, NOT_STARTED_CANCELLED, STOPPED_BY_CANCEL, Stopped};
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
     DEADLINE_BETWEEN_REASON, DEADLINE_NOT_STARTED, DEADLINE_REASON, DEFAULT_REPORT_STEP_S,
@@ -60,7 +64,7 @@ use harness_protocol::direct::{
 };
 use plan::{Install, NotAgain, Plan, PlanNotes, PlannedStep};
 use progress::Progress;
-use run::{RunEnv, SKIPPED_FOR_DISK, checkout, ran_out_of_disk, run_step_scanned_building};
+use run::{RunEnv, SKIPPED_FOR_DISK, ran_out_of_disk};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -499,6 +503,8 @@ impl DirectHook for ReportHook {
                 return;
             }
             let env = r.env;
+            // Issue 1494: the user's cancel, read as a value: a cancel raised before this call is seen at once.
+            let cancel = Cancel::of(env.controls.subscribe());
             // Issue 1488: when the driver's ceiling for this call ends (`report_ceiling` with the module's ask), counted from the moment the
             // call began; the report without the outputs is tried only in the time that is left of it.
             let ends = called.checked_add(report_ceiling(
@@ -506,6 +512,32 @@ impl DirectHook for ReportHook {
                 self.report_time(),
                 r.time_left,
             ));
+            // Issue 1494: a report the user cancelled before it began starts nothing, is never owed to a report session and is stored as
+            // `not_run`, also when too little of the session's time is left for a report.
+            if cancel.is_up() {
+                let progress = Progress::new(env.rec.clone());
+                let mut stopped = TestReport::without_steps(
+                    &env.run_id,
+                    r.head_sha,
+                    TestReportStatus::NotRun,
+                    Some(BEFORE_A_COMMAND.to_string()),
+                );
+                stopped.started_at = Some(format_rfc3339(now_unix()));
+                env.log.line(&Stopped { finished: 0, of: 0 }.log_line());
+                let up = store::store(env, stopped, r.head_sha, ends).await;
+                if let Some(pin) = up.saved.pin() {
+                    r.stored(pin.clone());
+                }
+                if let Some(object) = up.conflict {
+                    r.upload_conflict(object);
+                }
+                progress.ended_cancelled(
+                    TestReportStatus::NotRun,
+                    Some(Stopped { finished: 0, of: 0 }),
+                    &up.saved,
+                );
+                return;
+            }
             let Some(budget) = report_budget(&kept.settings, r.time_left) else {
                 // Issue 1339: too little of the session's own time is left for the report, and the run has time for a report session after
                 // this one: no report is stored, and the service makes it in one more session of the run whose only work is the report of
@@ -545,6 +577,8 @@ impl DirectHook for ReportHook {
             };
             let progress = Progress::new(env.rec.clone());
             progress.checkout();
+            // Issue 1494: where the user's cancel stopped the report, when it did.
+            let stopped = std::sync::OnceLock::new();
             // Issue 1488: a panic while the report is made becomes a `not_run` report that is stored and said like any other.
             let report = store::caught(
                 make_report(
@@ -558,11 +592,18 @@ impl DirectHook for ReportHook {
                     &progress,
                     TimeEnd::of(&kept.settings, r.time_left),
                     &env.cfg.data_root,
+                    &cancel,
+                    &stopped,
                 ),
                 &env.run_id,
                 r.head_sha,
             )
             .await;
+            // Issue 1494: where the cancel stopped the report, if it did; the one log line says it before the store, which is not cancelled.
+            let stopped = stopped.get().copied();
+            if let Some(stop) = stopped {
+                env.log.line(&stop.log_line());
+            }
             let status = report.status;
             let up = store::store(env, report, r.head_sha, ends).await;
             if let Some(pin) = up.saved.pin() {
@@ -572,7 +613,7 @@ impl DirectHook for ReportHook {
                 r.upload_conflict(object);
             }
             // Issue 1488: said after the store, so the words name what the store holds.
-            progress.ended(status, &up.saved);
+            progress.ended_cancelled(status, stopped, &up.saved);
         })
     }
 }
@@ -643,6 +684,15 @@ pub fn steps_sandbox(
 /// report off and drops its future, so no folder of a report is left in a shared folder (issue 1294).
 struct ScratchGuard(Option<PathBuf>);
 
+impl ScratchGuard {
+    /// Removes the folder now and waits for it ([`remove_folder`]). Nothing reads the folder after the last command and the stop of the servers.
+    async fn remove(&mut self, cancel: &Cancel) {
+        if let Some(dir) = self.0.take() {
+            remove_folder(dir, cancel).await;
+        }
+    }
+}
+
 impl Drop for ScratchGuard {
     fn drop(&mut self) {
         if let Some(dir) = self.0.take() {
@@ -651,7 +701,78 @@ impl Drop for ScratchGuard {
     }
 }
 
+/// Removes `dir` on a blocking thread and waits for the removal; once the run's cancel is up at most as long as [`Cancel::within`] says (issue
+/// 1494), and the removal goes on in its thread. What it leaves is left to the end of the session.
+async fn remove_folder(dir: PathBuf, cancel: &Cancel) {
+    let removal = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir));
+    let _ = cancel.within(removal).await;
+}
+
+/// What `read`, a reading of the repository's files, gives on a blocking thread; `None` when the run's cancel came first (issue 1494): the
+/// reading then goes on in its thread, starts nothing and nobody hears it. A manifest is read in time that grows with the square of an
+/// array's lines, so its size alone is no bound. A panic of the reading is the caller's, as before.
+async fn read_until<T: Send + 'static>(
+    read: impl FnOnce() -> T + Send + 'static,
+    cancel: &Cancel,
+) -> Option<T> {
+    match cancel.or(tokio::task::spawn_blocking(read)).await? {
+        Ok(v) => Some(v),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => None,
+    }
+}
+
+/// [`plan::detected_workspace_members`] that the run's cancel ends ([`read_until`]): `None` then too, and no step starts after it.
+async fn workspace_members_until(
+    steps: &[PlannedStep],
+    cwd: &Path,
+    cancel: &Cancel,
+) -> Option<u32> {
+    let (steps, cwd) = (steps.to_vec(), cwd.to_path_buf());
+    let read = move || plan::detected_workspace_members(&steps, &cwd);
+    read_until(read, cancel).await.flatten()
+}
+
+/// The change of a folder's owner to the test user (`chown -R`, as [`crate::engine::chown_tree`] makes it) that the run's cancel ends (review
+/// of issue 1494), for the checkout and for the folders made for the commands (`run::prepare_dirs`): at the cancel the `chown` is killed (it
+/// starts no other process) and reaped, so a folder of many files does not hold the cancel for the whole walk.
+async fn chown_until(dir: &Path, owner: (u32, u32), cancel: &Cancel) {
+    chown_until_with(Path::new("chown"), dir, owner, cancel).await;
+}
+
+/// [`chown_until`] with `program` in place of `chown` (test hook: a stand-in that does not end; every report runs `chown`). It answers when
+/// `program` ended or, once the cancel is up, after `program` was killed and reaped (at most 5 s).
+#[doc(hidden)]
+pub async fn chown_until_with(program: &Path, dir: &Path, owner: (u32, u32), cancel: &Cancel) {
+    let Ok(mut child) = tokio::process::Command::new(program)
+        .args(["-R", &format!("{}:{}", owner.0, owner.1)])
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+    else {
+        return;
+    };
+    tokio::select! {
+        biased;
+        _ = child.wait() => {}
+        () = cancel.raised() => {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        }
+    }
+}
+
 /// The report of the delivered head: checkout, plan, steps. Every failure becomes a report that says why.
+///
+/// Issue 1494: `cancel` is the run's cancel. Once it is up no command and no service starts, and a git call or a `chown` that starts just after
+/// it is ended at once: the report's git calls (the checkout and the two reads of the run's log base) are ended with their process group and
+/// every helper they started (review of issue 1494, `run::checkout_until`), and so is the change of the checkout's owner ([`chown_until`]).
+/// The last look before the commands is right after the plan was read; a cancel seen until then removes the report's folder. The wait for
+/// the removal of the engine's npm cache ends (a blocking thread that starts no process and only removes); the services are started by
+/// [`services::start_until`] and the steps by [`run_steps_from`], which stop the command that runs; the servers are stopped when a start
+/// began ([`services::stop_after_cancel`]). The waits for a removal have a bound ([`remove_folder`]). Where the cancel stopped the report goes to
+/// `stopped`, and the report says it ([`Stopped::reason`]).
 #[allow(clippy::too_many_arguments)]
 async fn make_report(
     settings: &Settings,
@@ -664,6 +785,8 @@ async fn make_report(
     progress: &Progress,
     end: TimeEnd,
     data_root: &Path,
+    cancel: &Cancel,
+    stopped: &std::sync::OnceLock<Stopped>,
 ) -> TestReport {
     let started = Instant::now();
     let started_at = format_rfc3339(now_unix());
@@ -677,30 +800,62 @@ async fn make_report(
         r.started_at = Some(started_at.clone());
         r
     };
+    // Issue 1494: the report the cancel stopped before the plan was read: no command had finished, and none was known.
+    let before_the_plan = || {
+        let _ = stopped.set(Stopped { finished: 0, of: 0 });
+        let mut r = not_run(BEFORE_A_COMMAND.to_string());
+        r.duration_ms = elapsed_ms(started);
+        r
+    };
+    if cancel.is_up() {
+        return before_the_plan();
+    }
     let work = agent_data.join(format!("report-{}", crate::time::new_ulid()));
     let checkout_dir = work.join("checkout");
     if let Err(e) = std::fs::create_dir_all(&work) {
         return not_run(format!("the report directory could not be made: {e}"));
     }
-    if let Err(e) = checkout(bundle, head, &checkout_dir).await {
-        return not_run(format!("the clean checkout failed: {e}"));
+    // Review of issue 1494: a cancel before the plan was read leaves no folder of the report. Each git call has ended with every helper it
+    // started when it answers (`run::checkout_until`), so nothing writes in the folder while it goes. The wait has a bound: nothing reads the
+    // folder later, and a report that is not cancelled leaves its own until the session ends.
+    let gone_before_the_plan = |work: PathBuf| async move {
+        remove_folder(work, cancel).await;
+        before_the_plan()
+    };
+    match run::checkout_until(bundle, head, &checkout_dir, cancel).await {
+        Ok(Some(())) => {}
+        Ok(None) => return gone_before_the_plan(work).await,
+        Err(e) => return not_run(format!("the clean checkout failed: {e}")),
     }
     if let Some(owner) = kept.engine_uid {
         // The test user owns the checkout it runs in; the report directory itself stays root's.
-        crate::engine::chown_tree(&[&checkout_dir], owner).await;
+        chown_until(&checkout_dir, owner, cancel).await;
     }
-    let log_base = run::log_base(
+    if cancel.is_up() {
+        return gone_before_the_plan(work).await;
+    }
+    let Some(log_base) = run::log_base_until(
         &checkout_dir,
         kept.run_base.as_deref(),
         kept.earlier_records_commit.as_deref(),
+        cancel,
     )
-    .await;
-    let base_log = run::base_log(&checkout_dir, log_base.as_deref()).await;
-    let (planned, mut notes) = plan::plan_for_run(
-        &checkout_dir,
-        kept.test_command.as_deref(),
-        base_log.as_deref(),
-    );
+    .await
+    else {
+        return gone_before_the_plan(work).await;
+    };
+    let Some(base_log) = run::base_log_until(&checkout_dir, log_base.as_deref(), cancel).await
+    else {
+        return gone_before_the_plan(work).await;
+    };
+    let (tree, sent) = (checkout_dir.clone(), kept.test_command.clone());
+    let read = move || plan::plan_for_run(&tree, sent.as_deref(), base_log.as_deref());
+    let Some((planned, mut notes)) = read_until(read, cancel).await else {
+        return gone_before_the_plan(work).await;
+    };
+    if cancel.is_up() {
+        return gone_before_the_plan(work).await;
+    }
     let mut steps = match planned {
         Plan::Steps(s) => s,
         Plan::NoCommand(why) => {
@@ -713,17 +868,19 @@ async fn make_report(
     };
     // Issue 1346: the npm cache the engine's session left in its home goes before the first command, so the report's own installs have its room
     // on the root volume. The engine has ended and its work is committed, bundled, uploaded and copied; nothing after the report reads it.
-    room::free_engine_cache(
-        &kept.engine_home,
-        kept.engine_env.get("npm_config_cache").map(String::as_str),
-    )
-    .await;
+    // Issue 1494: the cancel ends the wait for the removal, which goes on in its thread and starts no process.
+    cancel
+        .or(room::free_engine_cache(
+            &kept.engine_home,
+            kept.engine_env.get("npm_config_cache").map(String::as_str),
+        ))
+        .await;
     // Issue 1294: the commands get a short temp folder of their own, so a socket a test makes in `TMPDIR` fits `sun_path`.
     let scratch = make_scratch(
         &[data_root, Path::new(crate::sandbox::SHARED_TMP[0])],
         kept.engine_uid,
     );
-    let _scratch_guard = ScratchGuard(scratch.clone());
+    let mut scratch_guard = ScratchGuard(scratch.clone());
     let mut env = RunEnv {
         work: work.clone(),
         run_as: kept.engine_uid,
@@ -745,14 +902,16 @@ async fn make_report(
     plan::leave_room(&mut steps, &mut notes, declared.len());
     let mut service_steps: Vec<TestStep> = Vec::new();
     let mut live: Vec<services::Live> = Vec::new();
+    let mut began = false;
     if !declared.is_empty() {
-        let s = services::start(
+        let s = services::start_until(
             &env,
             &checkout_dir,
             &declared,
             started,
             settings.budget,
             settings.tail,
+            cancel,
         )
         .await;
         for (k, v) in &s.vars {
@@ -760,12 +919,13 @@ async fn make_report(
         }
         service_steps = s.steps;
         live = s.live;
+        began = s.began;
     }
     let secrets = services::secrets(&env.engine_env);
     for step in &mut service_steps {
         services::scrub(step, &secrets);
     }
-    let (mut done, status, reason) = run_planned_until(
+    let (mut done, mut status, mut reason) = run_planned_until(
         &env,
         &steps,
         &notes,
@@ -776,10 +936,43 @@ async fn make_report(
         progress,
         &live,
         &secrets,
+        cancel,
     )
     .await;
     if !declared.is_empty() {
-        services::stop(&env, &checkout_dir).await;
+        if cancel.is_up() {
+            // Review of issue 1494: after a cancel the servers are stopped only when a start began, and a server a start launched with
+            // `setsid` before its pid file goes too ([`services::stop_after_cancel`]).
+            services::stop_after_cancel(&env, &checkout_dir, began, cancel).await;
+        } else {
+            services::stop_until(&env, &checkout_dir, cancel).await;
+        }
+    }
+    // The last command and the servers have ended: the commands' temp folder goes.
+    scratch_guard.remove(cancel).await;
+    // Issue 1494: the cancel stopped the planned commands. With none finished the report holds no step; else it keeps the commands that had
+    // finished with their results and says where the cancel stopped it, and is finished below as any report. Review of issue 1494: a finished
+    // command stopped at its own limit keeps the report `timed_out` (as without the cancel), and only the commands before the cut that ran
+    // count as finished.
+    if let Some(finished) = cancel_cut(&done) {
+        let stop = Stopped {
+            finished,
+            of: done.len(),
+        };
+        let _ = stopped.set(stop);
+        if finished == 0 {
+            let mut r = not_run(BEFORE_A_COMMAND.to_string());
+            r.duration_ms = elapsed_ms(started);
+            return r;
+        }
+        status = if done.iter().any(|s| s.timed_out) {
+            TestReportStatus::TimedOut
+        } else {
+            TestReportStatus::Ran
+        };
+        reason = Some(stop.reason());
+    }
+    if !declared.is_empty() {
         service_steps.append(&mut done);
         done = service_steps;
     }
@@ -885,17 +1078,18 @@ fn elapsed_ms(since: Instant) -> u64 {
 /// more members, while the stage has not turned the guess on ([`Settings::guess_workspace`]).
 /// Never a step the report added behind the model's own commands (from `chosen_from` on) and never a step that runs in place of focused rows
 /// of the lifecycle log: those keep running. `None` leaves every step to run as before.
-fn workspace_guess_to_leave_out(
+async fn workspace_guess_to_leave_out(
     steps: &[PlannedStep],
     notes: &PlanNotes,
     chosen_from: usize,
     cwd: &Path,
     settings: &Settings,
+    cancel: &Cancel,
 ) -> Option<usize> {
     if settings.guess_workspace {
         return None;
     }
-    plan::detected_workspace_members(steps, cwd)?;
+    workspace_members_until(steps, cwd, cancel).await?;
     (0..steps.len().min(chosen_from)).find(|&i| {
         let s = &steps[i];
         s.role == TestStepRole::Test
@@ -933,6 +1127,7 @@ pub async fn run_steps(
         progress,
         live,
         secrets,
+        &Cancel::never(),
     )
     .await
 }
@@ -944,6 +1139,10 @@ pub async fn run_steps(
 /// and the report stays `ran`. An install among them that is stopped leaves the steps that need it not run, like one that failed.
 /// The step at `skip` is never started: it is listed as not run with
 /// [`run::GUESS_WORKSPACE_NOT_RUN`] and the plan note, uses no time, and the steps behind it run as they come.
+///
+/// Issue 1494: from the moment `cancel` is up no step starts, and the step that runs is stopped with its process group as at its limit; it is
+/// listed as not run with [`STOPPED_BY_CANCEL`] and every step behind it with [`NOT_STARTED_CANCELLED`]. The caller reads where the cancel cut
+/// the steps from those reasons ([`cancel_cut`]) and words the report.
 #[allow(clippy::too_many_arguments)]
 async fn run_steps_from(
     env: &RunEnv,
@@ -957,14 +1156,20 @@ async fn run_steps_from(
     progress: &Progress,
     live: &[services::Live],
     secrets: &[String],
+    cancel: &Cancel,
 ) -> (Vec<TestStep>, TestReportStatus, Option<String>) {
     let mut done: Vec<TestStep> = Vec::new();
     // A `cargo test` the harness chose from the manifest of a workspace carries a line that says so and how many members it runs.
-    let members = plan::detected_workspace_members(steps, cwd);
+    let members = workspace_members_until(steps, cwd, cancel).await;
     // The installs of the report that failed, with the reason each gives the steps that need it.
     let mut failed_installs: Vec<(Install, String)> = Vec::new();
     let mut own_limit_stop = false;
     for (i, planned) in steps.iter().enumerate() {
+        // Issue 1494: the user's cancel is up; this step and every one behind it never start.
+        if cancel.is_up() {
+            done.extend(not_started_cancelled(&steps[i..]));
+            return (done, TestReportStatus::Ran, None);
+        }
         let chosen = i >= chosen_from;
         // Issue 1296: with no overall time (`Settings::overall`) the commands share none; what is left is `None`, and each command has its own limit.
         let left = settings
@@ -1058,7 +1263,13 @@ async fn run_steps_from(
         // Issue 683: a test command the report guessed may build for the allowance only (the step limit still bounds it).
         let allowance = settings.guess_build.filter(|_| guessed_cargo(planned));
         let (mut step, refused, building) =
-            run_step_scanned_building(env, planned, cwd, limit, settings.tail, allowance).await;
+            run::run_step_until(env, planned, cwd, limit, settings.tail, allowance, cancel).await;
+        // Issue 1494: the user's cancel stopped the command while it ran: it is listed as it is, and no step behind it starts.
+        if step.is_not_run() && step.not_run_reason() == Some(STOPPED_BY_CANCEL) && cancel.is_up() {
+            done.push(step);
+            done.extend(not_started_cancelled(&steps[i + 1..]));
+            return (done, TestReportStatus::Ran, None);
+        }
         let stopped_building = building.at_allowance;
         // A guess stopped at the allowance was given the allowance: its reason names that time, not the step limit.
         let limit_s = match allowance {
@@ -1176,6 +1387,33 @@ async fn run_steps_from(
     (done, TestReportStatus::Ran, None)
 }
 
+/// The steps of `rest` as the user's cancel leaves them (issue 1494): each is listed as not run with [`NOT_STARTED_CANCELLED`].
+fn not_started_cancelled(rest: &[PlannedStep]) -> impl Iterator<Item = TestStep> + '_ {
+    rest.iter().map(|later| {
+        TestStep::not_run(
+            later.role,
+            later.source,
+            &redact(&later.command),
+            NOT_STARTED_CANCELLED,
+            later.logged,
+        )
+    })
+}
+
+/// Where the user's cancel cut the results `done` of the planned steps (issue 1494): how many steps had finished before the first step it
+/// stopped or kept from starting, counting only the steps that ran (review of issue 1494: a step listed as not run, a command that could not
+/// be read or a session without a container runtime, finished nothing); `None` when every step had ended by itself.
+pub fn cancel_cut(done: &[TestStep]) -> Option<usize> {
+    let cut = done.iter().position(|s| {
+        s.is_not_run()
+            && matches!(
+                s.not_run_reason(),
+                Some(STOPPED_BY_CANCEL | NOT_STARTED_CANCELLED)
+            )
+    })?;
+    Some(done[..cut].iter().filter(|s| !s.is_not_run()).count())
+}
+
 /// [`run_steps`] for the steps of a plan, with what the plan says of the commands of the lifecycle log it left out written on the steps
 /// that carry it. A step the report added behind the model's own commands ([`PlanNotes::chosen_from`]) that
 /// runs out of time is listed as not run and leaves the report `ran`.
@@ -1202,12 +1440,13 @@ pub async fn run_planned(
         progress,
         live,
         secrets,
+        &Cancel::never(),
     )
     .await
 }
 
 /// [`run_planned`] that says what bounds the time of `settings` ([`TimeEnd`], issue 1296): the report of a run bounds it by the run's deadline
-/// unless a stage turned on an overall time that is shorter.
+/// unless a stage turned on an overall time that is shorter. `cancel` is the run's cancel (issue 1494, [`run_steps_from`]).
 #[allow(clippy::too_many_arguments)]
 async fn run_planned_until(
     env: &RunEnv,
@@ -1220,9 +1459,10 @@ async fn run_planned_until(
     progress: &Progress,
     live: &[services::Live],
     secrets: &[String],
+    cancel: &Cancel,
 ) -> (Vec<TestStep>, TestReportStatus, Option<String>) {
     let chosen_from = notes.chosen_from.unwrap_or(steps.len());
-    let skip = workspace_guess_to_leave_out(steps, notes, chosen_from, cwd, settings);
+    let skip = workspace_guess_to_leave_out(steps, notes, chosen_from, cwd, settings, cancel).await;
     let (mut done, status, reason) = run_steps_from(
         env,
         steps,
@@ -1235,6 +1475,7 @@ async fn run_planned_until(
         progress,
         live,
         secrets,
+        cancel,
     )
     .await;
     note_left_out(&mut done, notes, settings.tail);
@@ -1290,4 +1531,18 @@ fn not_again_lines(rows: &[NotAgain]) -> Vec<String> {
         ));
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reading that panics is the report's panic, which `store::caught` makes a `not_run` report of; it is never taken for a cancel.
+    #[tokio::test]
+    #[should_panic(expected = "the reading failed")]
+    async fn i1494fix_a_reading_that_panics_is_the_reports_panic() {
+        let read = || -> u32 { panic!("the reading failed") };
+        let got = read_until(read, &Cancel::never()).await;
+        assert_eq!(got, None, "the panic was lost");
+    }
 }

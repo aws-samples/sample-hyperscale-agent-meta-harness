@@ -96,17 +96,17 @@ class FlagCase(ModelListCheckout, FullBase):
         self.assertEqual(q.returncode, 0, self.out(q))
         self.assertNotIn("OpenCode default model:", q.stdout)
 
-    # As for --default-model (m7 of issue 1065): an OpenCode default whose OpenCode row needs provider data sharing is refused at a start with sharing off,
+    # As for --default-model (m7 of issue 1065): an OpenCode default whose OpenCode row needs AWS data review is refused at a start with the setting off,
     # so the plan says so; it says nothing of it for a model that does not need it.
     def test_b1062_the_plan_says_when_the_opencode_default_model_needs_provider_data_sharing(self) -> None:
         p = self.run_full(*self.ARGS, "--opencode-default-model", "fable", "--dry-run")
         self.assertEqual(p.returncode, 0, self.out(p))
         plan = " ".join(p.stdout.split())
         self.assertIn("OpenCode default model: global.anthropic.claude-fable-5-2", plan)
-        self.assertIn("It needs provider data sharing", plan)
+        self.assertIn("It needs AWS data review", plan)
         q = self.run_full(*self.ARGS, "--opencode-default-model", "sol-6.1", "--dry-run")
         self.assertEqual(q.returncode, 0, self.out(q))
-        self.assertNotIn("provider data sharing", " ".join(q.stdout.split()))
+        self.assertNotIn("AWS data review", " ".join(q.stdout.split()))
 
 
 class SharingFilterCase(unittest.TestCase):

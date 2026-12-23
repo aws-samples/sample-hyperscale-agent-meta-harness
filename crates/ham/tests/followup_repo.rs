@@ -246,6 +246,7 @@ async fn the_start_posts_the_repository_as_the_target_with_the_commit_the_person
             head: Some(HEAD.into()),
             repo: calc(),
             engine: None,
+            model: None,
             stage_models: Default::default(),
             start_inputs: None,
         },
@@ -299,6 +300,7 @@ async fn without_a_head_the_start_leaves_it_to_control_api() {
             head: None,
             repo: calc(),
             engine: None,
+            model: None,
             stage_models: Default::default(),
             start_inputs: None,
         },
@@ -388,6 +390,7 @@ async fn i1065_m1_a_follow_up_runs_the_stage_default_it_carries_in_one_request()
                 head: Some(HEAD.into()),
                 repo: calc(),
                 engine: engine.clone(),
+                model: None,
                 stage_models: ham_core::models::StageModels::of_default_engine(Some(STAGE_MODEL)),
                 start_inputs: None,
             }
@@ -397,6 +400,7 @@ async fn i1065_m1_a_follow_up_runs_the_stage_default_it_carries_in_one_request()
                 text: "now add the docs".into(),
                 head: Some(HEAD.into()),
                 engine: engine.clone(),
+                model: None,
                 stage_models: ham_core::models::StageModels::of_default_engine(Some(STAGE_MODEL)),
                 start_inputs: None,
             }

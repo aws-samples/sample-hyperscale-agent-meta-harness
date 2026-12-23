@@ -19,7 +19,7 @@ ham · New run · model: GLM 5.3 (chosen here)
 │ ( ) sol-6.1  GPT-6.1 Sol        ctx   920,000                                │
 │ ( ) astra-6  GPT-6 Astra        ctx   920,000                                │
 │›(•) glm      GLM 5.3            ctx 1,048,576  your default                  │
-│ ( ) fable    Claude Fable 5.2   ctx 1,000,000  needs provider data sharing   │
+│ ( ) fable    Claude Fable 5.2   ctx 1,000,000  needs AWS data review         │
 │ ( ) sol      GPT-6.2 Sol        ctx   920,000                                │
 └──────────────────────────────────────────────────────────────────────────────┘
   [ Submit ]  (Ctrl-S)

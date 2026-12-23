@@ -1,7 +1,7 @@
 //! A notice of a resume, a retry or a follow-up never cuts a sentence the user needs at 80 or 120 columns. The Runs screen keeps a
 //! short notice on its note row and shows the whole text in a wrapped panel above it; a notice with no such text that does not fit one row
 //! wraps onto a few rows. The run screen keeps a short notice on its one notice row and the whole reason of a start that did not start as a
-//! card of the run it was started from, wrapped to the width, the way it keeps the line of provider data sharing. The result panel of
+//! card of the run it was started from, wrapped to the width, the way it keeps the line of AWS data review. The result panel of
 //! `/resume --all` wraps its lines. Every test draws the screen at 80 and at 120 columns.
 #![allow(clippy::unwrap_used)]
 
@@ -25,9 +25,10 @@ const B: &str = "01K6B0000000000000000000B2";
 const C: &str = "01K6C0000000000000000000C3";
 const D: &str = "01K6D0000000000000000000D4";
 
-/// The screen as one line of words: the rows joined, the side border of a box taken out.
+/// The screen as one line of words: the rows joined, the side border of a box taken out, and the scrollbar column of the transcript with it (its
+/// track is the same glyph as the border, its thumb the heavy one; issue 1495: the longer lines make the transcript scroll at 80x24).
 fn flat(text: &str) -> String {
-    text.replace('│', " ")
+    text.replace(['│', '┃'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -45,7 +46,7 @@ fn switched() -> String {
         "111122223333",
         "us-east-1",
         "inherit",
-        "provider_data_share",
+        "aws_review",
         ham_core::sharing::Agreement::Setting,
     )
 }
@@ -391,7 +392,7 @@ fn b832_a_follow_up_that_did_not_start_shows_the_switch_and_why() {
         // The box is empty, so no text is called kept.
         assert!(!text.contains("your text is kept"), "{w}x{h}: {text}");
 
-        // A start that the check of provider data sharing stopped says the whole of it too.
+        // A start that the check of AWS data review stopped says the whole of it too.
         let mut app = ready(finished_events());
         app.update(Msg::Ext(Done::FollowUpStarted {
             run_id: RUN.into(),
@@ -444,8 +445,9 @@ fn b832_the_result_panel_of_resume_all_wraps_its_lines() {
         code: 1,
         bearer: None,
     };
-    // The panel takes at most two fifths of the screen; 40 rows leave it room for the whole answer.
-    for (w, h) in [(80, 40), (120, 40)] {
+    // The panel takes at most two fifths of the screen; 48 rows at 80 columns and 40 at 120 leave it room for the whole answer (the lines carry the
+    // meaning of AWS data review since issue 1495, so at 80 columns they take 16 rows).
+    for (w, h) in [(80, 48), (120, 40)] {
         let mut app = ready(finished_events());
         app.update(Msg::CommandDone {
             argv: vec!["resume".into(), "--all".into()],
@@ -455,6 +457,15 @@ fn b832_the_result_panel_of_resume_all_wraps_its_lines() {
         assert!(text.contains(&flat(&switched())), "{w}x{h}: {text}");
         assert!(text.contains(&flat(&report)), "{w}x{h}: {text}");
     }
+    // At 80x40 the first line is still whole, and the panel scrolls to the rest.
+    let mut app = ready(finished_events());
+    app.update(Msg::CommandDone {
+        argv: vec!["resume".into(), "--all".into()],
+        out,
+    });
+    let text = sized(&app, 80, 40);
+    assert!(text.contains(&flat(&switched())), "80x40: {text}");
+    assert!(text.contains("PgUp PgDn scroll"), "80x40: {text}");
 }
 
 /// What `ham resume` writes for a resume of `started` (each ran to a new run) and `failed` (each stopped with `why`): its own report lines.

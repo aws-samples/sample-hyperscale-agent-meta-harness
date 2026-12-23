@@ -4,7 +4,7 @@
 //! burst, which decides nothing; else it acts when the window has passed. Keys that only move or type are never held.
 //!
 //! The tests give the app the keys through the entry the event loop uses, with instants of their own (no test waits for a clock), and
-//! drive the loop itself with stamped events. The question about provider data sharing against the account stand-in is in
+//! drive the loop itself with stamped events. The question about AWS data review against the account stand-in is in
 //! `b814_sharing_switch.rs`.
 #![allow(clippy::unwrap_used)]
 
@@ -37,7 +37,7 @@ const REQ: &str = "01M5A2R7K3C9XJ4D8E6FQ0WT1N";
 const OPENED: &str = "2026-10-15T13:41:07Z";
 const EXPIRES: &str = "2026-10-15T14:11:07Z";
 const FABLE: &str = "global.anthropic.claude-fable-5-2";
-const QUESTION: &str = "Claude Fable 5.2 needs provider data sharing for this run. Agree?";
+const QUESTION: &str = "Claude Fable 5.2 needs AWS data review for this run. Agree?";
 /// The words of the question that stand nowhere else on the form (a row of the model list also says that the model needs sharing).
 const ASKS: &str = "for this run. Agree?";
 
@@ -188,7 +188,7 @@ fn start_args() -> DirectArgs {
     }
 }
 
-/// The form with the question about provider data sharing up, as the answer of a start puts it there.
+/// The form with the question about AWS data review up, as the answer of a start puts it there.
 fn form_asked() -> App {
     let mut app = form();
     app.update(Msg::SharingAsk(Box::new(SharingAsk {
@@ -211,7 +211,7 @@ fn form_asked() -> App {
     app
 }
 
-/// The question about provider data sharing is on the screen.
+/// The question about AWS data review is on the screen.
 fn asks(app: &App) -> bool {
     flat(&screen(app)).contains(ASKS)
 }
@@ -327,7 +327,7 @@ fn waiting() -> App {
         harness(
             2,
             EventType::SessionStarted,
-            json!({"agentId": "direct", "engine": "cline", "modelId": ham_core::models::DEFAULT_MODEL_ID}),
+            json!({"agentId": "direct", "engine": "cline", "modelId": "global.anthropic.claude-sonnet-5-5"}),
         ),
         harness(
             3,
@@ -2004,7 +2004,7 @@ fn b1039_mouse_events_and_a_resize_inside_the_window_leave_a_held_key_alone() {
 
 // ---- the reader's end: a held key that agrees or sends does nothing ----------------------------------------------------------------
 
-/// The terminal goes away right behind a y on the question about provider data sharing: what was read may be a paste cut short, and
+/// The terminal goes away right behind a y on the question about AWS data review: what was read may be a paste cut short, and
 /// nobody sees what an agreement would do. The y agrees to nothing and nothing starts.
 #[tokio::test]
 async fn b1039_the_loop_lets_no_held_y_agree_when_the_reader_ends() {
@@ -2068,7 +2068,7 @@ async fn b1039_the_loop_lets_no_held_y_agree_when_the_reader_ends_while_it_waits
 #[test]
 fn b1039_a_held_key_that_agrees_or_sends_does_nothing_at_the_readers_end() {
     let t = later();
-    // y on the question about provider data sharing.
+    // y on the question about AWS data review.
     let mut app = form_asked();
     assert!(term_key(&mut app, ch('y'), t).is_empty());
     let effects = app.held_key_last();
@@ -2175,7 +2175,7 @@ fn b1039_an_enter_of_a_burst_on_the_model_field_confirms_the_model_on_screen_and
     }
 }
 
-/// The guide: a pasted `n` or Esc declines the question about provider data sharing. Neither key reads the calm flag: as the first
+/// The guide: a pasted `n` or Esc declines the question about AWS data review. Neither key reads the calm flag: as the first
 /// key of a burst and behind a `y`, each takes the question away, and nothing is agreed and nothing starts. Without one of them the
 /// question stays.
 #[test]
@@ -2228,7 +2228,7 @@ fn delivered() -> App {
         harness(
             2,
             EventType::SessionStarted,
-            json!({"agentId": "direct", "engine": "cline", "modelId": ham_core::models::DEFAULT_MODEL_ID}),
+            json!({"agentId": "direct", "engine": "cline", "modelId": "global.anthropic.claude-sonnet-5-5"}),
         ),
         harness(
             3,

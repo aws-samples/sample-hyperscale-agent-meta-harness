@@ -834,7 +834,7 @@ async fn an_explicit_target_wins_and_needs_no_lookup_of_the_run() {
     let first = finished_repo_run(&fake, &h).await;
     let before = run_lookups(&fake, &first);
     // A zip alone for a repository run. Issue 1399: a target on the line still reads the run once for the inputs a follow-up keeps
-    // (`i1399_continue_carry_cli`); with `--no-carry` as well, nothing of the run is needed and nothing is read.
+    // (`i1399_continue_carry_cli`); with `--no-carry`, `--model` and `--engine` as well, nothing of the run is needed and nothing is read (issue 1490).
     let o = ham(
         &h,
         &[
@@ -845,6 +845,8 @@ async fn an_explicit_target_wins_and_needs_no_lookup_of_the_run() {
             MODEL,
             "--s3-only",
             "--no-carry",
+            "--engine",
+            "cline",
             "--json",
         ],
     )
@@ -870,6 +872,8 @@ async fn an_explicit_target_wins_and_needs_no_lookup_of_the_run() {
             "--repo",
             "cc:calc",
             "--no-carry",
+            "--engine",
+            "cline",
             "--json",
         ],
     )

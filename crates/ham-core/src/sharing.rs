@@ -1,11 +1,14 @@
-//! Provider data sharing in the AWS account: what `ham` does with the Bedrock data retention mode of the stage's account before a run on a model
-//! that needs provider data sharing, and the words it uses. The reads and the switch are made by the `ham` binary with the user's own credentials (the
+//! AWS data review in the AWS account: what `ham` does with the Bedrock data retention mode of the stage's account before a run on
+//! a model that needs AWS data review, and the words it uses. The reads and the switch are made by the `ham` binary with the user's own credentials (the
 //! Bedrock control plane's `GET` and `PUT /data-retention` in the stage's Region); this module only decides, so every rule is tested without a network.
 //!
-//! - A mode that already lets the model run is kept: `provider_data_share`, and `aws_review`, in which the model was measured working too.
-//! - `default` and `inherit` are switched to `provider_data_share`, and only in the account the stage runs in, when the user's credentials belong to it.
-//! - Anything else changes nothing: a read that is denied or does not answer, a mode `ham` does not know, credentials of another account. The run then
-//!   goes as before, with one line, and Bedrock refuses the model if the mode does not allow it.
+//! Bedrock shares no content with a model's provider under any mode. For a model whose provider requires human review, AWS keeps the inputs and
+//! outputs inside AWS for up to 30 days and may review them; the mode `aws_review` (or a mode above it) lets such a model run.
+//!
+//! - A mode that already lets the model run is kept: `aws_review`, and the legacy mode `provider_data_share`, which ranks above it and needs no change.
+//! - `default` and `inherit` are switched to `aws_review`, and only in the account the stage runs in, when the user's credentials belong to it.
+//! - Anything else changes nothing: `none`, a read that is denied or does not answer, a mode `ham` does not know, credentials of another account. The run
+//!   then goes as before, with one line, and Bedrock refuses the model if the mode does not allow it.
 //! - After the switch, its answer and a fresh read decide whether the run may start ([`settle`]); a denied or failed switch stops it.
 //! - The answer `y` to the question of the terminal app agrees to what the question showed and to nothing else ([`Shown`]): when the account is
 //!   in another state by then, nothing is switched or started and the question is asked again with the new facts ([`ask_again_text`]).
@@ -13,14 +16,14 @@
 //!   off a mode that would have to be switched stops it with one message ([`stored_stop`]).
 //!
 //! The change is for the whole account in that Region and stays after the run: a run lasts hours on the service with the laptop closed and other runs may
-//! rely on the mode, so `ham` never sets it back; every line names the command that does.
+//! rely on the mode, so `ham` never sets it back and never raises it above `aws_review`; every line names the command that does.
 
 use serde_json::Value;
 
-/// The mode `ham` switches to.
-pub const SWITCH_TO: &str = "provider_data_share";
+/// The mode `ham` switches to: the one AWS names for new configurations.
+pub const SWITCH_TO: &str = "aws_review";
 
-/// The modes in which a model that needs provider data sharing runs.
+/// The modes in which a model that needs AWS data review runs: `aws_review` and the legacy mode above it, which an account may still have.
 pub const RUNS_IN: [&str; 2] = ["provider_data_share", "aws_review"];
 
 /// The modes `ham` switches from; any other mode it leaves as it is.
@@ -32,10 +35,18 @@ pub const READ_PERMISSION: &str = "bedrock:GetAccountDataRetention";
 /// The permission of the switch.
 pub const WRITE_PERMISSION: &str = "bedrock:PutAccountDataRetention";
 
-/// What the agreement means, in the words of the setting and the refusal.
-pub const MEANING: &str = "the prompts and answers of this run go to the model's provider, which may keep them up to 30 days for safety monitoring";
+/// The text of [`MEANING`], as a literal for the help texts that are constants (`concat!`).
+macro_rules! meaning_text {
+    () => {
+        "AWS keeps the prompts and answers of this run inside AWS for up to 30 days and may review them, because the model's provider requires that review; they are not sent to the provider"
+    };
+}
+pub(crate) use meaning_text;
 
-/// The mode lets a model that needs provider data sharing run.
+/// What the agreement to AWS data review means, in one sentence used by every text about it (issue 1495).
+pub const MEANING: &str = meaning_text!();
+
+/// The mode lets a model that needs AWS data review run.
 pub fn mode_runs(mode: &str) -> bool {
     RUNS_IN.contains(&mode)
 }
@@ -167,7 +178,7 @@ pub fn no_account(region: &str) -> Survey {
     }
 }
 
-/// How the user agreed to sharing for the run.
+/// How the user agreed to AWS data review for the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agreement {
     /// The answer `y` in the terminal app, or `--provider-sharing on`.
@@ -185,10 +196,10 @@ impl Agreement {
     }
 }
 
-/// The question of the terminal app before a run on a model that needs provider data sharing while the setting is off: the model, what sharing
+/// The question of the terminal app before a run on a model that needs AWS data review while the setting is off: the model, what the review
 /// means, the account and the Region, and what `ham` changes there. The keys are drawn beside it.
 pub fn ask_text(name: &str, id: &str, s: &Survey, p: &Plan) -> String {
-    let head = format!("{name} ({id}) needs provider data sharing: {MEANING}.");
+    let head = format!("{name} ({id}) needs AWS data review: {MEANING}.");
     let account = s.stage_account.as_deref().unwrap_or("of the stage");
     let region = &s.region;
     let tail = match p {
@@ -208,7 +219,7 @@ pub fn ask_text(name: &str, id: &str, s: &Survey, p: &Plan) -> String {
 /// The answer `n` or Esc to the question.
 pub fn declined(name: &str, id: &str) -> String {
     format!(
-        "Not started: you did not agree to provider data sharing for {name} ({id}). Nothing was sent and the AWS account was not changed."
+        "Not started: you did not agree to AWS data review for {name} ({id}). Nothing was sent and the AWS account was not changed."
     )
 }
 
@@ -225,7 +236,7 @@ pub fn ask_again_text(name: &str, id: &str, s: &Survey, p: &Plan) -> String {
 /// `run.provider_sharing` is off: nobody agreed to a switch for the new run, so `ham` switches nothing and starts nothing.
 pub fn stored_stop(name: &str, account: &str, region: &str, mode: &str) -> String {
     format!(
-        "{name} needs provider data sharing, and the Bedrock data retention mode of AWS account {account} in {region} is {mode}. ham switches the mode only when you agree: run ham config set run.provider_sharing on and try again, or the account owner runs: {}. No run was started.",
+        "{name} needs AWS data review: {MEANING}. The Bedrock data retention mode of AWS account {account} in {region} is {mode}. ham switches the mode only when you agree: run ham config set run.provider_sharing on and try again, or the account owner runs: {}. No run was started.",
         owner_command(region, SWITCH_TO)
     )
 }
@@ -240,7 +251,7 @@ pub fn switched_line(
     agreement: Agreement,
 ) -> String {
     format!(
-        "ham switched the Bedrock data retention mode of AWS account {account} in {region} from {from} to {now} for {name} ({}). It covers every Bedrock call of that account in that Region and stays after the run; to set it back: {}",
+        "ham switched the Bedrock data retention mode of AWS account {account} in {region} from {from} to {now} for {name} ({}), which needs AWS data review: {MEANING}. It covers every Bedrock call of that account in that Region and stays after the run; to set it back: {}",
         agreement.words(),
         owner_command(region, from)
     )
@@ -249,7 +260,7 @@ pub fn switched_line(
 /// The one line when `ham` leaves the mode alone and the run goes as before.
 pub fn leave_line(name: &str, region: &str, why: &str) -> String {
     format!(
-        "ham did not check or change the Bedrock data retention mode in {region}: {why}. If the mode does not allow {name}, Bedrock refuses it; the account owner runs: {}",
+        "ham did not check or change the Bedrock data retention mode in {region}: {why}. {name} needs AWS data review: {MEANING}. If the mode does not allow {name}, Bedrock refuses it; the account owner runs: {}",
         owner_command(region, SWITCH_TO)
     )
 }
@@ -309,6 +320,30 @@ pub struct Switching<'a> {
     pub from: &'a str,
 }
 
+/// How the message of a denied switch starts ([`settle`]); [`with_ways_out`] knows it by these words.
+const DENIED_HEAD: &str = "ham may not switch the Bedrock data retention mode";
+
+/// How a command takes the model of one run, for [`with_ways_out`]: the option of a start line, and the variable for `ham review`, which takes no
+/// such option.
+pub const BY_OPTION: &str = "--model ";
+pub const BY_VARIABLE: &str = "HAMH_MODEL=";
+
+/// Issue 1490: the stop of a start on `name`, a model nobody named. When it is the message of a denied switch, it first says that the model was only
+/// the default and names the two ways to run without the review: the built-in default for this run (`one_run`: [`BY_OPTION`] or
+/// [`BY_VARIABLE`]), and for all. First, because the New run form
+/// shows two rows of a message on a short terminal. Any other stop comes back as it is.
+pub fn with_ways_out(stop: &str, name: &str, one_run: &str) -> String {
+    let other = crate::models::builtin()
+        .default_model()
+        .filter(|m| !m.requires_provider_sharing);
+    match other.and_then(|m| Some((m.alias.as_deref()?, &m.name))) {
+        Some((alias, other)) if stop.starts_with(DENIED_HEAD) => format!(
+            "{name} was only the default. To use {other}: {one_run}{alias} for this run, ham config set default_model {alias} for all. {stop}"
+        ),
+        _ => stop.to_string(),
+    }
+}
+
 /// After the switch: the mode the account is in now when it lets the model run, else the one plain message that stops the start.
 pub fn settle(put: &Put, readback: &Read, cx: &Switching<'_>) -> Result<String, String> {
     let Switching {
@@ -320,7 +355,7 @@ pub fn settle(put: &Put, readback: &Read, cx: &Switching<'_>) -> Result<String, 
     let stop = |why: String| format!("{why} No run was started.");
     match put {
         Put::Denied(why) => Err(stop(format!(
-            "ham may not switch the Bedrock data retention mode of AWS account {account} in {region}: your credentials need {WRITE_PERMISSION} ({why}). {name} runs only in a mode that allows it; the account owner runs: {}.",
+            "{DENIED_HEAD} of AWS account {account} in {region}: your credentials need {WRITE_PERMISSION} ({why}). {name} runs only in a mode that allows it; the account owner runs: {}.",
             owner_command(region, SWITCH_TO)
         ))),
         Put::Rejected(why) => Err(stop(format!(

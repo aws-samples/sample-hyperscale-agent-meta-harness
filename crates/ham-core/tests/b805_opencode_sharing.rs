@@ -1,4 +1,4 @@
-//! Claude Fable 5.2 on OpenCode. The provider data sharing agreement is a rule about the model and the run, not about the engine: a model that
+//! Claude Fable 5.2 on OpenCode. The AWS data review agreement is a rule about the model and the run, not about the engine: a model that
 //! needs it needs it on every engine that lists it, `ham` refuses it before any call whichever engine the run names, and a failover never carries a run to it
 //! unless the run is on it and agreed to sharing.
 #![allow(clippy::unwrap_used)]

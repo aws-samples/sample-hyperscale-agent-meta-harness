@@ -1,5 +1,5 @@
 //! Prompt help: Enter and `s` of the ask hold the app's own rule of a calm key (`burst.rs`), as the `y` of the question about
-//! provider data sharing does. A terminal without bracketed paste delivers a paste as keys a millisecond apart, and a pasted text that
+//! AWS data review does. A terminal without bracketed paste delivers a paste as keys a millisecond apart, and a pasted text that
 //! holds an `s` or a line break must not start a run: a key in a burst, in the quiet time after a burst or right after a paste event
 //! starts nothing and leaves the ask up. A calm Enter sends the typed text, also while the helper is still asked, and a calm `s` sends
 //! the suggestion.

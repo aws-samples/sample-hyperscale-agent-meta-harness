@@ -249,7 +249,8 @@ async fn i1272_a_healthy_two_backend_doctor_passes_every_line_of_each() {
                 "catalog",
                 "git-host",
                 "allowlist",
-                "versions"
+                "versions",
+                "default-model"
             ],
             "{alias}:\n{}",
             d.out

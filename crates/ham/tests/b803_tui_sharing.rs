@@ -1,4 +1,4 @@
-//! The composer's model list and provider data sharing: a row that needs sharing is marked in the list, whether or not it can be picked yet. The
+//! The composer's model list and AWS data review: a row that needs sharing is marked in the list, whether or not it can be picked yet. The
 //! refusal itself is made by the one run-settings resolver that the command line, the composer and the follow-up share (`ham-core` tests), so the composer
 //! shows the same words as the command line when the user submits a model that needs sharing while the setting is off.
 #![allow(clippy::unwrap_used)]
@@ -77,10 +77,10 @@ fn line_with(text: &str, needle: &str) -> String {
 fn b803_a_pending_row_that_needs_sharing_says_both() {
     let text = screen_text(&composer(models(false)), 200, 60);
     let row = line_with(&text, "a.shared");
-    assert!(row.contains("needs provider data sharing"), "{text}");
+    assert!(row.contains("needs AWS data review"), "{text}");
     assert!(row.contains("pending"), "{text}");
     assert!(
-        !line_with(&text, "a.one").contains("provider data sharing"),
+        !line_with(&text, "a.one").contains("AWS data review"),
         "{text}"
     );
 }
@@ -90,7 +90,7 @@ fn b803_a_selectable_row_that_needs_sharing_is_marked_and_can_be_picked() {
     let mut app = composer(models(true));
     let text = screen_text(&app, 120, 40);
     let row = line_with(&text, "a.shared");
-    assert!(row.contains("needs provider data sharing"), "{text}");
+    assert!(row.contains("needs AWS data review"), "{text}");
     assert!(!row.contains("pending"), "{text}");
     for _ in 0..5 {
         press(&mut app, KeyCode::Tab);
@@ -103,12 +103,13 @@ fn b803_a_selectable_row_that_needs_sharing_is_marked_and_can_be_picked() {
 fn b803_the_mark_fits_on_an_80x24_screen() {
     let text = screen_text(&composer(models(true)), 80, 24);
     let row = line_with(&text, "shared");
-    assert!(row.contains("provider data sharing"), "{text}");
+    assert!(row.contains("AWS data review"), "{text}");
 }
 
 // ---- the Options box takes `--provider-sharing on|off` -----------------------------------------------------------------------------------
 
-const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
+/// The default model, which the form opens on.
+const OPUS: &str = "us.anthropic.claude-opus-5-5";
 
 fn type_text(app: &mut App, text: &str) {
     for ch in text.chars() {
@@ -136,7 +137,7 @@ fn from_argv(options: &[&str]) -> DirectArgs {
         .map(ToString::to_string)
         .collect();
     argv.extend(options.iter().map(ToString::to_string));
-    argv.extend(["--direct", "--model", SONNET].map(ToString::to_string));
+    argv.extend(["--direct", "--model", OPUS].map(ToString::to_string));
     match parse(&argv).unwrap().command {
         Command::StartDirect(args) => args,
         other => panic!("not a start: {other:?}"),

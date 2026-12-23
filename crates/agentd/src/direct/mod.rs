@@ -5644,7 +5644,8 @@ fn outcome_word(o: TurnOutcome) -> &'static str {
 
 /// Whether the modules' report step is asked at the end of a run that ended as `outcome`. A run the user cancelled and a run that ran into
 /// its deadline are wound up without it: the report can take minutes, and a user who sent `ham cancel` waits for the run to end.
-/// Every other end, the engine's own stops included, is asked.
+/// Every other end, the engine's own stops included, is asked; a cancel that comes once the step has begun is read by the
+/// report module itself, which stops its commands within seconds (issue 1494).
 pub fn report_step_applies(outcome: DirectOutcome) -> bool {
     !matches!(
         outcome,

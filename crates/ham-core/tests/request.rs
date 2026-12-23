@@ -8,7 +8,7 @@ use ham_core::request::{DirectInputs, direct_idempotency_key, direct_run_request
 use harness_protocol::api::v1::{RunTarget, StartDirectRunRequest};
 use harness_protocol::target::RepoTarget;
 
-const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
+const OPUS: &str = "us.anthropic.claude-opus-5-5";
 
 fn start_args(args: &[&str]) -> DirectArgs {
     let mut full = args.to_vec();
@@ -47,7 +47,7 @@ fn request_carries_prompt_target_model_and_base() {
         }
     );
     assert_eq!(req.base_ref.as_deref(), Some("main"));
-    assert_eq!(req.model, SONNET, "no model set: Claude Sonnet 5.5");
+    assert_eq!(req.model, OPUS, "no model set: Claude Opus 5.5");
     assert!(req.rules.is_empty() && req.nudge.is_none());
     let json = serde_json::to_value(&req).unwrap();
     assert_eq!(

@@ -171,8 +171,8 @@ pub struct StartDirectRunRequest {
     /// `engineConfig.engine`, when present, must name the same engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<Engine>,
-    /// Protocol 1.59.0: the user agrees that the prompts and answers of this run go to the provider of the model, which may keep them up to 30 days for
-    /// safety monitoring. Only `true` is ever sent (`ham` sends it when `run.provider_sharing` is on); absent, the default and what every older client sends, is left
+    /// Protocol 1.59.0: the user agrees to AWS data review for this run: AWS keeps its prompts and answers inside AWS for up to 30 days and may review
+    /// them, because the model's provider requires that review; they are not sent to the provider. Only `true` is ever sent (`ham` sends it when `run.provider_sharing` is on); absent, the default and what every older client sends, is left
     /// out of the stored request. A model whose row has `requiresProviderSharing` is refused (400 `provider-sharing-required`) without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_sharing: Option<bool>,
@@ -429,7 +429,7 @@ pub struct StartWhen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelList {
-    /// The `id` of the default model (Claude Sonnet 5.5 unless the list says otherwise).
+    /// The `id` of the default model (Claude Opus 5.5 unless the list says otherwise).
     pub default: String,
     pub models: Vec<ModelRow>,
     /// Protocol 1.75.0 (issue 1065): the stage's own default engine, which a run uses when the user names none (no `--engine` and no
@@ -457,6 +457,12 @@ pub struct ModelRow {
     /// A passing smoke record exists; `false` rows are listed but refused.
     pub selectable: bool,
     pub default: bool,
+    /// Protocol 1.92.0 (issue 1490): the row a run on the row's engine uses when its user names no model and the run agrees to AWS data review
+    /// (`providerSharing: true`). At most one row of an engine carries it; the stage serves it only while its operator chose no default model for
+    /// that engine. In the list a build ships, `default` is a model every run may use; an operator can choose a `default` that needs the agreement too.
+    /// Left out when false, so every other row is byte for byte a row of 1.91.0, and a client before 1.92.0 ignores it and uses `default`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_with_review: bool,
     /// One line to read before choosing the model; absent for most rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -464,8 +470,9 @@ pub struct ModelRow {
     /// Cline rows is byte for byte the list of protocol 1.57.0. The same `id` may appear once for each engine; each row has its own smoke record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<Engine>,
-    /// Protocol 1.59.0: the model runs only in an account in provider data sharing mode, and a run on it sends its prompts and answers to the model's
-    /// provider. A start request for it needs `providerSharing: true`. Left out when false.
+    /// Protocol 1.59.0: the model needs AWS data review: it runs only in an account whose Bedrock data retention mode is `aws_review` or the legacy
+    /// mode `provider_data_share`, and AWS keeps the prompts and answers of a run on it inside AWS for up to 30 days and may review them; they are not sent to
+    /// the provider. A start request for it needs `providerSharing: true`. Left out when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requires_provider_sharing: bool,
     /// Protocol 1.82.0 (issue 1212): the tokens-per-minute quota of the row's route in the stage's own account, as the stage read it for this answer

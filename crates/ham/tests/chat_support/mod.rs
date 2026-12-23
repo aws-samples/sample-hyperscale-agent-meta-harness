@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 pub const RUN: &str = "01K6A0000000000000000000R1";
 pub const REQ: &str = "01M5A2R7K3C9XJ4D8E6FQ0WT1N";
-pub const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+pub const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 pub const PROMPT: &str = "Build a todo API with tests";
 
 pub struct Clock {

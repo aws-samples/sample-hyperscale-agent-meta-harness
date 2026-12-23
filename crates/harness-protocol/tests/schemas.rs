@@ -1176,6 +1176,15 @@ const FROZEN: &[(&str, &str)] = &[
         "1.91.0",
         "dc039be4debffd05379c5257833df1cc39dfb8225545e66d08964a8bdc7d7462",
     ),
+    // 1.92.0 (issue 1490), after release 5.76 published 1.91.0: `ModelRow` (openapi-v1.json, the rows of `GET /v1/direct/models`) gains the optional
+    // `defaultWithReview`, the row a run uses when its user names no model and agrees to AWS data review. It is left out when false, so every
+    // other row is byte for byte one of 1.91.0. No request, invocation or slice member changes. The descriptions of
+    // `ModelRow.requiresProviderSharing` and `StartDirectRunRequest.providerSharing` say what AWS data review means, and the one of
+    // `ModelList.default` names today's default. Both OpenAPI documents change their info.version. The line is unreleased.
+    (
+        "1.92.0",
+        "c7cd3fe9e9840dbe2661416275dacd7809b1e44ccaf021e0a0cbbe96373d90ad",
+    ),
 ];
 
 /// 1.26.0 adds one optional turn member after 1.25.0 shipped: the released line keeps its hash and
@@ -2635,7 +2644,7 @@ fn i1201_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move()
     assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
     assert_eq!(next_line_after("1.82.0"), Some("1.83.0"));
     // The line is the one of the crate's own version: a table that gained the line without the raise fails here.
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.82.0 (issue 1245: the watch session of a run, `StartDirectRunRequest.watchSession`, the summary's `watchSession` and `watchAcks`, and the
@@ -2677,7 +2686,7 @@ fn i1233_frozen_1_82_0_is_a_new_line_and_the_released_1_81_0_line_did_not_move()
     assert_ne!(v181[0].1, v182[0].1);
     assert_eq!(next_line_after("1.81.0"), Some("1.82.0"));
     assert_eq!(next_line_after("1.82.0"), Some("1.83.0"));
-    assert_eq!(env!("CARGO_PKG_VERSION"), "1.91.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "1.92.0");
 }
 
 /// 1.83.0 (issue 1262: the route `GET /v1/decisions` with `DecisionsResponse`, the agent event `decision.records` with
@@ -2700,7 +2709,7 @@ fn i1262_frozen_1_83_0_is_a_new_line_and_the_1_82_0_line_did_not_move() {
     // 1.84.0 followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.83.0"), Some("1.84.0"));
     assert_eq!(next_line_after("1.84.0"), Some("1.85.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.84.0
@@ -2722,7 +2731,7 @@ fn i567_frozen_1_84_0_is_a_new_line_and_the_1_83_0_line_did_not_move() {
     assert_eq!(next_line_after("1.83.0"), Some("1.84.0"));
     // 1.85.0 followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.84.0"), Some("1.85.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.85.0
@@ -2744,7 +2753,7 @@ fn i277_i1283_frozen_1_85_0_is_a_new_line_and_the_1_84_0_line_did_not_move() {
     assert_eq!(next_line_after("1.84.0"), Some("1.85.0"));
     // 1.86.0 (issue 1281) followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.85.0"), Some("1.86.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.86.0 (issue 1281: `StartDirectRunRequest.allowedModels`, `SendMessageRequest.model` and the `switchModel` control of `PendingControl`)
@@ -2766,7 +2775,7 @@ fn i1281_frozen_1_86_0_is_a_new_line_and_the_1_85_0_line_did_not_move() {
     assert_eq!(next_line_after("1.85.0"), Some("1.86.0"));
     // 1.87.0 (issue 1325) followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.86.0"), Some("1.87.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.87.0 (issue 1325: the outcome `not-read` of `MessageOutcome` with `detail`, and the description of `MessageView.detail`) follows the
@@ -2788,7 +2797,7 @@ fn i1325_frozen_1_87_0_is_a_new_line_and_the_1_86_0_line_did_not_move() {
     assert_eq!(next_line_after("1.86.0"), Some("1.87.0"));
     // 1.88.0 (issue 1355) followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.87.0"), Some("1.88.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.88.0 (issue 1355: the start member `providerSilenceS`, a run's own silence limit) follows the 1.87.0 line, which release 5.68
@@ -2810,7 +2819,7 @@ fn i1355_frozen_1_88_0_is_a_new_line_and_the_1_87_0_line_did_not_move() {
     assert_eq!(next_line_after("1.87.0"), Some("1.88.0"));
     // 1.89.0 (issue 1365) followed it: the line after it is that one's, and the crate's version is the newest line's.
     assert_eq!(next_line_after("1.88.0"), Some("1.89.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.89.0 (issue 1365: the start member `requiredBaseSha`, the commit a run must start from, with the Run item and the summary
@@ -2836,7 +2845,7 @@ fn i1365_frozen_1_89_0_is_a_new_line_and_the_1_88_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0 (issues 1336, 1393, 1378, 439, 616, 431 and 54: the start-check rule `base-ref` and its query word, the branch a message
@@ -2860,7 +2869,7 @@ fn i1336_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0 (issue 1399: `startInputs` of `RunSummary` and `RunItem`, the inputs of a run's start that a follow-up keeps) follows the 1.89.0
@@ -2882,7 +2891,7 @@ fn i1399_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0 (issue 1402: a lost session is always followed by a new session while the run has time left; `direct::MAX_LOST_SLICES` is no
@@ -2905,7 +2914,7 @@ fn i1402_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0 (issue 1396: the optional member `actingPrincipalArn` of `RunSummary`, `RunItem`, `CancelRecorded` and `MessageView`, the controller
@@ -2927,7 +2936,7 @@ fn i1396_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0 (issue 1339: the slice member `reportOnly`, a session whose only work is the clean-checkout test report of the head it restores,
@@ -2950,7 +2959,7 @@ fn i1339b_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0 (issue 1400: the start member `allowAttachedSecrets`, a run that goes on when the scan of its attached files finds a secret
@@ -2972,7 +2981,7 @@ fn i1400_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0 (issue 1335: the live token use of an open turn, `HeartbeatRequest.usage`, `TurnItem.liveUsage`, `RunSummary.usage` and
@@ -2994,7 +3003,7 @@ fn i1335_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0
@@ -3017,7 +3026,7 @@ fn i603_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0
@@ -3040,7 +3049,7 @@ fn i763_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0
@@ -3062,7 +3071,7 @@ fn i773_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0 (issue 1350: the summary member `progress`, `RunProgress` with `eventId` and `ageS`, the newest event of the run's session and
@@ -3084,7 +3093,7 @@ fn i1350_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0 (issue 1354: the start member `checkWaitS`, the check member of a message, the outcome `check-taken` and `DirectSummary.check`)
@@ -3106,7 +3115,7 @@ fn i1354_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.90.0 (issue 1413: `deliveryProblem`, why the repository part of a delivered run failed, on the Run item, the run summary and the
@@ -3128,11 +3137,11 @@ fn i1413_frozen_1_90_0_is_a_new_line_and_the_1_89_0_line_did_not_move() {
     assert_eq!(next_line_after("1.89.0"), Some("1.90.0"));
     // 1.91.0 followed it: the line after it is that one's.
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// 1.91.0
-/// follows the 1.90.0 line, which release 5.75 published and which keeps its hash, and is the newest.
+/// follows the 1.90.0 line, which release 5.75 published and which keeps its hash; 1.92.0 (issue 1490) follows it.
 #[test]
 fn i514_frozen_1_91_0_is_a_new_line_and_the_1_90_0_line_did_not_move() {
     let v190: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.90.0").collect();
@@ -3148,8 +3157,9 @@ fn i514_frozen_1_91_0_is_a_new_line_and_the_1_90_0_line_did_not_move() {
     );
     assert_ne!(v190[0].1, v191[0].1);
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    // 1.92.0 (issue 1490) followed it: the line after it is that one's.
+    assert_eq!(next_line_after("1.91.0"), Some("1.92.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 #[test]
@@ -3167,8 +3177,30 @@ fn i1432_frozen_1_91_0_is_a_new_line_and_the_1_90_0_line_did_not_move() {
     );
     assert_ne!(v190[0].1, v191[0].1);
     assert_eq!(next_line_after("1.90.0"), Some("1.91.0"));
-    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.91.0"));
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
+    // 1.92.0 (issue 1490) followed it: the line after it is that one's.
+    assert_eq!(next_line_after("1.91.0"), Some("1.92.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
+}
+
+/// 1.92.0 (issue 1490: the optional `defaultWithReview` of a row of the model list) follows the 1.91.0 line, which release 5.76 published and which
+/// keeps its hash, and is the newest.
+#[test]
+fn i1490d_frozen_1_92_0_is_a_new_line_and_the_1_91_0_line_did_not_move() {
+    let v191: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.91.0").collect();
+    let v192: Vec<&(&str, &str)> = FROZEN.iter().filter(|(v, _)| *v == "1.92.0").collect();
+    assert_eq!(
+        (v191.len(), v192.len()),
+        (1, 1),
+        "one pinned line per version"
+    );
+    assert_eq!(
+        v191[0].1,
+        "dc039be4debffd05379c5257833df1cc39dfb8225545e66d08964a8bdc7d7462"
+    );
+    assert_ne!(v191[0].1, v192[0].1);
+    assert_eq!(next_line_after("1.91.0"), Some("1.92.0"));
+    assert_eq!(FROZEN.last().map(|(v, _)| *v), Some("1.92.0"));
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
 }
 
 /// The ninth file is appended after the eight: the order of `SCHEMA_FILES` is part of the hash, so the file joins at the end and no existing file moves.
@@ -3456,7 +3488,7 @@ fn i1247_the_newest_fixture_is_the_reader_types_of_the_fresh_export() {
 }
 
 /// The controls and features each row's agentd takes: message controls and the transcript from 1.38.0, so every row lists them; the
-/// version records of the end-of-run objects from 1.57.0. Issue 1393: the row of 1.90.0 also takes the branch a message fetches, and so does the row of 1.91.0.
+/// version records of the end-of-run objects from 1.57.0. Issue 1393: the row of 1.90.0 also takes the branch a message fetches, and so do the rows of 1.91.0 and 1.92.0.
 #[test]
 fn i1247_each_row_names_the_controls_and_features_its_agentd_takes() {
     use harness_protocol::image_rows::ROWS;
@@ -3466,8 +3498,8 @@ fn i1247_each_row_names_the_controls_and_features_its_agentd_takes() {
     };
     use harness_protocol::transcript::TRANSCRIPT_FEATURE;
     for row in ROWS {
-        if row.protocol == "1.90.0" || row.protocol == "1.91.0" {
-            // Issue 1393's `message.fetch-branch` and issue 1354's `message.check`; the row of 1.91.0 keeps them.
+        if ["1.90.0", "1.91.0", "1.92.0"].contains(&row.protocol) {
+            // Issue 1393's `message.fetch-branch` and issue 1354's `message.check`; the rows of 1.91.0 and 1.92.0 (issue 1490) keep them.
             assert_eq!(
                 row.controls,
                 [

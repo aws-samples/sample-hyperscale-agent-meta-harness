@@ -3376,9 +3376,9 @@ where
             cwd: &plan.cwd,
             trigger: None,
         }));
-    // Issue 1257: the first prompt of the machine carries what a module adds to it: the message module answers in turn 1 with a `--next`
-    // message the user sent before the run started. With no module, or none that answers, it is the plan's prompt, byte for byte. The
-    // user's cancel stops every claim.
+    // Issue 1257: the first prompt of the machine carries what a module adds to it: the message module answers in turn 1 with a message the
+    // user sent before the run started, of either mode (issue 1493). With no module, or none that answers, it is the plan's prompt, byte for
+    // byte. The user's cancel stops every claim.
     let hooks = collector.hooks().clone();
     let first: std::borrow::Cow<'_, str> =
         if hooks.is_empty() || plan.cancel.as_ref().is_some_and(|c| *c.borrow()) {

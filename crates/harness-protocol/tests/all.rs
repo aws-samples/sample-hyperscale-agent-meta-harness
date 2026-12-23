@@ -370,3 +370,5 @@ mod wire_research;
 mod wire_run_continue_from;
 
 mod wire_transcript;
+
+mod i1490d_default_with_review;

@@ -14,7 +14,7 @@ use harness_protocol::common::Engine;
 
 // GLM 5.3 is a selectable model of the default engine that OpenCode's list does not carry.
 const CLINE_ONLY: &str = "us.zai.glm-5.3";
-const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
+const OPUS: &str = "us.anthropic.claude-opus-5-5";
 
 fn direct(args: &[&str]) -> DirectArgs {
     match parse(args).unwrap().command {
@@ -29,10 +29,15 @@ fn served(cline: Option<&str>, engine: Option<Engine>, opencode: Option<&str>) -
     let mut list = builtin_catalog().list();
     list.default_engine = engine;
     for row in &mut list.models {
-        match (row.engine, cline, opencode) {
-            (None, Some(id), _) => row.default = row.id == id,
-            (Some(Engine::OPENCODE), _, Some(id)) => row.default = row.id == id,
-            _ => {}
+        let chosen = match row.engine {
+            None => cline,
+            Some(Engine::OPENCODE) => opencode,
+            _ => None,
+        };
+        // The stage clears the mark of an engine whose default its operator chose (issue 1490).
+        if let Some(id) = chosen {
+            row.default = row.id == id;
+            row.default_with_review = false;
         }
     }
     if let Some(id) = cline {
@@ -47,7 +52,7 @@ fn other_opencode() -> String {
     let own = list.default_model().unwrap().id.clone();
     list.models()
         .iter()
-        .find(|m| m.selectable() && m.id != own && m.id != SONNET)
+        .find(|m| m.selectable() && m.id != own && m.id != OPUS)
         .unwrap()
         .id
         .clone()
@@ -72,8 +77,8 @@ fn b1062_the_stage_models_of_a_list_are_its_default_and_the_marked_row_of_each_o
     assert_eq!(both.for_engine(Engine::OPENCODE), Some(oc.as_str()));
     // A list of a stage that set nothing names each engine's own default, which the resolver counts as the built-in default.
     let none = StageModels::of_list(&builtin_catalog().list());
-    assert_eq!(none.for_engine(Engine::DEFAULT), Some(SONNET));
-    assert_eq!(none.for_engine(Engine::OPENCODE), Some(SONNET));
+    assert_eq!(none.for_engine(Engine::DEFAULT), Some(OPUS));
+    assert_eq!(none.for_engine(Engine::OPENCODE), Some(OPUS));
     assert_eq!(StageModels::default().for_engine(Engine::DEFAULT), None);
     assert_eq!(StageModels::default().for_engine(Engine::OPENCODE), None);
     let old = StageModels::of_default_engine(Some(CLINE_ONLY));
@@ -213,7 +218,7 @@ fn b1062_without_an_opencode_default_a_run_on_opencode_keeps_opencodes_own_defau
         .unwrap();
         assert_eq!(
             (r.model.id.as_str(), r.model.source),
-            (SONNET, ModelSource::BuiltIn)
+            (OPUS, ModelSource::BuiltIn)
         );
     }
 }

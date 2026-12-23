@@ -739,13 +739,13 @@ async fn pnpm_installs_through_the_proxy_and_its_lockfile_holds_no_url() {
     let pkgs = pack_lk_packages(scratch.path()).await;
     let r = rig(lk_registry(&pkgs), nothing(), nothing()).await;
     // pnpm comes from the public registry, with no proxy in the way.
-    let tool = "mkdir -p /work/tool && cd /work/tool && npm init -y >/dev/null && npm install pnpm@12.6.0 --no-audit --no-fund >/dev/null 2>&1 && node node_modules/pnpm/bin/pnpm.mjs --version";
+    let tool = "mkdir -p /work/tool && cd /work/tool && npm init -y >/dev/null && npm install pnpm@12.29.0 --no-audit --no-fund >/dev/null 2>&1 && node node_modules/pnpm/bin/pnpm.mjs --version";
     let (ok, text) = run(
         &mut docker_run(NODE, scratch.path(), "/work", &BTreeMap::new(), tool),
         "install pnpm",
     )
     .await;
-    assert!(ok && text.contains("12.6.0"), "installing pnpm:\n{text}");
+    assert!(ok && text.contains("12.29.0"), "installing pnpm:\n{text}");
     std::fs::create_dir_all(scratch.path().join("proj")).unwrap();
     let before = tarball_requests(&r);
     let add = "cd /work/proj && printf '{\"name\":\"proj\",\"version\":\"1.0.0\"}' > package.json && node /work/tool/node_modules/pnpm/bin/pnpm.mjs add lk-a && node -e 'if (require(\"lk-a\") !== 1) process.exit(3)'";

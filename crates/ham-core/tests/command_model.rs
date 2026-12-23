@@ -6,7 +6,6 @@ use ham_core::command::{Command, ConfigCommand, DirectArgs, Invocation, SUBCOMMA
 use ham_core::models::{ModelError, ModelPrefs, ModelSource};
 use ham_core::request::{DirectInputs, direct_run_request};
 
-const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
 const OPUS: &str = "us.anthropic.claude-opus-5-5";
 const SOL: &str = "us.openai.gpt-6.1-sol";
 
@@ -79,7 +78,7 @@ fn direct_args_round_trip_with_and_without_a_model() {
 fn the_request_names_the_resolved_model_and_the_flag_wins() {
     let none = direct(&["p", "--s3-only", "--direct"]);
     let r = direct_run_request(&none, DirectInputs::default(), &ModelPrefs::default()).unwrap();
-    assert_eq!(r.model, SONNET, "nothing set: Claude Sonnet 5.5");
+    assert_eq!(r.model, OPUS, "nothing set: Claude Opus 5.5");
     let r = direct_run_request(
         &none,
         DirectInputs::default(),

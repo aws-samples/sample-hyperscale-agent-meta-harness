@@ -75,7 +75,7 @@ fn working(run: &str) -> Vec<Envelope> {
             2,
             None,
             EventType::SessionStarted,
-            json!({"agentId": "direct", "engine": "cline", "modelId": ham_core::models::DEFAULT_MODEL_ID}),
+            json!({"agentId": "direct", "engine": "cline", "modelId": "global.anthropic.claude-sonnet-5-5"}),
         ),
         envelope(
             run,

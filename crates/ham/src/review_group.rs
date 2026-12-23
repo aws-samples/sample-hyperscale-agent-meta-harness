@@ -486,7 +486,8 @@ where
         Err(crate::cli::RequestStop::Usage(e)) => return usage(out, e),
     };
     let cleared =
-        match crate::sharing::preflight(api, &first, crate::sharing::agreement_of(&resolved)).await
+        match crate::sharing::preflight(api, &first, &resolved, ham_core::sharing::BY_VARIABLE)
+            .await
         {
             Ok(c) => c,
             Err(stop) => return fail(out, stop),

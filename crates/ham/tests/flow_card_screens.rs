@@ -25,7 +25,7 @@ use std::time::Duration;
 use support::{Fake, REGION, creds};
 
 const RUN: &str = "01M5HZD83QRNP7H7NN9S4KYJK3";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 
 /// A delivered zip: `(path under the top directory, body)` entries.
 fn zip_with(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {

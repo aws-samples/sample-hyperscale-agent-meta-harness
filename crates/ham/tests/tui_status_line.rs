@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 const RUN: &str = "01K6A0000000000000000000R1";
 const REQ: &str = "01M5A2R7K3C9XJ4D8E6FQ0WT1N";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 const START: &str = "2026-10-14T20:00:00Z";
 
 fn screen(app: &App) -> String {

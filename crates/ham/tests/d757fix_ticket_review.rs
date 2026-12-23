@@ -490,6 +490,7 @@ async fn d757fix_the_terminal_app_follow_up_carries_the_ticket() {
             text: "Second pass".into(),
             head: None,
             engine: None,
+            model: None,
             stage_models: Default::default(),
             start_inputs: None,
         },

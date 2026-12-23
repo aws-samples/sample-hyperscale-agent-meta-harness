@@ -267,7 +267,7 @@ async fn b689_a_run_that_a_run_of_the_list_continues_is_left_alone() {
     assert!(p.out.contains(&format!("run {R1}: skipped")), "{}", p.out);
 }
 
-/// The row of a named run that the check of provider data sharing reads before the resume (`GET /v1/runs?q=<run id>`): it names no model here,
+/// The row of a named run that the check of AWS data review reads before the resume (`GET /v1/runs?q=<run id>`): it names no model here,
 /// so no account is looked at.
 fn row(id: &str) -> (u16, Value) {
     list(vec![run(id, "paused", Some("follow_up"), None)])
@@ -418,7 +418,7 @@ async fn b689_an_answer_that_cannot_be_read_says_the_resume_may_not_have_reached
     );
 }
 
-/// A run on a model that needs provider data sharing, on a stage with no AWS account behind it (this stand-in): there is no mode to read, so
+/// A run on a model that needs AWS data review, on a stage with no AWS account behind it (this stand-in): there is no mode to read, so
 /// the resume goes as it always did, after the read of the run's row.
 #[tokio::test]
 async fn fix515_a_run_on_a_model_that_needs_sharing_resumes_as_before_on_a_stage_with_no_account() {

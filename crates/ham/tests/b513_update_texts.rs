@@ -124,12 +124,12 @@ fn b513_a_stage_without_tag_edits_says_what_it_needs() {
 fn b513_the_note_of_two_model_lists_that_differ_names_ham_update_for_both_ways() {
     let mut list = ham_core::models::builtin().list();
     let local = list.default.clone();
-    list.default = "us.anthropic.claude-opus-5-5".into();
+    list.default = "us.zai.glm-5.3".into();
     assert_ne!(local, list.default);
     assert_eq!(
         ham::config_cmd::default_drift(&list).unwrap(),
         format!(
-            "note: the server's default model is us.anthropic.claude-opus-5-5 and this ham's is {local}; the lists differ, so update ham or the stage {STAGE}"
+            "note: the server's default model is us.zai.glm-5.3 and this ham's is {local}; the lists differ, so update ham or the stage {STAGE}"
         )
     );
 }

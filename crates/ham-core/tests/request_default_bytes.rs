@@ -34,5 +34,5 @@ fn a_default_request_has_no_engine_member_and_is_the_v4_02_bytes() {
     assert_eq!(body, GOLDEN_REPO);
 }
 
-const GOLDEN_S3_ONLY: &str = r#"{"prompt":"Add a function","target":{"mode":"s3-only"},"model":"global.anthropic.claude-sonnet-5-5","rules":[]}"#;
+const GOLDEN_S3_ONLY: &str = r#"{"prompt":"Add a function","target":{"mode":"s3-only"},"model":"us.anthropic.claude-opus-5-5","rules":[]}"#;
 const GOLDEN_REPO: &str = r#"{"prompt":"Add a function","target":{"mode":"repo","repo":"cc:calc"},"model":"us.anthropic.claude-opus-5-5","rules":[],"goal":{"enabled":false}}"#;

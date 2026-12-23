@@ -292,7 +292,7 @@ fn the_list_a_client_sees_does_not_show_the_alternate_routes() {
     assert_eq!(
         ids.len(),
         9,
-        "the seven that need nothing and Claude Fable 5.2 and Claude Opus 5.6, which need provider data sharing"
+        "the seven that need nothing and Claude Fable 5.2 and Claude Opus 5.6, which need AWS data review"
     );
     assert!(
         ids.iter()

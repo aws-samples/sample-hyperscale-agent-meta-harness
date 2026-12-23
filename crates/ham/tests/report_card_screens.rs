@@ -30,7 +30,7 @@ use support::{Fake, REGION, creds};
 const T3: &[u8] =
     include_bytes!("../../harness-protocol/tests/fixtures/dogfood-t3-test-report.json");
 const RUN: &str = "01M5HZD83QRNP7H7NN9S4KYJK2";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 const SLOW: &str = "cd scripts/tests && python3 -m unittest test_docs_set test_docs_setup test_dox_lint test_internal_names test_password_scan test_lifecycle_goal_card test_lifecycle_pack test_lifecycle_lock test_lifecycle_check test_remote_job test_aws_target";
 const SENTENCE: &str =
     "timed out after 300 s; the commands that finished are listed in the report.";

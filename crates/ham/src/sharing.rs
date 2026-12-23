@@ -1,7 +1,7 @@
-//! The switch of the account's Bedrock data retention mode before a run on a model that needs provider data sharing. The rules and the words are
+//! The switch of the account's Bedrock data retention mode before a run on a model that needs AWS data review. The rules and the words are
 //! `ham_core::sharing`; this module makes the calls, with the user's own credentials, in the stage's Region: `GET /v1/whoami` (the caller and the stage's
 //! account), `GET /data-retention`, and, only when the run carries the user's agreement and the mode is `default` or `inherit` in the account of the
-//! credentials, `PUT /data-retention` with `provider_data_share` and a read back. Every start of a new run calls [`preflight`] right before
+//! credentials, `PUT /data-retention` with `aws_review` and a read back. Every start of a new run calls [`preflight`] right before
 //! `POST /v1/direct/runs`: the command line, the composer and the follow-up. A resume and a retry, which start the request the service stored, call
 //! [`preflight_stored`] before their own call. A stop is returned before anything is sent, so no model is called.
 //!
@@ -32,15 +32,15 @@ const STAGE_REGION: &str = "the stage's Region";
 /// How many pages of the run list are read for the row of one run before its model counts as unknown.
 const ROW_PAGES: usize = 3;
 
-/// How the run agreed to sharing: `run.provider_sharing` of `config.toml`, or a choice for this run (`--provider-sharing on`, the answer `y`).
-pub fn agreement_of(resolved: &ResolvedRun) -> Agreement {
+/// How the run agreed to AWS data review: `run.provider_sharing` of `config.toml`, or a choice for this run (`--provider-sharing on`, the answer `y`).
+fn agreement_of(resolved: &ResolvedRun) -> Agreement {
     match resolved.origin(Key::RunProviderSharing) {
         Some(Origin::File) => Agreement::Setting,
         _ => Agreement::ThisRun,
     }
 }
 
-/// The row of the request's model when it needs provider data sharing.
+/// The row of the request's model when it needs AWS data review.
 pub fn sharing_model(request: &StartDirectRunRequest) -> Option<&'static Model> {
     ham_core::models::builtin_catalog()
         .check(Engine::or_default(request.engine), &request.model)
@@ -48,7 +48,7 @@ pub fn sharing_model(request: &StartDirectRunRequest) -> Option<&'static Model> 
         .filter(|m| m.requires_provider_sharing)
 }
 
-/// The display name of the model `id` when a row of any engine's list says that it needs provider data sharing.
+/// The display name of the model `id` when a row of any engine's list says that it needs AWS data review.
 pub fn sharing_model_name(id: &str) -> Option<String> {
     ham_core::models::builtin_catalog()
         .sharing_row(id)
@@ -153,7 +153,7 @@ pub struct Question {
     pub shown: Shown,
 }
 
-/// The question of the composer for `name` (`id`): the model, what sharing means, the account and the Region of the backend the run would start
+/// The question of the composer for `name` (`id`): the model, what AWS data review means, the account and the Region of the backend the run would start
 /// on, and what ham changes there. A start with no backend to go to gets the refusal of the start instead.
 pub async fn question<P: ControlPlane>(
     api: &Api<P>,
@@ -242,11 +242,13 @@ async fn act<P: ControlPlane>(
 /// at and goes through `api` as it came. Otherwise the client is aimed at the backend the run starts on and the mode of that backend's account is
 /// read: a mode that lets the model run is kept (no line), a mode ham cannot read or may not change is left alone with a line, and `default` or
 /// `inherit` is switched and read back (the switch line). `Err` is the one plain message that stops the start: it has no backend to go to, or the
-/// switch was denied, refused, or did not leave a mode in which the model runs. The caller sends the start through [`Cleared::api`].
+/// switch was denied, refused, or did not leave a mode in which the model runs. A denied switch for a model that was only the default (`resolved`
+/// says so) names the ways out ([`sharing::with_ways_out`], with `one_run` as the command's own way to name the model). The caller sends the start through [`Cleared::api`].
 pub async fn preflight<P: ControlPlane>(
     api: &Api<P>,
     request: &StartDirectRunRequest,
-    agreement: Agreement,
+    resolved: &ResolvedRun,
+    one_run: &str,
 ) -> Result<Cleared<P>, String> {
     if request.provider_sharing != Some(true) {
         return Ok(untouched(api));
@@ -259,7 +261,15 @@ pub async fn preflight<P: ControlPlane>(
         return Ok(Cleared { api, note: None });
     };
     let plan = sharing::plan(&s);
-    act(api, &model.name, &s, plan, agreement).await
+    act(api, &model.name, &s, plan, agreement_of(resolved))
+        .await
+        .map_err(|stop| {
+            if resolved.model.source.is_default() {
+                sharing::with_ways_out(&stop, &model.name, one_run)
+            } else {
+                stop
+            }
+        })
 }
 
 /// What the answer `y` led to.
@@ -337,24 +347,45 @@ pub async fn run_summary<P: ControlPlane>(
         .map(|r| r.summary)
 }
 
-/// The model a run was started on, as its row of the run list names it (`GET /v1/runs?q=<run id>`): `None` when the first pages hold no row of
-/// the run, the row names no model (a stage without the run index), or the list could not be read.
-pub async fn stored_model<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Option<String> {
+/// The model a run was started on, as its row of the run list names it (`GET /v1/runs?q=<run id>`). `Ok(None)`: the row names no model (a stage
+/// without the run index), or the list was read to its end and holds no row of the run. `Err`: that was not read, because the list was refused
+/// or did not answer, or it goes on after the pages ham reads for one run.
+pub async fn stored_model<P: ControlPlane>(
+    api: &Api<P>,
+    run_id: &str,
+) -> Result<Option<String>, String> {
     let filter = ham_core::run_index::RunFilter {
         q: Some(run_id.to_string()),
         ..ham_core::run_index::RunFilter::default()
     };
-    let walk = api.run_rows_walk(&filter, ROW_PAGES).await.ok()?;
-    walk.rows
-        .into_iter()
-        .find(|r| r.summary.run_id == run_id)
-        .and_then(|r| r.model)
+    let walk = api
+        .run_rows_walk(&filter, ROW_PAGES)
+        .await
+        .map_err(|e| e.to_string())?;
+    match walk.rows.into_iter().find(|r| r.summary.run_id == run_id) {
+        Some(row) => Ok(row.model),
+        None if walk.next_token.is_some() => Err(format!(
+            "the first {ROW_PAGES} pages of the run list do not hold the run, and the list goes on"
+        )),
+        None => Ok(None),
+    }
+}
+
+/// Issue 1490: the model of the run a follow-up continues, from its row of the run list on the backend that holds the run ([`stored_model`]).
+pub async fn continued_model<P: ControlPlane>(
+    api: &Api<P>,
+    run_id: &str,
+) -> Result<Option<String>, String> {
+    match aimed(api, Followed::continues(run_id)).await {
+        Ok(owner) => stored_model(&owner, run_id).await,
+        Err(_) => stored_model(api, run_id).await,
+    }
 }
 
 /// Before `POST /v1/runs/{id}/resume` and `/retry`: the service starts the request `run_id` was started with, so what the client can know is the
 /// model of that run, from its row of the run list. The client is aimed at the backend that holds the run; a run whose backend cannot be told
 /// is not looked at (the call itself then says why it does not start). A model that needs nothing, or one ham does not know, is not looked at
-/// either. For a model that needs provider data sharing the mode of that backend's account is read: a mode that lets the model run is kept, a
+/// either. For a model that needs AWS data review the mode of that backend's account is read: a mode that lets the model run is kept, a
 /// mode ham cannot read is left alone with a line, and a mode that has to be switched is switched only when `setting_on`
 /// (`run.provider_sharing` of `config.toml`) says the user agrees to it; with the setting off nobody agreed to a switch for the new run, so ham
 /// stops with one plain message and starts nothing. The caller sends its call through [`Cleared::api`].
@@ -369,7 +400,8 @@ pub async fn preflight_stored<P: ControlPlane>(
     };
     let model = match model {
         StoredModel::Row(m) => m.map(str::to_string),
-        StoredModel::Unread => stored_model(&owner, run_id).await,
+        // A model that cannot be read is one ham does not know: the service starts the stored request as it is.
+        StoredModel::Unread => stored_model(&owner, run_id).await.unwrap_or_default(),
     };
     let Some(name) = model.as_deref().and_then(sharing_model_name) else {
         return Ok(untouched(api));

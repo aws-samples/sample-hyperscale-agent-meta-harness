@@ -1156,7 +1156,7 @@ pub static ROWS: [Row; 86] = [
     Row {
         file_alias: Some("default_model"),
         default: DefaultValue::Text(crate::models::DEFAULT_MODEL_ID),
-        default_text: "Claude Sonnet 5.5",
+        default_text: "Claude Opus 5.5",
         flag: "--model",
         env: "HAMH_MODEL",
         order: Order::FlagEnvFile,
@@ -1167,7 +1167,7 @@ pub static ROWS: [Row; 86] = [
             "default_model",
             Kind::Model,
             "Model",
-            "The model a run uses when you name none. Stored as the full model id; latest is stored as typed and names the default model of the run's engine.",
+            "The model a run uses when you name none. Unset, it is the stage's default model, else Claude Opus 5.5; a run that agrees to AWS data review (run.provider_sharing) uses Claude Opus 5.6 where the stage offers it. Stored as the full model id; latest is stored as typed and names the default model of the run's engine.",
         )
     },
     Row {
@@ -1625,8 +1625,12 @@ pub static ROWS: [Row; 86] = [
             ("run", "provider_sharing"),
             "run.provider_sharing",
             Kind::Bool,
-            "Data sharing (3P)",
-            "Share data with the model provider (3P sharing). On, the prompts and answers of a run on a model that needs it go to the model's provider, which may keep them up to 30 days for safety monitoring, and before such a run ham switches the AWS account's Bedrock data retention mode in the stage's Region to provider_data_share with your credentials when the mode does not let the model run (default or inherit); the switch stays after the run. Off, ham refuses such a model on the command line, and the terminal app asks first. A model that needs it is marked in `ham models`.",
+            "AWS data review",
+            concat!(
+                "Agree to AWS data review. On, for a run on a model that needs it: ",
+                crate::sharing::meaning_text!(),
+                ". Before such a run ham switches the AWS account's Bedrock data retention mode in the stage's Region to aws_review with your credentials when the mode is default or inherit; the switch stays after the run. Off, ham refuses such a model on the command line, and the terminal app asks first. A model that needs it is marked in `ham models`. On, a run that names no model uses Claude Opus 5.6 where the stage offers it; off, Claude Opus 5.5; a stage can offer another default model."
+            ),
         )
     },
     Row {

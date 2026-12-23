@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use support::{Fake, REGION, creds};
 
-const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
+const OPUS: &str = "us.anthropic.claude-opus-5-5";
 const POSTS: &str = "/v1/direct/runs";
 
 fn api(fake: &Fake) -> Api<HttpsPlane> {
@@ -76,7 +76,7 @@ async fn one_post_with_an_idempotency_key_prints_the_run_id() {
         serde_json::to_value(&sent.target).unwrap(),
         serde_json::json!({"mode": "repo", "repo": "cc:hamh-e2e-python-calc"})
     );
-    assert_eq!(sent.model, SONNET);
+    assert_eq!(sent.model, OPUS);
     assert!(
         fake.mem
             .inner

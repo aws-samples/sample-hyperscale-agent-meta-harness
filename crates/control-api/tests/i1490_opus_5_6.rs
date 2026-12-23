@@ -1,7 +1,7 @@
 //! Issue 1490, step 2: the control plane and the two rows of Claude Opus 5.6. The rows name no tokens-per-minute quota code, because Service Quotas
 //! lists no such quota for the model, so a start on it reads no quota and logs no line about one, and the model list leaves `tpmQuota` out of its
 //! rows; a row with a code (Claude Opus 5.5) is read as before. A start without `providerSharing: true` is the 400 `provider-sharing-required` of
-//! every model that needs provider data sharing. The pinned price table has the row of the model, from the AWS Pricing API.
+//! every model that needs AWS data review. The pinned price table has the row of the model, from the AWS Pricing API.
 //!
 //! The stand-in behind `Store`, `Blobs` and `Execution` is the one the other chat-client routes use; the handlers are the real ones.
 #![allow(clippy::unwrap_used)]

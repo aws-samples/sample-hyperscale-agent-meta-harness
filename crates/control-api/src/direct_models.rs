@@ -1,6 +1,6 @@
 //! The static model list of a direct run: the owner's
 //! supported models, each with the one route it runs on, its context window and its smoke-record id, and the one row marked
-//! default. The new line does not read the DynamoDB `CATALOG` partition or use
+//! default (Claude Opus 5.5; Claude Opus 5.6 for a run that agrees to AWS data review, issue 1490). The new line does not read the DynamoDB `CATALOG` partition or use
 //! `harness-catalog`: `POST /v1/direct/runs` accepts a model if and only if it is listed here with a passing smoke record
 //! (invariant 6), says which models are, and `GET /v1/direct/models` lists them with the default marked.
 //!
@@ -187,6 +187,9 @@ pub fn stage_opencode_default_from_lookup(
 /// engine is the one its rows mark `default`, which is how the list has always named the default model of an engine other than the default one.
 /// `default`, the rows of the default engine and the rows of any other engine keep what they were, so the list keeps its schema and an older `ham`
 /// reads it as before.
+///
+/// Issue 1490: a row marked `defaultWithReview` (the default of a run that agrees to AWS data review) is served only while the operator chose no
+/// default model for its engine: a choice, also one that equals the list's own default, clears the mark of that engine and leaves the other's.
 pub fn stage_list_of(
     default: Option<&str>,
     engine: Option<Engine>,
@@ -198,6 +201,7 @@ pub fn stage_list_of(
         list.default = id.to_string();
         for row in list.models.iter_mut().filter(|r| r.engine.is_none()) {
             row.default = row.id == id;
+            row.default_with_review = false;
         }
     }
     if let Some(id) = second {
@@ -207,6 +211,7 @@ pub fn stage_list_of(
             .filter(|r| r.engine == Some(ham_core::engines::OPENCODE_WIRE))
         {
             row.default = row.id == id;
+            row.default_with_review = false;
         }
     }
     list

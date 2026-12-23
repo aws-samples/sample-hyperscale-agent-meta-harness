@@ -112,7 +112,7 @@ impl Panel {
         if out.code == 0 && changes_a_setting(argv) {
             lines.push("The running app keeps its old settings until you restart ham.".to_string());
         }
-        // The report of `resume` is sentences, not a table: its lines wrap, so a reason and a line of provider data sharing stay whole.
+        // The report of `resume` is sentences, not a table: its lines wrap, so a reason and a line of AWS data review stay whole.
         let wrap = argv.first().is_some_and(|w| w == "resume");
         let mut panel = Self::new(command_title(argv), lines, State::Done(out.code), wrap);
         panel.bearer = out.bearer.clone().map(Bearer::new);

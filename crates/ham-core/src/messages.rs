@@ -183,8 +183,9 @@ fn rejected_words(engine: Option<&str>, reason: Option<RejectReason>) -> String 
 }
 
 /// Issue 1257: the words of a pending `next` message to a run the stage holds, stored before its first session
-/// ([`held_status_line`]; `{engine}` is the engine's name).
-pub const FIRST_PROMPT_WORDS: &str = "waiting for the run to start: the run has not started, and {engine} gets it with its first prompt";
+/// ([`held_status_line`]; `{engine}` is the engine's name). Issue 1493: one waiting message goes out with the first prompt, a second one
+/// after a turn, so the words do not promise the first prompt to each.
+pub const FIRST_PROMPT_WORDS: &str = "waiting for the run to start: one waiting message goes out with {engine}'s first prompt, the others after its turns";
 
 /// Issue 1257: whether `m` was stored before any session of the run took it: the control plane names no session for it (`epoch` absent,
 /// session number 0).

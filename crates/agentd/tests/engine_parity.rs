@@ -715,10 +715,10 @@ fn repo_text(rel: &str) -> Result<String, String> {
     std::fs::read_to_string(repo_file(rel)).map_err(|e| format!("{rel}: {e}"))
 }
 
-/// The model that needs provider data sharing and runs on every engine that lists it.
+/// The model that needs AWS data review and runs on every engine that lists it.
 const SHARING_MODEL: &str = "global.anthropic.claude-fable-5-2";
 
-/// The agreement to provider data sharing is about the model and its provider, not about the engine: `ham` and the service refuse a run that did not agree
+/// The agreement to AWS data review is about the model, not about the engine: `ham` and the service refuse a run that did not agree
 /// before any call, whichever engine it names. The engine's rows in `models.json` carry the mark the refusal reads, so the model has a row for the engine and
 /// the row carries the mark, and no row of any engine disagrees with the other rows of its model.
 fn provider_sharing_agreement(engine: &str) -> Result<(), String> {
@@ -1174,7 +1174,7 @@ fn memory_guard_as(engine: &str, server_child: bool) -> Result<(), String> {
 const CODEX_NO_LIMIT: &str = "Codex 0.172.0 has no place for a command time limit: its shell tool takes no timeout and no configuration key holds one (measured with codex debug prompt-input), so nothing is placed and a run on Codex says that the user's limit has no effect.";
 const CODEX_NO_LIMIT_PROOF: &str = "Codex 0.172.0 has no command time limit to judge: row K16-X of its profile waits for a release that reads one, and until then a run on Codex says that the user's limit has no effect.";
 const CODEX_DELIVERY: &str = "Every run sets the repository's .codex/ aside and drops what an engine wrote there (the row hidden paths); the delivery's list of engine configuration takes .codex/ in the release that makes Codex choosable.";
-const CODEX_SHARING: &str = "Codex serves the GPT models on Bedrock only, and the model that needs provider data sharing is no GPT model, so no Codex row may list it.";
+const CODEX_SHARING: &str = "Codex serves the GPT models on Bedrock only, and the model that needs AWS data review is no GPT model, so no Codex row may list it.";
 
 fn rows() -> Vec<Row> {
     // `Owed` stays imported for the next lane that owes a row.
@@ -1366,8 +1366,8 @@ fn rows() -> Vec<Row> {
             codex: A(rg_in_the_shipped_rules),
         },
         Row {
-            name: "provider data sharing agreement",
-            what: "a model that needs provider data sharing carries the mark on the rows of every engine that lists it, so a run that did not agree is refused before any call",
+            name: "AWS data review agreement",
+            what: "a model that needs AWS data review carries the mark on the rows of every engine that lists it, so a run that did not agree is refused before any call",
             cline: A(provider_sharing_agreement),
             opencode: A(provider_sharing_agreement),
             codex: E(CODEX_SHARING),
@@ -1539,7 +1539,7 @@ fn b789_parity_the_table_lists_every_protection_and_tool_the_owner_named() {
         "harness tool server (code_search and the web tools)",
         "AgentCore MCP gateway tools",
         "ripgrep",
-        "provider data sharing agreement",
+        "AWS data review agreement",
         "semantic-engine access",
         "AWS API MCP access",
     ] {

@@ -329,13 +329,13 @@ Full-setup options:
   --repo-name NAME     CodeCommit repository names in which a run may open a pull request, once the operator has allowed the repository. Use a name, a prefix ending in * (team-*), or * for every name.
                        Repeat the option or separate entries with commas. Use up to 10 different entries. Default: hamh-e2e-*
   --default-model ID|ALIAS  the model a run of the stage on the default engine uses when the user picks none (no --model, HAMH_MODEL or default_model).
-                       Use an id or short name that @CLIENT@ models lists, or off for the list's own default (Claude Sonnet 5.5). An update keeps the stage's
+                       Use an id or short name that @CLIENT@ models lists, or off for the list's own default (Claude Opus 5.5). An update keeps the stage's
                        setting unless you give this option.
   --default-engine NAME  the engine a run of the stage uses when the user names none (no --engine or default_engine): cline or opencode, or off
                        for the built-in default (Cline). An update keeps the stage's setting unless you give this option.
   --opencode-default-model ID|ALIAS  the model a run of the stage on OpenCode uses when the user picks none (no --model, HAMH_MODEL or
                        default_model). Use an id or short name of an OpenCode row that @CLIENT@ models lists, or off for OpenCode's own default
-                       (Claude Sonnet 5.5). An update keeps the stage's setting unless you give this option.
+                       (Claude Opus 5.5). An update keeps the stage's setting unless you give this option.
   --controller-roles ARN[,ARN]  IAM roles of the stage's account (arn:aws:iam::<account>:role/<name>, a path allowed) whose sessions may list,
                        watch, message, cancel, continue, resume, retry and tag every run of the stage, whoever started it; each such action is
                        recorded under the role. Separate roles with commas, or give off for none (the default). An update keeps the stage's

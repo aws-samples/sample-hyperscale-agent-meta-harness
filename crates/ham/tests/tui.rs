@@ -377,7 +377,7 @@ fn the_composer_refuses_an_empty_prompt_or_a_bad_target_and_s3_only_needs_no_rep
     assert_eq!(args.target, ham_core::command::TargetArg::S3Only);
     assert_eq!(
         args.model.as_deref(),
-        Some(SONNET),
+        Some(ham_core::models::DEFAULT_MODEL_ID),
         "the model on the screen"
     );
 }

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 const RUN: &str = "01K6A0000000000000000000R1";
 const REQ: &str = "01M5A2R7K3C9XJ4D8E6FQ0WT1N";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 
 fn screen(app: &App) -> String {
     let (w, h) = (120, 40);

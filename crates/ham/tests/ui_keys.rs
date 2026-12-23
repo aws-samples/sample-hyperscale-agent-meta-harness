@@ -129,7 +129,7 @@ fn asking() -> Vec<Envelope> {
             2,
             EventType::SessionStarted,
             None,
-            json!({"agentId": "direct", "engine": "cline", "modelId": ham_core::models::DEFAULT_MODEL_ID}),
+            json!({"agentId": "direct", "engine": "cline", "modelId": "global.anthropic.claude-sonnet-5-5"}),
         ),
         env_event(
             3,

@@ -705,10 +705,10 @@ impl App {
         // takes no row from the prompt box. The rule reads the height alone, so a message under the list does not move it.
         let picked = v.rows.iter().position(|r| r.chosen).unwrap_or(0);
         let (first_row, shown) = model_window(v.rows.len(), picked, area.height, backend_rows);
-        // The question about provider data sharing takes the place of the model list, with the lines it needs at this width, and no message
+        // The question about AWS data review takes the place of the model list, with the lines it needs at this width, and no message
         // line below it. It keeps at least the rows the window had, so the boxes above it do not move when it appears.
         // Prompt help: while the helper is asked the Submit line says so; its suggestion takes the place of the model list, as the
-        // question about provider data sharing does, with the typed text above it.
+        // question about AWS data review does, with the typed text above it.
         let asking = c.help.as_ref().is_some_and(|a| a.suggestion.is_none());
         // The rows of the form: the title, the Prompt box, the Target, the Repository and the Base ref, the Backend box, the model list
         // (or the question or the panel in its place) with `rows` rows of text, the Submit line, the message and the keys line.
@@ -951,16 +951,9 @@ impl App {
                 }
             })
             .collect();
+        let mut question_scrolls = false;
         match &c.sharing {
-            Some(ask) => f.render_widget(
-                Paragraph::new(s(&ask.question))
-                    .wrap(Wrap { trim: true })
-                    .block(block(
-                        "Provider data sharing: y agrees for this run and starts · n or Esc cancels",
-                        true,
-                    )),
-                models,
-            ),
+            Some(ask) => question_scrolls = self.draw_question(f, &ask.question, models),
             None => match &panel {
                 // The suggestion first, in rows made for this width; a longer one is a window, and the lower edge says where it stands.
                 Some(view) => {
@@ -969,7 +962,8 @@ impl App {
                         frame =
                             frame.title_bottom(Line::from(format!(" {place} ")).right_aligned());
                     }
-                    let rows: Vec<Line> = view.lines.iter().map(|l| Line::from(l.clone())).collect();
+                    let rows: Vec<Line> =
+                        view.lines.iter().map(|l| Line::from(l.clone())).collect();
                     f.render_widget(Paragraph::new(rows).block(frame), models);
                 }
                 None => f.render_widget(
@@ -1020,7 +1014,11 @@ impl App {
                 help_panel::KEYS_REACH
             }
         } else if c.sharing.is_some() {
-            "y agree and start · n or Esc cancel"
+            if question_scrolls {
+                help_panel::KEYS_REVIEW_SCROLL
+            } else {
+                help_panel::KEYS_REVIEW
+            }
         } else if focus(Field::Target) && engine_area.is_some() {
             "←→ pick target · ↑↓ pick engine · Tab next field · Ctrl-S submit · Esc cancel"
         } else if focus(Field::Model) {
@@ -1083,8 +1081,29 @@ impl App {
         self.push_chips(help_text, help);
     }
 
+    /// The question about AWS data review in its box `area`. A question that has more rows than the box is a window the arrow and page
+    /// keys move, and the lower edge says where it stands (issue 1490); true then, for the keys line.
+    fn draw_question(&self, f: &mut Frame, question: &str, area: Rect) -> bool {
+        let room = (
+            usize::from(area.width.saturating_sub(2)),
+            usize::from(area.height.saturating_sub(2)),
+        );
+        self.sharing_room.set(room);
+        let view = help_panel::text_view(question, room.0, room.1, self.sharing_first);
+        let mut frame = block(
+            "AWS data review: y agrees for this run and starts · n or Esc cancels",
+            true,
+        );
+        if let Some(place) = view.place() {
+            frame = frame.title_bottom(Line::from(format!(" {place} ")).right_aligned());
+        }
+        let rows: Vec<Line> = view.lines.iter().map(|l| Line::from(l.clone())).collect();
+        f.render_widget(Paragraph::new(rows).block(frame), area);
+        view.scrolls()
+    }
+
     /// The prompt view of the New run screen: the title, the Prompt box with every spare row (18 lines of text at 80x24), the ask box
-    /// (the question about provider data sharing or the panel of prompt help; no row otherwise), one line that names the engine, the model and
+    /// (the question about AWS data review or the panel of prompt help; no row otherwise), one line that names the engine, the model and
     /// the target, Submit, the message and the keys line. Tab shows the form, which [`App::draw_composer`] draws as it always did.
     fn draw_composer_prompt(&self, f: &mut Frame, v: &super::app::DirectView, split: &Split) {
         let c = &self.composer;
@@ -1173,16 +1192,9 @@ impl App {
             block("Prompt (Enter adds a line)", focus(Field::Prompt)),
             focus(Field::Prompt),
         );
+        let mut question_scrolls = false;
         match (&c.sharing, &panel) {
-            (Some(q), _) => f.render_widget(
-                Paragraph::new(s(&q.question))
-                    .wrap(Wrap { trim: true })
-                    .block(block(
-                        "Provider data sharing: y agrees for this run and starts · n or Esc cancels",
-                        true,
-                    )),
-                ask,
-            ),
+            (Some(q), _) => question_scrolls = self.draw_question(f, &q.question, ask),
             (None, Some(view)) => {
                 let mut frame = block(help_panel::TITLE, true);
                 if let Some(place) = view.place() {
@@ -1233,7 +1245,11 @@ impl App {
                 help_panel::KEYS_REACH
             }
         } else if c.sharing.is_some() {
-            "y agree and start · n or Esc cancel"
+            if question_scrolls {
+                help_panel::KEYS_REVIEW_SCROLL
+            } else {
+                help_panel::KEYS_REVIEW
+            }
         } else {
             "Tab change settings · Ctrl-S submit · Esc cancel"
         };
@@ -1910,7 +1926,7 @@ impl App {
         });
         super::skills_card::push_card(&mut cards, v, width);
         super::engine_config_card::push_card(&mut cards, v, width);
-        // The line of provider data sharing of a run this process started, whole and wrapped: it can name an account change and the
+        // The line of AWS data review of a run this process started, whole and wrapped: it can name an account change and the
         // command that sets it back, which the one-row notice cuts.
         if let Some(note) = self.sharing_notes.get(&v.run_id) {
             cards.push(Card {

@@ -513,7 +513,7 @@ fn waiting_in_typing_mode() -> App {
         harness(
             2,
             EventType::SessionStarted,
-            json!({"agentId": "direct", "engine": "cline", "modelId": ham_core::models::DEFAULT_MODEL_ID}),
+            json!({"agentId": "direct", "engine": "cline", "modelId": "global.anthropic.claude-sonnet-5-5"}),
         ),
         harness(
             3,

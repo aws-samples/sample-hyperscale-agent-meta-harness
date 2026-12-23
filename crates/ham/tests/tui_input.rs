@@ -166,7 +166,7 @@ fn working_on(engine: &str) -> Vec<Envelope> {
         harness(
             2,
             EventType::SessionStarted,
-            json!({"agentId": "direct", "engine": engine, "modelId": ham_core::models::DEFAULT_MODEL_ID}),
+            json!({"agentId": "direct", "engine": engine, "modelId": "global.anthropic.claude-sonnet-5-5"}),
         ),
         harness(
             3,
@@ -1105,7 +1105,7 @@ async fn asked_run(label: &str) -> (Arc<Fake>, Api<HttpsPlane>, String, String) 
     let run = a
         .start_direct_run(
             &serde_json::from_value::<StartDirectRunRequest>(
-                json!({"prompt": label, "target": {"mode": "s3-only"}, "model": ham_core::models::DEFAULT_MODEL_ID}),
+                json!({"prompt": label, "target": {"mode": "s3-only"}, "model": "global.anthropic.claude-sonnet-5-5"}),
             )
             .unwrap(),
             label,

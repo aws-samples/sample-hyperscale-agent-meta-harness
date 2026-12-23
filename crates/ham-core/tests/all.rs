@@ -771,3 +771,8 @@ mod i590_report_tests_row;
 mod i686_card_files;
 
 mod i1490_opus_5_6;
+
+mod i1494fix_cancel_card;
+mod i1495_aws_review;
+
+mod i1490d_default_model;

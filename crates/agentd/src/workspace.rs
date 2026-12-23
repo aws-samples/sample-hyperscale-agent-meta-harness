@@ -448,6 +448,81 @@ pub(crate) async fn output_in_own_group(
     out
 }
 
+/// How long [`output_in_own_group_until`] waits, once it ended a call, for the call's process to be reaped and for the other processes of its
+/// group to be gone (review of issue 1494).
+const GROUP_GONE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// [`output_in_own_group`] that `stop` ends too (review of issue 1494: the cancel of the clean-checkout test report). When `stop` comes first,
+/// the call and every helper it started (a clone from a bundle starts `git index-pack --fix-thin --stdin`) are killed with their group
+/// ([`KillGroup`]), the call's process is reaped, and the answer is `Ok(None)` once no process of the group is alive, or after
+/// [`GROUP_GONE_WAIT`]: a caller that then removes the folder the call wrote finds no writer of the group left. A call that ended first gives
+/// its output, as [`output_in_own_group`] does.
+pub(crate) async fn output_in_own_group_until(
+    mut cmd: Command,
+    args: &[&str],
+    stop: impl std::future::Future<Output = ()>,
+) -> Result<Option<std::process::Output>, WsError> {
+    let what = args.first().copied().unwrap_or("");
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    let child = cmd
+        .spawn()
+        .map_err(|e| WsError::Git(format!("git {what}: {e}")))?;
+    let mut guard = KillGroup::of(&child);
+    let out = child.wait_with_output();
+    tokio::pin!(out);
+    tokio::pin!(stop);
+    tokio::select! {
+        biased;
+        r = &mut out => {
+            let r = r.map_err(|e| WsError::Git(format!("git {what}: {e}")));
+            if r.is_ok() {
+                guard.disarm();
+            }
+            return r.map(Some);
+        }
+        () = &mut stop => {}
+    }
+    let group = guard.group();
+    // The drop kills the whole group.
+    drop(guard);
+    let until = tokio::time::Instant::now() + GROUP_GONE_WAIT;
+    let _ = tokio::time::timeout_at(until, &mut out).await;
+    if let Some(g) = group {
+        while group_has_a_live_process(g.as_raw_nonzero().get())
+            && tokio::time::Instant::now() < until
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a process of the group `group` is alive: one whose `/proc/<pid>/stat` names that group and whose state is not a zombie's.
+fn group_has_a_live_process(group: i32) -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    dir.filter_map(Result::ok)
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .any(|pid| {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                return false;
+            };
+            // `pid (comm) state ppid pgrp ...`: the name is cut at its last `)`.
+            let Some((_, rest)) = stat.rsplit_once(") ") else {
+                return false;
+            };
+            let mut fields = rest.split_whitespace();
+            let state = fields.next();
+            let pgrp = fields.nth(1).and_then(|g| g.parse::<i32>().ok());
+            !matches!(state, Some("Z" | "X")) && pgrp == Some(group)
+        })
+}
+
 async fn harness_git(
     mut cmd: Command,
     args: &[&str],

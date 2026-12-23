@@ -160,7 +160,7 @@ fn working(run: &str) -> Vec<Envelope> {
             "2026-10-21T07:05:00Z",
             EventType::SessionStarted,
             h,
-            json!({"agentId": "direct", "engine": "cline", "modelId": ham_core::models::DEFAULT_MODEL_ID}),
+            json!({"agentId": "direct", "engine": "cline", "modelId": "global.anthropic.claude-sonnet-5-5"}),
         ),
         event(
             run,

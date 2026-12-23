@@ -29,7 +29,8 @@ const MEMBER: &str = "\"allowAttachedSecrets\"";
 /// A name of the same length that the request type does not know: the stand-in for "a member this stage does not know yet".
 const UNKNOWN: &str = "\"allowAttachedSecretZ\"";
 const PHRASE: &str = "the body has a member this API does not know";
-const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
+/// The default model, which the form opens on.
+const OPUS: &str = "us.anthropic.claude-opus-5-5";
 
 struct Stage {
     calls: Mutex<Vec<Vec<u8>>>,
@@ -226,7 +227,7 @@ fn from_argv(options: &[&str]) -> DirectArgs {
         .map(ToString::to_string)
         .collect();
     argv.extend(options.iter().map(ToString::to_string));
-    argv.extend(["--direct", "--model", SONNET].map(ToString::to_string));
+    argv.extend(["--direct", "--model", OPUS].map(ToString::to_string));
     match parse(&argv)
         .unwrap_or_else(|e| panic!("TRIGGER: {argv:?} is refused: {e}"))
         .command

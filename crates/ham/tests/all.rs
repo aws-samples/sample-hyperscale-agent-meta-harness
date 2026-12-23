@@ -928,3 +928,9 @@ mod i1466_watch_held;
 mod i1459_dashboard_tries;
 
 mod i1488_tests_line;
+
+mod i1495_aws_review_switch;
+
+mod i1490d_review_words;
+
+mod i1490d_default_paths;

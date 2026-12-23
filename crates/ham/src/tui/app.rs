@@ -4,7 +4,7 @@
 //! The composer sends `POST /v1/direct/runs`:
 //! its fields are Prompt, Target, Repository, Base ref, Model and Submit. The Model field lists the supported models from
 //! `engine/catalog/models.json` (`ham_core::models`, no network), opens on the user's default (`HAMH_MODEL`, then the config
-//! file's `default_model`, else Claude Sonnet 5.5), and ↑↓ choose another for that run. A choice is saved only when the user presses
+//! file's `default_model`, else the default of the engine), and ↑↓ choose another for that run. A choice is saved only when the user presses
 //! `d` on the field (`Effect::SaveDefaultModel`); the composer sends the model on the screen as an explicit choice.
 //!
 //! The dashboard is the chat view of the run (`super::chat`): the conversation with the status, agents, question and delivery cards at
@@ -164,7 +164,7 @@ pub enum Effect {
         args: DirectArgs,
         nonce: String,
     },
-    /// The answer `y` to the question of provider data sharing: the start the question held, with the agreement for this run, on the
+    /// The answer `y` to the question of AWS data review: the start the question held, with the agreement for this run, on the
     /// backend it was aimed at, and what the question showed. The account is switched only while it is in that state; else the answer is the
     /// question again.
     SubmitAgreed {
@@ -356,7 +356,7 @@ pub enum Msg {
         id: u64,
         answer: HelpAnswer,
     },
-    /// A start on a model that needs provider data sharing while the run has not agreed to it: the question the composer asks. Nothing was
+    /// A start on a model that needs AWS data review while the run has not agreed to it: the question the composer asks. Nothing was
     /// sent and the account was not changed.
     SharingAsk(Box<SharingAsk>),
     /// A start that went out with a line for the run screen: the switch of the account's Bedrock data retention mode, or why ham left it alone.
@@ -566,7 +566,7 @@ pub(crate) struct DirectRow {
 /// What [`App::direct_view`] gives the drawing code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DirectView {
-    /// `Claude Sonnet 5.5 (built-in default)`: the model the run will use and where the choice came from.
+    /// `Claude Opus 5.5 (built-in default)`: the model the run will use and where the choice came from.
     pub title: String,
     pub rows: Vec<DirectRow>,
     pub note: Option<String>,
@@ -711,7 +711,7 @@ pub struct Composer {
     /// The engine the run will start on: drawn in the Engine box beside the Target and changed with the up and down keys on the
     /// Target field.
     pub engine: EnginePick,
-    /// The question about provider data sharing while it waits for `y`, `n` or Esc.
+    /// The question about AWS data review while it waits for `y`, `n` or Esc.
     pub sharing: Option<SharingAsk>,
     /// The ask of the helper while it waits for the answer or for Enter, `s` or Esc. Keys go to it alone.
     pub help: Option<HelpAsk>,
@@ -796,6 +796,10 @@ struct Direct {
     /// The stage's default models read when the TUI started (`set_stage_models`): what a follow-up carries. With several backends the New run form
     /// lays the list of the backend its Backend box picks over `stage_models` (issue 1271); that pick never reaches a follow-up of another run.
     started_stage_models: ham_core::models::StageModels,
+    /// Issue 1490: `run.provider_sharing` of the file (the agreement to AWS data review) and its approved models (`run.allowed_models`): the first
+    /// decides the default model of the form with the stage's mark, unless the Options box says otherwise; both decide its line about the setting.
+    agrees: bool,
+    allowed_models: Vec<String>,
     /// Runs this session started: the Idempotency-Key nonce moves on after each, so the same prompt sent twice is two runs.
     started: u32,
 }
@@ -1095,7 +1099,7 @@ pub struct App {
     opens_typing: bool,
     /// The message box of each run opened in this process, keyed by run id.
     drafts: HashMap<String, ChatBox>,
-    /// The line of provider data sharing of each run this process started, keyed by run id: the switch of the account's Bedrock data
+    /// The line of AWS data review of each run this process started, keyed by run id: the switch of the account's Bedrock data
     /// retention mode, or why ham left it alone. The run screen keeps it as a card, because the notice row holds one row and cuts it.
     pub(crate) sharing_notes: HashMap<String, String>,
     /// Prompt help: whether Ctrl-S on the New run form asks the helper first. Off until the app is told the
@@ -1112,6 +1116,10 @@ pub struct App {
     /// The room of the panel of prompt help as the New run form was last drawn: the columns and the rows of text it has, or would have
     /// (`help_panel.rs`). A draw sets it (it takes `&self`, hence the cell); an answer and the keys that scroll the suggestion read it.
     pub(crate) help_room: std::cell::Cell<(usize, usize)>,
+    /// The columns and rows the question about AWS data review had on the last frame, and the first row of it that shows (issue 1490): on a
+    /// short terminal the question has more rows than its box, and the arrow and page keys move the window.
+    pub(crate) sharing_room: std::cell::Cell<(usize, usize)>,
+    pub(crate) sharing_first: usize,
     /// Why a retry, a follow-up or a resume did not start, keyed by the run it was started from. The run screen keeps it as a card of that
     /// run, wrapped to the width, because the notice row holds one row; a later start from the run that succeeds takes it away.
     pub(crate) start_refusals: HashMap<String, Refusal>,
@@ -1141,6 +1149,8 @@ pub struct App {
     burst: Burst,
     /// The key being handled may send or confirm: it is not part of a burst.
     calm: bool,
+    /// Issue 1490: the name of the model of the start that is on its way, when the form's default chose it; `None` for a model the user set or picked.
+    default_start: Option<String>,
     /// A key the terminal sent that is calm by the keys before it and waits out the burst window: the key and
     /// the instant it was read.
     held: Option<(KeyEvent, Instant)>,
@@ -1243,6 +1253,8 @@ impl App {
             settings,
             stage_models: Default::default(),
             started_stage_models: Default::default(),
+            agrees: false,
+            allowed_models: Vec::new(),
             started: 0,
         };
         Self {
@@ -1342,6 +1354,8 @@ impl App {
             help_update_said: false,
             help_line: None,
             help_room: std::cell::Cell::new((0, 0)),
+            sharing_room: std::cell::Cell::new((0, 0)),
+            sharing_first: 0,
             start_refusals: HashMap::new(),
             resumed_here: HashMap::new(),
             sink: pass_sink,
@@ -1354,6 +1368,7 @@ impl App {
             config_rev: no_revision,
             burst: Burst::new(),
             calm: true,
+            default_start: None,
             held: None,
             began_burst: false,
             quit_armed: false,
@@ -1454,11 +1469,12 @@ impl App {
     pub(crate) fn direct_view(&self) -> Option<DirectView> {
         let d = &self.direct;
         let p = &self.composer.direct;
-        let effective = ham_core::models::resolve_with_stage(
-            d.models,
+        let effective = choose_default(
+            d,
             None,
-            &d.settings.prefs,
-            self.composer_stage_model(),
+            &d.stage_models,
+            self.form_engine(),
+            self.form_agrees(),
         )
         .ok();
         let list_engine = self
@@ -1478,6 +1494,7 @@ impl App {
                             ModelSource::Config => "your default".to_string(),
                             ModelSource::Env => "default (HAMH_MODEL)".to_string(),
                             ModelSource::Stage => "stage default".to_string(),
+                            ModelSource::Review => r.source.label().to_string(),
                             _ => "default".to_string(),
                         },
                         _ => String::new(),
@@ -1487,7 +1504,7 @@ impl App {
                     if !tag.is_empty() {
                         tag.push_str("; ");
                     }
-                    tag.push_str("needs provider data sharing");
+                    tag.push_str("needs AWS data review");
                 }
                 // Issue 1271: a model the picked backend's list lacks or refuses in that account is marked.
                 if let Some(mark) = list_engine
@@ -1520,21 +1537,71 @@ impl App {
                 }
             ),
             rows,
-            // A chosen model that needs provider data sharing says what Submit does.
-            note: p.note.clone().or_else(|| {
+            // A chosen model that needs AWS data review says what Submit does.
+            note: p.note.clone().or_else(|| self.form_review_hint()).or_else(|| {
                 d.models
                     .models()
                     .get(p.index)
-                    .filter(|m| m.requires_provider_sharing)
+                    .filter(|m| m.requires_provider_sharing && !self.form_agrees())
                     .map(|m| {
                         format!(
-                            "{} needs provider data sharing: with run.provider_sharing off, Submit asks before ham turns it on in the AWS account of the stage.",
+                            "{} needs AWS data review: with run.provider_sharing off, Submit asks before ham switches the AWS account of the stage to aws_review.",
                             m.name
                         )
                     })
             }),
             saved: p.saved.clone(),
         })
+    }
+
+    /// The engine of the form's Engine box, as the wire names it.
+    fn form_engine(&self) -> harness_protocol::common::Engine {
+        harness_protocol::common::Engine::new(self.composer.engine.id)
+            .unwrap_or(harness_protocol::common::Engine::DEFAULT)
+    }
+
+    /// What the Options box says of AWS data review for this run (`--provider-sharing on|off`); `None` when it says nothing yet.
+    fn form_flag_agrees(&self) -> Option<bool> {
+        let words = option_words(&self.composer.options.text()).ok()?;
+        let at = words.iter().position(|w| w == "--provider-sharing")?;
+        match words.get(at + 1)?.as_str() {
+            "on" => Some(true),
+            "off" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Issue 1490: whether the run of the form agrees to AWS data review: the Options box, else `run.provider_sharing` of the file.
+    fn form_agrees(&self) -> bool {
+        self.form_flag_agrees().unwrap_or(self.direct.agrees)
+    }
+
+    /// Issue 1490: the line about the setting beside a default model of the form ([`ham_core::models::review_hint`]): only while the default path chose
+    /// the model and this run left the agreement to the file, which does not give it.
+    fn form_review_hint(&self) -> Option<String> {
+        let d = &self.direct;
+        let p = &self.composer.direct;
+        if self.form_agrees()
+            || self.form_flag_agrees().is_some()
+            || p.fallback
+            || !matches!(p.source, PickSource::Default(_))
+            || !ham_core::models::wants_stage_default(None, &d.settings.prefs)
+        {
+            return None;
+        }
+        ham_core::models::review_hint(
+            self.form_engine(),
+            d.models.models().get(p.index)?,
+            &d.stage_models,
+            &d.allowed_models,
+        )
+    }
+
+    /// The agreement to AWS data review of the file and its approved models (issue 1490). A form that shows a default model moves to the one they give.
+    pub fn set_review_choice(&mut self, agrees: bool, allowed_models: Vec<String>) {
+        self.direct.agrees = agrees;
+        self.direct.allowed_models = allowed_models;
+        self.repick_default_model();
     }
 
     /// The dashboard's mode.
@@ -2621,7 +2688,7 @@ impl App {
     }
 
     /// A text box has the keyboard and no question is up: a plain character is text there and never a command. A state in which a
-    /// letter agrees, sends or confirms must answer false here (the question about provider data sharing and an ask of the helper
+    /// letter agrees, sends or confirms must answer false here (the question about AWS data review and an ask of the helper
     /// do), or its letter is not held; a text box that is missing here only shows its letters [`burst::KEY_GAP`] later.
     fn typing_text(&self) -> bool {
         // The tag explorer takes every key of the Runs screen while it is open: its letters are commands, but for its find line.
@@ -2818,6 +2885,7 @@ impl App {
         if self.composer.help.is_some() {
             return;
         }
+        let before = self.form_agrees();
         let c = &mut self.composer;
         c.notice = None;
         match c.focus {
@@ -2833,6 +2901,7 @@ impl App {
                 );
             }
         }
+        self.follow_agreement(before);
     }
 
     fn reply_paste(&mut self, text: &str) {
@@ -2847,7 +2916,10 @@ impl App {
 
     /// Ctrl-C: with text in the focused box it clears the box and stays; otherwise it is a request to quit.
     fn ctrl_c(&mut self) -> Vec<Effect> {
-        if self.clear_focused_box() {
+        let before = self.form_agrees();
+        let cleared = self.clear_focused_box();
+        self.follow_agreement(before);
+        if cleared {
             return vec![];
         }
         self.quit_request()
@@ -2974,7 +3046,7 @@ impl App {
         // The composer lists the compiled-in models: nothing to load. The engine comes first: the stage's default model is the default engine's.
         self.composer.engine = self.initial_engine_pick();
         self.sync_composer_models();
-        self.composer.direct = initial_pick(&self.direct, self.composer_stage_model());
+        self.composer.direct = self.default_pick();
         let c = &mut self.composer;
         c.focus = Field::Prompt;
         c.error = None;
@@ -3030,7 +3102,21 @@ impl App {
         if self.sync_composer_models()
             || matches!(self.composer.direct.source, PickSource::Default(_))
         {
-            self.composer.direct = initial_pick(&self.direct, self.composer_stage_model());
+            self.composer.direct = self.default_pick();
+        }
+    }
+
+    /// The form's pick when nobody picked a model on it: the user's default, else the default of the engine for a run that agrees to AWS data review
+    /// or one that does not (issue 1490).
+    fn default_pick(&self) -> DirectPick {
+        initial_pick(&self.direct, self.form_engine(), self.form_agrees())
+    }
+
+    /// Issue 1490: after the Options box changed: a default model on the form follows the agreement the box gives or takes back. `before` is the
+    /// agreement from before the change.
+    fn follow_agreement(&mut self, before: bool) {
+        if self.form_agrees() != before {
+            self.repick_default_model();
         }
     }
 
@@ -3508,7 +3594,7 @@ impl App {
     }
 
     /// The answer to [`Job::ResumeRuns`]: one short line on the Runs screen that says what each run did, and a fresh read of the list, which shows
-    /// the new runs with the mark of a run that continues another. The lines of provider data sharing (`notes`, the new run and its line) and
+    /// the new runs with the mark of a run that continues another. The lines of AWS data review (`notes`, the new run and its line) and
     /// the reason each run did not start go whole in the panel above it: the lines first, because the account may have changed, then
     /// each reason once with the runs it stopped. A run that did not start keeps its reason as a card; one that started loses that card.
     pub(crate) fn resume_done(
@@ -3608,7 +3694,7 @@ impl App {
         }
     }
 
-    /// A retry or a follow-up from `source` that did not start: the run keeps `card` (the line of provider data sharing when the account
+    /// A retry or a follow-up from `source` that did not start: the run keeps `card` (the line of AWS data review when the account
     /// was switched first, then the reason) as a card. On the Runs screen the note row says what did not start and the panel above it shows
     /// `card`; elsewhere, when `say` holds, the notice row has the sentence with `why` when it fits [`NOTICE_COLUMNS`], else a short one that
     /// points to the card. The sentence ends with "your text is kept" only when the box of `source` holds a text: after `/retry` the
@@ -4765,7 +4851,7 @@ impl App {
             };
             // Issue 524: a preview engine's own rows are the Model list.
             if self.sync_composer_models() {
-                self.composer.direct = initial_pick(&self.direct, self.composer_stage_model());
+                self.composer.direct = self.default_pick();
             }
         }
         let models = self.direct.models;
@@ -4784,8 +4870,9 @@ impl App {
         }
         c.base.set_text(args.base.as_deref().unwrap_or(""));
         c.options.set_text(&option_text(args));
+        self.repick_default_model();
         // Issue 518: `--model latest` resolves as the shell does: the typed flag beats `HAMH_MODEL` and `default_model`, then the stage's
-        // default or the list's default row decides (`models::resolve_with_stage` with the flag, [`Self::pick_typed_latest`]).
+        // default or the list's default row decides (`models::choose` with the flag, [`Self::pick_typed_latest`]).
         if args
             .model
             .as_deref()
@@ -4795,9 +4882,9 @@ impl App {
             // holds none, so the line reads them now (once, for this line), as a start with `--model latest` in the shell does, and the pick
             // follows the answer. With several backends the form's own list of the picked backend serves the line: a list it holds at once,
             // a read of it that is out (the one this opening sent among them) when it answers, so no second read goes to the same stage.
-            let mut stage = self.composer_stage_model().map(str::to_string);
+            let mut stage = self.direct.stage_models.clone();
             let typed = args.model.clone().unwrap_or_default();
-            if stage.is_none()
+            if self.composer_stage_model().is_none()
                 && self.reads_stage_for_latest
                 && !ham_core::models::wants_stage_default(None, &self.direct.settings.prefs)
             {
@@ -4805,7 +4892,7 @@ impl App {
                 let picked = self.backend_picked();
                 let held = picked.as_ref().and_then(|a| self.backend_lists.get(a));
                 if let Some(BackendList::Read(list)) = held {
-                    stage = self.stage_default_of(list);
+                    stage = ham_core::models::StageModels::of_list(list);
                 } else {
                     let reading = matches!(held, Some(BackendList::Reading));
                     self.latest_next += 1;
@@ -4826,9 +4913,10 @@ impl App {
                     return effects;
                 }
             }
-            self.pick_typed_latest(&typed, stage.as_deref());
+            self.pick_typed_latest(&typed, &stage);
             return effects;
         }
+        let c = &mut self.composer;
         if let Some(m) = &args.model {
             match ham_core::models::resolve_given(models, m) {
                 Ok(r) => {
@@ -4844,19 +4932,20 @@ impl App {
         effects
     }
 
-    /// Issue 518: the pick of a typed `--model latest` (`typed`, as typed) with the stage's default model `stage` of the form's engine, as
-    /// the shell resolves it (`models::resolve_with_stage` with the flag). Where that is the row the form opened on, the form keeps its own
+    /// Issue 518: the pick of a typed `--model latest` (`typed`, as typed) with the stage's default models `stage`, as
+    /// the shell resolves it (`models::choose` with the flag, the form's engine and its agreement to AWS data review). Where that is the row the form opened on, the form keeps its own
     /// pick (its source and its Model box read as for a line without `--model`); where `HAMH_MODEL` or `default_model` had picked another
     /// row, the form moves to that default as a model named on the line, so a later repick of the defaults (a backend's list arriving) does
     /// not bring the stored choice back. A latest that resolves to no model this build can start is named, as a named model it cannot pick
     /// is, so the pick on the screen is never sent as if latest had chosen it.
-    fn pick_typed_latest(&mut self, typed: &str, stage: Option<&str>) {
+    fn pick_typed_latest(&mut self, typed: &str, stage: &ham_core::models::StageModels) {
         let models = self.direct.models;
-        let picked = ham_core::models::resolve_with_stage(
-            models,
+        let picked = choose_default(
+            &self.direct,
             Some(typed),
-            &self.direct.settings.prefs,
             stage,
+            self.form_engine(),
+            self.form_agrees(),
         )
         .map(|r| models.models().iter().position(|x| x.id == r.model.id));
         let c = &mut self.composer;
@@ -4891,17 +4980,6 @@ impl App {
         self.latest_answer(&wait, result.as_ref());
     }
 
-    /// Issue 518: the stage's default model of the form's engine in `list`, as a typed `--model latest` takes it.
-    fn stage_default_of(&self, list: &ham_core::models::ModelList) -> Option<String> {
-        harness_protocol::common::Engine::new(self.composer.engine.id)
-            .ok()
-            .and_then(|e| {
-                ham_core::models::StageModels::of_list(list)
-                    .for_engine(e)
-                    .map(str::to_string)
-            })
-    }
-
     /// Issue 518: the stage's list (or why it could not be read) that the typed latest of `wait` waited for: it picks that list's default of
     /// the form's engine, or the list's default row with a sentence on why.
     fn latest_answer(
@@ -4916,11 +4994,11 @@ impl App {
         self.composer.notice = None;
         match result {
             Ok(list) => {
-                let stage = self.stage_default_of(list);
-                self.pick_typed_latest(&wait.typed, stage.as_deref());
+                let stage = ham_core::models::StageModels::of_list(list);
+                self.pick_typed_latest(&wait.typed, &stage);
             }
             Err(why) => {
-                self.pick_typed_latest(&wait.typed, None);
+                self.pick_typed_latest(&wait.typed, &Default::default());
                 if self.composer.notice.is_none() {
                     self.composer.notice = Some(format!(
                         "--model {}: the stage's default model could not be read ({}), so the form is on the default of its list",
@@ -5442,7 +5520,7 @@ impl App {
     /// A key while the composer holds an ask of the helper. Enter sends the start with the typed text, at once, whether or not
     /// the helper has answered. `s` sends the start with the suggestion as its prompt, and only once the last row of the suggestion has
     /// been on the screen (`help_panel.rs`): before that it starts nothing. Both send only when the key is calm (`burst.rs`), as the `y`
-    /// of the question about provider data sharing does: a key in a burst or right after a paste leaves the ask up and starts nothing,
+    /// of the question about AWS data review does: a key in a burst or right after a paste leaves the ask up and starts nothing,
     /// so a pasted text that holds an `s` or a line break cannot start a run. The first key of a burst is no exception:
     /// while the ask is up no letter is text ([`App::typing_text`]), so the event loop's entry holds an `s` as it holds Enter, and a
     /// key that follows inside the window makes it a key that is not calm. The arrow keys and the page keys scroll a suggestion that
@@ -5536,9 +5614,10 @@ impl App {
         }
     }
 
-    /// A key while the composer asks about provider data sharing. `y` sends the start again with the agreement for this run (the same nonce,
+    /// A key while the composer asks about AWS data review. `y` sends the start again with the agreement for this run (the same nonce,
     /// so the same start) and with what the question showed: the start switches the account's mode first, and only while the account is in the
-    /// state the person saw; `n` and Esc drop it with one line and send nothing; any other key leaves the question up.
+    /// state the person saw; `n` and Esc drop it with one line and send nothing; the arrow and page keys scroll a question that has more rows than its box, and any
+    /// other key leaves the question as it is.
     fn sharing_answer(&mut self, ask: SharingAsk, key: &KeyEvent) -> Vec<Effect> {
         let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
         match key.code {
@@ -5568,9 +5647,27 @@ impl App {
                 vec![]
             }
             _ => {
+                if key.modifiers.is_empty() {
+                    self.sharing_first = self.sharing_scrolled(&ask, key.code);
+                }
                 self.composer.sharing = Some(ask);
                 vec![]
             }
+        }
+    }
+
+    /// The first row of the question that shows after `code`: the arrow keys and the page keys move the window onto a question that has more
+    /// rows than its box on the last frame, as they move the suggestion of prompt help; every other key moves nothing.
+    fn sharing_scrolled(&self, ask: &SharingAsk, code: KeyCode) -> usize {
+        let (width, rows) = self.sharing_room.get();
+        let view = help_panel::text_view(&ask.question, width, rows, self.sharing_first);
+        let page = isize::try_from(view.page()).unwrap_or(isize::MAX);
+        match code {
+            KeyCode::Up => view.moved(-1),
+            KeyCode::Down => view.moved(1),
+            KeyCode::PageUp => view.moved(-page),
+            KeyCode::PageDown => view.moved(page),
+            _ => view.first,
         }
     }
 
@@ -5682,7 +5779,9 @@ impl App {
                 c.base.handle_key(key);
             }
             (Field::Options, _) => {
-                c.options.handle_key(key);
+                let before = self.form_agrees();
+                self.composer.options.handle_key(key);
+                self.follow_agreement(before);
             }
             (Field::Target, KeyCode::Right | KeyCode::Char(' ')) => c.kind = c.kind.next(),
             (Field::Target, KeyCode::Left) => c.kind = c.kind.prev(),
@@ -5895,6 +5994,16 @@ impl App {
         } = start;
         self.composer.error = None;
         self.composer.submitting = true;
+        self.default_start = match self.composer.direct.source {
+            PickSource::Default(s) if s.is_default() => self
+                .direct
+                .models
+                .models()
+                .iter()
+                .find(|m| Some(&m.id) == args.model.as_ref())
+                .map(|m| m.name.clone()),
+            _ => None,
+        };
         self.model_asked(args.model.clone());
         // The engine in the Engine box is the one this start runs on: chosen there, or what the file's `default_engine` gave.
         self.engine_asked(ham_core::engines::find(self.composer.engine.id));
@@ -6200,7 +6309,13 @@ impl App {
             }
             Msg::Started(Err(e)) => {
                 self.composer.submitting = false;
-                self.composer.error = Some(e);
+                // Issue 1490: the start named the model of the form, so only the form knows that it was the default.
+                self.composer.error = Some(match self.default_start.take() {
+                    Some(name) => {
+                        ham_core::sharing::with_ways_out(&e, &name, ham_core::sharing::BY_OPTION)
+                    }
+                    None => e,
+                });
                 self.help_line = None;
                 vec![]
             }
@@ -6208,6 +6323,7 @@ impl App {
                 self.composer.submitting = false;
                 self.composer.error = None;
                 self.composer.sharing = Some(*ask);
+                self.sharing_first = 0;
                 vec![]
             }
             Msg::StartedWith { response, note } => {
@@ -6660,7 +6776,7 @@ pub struct HelpAsk {
     pub seen: std::cell::Cell<EndSeen>,
 }
 
-/// The composer's question before a run on a model that needs provider data sharing: the start it holds, and its words.
+/// The composer's question before a run on a model that needs AWS data review: the start it holds, and its words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharingAsk {
     /// The start as it was submitted. `y` sends it again with `--provider-sharing on` and the same nonce, so it is the same start.
@@ -6671,7 +6787,7 @@ pub struct SharingAsk {
     /// The model's display name and id, for the words of the answer `n`.
     pub model: String,
     pub id: String,
-    /// The model, what sharing means, the account and the Region, and what ham changes there (`ham_core::sharing::ask_text`).
+    /// The model, what AWS data review means, the account and the Region, and what ham changes there (`ham_core::sharing::ask_text`).
     pub question: String,
     /// What the question showed: `y` agrees to this, and the start that follows changes the account only while it is in this state.
     pub shown: ham_core::sharing::Shown,
@@ -6693,8 +6809,8 @@ pub(crate) struct RunsDetail {
     pub(crate) paragraphs: Vec<String>,
 }
 
-/// The title of the Runs panel and of the card that hold a line of provider data sharing.
-pub(crate) const SHARING_TITLE: &str = "provider data sharing";
+/// The title of the Runs panel and of the card that hold a line of AWS data review.
+pub(crate) const SHARING_TITLE: &str = "AWS data review";
 
 /// What did not start from a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6764,7 +6880,7 @@ impl Refused {
     }
 }
 
-/// Why a start from a run did not start: the paragraphs of the run's card (the line of provider data sharing, when the account was
+/// Why a start from a run did not start: the paragraphs of the run's card (the line of AWS data review, when the account was
 /// switched first, then the reason).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Refusal {
@@ -6999,6 +7115,7 @@ impl App {
         let engine = snap.default_engine.clone();
         let preview = snap.preview_engines.clone();
         let quiet = snap.watch_no_progress_after_s;
+        let (agrees, allowed) = (snap.provider_sharing, snap.allowed_models.clone());
         match key {
             SettingKey::UiNotify => self.set_notify(notify),
             SettingKey::UiBell => self.set_bell(bell),
@@ -7008,6 +7125,10 @@ impl App {
             SettingKey::UiMascotMotion => self.set_mascot_motion(snap_motion),
             SettingKey::UiNewRunLayout => self.set_new_run_layout(snap_layout),
             SettingKey::DefaultModel => self.direct.settings.prefs.config = model,
+            // Issue 1490: the agreement to AWS data review and the approved list decide the default model of the form and its line, as a restart would.
+            SettingKey::RunProviderSharing | SettingKey::RunAllowedModels => {
+                self.set_review_choice(agrees, allowed);
+            }
             // Issue 524: `engine.preview` and `default_engine` reach the Engine box, `/engine` and the composer now, as a restart would.
             SettingKey::DefaultEngine | SettingKey::EnginePreview => {
                 self.set_preview_engines(preview);
@@ -7300,11 +7421,7 @@ impl Composer {
             notice: None,
             submitting: false,
             // A fresh composer is on the default engine, so the stage's default model of that engine applies.
-            direct: initial_pick(
-                d,
-                d.stage_models
-                    .for_engine(harness_protocol::common::Engine::DEFAULT),
-            ),
+            direct: initial_pick(d, harness_protocol::common::Engine::DEFAULT, d.agrees),
             engine: EnginePick::default_pick(),
             sharing: None,
             help: None,
@@ -7313,9 +7430,21 @@ impl Composer {
     }
 }
 
+/// The model of a run of the form that names none, or names `latest` (`flag`): the function of every start (`ham_core::models::choose`, issue 1490),
+/// with the form's list, the stage's defaults `stage`, the engine of its Engine box and its agreement to AWS data review.
+fn choose_default<'a>(
+    d: &Direct,
+    flag: Option<&str>,
+    stage: &'a ham_core::models::StageModels,
+    engine: harness_protocol::common::Engine,
+    agrees: bool,
+) -> Result<ham_core::models::Resolved<'a>, ModelError> {
+    ham_core::models::choose(d.models, engine, flag, &d.settings.prefs, stage, agrees)
+}
+
 /// The composer's pick at its opening: the user's default; a stored choice that names nothing selectable falls back to the list's
 /// default with a note.
-fn initial_pick(d: &Direct, stage: Option<&str>) -> DirectPick {
+fn initial_pick(d: &Direct, engine: harness_protocol::common::Engine, agrees: bool) -> DirectPick {
     let index_of = |id: &str| d.models.models().iter().position(|m| m.id == id);
     let first = d
         .models
@@ -7323,7 +7452,7 @@ fn initial_pick(d: &Direct, stage: Option<&str>) -> DirectPick {
         .iter()
         .position(|m| m.selectable())
         .unwrap_or(0);
-    match ham_core::models::resolve_with_stage(d.models, None, &d.settings.prefs, stage) {
+    match choose_default(d, None, &d.stage_models, engine, agrees) {
         Ok(r) => DirectPick {
             index: index_of(&r.model.id).unwrap_or(first),
             source: PickSource::Default(r.source),

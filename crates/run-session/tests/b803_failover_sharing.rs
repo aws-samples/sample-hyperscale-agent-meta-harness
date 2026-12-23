@@ -1,5 +1,5 @@
-//! Failover and provider data sharing: the routes agentd may switch to are built by run-session from the request. A model that needs provider
-//! data sharing is a route only for a run whose request carries `providerSharing: true`; any other run never has it in its failover list, so its
+//! Failover and AWS data review: the routes agentd may switch to are built by run-session from the request. A model that needs AWS
+//! data review is a route only for a run whose request carries `providerSharing: true`; any other run never has it in its failover list, so its
 //! session credentials never cover that model and its prompts never go to that provider by a switch.
 #![allow(clippy::unwrap_used)]
 

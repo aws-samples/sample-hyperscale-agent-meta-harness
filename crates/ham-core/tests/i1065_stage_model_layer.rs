@@ -9,6 +9,8 @@ use ham_core::models::{
 };
 use ham_core::request::{DirectInputs, resolve_run_settings_with_stage, wants_stage_model};
 
+/// The stage's choice: a model that is not the built-in default.
+const GLM: &str = "us.zai.glm-5.3";
 const OPUS: &str = "us.anthropic.claude-opus-5-5";
 const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
 
@@ -28,21 +30,21 @@ fn direct(args: &[&str]) -> DirectArgs {
 
 #[test]
 fn i1065_the_stages_default_decides_when_nothing_is_set() {
-    let r = resolve_with_stage(builtin(), None, &prefs(None, None), Some(OPUS)).unwrap();
-    assert_eq!((r.model.id.as_str(), r.source), (OPUS, ModelSource::Stage));
+    let r = resolve_with_stage(builtin(), None, &prefs(None, None), Some(GLM)).unwrap();
+    assert_eq!((r.model.id.as_str(), r.source), (GLM, ModelSource::Stage));
     assert_eq!(ModelSource::Stage.label(), "stage default");
     // A blank variable or file value is unset, as for every other layer.
-    let r = resolve_with_stage(builtin(), None, &prefs(Some(" "), Some("")), Some(OPUS)).unwrap();
-    assert_eq!((r.model.id.as_str(), r.source), (OPUS, ModelSource::Stage));
+    let r = resolve_with_stage(builtin(), None, &prefs(Some(" "), Some("")), Some(GLM)).unwrap();
+    assert_eq!((r.model.id.as_str(), r.source), (GLM, ModelSource::Stage));
 }
 
 #[test]
 fn i1065_every_layer_the_user_sets_beats_the_stages_default() {
-    let r = resolve_with_stage(builtin(), Some("sonnet"), &prefs(None, None), Some(OPUS)).unwrap();
+    let r = resolve_with_stage(builtin(), Some("sonnet"), &prefs(None, None), Some(GLM)).unwrap();
     assert_eq!((r.model.id.as_str(), r.source), (SONNET, ModelSource::Flag));
-    let r = resolve_with_stage(builtin(), None, &prefs(Some("sonnet"), None), Some(OPUS)).unwrap();
+    let r = resolve_with_stage(builtin(), None, &prefs(Some("sonnet"), None), Some(GLM)).unwrap();
     assert_eq!((r.model.id.as_str(), r.source), (SONNET, ModelSource::Env));
-    let r = resolve_with_stage(builtin(), None, &prefs(None, Some("sonnet")), Some(OPUS)).unwrap();
+    let r = resolve_with_stage(builtin(), None, &prefs(None, Some("sonnet")), Some(GLM)).unwrap();
     assert_eq!(
         (r.model.id.as_str(), r.source),
         (SONNET, ModelSource::Config)
@@ -101,14 +103,14 @@ fn i1065_the_run_settings_take_the_stages_default() {
     let env = |_: &str| None;
     let args = direct(&["p", "--s3-only", "--direct"]);
     assert!(wants_stage_model(&cfg, &env, &args));
-    let r = resolve_run_settings_with_stage(&cfg, &env, &args, false, Some(OPUS)).unwrap();
-    assert_eq!(r.model.id, OPUS);
+    let r = resolve_run_settings_with_stage(&cfg, &env, &args, false, Some(GLM)).unwrap();
+    assert_eq!(r.model.id, GLM);
     assert_eq!(r.model.source, ModelSource::Stage);
     // The request that is sent names it.
-    assert_eq!(r.request(DirectInputs::default()).unwrap().model, OPUS);
+    assert_eq!(r.request(DirectInputs::default()).unwrap().model, GLM);
     let flagged = direct(&["p", "--s3-only", "--direct", "--model", "sonnet"]);
     assert!(!wants_stage_model(&cfg, &env, &flagged));
-    let r = resolve_run_settings_with_stage(&cfg, &env, &flagged, false, Some(OPUS)).unwrap();
+    let r = resolve_run_settings_with_stage(&cfg, &env, &flagged, false, Some(GLM)).unwrap();
     assert_eq!(r.model.id, SONNET);
 }
 
@@ -151,7 +153,7 @@ fn i1065_m2_a_start_on_another_engine_keeps_its_own_default_against_the_stages_c
             resolve_run_settings_with_stage(&cfg, &env, &args, false, Some(CLINE_ONLY)).unwrap();
         assert_eq!(
             (r.model.id.as_str(), r.model.source),
-            (SONNET, ModelSource::BuiltIn)
+            (OPUS, ModelSource::BuiltIn)
         );
         let req = r.request(DirectInputs::default()).unwrap();
         assert!(

@@ -1,6 +1,6 @@
-//! `ham doctor` and provider data sharing: one informational line, `provider-data-sharing`, reads the account's Bedrock data retention mode in the
-//! stage's Region with the user's own credentials (`GET /data-retention` on the Bedrock control plane). It warns when the setting is on and the mode is not
-//! `provider_data_share`, and names the exact AWS command the account owner runs. A read that is denied or does not answer says `unknown` and never fails.
+//! `ham doctor` and AWS data review: one informational line, `provider-data-sharing`, reads the account's Bedrock data retention mode in the
+//! stage's Region with the user's own credentials (`GET /data-retention` on the Bedrock control plane). It warns when the setting is on and the mode is neither
+//! `aws_review` nor the legacy `provider_data_share`, and names the exact AWS command the account owner runs. A read that is denied or does not answer says `unknown` and never fails.
 //! The doctor never changes the account mode.
 #![allow(clippy::unwrap_used)]
 
@@ -57,7 +57,7 @@ impl ControlPlane for Plane {
 }
 
 const OWNER_COMMAND: &str =
-    "aws bedrock put-account-data-retention --region us-east-1 --mode provider_data_share";
+    "aws bedrock put-account-data-retention --region us-east-1 --mode aws_review";
 
 fn line(c: &Check) -> String {
     format!("{} {} {}", c.level().to_uppercase(), c.name, c.detail)
@@ -184,8 +184,7 @@ fn b803_the_pure_form_takes_a_region_a_setting_and_a_read() {
     let c = sharing_check_of("us-west-2", true, Ok(&ok));
     assert!(c.warn);
     assert!(
-        c.detail
-            .contains("--region us-west-2 --mode provider_data_share"),
+        c.detail.contains("--region us-west-2 --mode aws_review"),
         "the command carries the region of the read: {}",
         line(&c)
     );

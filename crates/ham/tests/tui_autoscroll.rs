@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use support::{Fake, REGION, creds};
 
 const RUN: &str = "01K6A0000000000000000000R1";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 const CHAT: PaneId = PaneId(1);
 const FRAME: Rect = Rect {
     x: 0,

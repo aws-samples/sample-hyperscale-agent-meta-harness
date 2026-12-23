@@ -15,7 +15,7 @@ use ham_core::settings::Key;
 
 // GLM 5.3 is a selectable model of the default engine that OpenCode's list does not carry (the premise of the 5.52 model tests).
 const CLINE_ONLY: &str = "us.zai.glm-5.3";
-const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
+const OPUS: &str = "us.anthropic.claude-opus-5-5";
 
 fn direct(args: &[&str]) -> DirectArgs {
     match parse(args).unwrap().command {
@@ -106,7 +106,7 @@ fn i1065_a_stage_engine_of_another_engine_leaves_the_stages_model_aside() {
     assert_eq!(r.engine.id, "opencode");
     assert_eq!(
         (r.model.id.as_str(), r.model.source),
-        (SONNET, ModelSource::BuiltIn)
+        (OPUS, ModelSource::BuiltIn)
     );
     assert!(!stage_default_applies_with(None, None, Some("opencode")));
 }

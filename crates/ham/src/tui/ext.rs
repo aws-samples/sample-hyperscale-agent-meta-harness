@@ -44,6 +44,9 @@ pub enum Job {
         head: Option<String>,
         /// The engine of the finished run: the follow-up runs on it.
         engine: Option<String>,
+        /// Issue 1490: the model the finished run was started with, which the follow-up keeps; `None` when the app does not know it, and the
+        /// settings and `stage_models` then choose the model.
+        model: Option<String>,
         /// The stage's default model of each engine the terminal app read when it started, or none: the one of the
         /// follow-up's engine decides the model when nothing the user set does. The follow-up reads no list for it.
         stage_models: ham_core::models::StageModels,
@@ -59,6 +62,9 @@ pub enum Job {
         head: Option<String>,
         repo: harness_protocol::target::RepoTarget,
         engine: Option<String>,
+        /// Issue 1490: the model the finished run was started with, which the follow-up keeps; `None` when the app does not know it, and the
+        /// settings and `stage_models` then choose the model.
+        model: Option<String>,
         /// As for [`Job::StartFollowUp`].
         stage_models: ham_core::models::StageModels,
         /// As for [`Job::StartFollowUp`].
@@ -151,7 +157,7 @@ pub enum Done {
         run_id: String,
         result: Result<String, String>,
     },
-    /// [`Done::FollowUpStarted`] with the line of provider data sharing: the switch of the account's mode before the start, or why ham left it
+    /// [`Done::FollowUpStarted`] with the line of AWS data review: the switch of the account's mode before the start, or why ham left it
     /// alone. The screen shows it beside the outcome.
     FollowUpNoted {
         run_id: String,
@@ -163,8 +169,8 @@ pub enum Done {
         run_id: String,
         result: Result<String, String>,
     },
-    /// [`Done::RetryStarted`] for a retry that started after ham looked at the account of its backend: the line of provider data
-    /// sharing with it. The screen shows it beside the outcome.
+    /// [`Done::RetryStarted`] for a retry that started after ham looked at the account of its backend: the line of AWS data
+    /// review with it. The screen shows it beside the outcome.
     RetryNoted {
         run_id: String,
         result: Result<String, String>,
@@ -174,7 +180,7 @@ pub enum Done {
     Resumed {
         outcomes: Vec<ham_core::resume::Outcome>,
     },
-    /// [`Done::Resumed`] when ham looked at the account of a run that started: the line of provider data sharing of each such run,
+    /// [`Done::Resumed`] when ham looked at the account of a run that started: the line of AWS data review of each such run,
     /// with the id of the new run.
     ResumedNoted {
         outcomes: Vec<ham_core::resume::Outcome>,
@@ -283,6 +289,7 @@ pub async fn perform_with_env<P: ControlPlane>(
             text,
             head,
             engine,
+            model,
             stage_models,
             start_inputs,
         } => {
@@ -294,6 +301,7 @@ pub async fn perform_with_env<P: ControlPlane>(
                 head.as_deref(),
                 ham_core::command::TargetArg::S3Only,
                 engine.as_deref(),
+                model.as_deref(),
                 &stage_models,
                 start_inputs.as_ref(),
                 env,
@@ -308,6 +316,7 @@ pub async fn perform_with_env<P: ControlPlane>(
             head,
             repo,
             engine,
+            model,
             stage_models,
             start_inputs,
         } => {
@@ -319,6 +328,7 @@ pub async fn perform_with_env<P: ControlPlane>(
                 head.as_deref(),
                 ham_core::command::TargetArg::Repo(repo),
                 engine.as_deref(),
+                model.as_deref(),
                 &stage_models,
                 start_inputs.as_ref(),
                 env,
@@ -327,7 +337,7 @@ pub async fn perform_with_env<P: ControlPlane>(
             .await;
             follow_up_done(run_id, result, note)
         }
-        // A resume and a retry start the request the service stored: the check of provider data sharing comes first, on the backend
+        // A resume and a retry start the request the service stored: the check of AWS data review comes first, on the backend
         // that holds the run. `run.provider_sharing` of the file is the agreement to a switch; a file that cannot be read counts as off.
         Job::ResumeRuns { run_ids } => {
             let crate::cli::Resumed { outcomes, notes } =
@@ -421,6 +431,7 @@ async fn start_follow_up<P: ControlPlane>(
     head: Option<&str>,
     target: ham_core::command::TargetArg,
     engine: Option<&str>,
+    model: Option<&str>,
     stage_models: &ham_core::models::StageModels,
     start_inputs: Option<&harness_protocol::start_inputs::StartInputs>,
     env: &(dyn Fn(&str) -> Option<String> + Sync),
@@ -429,8 +440,8 @@ async fn start_follow_up<P: ControlPlane>(
     let (cfg, _) = crate::config_cmd::load(env)?;
     let mut args = follow_up_args(run_id, text, target, engine);
     let _ = ham_core::continue_inputs::carry(&mut args, run_id, start_inputs);
-    // A follow-up reads the file afresh and inherits no flag of the source run: the goal loop, research, rules, skills, wait, model and
-    // report switch are what the file says now (the same function the command line and the composer call).
+    // A follow-up reads the file afresh and inherits no flag of the source run: the goal loop, research, rules, skills, wait and
+    // report switch are what the file says now; the engine and the model are the source run's (issue 1490) (the same function the command line and the composer call).
     // The stage's default models are the ones the app read when it started; the resolver lets the one of the
     // follow-up's engine decide only when nothing the user set chooses the model. No request reads them again, so a follow-up sends one request.
     let resolved = ham_core::request::resolve_run_settings_with_stage_models(
@@ -439,6 +450,7 @@ async fn start_follow_up<P: ControlPlane>(
         &args,
         true,
         stage_models,
+        model,
     )
     .map_err(|e| e.to_string())?;
     let inputs = crate::rules_cmd::direct_inputs_for(env, &resolved.args)?;
@@ -449,10 +461,10 @@ async fn start_follow_up<P: ControlPlane>(
         from.head_sha = Some(head.to_string());
     }
     let key = ham_core::followup::start_key(run_id, head.unwrap_or(""), text);
-    // Provider data sharing in the account: the same check as every other start, right before it; its line goes to `note`. The check
+    // AWS data review in the account: the same check as every other start, right before it; its line goes to `note`. The check
     // aims the client at the backend that holds the finished run, and the start is sent through that client.
     let cleared =
-        crate::sharing::preflight(api, &request, crate::sharing::agreement_of(&resolved)).await?;
+        crate::sharing::preflight(api, &request, &resolved, ham_core::sharing::BY_OPTION).await?;
     note.clone_from(&cleared.note);
     cleared
         .api
@@ -525,7 +537,7 @@ fn sharing_setting(env: &(dyn Fn(&str) -> Option<String> + Sync)) -> bool {
     crate::config_cmd::load(env).is_ok_and(|(cfg, _)| crate::cli::sharing_setting(&cfg))
 }
 
-/// The answer of a follow-up: with its line of provider data sharing when there is one.
+/// The answer of a follow-up: with its line of AWS data review when there is one.
 fn follow_up_done(run_id: String, result: Result<String, String>, note: Option<String>) -> Done {
     match note {
         Some(note) => Done::FollowUpNoted {

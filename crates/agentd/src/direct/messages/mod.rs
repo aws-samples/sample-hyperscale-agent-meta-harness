@@ -27,9 +27,12 @@
 //!   within the 10 s grace (or processes of the engine survive the kill), the message is demoted to `next` and keeps its claim; the user
 //!   is told "could not interrupt; delivered after this turn" (`turn.progress`, kind `notify`), the engine and every process of its
 //!   family are killed, the driver's own ladder starts a fresh session, and the message goes out first there, once, with no
-//!   confirmation. The interrupt counter and the rule that an interrupt stop opens no question are unchanged. A `now` message that
-//!   found no prompt to interrupt (the engine works through the goal plugin's follow-up rounds, or the run is between two prompts, in a
-//!   retry wait or setting a session up) goes out at the next turn end, and the user reads the same notice, once.
+//!   confirmation. The interrupt counter and the rule that an interrupt stop opens no question are unchanged. Issue 1493: a `now`
+//!   message that still waits when a prompt opens (it came between two prompts, or before the run's first) interrupts that prompt: the
+//!   job [`Event::PromptSent`] posts looks under the gate of the interrupt flow once the prompt is written. A `now` message that came
+//!   between two prompts, in a retry wait or while a session is set up thus interrupts the next prompt. Only a `now` message that finds
+//!   no prompt to interrupt at all goes out at the next turn end, and the user reads the same notice, once: the engine works
+//!   through the goal plugin's follow-up rounds, or no further prompt opens before that turn end.
 //! - The user's cancel stays final and separate from the interrupt: a vote that comes back after it is dropped by the driver; this
 //!   module claims nothing once it is up and closes the run for the cancel.
 //! - `on_shutdown` / `on_finalize`: every ending. A claimed message that never went out ends failed (not sent), admission closes
@@ -347,6 +350,10 @@ impl Stopped {
     }
 }
 
+/// Issue 1493: the longest the run's first prompt waits for the model switch of a message ([`Inner::wait_for_switch`]). The events interval
+/// the wait is made from has no maximum, and the driver gives a module 120 s for its answer; past that the module is out of the run.
+const MAX_SWITCH_WAIT: Duration = Duration::from_secs(10);
+
 /// The most message ids [`Named`] keeps of each kind. Past it an id is not recorded, which can only send a message again.
 const MAX_NAMED: usize = 4096;
 
@@ -546,6 +553,11 @@ struct Run {
     /// A claim call ended without an answer: the control plane may hold a message this module does not know. The seal and the close ask
     /// what the module holds (a claim without an id) before they go on.
     claim_unsure: bool,
+    /// The review of issue 1493: the question before the run's first prompt ([`DirectHook::on_first_prompt`]) ended without an answer, so
+    /// the control plane may hold a message it claimed. The job of the first prompt that opens ([`Inner::prompt_opened`]) asks again
+    /// ([`Inner::reconcile`]) before it looks for a `now` message, so such a message goes by an interrupt of that prompt or at its end. A
+    /// question that failed all its tries sets it again, for the job of the next prompt.
+    first_unsure: bool,
     /// Messages that were voted as a prompt (or taken over), so a repeated claim of one is never sent a second time.
     handled: HashSet<String>,
     /// Protocol 1.90.0 (issue 1393): the messages whose branch the repo-gateway stages and whose object is not at its key yet, oldest first.
@@ -572,6 +584,11 @@ struct Run {
     /// Messages whose user was told "could not interrupt; delivered after this turn": one notice for a message, whichever path writes it
     /// first.
     told: HashSet<String>,
+    /// Issue 1493: `now` messages the interrupt flow left in `ready` because no prompt of its aim was open when its claim came back. The job
+    /// of the next prompt ([`Inner::prompt_opened`]) may still interrupt that prompt for one; the user is told "could not interrupt;
+    /// delivered after this turn" when it goes out without an interrupt ([`Inner::next_message`]), not before. A message enters this set and
+    /// `ready` under one lock, so no turn end takes it without its mark.
+    untold: HashSet<String>,
     /// Messages the engine took behind a round it was working on, oldest first. One leaves the list when a round the engine ran
     /// after it took the message has ended (issue 1410), when the message went out again, or when the session ended.
     behind: VecDeque<Behind>,
@@ -581,11 +598,54 @@ struct Run {
     stats: Stats,
 }
 
+impl Run {
+    /// The review of issue 1493: whether another path holds message `id` already: voted or sent in a prompt (`handled`, `voted`, `sent`),
+    /// or claimed and waiting in `ready`. A notice of such a message is a repeat, and it never starts an interrupt.
+    fn carries(&self, id: &str) -> bool {
+        self.handled.contains(id)
+            || self.voted.as_ref().is_some_and(|m| m.id == id)
+            || self.sent.as_ref().is_some_and(|s| s.id == id)
+            || self.ready.iter().any(|m| m.id == id)
+    }
+}
+
 enum Job {
     Epoch(String, u32),
     Submitted(String, u32),
     Release(String),
     Barrier(oneshot::Sender<()>),
+}
+
+/// Issue 1493: the message an interrupt is for ([`Inner::interrupt_for`]): a notice in the queue, which it claims, or a message in
+/// `ready`, which is claimed already.
+enum Pick {
+    Queued(String),
+    Ready(String),
+}
+
+impl Pick {
+    fn id(&self) -> &str {
+        match self {
+            Self::Queued(id) | Self::Ready(id) => id,
+        }
+    }
+}
+
+/// What [`Inner::interrupt_for`] took under the lock: a notice to claim, or the message it took out of `ready`.
+enum Got {
+    Claim(Notice),
+    Claimed(Message),
+}
+
+/// The review of issue 1493: what [`Inner::interrupt_for`] did with its message, for the line its caller writes after the decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Interrupted {
+    /// The cancel of the prompt was asked for the message.
+    Cut,
+    /// It may not interrupt (the caps, a quarantined engine, an unsafe cancel, another interrupt under way): demoted and told.
+    Refused,
+    /// Nothing was cut: the message was taken by another path, refused for the allowance, left for the turn end or its claim failed.
+    Nothing,
 }
 
 /// Issue 1354: what a claimed message is, for the check path of [`Inner::dispatch`].
@@ -619,6 +679,10 @@ struct Inner {
     claim_done: Notify,
     /// Interrupts are served one at a time, in the order the control plane gave.
     gate: tokio::sync::Mutex<()>,
+    /// Issue 1493: the number of the latest prompt written to the engine (`Event::PromptWritten`) and of the latest one answered or failed
+    /// (`Event::PromptReplied`), which the job of a prompt ([`Inner::prompt_opened`]) waits for: the prompt is open from just before its
+    /// write until its answer.
+    prompt_seen: watch::Sender<(u32, u32)>,
     /// Tests only: the next question whether a prompt is open is answered yes ([`MessagesHook::pretend_prompt_open`]).
     pretend_open: AtomicBool,
     /// Who hears of each delivery (issue 1155: the goal module), set by [`MessagesHook::tell`].
@@ -634,6 +698,10 @@ struct Inner {
     /// a claimed message that carries a check result is decided by it, whether or not the request asked for a hold. `None` (a module no
     /// run started): such a message is an ordinary message.
     checks: OnceLock<Arc<crate::direct::check_hold::CheckHold>>,
+    /// The review of issue 1493: how long the run's first prompt waits for the model switch of a message the question before it claimed
+    /// with no hand-out ([`DirectHook::on_first_prompt`]): twice the run's events interval (`AGENTD_DIRECT_EVENTS_EVERY_MS`), at most
+    /// [`MAX_SWITCH_WAIT`], set at the startup. Unset: no wait.
+    switch_wait: OnceLock<Duration>,
 }
 
 /// Issue 1393: what the module needs to bring the branch of a message into the session's clone: the run's bucket and credentials, agentd's
@@ -810,6 +878,7 @@ impl MessagesHook {
                     owed: Vec::new(),
                     acking: HashSet::new(),
                     claim_unsure: false,
+                    first_unsure: false,
                     handled: HashSet::new(),
                     staging: VecDeque::new(),
                     stage_pause: retry_pause,
@@ -820,6 +889,7 @@ impl MessagesHook {
                     switching: HashSet::new(),
                     demoted: HashSet::new(),
                     told: HashSet::new(),
+                    untold: HashSet::new(),
                     behind: VecDeque::new(),
                     not_delivered: Vec::new(),
                     stats: Stats::default(),
@@ -834,12 +904,14 @@ impl MessagesHook {
                 claiming: AtomicU32::new(0),
                 claim_done: Notify::new(),
                 gate: tokio::sync::Mutex::new(()),
+                prompt_seen: watch::channel((0, 0)).0,
                 pretend_open: AtomicBool::new(false),
                 branch_fetch: OnceLock::new(),
                 heard: OnceLock::new(),
                 runs: Mutex::new(None),
                 first_turn: AtomicBool::new(false),
                 checks: OnceLock::new(),
+                switch_wait: OnceLock::new(),
             }),
         })
     }
@@ -1021,8 +1093,9 @@ impl Inner {
             if st.sealed || st.terminal || st.user_cancel || st.closing {
                 return Offered::default();
             }
-            // Only a `now` message that is new to the queue, and only while a prompt is open, starts an interrupt (issue 1360: never the
-            // review round's prompt).
+            // Only a `now` message that is new to the queue, and only while a prompt is open, starts an interrupt here (issue 1360: never the
+            // review round's prompt). Issue 1493: a `now` message that still waits when a prompt opens is the job of that prompt's
+            // `PromptSent` ([`Inner::prompt_opened`]).
             let flows: Vec<String> = notices
                 .iter()
                 .filter(|n| {
@@ -1747,6 +1820,17 @@ impl Inner {
     /// The next message to send, claimed: the interrupt's message first, then the queue. `until` is the run's deadline; `working` is what
     /// the poll said about the engine (`TurnEnd.engine_working`, always false at the seal).
     async fn next_message(&self, until: Instant, working: bool) -> Option<TurnVote> {
+        self.next_message_told(until, working, true).await
+    }
+
+    /// [`Inner::next_message`]; `tell: false` writes no "could not interrupt" notice for a `now` message it sends (issue 1493: the run's
+    /// first prompt, which is the soonest delivery of a message written before the engine read anything, not an interrupt that failed).
+    async fn next_message_told(
+        &self,
+        until: Instant,
+        working: bool,
+        tell: bool,
+    ) -> Option<TurnVote> {
         let cap = Instant::now() + self.settings.decision_cap;
         let mut claims_until: Option<Instant> = None;
         loop {
@@ -1756,7 +1840,12 @@ impl Inner {
             }
             let ready = self.lock().ready.pop_front();
             if let Some(m) = ready {
+                let id = m.id.clone();
                 if let Some(v) = self.dispatch(m, until, working).await {
+                    // Issue 1493: a `now` message the interrupt flow left here goes out without an interrupt: the user is told now.
+                    if self.lock().untold.remove(&id) && tell {
+                        self.notice("could not interrupt; delivered after this turn", &id);
+                    }
                     return Some(v);
                 }
                 continue;
@@ -1801,12 +1890,12 @@ impl Inner {
                 Ok(Some(m)) => {
                     let id = m.id.clone();
                     if let Some(v) = self.dispatch(m, until, working).await {
-                        // A message that is still `now` here started no interrupt, because no prompt was open when it came:
-                        // the engine was working through the goal plugin's follow-up rounds, or the run was between two prompts, in
-                        // a retry wait or setting a session up. Nothing was cancelled for it, at the first ask of a stop as at a
-                        // later one, and the user is told in the words of every other interrupt that could not cancel (a demoted
-                        // message is `next` by now and was told then).
-                        if n.mode == Mode::Now {
+                        // A message that is still `now` here interrupted nothing: no prompt was open when it came and none
+                        // opened after it (the engine was working through the goal plugin's follow-up rounds; issue 1493: one that came
+                        // between two prompts interrupts the next prompt instead). Nothing was cancelled for it, at the first ask of a
+                        // stop as at a later one, and the user is told in the words of every other interrupt that could not cancel (a
+                        // demoted message is `next` by now and was told then).
+                        if n.mode == Mode::Now && tell {
                             self.notice("could not interrupt; delivered after this turn", &id);
                         }
                         return Some(v);
@@ -1866,7 +1955,13 @@ impl Inner {
             // The decision is taken under the lock; the call to the control plane is made after it.
             let adopt = {
                 let mut st = self.lock();
-                st.queue.remove(&id);
+                // The review of issue 1493: two questions may meet (the job of the first prompt and a seal): a message the other one took
+                // meanwhile is not taken twice.
+                if st.carries(&id) {
+                    continue;
+                }
+                // A hand-out read before this take-over may still name the message; it is a repeat.
+                st.queue.adopt(&id);
                 if h.current_session && st.epoch.as_deref() == Some(epoch.as_str()) {
                     st.stats.claims += 1;
                     st.ready.push_back(h.message);
@@ -1891,16 +1986,23 @@ impl Inner {
     /// Issue 1257: before the run's first prompt, with no hand-out yet: the claim without an id ([`MessageStore::held`]) claims the next
     /// message pending in this session, and a message of the current session that the module does not know goes to `ready`, the way
     /// [`Inner::reconcile`] takes one over. A claimed message of another session is given back. A failed question is a claim whose answer
-    /// may be lost: the seal asks again.
-    async fn adopt_first(&self, epoch: &str) {
+    /// may be lost: the job of the first prompt that opens asks again (the review of issue 1493), and so does the seal. Returns the ids it
+    /// took into `ready` of which no hand-out had come (the model question of the review of issue 1493: such a message's model switch may
+    /// not have come either).
+    async fn adopt_first(&self, epoch: &str) -> Vec<String> {
         let held = match self.quick("held", || self.store.held(epoch)).await {
             Ok(h) => h,
             Err(e) => {
-                self.lock().claim_unsure = true;
+                {
+                    let mut st = self.lock();
+                    st.claim_unsure = true;
+                    st.first_unsure = true;
+                }
                 self.failed("asking for a message before the first prompt", &e);
-                return;
+                return Vec::new();
             }
         };
+        let mut unseen = Vec::new();
         for h in held {
             let id = h.message.id.clone();
             let adopt = {
@@ -1908,18 +2010,75 @@ impl Inner {
                 if st.handled.contains(&id) || st.ready.iter().any(|m| m.id == id) {
                     continue;
                 }
-                st.queue.remove(&id);
+                let new = !st.queue.knows(&id);
+                // The review of issue 1493: an events answer read before this claim may still name the message, and its hand-out may
+                // come after this prompt went out; the queue takes it as a repeat, so it never interrupts the prompt that carries it.
+                st.queue.adopt(&id);
                 if h.current_session && st.epoch.as_deref() == Some(epoch) {
                     st.stats.claims += 1;
-                    st.ready.push_back(h.message);
+                    st.ready.push_back(h.message.clone());
+                    if new {
+                        unseen.push(id.clone());
+                    }
                     true
                 } else {
                     false
                 }
             };
-            if !adopt {
+            if adopt {
+                // Issue 1493: the claim is in the log, so a message that waits after it can be followed.
+                self.log(&format!(
+                    "message {id} ({}) was claimed before the first prompt",
+                    h.message.mode.as_str()
+                ));
+            } else {
                 self.give_back(&id).await;
             }
+        }
+        unseen
+    }
+
+    /// The review of issue 1493, the model question: a message the question before the first prompt claimed while no hand-out had named
+    /// it may ask for a model whose switch (`PendingControl::SwitchModel`) has not reached agentd yet: control-api stores the switch before
+    /// it admits the message, and the events answer that hands it out may come after the claim. The first prompt carries the message and
+    /// the driver applies only the switch of the message it carries, before that prompt (`driver::apply_requested_model`), so the message
+    /// waits for its switch, as long as `switch_wait` (twice the run's events interval, at most [`MAX_SWITCH_WAIT`]), the user's cancel or
+    /// the switch's arrival allow. The claim tells no model, so a message that asks for none waits that long too; one whose notice came
+    /// first is not held. A wait that ends with no switch and no cancel says in one line that the message goes out on the run's model.
+    async fn wait_for_switch(&self, ids: &[String]) {
+        let Some(bound) = self.switch_wait.get().copied().filter(|b| !b.is_zero()) else {
+            return;
+        };
+        let waits = |st: &Run| ids.iter().any(|id| !st.switching.contains(id));
+        if ids.is_empty() || !waits(&self.lock()) {
+            return;
+        }
+        self.log(&format!(
+            "message {} waits for the model it may ask for (at most {} ms)",
+            ids.join(", "),
+            bound.as_millis()
+        ));
+        let end = Instant::now() + bound;
+        while Instant::now() < end && !self.cancelled() && waits(&self.lock()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if self.cancelled() {
+            // The caller sends no message.
+            return;
+        }
+        let without: Vec<String> = {
+            let st = self.lock();
+            ids.iter()
+                .filter(|id| !st.switching.contains(*id))
+                .cloned()
+                .collect()
+        };
+        if !without.is_empty() {
+            self.log(&format!(
+                "message {} waited {} ms and no model switch came; it goes out on the run's model",
+                without.join(", "),
+                bound.as_millis()
+            ));
         }
     }
 
@@ -1942,8 +2101,17 @@ impl Inner {
     /// One `now` message, asked while the prompt numbered `aimed` was open. The cancel it makes must hit that prompt and no other.
     async fn interrupt_flow(self: Arc<Self>, id: String, aimed: u32) {
         let _turn = self.gate.lock().await;
+        let _ = self.interrupt_for(Pick::Queued(id), aimed).await;
+    }
+
+    /// The interrupt of the prompt numbered `aimed` for one `now` message, under the gate: the one body of [`Inner::interrupt_flow`] (a
+    /// notice new to the queue while a prompt is open) and of [`Inner::prompt_opened`] (issue 1493: a message that waits when a prompt
+    /// opens). The allowance, the preconditions, the caps and the notices are the same for both. A queued notice is claimed; a message in
+    /// `ready` is claimed already and is never claimed again. The review of issue 1493: a queued notice of a message another path holds
+    /// ([`Run::carries`]) is dropped before anything else, with no notice and no interrupt spent. Returns what became of the message.
+    async fn interrupt_for(&self, pick: Pick, aimed: u32) -> Interrupted {
         let Some(w) = self.wiring.get() else {
-            return;
+            return Interrupted::Nothing;
         };
         // The allowance decides first. When it is spent the message is refused whatever the interrupt does, so cutting the turn that is
         // running would lose its work for nothing: the message is refused at once and the turn goes on, without a claim on a run with no
@@ -1952,10 +2120,28 @@ impl Inner {
         let refused = {
             let mut st = self.lock();
             if st.sealed || st.terminal || st.user_cancel || st.closing || *w.cancel.borrow() {
-                return;
+                return Interrupted::Nothing;
+            }
+            // The review of issue 1493: a notice of a message another path claimed (the claim without an id before the first prompt, or
+            // a take-over of a claim whose answer was lost) and voted, sent or put in `ready` is a late hand-out of that message. Its claim
+            // would be answered `Claimed` again while the acknowledgement is under way, and its interrupt would cut the prompt that carries
+            // it: it is dropped here, before the allowance and the cap, so it costs no interrupt and tells the user nothing.
+            if let Pick::Queued(id) = &pick
+                && st.carries(id)
+            {
+                st.queue.adopt(id);
+                drop(st);
+                self.log(&format!(
+                    "message {id} was handed out again after another path took it; it interrupts nothing"
+                ));
+                return Interrupted::Nothing;
             }
             if st.budget.verdict(Duration::MAX) == Verdict::ContinuationLimit {
-                let n = st.queue.take(&id);
+                // A message in `ready` is claimed already: it interrupts nothing, and the turn end refuses it for the limit (`dispatch`).
+                let Pick::Queued(id) = &pick else {
+                    return Interrupted::Nothing;
+                };
+                let n = st.queue.take(id);
                 if n.is_some() {
                     // Counted while the queue is locked, as a claim is: a turn end or a seal that comes now waits for the refusal to reach
                     // the store.
@@ -1976,13 +2162,22 @@ impl Inner {
                 self.claiming.fetch_sub(1, Ordering::SeqCst);
                 self.claim_done.notify_waiters();
             }
-            return;
+            return Interrupted::Nothing;
         }
         // Preconditions, read once.
-        let notice = {
+        let got = {
             let mut st = self.lock();
             if st.sealed || st.terminal || st.user_cancel || st.closing || *w.cancel.borrow() {
-                return;
+                return Interrupted::Nothing;
+            }
+            // Issue 1493: the message still waits where it was found; one another path took meanwhile is not this interrupt's.
+            let id = pick.id().to_string();
+            let waits = match &pick {
+                Pick::Queued(id) => st.queue.contains(id),
+                Pick::Ready(id) => st.ready.iter().any(|m| m.id == *id),
+            };
+            if !waits {
+                return Interrupted::Nothing;
             }
             let cap = self.interrupt_cap.load(Ordering::SeqCst);
             let why = if st.interrupts >= cap {
@@ -1997,106 +2192,282 @@ impl Inner {
                 None
             };
             if let Some(why) = why {
-                // It cannot interrupt: it goes out at the next turn end, as a next message at the head of the queue, and the user is told
-                // in the words of an interrupt the engine did not answer.
-                st.queue.demote(&id);
+                // It cannot interrupt: it goes out at the next turn end, as a next message (a queued one at the head of the queue), and the
+                // user is told in the words of an interrupt the engine did not answer.
+                match &pick {
+                    Pick::Queued(id) => st.queue.demote(id),
+                    Pick::Ready(id) => {
+                        if let Some(m) = st.ready.iter_mut().find(|m| m.id == *id) {
+                            m.mode = Mode::Next;
+                        }
+                    }
+                }
                 drop(st);
                 self.log(&format!(
                     "message {id} cannot interrupt ({why}); it is delivered after this turn"
                 ));
                 self.notice("could not interrupt; delivered after this turn", &id);
-                return;
+                return Interrupted::Refused;
             }
-            let Some(n) = st.queue.take(&id) else {
-                return;
+            // Counted while the queue is still locked: a turn end that finds the queue (and `ready`) empty then sees this claim.
+            let got = match &pick {
+                Pick::Queued(id) => st.queue.take(id).map(Got::Claim),
+                Pick::Ready(id) => st
+                    .ready
+                    .iter()
+                    .position(|m| m.id == *id)
+                    .and_then(|at| st.ready.remove(at))
+                    .map(Got::Claimed),
             };
-            // Counted while the queue is still locked: a turn end that finds the queue empty then sees this claim.
+            let Some(got) = got else {
+                return Interrupted::Nothing;
+            };
             self.claiming.fetch_add(1, Ordering::SeqCst);
-            n
+            got
         };
-        let claimed = match self.sync_epoch().await {
-            Some(epoch) => self.claim(&notice, &epoch).await,
-            None => Ok(None),
+        let (claimed, notice) = match got {
+            Got::Claim(notice) => match self.sync_epoch().await {
+                Some(epoch) => (self.claim(&notice, &epoch).await, Some(notice)),
+                None => (Ok(None), Some(notice)),
+            },
+            Got::Claimed(m) => (Ok(Some(m)), None),
         };
-        match claimed {
-            Ok(Some(m)) => {
-                let id = m.id.clone();
-                // Protocol 1.90.0 (issue 1393): the branch the message brings in is still being staged (its stage is pending and no bundle
-                // is staged at once), read before the lock: the stores answer it from the claim.
-                let stage_pending = self.store.staged_branch(&id).is_none()
-                    && self.store.fetch_stage(&id).is_some_and(|s| {
-                        s.state == harness_protocol::messages::FetchStageState::Pending
-                    });
-                let mut held_for_stage = false;
-                {
+        let done = match claimed {
+            Ok(Some(m)) => self.place_interrupt(w, m, aimed).await,
+            Ok(None) => Interrupted::Nothing,
+            Err(e) => {
+                if let Some(notice) = notice {
+                    self.failed(&format!("claim of {}", notice.id), &e);
+                    // The review of issue 1493: a message another path took while this claim was out is not put back.
                     let mut st = self.lock();
-                    if st.terminal || st.sealed || st.user_cancel || st.closing {
-                        // The run ended while the claim was out: the close fails it as not sent.
-                        st.ready.push_back(m);
-                    } else if st.prompt_no != aimed {
-                        // The prompt the user saw has ended and another has started: a cancel now would hit the other one.
-                        st.ready.push_front(m);
-                        drop(st);
-                        self.log(&format!(
-                            "message {id} claimed; a later prompt is open than the one it was aimed at, so it goes out at the turn end"
-                        ));
-                        // Nothing was cancelled for it, and the user is told so.
-                        self.notice("could not interrupt; delivered after this turn", &id);
-                    } else if self.store.check_of(&id).is_some_and(|c| {
-                        c.outcome == harness_protocol::messages::CheckOutcome::Passed
-                    }) {
-                        // Issue 1354: a pass sends no prompt, so cutting the running turn (its shell killed, an interrupt spent) would take it
-                        // for nothing: it waits in ready for the turn end, where the check path takes it.
-                        st.ready.push_front(m);
-                        drop(st);
-                        self.log(&format!(
-                            "message {id} claimed; it is a passed check result, which sends no prompt, so it waits for the turn end"
-                        ));
-                    } else if stage_pending {
-                        // The message cannot go out before its bundle lands, so cutting the running turn would lose its work for nothing. The
-                        // claim goes back (below, outside the lock) and the message waits for the turn end as a next message, where `dispatch`
-                        // keeps it back in `staging` until its bundle lands. A message whose bundle has landed interrupts as before.
-                        drop(st);
-                        held_for_stage = true;
+                    if st.carries(&notice.id) {
+                        st.queue.adopt(&notice.id);
                     } else {
-                        st.ready.push_front(m);
-                        // The check and the call are one step under the lock, so a prompt that opens in between is not the one cancelled
-                        // and the message cannot be taken by a turn end that is running at the same moment.
-                        let interrupted = st.interrupting.is_none() && w.ctl.interrupt();
-                        if interrupted {
-                            st.interrupting = Some(id.clone());
-                        }
-                        drop(st);
-                        if interrupted {
-                            self.log(&format!("interrupt for message {id}"));
-                        } else {
-                            self.log(&format!(
-                                "message {id} claimed; no prompt was open, it goes out at the turn end"
-                            ));
-                            // The prompt the user saw ended while the claim was out; nothing was cancelled, and the user is told so.
-                            self.notice("could not interrupt; delivered after this turn", &id);
-                        }
+                        st.queue.requeue(notice);
                     }
                 }
-                if held_for_stage {
-                    self.give_back(&id).await;
-                    let mut n = notice.clone();
-                    n.mode = Mode::Next;
-                    self.lock().queue.requeue(n);
-                    self.log(&format!(
-                        "message {id} claimed; its branch is being staged, so it waits for the turn end and interrupts nothing"
-                    ));
-                    self.notice("its branch is being staged; delivered after this turn", &id);
-                }
+                Interrupted::Nothing
             }
-            Ok(None) => {}
-            Err(e) => {
-                self.failed(&format!("claim of {}", notice.id), &e);
-                self.lock().queue.requeue(notice);
-            }
-        }
+        };
         self.claiming.fetch_sub(1, Ordering::SeqCst);
         self.claim_done.notify_waiters();
+        done
+    }
+
+    /// The claimed message `m` of an interrupt aimed at the prompt numbered `aimed`: the cancel of that prompt with `m` at the front of
+    /// `ready` (the turn end of the interrupt sends it, [`Inner::after_interrupt`]), or, when it may not cut that prompt, `m` in `ready` for
+    /// the turn end, or its claim given back while its branch is staged. The review of issue 1493: a claim that comes back for a message
+    /// another path took while it was out ([`Run::carries`]) is the same delivery and is dropped. Returns what became of the message.
+    async fn place_interrupt(&self, w: &Wiring, m: Message, aimed: u32) -> Interrupted {
+        let id = m.id.clone();
+        let kept = m.notice();
+        // Protocol 1.90.0 (issue 1393): the branch the message brings in is still being staged (its stage is pending and no bundle
+        // is staged at once), read before the lock: the stores answer it from the claim.
+        let stage_pending = self.store.staged_branch(&id).is_none()
+            && self
+                .store
+                .fetch_stage(&id)
+                .is_some_and(|s| s.state == harness_protocol::messages::FetchStageState::Pending);
+        let mut held_for_stage = false;
+        let mut done = Interrupted::Nothing;
+        {
+            let mut st = self.lock();
+            if st.carries(&id) {
+                // The review of issue 1493: another path voted, sent or took over this message while the claim was out; the store answered
+                // this claim `Claimed` again because the acknowledgement had not reached it. It is the same delivery: nothing is placed.
+                st.queue.adopt(&id);
+                drop(st);
+                self.log(&format!(
+                    "message {id} was claimed again while another path holds it; it interrupts nothing"
+                ));
+                return Interrupted::Nothing;
+            }
+            if st.terminal || st.sealed || st.user_cancel || st.closing {
+                // The run ended while the claim was out: the close fails it as not sent.
+                st.ready.push_back(m);
+            } else if st.prompt_no != aimed {
+                // The prompt the user saw has ended and another has started: a cancel now would hit the other one. Nothing was
+                // cancelled for it. Issue 1493: the job of the prompt that is open now looks next (it waits for the gate held here) and may
+                // interrupt that prompt for it; the user is told when it goes out without an interrupt. The mark is set in the step that
+                // puts the message in `ready`: a turn end that takes it a moment later finds the mark.
+                st.untold.insert(id.clone());
+                st.ready.push_front(m);
+                drop(st);
+                self.log(&format!(
+                    "message {id} claimed; a later prompt is open than the one it was aimed at; it may interrupt that prompt, or it goes out at the turn end"
+                ));
+            } else if self
+                .store
+                .check_of(&id)
+                .is_some_and(|c| c.outcome == harness_protocol::messages::CheckOutcome::Passed)
+            {
+                // Issue 1354: a pass sends no prompt, so cutting the running turn (its shell killed, an interrupt spent) would take it
+                // for nothing: it waits in ready for the turn end, where the check path takes it.
+                st.ready.push_front(m);
+                drop(st);
+                self.log(&format!(
+                    "message {id} claimed; it is a passed check result, which sends no prompt, so it waits for the turn end"
+                ));
+            } else if stage_pending {
+                // The message cannot go out before its bundle lands, so cutting the running turn would lose its work for nothing. The
+                // claim goes back (below, outside the lock) and the message waits for the turn end as a next message, where `dispatch`
+                // keeps it back in `staging` until its bundle lands. A message whose bundle has landed interrupts as before.
+                drop(st);
+                held_for_stage = true;
+            } else {
+                st.ready.push_front(m);
+                // The check and the call are one step under the lock, so a prompt that opens in between is not the one cancelled
+                // and the message cannot be taken by a turn end that is running at the same moment.
+                let interrupted = st.interrupting.is_none() && w.ctl.interrupt();
+                if interrupted {
+                    st.interrupting = Some(id.clone());
+                    // Issue 1493: it interrupts after all; the notice an earlier flow kept back for it is not owed.
+                    st.untold.remove(&id);
+                } else {
+                    // The prompt the user saw ended while the claim was out; nothing was cancelled. Issue 1493: the job of the
+                    // next prompt may still interrupt that prompt for it; the user is told when it goes out without an interrupt. The
+                    // mark is set in the step that puts the message in `ready`, so a turn end that takes it finds the mark.
+                    st.untold.insert(id.clone());
+                }
+                drop(st);
+                if interrupted {
+                    done = Interrupted::Cut;
+                    self.log(&format!("interrupt for message {id}"));
+                } else {
+                    self.log(&format!(
+                        "message {id} claimed; no prompt was open; it may interrupt the next prompt that opens, or it goes out at the turn end"
+                    ));
+                }
+            }
+        }
+        if held_for_stage {
+            self.give_back(&id).await;
+            let mut n = kept;
+            n.mode = Mode::Next;
+            self.lock().queue.requeue(n);
+            self.log(&format!(
+                "message {id} claimed; its branch is being staged, so it waits for the turn end and interrupts nothing"
+            ));
+            self.notice("its branch is being staged; delivered after this turn", &id);
+        }
+        done
+    }
+
+    /// Issue 1493: the job of the prompt numbered `no`, which [`Event::PromptSent`] posts. A `now` message that still waits when a prompt
+    /// opens interrupts that prompt: under the gate of the interrupt flow (a claim in flight is in `ready` by then), once the prompt is
+    /// open, the first `now` message in `ready`, else the first queued `now` notice in the order they go out, that is neither demoted, a
+    /// passed check result nor waiting for its branch goes through [`Inner::interrupt_for`], aimed at this prompt, and the job logs what
+    /// that decided. Nothing happens for the review round's prompt, a run that is sealed, closing or cancelled, a prompt that is no longer
+    /// the latest, or while an interrupt is under way. The review of issue 1493: when the question before the run's first prompt ended
+    /// without an answer (`Run::first_unsure`), the job of the first prompt that opens asks the control plane first what it holds for this
+    /// agentd ([`Inner::reconcile`]) and takes such a message into `ready`, so it goes by an interrupt of that prompt or at its end. When
+    /// every try of that question failed, the job of the next prompt asks again.
+    async fn prompt_opened(self: Arc<Self>, no: u32) {
+        if !self.may_look(no) {
+            return;
+        }
+        // Counted as a claim in flight under the lock that takes the flag: a turn end or a seal that comes meanwhile waits for it.
+        let ask = {
+            let mut st = self.lock();
+            let ask = std::mem::take(&mut st.first_unsure) && st.claim_unsure;
+            if ask {
+                self.claiming.fetch_add(1, Ordering::SeqCst);
+            }
+            ask
+        };
+        if ask {
+            self.log("the question before the first prompt got no answer; the control plane is asked again");
+            // Issue 1493: when the first question never reached the store, the second one can take a waiting `next` message. It then goes out
+            // at the end of the first turn (after a `now` message that interrupts that turn, which goes first) and cannot be withdrawn before
+            // that.
+            self.reconcile(false).await;
+            {
+                // Every try failed: the doubt stays, and the job of the next prompt asks again.
+                let mut st = self.lock();
+                st.first_unsure |= st.claim_unsure;
+            }
+            self.claiming.fetch_sub(1, Ordering::SeqCst);
+            self.claim_done.notify_waiters();
+        }
+        // The prompt is open from just before its write until its answer: wait (bounded) for the write, so a cancel can hit it. The gate
+        // is not held meanwhile, so an interrupt flow is not kept waiting. Whether a `now` message waits is read after the wait: one handed
+        // out before the prompt was open found no prompt to interrupt in `offer`, and this job is its way to the prompt.
+        let mut seen = self.prompt_seen.subscribe();
+        let written = tokio::time::timeout(
+            self.settings.store_timeout,
+            seen.wait_for(|(written, replied)| *written >= no || *replied >= no),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok());
+        if !written {
+            return;
+        }
+        let _turn = self.gate.lock().await;
+        // Under the gate a claim in flight is published: look again, at this prompt only, while it is open.
+        let answered = self.prompt_seen.borrow().1 >= no;
+        if answered || !self.now_waits(no) || !self.prompt_open_now() {
+            return;
+        }
+        let pick = {
+            let st = self.lock();
+            let usable = |id: &str| {
+                !st.demoted.contains(id)
+                    && self.store.check_of(id).is_none_or(|c| {
+                        c.outcome != harness_protocol::messages::CheckOutcome::Passed
+                    })
+                    && !(self.store.staged_branch(id).is_none()
+                        && self.store.fetch_stage(id).is_some_and(|s| {
+                            s.state == harness_protocol::messages::FetchStageState::Pending
+                        }))
+            };
+            // The review of issue 1493: the queued `now` notices in the order they go out, and the first that may interrupt, so one that
+            // may not (a passed check result, one that waits for its branch) leaves the next to interrupt.
+            st.ready
+                .iter()
+                .find(|m| m.mode == Mode::Now && usable(&m.id))
+                .map(|m| Pick::Ready(m.id.clone()))
+                .or_else(|| {
+                    st.queue
+                        .nows()
+                        .into_iter()
+                        .find(|n| usable(&n.id))
+                        .map(|n| Pick::Queued(n.id.clone()))
+                })
+        };
+        let Some(pick) = pick else {
+            return;
+        };
+        let id = pick.id().to_string();
+        // The line says what was decided, after the caps, the allowance and the claim had their say.
+        let line = match self.interrupt_for(pick, no).await {
+            Interrupted::Cut => "it interrupted that prompt",
+            Interrupted::Refused | Interrupted::Nothing => "it did not interrupt that prompt",
+        };
+        self.log(&format!(
+            "message {id} waited as prompt {no} opened; {line}"
+        ));
+    }
+
+    /// Issue 1493: whether the job of prompt `no` may interrupt it: the prompt is the latest and not the review round's, no interrupt is
+    /// under way, and the run is not sealed, closing or cancelled.
+    fn may_look(&self, no: u32) -> bool {
+        if self.cancelled() {
+            return false;
+        }
+        let st = self.lock();
+        st.prompt_no == no
+            && st.interrupting.is_none()
+            && !st.in_round
+            && !st.round_due
+            && !(st.sealed || st.terminal || st.closing)
+    }
+
+    /// Issue 1493: [`Inner::may_look`], and a `now` message waits in `ready` or in the queue.
+    fn now_waits(&self, no: u32) -> bool {
+        self.may_look(no) && {
+            let st = self.lock();
+            st.queue.has_now() || st.ready.iter().any(|m| m.mode == Mode::Now)
+        }
     }
 
     /// The stage ended because of this module's interrupt.
@@ -2755,6 +3126,15 @@ impl DirectHook for MessagesHook {
             self.inner
                 .first_turn
                 .store(ctx.env.turn == 1, Ordering::SeqCst);
+            // The review of issue 1493: how long that prompt waits for the model switch of a message claimed with no hand-out.
+            let _ = self.inner.switch_wait.set(
+                ctx.env
+                    .cfg
+                    .direct
+                    .events_every
+                    .saturating_mul(2)
+                    .min(MAX_SWITCH_WAIT),
+            );
             // Issue 1163: a later machine of the run tells the goal module what the control plane holds as delivered before it, so the
             // goal of this machine's loop has the messages its first prompt carries. Only those the harness vouches for: a record read
             // from the run's storage is quoted as data in the first prompt and never joins the goal.
@@ -2937,8 +3317,22 @@ impl DirectHook for MessagesHook {
                     // Another prompt replaced a message turn that was never answered: the time it ran is charged.
                     st.budget.turn_ended(now.duration_since(s.at));
                 }
+                // Issue 1493: a `now` message that still waits when this prompt opens interrupts it ([`Inner::prompt_opened`]). The event is
+                // synchronous, so the look is a job of its own; it runs under the gate of the interrupt flow.
+                if i.usable()
+                    && let Ok(rt) = tokio::runtime::Handle::try_current()
+                {
+                    let (me, no) = (i.clone(), p.no);
+                    rt.spawn(async move { me.prompt_opened(no).await });
+                }
+            }
+            Event::PromptWritten { no } => {
+                // Issue 1493: the prompt is written to the engine and open for a cancel.
+                i.prompt_seen.send_modify(|s| s.0 = s.0.max(*no));
             }
             Event::PromptReplied(p) => {
+                // Issue 1493: the prompt is answered or failed: it is no longer open.
+                i.prompt_seen.send_modify(|s| s.1 = s.1.max(p.no));
                 if p.error.is_some() {
                     return;
                 }
@@ -3258,10 +3652,10 @@ impl DirectHook for MessagesHook {
 
     /// Issue 1233: the retry ladder is about to send its resume, the next prompt of the run. A `next` message that waits is claimed now
     /// and goes out with that resume, after its sentence, instead of after the whole retry chain; the acknowledgement of the prompt that
-    /// carries it ([`Event::PromptSent`]) marks it delivered in that turn. Nothing is claimed while a `now` message waits (it goes out
-    /// first, at the turn end, as before), while an interrupt's claim is under way or waits, after the user's cancel, or when the
-    /// allowance or the time left says no: then the message waits for the turn end and the seal as before. With an empty queue nothing is
-    /// asked of the control plane.
+    /// carries it ([`Event::PromptSent`]) marks it delivered in that turn. Nothing is claimed while a `now` message waits (issue 1493: it
+    /// interrupts the resume once that prompt opens, [`Inner::prompt_opened`], and goes out first), while an interrupt's claim is under way
+    /// or waits, after the user's cancel, or when the allowance or the time left says no: then the message waits for the turn end and the
+    /// seal as before. With an empty queue nothing is asked of the control plane.
     fn on_resume<'a>(&'a self, ask: &'a ResumeAsk<'a>) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             let i = &self.inner;
@@ -3307,13 +3701,16 @@ impl DirectHook for MessagesHook {
         })
     }
 
-    /// Issue 1257: the run's first prompt is about to go out (turn 1 only). A `next` message the user sent before the run started (to a
-    /// run the stage held, which the first session adopted) is claimed now and goes out inside that prompt, after the task, under
+    /// Issue 1257: the run's first prompt is about to go out (turn 1 only). A message the user sent before the run started (to a run the
+    /// stage held, which the first session adopted; issue 1493: of either mode, since a `now` message written before the engine read
+    /// anything has no turn to interrupt) is claimed now and goes out inside that prompt, after the task, under
     /// [`BEFORE_START_HEAD`] and in a fence its text cannot close; the acknowledgement of the prompt ([`Event::PromptSent`]) marks it
     /// delivered in turn 1. The hand-out of the events response may not have come yet, so with an empty queue the module asks for what it
     /// may claim without an id ([`MessageStore::held`]), which claims the next pending message. One message at most: the next goes out at
-    /// the first turn end, as before. Nothing is claimed in a later machine, after the user's cancel, while a `now` message waits, or when
-    /// the allowance or the time left says no; with nothing pending the prompt is unchanged.
+    /// the first turn end, as before, or, for a `now` message, by an interrupt of the first prompt ([`Inner::prompt_opened`]). It gets no
+    /// "could not interrupt" notice. Nothing is claimed in a later machine, after the user's cancel, while a vote, an interrupt or a claim
+    /// is under way, or when the allowance or the time left says no; with nothing pending the prompt is unchanged. A
+    /// message the interrupt flow left in `ready` goes first, as at a turn end.
     fn on_first_prompt<'a>(&'a self, ask: &'a FirstPromptAsk<'a>) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             let i = &self.inner;
@@ -3321,10 +3718,9 @@ impl DirectHook for MessagesHook {
                 return None;
             }
             {
+                // Issue 1493: a message in `ready` is no refusal: the first prompt takes `ready` first, as `next_message` does.
                 let st = i.lock();
-                if st.queue.has_now()
-                    || !st.ready.is_empty()
-                    || st.voted.is_some()
+                if st.voted.is_some()
                     || st.interrupting.is_some()
                     || st.sealed
                     || st.terminal
@@ -3336,39 +3732,47 @@ impl DirectHook for MessagesHook {
             if i.claiming.load(Ordering::SeqCst) > 0 {
                 return None;
             }
-            // The question before the first prompt is bounded: a store that is slow to answer delays the task by at most this, and the
-            // message then goes out at the first turn end, as before. A question cut off may have claimed: the seal asks again.
+            // The question before the first prompt is bounded: a store that is slow to answer delays the task by at most this. A question
+            // cut off may have claimed a message: the job of the first prompt that opens asks again (issue 1493,
+            // [`Inner::prompt_opened`]), so a `now` message interrupts that prompt and a `next` message goes out at its end.
             let bound = i.settings.store_timeout;
             let asked = tokio::time::timeout(bound, async {
                 let epoch = i.sync_epoch().await?;
-                if i.lock().queue.is_empty() {
-                    i.adopt_first(&epoch).await;
+                let known = {
+                    let st = i.lock();
+                    !st.queue.is_empty() || !st.ready.is_empty()
+                };
+                if known {
+                    Some(Vec::new())
+                } else {
+                    Some(i.adopt_first(&epoch).await)
                 }
-                Some(())
             })
             .await;
-            match asked {
-                Ok(Some(())) => {}
+            let unseen = match asked {
+                Ok(Some(unseen)) => unseen,
                 Ok(None) => return None,
                 Err(_) => {
-                    i.lock().claim_unsure = true;
+                    // The review of issue 1493: the question may have claimed; the job of the first prompt that opens asks again.
+                    {
+                        let mut st = i.lock();
+                        st.claim_unsure = true;
+                        st.first_unsure = true;
+                    }
                     i.log("the question for a message before the first prompt took too long; the prompt goes out as it is");
                     return None;
                 }
+            };
+            i.wait_for_switch(&unseen).await;
+            if i.cancelled() {
+                // The user cancelled during the wait: nothing is sent, and the close settles the claimed message as not sent.
+                return None;
             }
-            // Only a `next` message goes out with the task; an interrupt the question claimed waits for the turn end, as before.
-            {
-                let st = i.lock();
-                let next_first = match st.ready.front() {
-                    Some(m) => m.mode == Mode::Next,
-                    None => st.queue.peek().is_some_and(|n| n.mode == Mode::Next),
-                };
-                if !next_first {
-                    return None;
-                }
-            }
+            // Issue 1493: a message of either mode goes out with the task. A `now` message written before the engine read anything has no
+            // turn to interrupt, and the first prompt is its soonest delivery: it is no interrupt that could not cancel, so it gets no notice.
+            // The choice is the one `next_message` makes (`ready` first, then the queue, `now` before `next`).
             let until = Instant::now() + ask.time_left;
-            match i.next_message(until, false).await? {
+            match i.next_message_told(until, false, false).await? {
                 TurnVote::Prompt(text) => {
                     let words = first_prompt_words(&text);
                     let prompt = first_prompt_with(ask.prompt, &words);
@@ -3521,5 +3925,59 @@ mod staging_order {
         i.keep_for_stage(&message("m1", 1));
         let order: Vec<String> = i.lock().staging.iter().map(|n| n.id.clone()).collect();
         assert_eq!(order, ["m1", "m2"], "the order the messages were sent in");
+    }
+}
+
+#[cfg(test)]
+mod late_notice {
+    use super::*;
+
+    /// The review of issue 1493, ruling H1 (b): a notice can come back into the queue without passing its memory of taken ids
+    /// (`Queue::requeue` after a claim that failed while another path took the message, or a memory that is full). When the message is
+    /// one another path holds (here: voted and sent, `handled`), the interrupt drops the notice before the cap: no notice to the user, no
+    /// interrupt spent and no claim, also with the cap at 0.
+    #[test]
+    fn i1493fix_a_requeued_notice_of_a_message_another_path_holds_is_dropped_before_the_cap() {
+        let store = store::MemoryStore::new();
+        let mut settings = Settings::for_tests();
+        settings.interrupts = 0;
+        let hook = MessagesHook::new(store.clone(), settings);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (_cancel, rx) = watch::channel(false);
+        // The worker of the module's background calls is spawned at the bind: inside the runtime.
+        rt.block_on(async {
+            hook.bind(Wiring::new(
+                DriverCtl::new(),
+                rx,
+                crate::logging::MemoryLog::new(),
+            ));
+        });
+        let i = &hook.inner;
+        {
+            let mut st = i.lock();
+            st.epoch = Some("s1".into());
+            st.handled.insert("m1".into());
+            st.queue.requeue(Notice {
+                id: "m1".into(),
+                seq: 0,
+                mode: Mode::Now,
+                epoch: "s1".into(),
+                bytes: 4,
+            });
+        }
+        let _ = rt.block_on(i.interrupt_for(Pick::Queued("m1".into()), 1));
+        let st = i.lock();
+        assert!(st.told.is_empty(), "no notice: {:?}", st.told);
+        assert!(!st.queue.contains("m1"), "the notice is dropped");
+        assert_eq!(st.interrupts, 0);
+        drop(st);
+        assert!(
+            !store.calls().iter().any(|c| c.starts_with("claim ")),
+            "{:?}",
+            store.calls()
+        );
     }
 }

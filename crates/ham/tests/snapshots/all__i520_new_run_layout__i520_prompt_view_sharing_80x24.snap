@@ -2,7 +2,7 @@
 source: crates/ham/tests/i520_new_run_layout.rs
 expression: text
 ---
-ham · New run · model: Claude Sonnet 5.5 (built-in de…
+ham · New run · model: Claude Opus 5.5 (built-in defa…
 ┌ ▶ Prompt (Enter adds a line) ────────────────────────────────────────────────┐
 │Add a percent_change(a, b) function with tests                                │
 │                                                                              │
@@ -19,10 +19,10 @@ ham · New run · model: Claude Sonnet 5.5 (built-in de…
 │                                                                              │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
-┌ ▶ Provider data sharing: y agrees for this run and starts · n or Esc cancels ┐
-│Claude Fable 5.2 needs provider data sharing for this run. Agree?             │
+┌ ▶ AWS data review: y agrees for this run and starts · n or Esc cancels ──────┐
+│Claude Fable 5.2 needs AWS data review for this run. Agree?                   │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
- Runs with: Cline · Claude Sonnet 5.5 · --repo cc:hamh-e2e-python-calc
+ Runs with: Cline · Claude Opus 5.5 · --repo cc:hamh-e2e-python-calc
   [ Submit ]  (Ctrl-S)
 y agree and start · n or Esc cancel

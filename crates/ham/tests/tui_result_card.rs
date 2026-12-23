@@ -11,7 +11,7 @@ use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 
 const RUN: &str = "01K6A0000000000000000000R1";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 const RED: &str = "The last entry of the run log is a red run: pytest exited 1 and 2 failed.";
 const STOP: &str = "The harness ended the run: Cline made no progress in 30 tool calls in a row: no file changed and no new text appeared.";
 const STOP_LABEL: &str = "Cline stopped: the harness ended the run (Cline made no progress in 30 tool calls in a row: no file changed and no new text appeared)";

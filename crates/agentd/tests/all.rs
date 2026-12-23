@@ -781,6 +781,15 @@ mod i1233_sealed_message;
 mod i1257_first_prompt_message;
 
 #[cfg(target_os = "linux")]
+mod i1493_now_before_the_first_prompt;
+
+#[cfg(target_os = "linux")]
+mod i1493fix_late_hand_out;
+
+#[cfg(target_os = "linux")]
+mod i1493last_notice_and_waits;
+
+#[cfg(target_os = "linux")]
 mod i1393_message_branch;
 mod i1393_message_stage;
 
@@ -814,6 +823,8 @@ mod i277v_whole_run;
 mod i1238_no_command_reason;
 
 mod i1241_list_exit;
+
+mod i1492_list_verdict;
 
 mod i1250_report_test_extras;
 
@@ -1107,3 +1118,7 @@ mod i1488_report_saved;
 mod i1488_report_from_memory;
 
 mod i1488_store_parts;
+
+mod i1494_cancel_report;
+
+mod i1494fix_cancel_words;

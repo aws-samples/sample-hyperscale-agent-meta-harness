@@ -1,4 +1,4 @@
-//! The rules of provider data sharing that the fixes of release 5.15 added: what a question showed and what the answer `y` agrees to,
+//! The rules of AWS data review that the fixes of release 5.15 added: what a question showed and what the answer `y` agrees to,
 //! the question that is asked again, the stop of a resume or a retry while nobody agreed to a switch, and the model of a stored request.
 #![allow(clippy::unwrap_used)]
 
@@ -96,10 +96,7 @@ fn fix515_the_question_asked_again_says_that_nothing_changed_and_shows_the_new_f
         again.contains("ham changed nothing and started nothing"),
         "{again}"
     );
-    assert!(
-        again.contains("from inherit to provider_data_share"),
-        "{again}"
-    );
+    assert!(again.contains("from inherit to aws_review"), "{again}");
     assert!(!again.contains('\n'), "{again}");
 }
 
@@ -121,11 +118,11 @@ fn fix515_a_backend_with_no_account_is_left_alone() {
 fn fix515_the_stop_of_a_stored_request_names_the_account_the_mode_and_both_ways_on() {
     let stop = stored_stop("Claude Fable 5.2", "111122223333", "us-east-1", "inherit");
     for want in [
-        "Claude Fable 5.2 needs provider data sharing",
+        "Claude Fable 5.2 needs AWS data review",
         "AWS account 111122223333 in us-east-1 is inherit",
         "only when you agree",
         "ham config set run.provider_sharing on",
-        "aws bedrock put-account-data-retention --region us-east-1 --mode provider_data_share",
+        "aws bedrock put-account-data-retention --region us-east-1 --mode aws_review",
         "No run was started.",
     ] {
         assert!(stop.contains(want), "{want:?} missing: {stop}");
@@ -133,7 +130,7 @@ fn fix515_the_stop_of_a_stored_request_names_the_account_the_mode_and_both_ways_
     assert!(!stop.contains('\n'), "{stop}");
 }
 
-/// A stored request names its model by id: the row of that id in any engine's list says whether it needs provider data sharing.
+/// A stored request names its model by id: the row of that id in any engine's list says whether it needs AWS data review.
 #[test]
 fn fix515_the_model_of_a_stored_request_is_found_by_its_id() {
     let catalog = ham_core::models::builtin_catalog();
@@ -195,9 +192,9 @@ fn fix515_a_switch_that_cannot_be_confirmed_stops_the_start() {
         assert!(stop.ends_with("No run was started."), "{stop}");
     }
     // The answer of the switch itself names the new mode: that confirms it when the read back fails.
-    let named = Put::from_answer(200, br#"{"mode":"provider_data_share"}"#);
+    let named = Put::from_answer(200, br#"{"mode":"aws_review"}"#);
     assert_eq!(
         settle(&named, &Read::Failed("network: reset".into()), &cx()),
-        Ok("provider_data_share".to_string())
+        Ok("aws_review".to_string())
     );
 }

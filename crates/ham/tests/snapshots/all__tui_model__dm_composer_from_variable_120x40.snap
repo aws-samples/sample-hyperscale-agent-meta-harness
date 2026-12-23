@@ -35,10 +35,10 @@ ham · New run · model: GPT-6 Astra (HAMH_MODEL)
 │ ( ) sol-6.1  us.openai.gpt-6.1-sol               GPT-6.1 Sol        ctx   920,000                                    │
 │ (•) astra-6  us.openai.gpt-6-astra               GPT-6 Astra        ctx   920,000  default (HAMH_MODEL)              │
 │ ( ) glm      us.zai.glm-5.3                      GLM 5.3            ctx 1,048,576                                    │
-│ ( ) fable    global.anthropic.claude-fable-5-2   Claude Fable 5.2   ctx 1,000,000  needs provider data sharing       │
+│ ( ) fable    global.anthropic.claude-fable-5-2   Claude Fable 5.2   ctx 1,000,000  needs AWS data review             │
 │ ( ) sol      us.openai.gpt-6.2-sol               GPT-6.2 Sol        ctx   920,000                                    │
 │ ( ) astra    us.openai.gpt-6.2-astra             GPT-6.2 Astra      ctx   920,000                                    │
-│ ( ) opus-5.6 us.anthropic.claude-opus-5-6        Claude Opus 5.6    ctx   990,000  needs provider data sharing       │
+│ ( ) opus-5.6 us.anthropic.claude-opus-5-6        Claude Opus 5.6    ctx   990,000  needs AWS data review             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
   [ Submit ]  (Ctrl-S)
 Tab next field · Shift-Tab previous · Ctrl-S submit · Esc cancel

@@ -140,7 +140,7 @@ fn a_request_without_a_wait_is_the_same_bytes_and_the_same_key_as_before_the_fea
     let bytes = serde_json::to_string(&r).unwrap();
     assert_eq!(
         bytes,
-        r#"{"prompt":"build it","target":{"mode":"s3-only"},"model":"global.anthropic.claude-sonnet-5-5","rules":[]}"#
+        r#"{"prompt":"build it","target":{"mode":"s3-only"},"model":"us.anthropic.claude-opus-5-5","rules":[]}"#
     );
     // Setting a wait of zero through any layer changes nothing either.
     let zero = with_input_wait(&args(&[]), &prefs(None, Some(0), true)).unwrap();

@@ -95,7 +95,7 @@ the workspace.
   them through the loopback registry by npm's own `replace-registry-host` (default `npmjs`, named in `Handle::env()`); every other client
   (pnpm, yarn, bun, curl, none) keeps the `http://127.0.0.1:<port>/npm/...` links, which it must follow literally. Every textual answer of the
   `npm` prefix carries `Vary: User-Agent`. Measured with real clients: npm 10.9.9 and 11.19.0 write the link they were given;
-  pnpm 12.6.0 writes no URL into `pnpm-lock.yaml` and fails on a `registry.npmjs.org` link (no host replacement); yarn 1.22.22 writes
+  pnpm 12.29.0 writes no URL into `pnpm-lock.yaml` and fails on a `registry.npmjs.org` link (no host replacement); yarn 1.22.22 writes
   `resolved` links and fails on a `registry.npmjs.org` link; `uv lock` writes the index and file URLs it fetched from into `uv.lock`, and no
   setting hides them. So yarn.lock and uv.lock made in a session are not portable; the rules forbid committing them, and a check of the
   committed tree is backlog. pip, `pip freeze`, `go.mod`, `go.sum` and `uv pip compile` (without `--emit-index-url`) write no URL.

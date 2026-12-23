@@ -182,8 +182,8 @@ pub fn model_spec_in(catalog: &Catalog, engine: Engine, model: &str) -> Res<Dire
 
 /// The routes agentd may switch to when the run's own route fails, for the request's model:
 /// the model's other profile first, then the other supported models (`Models::failover_routes_for`). Every route has a smoke record. A model that needs
-/// provider data sharing is a route only when the request carries `providerSharing: true`: the session credentials cover exactly these
-/// routes, so a run that did not agree to sharing can never reach that provider by a switch.
+/// AWS data review is a route only when the request carries `providerSharing: true`: the session credentials cover exactly these
+/// routes, so a run that did not agree to the review can never reach such a model by a switch.
 pub fn failover_specs(model: &str, sharing: bool) -> Vec<DirectModelSpec> {
     failover_specs_for(Engine::CLINE, model, sharing)
 }

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use support::Fake;
 
 /// The words of a `next` message stored before the run's first session (`ham_core::messages::status_line_for`).
-const FIRST_PROMPT: &str = "waiting for the run to start: the run has not started, and Cline gets it with its first prompt";
+const FIRST_PROMPT: &str = "waiting for the run to start: one waiting message goes out with Cline's first prompt, the others after its turns";
 
 fn api(fake: &Fake) -> Api<HttpsPlane> {
     Api::new(Arc::new(

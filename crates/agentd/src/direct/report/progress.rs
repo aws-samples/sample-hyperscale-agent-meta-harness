@@ -5,8 +5,10 @@
 //! each command (which command, how many, the time limit it was given) and one when the commands are over. They are ordinary agent events: they
 //! change no status and no outcome, are written urgently so the screen moves at once, and carry plain words about what the harness is doing, never
 //! about how the tests went. The command is a line of the repository's own files, so it passes the secret redaction the report applies to its
-//! reasons before it is cut. The `ended` event comes after the report is stored and names what the store holds (issue 1488, [`ended_text`]).
+//! reasons before it is cut. The `ended` event comes after the report is stored and names what the store holds (issue 1488, [`ended_text`]);
+//! a report the user's cancel stopped says so when it is stored whole (issue 1494, [`ended_text_cancelled`]).
 
+use super::cancel::Stopped;
 use super::store::Saved;
 use crate::events::EventRecorder;
 use harness_core::refusal::redact;
@@ -78,8 +80,34 @@ impl Progress {
     /// is not in the store is never said to be saved). A report stored whole keeps the sentences it had; one stored without the commands'
     /// output says so and why; one that could not be stored says so with status `not_run`, and no test report goes into the zip.
     pub fn ended(&self, status: TestReportStatus, saved: &Saved) {
-        let (status, text) = ended_text(status, saved);
+        self.ended_cancelled(status, None, saved);
+    }
+
+    /// [`Progress::ended`] for a report the user's cancel may have stopped (issue 1494): `stopped` says where, and then a report stored whole
+    /// says that the cancel stopped it ([`ended_text_cancelled`]).
+    pub fn ended_cancelled(
+        &self,
+        status: TestReportStatus,
+        stopped: Option<Stopped>,
+        saved: &Saved,
+    ) {
+        let (status, text) = ended_text_cancelled(status, stopped, saved);
         self.post(&ReportProgress::ended(status, &text));
+    }
+}
+
+/// [`ended_text`] of a report the user's cancel stopped where `stopped` says (issue 1494; `None`: no cancel, the words of [`ended_text`]). A
+/// report stored whole says `Stopped by ham cancel: N of M test commands had finished; the report is saved with the run.`, or with none
+/// finished `Stopped by ham cancel before a test command finished; no test results are saved.`; a report stored without the outputs or not
+/// stored keeps the sentences of [`ended_text`]. Both fit the 160 characters of the client's notice line.
+pub fn ended_text_cancelled(
+    status: TestReportStatus,
+    stopped: Option<Stopped>,
+    saved: &Saved,
+) -> (TestReportStatus, String) {
+    match (stopped, saved) {
+        (Some(stop), Saved::Whole { .. }) => (status, stop.ended_text()),
+        _ => ended_text(status, saved),
     }
 }
 

@@ -136,7 +136,7 @@ pub trait ControlPlane: Send + Sync + 'static {
     }
 
     /// The account's Bedrock data retention mode in the stage's Region, read with the caller's own credentials: `GET /data-retention` on the Bedrock
-    /// control plane, signed for `bedrock`. `ham doctor` shows it, and the start of a run on a model that needs provider data sharing reads it. `None` for a
+    /// control plane, signed for `bedrock`. `ham doctor` shows it, and the start of a run on a model that needs AWS data review reads it. `None` for a
     /// plane with no credentials of its own (a stand-in), which adds no line and is never changed. `target` names the backend; the set of backends
     /// refuses a read that names none when it holds several, so no account is picked by its place in the file.
     fn data_retention(
@@ -149,7 +149,7 @@ pub trait ControlPlane: Send + Sync + 'static {
 
     /// The switch of the account's Bedrock data retention mode in the stage's Region to `mode`, with the caller's own credentials: `PUT
     /// /data-retention` on the Bedrock control plane with `{"mode": mode}`, signed for `bedrock`. Only `crate::sharing` calls it, for a run
-    /// the user agreed to share. `None` for a plane with no credentials of its own (a stand-in). `target` names the backend, as for the read.
+    /// whose user agreed to AWS data review. `None` for a plane with no credentials of its own (a stand-in). `target` names the backend, as for the read.
     fn put_data_retention(
         &self,
         target: Option<&str>,
@@ -162,7 +162,7 @@ pub trait ControlPlane: Send + Sync + 'static {
     /// The backend a start goes to: the one `target` names, else the one that holds the runs of `source` (the run a follow-up, a resume or
     /// a retry continues, and the run a held start waits for, issue 1268), else the default one. `Ok(None)` for a plane with one backend, which is never aimed. The set of backends refuses a start that
     /// names another backend than the one that holds those runs, a run no backend holds, and a new run with no backend chosen: the check of
-    /// provider data sharing asks this first, so the account it reads and switches is the one the run starts in.
+    /// AWS data review asks this first, so the account it reads and switches is the one the run starts in.
     fn start_backend(
         &self,
         target: Option<&str>,

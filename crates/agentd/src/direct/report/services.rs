@@ -16,11 +16,12 @@
 //! the first, gets no server and no step. The report lists each such service on its first step, as a `NO STAND-IN:` head line
 //! that says it was not started and why; the steps keep their results.
 
+use crate::direct::report::cancel::Cancel;
 use crate::direct::report::plan::PlannedStep;
 use crate::direct::report::room::DISK_PREFIX;
 use crate::direct::report::run::{
-    RUNTIME_PREFIX, RunEnv, block_that_fits, capture, keeping_disk_line, mark_not_run,
-    run_step_scanned, runtime_block_span,
+    RUNTIME_PREFIX, RunEnv, block_that_fits, capture, capture_until, keeping_disk_line,
+    mark_not_run, run_step_until, runtime_block_span,
 };
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
@@ -397,13 +398,25 @@ fn no_stand_in_lines_into(step: &mut TestStep, lines: &[String], cap: usize) {
 /// Whether a text file of the tree holds `name` as a word: the repository's own code reads that variable. Bounded in files and bytes; a link that
 /// leaves the tree is not followed, and `.git`, `.ham` (the harness records, which quote the commands of the session), `node_modules` and the like are skipped.
 pub fn repo_reads(root: &Path, name: &str) -> bool {
+    repo_reads_until(root, name, &Cancel::never())
+}
+
+/// [`repo_reads`] that the run's cancel ends (issue 1494): it is looked at before each folder and each entry, and the answer is then `false`,
+/// for a report that starts no command after the cancel.
+pub(crate) fn repo_reads_until(root: &Path, name: &str, cancel: &Cancel) -> bool {
     let mut stack = vec![root.to_path_buf()];
     let (mut files, mut bytes) = (0usize, 0u64);
     while let Some(dir) = stack.pop() {
+        if cancel.is_up() {
+            return false;
+        }
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in rd.filter_map(Result::ok) {
+            if cancel.is_up() {
+                return false;
+            }
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
@@ -531,6 +544,9 @@ pub struct Started {
     pub live: Vec<Live>,
     /// The variables the steps get.
     pub vars: BTreeMap<String, String>,
+    /// Review of issue 1494: a start command of a service was started (it may have launched a server, whatever its step says); without one
+    /// a cancelled report has no server to stop.
+    pub began: bool,
 }
 
 /// The sentence at the head of the output of a service step: which Compose service the local server stands in for, and what the report did.
@@ -621,8 +637,27 @@ pub async fn start(
     budget: Duration,
     tail: usize,
 ) -> Started {
+    start_until(env, cwd, declared, started, budget, tail, &Cancel::never()).await
+}
+
+/// [`start`] that the run's cancel stops (issue 1494). The start is never dropped half way: it looks at the cancel between its steps, so no
+/// server starts and no variable is read once the cancel is up, and a start command that runs when it comes is stopped with its process group
+/// as at its limit (`run::run_step_until`) and listed as not run. After a cancel the servers are stopped by [`stop_after_cancel`]: only when a
+/// start command began ([`Started::began`]), and with a last look behind the stop for a server a start launched before its pid file.
+pub(crate) async fn start_until(
+    env: &RunEnv,
+    cwd: &Path,
+    declared: &[Declared],
+    started: Instant,
+    budget: Duration,
+    tail: usize,
+    cancel: &Cancel,
+) -> Started {
     let mut out = Started::default();
     for d in declared {
+        if cancel.is_up() {
+            break;
+        }
         let left = budget.saturating_sub(started.elapsed());
         let command = format!("{SERVICE_COMMAND_PREFIX}{}", d.kind.name());
         let planned = PlannedStep {
@@ -642,8 +677,17 @@ pub async fn start(
                 None,
             )
         } else {
-            let (mut step, _) =
-                run_step_scanned(env, &planned, cwd, START_LIMIT.min(left), tail).await;
+            let (mut step, _, scan) = run_step_until(
+                env,
+                &planned,
+                cwd,
+                START_LIMIT.min(left),
+                tail,
+                None,
+                cancel,
+            )
+            .await;
+            out.began |= scan.started;
             if !step.is_not_run() && (step.timed_out || step.exit_code != Some(0)) {
                 let why = match (step.timed_out, step.exit_code) {
                     (true, _) => "it did not start within its time".to_string(),
@@ -683,14 +727,17 @@ pub async fn start(
         });
         out.steps.push(step);
     }
+    // The helper that prints the variables goes when the cancel comes first (it is started with `kill_on_drop` and starts no server).
     if out.live.iter().any(|l| l.started)
-        && let Some(text) = capture(
-            env,
-            &format!("{SERVICE_COMMAND_PREFIX}env"),
-            cwd,
-            HELPER_LIMIT,
-        )
-        .await
+        && !cancel.is_up()
+        && let Some(Some(text)) = cancel
+            .or(capture(
+                env,
+                &format!("{SERVICE_COMMAND_PREFIX}env"),
+                cwd,
+                HELPER_LIMIT,
+            ))
+            .await
     {
         let exports = parse_exports(&text);
         for (name, value) in exports {
@@ -700,7 +747,7 @@ pub async fn start(
                 .filter(|l| l.started)
                 .any(|l| l.kind.variables().contains(&name.as_str()));
             // BROKER_URL is only useful with its password, and the repository may read the URL alone.
-            if wanted && repo_reads(cwd, &name) {
+            if wanted && repo_reads_until(cwd, &name, cancel) {
                 out.vars.insert(name, value);
             }
         }
@@ -710,13 +757,75 @@ pub async fn start(
 
 /// Stops the servers `start` started. Best effort: the answer is not looked at.
 pub async fn stop(env: &RunEnv, cwd: &Path) {
-    let _ = capture(
+    stop_until(env, cwd, &Cancel::never()).await;
+}
+
+/// [`stop`] whose wait for the npm cache behind the helper has a bound once the run's cancel is up (issue 1494, `run::capture_until`); the
+/// helper itself has [`HELPER_LIMIT`].
+pub(crate) async fn stop_until(env: &RunEnv, cwd: &Path, cancel: &Cancel) {
+    let _ = capture_until(
         env,
         &format!("{SERVICE_COMMAND_PREFIX}stop"),
         cwd,
         HELPER_LIMIT,
+        cancel,
     )
     .await;
+}
+
+/// The folder of the servers' data that `ham-services` makes in the steps' temp folder (`$TMPDIR/ham-services`, `HAMH_SERVICES_DIR` unset).
+const SERVICES_DATA_DIR: &str = "ham-services";
+
+/// [`stop`] for a report the run's cancel stopped (review of issue 1494), only when a start command began (`began`, [`Started::began`]);
+/// a report whose cancel came before any start stops nothing. Behind the stop, a last look ends every process of the session whose command
+/// line names the servers' data folder of this report (`<the steps' TMPDIR>/ham-services`; PostgreSQL names it with `-D`): a server a start
+/// launched with `setsid` before it wrote the pid file that [`stop`] reads has left the start's process group and is found there. The
+/// folder is new for each report ([`super::make_scratch`]), so no other process names it. A server that names the folder only in its
+/// environment, as RabbitMQ does, is not found by the look; `ham-services` writes its pid file in the line after its launch. The wait for the
+/// look has the bound of [`Cancel::within`]; the look goes on in its thread past it.
+pub(crate) async fn stop_after_cancel(env: &RunEnv, cwd: &Path, began: bool, cancel: &Cancel) {
+    if !began {
+        return;
+    }
+    stop_until(env, cwd, cancel).await;
+    let folder = env.step_tmp().join(SERVICES_DATA_DIR);
+    let look = tokio::task::spawn_blocking(move || end_processes_naming(&folder));
+    let _ = cancel.within(look).await;
+}
+
+/// Kills every process of the session (other than agentd itself) whose command line names `folder` or a path below it, and returns how many
+/// it signalled. A process whose `/proc` entry cannot be read is left alone.
+fn end_processes_naming(folder: &Path) -> usize {
+    let Some(text) = folder.to_str().map(str::to_string) else {
+        return 0;
+    };
+    let own = std::process::id();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    let mut ended = 0;
+    for pid in dir
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&p| p != own)
+    {
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        let names = cmdline.split(|b| *b == 0).any(|arg| {
+            let arg = String::from_utf8_lossy(arg);
+            arg == text || arg.starts_with(&format!("{text}/"))
+        });
+        if names
+            && let Some(p) = i32::try_from(pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process(p, rustix::process::Signal::KILL);
+            ended += 1;
+        }
+    }
+    ended
 }
 
 /// The password a step's output must not show: every value of a secret variable the report handed over is replaced in the command and the output of

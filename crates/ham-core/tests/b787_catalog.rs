@@ -110,8 +110,8 @@ fn b787_aliases_and_the_default_are_per_engine() {
     let open = c.for_engine(Engine::OPENCODE).unwrap();
     assert_eq!(open.find("sol-6.1").map(|m| m.id.as_str()), Some(SOL));
     assert_eq!(open.default_model().map(|m| m.id.as_str()), Some(SOL));
-    // The Cline default is still Sonnet.
-    assert_eq!(c.default_list().default_model().unwrap().id, SONNET);
+    // The Cline default is still its own (Claude Opus 5.5 since issue 1490).
+    assert_eq!(c.default_list().default_model().unwrap().id, OPUS);
     // Two defaults for one engine are refused.
     let mut a = engine_row(SOL, "opencode", true);
     let mut b = engine_row(OPUS, "opencode", true);
@@ -222,7 +222,7 @@ fn b787_models_parse_reads_the_cline_rows_of_a_document_that_has_other_rows_too(
 fn b787_the_server_list_marks_the_rows_of_other_engines_and_leaves_cline_rows_unmarked() {
     let c = catalog(vec![engine_row(SOL, "opencode", true)]);
     let list = c.list();
-    assert_eq!(list.default, SONNET);
+    assert_eq!(list.default, OPUS);
     assert_eq!(list.models.len(), 10);
     let (cline, other): (Vec<_>, Vec<_>) = list.models.iter().partition(|r| r.engine.is_none());
     assert_eq!(cline.len(), 9);

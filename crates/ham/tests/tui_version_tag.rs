@@ -472,7 +472,7 @@ fn the_overlay_writes_the_tag_at_the_right_edge_and_leaves_the_title() {
 #[test]
 fn a_title_that_would_touch_the_tag_is_clipped_with_an_ellipsis_one_cell_before_the_gap() {
     // 40 columns: the tag is the 9-column form at columns 31..=39, the gap is column 30 and the title may use columns 0..=29.
-    let title = "ham · New run · model: Claude Sonnet 5.5 (built-in default)";
+    let title = "ham · New run · model: Claude Opus 5.5 (built-in default)";
     let mut buf = title_buffer(40, title);
     over(&mut buf, "4.01", Some("4.01"));
     let row = row_text(&buf, 0);
@@ -682,7 +682,7 @@ fn working() -> Vec<Envelope> {
         harness(
             2,
             EventType::SessionStarted,
-            json!({"agentId": "direct", "engine": "cline", "modelId": ham_core::models::DEFAULT_MODEL_ID}),
+            json!({"agentId": "direct", "engine": "cline", "modelId": "global.anthropic.claude-sonnet-5-5"}),
         ),
         harness(
             3,
@@ -831,7 +831,7 @@ fn the_titles_are_the_titles_they_were() {
         .unwrap();
     let row = row_text(&draw(&composer, 120, 40), 0);
     assert!(
-        row.starts_with("ham · New run · model: Claude Sonnet 5.5 (built-in default)"),
+        row.starts_with("ham · New run · model: Claude Opus 5.5 (built-in default)"),
         "{row:?}"
     );
 }
@@ -870,7 +870,7 @@ fn a_title_that_runs_into_the_tag_is_clipped_and_the_tag_stays_whole() {
         .unwrap();
     // 60 columns: the 17-column form at columns 43..=59, the gap at 42, the title in columns 0..=41 with the ellipsis in the last of them.
     let row = row_text(&draw(&composer, 60, 24), 0);
-    let title = "ham · New run · model: Claude Sonnet 5.5 (built-in default)";
+    let title = "ham · New run · model: Claude Opus 5.5 (built-in default)";
     let kept: String = title.chars().take(41).collect();
     assert_eq!(row, format!("{kept}… h v{CLIENT} | b v{CLIENT}"), "{row:?}");
     // 40 columns: the 9-column form.

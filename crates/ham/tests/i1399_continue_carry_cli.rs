@@ -290,9 +290,14 @@ async fn i1399_a_target_on_the_line_still_reads_the_source_once_for_its_inputs()
         json!([{"repo": HARNESS}]),
         "{request}"
     );
-    // With the switch the line's target needs no read of the source.
+    // With the switch the source is read for its engine alone (issue 1490); a line that names the engine too needs nothing of it.
     let before = reads();
     let (o, _) = continued(&root, &source, &["--s3-only", "--no-carry"]).await;
+    assert_eq!(o.status.code(), Some(10), "{}", said(&o));
+    assert_eq!(reads() - before, 1, "{}", said(&o));
+    let before = reads();
+    let all = ["--s3-only", "--no-carry", "--engine", "cline"];
+    let (o, _) = continued(&root, &source, &all).await;
     assert_eq!(o.status.code(), Some(10), "{}", said(&o));
     assert_eq!(reads() - before, 0, "{}", said(&o));
 }

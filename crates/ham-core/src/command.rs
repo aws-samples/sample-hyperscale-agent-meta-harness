@@ -446,7 +446,7 @@ pub struct DirectArgs {
     pub target: TargetArg,
     pub base: Option<String>,
     /// `--model <id|alias>` as typed; `None` means the user's default (`HAMH_MODEL`, then `config.toml`'s `default_model`, then
-    /// Claude Sonnet 5.5). control-api refuses any id that is not a selectable `models.json` row.
+    /// Claude Opus 5.5). control-api refuses any id that is not a selectable `models.json` row.
     pub model: Option<String>,
     /// `--rules <path>`: a directory of rule files, or one `.md` file, instead of `~/.config/ham/rules/`.
     pub rules: Option<String>,
@@ -523,8 +523,8 @@ pub struct DirectArgs {
     /// `--engine <name>`: the engine of this run, an id of `crate::engines` in lower case. `None` leaves `default_engine` of the file, then
     /// the default engine.
     pub engine: Option<String>,
-    /// `--provider-sharing on|off`: agree, for this run, that the prompts and answers of a run on a model that needs it go to the model's
-    /// provider. `None` leaves `run.provider_sharing` of the file, then off.
+    /// `--provider-sharing on|off`: agree, for this run, to AWS data review for a model that needs it (`sharing::MEANING`).
+    /// `None` leaves `run.provider_sharing` of the file, then off.
     pub provider_sharing: Option<bool>,
     /// Issue 1145: `--start-at <time>` or `--after <runId>`: the stage holds the run and starts it at the time, or when the named run has
     /// delivered. `None` starts the run at once and sends the request an older client sends.

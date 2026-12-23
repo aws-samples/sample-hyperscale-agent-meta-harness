@@ -85,7 +85,7 @@ const WIDTH: usize = 78;
 const LABEL_MAX: usize = 34;
 
 /// `text` with the words the client takes from its own tables put in: `{engine}` and `{engine_id}` (the engine this release runs, as
-/// `engines::say` does), `{aliases}` (the short names of the shipped model list), `{default_model}` (the name of the built-in default) and
+/// `engines::say` does), `{aliases}` (the short names of the shipped model list), `{default_model}` (the name of the built-in default), `{review_model}` (the default of a run that agrees to AWS data review) and
 /// `{request_limit}` (the limit of a start request in bytes, issue 1331).
 fn fill(text: &str) -> String {
     if !text.contains('{') {
@@ -107,6 +107,14 @@ fn fill(text: &str) -> String {
         .replace(
             "{default_model}",
             &render::model_name(models::DEFAULT_MODEL_ID),
+        )
+        .replace(
+            "{review_model}",
+            models::builtin()
+                .models()
+                .iter()
+                .find(|m| m.default_with_review)
+                .map_or("", |m| m.name.as_str()),
         )
         .replace(
             "{request_limit}",
@@ -186,7 +194,7 @@ const OPT_DIRECT: &str =
 const OPT_PROMPT: &str = "Give your prompt here when it starts with a dash or equals a command name. --prompt - reads the prompt from standard input, to its end.";
 const OPT_PROMPT_FILE: &str = "Read the prompt from this file, for a prompt longer than one command-line argument can be (131,072 bytes on Linux). The limit is the request's: {request_limit} bytes, quotes, backslashes and line breaks counting twice. Not with a prompt word, --prompt or --text.";
 const OPT_BASE: &str = "Start --repo from this repository branch instead of its default branch. <branch>@<commit> with the full 40-character commit also requires the branch tip to be that commit when the run starts; a tip that moved stops the run before it starts.";
-const OPT_MODEL: &str = "Choose an id or alias ({aliases}) listed by ham models. The default is default_model when set, then the stage's own default model for a run on the default engine, otherwise {default_model}.";
+const OPT_MODEL: &str = "Choose an id or alias ({aliases}) listed by ham models. The default is default_model when set, then the stage's own default model for a run on the default engine, otherwise {default_model}; a run that agrees to AWS data review uses {review_model} where the stage offers it.";
 const OPT_RULES: &str = "Send a rule folder or one .md file instead of ~/.config/ham/rules/.";
 const OPT_NO_RULES: &str = "Send no rules; starting without rules requires this option.";
 const OPT_SKILLS: &str = "Send a folder of skill folders instead of ~/.config/ham/skills/.";
@@ -213,7 +221,11 @@ const OPT_COMPUTE: &str = "Choose auto for service selection, microvm for the st
 const OPT_CONTAINER_SIGNALS: &str = "Set the container signals of this run in the form of run.container_signals: entries separated by semicolons, default for the built-in list, or none for no signals. It wins over that setting for this run and changes no other run; none lets a repository whose build files only mention containers run on instances.";
 const OPT_ENGINE: &str = "Choose the coding engine for this run: one of {engines}. The default is default_engine when set, otherwise {engine_id}. A run on the default engine sends no engine member.";
 const OPT_MAX_RUN_HOURS: &str = "Set the most hours this run may take in all, from 1 to 720; the default is 24. A run that is not finished when its 8-hour session ends continues in a new session until this time is used up, then stops as paused and ham resume continues it. A run started with files that ham uploaded is the exception: ham continue <runId> with the same --attach continues it and uploads the files again.";
-const OPT_PROVIDER_SHARING: &str = "Agree with on, or refuse with off, that the prompts and answers of this run go to the provider of a model that needs provider data sharing; with on, ham also switches the account's Bedrock data retention mode for it when needed. The default is off.";
+const OPT_PROVIDER_SHARING: &str = concat!(
+    "Agree with on, or refuse with off, to AWS data review for a model that needs it: ",
+    crate::sharing::meaning_text!(),
+    ". With on, ham also switches the account's Bedrock data retention mode from default or inherit to aws_review. The default is off."
+);
 const OPT_START_AT: &str = "Let the stage hold the run and start it at this time, with no call of this client then: a time like 2027-01-05T09:00:00Z or 2027-01-05T02:00-07:00. ham runs shows what the run waits for until it starts, and ham cancel ends it while it waits.";
 const OPT_AFTER: &str = "Let the stage hold the run and start it when the named run of yours has delivered with the outcome that its engine reported done. If that run ends with another outcome or without delivering, this run does not start, and ham runs says why.";
 const OPT_EVERY: &str = "Repeat the run on a clock: day, week, or a whole number of hours from 1 to 720 such as 12h. The stage starts the first run at --start-at, else one interval from now, and each time it starts a run of the series it holds the next one. ham runs shows the waiting run as repeating; ham cancel on it stops the series. It cannot be given with --after.";

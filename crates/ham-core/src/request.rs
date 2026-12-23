@@ -47,7 +47,7 @@ pub struct DirectInputs {
 }
 
 /// The direct run's request: the prompt exactly as typed, the target, the one model and the inputs. The model is the first set of
-/// the `--model` flag, `prefs.env` (`HAMH_MODEL`), `prefs.config` (`default_model`) and the built-in default, Claude Sonnet 5.5
+/// the `--model` flag, `prefs.env` (`HAMH_MODEL`), `prefs.config` (`default_model`) and the built-in default, Claude Opus 5.5
 /// (`crate::models`); an explicit model always wins, and a value that is set and wrong stops the request. The wire always
 /// carries the full model id, so control-api sees an explicit choice either way.
 pub fn direct_run_request(
@@ -117,7 +117,7 @@ fn direct_run_request_in(
         limits: None,
         // Left out here: `ResolvedRun::request` lays the engine of the choice in, so a bare `direct_run_request` is the request of an older client.
         engine: None,
-        // Left out here as well: `ResolvedRun::request` lays the user's provider data sharing in, so a bare request is the one of an older client.
+        // Left out here as well: `ResolvedRun::request` lays the user's agreement to AWS data review in, so a bare request is the one of an older client.
         provider_sharing: None,
         // Left out here too: `ResolvedRun::request` lays the user's copy interval in.
         snapshot_every_s: None,
@@ -386,7 +386,7 @@ pub struct ResolvedRun {
     /// worker then leaves the lifecycle records of earlier runs in the work tree, in a follow-up and in a first request. Unset and on send
     /// no member, so the request is the one an older client sends; in a follow-up the service decides from how the earlier run ended.
     pub remove_earlier_records: Option<bool>,
-    /// Provider data sharing for this run: `--provider-sharing` over `run.provider_sharing` of the file, off when neither is set. Only `true` reaches the
+    /// The agreement to AWS data review for this run: `--provider-sharing` over `run.provider_sharing` of the file, off when neither is set. Only `true` reaches the
     /// request, as `providerSharing`, so the request of a user who never turns it on is the one an older client sends.
     pub provider_sharing: bool,
     /// The three build switches of the file: only a `false`
@@ -432,6 +432,9 @@ pub struct ResolvedRun {
     /// Issue 524: the note a start prints once on standard error when the model of `default_model` or `HAMH_MODEL` is not a row of the preview
     /// engine's own list and the run takes that engine's default row instead ([`engines::PREVIEW_MODEL_NOTE`]); `None` otherwise.
     pub model_note: Option<String>,
+    /// Issue 1490: the line a start says on a terminal when the agreement to AWS data review would have given another default model
+    /// ([`models::review_hint`]); `None` for every other run, a follow-up and a run of a series among them.
+    pub review_hint: Option<String>,
     pub model: ChosenModel,
     origins: Vec<(Key, Origin)>,
 }
@@ -609,6 +612,7 @@ pub fn resolve_run_settings_with_stage(
         interactive,
         &StageModels::of_default_engine(stage),
         None,
+        None,
     )
 }
 
@@ -631,6 +635,7 @@ pub fn resolve_run_settings_with_stage_defaults(
         interactive,
         &StageModels::of_default_engine(model),
         engine,
+        None,
     )
 }
 
@@ -645,6 +650,20 @@ pub fn resolve_run_settings_with_stage_list(
     interactive: bool,
     list: Option<&ModelList>,
 ) -> Result<ResolvedRun, SettingsError> {
+    resolve_run_settings_continuing(cfg, env, args, interactive, list, None)
+}
+
+/// [`resolve_run_settings_with_stage_list`] for a follow-up (issue 1490): `kept` is the model id of the run it continues, which the new run keeps
+/// when the line names none; it is stronger than `HAMH_MODEL`, `default_model` and every default, so a change of the default moves no work that
+/// exists. `None` for a new run and for a follow-up of a run whose model is not known.
+pub fn resolve_run_settings_continuing(
+    cfg: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+    args: &DirectArgs,
+    interactive: bool,
+    list: Option<&ModelList>,
+    kept: Option<&str>,
+) -> Result<ResolvedRun, SettingsError> {
     let stage = list.map(StageModels::of_list).unwrap_or_default();
     let engine = list
         .and_then(|l| l.default_engine)
@@ -657,23 +676,34 @@ pub fn resolve_run_settings_with_stage_list(
         interactive,
         &stage,
         engine.as_deref(),
+        kept,
     )
 }
 
 /// [`resolve_run_settings_with_stage_list`] with the stage's default models as the caller already holds them (`stage`, read once when the terminal
-/// app started) and no stage engine: the follow-up names its engine, the one of the run it continues.
+/// app started) and no stage engine: the follow-up names its engine, the one of the run it continues, and its model (`kept`, issue 1490).
 pub fn resolve_run_settings_with_stage_models(
     cfg: &Config,
     env: &dyn Fn(&str) -> Option<String>,
     args: &DirectArgs,
     interactive: bool,
     stage: &StageModels,
+    kept: Option<&str>,
 ) -> Result<ResolvedRun, SettingsError> {
-    resolve_run_settings_of(models::builtin(), cfg, env, args, interactive, stage, None)
+    resolve_run_settings_of(
+        models::builtin(),
+        cfg,
+        env,
+        args,
+        interactive,
+        stage,
+        None,
+        kept,
+    )
 }
 
-/// [`resolve_run_settings`] over another model list (tests): the chosen model is refused here, before any request exists, when its row needs provider data
-/// sharing and the run has it off. The refusal names the model, the reason and the three ways to turn the setting on.
+/// [`resolve_run_settings`] over another model list (tests): the chosen model is refused here, before any request exists, when its row needs AWS data
+/// review and the run has it off. The refusal names the model, the reason and the three ways to turn the setting on.
 pub fn resolve_run_settings_in(
     models: &Models,
     cfg: &Config,
@@ -689,9 +719,41 @@ pub fn resolve_run_settings_in(
         interactive,
         &StageModels::default(),
         None,
+        None,
     )
 }
 
+/// Whether a start takes the model `chosen`: not a model that needs AWS data review while the run does not agree to it (`agrees`), and not one off
+/// the run's approved list (`allowed`, issue 1281), in the sentence the stage refuses it with. The start asks here, and so does the `default-model`
+/// line of `ham doctor` (issue 1490), so the line never names a model that a start refuses.
+pub fn check_choice(
+    chosen: &models::Resolved<'_>,
+    agrees: bool,
+    allowed: &[String],
+) -> Result<(), ModelError> {
+    chosen
+        .model
+        .check_sharing(agrees)
+        .map_err(ModelError::NeedsSharing)?;
+    if harness_protocol::model_choice::allows(allowed, &chosen.model.id) {
+        return Ok(());
+    }
+    let mut sentence =
+        harness_protocol::model_choice::not_allowed_sentence(&chosen.model.id, allowed);
+    // Issue 1490: nobody named this model, so the sentence says where it comes from and how to name one of the list.
+    if matches!(
+        chosen.source,
+        ModelSource::BuiltIn | ModelSource::Stage | ModelSource::Review
+    ) {
+        sentence.push_str(&format!(
+            " {} is the default model of a run that names none; name one of the list with ham config set default_model <alias|id>, or with --model for one run.",
+            chosen.model.name
+        ));
+    }
+    Err(ModelError::NotAllowed { sentence })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_run_settings_of(
     models: &Models,
     cfg: &Config,
@@ -700,6 +762,7 @@ fn resolve_run_settings_of(
     interactive: bool,
     stage: &StageModels,
     stage_engine: Option<&str>,
+    kept: Option<&str>,
 ) -> Result<ResolvedRun, SettingsError> {
     let prefs = ModelPrefs {
         env: env("HAMH_MODEL"),
@@ -718,13 +781,31 @@ fn resolve_run_settings_of(
     .ok()
     .map(|(e, _)| e);
     let run_engine = resolved_engine.and_then(|e| WireEngine::new(e.id).ok());
+    let run = cfg.run.clone().unwrap_or_default();
+    let provider_sharing = args
+        .provider_sharing
+        .or(run.provider_sharing)
+        .unwrap_or(false);
+    // Issue 1490: a follow-up whose line names no model keeps the model of the run it continues. An engine that is refused is refused below.
+    let kept = kept
+        .filter(|id| args.model.is_none() && !id.trim().is_empty())
+        .zip(run_engine)
+        .map(|(id, engine)| models::resolve_continued(engine, id));
     // Issue 524, the review of the preview switch: a model that `default_model` or `HAMH_MODEL` names and the preview engine's own list does not
     // hold gives way to that engine's default row, with one note; an explicit `--model` it does not list is refused as before.
     let mut model_note = None;
-    let chosen = match (resolved_engine, run_engine) {
-        (Some(e), Some(engine)) if e.state != engines::EngineState::Available => {
+    let chosen = match (kept, resolved_engine, run_engine) {
+        (Some(kept), _, _) => kept?,
+        (None, Some(e), Some(engine)) if e.state != engines::EngineState::Available => {
             let own = preview_models(e);
-            match models::resolve_on_engine(own, engine, args.model.as_deref(), &prefs, stage) {
+            match models::choose(
+                own,
+                engine,
+                args.model.as_deref(),
+                &prefs,
+                stage,
+                provider_sharing,
+            ) {
                 Err(ModelError::Unknown {
                     input,
                     from: from @ (ModelSource::Env | ModelSource::Config),
@@ -746,31 +827,28 @@ fn resolve_run_settings_of(
                 other => other?,
             }
         }
-        (_, Some(engine)) => {
-            models::resolve_on_engine(models, engine, args.model.as_deref(), &prefs, stage)?
-        }
-        (_, None) => resolve(models, args.model.as_deref(), &prefs)?,
+        (None, _, Some(engine)) => models::choose(
+            models,
+            engine,
+            args.model.as_deref(),
+            &prefs,
+            stage,
+            provider_sharing,
+        )?,
+        (None, _, None) => resolve(models, args.model.as_deref(), &prefs)?,
     };
-    let run = cfg.run.clone().unwrap_or_default();
-    let provider_sharing = args
-        .provider_sharing
-        .or(run.provider_sharing)
-        .unwrap_or(false);
-    chosen
-        .model
-        .check_sharing(provider_sharing)
-        .map_err(ModelError::NeedsSharing)?;
-    // Issue 1281: a start whose model is off the run's approved list is refused here, in the sentence the stage refuses it with.
     let allowed_models = crate::config::allowed_models(cfg);
-    if !harness_protocol::model_choice::allows(&allowed_models, &chosen.model.id) {
-        return Err(ModelError::NotAllowed {
-            sentence: harness_protocol::model_choice::not_allowed_sentence(
-                &chosen.model.id,
-                &allowed_models,
-            ),
-        }
-        .into());
-    }
+    check_choice(&chosen, provider_sharing, &allowed_models)?;
+    // Issue 1490: the line that names the setting, for a new run whose user set neither a model nor the agreement of this run. A run of a series
+    // starts again without anybody at the terminal, so it says none.
+    let review_hint = (!provider_sharing
+        && args.provider_sharing.is_none()
+        && args.continue_from.is_none()
+        && args.schedule.is_none()
+        && models::wants_stage_default(args.model.as_deref(), &prefs))
+    .then_some(run_engine)
+    .flatten()
+    .and_then(|engine| models::review_hint(engine, chosen.model, stage, &allowed_models));
     let model = ChosenModel {
         id: chosen.model.id.clone(),
         name: chosen.model.name.clone(),
@@ -787,7 +865,12 @@ fn resolve_run_settings_of(
     // The stage's default model (issue 1065) becomes the model of these arguments, from which `ResolvedRun::request` resolves the request's model.
     // Issue 518: so does the model a `latest` named, so the request and the arguments a follow-up reuses carry the concrete id, never the word.
     let model_named_latest = models::names_latest(args.model.as_deref(), &prefs);
-    if chosen.source == ModelSource::Stage || model_note.is_some() || model_named_latest {
+    if matches!(
+        chosen.source,
+        ModelSource::Stage | ModelSource::Review | ModelSource::Continued
+    ) || model_note.is_some()
+        || model_named_latest
+    {
         out.model = Some(chosen.model.id.clone());
     }
     out.input_wait = Some(minutes);
@@ -840,7 +923,11 @@ fn resolve_run_settings_of(
                 ModelSource::Flag => Origin::Flag,
                 ModelSource::Env => Origin::Env(crate::envnames::answered_by(env, "HAMH_MODEL")),
                 ModelSource::Config => Origin::File,
-                ModelSource::BuiltIn | ModelSource::Given | ModelSource::Stage => Origin::Default,
+                ModelSource::BuiltIn
+                | ModelSource::Given
+                | ModelSource::Stage
+                | ModelSource::Review
+                | ModelSource::Continued => Origin::Default,
             },
         ),
         (
@@ -1151,6 +1238,7 @@ fn resolve_run_settings_of(
         },
         engine,
         model_named_latest,
+        review_hint,
         model_note,
         model,
         origins,
@@ -1501,7 +1589,7 @@ pub fn with_limits_setting(
     request
 }
 
-/// `request` with the user's provider data sharing: `true` becomes the `providerSharing` member; off leaves it out, so the request is byte for byte the
+/// `request` with the user's agreement to AWS data review: `true` becomes the `providerSharing` member; off leaves it out, so the request is byte for byte the
 /// one an older client sends.
 pub fn with_provider_sharing_setting(
     request: StartDirectRunRequest,

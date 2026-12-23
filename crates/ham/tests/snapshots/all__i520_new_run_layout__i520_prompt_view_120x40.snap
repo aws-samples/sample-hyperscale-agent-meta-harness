@@ -2,7 +2,7 @@
 source: crates/ham/tests/i520_new_run_layout.rs
 expression: "screen_text(&app, w, h)"
 ---
-ham · New run · model: Claude Sonnet 5.5 (built-in default)
+ham · New run · model: Claude Opus 5.5 (built-in default)
 ┌ ▶ Prompt (Enter adds a line) ────────────────────────────────────────────────────────────────────────────────────────┐
 │Add a percent_change(a, b) function with tests                                                                        │
 │                                                                                                                      │
@@ -39,6 +39,6 @@ ham · New run · model: Claude Sonnet 5.5 (built-in default)
 │                                                                                                                      │
 │                                                                                                                      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- Runs with: Cline · Claude Sonnet 5.5 · --repo cc:hamh-e2e-python-calc
+ Runs with: Cline · Claude Opus 5.5 · --repo cc:hamh-e2e-python-calc
   [ Submit ]  (Ctrl-S)
 Tab change settings · Ctrl-S submit · Esc cancel

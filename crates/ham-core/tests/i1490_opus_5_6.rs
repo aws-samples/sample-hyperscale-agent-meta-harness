@@ -1,7 +1,8 @@
 //! Issue 1490, step 2: Claude Opus 5.6 (`us.anthropic.claude-opus-5-6`, short name `opus-5.6`) has a row for Cline and a row for OpenCode in
 //! `engine/catalog/models.json`, each on a committed live record of 2026-12-21, each appended after the last row of its engine. The model needs
-//! provider data sharing, as Claude Fable 5.2 does, and names no tokens-per-minute quota code: Service Quotas lists no such quota for it. The
-//! default model stays Claude Sonnet 5.5 and `opus` stays Claude Opus 5.5; the new model is chosen only by its full id or `opus-5.6`.
+//! AWS data review, as Claude Fable 5.2 does, and names no tokens-per-minute quota code: Service Quotas lists no such quota for it. `opus`
+//! stays Claude Opus 5.5, which is also the default model; the new model is chosen by its full id or `opus-5.6`, and it is the default of a run that
+//! agrees to AWS data review (`defaultWithReview`, tests/i1490d_default_model.rs).
 //!
 //! The failover lists follow from the shipped rule (`Models::failover_routes_for`) and the one pair added to the unmeasured switches (GLM 5.3 and
 //! Opus 5.6: GLM 5.3 answered no call when the switches of Opus 5.6 were recorded). Every list of every row of both engines was computed on the
@@ -88,6 +89,7 @@ fn cline_row() -> Value {
         "name": "Claude Opus 5.6",
         "vendor": "anthropic",
         "alias": "opus-5.6",
+        "defaultWithReview": true,
         "baseModelId": "anthropic.claude-opus-5-6",
         "protocol": "converse",
         "region": "us-east-1",
@@ -114,11 +116,12 @@ fn cline_row() -> Value {
 
 /// The members of the Cline row in the file's order: the order of the row of GPT-6.2 Sol, with `contentFilterNext` where the Claude rows write it
 /// and `requiresProviderSharing` where the row of Claude Fable 5.2 writes it.
-const CLINE_MEMBERS: [&str; 15] = [
+const CLINE_MEMBERS: [&str; 16] = [
     "id",
     "name",
     "vendor",
     "alias",
+    "defaultWithReview",
     "baseModelId",
     "protocol",
     "region",
@@ -139,6 +142,7 @@ fn opencode_row() -> Value {
         "vendor": "anthropic",
         "alias": "opus-5.6",
         "engine": "opencode",
+        "defaultWithReview": true,
         "baseModelId": "anthropic.claude-opus-5-6",
         "protocol": "converse",
         "region": "us-east-1",
@@ -151,12 +155,13 @@ fn opencode_row() -> Value {
     })
 }
 
-const OPENCODE_MEMBERS: [&str; 14] = [
+const OPENCODE_MEMBERS: [&str; 15] = [
     "id",
     "name",
     "vendor",
     "alias",
     "engine",
+    "defaultWithReview",
     "baseModelId",
     "protocol",
     "region",
@@ -258,6 +263,7 @@ fn i1490_the_parsed_rows_are_the_models_of_the_brief() {
         vendor: "anthropic".into(),
         alias: Some("opus-5.6".into()),
         default: false,
+        default_with_review: true,
         base_model_id: "anthropic.claude-opus-5-6".into(),
         protocol: Protocol::Converse,
         region: "us-east-1".into(),
@@ -355,7 +361,7 @@ fn i1490_the_record_files_are_committed_with_the_sums_of_the_attachment() {
 }
 
 #[test]
-fn i1490_opus_5_6_names_the_new_rows_and_opus_and_the_default_do_not_move() {
+fn i1490_opus_5_6_names_the_new_rows_and_opus_stays_the_default_opus_5_5() {
     for list in [cline(), opencode()] {
         let e = list.engine();
         for name in ["opus-5.6", "OPUS-5.6", " opus-5.6 ", OPUS_56] {
@@ -372,13 +378,13 @@ fn i1490_opus_5_6_names_the_new_rows_and_opus_and_the_default_do_not_move() {
         );
         assert_eq!(
             list.default_model().map(|m| m.id.as_str()),
-            Some(SONNET_GL),
+            Some(OPUS_US),
             "{e:?}"
         );
         assert_eq!(list.models().iter().filter(|m| m.default).count(), 1);
         assert!(list.find(OPUS_56_GL).is_none(), "a route id is no name");
     }
-    assert_eq!(DEFAULT_MODEL_ID, SONNET_GL);
+    assert_eq!(DEFAULT_MODEL_ID, OPUS_US);
 }
 
 #[test]

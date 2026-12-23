@@ -270,6 +270,7 @@ fn b846_ham_doctor_prints_the_allowlist_entries_under_the_allowlist_line() {
             ),
         ],
         allowlist: vec![entry("cc:hamh-e2e-tdd-bugfix")],
+        lists: Vec::new(),
     };
     assert_eq!(
         doctor_lines(&d),
@@ -295,6 +296,7 @@ fn b846_ham_doctor_with_two_backends_prints_the_entries_under_the_line_they_belo
             check("versions", "lab: ham v5.21 | backend v5.21"),
         ],
         allowlist: vec![entry("cc:hamh-e2e-a"), entry("cc:hamh-e2e-b")],
+        lists: Vec::new(),
     };
     let lines = doctor_lines(&d);
     assert_eq!(lines[2], "PASS allowlist lab: 2 entries", "{lines:#?}");
@@ -322,6 +324,7 @@ fn b846_the_guide_says_whose_allowlist_entries_ham_doctor_lists_with_several_bac
             check("versions", "b: ham v5.21 | backend v5.21"),
         ],
         allowlist: vec![entry("cc:hamh-e2e-a1"), entry("cc:hamh-e2e-a2")],
+        lists: Vec::new(),
     };
     let lines = doctor_lines(&d);
     assert_eq!(
@@ -370,6 +373,7 @@ fn b846_ham_doctor_without_an_allowlist_line_prints_the_entries_last() {
     let d = Doctor {
         checks: vec![check("git-host", "cc: iam")],
         allowlist: vec![entry("cc:hamh-e2e-a")],
+        lists: Vec::new(),
     };
     let lines = doctor_lines(&d);
     assert_eq!(lines.len(), 2, "{lines:#?}");

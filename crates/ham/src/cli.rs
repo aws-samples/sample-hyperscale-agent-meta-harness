@@ -32,7 +32,8 @@ use ham_core::config::{Config, download_dir};
 use ham_core::exit::{ERROR, USAGE, exit_code};
 use ham_core::render::{FinalCard, final_card};
 use ham_core::request::{
-    resolve_run_settings_with_stage_list, wants_stage_engine_of, wants_stage_model,
+    resolve_run_settings_continuing, resolve_run_settings_with_stage_list, wants_stage_engine_of,
+    wants_stage_model,
 };
 use ham_core::sanitize::sanitize_line;
 use ham_core::state::RunState;
@@ -134,6 +135,7 @@ fn doctor_config(json: bool) -> Result<(Config, String), i32> {
     let report = crate::doctor::Doctor {
         checks: crate::doctor::config_checks(&env),
         allowlist: Vec::new(),
+        lists: Vec::new(),
     };
     Err(crate::doctor::report(&report, json, &Output::live()))
 }
@@ -1063,7 +1065,15 @@ pub async fn execute<P: ControlPlane>(
                         .await
                 }
             };
-            // Provider data sharing: the setting and the account's Bedrock data retention mode, one line for each backend.
+            // Issue 1490: the model of a run that names none, on each stage that answered its list.
+            for (alias, list) in std::mem::take(&mut checks.lists) {
+                let mut c = crate::doctor::default_model_check(&list, ctx.env, ctx.cfg);
+                if let Some(alias) = alias {
+                    c.detail = format!("{alias}: {}", c.detail);
+                }
+                checks.checks.push(c);
+            }
+            // AWS data review: the setting and the account's Bedrock data retention mode, one line for each backend.
             let sharing_on = sharing_setting(ctx.cfg);
             match (api.plane().backend_view(), api.target()) {
                 (Some(view), None) => {
@@ -1226,7 +1236,7 @@ const CHECK_REFUSED: i32 = 1;
 
 /// Issue 1201: `ham "<prompt>" <target> --direct --check`. The request is built as [`cmd_start_direct`] builds it (the settings, the stage's model list
 /// when nothing chooses the model, the rules, the skills and the files), and one `POST /v1/direct/runs/check` asks the stage what a start of it would be
-/// told about its repository. Nothing is started or uploaded, and provider data sharing is not switched. The exit code is 0 when the start would be
+/// told about its repository. Nothing is started or uploaded, and the Bedrock data retention mode is not switched. The exit code is 0 when the start would be
 /// admitted and 1 when it would be refused; an error before an answer is 1 with the words on standard error (and, under `--json`, the error
 /// object of `crate::json_error` on standard output).
 /// The sentence of a check that a stage of a release before the check answered (issue 1201). With several backends (issue 1270) it names the
@@ -1484,13 +1494,17 @@ async fn cmd_start_direct(
     // When nothing the user set chooses the model or the engine, the stage's own defaults do:
     // one GET /v1/direct/models asks for them. A list that cannot be read leaves the built-in defaults, as before the settings existed;
     // the model line names the source.
-    let served = if wants_stage_model(cfg, &env, args) || wants_stage_engine_of(cfg, args) {
+    // Issue 1490: a follow-up keeps the model of the run it continues, so no default is asked for it.
+    let kept = follows.and_then(|f| f.model.as_deref());
+    let served = if (kept.is_none() && wants_stage_model(cfg, &env, args))
+        || wants_stage_engine_of(cfg, args)
+    {
         api.direct_models().await.ok()
     } else {
         None
     };
     let resolved =
-        match resolve_run_settings_with_stage_list(cfg, &env, args, dashboard, served.as_ref()) {
+        match resolve_run_settings_continuing(cfg, &env, args, dashboard, served.as_ref(), kept) {
             Ok(r) => r,
             Err(e) => return fail(e),
         };
@@ -1569,11 +1583,11 @@ async fn cmd_start_direct(
         Ok(n) => n,
         Err(e) => return fail(e),
     };
-    // Provider data sharing in the account: `run.provider_sharing` on, or `--provider-sharing on`, is the user's agreement, so a mode that does
+    // AWS data review in the account: `run.provider_sharing` on, or `--provider-sharing on`, is the user's agreement, so a mode that does
     // not let the model run is switched now, without a question, and said in one line; a switch that fails stops the start before anything is sent.
     // The start goes through the client the check aimed: the account that was read and switched is the one of the backend the run starts on.
     let cleared =
-        match crate::sharing::preflight(api, &request, crate::sharing::agreement_of(&resolved))
+        match crate::sharing::preflight(api, &request, &resolved, ham_core::sharing::BY_OPTION)
             .await
         {
             Ok(c) => c,
@@ -1717,6 +1731,12 @@ async fn cmd_start_direct(
             chosen.0,
             chosen.2.label()
         );
+        // Issue 1490: once, under the model line, for a person at a terminal: the default this run would have had with AWS data review on.
+        if let Some(line) = &resolved.review_hint
+            && std::io::stderr().is_terminal()
+        {
+            eprintln!("{line}");
+        }
         if let Some(session) = &request.watch_session {
             eprintln!(
                 "{}",
@@ -1842,6 +1862,9 @@ struct FollowNote {
     target: serde_json::Value,
     source: &'static str,
     head: Option<String>,
+    /// Issue 1490: the model id of the run that is continued, which the new run keeps when the line names none; `None` for a review run, which
+    /// reads the change on the model a new run gets.
+    model: Option<String>,
 }
 
 /// The words of the usage error when no text was given and nothing can ask for it.
@@ -1855,7 +1878,7 @@ const CONTINUE_NEEDS: &str =
 /// zip alone). control-api checks that the run is the caller's and finished, resolves the head it delivered and stores it; the rules and
 /// skills travel as for any run. Issue 1399: the same one read gives the inputs the source run was started with (`startInputs`), and
 /// `ham_core::continue_inputs::carry` keeps its `--read` repositories and compute choice where the line gives none and writes its sentences
-/// to standard error, `--json` included; with a target on the line the source is read for its inputs too, unless `--no-carry` is given.
+/// to standard error, `--json` included; with a target on the line the source is read for its inputs, engine and model too, unless `--no-carry`, `--engine` and `--model` are given.
 async fn cmd_continue(
     api: &CliApi,
     args: &DirectArgs,
@@ -1876,16 +1899,19 @@ async fn cmd_continue(
     }
     let source = args.continue_from.clone().unwrap_or_default();
     // Issue 1399: one read of the source run gives its target (when the line names none) and the inputs it was started with
-    // (`startInputs`), which the new run keeps unless the line gives its own or says --no-carry. With a target on the line and --no-carry
-    // nothing of the source is needed, so nothing is read.
-    let summary = if explicit.is_some() && args.no_carry {
-        None
-    } else {
-        match source_summary(api, &source, explicit.is_some()).await {
-            Ok(s) => Some(s),
-            Err(msg) => return fail(msg),
-        }
-    };
+    // (`startInputs`), which the new run keeps unless the line gives its own or says --no-carry. With a target, --no-carry, a model and an
+    // engine on the line nothing of the source is needed, so nothing is read.
+    // Issue 1490: a line that names no engine or no model keeps that of the source run, so the run is read then, also with --no-carry, which is
+    // about the inputs.
+    let summary =
+        if explicit.is_some() && args.no_carry && args.model.is_some() && args.engine.is_some() {
+            None
+        } else {
+            match source_summary(api, &source, explicit.is_some()).await {
+                Ok(s) => Some(s),
+                Err(msg) => return fail(msg),
+            }
+        };
     if let Some(t) = explicit {
         args.target = t.clone();
     }
@@ -1897,6 +1923,28 @@ async fn cmd_continue(
             Err(msg) => return fail(msg),
         };
     }
+    // Issue 1490: work that exists keeps its engine and its model, whatever the settings and the defaults are now; the line alone changes them.
+    if let Some(s) = &summary
+        && args.engine.is_none()
+    {
+        args.engine = Some(
+            harness_protocol::common::Engine::or_default(s.engine)
+                .as_str()
+                .to_string(),
+        );
+    }
+    let mut model_line = None;
+    let kept = if summary.is_some() && args.model.is_none() {
+        let model = match crate::sharing::continued_model(api, &source).await {
+            Ok(m) => m,
+            Err(e) => return fail(follow_up_model_unread(&source, &e)),
+        };
+        let (kept, line) = kept_model(&source, model, args.engine.as_deref());
+        model_line = line;
+        kept
+    } else {
+        None
+    };
     // Issue 1399: the inputs are carried now and the sentences wait until the line passed its own checks, so a follow-up that a usage error
     // stops says nothing about a run that never starts.
     let carried = summary
@@ -1912,7 +1960,7 @@ async fn cmd_continue(
     ) {
         return usage(e);
     }
-    for line in carried {
+    for line in carried.into_iter().chain(model_line) {
         eprintln!("ham: {line}");
     }
     let note = FollowNote {
@@ -1920,6 +1968,7 @@ async fn cmd_continue(
             .unwrap_or_default(),
         source: if explicit.is_some() { "flag" } else { "run" },
         head: None,
+        model: kept,
     };
     if !json {
         eprintln!(
@@ -1960,6 +2009,7 @@ async fn cmd_continue_review(
             .unwrap_or_default(),
         source: if explicit.is_some() { "flag" } else { "review" },
         head: Some(head.clone()),
+        model: None,
     };
     if !json {
         eprintln!(
@@ -1995,7 +2045,7 @@ async fn review_commits(api: &CliApi, run_id: &str) -> Result<(String, String), 
 
 /// The summary of the run a follow-up of `run_id` continues (`GET /v1/runs/{id}`): its target, for a line that names none, and the inputs
 /// it was started with (issue 1399). A failed read stops the command; the sentence says how to go on without it: a target of its own when
-/// the line has none (the refusal of before), else `--no-carry`.
+/// the line has none (the refusal of before), else `--no-carry`, `--model` and `--engine`.
 async fn source_summary(
     api: &CliApi,
     run_id: &str,
@@ -2015,18 +2065,78 @@ fn without_period(error: &str) -> &str {
 }
 
 /// Issue 1462: the sentence of a follow-up of `run_id` whose read of that run failed with `error`: what a follow-up takes from the run it
-/// continues and how to go on without the read (`explicit`: the line named its own target, so `--no-carry`; else a target of its own).
+/// continues and how to go on without the read (`explicit`: the line named its own target, so `--no-carry`, `--model` and `--engine`; else a target of its own).
 pub fn follow_up_read_failed(run_id: &str, error: &str, explicit: bool) -> String {
     let error = without_period(error);
     if explicit {
         format!(
-            "GET /v1/runs/{run_id}: {error}. A follow-up keeps the --read repositories and the compute choice of the run it continues; to start it without reading that run add --no-carry."
+            "GET /v1/runs/{run_id}: {error}. A follow-up keeps the --read repositories, the compute choice, the engine and the model of the run it continues; to start it without reading that run add --no-carry, --model <id|alias> and --engine <name>."
         )
     } else {
         format!(
             "GET /v1/runs/{run_id}: {error}. A follow-up goes where the run it continues went; to choose the target yourself add --s3-only or --repo cc:<name>."
         )
     }
+}
+
+/// Issue 1490: the sentence of a follow-up of `run_id` that stops because the read of that run's model failed with `error`: a failed read is no
+/// run without a model, so no default is taken for it.
+pub fn follow_up_model_unread(run_id: &str, error: &str) -> String {
+    let run = ham_core::sanitize::sanitize_line(run_id);
+    let error = without_period(error);
+    format!(
+        "GET /v1/runs: {error}. ham could not read which model run {run} was started with, and a follow-up keeps that model. Nothing was started; to choose the model yourself add --model <id|alias>."
+    )
+}
+
+/// Issue 1490: the model a follow-up of `run_id` keeps, from the model of that run (`model`) and the engine of the new run, and the sentence when
+/// it keeps none: the stage has no model of that run on record (a stage without the run index), or the line names another engine, which does not
+/// list it. A model that could not be read never comes here ([`follow_up_model_unread`]). The settings choose the model then, and nobody should find that out later.
+pub fn kept_model(
+    run_id: &str,
+    model: Option<String>,
+    engine: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let run = ham_core::sanitize::sanitize_line(run_id);
+    let Some(id) = model else {
+        return (
+            None,
+            Some(format!(
+                "the stage does not say which model run {run} was started with, so your settings choose the model of the new run; --model names it"
+            )),
+        );
+    };
+    let catalog = ham_core::models::builtin_catalog();
+    let on = engine
+        .and_then(|e| ham_core::engines::choose_with(e, &every_engine()).ok())
+        .and_then(|e| harness_protocol::common::Engine::new(e.id).ok());
+    let lists = |e| {
+        catalog
+            .for_engine(e)
+            .is_some_and(|l| l.find_route(&id).is_some())
+    };
+    let elsewhere = catalog.engines().into_iter().any(lists);
+    match on {
+        Some(e) if !lists(e) && elsewhere => (
+            None,
+            Some(format!(
+                "run {run} was on {}, which {} does not list, so your settings choose the model of the new run; --model names it",
+                ham_core::render::model_name(&id),
+                e.display_name()
+            )),
+        ),
+        _ => (Some(id), None),
+    }
+}
+
+/// The ids of every engine of the table: a word of the line is looked up here only to know which list it means; the start refuses an engine that
+/// cannot be chosen.
+fn every_engine() -> Vec<String> {
+    ham_core::models::builtin_catalog()
+        .engines()
+        .iter()
+        .map(|e| e.as_str().to_string())
+        .collect()
 }
 
 /// Issue 1462: the sentence of a review of `run_id` whose read of the run's delivered head failed with `error`.
@@ -2198,6 +2308,11 @@ pub fn apply_ui_settings(app: &mut App, env: EnvFn<'_>, cfg: &Config) {
     app.set_copy_limit(ham_core::config::copy_limit_bytes(cfg));
     // Issue 524: the engines `engine.preview` turns on, which the Engine box, `/engine` and the start of the New run screen offer.
     app.set_preview_engines(ham_core::config::preview_engines(cfg));
+    // Issue 1490: the agreement to AWS data review and the approved list, which decide the model the New run form opens on and its line about it.
+    app.set_review_choice(
+        config_cmd::sharing_agreed(cfg),
+        ham_core::config::allowed_models(cfg),
+    );
     // Issue 1350: a session watch typed in the chat box takes the file's threshold, as the shell does.
     app.set_watch_no_progress_after_s(ham_core::config::watch_no_progress_after_s(cfg));
 }
@@ -2303,7 +2418,7 @@ pub async fn stage_model_for_tui_on<P: ControlPlane>(
 }
 
 /// The TUI of a direct run: its composer starts direct runs on the user's model (`HAMH_MODEL`, then the config file's
-/// `default_model`, else Claude Sonnet 5.5) and `d` on its Model field saves a pick as the default.
+/// `default_model`, else the default of its engine) and `d` on its Model field saves a pick as the default.
 fn tui_app(nonce: String, cfg: &Config) -> App {
     let mut app = App::new_direct(
         nonce,
@@ -2750,7 +2865,7 @@ pub struct Resumed {
 }
 
 /// What the service said to one resume: the id of the run that started, or the plain words for the refusal. The service starts the request the
-/// run was started with, so the check of provider data sharing comes first (`crate::sharing::preflight_stored`): its stop is the outcome, and
+/// run was started with, so the check of AWS data review comes first (`crate::sharing::preflight_stored`): its stop is the outcome, and
 /// nothing is sent; its line comes back beside the outcome of a run that started.
 pub async fn resume_one<P: ControlPlane>(
     api: &Api<P>,
@@ -2815,7 +2930,7 @@ pub async fn resume_many<P: ControlPlane>(
     out
 }
 
-/// `run.provider_sharing` of the config: the user's standing agreement to provider data sharing.
+/// `run.provider_sharing` of the config: the user's standing agreement to AWS data review.
 pub fn sharing_setting(cfg: &Config) -> bool {
     cfg.run
         .as_ref()

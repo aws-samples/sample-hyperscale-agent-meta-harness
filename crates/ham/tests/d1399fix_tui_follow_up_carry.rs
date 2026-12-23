@@ -194,6 +194,7 @@ async fn d1399fix_the_follow_up_start_sends_the_source_s_reads_and_compute() {
             text: "now add the docs".into(),
             head: None,
             engine: None,
+            model: None,
             stage_models: Default::default(),
             start_inputs: Some(serde_json::from_value(inputs()).unwrap()),
         },

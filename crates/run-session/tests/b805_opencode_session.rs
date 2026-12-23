@@ -1,5 +1,5 @@
 //! The session of a Claude Fable 5.2 run on OpenCode. run-session builds the model spec from the OpenCode row (no reasoning level: OpenCode has none) and
-//! the failover list from the request: the credentials of the session cover exactly the routes in it, so a run that did not agree to provider data sharing can
+//! the failover list from the request: the credentials of the session cover exactly the routes in it, so a run that did not agree to AWS data review can
 //! never reach the sharing model by a switch, and a run on it that did stays on OpenCode's own list.
 #![allow(clippy::unwrap_used)]
 

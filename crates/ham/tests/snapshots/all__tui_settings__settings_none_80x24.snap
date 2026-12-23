@@ -4,7 +4,7 @@ expression: "screen_text(&app, cols, rows)"
 ---
 ham · Settings · config.toml (no file yet)
  Run
- ▶ Model                Claude Sonnet 5.5                 default  next run
+ ▶ Model                Claude Opus 5.5                   default  next run
    Answer wait          30 (terminal), 0 (script)         default  next run
    Test report          on                                default  next run
    Goal loop            stage default (on)                default  next run
@@ -13,7 +13,7 @@ ham · Settings · config.toml (no file yet)
    Web research         stage default                     default  next run
    Test command limit   5 (the stage's own limit)         default  next run
    Lifecycle flow       auto                              default  next run
-   Data sharing (3P)    off                               default  next run
+   AWS data review      off                               default  next run
    Engine               cline                             default  next run
    Prompt as goal       on                                default  next run
    Prompt help          on                                default  next run

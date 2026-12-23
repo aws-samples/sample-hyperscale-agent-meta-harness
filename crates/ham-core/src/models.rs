@@ -1,7 +1,7 @@
 //! The model list of a direct run and the choice of the model a run uses.
 //!
 //! The file lists the supported models, each with the one route it runs on, its context window, its smoke-record
-//! id, a short `alias` (`opus`, `sonnet`, `glm`; [`ALIAS_RULE`]) and, on exactly one row, `"default": true`. A model is
+//! id, a short `alias` (`opus`, `sonnet`, `glm`; [`ALIAS_RULE`]) and, on exactly one row of an engine, `"default": true`. A model is
 //! selectable only with a passing smoke record (invariant 6). `ham`, the TUI and control-api all read this one parse:
 //! control-api refuses a request whose `model` is not a selectable `id`; `ham` resolves what the user typed.
 //!
@@ -13,7 +13,13 @@
 //! 4. the stage's own default model, when its operator chose one:
 //!    `ham` asks the stage only when none of the layers above is set or the strongest
 //!    one that is set names [`LATEST`] ([`wants_stage_default`], [`resolve_with_stage`], [`StageModels`], [`resolve_on_engine`]),
-//! 5. the built-in default, Claude Sonnet 5.5 ([`DEFAULT_MODEL_ID`]).
+//! 5. the built-in default, Claude Opus 5.5 ([`DEFAULT_MODEL_ID`]).
+//!
+//! Issue 1490: where the default path decides (layers 4 and 5: [`wants_stage_default`]) and the run agrees to AWS data review, the model is the row the
+//! stage's list marks `defaultWithReview` (Claude Opus 5.6), when this build lists it. A stage whose operator chose a default model, and an older
+//! stage, mark no row, and a list that was not read marks none: the model is then the one of layer 4 or 5. [`choose`] is the one function that
+//! decides, for the start, its check, the New run form, `ham models`, `ham config` and `ham doctor`; [`review_hint`] is the line that names the
+//! setting when the agreement would have given the marked model.
 //!
 //! An empty or blank environment or config value is unset. A value that is set and wrong is an error that names its source: it
 //! never falls through to a weaker layer, so a typo in `HAMH_MODEL` cannot silently run another model.
@@ -32,9 +38,10 @@ use std::sync::OnceLock;
 
 const MODELS_JSON: &str = include_str!("../../../engine/catalog/models.json");
 
-/// The model a run uses when the user sets nothing: Claude Sonnet 5.5. The row with `"default": true` in `models.json` must be
-/// this one (pinned by `tests/models.rs`).
-pub const DEFAULT_MODEL_ID: &str = "global.anthropic.claude-sonnet-5-5";
+/// The model a run uses when the user sets nothing: Claude Opus 5.5. The row with `"default": true` in `models.json` must be
+/// this one (pinned by `tests/models.rs`). A run that agrees to AWS data review uses the row marked `"defaultWithReview": true` where the stage
+/// offers it ([`choose`], issue 1490).
+pub const DEFAULT_MODEL_ID: &str = "us.anthropic.claude-opus-5-5";
 
 /// Issue 518: the reserved model name that names the default model of the run's engine (the stage's, else the list's default row). It is never a
 /// row's id, alias or route id ([`Models::parse`] refuses it with [`LATEST_RESERVED`]), and a request never carries it.
@@ -80,7 +87,7 @@ pub struct ModelReasoning {
 /// The most routes of the home model's own vendor that a failover list holds before the routes of other vendors, not counting the home model's
 /// other profile. A list holds at most [`MAX_DIRECT_ROUTES`] routes. Without this bound a vendor with four models filled the list and left
 /// one route of another vendor, which is thin cover when the vendor itself fails. Four is the most any list held before the bound existed (the
-/// model that needs provider data sharing has two other models of its vendor, each with two profiles), so the bound changed no earlier list.
+/// model that needs AWS data review has two other models of its vendor, each with two profiles), so the bound changed no earlier list.
 pub const SAME_VENDOR_ROUTES_MAX: usize = 4;
 
 /// Pairs of models between which no conversation was moved when the rows of GPT-6.2 Sol and GPT-6.2 Astra were added. The switch
@@ -180,6 +187,10 @@ pub struct Model {
     /// The built-in default of the list (exactly one row of `models.json`).
     #[serde(default)]
     pub default: bool,
+    /// Issue 1490: the default of a run that agrees to AWS data review, where the stage offers it: at most one row of an engine, selectable, with
+    /// [`Model::requires_provider_sharing`], beside a default row that needs no agreement ([`Catalog::parse`] refuses any other).
+    #[serde(default)]
+    pub default_with_review: bool,
     pub base_model_id: String,
     pub protocol: Protocol,
     pub region: String,
@@ -198,7 +209,8 @@ pub struct Model {
     /// The reasoning level of the model and the levels it accepts. A row without it launches the engine with no reasoning argument.
     #[serde(default)]
     pub reasoning: Option<ModelReasoning>,
-    /// The model runs only in an account in provider data sharing mode, and a run on it sends its prompts and answers to the model's provider.
+    /// The model needs AWS data review: it runs only in an account whose Bedrock data retention mode is `aws_review` or the legacy mode above it,
+    /// and AWS keeps and may review the prompts and answers of a run on it inside AWS; nothing goes to the provider.
     /// `ham` refuses it while `run.provider_sharing` is off, and control-api refuses a request without `providerSharing: true`.
     #[serde(default)]
     pub requires_provider_sharing: bool,
@@ -258,7 +270,7 @@ impl Model {
             .is_some_and(|s| !s.trim().is_empty())
     }
 
-    /// Whether a run whose provider data sharing is `on` may use this model: a model that needs sharing is refused while it is off, and a model
+    /// Whether a run whose AWS data review is `on` may use this model: a model that needs the review is refused while it is off, and a model
     /// that needs nothing passes either way.
     pub fn check_sharing(&self, on: bool) -> Result<(), SharingRefusal> {
         if self.requires_provider_sharing && !on {
@@ -271,12 +283,13 @@ impl Model {
     }
 }
 
-/// A run on a model that needs provider data sharing while the run does not agree to it. `ham` makes this refusal before anything is sent
+/// A run on a model that needs AWS data review while the run does not agree to it. `ham` makes this refusal before anything is sent
 /// (its [`Display`](std::fmt::Display) text); control-api makes it again for a request that lacks `providerSharing: true` (400
 /// `provider-sharing-required`, [`SharingRefusal::server_message`]), so both sides fail closed in the same words.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "{name} ({id}) needs provider data sharing, and the setting is off. With it on, the prompts and answers of a run on this model go to the model's provider, which may keep them up to 30 days for safety monitoring. Turn it on with `ham config set run.provider_sharing on`, in the Settings screen, or with `--provider-sharing on` for one run. Nothing was sent."
+    "{name} ({id}) needs AWS data review, and the setting is off. With it on, {}, and before the run ham switches the account's Bedrock data retention mode from default or inherit to aws_review. Turn it on with `ham config set run.provider_sharing on`, in the Settings screen, or with `--provider-sharing on` for one run. Nothing was sent.",
+    crate::sharing::MEANING
 )]
 pub struct SharingRefusal {
     /// The catalog id of the model.
@@ -294,8 +307,10 @@ impl SharingRefusal {
     /// The same reason in the words of the control plane, which names the request member and not the client's three ways to set it.
     pub fn server_message(&self) -> String {
         format!(
-            "model {:?} ({}) needs provider data sharing, and this request does not ask for it. With it on, the prompts and answers of a run on this model go to the model's provider, which may keep them up to 30 days for safety monitoring. Send \"providerSharing\": true to agree (ham: set run.provider_sharing to on).",
-            self.id, self.name
+            "model {:?} ({}) needs AWS data review, and this request does not ask for it. With it on, {}. The model runs only where the account's Bedrock data retention mode is aws_review or above. Send \"providerSharing\": true to agree (ham: set run.provider_sharing to on).",
+            self.id,
+            self.name,
+            crate::sharing::MEANING
         )
     }
 }
@@ -644,6 +659,38 @@ impl Models {
             if d.alias.is_none() {
                 return invalid(format!("the default model {} needs an alias", d.id));
             }
+            // Issue 1490: a run that names no model and did not agree to AWS data review starts on this row.
+            if d.requires_provider_sharing {
+                return invalid(format!(
+                    "the default model {} has requiresProviderSharing, so a run that did not agree to AWS data review could not start on it",
+                    d.id
+                ));
+            }
+        }
+        let with_review: Vec<&Model> = doc
+            .models
+            .iter()
+            .filter(|m| m.default_with_review)
+            .collect();
+        if with_review.len() > 1 {
+            return invalid("more than one model is marked defaultWithReview".into());
+        }
+        if let Some(m) = with_review.first() {
+            let bad = |why: &str| {
+                invalid(format!(
+                    "model {} is marked defaultWithReview and {why}",
+                    m.id
+                ))
+            };
+            if !m.selectable() {
+                return bad("has no passing smoke record");
+            }
+            if !m.requires_provider_sharing {
+                return bad("does not have requiresProviderSharing");
+            }
+            if defaults.is_empty() {
+                return bad("its engine has no default model");
+            }
         }
         Ok(Models { models: doc.models })
     }
@@ -735,6 +782,7 @@ impl Models {
                     max_output_tokens: m.max_output_tokens,
                     selectable: m.selectable(),
                     default: m.default,
+                    default_with_review: m.default_with_review,
                     note: m.note.clone(),
                     // A row of the default engine names no engine, so the list of a build with only those rows is the list it always was.
                     engine: (m.engine != Engine::DEFAULT).then_some(m.engine),
@@ -758,14 +806,14 @@ impl Models {
     /// switch with the chosen model was not measured is left out with all its routes (`UNMEASURED_SWITCH_PAIRS`). File order is
     /// failover order, so a new model is appended to the list and never inserted: the lists of the models before it stay what they were.
     /// `chosen` is a model id or the id of one of its alternate routes; an unknown id has none. A model that needs
-    /// provider data sharing is left out; [`Models::failover_routes_for`] with sharing on includes it.
+    /// AWS data review is left out; [`Models::failover_routes_for`] with sharing on includes it.
     pub fn failover_routes(&self, chosen: &str) -> Vec<DirectModelSpec> {
         self.failover_routes_for(chosen, false)
     }
 
-    /// [`Models::failover_routes`] for a run whose request carries provider data sharing `sharing`: a model whose row has
+    /// [`Models::failover_routes`] for a run whose request carries AWS data review `sharing`: a model whose row has
     /// `requires_provider_sharing` is a route only for a run that is on such a model itself and has sharing on. A run on a model that needs nothing never
-    /// switches to one, whatever its setting says: it chose its model, not that provider. The chosen model's own other profiles are always routes.
+    /// switches to one, whatever its setting says: it did not agree to AWS data review for that model. The chosen model's own other profiles are always routes.
     pub fn failover_routes_for(&self, chosen: &str, sharing: bool) -> Vec<DirectModelSpec> {
         let Some(home) = self
             .models
@@ -813,7 +861,7 @@ impl Models {
 
     /// Issue 277: the chain of a run on `chosen`: the models it moves to, in this order, when the provider's content filter blocked its model and
     /// every other model of that vendor the run may use. It follows `content_filter_next` from the chosen model's row. A name is skipped, and the
-    /// walk goes on from it, when its row is not selectable, needs provider data sharing the run may not use (the rule of
+    /// walk goes on from it, when its row is not selectable, needs AWS data review the run may not use (the rule of
     /// [`Models::failover_routes_for`]), or forms an unmeasured pair with the chosen model or an earlier member ([`UNMEASURED_SWITCH_PAIRS`]).
     /// The walk ends at a vendor the chain already holds (the chosen model's own included), at a row with no name, and at a name that is no
     /// row. Each step also names the routes of the run's failover list that the session leaves out once it is on the member (they are the
@@ -930,7 +978,7 @@ impl Catalog {
                 })?;
             lists.push(list);
         }
-        // A model that needs provider data sharing needs it on every engine that lists it: the agreement is about the model's provider and not about the
+        // A model that needs AWS data review needs it on every engine that lists it: the agreement is about the model and not about the
         // engine, so a row that leaves the mark off would let a request for the same model on another engine skip it. The list is refused when two rows of one
         // model disagree.
         for (i, a) in lists.iter().enumerate() {
@@ -940,7 +988,7 @@ impl Catalog {
                         && twin.requires_provider_sharing != m.requires_provider_sharing
                     {
                         return Err(ModelsError::Invalid(format!(
-                            "model {}: requiresProviderSharing is {} on engine {} and {} on engine {}; a model that needs provider data sharing needs it on every engine",
+                            "model {}: requiresProviderSharing is {} on engine {} and {} on engine {}; a model that needs AWS data review needs it on every engine",
                             m.id,
                             m.requires_provider_sharing,
                             a.engine(),
@@ -980,7 +1028,7 @@ impl Catalog {
         self.lists.iter().find(|l| l.engine() == engine)
     }
 
-    /// The row of the model `id` in any engine's list when it needs provider data sharing. A resume or a retry starts a stored request,
+    /// The row of the model `id` in any engine's list when it needs AWS data review. A resume or a retry starts a stored request,
     /// of which the client knows the model id alone.
     pub fn sharing_row(&self, id: &str) -> Option<&Model> {
         self.lists
@@ -1053,7 +1101,7 @@ impl Catalog {
         self.failover_routes_for(engine, chosen, false)
     }
 
-    /// [`Catalog::failover_routes`] for a run whose request carries provider data sharing `sharing`: [`Models::failover_routes_for`] of the engine's list,
+    /// [`Catalog::failover_routes`] for a run whose request carries AWS data review `sharing`: [`Models::failover_routes_for`] of the engine's list,
     /// so a model that needs sharing is a route only for a run that is on such a model itself and has sharing on.
     pub fn failover_routes_for(
         &self,
@@ -1108,9 +1156,21 @@ pub enum ModelSource {
     Given,
     /// The stage's own default model (`GET /v1/direct/models`, issue 1065), when it is not this build's own default.
     Stage,
+    /// Issue 1490: the stage's default for a run that agrees to AWS data review (`defaultWithReview`).
+    Review,
+    /// Issue 1490: the model of the run a follow-up continues.
+    Continued,
 }
 
 impl ModelSource {
+    /// Whether nobody named the model: this build's default, the stage's, or the one of a run that agrees to AWS data review (issue 1490).
+    pub fn is_default(self) -> bool {
+        matches!(
+            self,
+            ModelSource::BuiltIn | ModelSource::Stage | ModelSource::Review
+        )
+    }
+
     /// What the user set (shown in `ham models`, in errors and in the composer).
     pub fn label(self) -> &'static str {
         match self {
@@ -1120,6 +1180,8 @@ impl ModelSource {
             ModelSource::BuiltIn => "built-in default",
             ModelSource::Given => "the value given",
             ModelSource::Stage => "stage default",
+            ModelSource::Review => "default with AWS data review",
+            ModelSource::Continued => "the run it continues",
         }
     }
 
@@ -1142,7 +1204,8 @@ impl ModelSource {
             ModelSource::Stage => {
                 "; this ham does not list the stage's default model: run ham update, or choose a model with --model or ham config set default_model <alias>"
             }
-            ModelSource::BuiltIn | ModelSource::Given => "",
+            ModelSource::Continued => "; name the model of the new run with --model",
+            ModelSource::BuiltIn | ModelSource::Given | ModelSource::Review => "",
         }
     }
 }
@@ -1182,7 +1245,7 @@ pub enum ModelError {
     },
     #[error("the model list names no default model")]
     NoDefault,
-    /// The chosen model needs provider data sharing and the run has it off.
+    /// The chosen model needs AWS data review and the run has it off.
     #[error(transparent)]
     NeedsSharing(#[from] SharingRefusal),
     /// Issue 1281: the chosen model is not on the run's approved list (`run.allowed_models`): the sentence the stage refuses it with.
@@ -1263,9 +1326,13 @@ pub fn resolve_given<'a>(models: &'a Models, value: &str) -> Result<Resolved<'a>
 /// The stage's own default model of each engine, as `GET /v1/direct/models`
 /// serves them: the default engine's is the list's `default`; another engine's is the row of that engine the list marks `default`. A stage
 /// that chose nothing for an engine marks that engine's own default, which [`resolve_with_stage`] counts as the built-in default.
+///
+/// Issue 1490: it also holds the row of each engine the list marks `defaultWithReview`, which [`choose`] takes for a run that agrees to AWS data
+/// review. A list without the mark (an older stage, an engine whose default the operator chose) gives none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StageModels {
     models: Vec<(Engine, String)>,
+    with_review: Vec<(Engine, String)>,
 }
 
 impl StageModels {
@@ -1279,7 +1346,24 @@ impl StageModels {
                 out.models.push((engine, row.id.clone()));
             }
         }
+        for row in list.models.iter().filter(|r| r.default_with_review) {
+            let engine = Engine::or_default(row.engine);
+            if out.with_review.iter().all(|(e, _)| *e != engine) {
+                out.with_review.push((engine, row.id.clone()));
+            }
+        }
         out
+    }
+
+    /// Issue 1490: the row of this build that a run on `engine` uses when it names no model and agrees to AWS data review: the one the stage's list
+    /// marks, when this build lists it for the engine as a selectable model that needs the review. `None` for every other list.
+    pub fn with_review(&self, engine: Engine) -> Option<&'static Model> {
+        let (_, id) = self.with_review.iter().find(|(e, _)| *e == engine)?;
+        builtin_catalog()
+            .for_engine(engine)?
+            .models()
+            .iter()
+            .find(|m| m.id == *id && m.selectable() && m.requires_provider_sharing)
     }
 
     /// The stage's default model of the default engine alone (`None` or blank: none), as a caller that read only `default` holds it.
@@ -1329,6 +1413,57 @@ pub fn resolve_on_engine<'a>(
         }
         _ => resolve(models, flag, prefs),
     }
+}
+
+/// Issue 1490: the model of a run on `engine`, for every place that starts one or names the model it would use (the start and its check, the New run
+/// form, `ham models`, `ham config`, `ham doctor`). Where the default path decides ([`wants_stage_default`]) and the run `agrees` to AWS data
+/// review, it is the row the stage's list marks for such a run ([`StageModels::with_review`]); else it is [`resolve_on_engine`]. A list that was
+/// not read marks no row, so the choice is then this build's own default.
+pub fn choose<'a>(
+    models: &'a Models,
+    engine: Engine,
+    flag: Option<&str>,
+    prefs: &ModelPrefs,
+    stage: &StageModels,
+    agrees: bool,
+) -> Result<Resolved<'a>, ModelError> {
+    if agrees
+        && wants_stage_default(flag, prefs)
+        && let Some(model) = stage.with_review(engine)
+    {
+        return Ok(Resolved {
+            model,
+            source: ModelSource::Review,
+        });
+    }
+    resolve_on_engine(models, engine, flag, prefs, stage)
+}
+
+/// Issue 1490: the line of a run on the default model `chosen` that did not agree to AWS data review, when the agreement would have given the row
+/// the stage marks for such a run: it names both models and the setting. `None` when the stage marks no row this build lists, or when the user's
+/// approved list (`allowed`) leaves that row out. The caller asks only where the default path decided and the run left the agreement to the file.
+pub fn review_hint(
+    engine: Engine,
+    chosen: &Model,
+    stage: &StageModels,
+    allowed: &[String],
+) -> Option<String> {
+    let other = stage.with_review(engine)?;
+    (other.id != chosen.id && harness_protocol::model_choice::allows(allowed, &other.id)).then(|| {
+        format!(
+            "This run uses {}. With AWS data review on, runs without a model use {}: ham config set run.provider_sharing on",
+            chosen.name, other.name
+        )
+    })
+}
+
+/// Issue 1490: the row `id` names in the list of `engine`, for a follow-up that keeps the model of the run it continues. An id this build does not
+/// list is an error that names that run and `--model`: the model is never changed in silence.
+pub fn resolve_continued(engine: Engine, id: &str) -> Result<Resolved<'static>, ModelError> {
+    let models = builtin_catalog().for_engine(engine).unwrap_or_else(builtin);
+    // A run that switched to another profile of its model names that route: the model is the row's.
+    let id = models.find_route(id.trim()).map_or(id, |m| m.id.as_str());
+    lookup(models, id.to_string(), ModelSource::Continued)
 }
 
 /// The selection behind [`resolve`], [`resolve_with_stage`], [`resolve_on_engine`] and [`resolve_given`]: an id or an alias of `models`, or [`LATEST`],
@@ -1463,13 +1598,16 @@ pub fn render_models_with(
         if m.default {
             notes.push("default".into());
         }
+        if m.default_with_review {
+            notes.push(ModelSource::Review.label().into());
+        }
         if let Some((_, source)) = selected
             && chosen(m)
         {
             notes.push(format!("next run ({})", source.label()));
         }
         if m.requires_provider_sharing {
-            notes.push("needs provider data sharing".into());
+            notes.push("needs AWS data review".into());
         }
         if !m.selectable {
             notes.push("pending: no passing smoke record, not selectable".into());
@@ -1506,13 +1644,22 @@ pub fn render_models_with(
     }
     if list.models.iter().any(|m| m.requires_provider_sharing) {
         out.push_str(
-            "\nProvider data sharing:\n  A model marked \"needs provider data sharing\" can be chosen only with run.provider_sharing on (`ham config set run.provider_sharing on`, or --provider-sharing on for one run).\n  With it on, the prompts and answers of a run on that model go to the model's provider, which may keep them up to 30 days for safety monitoring.\n  The AWS account must also be in a mode that lets the model run (provider_data_share or aws_review); before such a run ham switches default or inherit to provider_data_share with your credentials, and `ham doctor` shows the mode.\n",
+            &format!(
+                "\nAWS data review:\n  A model marked \"needs AWS data review\" can be chosen only with run.provider_sharing on (`ham config set run.provider_sharing on`, or --provider-sharing on for one run).\n  With it on, {}.\n  The AWS account must also be in a mode that lets the model run (aws_review, or the legacy mode provider_data_share, which needs no change); before such a run ham switches default or inherit to aws_review with your credentials, and `ham doctor` shows the mode.\n",
+                crate::sharing::MEANING
+            ),
         );
     }
     out.push_str(&quota_block(list));
-    out.push_str(
-        "\nPick one run's model with --model <alias|id>, or set HAMH_MODEL; save a default with `ham config set default_model <alias|id>`\n(or in the TUI composer). Order: --model, HAMH_MODEL, config default_model, built-in default (Claude Sonnet 5.5).\n",
-    );
+    let named = |f: fn(&Model) -> bool| {
+        let m = builtin().models().iter().find(|m| f(m));
+        m.map_or("", |m| m.name.as_str())
+    };
+    out.push_str(&format!(
+        "\nPick one run's model with --model <alias|id>, or set HAMH_MODEL; save a default with `ham config set default_model <alias|id>`\n(or in the TUI composer). Order: --model, HAMH_MODEL, config default_model, the stage's default, built-in default ({}).\nA run that names no model and agrees to AWS data review uses {} where the stage offers it.\n",
+        named(|m| m.default),
+        named(|m| m.default_with_review)
+    ));
     out
 }
 

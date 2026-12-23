@@ -1519,7 +1519,7 @@ fn the_mark_moves_with_the_arrow_keys_home_end_and_the_wheel() {
     step(&mut app, &mut clock, KeyCode::PageDown);
     assert!(
         // Ten lines down: the five rows of the engine's settings sit between the run rows and the interface rows, so it is no longer the
-        // mascot row. The run rows are eleven since the data sharing setting and the default engine joined the lifecycle flow
+        // mascot row. The run rows are eleven since the AWS data review setting and the default engine joined the lifecycle flow
         // and the test command limit, so it is the last of them, Engine, and not the first engine row, Reasoning effort.
         marked(&app).starts_with("▶ Engine") && !marked(&app).starts_with("▶ Reasoning effort"),
         "ten lines down: {}",

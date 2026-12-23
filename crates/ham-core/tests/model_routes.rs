@@ -182,7 +182,7 @@ fn opus_falls_back_to_its_other_profile_then_sonnet_then_the_rest_in_catalog_ord
 }
 
 #[test]
-fn sonnet_the_default_falls_back_to_us_then_opus_then_the_openai_models_then_glm() {
+fn sonnet_falls_back_to_us_then_opus_then_the_openai_models_then_glm() {
     assert_eq!(
         ids(SONNET_GL),
         strs(&[
@@ -295,7 +295,7 @@ fn b862_the_real_lists_are_those_of_the_design() {
     assert_eq!(homes, lists.map(|(home, _)| home));
     for (home, want) in lists {
         assert_eq!(ids(home), strs(&want), "{home}");
-        // Provider data sharing changes no list of this engine: Claude Fable 5.2 keeps the routes it had (Claude Opus 5.6 is past its cut at
+        // AWS data review changes no list of this engine: Claude Fable 5.2 keeps the routes it had (Claude Opus 5.6 is past its cut at
         // eight), and the list of Claude Opus 5.6 has Claude Fable 5.2 past its own cut.
         assert_eq!(with_sharing(home, true), strs(&want), "{home} with sharing");
     }
@@ -366,7 +366,7 @@ fn b862_the_lists_of_the_other_engine_are_those_of_the_design() {
             ASTRA_US,
             &[SOL_US, NEW_SOL_US, NEW_ASTRA_US, OPUS_US, SONNET_GL],
         ),
-        // The model that needs provider data sharing keeps the list it had before the two models: its pairs with them were not measured. With
+        // The model that needs AWS data review keeps the list it had before the two models: its pairs with them were not measured. With
         // sharing on it also has Claude Opus 5.6 (issue 1490; `with_sharing` below).
         (FABLE_GL, &[OPUS_US, SONNET_GL, SOL_US, ASTRA_US]),
         (
@@ -377,7 +377,7 @@ fn b862_the_lists_of_the_other_engine_are_those_of_the_design() {
             NEW_ASTRA_US,
             &[SOL_US, ASTRA_US, NEW_SOL_US, OPUS_US, SONNET_GL],
         ),
-        // Claude Opus 5.6 (issue 1490), without provider data sharing; with it, Claude Fable 5.2 follows Claude Sonnet 5.5 (below).
+        // Claude Opus 5.6 (issue 1490), without AWS data review; with it, Claude Fable 5.2 follows Claude Sonnet 5.5 (below).
         (
             OPUS_56,
             &[
@@ -426,7 +426,7 @@ fn b862_the_lists_of_the_other_engine_are_those_of_the_design() {
 }
 
 /// No list of either engine holds a pair the switch record did not measure: for every home of such a pair in every engine's list,
-/// on its own route and on its other profile, with and without provider data sharing.
+/// on its own route and on its other profile, with and without AWS data review.
 #[test]
 fn b862_no_list_of_either_engine_holds_a_pair_that_was_not_measured() {
     let catalog = builtin_catalog();

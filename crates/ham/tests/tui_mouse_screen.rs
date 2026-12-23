@@ -23,7 +23,7 @@ const R1: &str = "01M5A00000000000000000R001";
 const R2: &str = "01M5A00000000000000000R002";
 const R3: &str = "01M5A00000000000000000R003";
 const R6: &str = "01M5A00000000000000000R006";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 
 // ---- helpers --------------------------------------------------------------------------------------------------------------------
 

@@ -44,8 +44,8 @@ fn i1319_the_newest_image_row_reads_the_member_and_the_row_of_1_85_0_does_not() 
         "the image of this build reads every member: {:?}",
         unread_request(&stored, this_build())
     );
-    // 1.90.0 (issues 1336, 1393, 1378, 439, 616, 431, 54, 1399, 1402, 1420, 1396, 1339, 1400, 1335, 603, 763, 773, 1350, 1354, 1430 and 1413) and 1.91.0 followed it; the image of this build is the newest and reads the member too.
-    assert_eq!(this_build().protocol, "1.91.0");
+    // 1.90.0 (issues 1336, 1393, 1378, 439, 616, 431, 54, 1399, 1402, 1420, 1396, 1339, 1400, 1335, 603, 763, 773, 1350, 1354, 1430 and 1413), 1.91.0 and 1.92.0 (issue 1490) followed it; the image of this build is the newest and reads the member too.
+    assert_eq!(this_build().protocol, "1.92.0");
     let older = row_of("1.85.0").unwrap();
     assert!(
         unread_request(&stored, older)

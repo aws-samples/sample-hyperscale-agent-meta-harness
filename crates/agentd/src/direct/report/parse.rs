@@ -13,6 +13,7 @@
 //! gotestsum prints a `DONE 80 tests, 2 skipped, 1 failure in 1.065s` line at the end of a run and no such line in its default format, which is read
 //! by [`gotestsum_line`]. When both are in one stream the gotestsum line wins, because it counts subtests and the other lines do not.
 
+use super::command::EXPLAINED_PREFIX;
 use harness_protocol::direct::{
     TestCounts, collection_stop_line, errors_only_summary, is_build_line, is_pytest_summary,
     is_short_summary_border, is_test_line, pytest_error_line,
@@ -501,11 +502,12 @@ impl OutputScan {
             return;
         }
         let text = strip_ansi(&String::from_utf8_lossy(&bytes));
-        let trimmed = text.trim();
+        let own = before_report_line(&text);
+        let trimmed = own.trim();
         if trimmed.is_empty() {
             return;
         }
-        self.on_line(&text, trimmed);
+        self.on_line(own, trimmed);
     }
 
     /// Keeps the line when it concerns the container runtime ([`runtime_line`]) or is the exception head right under one, cut to
@@ -813,6 +815,14 @@ impl OutputScan {
     }
 }
 
+/// `line` without the line the report's own shell writes when it keeps an earlier failure (issue 1492, [`EXPLAINED_PREFIX`]) and what follows
+/// it: that line names the failed command's text, which may hold any words, so it is read for nothing (no missing program, full disk, runtime,
+/// port, count, build line or failing test). It stays in the tail. The two output streams are read into one scan, so when the command's own
+/// output ends with no line break the report's line can follow its last text on the same line: the text in front of it is read as before.
+pub fn before_report_line(line: &str) -> &str {
+    line.find(EXPLAINED_PREFIX).map_or(line, |at| &line[..at])
+}
+
 /// The counts in a finished output, for the command that produced it.
 pub fn count_in(command: &str, output: &str) -> Option<(&'static str, TestCounts)> {
     let mut scan = OutputScan::new(output.len().max(1));
@@ -1083,7 +1093,7 @@ pub fn failing_names(output: &str) -> Option<Vec<String>> {
 /// 590); the id ends at ` - ` or at the end of the line. cargo `test <name> ... FAILED`, go `--- FAIL: <name>` (the name ends at its first
 /// space; a subtest's line is read like its parent's).
 pub fn failing_name(raw: &str) -> Option<String> {
-    let line = raw.trim_end_matches('\r');
+    let line = before_report_line(raw.trim_end_matches('\r'));
     let id_of = |rest: &str| rest.split(" - ").next().unwrap_or(rest).trim().to_string();
     if let Some(rest) = line.strip_prefix("FAILED ") {
         Some(id_of(rest)).filter(|id| !id.is_empty())

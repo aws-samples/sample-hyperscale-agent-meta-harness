@@ -233,7 +233,7 @@ fn b862_homes_of_other_vendors_keep_their_lists() {
             ]),
             "{name}"
         );
-        // Every home of another vendor, on either profile, with and without provider data sharing (the model that needs it has four routes
+        // Every home of another vendor, on either profile, with and without AWS data review (the model that needs it has four routes
         // of its own vendor after its other profile, which is exactly the bound).
         for m in list.models().iter().filter(|m| m.vendor != "openai") {
             let chosen = std::iter::once(m.id.clone())

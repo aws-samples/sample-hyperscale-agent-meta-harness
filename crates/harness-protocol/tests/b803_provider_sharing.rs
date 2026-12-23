@@ -1,4 +1,4 @@
-//! Provider data sharing on the wire: the start request gains the optional member `providerSharing`, the model list gains the
+//! AWS data review on the wire: the start request gains the optional member `providerSharing`, the model list gains the
 //! optional row member `requiresProviderSharing`. Both are additive and left off the wire at their default, so the request of a client that never turns
 //! the setting on, and the list row of a model that needs nothing, are byte for byte what protocol 1.56.0 carried.
 
@@ -23,8 +23,8 @@ fn parse(extra: Value) -> Result<StartDirectRunRequest, serde_json::Error> {
 }
 
 #[test]
-fn b803_the_protocol_is_1_91_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.91.0");
+fn b803_the_protocol_is_1_92_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.92.0");
 }
 
 #[test]

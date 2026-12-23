@@ -31,7 +31,7 @@ use support::{Fake, REGION, creds};
 const SIZES: [(u16, u16); 3] = [(80, 24), (100, 30), (140, 40)];
 const RUN: &str = "01K6A0000000000000000000R1";
 const ARTIFACT: &str = "01K6A00000000000000000ZP01";
-const MODEL: &str = ham_core::models::DEFAULT_MODEL_ID;
+const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
 const OLD_FOOTER: &str =
     "↑↓ PgUp PgDn scroll · a artifacts · c cancel · Esc runs · n new run · q quit";
 

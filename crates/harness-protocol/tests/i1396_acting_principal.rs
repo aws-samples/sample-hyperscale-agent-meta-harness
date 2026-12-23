@@ -168,9 +168,9 @@ fn i1396_the_contract_files_name_each_member_and_the_version() {
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.91.0");
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.91.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.91.0");
+    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.92.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.92.0");
+    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.92.0");
     for name in ["RunSummary", "CancelRecorded", "MessageView"] {
         let t = &docs["openapi-v1.json"]["components"]["schemas"][name];
         let text = t["properties"]["actingPrincipalArn"]["description"]

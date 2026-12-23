@@ -253,7 +253,8 @@ impl DriverCtl {
     /// set, whether the engine answered or ran out of grace (`raw.watched` says which), and answers with the prompt that follows (or a
     /// `Stop`). It is not the run's cancel: the user's `ham stop` stays final, wins when both are up, and one `session/cancel` is
     /// written for a prompt however many are asked. `false` when no prompt is open (between prompts, during a retry wait, a fresh
-    /// session's setup): nothing was asked and nothing is queued, so a message goes the other way (next turn end).
+    /// session's setup): nothing was asked and nothing is queued, so a message goes another way: by an interrupt of the next prompt that
+    /// opens (issue 1493, the message module's job of that prompt), or at the next turn end.
     ///
     /// The module owns the rest of the policy: claiming its message before it asks, reaping the tool processes the engine left (the
     /// `EngineStopped` event does not cover a cancel, which leaves the engine running), and what to do when the grace runs out.

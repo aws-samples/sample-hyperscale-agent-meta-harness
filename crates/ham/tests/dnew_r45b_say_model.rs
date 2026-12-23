@@ -82,7 +82,7 @@ async fn dnew_r45bcov_say_model_shows_the_stage_sentence_of_a_model_that_is_no_r
     let fake = Fake::start().await;
     let run = working(&fake, "r45b-say-route").await;
     let h = home(&fake, "r45b-say-route");
-    // A model of the list that is no route of a run on Sonnet (Fable runs only for a run that shares its prompts with the provider): the
+    // A model of the list that is no route of a run on Sonnet (Fable runs only for a run that agrees to AWS data review): the
     // stage refuses it in one sentence and stores nothing.
     let o = ham(&h, &["say", &run, "go on", "--model", "fable"]).await;
     let err = text(&o.stderr);

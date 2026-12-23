@@ -119,7 +119,7 @@ fn i1399_the_contract_files_name_the_member_with_its_version_and_issue() {
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.91.0");
+    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.92.0");
     let summary = &docs["openapi-v1.json"]["components"]["schemas"]["RunSummary"];
     let text = summary["properties"]["startInputs"]["description"]
         .as_str()

@@ -571,7 +571,7 @@ async fn doctor_prints_one_line_per_check_and_lists_the_allowlist() {
     let out = text(&o.stdout);
     assert_eq!(o.status.code(), Some(0), "{out}{}", text(&o.stderr));
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 8, "{out}");
+    assert_eq!(lines.len(), 9, "{out}");
     assert_eq!(
         lines[0],
         format!("PASS identity {} account 111122223333", support::ME)
@@ -598,13 +598,16 @@ async fn doctor_prints_one_line_per_check_and_lists_the_allowlist() {
             "PASS allowlist 2 entries",
             "  cc:hamh-e2e-foo added by arn:aws:sts::111122223333:assumed-role/Admin/exampleuser at 2026-09-27T03:00:00Z",
             "  gh:amzn/app added by arn:aws:sts::111122223333:assumed-role/Admin/exampleuser at 2026-09-27T03:00:00Z",
+            // Issue 1490: the model of a run that names none, as a start chooses it.
+            "PASS default-model a run on Cline that names no model uses Claude Opus 5.5 (us.anthropic.claude-opus-5-5), from built-in default",
         ]
     );
     let o = ham(&h, &["--json", "doctor"]).await;
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["checks"].as_array().unwrap().len(), 6);
+    assert_eq!(v["checks"].as_array().unwrap().len(), 7);
     assert_eq!(v["checks"][2]["name"], "versions");
     assert_eq!(v["checks"][5]["name"], "allowlist");
+    assert_eq!(v["checks"][6]["name"], "default-model");
     assert!(
         v["checks"]
             .as_array()

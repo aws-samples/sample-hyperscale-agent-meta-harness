@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-const OPUS: &str = "us.anthropic.claude-opus-5-5";
+const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
 const SOL: &str = "us.openai.gpt-6.2-sol";
 const ASTRA6: &str = "us.openai.gpt-6-astra";
 const GLM: &str = "us.zai.glm-5.3";
@@ -88,9 +88,9 @@ fn zero_quota() -> ModelQuota {
     }
 }
 
-/// `work` serves the compiled-in list with Claude Opus 5.5 as its default.
+/// `work` serves the compiled-in list with Claude Sonnet 5.5 as its default.
 fn work_list() -> ModelList {
-    control_api::direct_models::stage_list(Some(OPUS))
+    control_api::direct_models::stage_list(Some(SONNET))
 }
 
 /// `spare` serves GPT-6.2 Sol as its default, lacks GLM 5.3, and reads a quota of 0 for GPT-6 Astra.
@@ -260,7 +260,7 @@ async fn i1271_tui_form_models_picking_the_other_backend_reads_its_list_once_and
     assert_eq!(reads(&effects), ["work"], "{effects:?}");
     drive(&mut app, &api, effects).await;
     assert!(
-        flat(&app).contains("model: Claude Opus 5.5 (stage default)"),
+        flat(&app).contains("model: Claude Sonnet 5.5 (stage default)"),
         "{}",
         screen(&app)
     );
@@ -283,7 +283,7 @@ async fn i1271_tui_form_models_picking_the_other_backend_reads_its_list_once_and
     // Back and forth: each list is held for the life of the app and read no more.
     assert!(reads(&press(&mut app, KeyCode::Left)).is_empty());
     assert!(
-        flat(&app).contains("model: Claude Opus 5.5 (stage default)"),
+        flat(&app).contains("model: Claude Sonnet 5.5 (stage default)"),
         "{}",
         screen(&app)
     );
@@ -418,7 +418,7 @@ async fn i1271_tui_form_models_a_failed_read_keeps_the_compiled_in_list_and_name
     assert!(text.contains("HTTP 403"), "{}", screen(&s.app));
     // The compiled-in list and its default: nothing of work's list stays on spare, and no model is marked.
     assert!(
-        text.contains("model: Claude Sonnet 5.5 (built-in default)"),
+        text.contains("model: Claude Opus 5.5 (built-in default)"),
         "{}",
         screen(&s.app)
     );
@@ -438,11 +438,11 @@ async fn i1271_tui_form_models_a_model_picked_by_hand_stays_when_the_backend_cha
     let mut s = setup(Ok(spare_list())).await;
     let effects = press(&mut s.app, KeyCode::Char('n'));
     drive(&mut s.app, &s.api, effects).await;
-    // On `work`, pick Claude Sonnet 5.5 (the second model) by hand, then pick `spare` in the Backend box.
+    // On `work`, pick Claude Opus 5.5 (the first model) by hand, then pick `spare` in the Backend box.
     to_backend(&mut s.app);
-    pick_model(&mut s.app, 1);
+    pick_model(&mut s.app, 0);
     assert!(
-        flat(&s.app).contains("model: Claude Sonnet 5.5 (chosen here)"),
+        flat(&s.app).contains("model: Claude Opus 5.5 (chosen here)"),
         "{}",
         screen(&s.app)
     );
@@ -452,13 +452,13 @@ async fn i1271_tui_form_models_a_model_picked_by_hand_stays_when_the_backend_cha
     drive(&mut s.app, &s.api, effects).await;
     assert!(flat(&s.app).contains("(•) spare"), "{}", screen(&s.app));
     assert!(
-        flat(&s.app).contains("model: Claude Sonnet 5.5 (chosen here)"),
+        flat(&s.app).contains("model: Claude Opus 5.5 (chosen here)"),
         "{}",
         screen(&s.app)
     );
 }
 
-/// Issue 1271: the client of `cli::tui_session`, whose start-up read of `work` laid its defaults (Claude Opus 5.5) before the
+/// Issue 1271: the client of `cli::tui_session`, whose start-up read of `work` laid its defaults (Claude Sonnet 5.5) before the
 /// backends were attached, with `work`'s form read answering `work` (or failing).
 async fn setup_started(work: Result<ModelList, u16>) -> Setup {
     let (wl, sl): (Log, Log) = (Arc::default(), Arc::default());
@@ -482,7 +482,7 @@ async fn i1271_tui_form_models_the_start_backend_keeps_its_start_up_defaults_whi
     assert_eq!(reads(&effects), ["work"], "{effects:?}");
     // While the read is out, the form shows the defaults read when the client started, not the compiled-in ones.
     assert!(
-        flat(&s.app).contains("model: Claude Opus 5.5 (stage default)"),
+        flat(&s.app).contains("model: Claude Sonnet 5.5 (stage default)"),
         "{}",
         screen(&s.app)
     );
@@ -495,7 +495,7 @@ async fn i1271_tui_form_models_the_start_backend_keeps_its_start_up_defaults_whi
         screen(&s.app)
     );
     assert!(
-        text.contains("model: Claude Opus 5.5 (stage default)"),
+        text.contains("model: Claude Sonnet 5.5 (stage default)"),
         "{}",
         screen(&s.app)
     );
@@ -518,7 +518,7 @@ async fn i1271_tui_form_models_another_backend_keeps_the_last_shown_defaults_whi
         screen(&s.app)
     );
     assert!(
-        flat(&s.app).contains("model: Claude Opus 5.5 (stage default)"),
+        flat(&s.app).contains("model: Claude Sonnet 5.5 (stage default)"),
         "{}",
         screen(&s.app)
     );

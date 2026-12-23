@@ -49,7 +49,7 @@ while any row is owed, so no row is owed on a merged tree.
 | delivery refusal of the config file | the delivery validator refuses every config file of the engine | asserted | asserted | exception |
 | harness tool server (code_search and the web tools) | the harness's tool server is registered with the engine | asserted | asserted | asserted |
 | ripgrep | the engine is told to search with rg | asserted | asserted | asserted |
-| provider data sharing agreement | a model that needs provider data sharing carries the mark on the rows of every engine that lists it, so a run that did not agree is refused before any call | asserted | asserted | exception |
+| AWS data review agreement | a model that needs AWS data review carries the mark on the rows of every engine that lists it, so a run that did not agree is refused before any call | asserted | asserted | exception |
 | AgentCore MCP gateway tools | tools of the AgentCore MCP gateway | exception | exception | exception |
 | semantic-engine access | semantic search for the engine | exception | exception | exception |
 | AWS API MCP access | an AWS API MCP for the engine | exception | exception | exception |
@@ -60,7 +60,7 @@ while any row is owed, so no row is owed on a merged tree.
 - command time limit by effect (cline): Cline's limit is the fork's own code (patch 0015): the model cannot name a limit, and probe FK1 runs the fork's binary with a command past the old limit and with a hung command at every fork build.
 - command time limit by effect (codex): Codex 0.172.0 has no command time limit to judge: row K16-X of its profile waits for a release that reads one, and until then a run on Codex says that the user's limit has no effect.
 - delivery refusal of the config file (codex): Every run sets the repository's .codex/ aside and drops what an engine wrote there (the row hidden paths); the delivery's list of engine configuration takes .codex/ in the release that makes Codex choosable.
-- provider data sharing agreement (codex): Codex serves the GPT models on Bedrock only, and the model that needs provider data sharing is no GPT model, so no Codex row may list it.
+- AWS data review agreement (codex): Codex serves the GPT models on Bedrock only, and the model that needs AWS data review is no GPT model, so no Codex row may list it.
 - AgentCore MCP gateway tools (every engine): The harness gives no AgentCore MCP gateway tool to any engine today. A gateway tool added later reaches every engine through the harness tool server of the row above.
 - semantic-engine access (every engine): The harness gives no semantic search to any engine today; the code_search tool of the harness's tool server is a ripgrep search of the work tree, the same for every engine.
 - AWS API MCP access (every engine): The harness gives no AWS API MCP to any engine today; an engine reaches AWS with the session credentials of the credentials row, through its own tools.

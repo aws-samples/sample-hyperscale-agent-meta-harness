@@ -13,7 +13,7 @@ use common::*;
 
 const NPM_11: &str = "npm/11.19.0 node/v24.21.0 linux x64 workspaces/false";
 const NPM_10: &str = "npm/10.9.9 node/v22.23.3 linux x64 workspaces/false";
-const PNPM: &str = "pnpm/12.6.0 npm/? node/? linux x64";
+const PNPM: &str = "pnpm/12.29.0 npm/? node/? linux x64";
 const YARN: &str = "yarn/1.22.22 npm/? node/v24.21.0 linux x64";
 
 fn packument() -> String {
@@ -208,8 +208,8 @@ async fn env_tells_npm_which_host_to_replace_and_pnpm_which_registry_to_use() {
     let r = rig(nothing(), nothing(), nothing()).await;
     let p = r.addr().port();
     let env = r.proxy.env();
-    // pnpm 12 ignores `npm_config_registry` (measured 2026-10-15 with pnpm 12.6.0: it asked registry.npmjs.org and got no answer
-    // inside the session); it reads `pnpm_config_registry`.
+    // pnpm 12 ignores `npm_config_registry` (measured 2026-12-22 with pnpm 12.29.0: with that variable alone it sent the registry it
+    // names no request); it reads `pnpm_config_registry`.
     assert_eq!(
         env.get("pnpm_config_registry").map(String::as_str),
         Some(format!("http://127.0.0.1:{p}/npm/").as_str())

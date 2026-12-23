@@ -21,7 +21,7 @@ fn i1462_the_follow_up_line_has_one_period_before_the_next_sentence() {
             assert!(!line.contains(".."), "{line}");
             if explicit {
                 assert!(
-                    line.ends_with(" A follow-up keeps the --read repositories and the compute choice of the run it continues; to start it without reading that run add --no-carry."),
+                    line.ends_with(" A follow-up keeps the --read repositories, the compute choice, the engine and the model of the run it continues; to start it without reading that run add --no-carry, --model <id|alias> and --engine <name>."),
                     "{line}"
                 );
             } else {

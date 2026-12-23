@@ -254,7 +254,7 @@ fn the_reference_table_lists_every_row_with_origin_flag_env_and_effect() {
     // Two rows, exactly.
     assert!(
         lines.contains(
-            &"| `defaultModel` | model id or alias | Claude Sonnet 5.5 | `--model` | `HAMH_MODEL` | next run |"
+            &"| `defaultModel` | model id or alias | Claude Opus 5.5 | `--model` | `HAMH_MODEL` | next run |"
         ),
         "{md}"
     );

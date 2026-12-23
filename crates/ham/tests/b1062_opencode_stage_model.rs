@@ -212,6 +212,7 @@ async fn follow_up_model(engine: Option<&str>, models: StageModels, label: &str)
         text: "now add the docs".into(),
         head: None,
         engine: engine.map(str::to_string),
+        model: None,
         stage_models: models,
         start_inputs: None,
     };

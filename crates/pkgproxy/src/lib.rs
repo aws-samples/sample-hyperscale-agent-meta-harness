@@ -213,8 +213,8 @@ impl Handle {
             // with the registry above, so the `resolved` URLs it writes into package-lock.json name the public host and not this
             // session's port. The default is already `npmjs`; naming it keeps an `.npmrc` or user setting from changing it.
             ("npm_config_replace_registry_host", "npmjs".to_string()),
-            // pnpm 12 ignores `npm_config_registry` (measured with 12.6.0: it asked registry.npmjs.org, which the session cannot
-            // reach) and reads its own variable. It follows the loopback tarball links literally and writes no URL into its lockfile.
+            // pnpm 12 ignores `npm_config_registry` (measured with 12.29.0: with that variable alone it sent the registry it names no
+            // request) and reads its own variable. It follows the loopback tarball links literally and writes no URL into its lockfile.
             ("pnpm_config_registry", format!("http://127.0.0.1:{p}/npm/")),
             ("npm_config_update_notifier", "false".to_string()),
             ("npm_config_audit", "false".to_string()),

@@ -1,6 +1,6 @@
 //! The rows of GPT-6.2 Sol and GPT-6.2 Astra: `engine/catalog/models.json` lists both models for Cline and for OpenCode, each row on a
 //! committed live record of its engine. `sol` and `astra` are the names of the two new models; GPT-6.1 Sol and GPT-6 Astra keep their rows, their
-//! records and their full ids and answer to `sol-6.1` and `astra-6`. A row has one name. The default model stays Claude Sonnet 5.5.
+//! records and their full ids and answer to `sol-6.1` and `astra-6`. A row has one name. The default model is Claude Opus 5.5 (issue 1490).
 #![allow(clippy::unwrap_used)]
 
 use ham_core::models::{
@@ -89,20 +89,17 @@ fn b862_sol_and_astra_name_the_6_2_models_and_the_pinned_names_the_old_ones() {
             );
         }
     }
-    // The default model does not move.
-    assert_eq!(DEFAULT_MODEL_ID, SONNET);
+    // The default model is neither of them (Claude Opus 5.5 since issue 1490).
+    assert_eq!(DEFAULT_MODEL_ID, OPUS);
     for list in [cline(), opencode()] {
         let d = list.default_model().unwrap();
-        assert_eq!(
-            (d.id.as_str(), d.name.as_str()),
-            (SONNET, "Claude Sonnet 5.5")
-        );
+        assert_eq!((d.id.as_str(), d.name.as_str()), (OPUS, "Claude Opus 5.5"));
         assert_eq!(list.models().iter().filter(|m| m.default).count(), 1);
     }
     let r = resolve(cline(), None, &ModelPrefs::default()).unwrap();
     assert_eq!(
         (r.model.id.as_str(), r.source),
-        (SONNET, ModelSource::BuiltIn)
+        (OPUS, ModelSource::BuiltIn)
     );
 }
 
@@ -410,5 +407,5 @@ fn b862_the_list_a_stage_sends_carries_one_name_a_row_and_no_new_member() {
         assert_eq!(name_of(id, None), name);
         assert_eq!(name_of(id, Some("opencode")), name);
     }
-    assert_eq!(v["default"], SONNET);
+    assert_eq!(v["default"], OPUS);
 }

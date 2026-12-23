@@ -1,4 +1,4 @@
-//! Provider data sharing with several backends: the AWS account whose Bedrock data retention mode ham reads, names and switches is the
+//! AWS data review with several backends: the AWS account whose Bedrock data retention mode ham reads, names and switches is the
 //! account of the backend the run starts on, on every route that starts a run. A follow-up, a resume and a retry start on the backend that holds
 //! the run they continue; a new run starts on the backend it is aimed at, else on `default_backend`. With several backends and none chosen
 //! nothing is read and nothing is switched.
@@ -260,6 +260,7 @@ fn follow_up() -> Job {
         text: "now the docs".into(),
         head: None,
         engine: None,
+        model: None,
         stage_models: Default::default(),
         start_inputs: None,
     }
@@ -294,7 +295,7 @@ fn bedrock_calls(calls: &[String], alias: &str) -> Vec<String> {
         .collect()
 }
 
-/// The mode of `alias`'s account was read, switched to `provider_data_share` and the run started there; no other backend's account was read or
+/// The mode of `alias`'s account was read, switched to `aws_review` and the run started there; no other backend's account was read or
 /// switched, and no run started anywhere else.
 fn only_this_account(calls: &[String], this: (&str, &str, &str), other: &str, start: &str) {
     let (alias, account, region) = this;
@@ -307,7 +308,7 @@ fn only_this_account(calls: &[String], this: (&str, &str, &str), other: &str, st
     );
     assert!(
         calls.contains(&format!(
-            "{alias} PUT bedrock /data-retention provider_data_share (account {account} {region})"
+            "{alias} PUT bedrock /data-retention aws_review (account {account} {region})"
         )),
         "the mode of the run's own account is switched: {calls:#?}"
     );
@@ -530,7 +531,7 @@ async fn fix515_the_question_names_the_account_of_the_backend_the_run_would_star
     println!("FIX515 QUESTION: {}", ask.question);
     names_only(&ask.question, LAB, WORK);
     assert!(
-        ask.question.contains("from inherit to provider_data_share"),
+        ask.question.contains("from inherit to aws_review"),
         "{}",
         ask.question
     );
@@ -551,7 +552,7 @@ async fn fix515_with_several_backends_a_read_or_a_switch_that_names_no_backend_r
     let log = Log::default();
     let set = backends(&[WORK, LAB], Some("work"), "lab", &log).await;
     let read = set.data_retention(None).await;
-    let put = set.put_data_retention(None, "provider_data_share").await;
+    let put = set.put_data_retention(None, "aws_review").await;
     for (what, answer) in [("read", read), ("switch", put)] {
         let Some(Err(e)) = answer else {
             panic!("the {what} that names no backend is refused")
@@ -564,7 +565,7 @@ async fn fix515_with_several_backends_a_read_or_a_switch_that_names_no_backend_r
     let read = set.data_retention(Some("lab")).await.unwrap().unwrap();
     assert_eq!(read.region, LAB.2);
     let put = set
-        .put_data_retention(Some("lab"), "provider_data_share")
+        .put_data_retention(Some("lab"), "aws_review")
         .await
         .unwrap()
         .unwrap();
@@ -574,7 +575,7 @@ async fn fix515_with_several_backends_a_read_or_a_switch_that_names_no_backend_r
         vec![
             "lab GET bedrock /data-retention".to_string(),
             format!(
-                "lab PUT bedrock /data-retention provider_data_share (account {} {})",
+                "lab PUT bedrock /data-retention aws_review (account {} {})",
                 LAB.1, LAB.2
             ),
         ]
@@ -606,7 +607,7 @@ async fn fix515_with_one_backend_the_read_and_the_switch_go_to_it() {
     assert!(note.contains(LAB.1) && note.contains(LAB.2), "{note}");
     assert!(
         calls.contains(&format!(
-            "lab PUT bedrock /data-retention provider_data_share (account {} {})",
+            "lab PUT bedrock /data-retention aws_review (account {} {})",
             LAB.1, LAB.2
         )),
         "{calls:#?}"
@@ -640,7 +641,7 @@ fn told(done: &Done) -> String {
     text
 }
 
-/// `R` on the Runs screen with `run.provider_sharing` on: the stored request of the run on `lab` needs provider data sharing, so the mode of
+/// `R` on the Runs screen with `run.provider_sharing` on: the stored request of the run on `lab` needs AWS data review, so the mode of
 /// `lab`'s account is switched before the service is asked to start the follow-up, and the answer carries the line.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fix515_a_resume_switches_the_account_of_the_runs_backend_when_the_setting_is_on() {
@@ -695,7 +696,7 @@ async fn fix515_a_resume_with_the_setting_off_stops_before_the_run_with_one_plai
         LAB.2,
         "inherit",
         "ham config set run.provider_sharing on",
-        "aws bedrock put-account-data-retention --region us-west-2 --mode provider_data_share",
+        "aws bedrock put-account-data-retention --region us-west-2 --mode aws_review",
         "No run was started",
     ] {
         assert!(text.contains(want), "{want:?} missing: {text}");
@@ -949,8 +950,7 @@ async fn fix515_a_backend_that_the_config_does_not_name_is_refused_before_any_ca
     let set = backends(&[WORK, LAB], Some("work"), "lab", &log).await;
     for answer in [
         set.data_retention(Some("nope")).await,
-        set.put_data_retention(Some("nope"), "provider_data_share")
-            .await,
+        set.put_data_retention(Some("nope"), "aws_review").await,
     ] {
         let Some(Err(e)) = answer else {
             panic!("a backend that is not there is refused")

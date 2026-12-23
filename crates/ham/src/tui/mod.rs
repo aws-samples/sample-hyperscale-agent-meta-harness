@@ -642,7 +642,7 @@ fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// [`submit_msg_with_env`] as a result: the start's answer, or the words the composer shows (the question of provider data sharing is shown as the
+/// [`submit_msg_with_env`] as a result: the start's answer, or the words the composer shows (the question of AWS data review is shown as the
 /// refusal it replaces). The composer's start as a test drives it against a config file of its own (`tests/report_call_sites.rs`).
 pub async fn submit_direct_with_env<P: ControlPlane>(
     api: &Api<P>,
@@ -664,7 +664,7 @@ pub async fn submit_direct_with_env<P: ControlPlane>(
 
 /// `POST /v1/direct/runs` for the composer, with the environment given (the config directory, the home, the input wait): the user's rules from disk
 /// (the environment's HOME or XDG_CONFIG_HOME, or the paths `args` names), the request with the model `args` carries, one signed call. A model that
-/// needs provider data sharing while the run has not agreed (the setting off, no `--provider-sharing` in the Options box) gives the question of the
+/// needs AWS data review while the run has not agreed (the setting off, no `--provider-sharing` in the Options box) gives the question of the
 /// composer instead; a run that agreed has the account's mode checked and, if needed, switched first ([`crate::sharing::preflight`]), and the
 /// line that says so comes back with the start. The account is the one of the backend the run starts on, and the start is sent to that backend.
 pub async fn submit_msg_with_env<P: ControlPlane>(
@@ -677,7 +677,7 @@ pub async fn submit_msg_with_env<P: ControlPlane>(
     submit(api, args, nonce, backend, None, env).await
 }
 
-/// [`submit_msg_with_env`] for the answer `y` to the question of provider data sharing: `args` carry the agreement for this run and `shown` is
+/// [`submit_msg_with_env`] for the answer `y` to the question of AWS data review: `args` carry the agreement for this run and `shown` is
 /// what the question showed. The account is read again first; when it is no longer in the state the person saw, nothing is switched or started
 /// and the answer is the question for the state it is in now ([`crate::sharing::preflight_agreed`]).
 pub async fn submit_agreed_with_env<P: ControlPlane>(
@@ -760,7 +760,7 @@ async fn submit<P: ControlPlane>(
         };
     let cleared = match shown {
         None => {
-            match crate::sharing::preflight(api, &request, crate::sharing::agreement_of(&resolved))
+            match crate::sharing::preflight(api, &request, &resolved, ham_core::sharing::BY_OPTION)
                 .await
             {
                 Ok(c) => c,

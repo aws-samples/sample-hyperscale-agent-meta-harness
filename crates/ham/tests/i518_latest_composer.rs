@@ -12,7 +12,9 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use ham::tui::{App, Effect, Screen};
 
 const GLM: &str = "us.zai.glm-5.3";
-const OPUS: &str = "us.anthropic.claude-opus-5-5";
+/// The default row of the list, and the model `HAMH_MODEL` names in these tests: another one.
+const OWN: &str = ham_core::models::DEFAULT_MODEL_ID;
+const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
 
 /// The run screen in typing mode, with the stage's default model `stage` when given.
 fn app_on(stage: Option<&str>) -> (App, Clock) {
@@ -43,7 +45,7 @@ fn submitted(app: &mut App, clock: &mut Clock) -> Option<String> {
 #[test]
 fn i518_the_form_takes_model_latest_as_no_model_and_keeps_its_own_pick() {
     for stage in [None, Some(GLM)] {
-        let want = stage.unwrap_or(MODEL);
+        let want = stage.unwrap_or(OWN);
         // The form a line without --model opens: the reference.
         let (mut plain, mut clock) = app_on(stage);
         let plain_text = open_form(&mut plain, &mut clock, "ham \"build x\" --s3-only --direct");
@@ -104,14 +106,14 @@ fn app_with_env(env: &str, stage: Option<&str>) -> (App, Clock) {
 #[test]
 fn i518_a_typed_model_latest_beats_hamh_model_as_the_shell_does() {
     for stage in [None, Some(GLM)] {
-        let want = stage.unwrap_or(MODEL);
-        let (mut app, mut clock) = app_with_env("opus", stage);
+        let want = stage.unwrap_or(OWN);
+        let (mut app, mut clock) = app_with_env("sonnet", stage);
         let line = "ham \"build x\" --s3-only --direct --model latest";
         let text = open_form(&mut app, &mut clock, line);
         assert_eq!(
             app.chosen_model(),
             Some(want),
-            "{stage:?}: the typed latest is the stage or list default, not HAMH_MODEL's {OPUS}:\n{text}"
+            "{stage:?}: the typed latest is the stage or list default, not HAMH_MODEL's {SONNET}:\n{text}"
         );
         assert!(!text.contains("--model"), "no notice: {text}");
         assert_eq!(submitted(&mut app, &mut clock).as_deref(), Some(want));
@@ -123,7 +125,7 @@ fn i518_a_typed_model_latest_beats_hamh_model_as_the_shell_does() {
 /// pick on the screen is not sent without a word.
 #[test]
 fn i518_a_typed_latest_that_resolves_to_no_model_is_named_on_the_form() {
-    let (mut app, mut clock) = app_with_env("opus", Some("us.example.no-such-model"));
+    let (mut app, mut clock) = app_with_env("sonnet", Some("us.example.no-such-model"));
     let text = open_form(
         &mut app,
         &mut clock,
@@ -141,9 +143,9 @@ fn i518_the_form_still_picks_a_named_model_and_names_an_unknown_one() {
     let text = open_form(
         &mut app,
         &mut clock,
-        "ham \"build x\" --s3-only --direct --model opus",
+        "ham \"build x\" --s3-only --direct --model sonnet",
     );
-    assert_eq!(app.chosen_model(), Some(OPUS));
+    assert_eq!(app.chosen_model(), Some(SONNET));
     assert!(text.contains("chosen here"), "{text}");
     let (mut app, mut clock) = app_on(None);
     let text = open_form(
@@ -152,5 +154,5 @@ fn i518_the_form_still_picks_a_named_model_and_names_an_unknown_one() {
         "ham \"build x\" --s3-only --direct --model nosuchmodel",
     );
     assert!(text.contains("--model nosuchmodel"), "{text}");
-    assert_eq!(app.chosen_model(), Some(MODEL));
+    assert_eq!(app.chosen_model(), Some(OWN));
 }

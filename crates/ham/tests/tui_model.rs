@@ -1,7 +1,6 @@
-//! The model in the New-run composer of a direct run.
-//! A direct composer (`App::new_direct`) shows the model the run will use
+//! The model in the New-run composer of a direct run (issue 1490: Claude Opus 5.5 by default). A direct composer (`App::new_direct`) shows the model the run will use
 //! in its title and lists the supported models from the compiled-in `models.json` (no network): it opens on the user's default
-//! (`HAMH_MODEL`, then the config file's `default_model`, else Claude Sonnet 5.5), the user picks another with the arrow keys, and
+//! (`HAMH_MODEL`, then the config file's `default_model`, else Claude Opus 5.5), the user picks another with the arrow keys, and
 //! the pick lasts for that run only. `d` on the model field saves the pick as the default (`Effect::SaveDefaultModel`), and
 //! nothing else writes the config file. Submit sends `POST /v1/direct/runs` with the pick. Screens are pinned by insta
 //! snapshots at 80x24, 120x40 and 200x60.
@@ -121,13 +120,13 @@ fn line_with(text: &str, needle: &str) -> String {
 // ---- the model shown and the list ------------------------------------------------------------------------------------
 
 #[test]
-fn the_direct_composer_opens_on_claude_sonnet_5_5_and_lists_the_supported_models() {
+fn the_direct_composer_opens_on_claude_opus_5_5_and_lists_the_supported_models() {
     let app = composer(ModelPrefs::default());
-    assert_eq!(app.chosen_model(), Some(SONNET));
+    assert_eq!(app.chosen_model(), Some(OPUS));
     let text = screen_text(&app, 120, 40);
     let title = text.lines().next().unwrap();
     assert!(
-        title.contains("New run") && title.contains("Claude Sonnet 5.5"),
+        title.contains("New run") && title.contains("Claude Opus 5.5"),
         "{text}"
     );
     assert!(
@@ -142,10 +141,10 @@ fn the_direct_composer_opens_on_claude_sonnet_5_5_and_lists_the_supported_models
         "{text}"
     );
     assert!(
-        line_with(&text, SONNET).contains("(•)"),
+        line_with(&text, OPUS).contains("(•)"),
         "the chosen row is marked: {text}"
     );
-    for other in [OPUS, SOL, ASTRA] {
+    for other in [SONNET, SOL, ASTRA] {
         assert!(line_with(&text, other).contains("( )"), "{other}: {text}");
     }
     // The composer lists the compiled-in models: opening it loads nothing.
@@ -158,8 +157,12 @@ fn it_opens_on_the_users_default_in_the_order_variable_then_config_then_built_in
     for (p, want, label) in [
         (prefs(None, Some("sol-6.1")), SOL, "config default_model"),
         (prefs(Some("astra-6"), Some("sol-6.1")), ASTRA, "HAMH_MODEL"),
-        (prefs(Some(""), Some(OPUS)), OPUS, "config default_model"),
-        (prefs(Some("  "), None), SONNET, "built-in default"),
+        (
+            prefs(Some(""), Some(SONNET)),
+            SONNET,
+            "config default_model",
+        ),
+        (prefs(Some("  "), None), OPUS, "built-in default"),
     ] {
         let app = composer(p.clone());
         assert_eq!(app.chosen_model(), Some(want), "{p:?}");
@@ -172,13 +175,13 @@ fn it_opens_on_the_users_default_in_the_order_variable_then_config_then_built_in
 }
 
 #[test]
-fn a_wrong_variable_or_config_value_still_opens_the_composer_on_sonnet_and_says_so() {
+fn a_wrong_variable_or_config_value_still_opens_the_composer_on_opus_and_says_so() {
     for (p, source) in [
         (prefs(Some("gpt-9"), None), "HAMH_MODEL"),
         (prefs(None, Some("zai.glm-5")), "config default_model"),
     ] {
         let app = composer(p.clone());
-        assert_eq!(app.chosen_model(), Some(SONNET), "{p:?}");
+        assert_eq!(app.chosen_model(), Some(OPUS), "{p:?}");
         let text = screen_text(&app, 120, 40);
         assert!(
             text.contains(source) && text.contains("not a supported model"),
@@ -194,7 +197,7 @@ fn a_wrong_variable_or_config_value_still_opens_the_composer_on_sonnet_and_says_
 
 #[test]
 fn a_fallback_must_be_confirmed_before_it_is_sent() {
-    // The variable names nothing; the composer is on Sonnet with a note. A user who missed the note must not send Sonnet by accident.
+    // The variable names nothing; the composer is on Opus with a note. A user who missed the note must not send Opus by accident.
     let mut app = composer(prefs(Some("opsu"), None));
     type_text(&mut app, "Fix it");
     let effects = submit(&mut app);
@@ -209,14 +212,14 @@ fn a_fallback_must_be_confirmed_before_it_is_sent() {
     focus_model(&mut app);
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     let (args, _) = only_direct(submit(&mut app));
-    assert_eq!(args.model.as_deref(), Some(SONNET));
+    assert_eq!(args.model.as_deref(), Some(OPUS));
     // Choosing another model confirms too.
     let mut app = composer(prefs(None, Some("zai.glm-5")));
     type_text(&mut app, "Fix it");
     focus_model(&mut app);
-    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Down);
     let (args, _) = only_direct(submit(&mut app));
-    assert_eq!(args.model.as_deref(), Some(OPUS));
+    assert_eq!(args.model.as_deref(), Some(SONNET));
     // A good default never asks.
     let mut app = composer(prefs(None, Some("sol-6.1")));
     type_text(&mut app, "Fix it");
@@ -250,7 +253,7 @@ fn the_arrow_keys_pick_a_model_and_the_title_follows() {
         .filter(|m| m.selectable())
         .map(|m| m.id.clone())
         .collect();
-    let at = order.iter().position(|m| m == SONNET).unwrap();
+    let at = order.iter().position(|m| m == OPUS).unwrap();
     // Down moves to the next selectable model in list order, Up back; the ends hold.
     press(&mut app, KeyCode::Home);
     assert_eq!(app.chosen_model(), Some(order[0].as_str()));
@@ -270,7 +273,7 @@ fn the_arrow_keys_pick_a_model_and_the_title_follows() {
     for _ in 0..at {
         press(&mut app, KeyCode::Down);
     }
-    assert_eq!(app.chosen_model(), Some(SONNET));
+    assert_eq!(app.chosen_model(), Some(OPUS));
     press(&mut app, KeyCode::Down);
     let next = app.chosen_model().unwrap().to_string();
     assert_eq!(next, order[at + 1]);
@@ -336,11 +339,11 @@ fn a_pick_lasts_for_that_composer_only_and_nothing_is_saved_by_picking() {
         assert!(effects.is_empty(), "picking is not saving: {effects:?}");
     }
     press(&mut app, KeyCode::End);
-    assert_ne!(app.chosen_model(), Some(SONNET));
+    assert_ne!(app.chosen_model(), Some(OPUS));
     // Esc and a new composer: back to the default.
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.chosen_model(), Some(SONNET));
+    assert_eq!(app.chosen_model(), Some(OPUS));
 }
 
 // ---- submit -----------------------------------------------------------------------------------------------------------
@@ -364,7 +367,7 @@ fn submit_sends_the_model_on_the_screen_with_the_prompt_unchanged() {
     let (args, _) = only_direct(submit(&mut app));
     assert_eq!(
         args.model.as_deref(),
-        Some(SONNET),
+        Some(OPUS),
         "the shown model travels as an explicit choice"
     );
     assert_eq!(args.prompt, "Add a percent_change(a, b) function");
@@ -412,7 +415,7 @@ fn d_on_the_model_field_asks_to_save_the_pick_and_the_answer_updates_the_default
     // On the prompt field `d` is a letter.
     type_text(&mut app, "d");
     focus_model(&mut app);
-    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Down);
     let picked = app.chosen_model().unwrap().to_string();
     let effects = press(&mut app, KeyCode::Char('d'));
     assert_eq!(
@@ -470,7 +473,7 @@ fn a_failed_save_says_so_and_changes_no_default() {
     );
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.chosen_model(), Some(SONNET));
+    assert_eq!(app.chosen_model(), Some(OPUS));
 }
 
 // ---- a short terminal keeps every model on the screen ------------------------------------------------------------------
@@ -506,7 +509,7 @@ fn all_five_model_rows_stay_on_an_80x24_screen_when_the_message_wraps_to_two_lin
 fn the_picked_fifth_model_and_the_saved_note_fit_together_on_an_80x24_screen() {
     let mut app = composer(ModelPrefs::default());
     focus_model(&mut app);
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(&mut app, KeyCode::Down); // sonnet, sol-6.1, astra-6, glm
     }
     let picked = app.chosen_model().unwrap().to_string();
@@ -630,7 +633,7 @@ fn snapshots_of_the_direct_composer() {
     snapshot_sizes(&app, "dm_composer_default");
 
     focus_model(&mut app);
-    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Down);
     snapshot_sizes(&app, "dm_composer_picked");
 
     press(&mut app, KeyCode::Char('d'));
@@ -649,7 +652,7 @@ fn snapshots_of_the_direct_composer() {
     // GLM 5.3 squeezed off an 80x24 screen whenever the message wrapped.
     let mut app = composer(ModelPrefs::default());
     focus_model(&mut app);
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(&mut app, KeyCode::Down);
     }
     press(&mut app, KeyCode::Char('d'));
@@ -661,7 +664,7 @@ fn snapshots_of_the_direct_composer() {
 // Issue 1065: the stage's own default model, read when the TUI starts, is the composer's model when nothing the user set chooses one, and its row says so.
 #[test]
 fn i1065_the_composer_opens_on_the_stages_default_model() {
-    const STAGE_MODEL: &str = "us.anthropic.claude-opus-5-5";
+    const STAGE_MODEL: &str = "us.zai.glm-5.3";
     let mut app = App::new_direct(
         "nonce-1".into(),
         Some("cc:hamh-e2e-python-calc".into()),
@@ -685,10 +688,7 @@ fn i1065_the_composer_opens_on_the_stages_default_model() {
     );
     app.set_stage_model(Some(STAGE_MODEL.into()));
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(
-        app.chosen_model(),
-        Some(builtin().default_model().unwrap().id.as_str())
-    );
+    assert_eq!(app.chosen_model(), Some(SONNET));
     // A composer that is open already moves to the stage's model while its model is still the default one.
     let mut app = composer(ModelPrefs::default());
     app.set_stage_model(Some(STAGE_MODEL.into()));
@@ -700,14 +700,14 @@ fn i1065_the_composer_opens_on_the_stages_default_model() {
 #[test]
 fn i1065_m2_the_composers_default_model_follows_the_engine_box() {
     const GLM: &str = "us.zai.glm-5.3";
-    let sonnet = builtin().default_model().unwrap().id.clone();
+    let own = builtin().default_model().unwrap().id.clone();
     let mut app = App::new_direct("nonce-1".into(), None, settings(ModelPrefs::default()));
     app.set_default_engine(Some("opencode"));
     app.set_stage_model(Some(GLM.into()));
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(
         app.chosen_model(),
-        Some(sonnet.as_str()),
+        Some(own.as_str()),
         "default_engine = opencode"
     );
     let mut app = App::new_direct("nonce-1".into(), None, settings(ModelPrefs::default()));
@@ -718,14 +718,11 @@ fn i1065_m2_the_composers_default_model_follows_the_engine_box() {
     press(&mut app, KeyCode::Down);
     assert_eq!(
         app.chosen_model(),
-        Some(sonnet.as_str()),
+        Some(own.as_str()),
         "the box moved to OpenCode"
     );
     let text = screen_text(&app, 120, 40);
-    assert!(
-        !line_with(&text, &sonnet).contains("stage default"),
-        "{text}"
-    );
+    assert!(!line_with(&text, &own).contains("stage default"), "{text}");
     assert!(!line_with(&text, GLM).contains("stage default"), "{text}");
     press(&mut app, KeyCode::Down);
     assert_eq!(

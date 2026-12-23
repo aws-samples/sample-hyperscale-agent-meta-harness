@@ -232,7 +232,7 @@ async fn the_card_the_last_status_line_and_the_json_name_the_model() {
     let run = new_run(&fake, "direct model").await;
     fake.mem.complete_direct_run_on(
         &run,
-        ham_core::models::DEFAULT_MODEL_ID,
+        "global.anthropic.claude-sonnet-5-5",
         DirectOutcome::ReportedDone,
         None,
     );
@@ -266,7 +266,7 @@ async fn the_card_the_last_status_line_and_the_json_name_the_model() {
     let run2 = new_run(&fake, "direct model json").await;
     fake.mem.complete_direct_run_on(
         &run2,
-        ham_core::models::DEFAULT_MODEL_ID,
+        "global.anthropic.claude-sonnet-5-5",
         DirectOutcome::ReportedDone,
         None,
     );
@@ -296,7 +296,7 @@ const USAGE: harness_protocol::common::Usage = harness_protocol::common::Usage {
     cache_write_input_tokens: 0,
 };
 
-/// Client polish 2: the stage prices the usage the run's turn recorded into `cost` (the price table's row of the default model, global Claude Sonnet 5.5:
+/// Client polish 2: the stage prices the usage the run's turn recorded into `cost` (the price table's row of [`PRICED_MODEL`], global Claude Sonnet 5.5:
 /// 100,000 input at 2.00, 100,000 output at 10.00 and 1,000,000 cache reads at 0.20 per million is 1.40 USD). The goal counter is 0 for a direct run, so
 /// the card's tokens are the sum of the usage, not that counter.
 #[tokio::test]

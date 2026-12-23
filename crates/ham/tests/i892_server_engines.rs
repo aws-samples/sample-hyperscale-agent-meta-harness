@@ -123,7 +123,8 @@ async fn i892_the_next_run_is_marked_on_one_row_of_the_runs_engine() {
             "one row carries the mark of the next run:\n{text}"
         );
         assert!(
-            marked[0][2..].starts_with(engine) && marked[0].contains(SONNET),
+            marked[0][2..].starts_with(engine)
+                && marked[0].contains(ham_core::models::DEFAULT_MODEL_ID),
             "the mark is on the {engine} row of the next run's model:\n{text}"
         );
         assert_eq!(text.matches("next run (").count(), 1, "{text}");

@@ -88,6 +88,11 @@ fn at_options() -> App {
         None,
         DirectSettings {
             no_rules: true,
+            // The option names Claude Sonnet 5.5 in these tests, whatever the default model is.
+            prefs: ham_core::models::ModelPrefs {
+                env: None,
+                config: Some("sonnet".into()),
+            },
             ..DirectSettings::default()
         },
     );
@@ -318,7 +323,13 @@ fn i16c_a_start_line_typed_in_the_message_box_keeps_the_option_in_the_form_and_t
     let mut app = crate::formfx::on_form(App::new_direct(
         "i16c".into(),
         None,
-        DirectSettings::default(),
+        DirectSettings {
+            prefs: ham_core::models::ModelPrefs {
+                env: None,
+                config: Some("sonnet".into()),
+            },
+            ..DirectSettings::default()
+        },
     ));
     app.open_run("01K6A0000000000000000000R1");
     let base = std::time::Instant::now();
@@ -372,7 +383,7 @@ async fn i16c_the_command_line_refuses_above_the_window_another_model_and_openco
         let h = home(&fake, "i16c-cli-refused");
         let mut words = vec![PROMPT, "--s3-only", "--direct", "--no-rules"];
         words.extend(extra.iter().copied());
-        let o = ham_env(&h, &words, &[]).await;
+        let o = ham_env(&h, &words, &[("HAMH_MODEL", "sonnet")]).await;
         let err = text(&o.stderr);
         assert_eq!(o.status.code(), Some(1), "{extra:?}: {err}");
         assert!(err.contains(want), "{extra:?}: {err}");

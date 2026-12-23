@@ -9,7 +9,8 @@ use ham_core::command::{Command, DirectArgs, parse};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
-const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
+/// The default model, which the form opens on.
+const OPUS: &str = "us.anthropic.claude-opus-5-5";
 
 fn press(app: &mut App, c: KeyCode) -> Vec<Effect> {
     app.handle_key(KeyEvent::new(c, KeyModifiers::NONE))
@@ -67,7 +68,7 @@ fn from_argv(options: &[&str]) -> DirectArgs {
         .map(ToString::to_string)
         .collect();
     argv.extend(options.iter().map(ToString::to_string));
-    argv.extend(["--direct", "--model", SONNET].map(ToString::to_string));
+    argv.extend(["--direct", "--model", OPUS].map(ToString::to_string));
     match parse(&argv).unwrap().command {
         Command::StartDirect(args) => args,
         other => panic!("not a start: {other:?}"),

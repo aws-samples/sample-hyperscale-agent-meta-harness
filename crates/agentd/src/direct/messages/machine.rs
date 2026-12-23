@@ -160,6 +160,24 @@ impl Queue {
         self.items.iter().any(|n| n.mode == Mode::Now)
     }
 
+    /// Issue 1493: the queued `now` messages (a demoted one is `next` by now) in the order they go out, without taking them. The review of
+    /// issue 1493: the job of an opened prompt takes the first of them that may interrupt, not only the first.
+    pub fn nows(&self) -> Vec<&Notice> {
+        let mut v: Vec<&Notice> = self.items.iter().filter(|n| n.mode == Mode::Now).collect();
+        v.sort_by_key(|n| self.rank(n));
+        v
+    }
+
+    /// The review of issue 1493: a message another path claimed (the claim without an id before the first prompt, or the take-over of a
+    /// claim whose answer was lost) leaves the queue and is remembered as taken, so a hand-out that names it later, read before that claim,
+    /// is processed as a repeat and never queued again. `true` when it was queued.
+    pub fn adopt(&mut self, id: &str) -> bool {
+        if self.seen.len() < SEEN_LIMIT {
+            self.seen.insert(id.to_string());
+        }
+        self.remove(id)
+    }
+
     pub fn has_next_mode(&self) -> bool {
         self.items.iter().any(|n| n.mode == Mode::Next)
     }

@@ -115,20 +115,22 @@ fn started_from_the_composer(opus: bool) -> App {
     for c in "Add a percent_change function".chars() {
         app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
-    if opus {
+    // The composer opens on the default model (Claude Opus 5.5); the other runs of these tests are on Claude Sonnet 5.5.
+    let want = if opus { OPUS } else { SONNET };
+    if app.chosen_model() != Some(want) {
         for _ in 0..5 {
             app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         }
         for _ in 0..10 {
-            if app.chosen_model() == Some(OPUS) {
+            if app.chosen_model() == Some(want) {
                 break;
             }
-            app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         }
         assert_eq!(
             app.chosen_model(),
-            Some(OPUS),
-            "the Model field offers Opus"
+            Some(want),
+            "the Model field offers {want}"
         );
         for _ in 0..5 {
             app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
@@ -160,7 +162,6 @@ fn a_run_started_from_the_composer_names_the_model_that_was_asked_for_before_any
         text.contains("Model  Claude Sonnet 5.5"),
         "the status card too: {text}"
     );
-    let _ = SONNET;
 }
 
 #[test]

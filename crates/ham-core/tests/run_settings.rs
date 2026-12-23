@@ -20,8 +20,8 @@ const ASTRA: &str = "us.openai.gpt-6-astra";
 const PROMPT: &str = "Add a percent_change(a, b) function";
 
 /// The requests v4.02 built for these inputs, captured from `main` (35a904e91) before the resolver existed, one rule file in each.
-const GOLDEN_CLI: &str = r#"{"prompt":"Add a percent_change(a, b) function","target":{"mode":"s3-only"},"model":"global.anthropic.claude-sonnet-5-5","rules":[{"path":"00-my-rules.md","sha256":"1992241e1e7086648352a7c734cc204df6a94d845599ad770d245c214a95d3f6","content":"Write the test first.\n"}]}"#;
-const GOLDEN_TUI: &str = r#"{"prompt":"Add a percent_change(a, b) function","target":{"mode":"s3-only"},"model":"global.anthropic.claude-sonnet-5-5","rules":[{"path":"00-my-rules.md","sha256":"1992241e1e7086648352a7c734cc204df6a94d845599ad770d245c214a95d3f6","content":"Write the test first.\n"}],"inputWaitS":1800}"#;
+const GOLDEN_CLI: &str = r#"{"prompt":"Add a percent_change(a, b) function","target":{"mode":"s3-only"},"model":"us.anthropic.claude-opus-5-5","rules":[{"path":"00-my-rules.md","sha256":"1992241e1e7086648352a7c734cc204df6a94d845599ad770d245c214a95d3f6","content":"Write the test first.\n"}]}"#;
+const GOLDEN_TUI: &str = r#"{"prompt":"Add a percent_change(a, b) function","target":{"mode":"s3-only"},"model":"us.anthropic.claude-opus-5-5","rules":[{"path":"00-my-rules.md","sha256":"1992241e1e7086648352a7c734cc204df6a94d845599ad770d245c214a95d3f6","content":"Write the test first.\n"}],"inputWaitS":1800}"#;
 const GOLDEN_FLAGS: &str = r#"{"prompt":"Add a percent_change(a, b) function","target":{"mode":"repo","repo":"cc:my-service"},"baseRef":"main","model":"us.anthropic.claude-opus-5-5","rules":[{"path":"00-my-rules.md","sha256":"1992241e1e7086648352a7c734cc204df6a94d845599ad770d245c214a95d3f6","content":"Write the test first.\n"}],"inputWaitS":420,"research":{"enabled":true},"reportTests":false,"goal":{"enabled":false},"thirdParty":"allow"}"#;
 const GOLDEN_LAYERS: &str = r#"{"prompt":"Add a percent_change(a, b) function","target":{"mode":"s3-only"},"model":"us.openai.gpt-6.1-sol","rules":[{"path":"00-my-rules.md","sha256":"1992241e1e7086648352a7c734cc204df6a94d845599ad770d245c214a95d3f6","content":"Write the test first.\n"}],"inputWaitS":720,"reportTests":false}"#;
 
@@ -75,7 +75,7 @@ fn with_run(table: RunTable) -> Config {
 
 #[test]
 fn precedence_flag_over_env_over_file_over_default_for_every_key_with_a_flag_or_env() {
-    // The model: --model, HAMH_MODEL, default_model, Claude Sonnet 5.5.
+    // The model: --model, HAMH_MODEL, default_model, Claude Opus 5.5.
     let cfg = Config {
         default_model: Some(SOL.into()),
         ..Config::default()

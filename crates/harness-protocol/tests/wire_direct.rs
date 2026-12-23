@@ -234,6 +234,7 @@ fn row(id: &str, alias: Option<&str>, note: Option<&str>) -> ModelRow {
         max_output_tokens: 8192,
         selectable: true,
         default: alias == Some("one"),
+        default_with_review: false,
         note: note.map(str::to_string),
         engine: None,
         requires_provider_sharing: false,

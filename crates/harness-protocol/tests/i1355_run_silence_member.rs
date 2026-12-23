@@ -37,8 +37,8 @@ fn i1355_a_request_without_the_member_is_byte_for_byte_the_request_before() {
 #[test]
 fn i1355_the_image_row_of_1_88_0_reads_the_member_and_the_row_of_1_87_0_does_not() {
     let stored = serde_json::to_value(start(json!({"providerSilenceS": 3_600})).unwrap()).unwrap();
-    // 1.89.0 (issue 1365), 1.90.0 (issues 1336, 1393, 1378, 439, 616, 431, 54, 1399, 1402, 1420, 1396, 1339, 1400, 1335, 603, 763, 773, 1350, 1354, 1430 and 1413) and 1.91.0 followed it; the image of this build is the newest and reads the member too.
-    assert_eq!(this_build().protocol, "1.91.0");
+    // 1.89.0 (issue 1365), 1.90.0 (issues 1336, 1393, 1378, 439, 616, 431, 54, 1399, 1402, 1420, 1396, 1339, 1400, 1335, 603, 763, 773, 1350, 1354, 1430 and 1413), 1.91.0 and 1.92.0 (issue 1490) followed it; the image of this build is the newest and reads the member too.
+    assert_eq!(this_build().protocol, "1.92.0");
     assert!(
         unread_request(&stored, this_build()).is_empty(),
         "the image of this build reads every member: {:?}",

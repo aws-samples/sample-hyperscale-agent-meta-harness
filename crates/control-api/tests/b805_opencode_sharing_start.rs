@@ -1,4 +1,4 @@
-//! `POST /v1/direct/runs` for Claude Fable 5.2 on OpenCode. The agreement to provider data sharing is checked for the pair the request names:
+//! `POST /v1/direct/runs` for Claude Fable 5.2 on OpenCode. The agreement to AWS data review is checked for the pair the request names:
 //! without `providerSharing: true` the answer is 400 `provider-sharing-required` and nothing is written; with it the run is accepted and the stored request keeps
 //! both the engine and the agreement.
 #![allow(clippy::unwrap_used)]

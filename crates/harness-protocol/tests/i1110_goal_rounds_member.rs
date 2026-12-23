@@ -158,8 +158,8 @@ fn i1110_validate_refuses_more_rounds_than_the_limit_and_a_word_that_is_too_long
 }
 
 #[test]
-fn i1110_the_protocol_is_1_91_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.91.0");
+fn i1110_the_protocol_is_1_92_0() {
+    assert_eq!(PROTOCOL_VERSION, "1.92.0");
 }
 
 #[test]

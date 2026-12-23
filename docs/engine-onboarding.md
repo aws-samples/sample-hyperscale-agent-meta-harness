@@ -93,7 +93,7 @@ and the DOX starter in `crates/agentd/tests/i524h_codex_skills_dox.rs`. `PARITY_
 - OpenCode: every row is asserted except the same three tools; the DOX starter reaches it as the second entry of `instructions` in its inline
   configuration.
 - Codex: every row is asserted except the command time limit (Codex 0.172.0 has no place for one), the delivery's list of engine
-  configuration, provider data sharing and the same three tools.
+  configuration, AWS data review and the same three tools.
 
 ## 8. Catalog rows
 
