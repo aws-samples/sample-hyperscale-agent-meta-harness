@@ -50,6 +50,8 @@ const RETRY_MAX: Duration = Duration::from_secs(60);
 const FLASH: Duration = Duration::from_secs(2);
 /// Seconds between reads of the message list while a message is on its way.
 const LIST_EVERY: Duration = Duration::from_secs(2);
+/// Issue 1507: how much longer a list that says the run takes no messages waits before it is read again.
+const CLOSED_LIST_EVERY: Duration = Duration::from_secs(30);
 /// How long a settled message stays on the pending rows.
 const SHOW_SETTLED: Duration = Duration::from_secs(20);
 /// Pending rows the box shows.
@@ -294,6 +296,10 @@ impl App {
             .as_ref()
             .is_some_and(|p| p.admission == harness_protocol::messages::Admission::Closed)
         {
+            // Issue 1507: the run's last session makes only the test report.
+            if ham_core::session_end::makes_test_report(&v.session_list) {
+                return Plan::Unavailable(ham_core::session_end::TEST_REPORT_WORDS.into());
+            }
             return Plan::Unavailable(
                 "the run is ending and takes no more messages; its work is delivered when the run ends, and a follow-up run can start from that result then".into(),
             );
@@ -689,6 +695,16 @@ impl App {
                 return vec![];
             }
         };
+        // Issue 1507: a confirmation names the session that runs, and between two sessions there is none: the service would refuse it.
+        if self
+            .send
+            .page
+            .as_ref()
+            .is_some_and(|p| p.epoch.is_none() && p.epoch_no > 0)
+        {
+            self.say("a held message can be confirmed once the run's next session has started");
+            return vec![];
+        }
         let (epoch, now_no) = self.send.page.as_ref().map_or((String::new(), 0), |p| {
             (p.epoch.clone().unwrap_or_default(), p.epoch_no)
         });
@@ -1026,7 +1042,18 @@ impl App {
                     .iter()
                     .any(|m| m.state == MessageState::Dispatching)
             });
-        if wanted && !self.send.list_inflight && clock >= self.send.next_list {
+        // Issue 1507: a closed list is read again, at a slow pace, while the run goes on: the next session of a run opens it.
+        let reopens = self
+            .send
+            .page
+            .as_ref()
+            .is_some_and(|p| p.admission == harness_protocol::messages::Admission::Closed)
+            && clock >= self.send.next_list + CLOSED_LIST_EVERY
+            && self
+                .cached
+                .as_ref()
+                .is_some_and(|v| v.status == Some(harness_protocol::goal::GoalStatus::Active));
+        if (wanted || reopens) && !self.send.list_inflight && clock >= self.send.next_list {
             self.send.list_inflight = true;
             effects.push(Effect::Ext(Job::Messages { run_id }));
         }
@@ -1058,6 +1085,10 @@ impl App {
                     continue;
                 }
                 let status = match (m.state, m.mode) {
+                    // Issue 1507: between two sessions no turn is open that could end.
+                    (MessageState::Pending, _) if ham_core::messages::waits_for_next_session(m) => {
+                        PendingStatus::Words("sending: waits for the run's next session".into())
+                    }
                     // Issue 885: while the goal loop's follow-up rounds run no turn of the service is open: the message waits for the round.
                     (MessageState::Pending, MessageMode::Next)
                         if self

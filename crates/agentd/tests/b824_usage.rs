@@ -25,7 +25,11 @@ fn usage(input: u64, output: u64, read: u64, write: u64) -> Usage {
 }
 
 fn run(t_ms: u64, u: Usage) -> RunUsage {
-    RunUsage { t_ms, usage: u }
+    RunUsage {
+        t_ms,
+        usage: u,
+        span: None,
+    }
 }
 
 #[test]
@@ -294,9 +298,8 @@ fn b824_outside_runs_that_spent_nothing_leave_the_usage_the_run_had() {
     assert_eq!(o.total(), Some(usage(2, 3, 0, 0)));
 }
 
-/// A run is matched to a prompt by its end alone (module documentation): a round the engine began inside a prompt's window and ended after the
-/// answer is outside every window and is counted in full, though a call it finished before the answer may be in the prompt's figure as well
-/// (at most about one call; the totals are an estimate, see the user guide).
+/// A run whose beginning the log does not show is matched to a prompt by its end alone (module documentation): it ended after the answer, so it
+/// is outside every window and is counted in full. `i1290_subagent_usage.rs` holds the runs whose beginning is known.
 #[test]
 fn b824_a_run_that_began_inside_a_window_and_ended_after_it_is_counted_in_full() {
     let mut o = OutsideUsage::default();

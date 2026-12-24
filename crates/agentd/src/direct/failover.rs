@@ -582,6 +582,9 @@ pub struct Ladder {
     fresh: bool,
     /// `cur` is the preferred route again after a fallback: one submission, no resumes.
     return_trial: bool,
+    /// Issue 1493: `cur` became the preferred route while the ladder used it as a fallback: it keeps the resumes of a fallback until the
+    /// engine moves or a pass begins.
+    as_fallback: bool,
     /// The preferred route has had its return trial in this pass.
     pref_reentered: bool,
     /// Resumes the latest failure's class allowed on the route (for the "try 2 of 4" words).
@@ -721,6 +724,7 @@ impl Ladder {
             retries_used: 0,
             fresh: false,
             return_trial: false,
+            as_fallback: false,
             pref_reentered: false,
             last_allowed: 0,
             spent_lowered: false,
@@ -742,6 +746,34 @@ impl Ladder {
             chain_vendors_tried: Vec::new(),
             off_list_note: None,
         }
+    }
+
+    /// Issue 1493: this ladder, made for the prompt that goes on with the chain of `before` ([`HandedOver`]): `before` with everything it
+    /// counted, on the route the engine is on now. A message can ask for a model, which makes that route the preferred one, so the routes
+    /// take this ladder's order. The route in use keeps the resumes it had left; another one gets its own, or one try and no resume when
+    /// the pass has used it already. The person chose that move, so it counts as no switch of the ladder.
+    pub fn going_on(self, mut before: Self) -> Self {
+        let was = before.route(before.cur).id.clone();
+        let first = before.cur == 0;
+        let place = |s: &Slot| self.slots.iter().position(|o| o.route.id == s.route.id);
+        before.slots.sort_by_key(|s| place(s).unwrap_or(usize::MAX));
+        let cur = self.cur;
+        before.cur = cur;
+        if before.route(cur).id == was {
+            before.as_fallback |= !first && cur == 0;
+            return before;
+        }
+        before.retries_used = 0;
+        before.fresh = false;
+        before.awaiting_first = false;
+        before.as_fallback = false;
+        before.return_trial = before.slots[cur].visited;
+        before.slots[cur].visited = true;
+        if before.slots[cur].closed {
+            before.open_model(cur);
+        }
+        before.leave_out_after(cur);
+        before
     }
 
     /// Issue 135: the words of the routes this ladder left out for a Region-bound vendor since the last call, for the detail of the next
@@ -1008,14 +1040,15 @@ impl Ladder {
         if class == RetryClass::Unavailable || (class == RetryClass::Permanent && fresh) {
             self.slots[cur].excluded = true;
         }
+        let preferred = cur == 0 && !self.as_fallback;
         let allowed = if self.slots[cur].excluded || self.return_trial || self.hold {
             0
-        } else if cur == 0 && is_idle_timeout(err) {
+        } else if preferred && is_idle_timeout(err) {
             self.policy
                 .preferred
                 .allowed(class)
                 .min(self.policy.idle_timeout_retries)
-        } else if cur == 0 {
+        } else if preferred {
             self.policy.preferred.allowed(class)
         } else if class == RetryClass::Permanent {
             self.policy.fallback_permanent_retries
@@ -1234,6 +1267,7 @@ impl Ladder {
         self.fresh = true;
         self.awaiting_first = true;
         self.return_trial = returning;
+        self.as_fallback = false;
         // Issue 277: on a route of the chain, the routes whose pair with this model was not measured are out for the session.
         self.leave_out_after(to);
     }
@@ -1276,6 +1310,7 @@ impl Ladder {
         self.pref_reentered = false;
         self.retries_used = 0;
         self.return_trial = false;
+        self.as_fallback = false;
         if start == self.cur {
             self.fresh = false;
             None
@@ -1552,6 +1587,27 @@ impl FailoverPlan {
     }
 }
 
+/// Issue 1493: a user's message interrupted the prompt and the engine answered with a provider failure in place of `cancelled`. The loop took its
+/// ordinary step after the failure and ends where it would send its resume: the next prompt, the message's, stands in the place
+/// of that resume and goes on with this chain, so no budget is refilled.
+#[derive(Debug)]
+pub struct HandedOver {
+    pub ladder: Ladder,
+    /// The resumes sent for a stop the engine chose itself.
+    pub engine_stops: u32,
+    pub outage: Outage,
+}
+
+/// An outage in one retry chain: how long the run has waited with every route down, across passes that failed again at once, whether it
+/// has said so, and the request id of its notice while that is open (a prompt that succeeds again closes it `recovered`).
+#[derive(Debug, Default)]
+pub struct Outage {
+    pub waited: Duration,
+    pub alarmed: bool,
+    pub noticed: bool,
+    pub notice_id: Option<String>,
+}
+
 /// What the loop learned: handed to the summary.
 #[derive(Debug, Default)]
 pub struct FailoverRecord {
@@ -1582,6 +1638,9 @@ pub struct FailoverRecord {
     pub reapply: Option<String>,
     /// What the stage in progress learned; the caller starts a stage with [`FailoverRecord::begin_stage`].
     pub stage: StageFacts,
+    /// Issue 1493: the retry chain of a prompt that a module interrupted and the provider failed ([`HandedOver`]). The driver drops it
+    /// when the modules send no prompt.
+    pub handed: Option<HandedOver>,
     /// Which early warnings of the session's disks are on: one notice per crossing, for the whole run.
     pub disk: crate::direct::disk::DiskWatch,
     /// Whether the session's first reading of its disks was taken: the note about a large workspace folder is said with it,
@@ -1625,5 +1684,36 @@ impl FailoverRecord {
             probes: self.probes,
             waited_s: self.waited_s,
         }
+    }
+}
+
+#[cfg(test)]
+mod going_on {
+    use super::*;
+
+    /// The bounds of the whole chain go on when a message asks for another model: the hold on switches, the count of prompts that achieved
+    /// nothing and a route the provider refused.
+    #[test]
+    fn i1493_the_bounds_of_the_chain_go_on_on_another_model() {
+        let routes: Vec<Route> = ["anthropic.a", "anthropic.b", "anthropic.c"]
+            .iter()
+            .map(|id| Route {
+                id: (*id).to_string(),
+                region: "us-east-1".into(),
+                context_tokens: 1_000_000,
+                max_output_tokens: 128_000,
+            })
+            .collect();
+        let policy = || LadderPolicy::new(RetryPolicy::new(3, Duration::from_millis(10)));
+        let mut before = Ladder::new(routes.clone(), policy());
+        before.exclude(1);
+        before.attempt_ended(0, Duration::from_secs(1));
+        before.force_hold();
+        let after = Ladder::new_at(routes, policy(), 2).going_on(before);
+        assert_eq!(after.route(after.current()).id, "anthropic.c");
+        assert_eq!(
+            (after.fruitless_prompts(), after.holding(), after.usable()),
+            (1, true, vec![0, 2])
+        );
     }
 }

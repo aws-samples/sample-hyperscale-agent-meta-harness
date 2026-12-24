@@ -1314,7 +1314,9 @@ pub fn output_key_in_content(update: &Value) -> Option<Answer> {
     answer_of(update, true)
 }
 
-fn answer_of(update: &Value, in_content: bool) -> Option<Answer> {
+/// The texts of the answer of a `tool_call_update` that ended a call, and whether the call succeeded ([`output_key`] hashes their lines; the
+/// reader of a round's news, issue 1439, reads the same texts). `in_content`: the engine puts the answer in the `content` blocks.
+pub(super) fn answer_texts(update: &Value, in_content: bool) -> Option<(Vec<&str>, bool)> {
     let status = update.get("status").and_then(Value::as_str)?;
     if status != "completed" && status != "failed" {
         return None;
@@ -1324,8 +1326,6 @@ fn answer_of(update: &Value, in_content: bool) -> Option<Answer> {
     if raw.is_none() && blocks.is_none() {
         return None;
     }
-    let none = Value::Null;
-    let out = raw.unwrap_or(&none);
     let mut texts = Vec::new();
     if let Some(blocks) = blocks.and_then(Value::as_array) {
         // The answer is the text of the content blocks; `rawOutput` is then metadata, which may change between two identical answers, so it is
@@ -1339,9 +1339,17 @@ fn answer_of(update: &Value, in_content: bool) -> Option<Answer> {
                 })
                 .filter_map(|b| b.pointer("/content/text").and_then(Value::as_str)),
         );
-    } else {
+    } else if let Some(out) = raw {
         strings_of(out, &mut texts);
     }
+    Some((
+        texts,
+        status == "completed" && !raw.is_some_and(|out| says_failed(out, 0)),
+    ))
+}
+
+fn answer_of(update: &Value, in_content: bool) -> Option<Answer> {
+    let (texts, ok) = answer_texts(update, in_content)?;
     let mut seen = HashSet::new();
     let mut lines = Vec::new();
     'all: for text in texts {
@@ -1362,10 +1370,7 @@ fn answer_of(update: &Value, in_content: bool) -> Option<Answer> {
             }
         }
     }
-    Some(Answer {
-        lines,
-        ok: status == "completed" && !says_failed(out, 0),
-    })
+    Some(Answer { lines, ok })
 }
 
 /// Every string of a JSON value, without the members named [`ECHO_KEY`] at any depth.

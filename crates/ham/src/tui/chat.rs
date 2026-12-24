@@ -146,7 +146,7 @@ pub struct Header {
     pub tokens: Option<u64>,
     /// The cost as the card writes it (`$0.14`, `USD unknown`).
     pub cost: Option<String>,
-    /// The turns that have ended: the tokens and the cost are the totals as of the last of them (Cline sends no usage while a turn runs).
+    /// The turns that have ended: the tokens and the cost are the totals as of the last of them: the header reads them when the run opens and when a turn ends.
     pub as_of_turn: Option<usize>,
     /// Seconds since the last read of the run's events.
     pub updated_ago_s: Option<u64>,

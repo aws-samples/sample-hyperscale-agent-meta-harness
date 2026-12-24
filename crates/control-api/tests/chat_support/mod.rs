@@ -1670,7 +1670,15 @@ impl World {
             size: bytes.len() as u64,
             etag: Some(etag_of(bytes)),
             version_id: Some(version_of(bytes)),
-            last_modified: None,
+            // The write time, as `read_prefix` gives it: the S3 adapter reads both through one ranged GET.
+            last_modified: Some(
+                self.modified
+                    .lock()
+                    .unwrap()
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| "2020-01-01T00:00:00Z".to_string()),
+            ),
         }))
     }
 }

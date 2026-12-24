@@ -108,6 +108,7 @@
   - A message whose `submitted` report never arrived is never among the delivered ones: it is `dispatching`, then `delivery-unknown`, and unconfirmed in both states. A confirmed copy makes it `superseded`, and it leaves the answer.
   - A pending, held, withdrawn, rejected, superseded or failed message is in neither part.
   - The operations include `report_session`, `claim`, `seal`, and `outcome`.
+  - run-session starts a later session with `next_session`.
   - `close` takes `CloseReason::Finalize` or `Cancel`.
 
 - Admission and confirmation:
@@ -205,6 +206,16 @@
     `delivered`, with no `deliveredTurn` and no `detail`. Only the claim's holder may post it, with the claim's attempt. The item stores the
     message's `check` and counts its bytes; a claim hands it on. `delivered` leaves such a message out of the history: no engine read it.
   - Tests: `tests/i1354_check_taken.rs`.
+
+- The start of a later session (issue 1507; `next_session`, `worker`; tests `tests/i1507_next_session.rs`):
+  - run-session calls it before the next worker exists. `seen` is the worker it read first; another one answers `NewerWorker`.
+  - It retires the current incarnation and clears the session. The retired one gets `stale-generation` on every route.
+  - `dispatching` becomes `delivery-unknown`. Held messages stay held.
+  - Pending messages lose their session and become mode `next`. The next first report takes them.
+  - It opens a seal with reason `run-sealed` or `continuation-limit`. It is the one operation that opens admission.
+  - It never opens a cancel, or a run whose Run item is not `active` or names `cancelRequestedAt`. The same transaction holds that condition.
+  - It settles from the message items, as a finalize does.
+  - Between two sessions `admit` stores a `now` message as `next`.
 
 - Seal:
   - `normal` and `limit-reached` wait for agentd's dispatching messages.

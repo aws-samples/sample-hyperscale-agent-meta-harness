@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A stage that sets only the limit for one command: no variable of an overall time for the report.
-fn stage_with_step(step_s: &'static str) -> impl Fn(&str) -> Option<String> {
+pub(crate) fn stage_with_step(step_s: &'static str) -> impl Fn(&str) -> Option<String> {
     move |k: &str| (k == "AGENTD_REPORT_STEP_S").then(|| step_s.to_string())
 }
 
@@ -59,7 +59,7 @@ fn env(label: &str) -> RunEnv {
 }
 
 /// The report of `test_command` under `settings`, `spent_s` seconds after the report began.
-async fn report_of(
+pub(crate) async fn report_of(
     label: &str,
     test_command: &str,
     settings: Settings,

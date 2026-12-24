@@ -93,6 +93,10 @@ pub struct Inner {
     /// `tests/b759_pinned_delivery.rs` is the suite for the other mode.
     pub keep_pins_flag: Mutex<bool>,
     pub stops: Mutex<Vec<(String, String)>>,
+    /// Issue 1507: the run's messages: the real ledger's table, which [`Mem::ledger`] reads and `Store::close_messages` closes.
+    pub msgs: message_ledger::mem::MemTable,
+    /// Issue 1507: the messages whose model switch was handed out again, in order.
+    pub rearmed: Mutex<Vec<String>>,
     /// `Store::close_messages` calls: the run and how many session stops had happened by then (the close comes first).
     pub message_closes: Mutex<Vec<(String, usize)>>,
     pub encrypted: Mutex<Vec<String>>,
@@ -409,6 +413,11 @@ impl Mem {
 
     pub fn set_slice_deadline(&self, s: u32) {
         *self.0.slice_deadline_cfg.lock().unwrap() = Some(s);
+    }
+
+    /// Issue 1507: the real message ledger over this world's table.
+    pub fn ledger(&self) -> message_ledger::Ledger<message_ledger::mem::MemTable> {
+        message_ledger::Ledger::new(self.0.msgs.clone())
     }
 
     pub fn deps(&self) -> Deps<Mem, Mem, Mem, Mem, Mem, Mem> {
@@ -1759,7 +1768,45 @@ impl Store for Mem {
             .lock()
             .unwrap()
             .push((run_id.to_string(), stops));
+        // Issue 1507: the real rule over the run's messages, as `DynamoStore` runs it.
+        self.ledger()
+            .close(run_id, message_ledger::CloseReason::Finalize)
+            .await
+            .map(|_| ())
+            .map_err(|e| RunSessionError::Unavailable(e.to_string()))
+    }
+    async fn message_worker(&self, run_id: &str) -> Res<Option<String>> {
+        self.failing("message_worker")?;
+        let worker = self.ledger().worker(run_id).await;
+        worker.map_err(|e| RunSessionError::Unavailable(e.to_string()))
+    }
+    /// Issue 1507: the real rule. The Run item of this world is put into the ledger's table first, where the real table holds it.
+    async fn next_session_messages(
+        &self,
+        run_id: &str,
+        seen: Option<&str>,
+    ) -> Res<message_ledger::NextSession> {
+        self.failing("next_session_messages")?;
+        let run = self.0.runs.lock().unwrap().get(run_id).cloned();
+        if let Some(Value::Object(mut item)) = run.map(|r| serde_json::to_value(r).unwrap()) {
+            use harness_protocol::store::keys;
+            item.insert("PK".into(), json!(keys::run_pk(run_id)));
+            item.insert("SK".into(), json!(keys::META));
+            self.0.msgs.put_raw(item);
+        }
+        let next = self.ledger().next_session(run_id, seen).await;
+        next.map_err(|e| RunSessionError::Unavailable(e.to_string()))
+    }
+    async fn rearm_switch(&self, _run_id: &str, message_id: &str) -> Res<()> {
+        self.failing("rearm_switch")?;
+        self.0.rearmed.lock().unwrap().push(message_id.to_string());
         Ok(())
+    }
+    async fn sealed_messages(&self, run_id: &str) -> Res<Vec<String>> {
+        self.failing("sealed_messages")?;
+        let page = self.ledger().list(run_id).await;
+        page.map(|p| run_session::messages::sealed_ids(&p))
+            .map_err(|e| RunSessionError::Unavailable(e.to_string()))
     }
     async fn claim_instances_slot(&self, run_id: &str, max: u32) -> Res<bool> {
         self.failing("claim_instances_slot")?;

@@ -36,7 +36,9 @@ pub struct GoalEngine {
     /// engine has no such tool (the claim is a line in the model's message).
     pub completion_tool: &'static str,
     /// The tool the model uses to start a helper agent. A call of it that has not been answered is a wait for delegated work: the brake
-    /// inside a round holds back while one is open. `None` when the engine has no such tool.
+    /// inside a round holds back while one is open. `None` when the engine has no such tool. Cline puts the calls a helper makes on the wire like
+    /// its own (issue 1439: they are read for what a round brought). OpenCode's ACP layer of v1 shows nothing of a child session
+    /// (`super::opencode`); the pinned v2.2.6 sends its calls as updates of the session (read in its program, not in a recorded run).
     pub delegate_tool: Option<&'static str>,
     /// The name the model knows [`GoalEngine::delegate_tool`] by, when the engine's adapter titles it otherwise on the wire (X13: Codex titles
     /// `spawnAgent`, the model calls `spawn_agent`); `None` when the two are one name.
@@ -96,6 +98,18 @@ impl GoalEngine {
     pub fn model_delegate_tool(&self) -> Option<&'static str> {
         self.model_delegate.or(self.delegate_tool)
     }
+}
+
+/// Issue 1439: whether an update says that the engine shortened the conversation of its own session. OpenCode v2.2.6 does, and marks what comes from a
+/// child session (read in its program, not in a recorded run). Cline says it in the answer of a prompt (`crate::direct::compaction`).
+pub fn says_shortened(update: &serde_json::Value) -> bool {
+    let Some(meta) = update.get("_meta") else {
+        return false;
+    };
+    let status = meta
+        .get("opencode/compaction")
+        .and_then(|c| c.get("status"));
+    meta.get("opencode/child-session").is_none() && status.is_some_and(|s| s == "completed")
 }
 
 /// The goal plugin of `engine` (the profile name of the request), or `None`.

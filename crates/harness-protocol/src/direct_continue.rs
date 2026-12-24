@@ -7,6 +7,10 @@
 //! repository the source run used (no `baseRef`, or the source's own branch `harness/<runId>`). The prompt the engine receives is the user's own
 //! text; nothing about the earlier run is injected.
 //!
+//! Issue 1503: a review of a later commit of the source run's own repository is the one start with the `s3-only` target that names a branch: the
+//! source's own, pinned to that commit with `requiredBaseSha` (`ham_core::review::later_head`). The stored `headSha` is then that commit, and the
+//! repo-gateway stages the branch in the place of the verified bundle.
+//!
 //! Before the first prompt of a follow-up the worker takes the lifecycle records that runs of the product wrote out of
 //! the work tree in a commit of its own, when the stored request says `removeEarlierRecords: true` ([`removes_earlier_records`]). control-api is
 //! the only writer of `true`: it stores it for the start of a follow-up of a run that reported done. `ham` sends `false` for

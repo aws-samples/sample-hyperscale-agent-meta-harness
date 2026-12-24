@@ -140,7 +140,7 @@ fn i1296_the_tests_line_of_a_stop_by_both_a_commands_limit_and_the_runs_time_nam
         line,
         "Tests     `cargo nextest run -p delivery --test all` timed out after 300 s; the commands that finished are listed in the report. \
          The run's deadline came before every command ran: `cargo nextest run -p ham --test all` did not run. A longer run with \
-         `ham config set run.max_run_hours <hours>` gives it time to start. Commands that finished: \
+         `ham config set run.max_run_hours <hours>` gives it time to start. 2 of 3 test commands had ended. Commands that finished: \
          `cargo nextest run -p agentd --test all --no-fail-fast` exited 100 with 8,403 passed, 1 failed of 8,404. \
          Raise the limit with `ham config set run.report_command_minutes 10`."
     );

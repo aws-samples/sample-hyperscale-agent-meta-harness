@@ -142,6 +142,24 @@ pub struct Closed {
     pub repaired: bool,
 }
 
+/// Issue 1507: what the start of a later session of a run did ([`Ledger::next_session`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NextSession {
+    /// The run takes messages and no worker holds it: the next worker that reports its session takes what waits.
+    Ready {
+        /// A seal of a session before was opened.
+        opened: bool,
+        /// The messages that wait for the next session, in the order they were admitted.
+        waiting: Vec<String>,
+        /// Messages the worker before had claimed and never answered for (`delivery-unknown`).
+        delivery_unknown: u32,
+    },
+    /// The run is over or the user stopped it: nothing was changed.
+    RunOver,
+    /// Another worker reported itself since the caller looked: the session has started, and nothing was changed.
+    NewerWorker,
+}
+
 /// Why reading a listed message did not give the state the control item lists.
 #[derive(Debug)]
 enum Differs {
@@ -294,6 +312,23 @@ fn enter(
     }
 }
 
+/// Puts an incarnation of agentd on the list of the ones the run has replaced (the oldest drop out).
+fn retire(ctl: &mut MessageCtlItem, generation: String) {
+    ctl.retired.push(generation);
+    while ctl.retired.len() > MAX_RETIRED_GENERATIONS {
+        ctl.retired.remove(0);
+    }
+}
+
+/// Issue 1507: the run is active and the user has not stopped it, as a condition on its Run item.
+fn run_goes_on() -> Cond {
+    Cond::And(vec![
+        Cond::Exists(PK),
+        Cond::Eq("status", json!("active")),
+        Cond::NotExists("cancelRequestedAt"),
+    ])
+}
+
 /// agentd's incarnation and session as the ledger checks them for a claim or a seal.
 fn fence(
     ctl: &MessageCtlItem,
@@ -301,6 +336,10 @@ fn fence(
     generation: &str,
     epoch: &str,
 ) -> Result<(), Refusal> {
+    // Issue 1507: between two sessions no worker holds the run; the one before is retired and hears so.
+    if ctl.retired.iter().any(|g| g == generation) {
+        return Err(Refusal::StaleGeneration);
+    }
     if !existed || ctl.generation.is_none() {
         return Err(Refusal::NoSession);
     }
@@ -778,13 +817,19 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 return Err(Refusal::RateLimited("owner").into());
             }
             let seq = ctl.seq + 1;
+            // Issue 1507: between two sessions there is no turn to interrupt: the message waits for the next session as a `next` one.
+            let mode = if ctl.epoch.is_none() && ctl.epoch_no > 0 {
+                MessageMode::Next
+            } else {
+                req.mode
+            };
             let item = MessageItem {
                 run_id: run_id.to_string(),
                 message_id: req.message_id.clone(),
                 seq,
                 principal_arn: principal.to_string(),
                 text: req.text.clone(),
-                mode: req.mode,
+                mode,
                 epoch: ctl.epoch.clone(),
                 epoch_no: ctl.epoch_no,
                 state: MessageState::Pending,
@@ -990,10 +1035,7 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             let (mut held, mut unknown) = (0u32, 0u32);
             let mut msgs = Vec::new();
             if replaced && let Some(old_generation) = ctl_old.generation.clone() {
-                ctl.retired.push(old_generation);
-                while ctl.retired.len() > MAX_RETIRED_GENERATIONS {
-                    ctl.retired.remove(0);
-                }
+                retire(&mut ctl, old_generation);
             }
             ctl.generation = Some(generation.to_string());
             ctl.session_number = number;
@@ -1046,6 +1088,108 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             };
             if let Committed::Done = self.commit(change, round).await? {
                 return Ok(result);
+            }
+        }
+        Err(Self::contended())
+    }
+
+    /// Issue 1507: the incarnation of agentd that holds the run's messages now; `None` before the first report and between two sessions.
+    pub async fn worker(&self, run_id: &str) -> Result<Option<String>, LedgerError> {
+        Ok(self.load_ctl(run_id).await?.0.generation)
+    }
+
+    /// Issue 1507: a later session of the run is about to start. `seen` is the worker the caller read ([`Self::worker`]) before it found
+    /// that the session has not started; a worker that reported itself since is that session's, and nothing is changed.
+    ///
+    /// The worker of the session before is retired: what it had claimed and never answered for becomes `delivery-unknown` (it may have
+    /// reached the engine and is never sent again), and every later call of it is `stale-generation`. A pending message leaves the session
+    /// it was written in and waits as a `next` message (there is no turn to interrupt), so the first report of the next worker takes it; a
+    /// held one stays held. A seal of a session before is opened; what it rejected stays rejected. A run that is not active, or that the
+    /// user stopped, is never opened: the write holds only while the Run item says so, in the same transaction.
+    pub async fn next_session(
+        &self,
+        run_id: &str,
+        seen: Option<&str>,
+    ) -> Result<NextSession, LedgerError> {
+        for round in 0..ATTEMPTS {
+            let now = self.now();
+            let (ctl_old, existed) = self.load_ctl(run_id).await?;
+            let run = self.table.get(&keys::run_pk(run_id), keys::META).await?;
+            if !run_goes_on().holds(run.as_ref())
+                || ctl_old.closed_reason == Some(RejectReason::RunCancelled)
+            {
+                return Ok(NextSession::RunOver);
+            }
+            if ctl_old.generation.is_some() && ctl_old.generation.as_deref() != seen {
+                return Ok(NextSession::NewerWorker);
+            }
+            // As a finalize does, it settles from the message items: a list that lost track of a message must not stop the next session.
+            let (mut ctl, open) = self.repair_open(run_id, &ctl_old).await?;
+            let opened = ctl_old.admission == Admission::Closed;
+            ctl.admission = Admission::Open;
+            ctl.closed_reason = None;
+            ctl.closed_at = None;
+            if let Some(g) = ctl.generation.take() {
+                retire(&mut ctl, g);
+            }
+            ctl.epoch = None;
+            ctl.session_number = 0;
+            let (mut msgs, mut waiting, mut unknown) = (Vec::new(), Vec::new(), 0);
+            for old in open {
+                let mut new = old.clone();
+                match old.state {
+                    MessageState::Dispatching => {
+                        let to = MessageState::DeliveryUnknown;
+                        enter(&mut new, &mut ctl, to, None, None, &now);
+                        unknown += 1;
+                    }
+                    MessageState::Pending => {
+                        waiting.push((old.seq, old.message_id.clone()));
+                        if old.epoch.is_none() && old.mode == MessageMode::Next {
+                            continue;
+                        }
+                        new.epoch = None;
+                        new.mode = MessageMode::Next;
+                        new.updated_at = now.rfc3339.clone();
+                        if let Some(o) =
+                            ctl.open.iter_mut().find(|o| o.message_id == old.message_id)
+                        {
+                            o.epoch = None;
+                            o.mode = MessageMode::Next;
+                        }
+                    }
+                    _ => continue,
+                }
+                msgs.push((old, new));
+            }
+            waiting.sort();
+            let ready = NextSession::Ready {
+                opened,
+                waiting: waiting.into_iter().map(|(_, id)| id).collect(),
+                delivery_unknown: unknown,
+            };
+            // A start that is tried again, or a run with no message and no worker yet: nothing is to be written.
+            if ctl == ctl_old {
+                return Ok(ready);
+            }
+            // The Run item gets the id it has: an update is the write whose condition the role of run-session may make.
+            let mut same = Item::new();
+            same.insert("runId".into(), json!(run_id));
+            let change = Change {
+                ctl_old,
+                existed,
+                ctl,
+                msgs,
+                extra: vec![WriteOp::Update {
+                    pk: keys::run_pk(run_id),
+                    sk: keys::META.to_string(),
+                    set: same,
+                    remove: Vec::new(),
+                    cond: Some(run_goes_on()),
+                }],
+            };
+            if let Committed::Done = self.commit(change, round).await? {
+                return Ok(ready);
             }
         }
         Err(Self::contended())
@@ -1463,6 +1607,9 @@ impl<T: Table, C: Clock> Ledger<T, C> {
         for round in 0..ATTEMPTS {
             let now = self.now();
             let (ctl_old, existed) = self.load_ctl(run_id).await?;
+            if ctl_old.retired.iter().any(|g| g == generation) {
+                return Err(Refusal::StaleGeneration.into());
+            }
             if !existed || ctl_old.generation.is_none() {
                 return Err(Refusal::NoSession.into());
             }

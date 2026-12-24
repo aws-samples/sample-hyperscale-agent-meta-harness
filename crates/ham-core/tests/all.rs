@@ -776,3 +776,6 @@ mod i1494fix_cancel_card;
 mod i1495_aws_review;
 
 mod i1490d_default_model;
+
+mod i1439_circle_card;
+mod i1503_review_head_option;

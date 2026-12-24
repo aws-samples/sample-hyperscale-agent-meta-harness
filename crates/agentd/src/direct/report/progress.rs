@@ -97,7 +97,7 @@ impl Progress {
 }
 
 /// [`ended_text`] of a report the user's cancel stopped where `stopped` says (issue 1494; `None`: no cancel, the words of [`ended_text`]). A
-/// report stored whole says `Stopped by ham cancel: N of M test commands had finished; the report is saved with the run.`, or with none
+/// report stored whole says `Stopped by ham cancel: N of M commands had finished; the report is saved with the run.`, or with none
 /// finished `Stopped by ham cancel before a test command finished; no test results are saved.`; a report stored without the outputs or not
 /// stored keeps the sentences of [`ended_text`]. Both fit the 160 characters of the client's notice line.
 pub fn ended_text_cancelled(

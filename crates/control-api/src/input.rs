@@ -268,17 +268,21 @@ pub(crate) async fn active_tail<S: Store>(
     // session is among the agent's events and closes it in the fold; until that session starts, only the service's word says so, and
     // that is on the harness shard. It is read for a run that shows an open question only, so a run without one costs one read as before.
     if brief.is_some() {
-        let harness = store
-            .latest_events(
-                run_id,
-                event_shard(Authority::Harness, None),
-                HARNESS_TAIL_EVENTS,
-            )
-            .await?;
-        events.extend(harness);
+        events.extend(harness_tail(store, run_id).await?);
         brief = brief_of(&events);
     }
     Ok((brief, newest))
+}
+
+/// The newest events of the service itself about the run, oldest first.
+pub(crate) async fn harness_tail<S: Store>(
+    store: &S,
+    run_id: &str,
+) -> Result<Vec<Envelope>, StoreError> {
+    let shard = event_shard(Authority::Harness, None);
+    store
+        .latest_events(run_id, shard, HARNESS_TAIL_EVENTS)
+        .await
 }
 
 #[cfg(test)]

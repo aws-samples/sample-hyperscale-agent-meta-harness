@@ -114,6 +114,38 @@ pub trait Store: Send + Sync {
     fn close_messages(&self, _run_id: &str) -> impl Future<Output = Res<()>> + Send {
         async { Ok(()) }
     }
+    /// Issue 1507: the incarnation of agentd that holds the run's messages now (`Ledger::worker`).
+    fn message_worker(&self, _run_id: &str) -> impl Future<Output = Res<Option<String>>> + Send {
+        async { Ok(None) }
+    }
+    /// Issue 1507: a later session of the run is about to start (`Ledger::next_session`): the worker of the session before is retired, what
+    /// waits goes to the next one, and a seal of a session before is opened while the run is active and not cancelled. `seen` is the
+    /// worker that [`Self::message_worker`] named before the caller read that the session has not started.
+    fn next_session_messages(
+        &self,
+        _run_id: &str,
+        _seen: Option<&str>,
+    ) -> impl Future<Output = Res<message_ledger::NextSession>> + Send {
+        async {
+            Ok(message_ledger::NextSession::Ready {
+                opened: false,
+                waiting: Vec::new(),
+                delivery_unknown: 0,
+            })
+        }
+    }
+    /// Issue 1507: hands the model switch of message `message_id` out once more, when it has one that a worker took already.
+    fn rearm_switch(
+        &self,
+        _run_id: &str,
+        _message_id: &str,
+    ) -> impl Future<Output = Res<()>> + Send {
+        async { Ok(()) }
+    }
+    /// Issue 1507: the messages of the run that a seal or the close rejected as `run-sealed`, in the order they were admitted.
+    fn sealed_messages(&self, _run_id: &str) -> impl Future<Output = Res<Vec<String>>> + Send {
+        async { Ok(Vec::new()) }
+    }
     fn get_turn(
         &self,
         run_id: &str,

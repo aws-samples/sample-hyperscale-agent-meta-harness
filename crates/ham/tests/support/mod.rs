@@ -303,6 +303,9 @@ pub struct Inner {
     /// Issue 1336: the base branches the repo-gateway's `base-exists` answers as missing, as `<name> <branch>` (`Execution::base_exists`);
     /// every other branch of a repository exists.
     pub missing_bases: Vec<String>,
+    /// Issue 1503: what the repo-gateway stages for a branch, by the branch's name: the commit it holds and the commits its bundle leaves
+    /// out, as git's header names them (`Execution::stage_message_branch`). A branch not named here is staged as before.
+    pub held_branches: BTreeMap<String, (String, Vec<String>)>,
     /// Protocol 1.90.0 (issue 1393): the repo-gateway stages a message's branch off the request path (`Execution::stage_message_branch`
     /// answers `Enqueued`). Off by default: the stand-in stages at once, as before.
     pub stage_later: bool,
@@ -1385,6 +1388,22 @@ impl Execution for Mem {
         branch: &str,
         _base: Option<&str>,
     ) -> Result<control_api::handler::BranchStage, StoreError> {
+        let held = self
+            .inner
+            .lock()
+            .unwrap()
+            .held_branches
+            .get(branch)
+            .cloned();
+        if let Some((tip, needs)) = held {
+            let needs: String = needs.iter().map(|n| format!("-{n} a subject\n")).collect();
+            let at = harness_protocol::messages::message_fetch_ref(message_id);
+            self.put_object(
+                &s3::message_fetch_bundle_key(run_id, message_id),
+                format!("# v2 git bundle\n{needs}{tip} {at}\n\nPACK").into_bytes(),
+            );
+            return Ok(control_api::handler::BranchStage::Enqueued);
+        }
         if self.inner.lock().unwrap().stage_later {
             return Ok(control_api::handler::BranchStage::Enqueued);
         }

@@ -337,3 +337,41 @@ async fn int_p190_566fixfix_enqueue_sends_only_the_asynchronous_invoke_and_reads
         stage_message_branch_payload(RUN, MID, &repo(), "feature", Some(BASE))
     );
 }
+
+/// Issue 1503: the read of a commit is the gateway's read-only operation `pr-check`; only CodeCommit's own word for a commit that does not
+/// exist is a no, and every other answer says nothing about the commit.
+#[tokio::test]
+async fn i1503_the_adapter_asks_for_a_commit_and_reads_only_a_clear_answer() {
+    let absent = r#"{"action":"fail","message":"The root of the source commit could not be listed: CodeCommit GetFolder: CommitDoesNotExistException: no"}"#;
+    let http = StaticReplayClient::new(vec![
+        event(200, None, r#"{"action":"start","message":"m"}"#),
+        event(200, None, r#"{"action":"none","message":"m"}"#),
+        event(200, None, absent),
+        event(
+            200,
+            None,
+            r#"{"action":"fail","message":"refused: the rule"}"#,
+        ),
+        event(200, Some("Unhandled"), r#"{"errorMessage":"unavailable"}"#),
+        event(200, None, "no JSON"),
+    ]);
+    let r = reader(&http);
+    let head = "4c1e0b9a8d7f6e5d4c3b2a1908f7e6d5c4b3a291";
+    assert_eq!(r.commit_exists(&repo(), head, BASE).await, Ok(true));
+    assert_eq!(r.commit_exists(&repo(), head, BASE).await, Ok(true));
+    assert_eq!(r.commit_exists(&repo(), head, BASE).await, Ok(false));
+    for _ in 0..3 {
+        assert!(r.commit_exists(&repo(), head, BASE).await.is_err());
+    }
+    let sent = sent(&http);
+    assert_eq!(sent.len(), 6);
+    assert_eq!(
+        sent[0].0,
+        json!({"operation": "pr-check", "pr": {"repository": "hamh-e2e-hamh", "pullRequestId": "none", "revisionId": "none",
+               "sourceCommit": head, "destinationCommit": BASE}, "tries": 0, "pausedS": 0, "budgetS": 0, "failure": null})
+    );
+    assert_eq!(sent[0].1.as_deref(), Some("RequestResponse"));
+    // Another kind of repository is never asked about.
+    let other: RepoTarget = "gh:owner/name".parse().unwrap();
+    assert!(r.commit_exists(&other, head, BASE).await.is_err());
+}

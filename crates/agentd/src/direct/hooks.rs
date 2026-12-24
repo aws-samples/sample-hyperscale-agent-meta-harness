@@ -138,6 +138,9 @@ pub struct HookEnv {
     /// (above 0, [`crate::direct::check_hold::CheckHold::asked`]), and the message module, which takes the results on every run of this
     /// build (issue 1354). `None` only where a test builds the environment by hand without one.
     pub checks: Option<Arc<crate::direct::check_hold::CheckHold>>,
+    /// Issue 1507: another session of the run can follow this one (`slice.last` false in the invocation), so the end of this session on its
+    /// time limit is not the end of the run ([`HookEnv::hands_over`]).
+    pub session_can_follow: bool,
 }
 
 /// The user's messages as the message module delivers them, for the modules that act on what the user said (issue 1155: the goal loop).
@@ -262,6 +265,11 @@ impl DriverCtl {
         self.0.interrupt()
     }
 
+    /// Issue 1493: how often the prompt that is open, or the last one, was asked to be cancelled, by whichever module.
+    pub fn interrupts_asked(&self) -> u32 {
+        self.0.asked()
+    }
+
     /// Whether a `session/prompt` is open now.
     pub fn prompt_open(&self) -> bool {
         self.0.prompt_open()
@@ -336,7 +344,13 @@ impl HookEnv {
             checks: Some(Arc::new(crate::direct::check_hold::CheckHold::new(
                 Duration::from_secs(u64::from(req.check_wait_s.unwrap_or(0))),
             ))),
+            session_can_follow: crate::direct::slice::session_can_follow(req),
         }
+    }
+
+    /// Issue 1507: whether a session that ended as `classified` hands the run over to the next one: the rule of `handoff` in turn-complete.
+    pub fn hands_over(&self, classified: &Classified) -> bool {
+        crate::direct::slice::hands_over(self.session_can_follow, classified.outcome)
     }
 
     /// The environment with the run's secret set (`run_with` gives it the set the credential store keeps current).
@@ -745,7 +759,8 @@ pub struct TurnEnd<'a> {
     pub classified: &'a Classified,
     /// Files that differ from the base, when the tree could be measured.
     pub files_changed: Option<u32>,
-    /// A module interrupted the prompt ([`DriverCtl::interrupt`]): the engine answered `cancelled`, or did not answer within the grace
+    /// A module interrupted the prompt ([`DriverCtl::interrupt`]): the engine answered `cancelled` (issue 1493: or with a provider failure,
+    /// when the interrupt is for a user's message and the retry ladder would try again), or did not answer within the grace
     /// (`raw.watched` says which). The stage ended because of the module, not the user.
     pub interrupted: bool,
     /// A module asked before this one at this turn end voted [`TurnVote::Wait`]: the engine is still working by itself (a loop it runs, such as
@@ -1005,6 +1020,14 @@ pub trait DirectHook: Send + Sync {
     /// module that keeps something open for the user (the messages module's admission) leaves it open here, as before the review round.
     fn on_seal_before_hold<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
         self.on_seal_before_round(end)
+    }
+
+    /// Issue 1493: whether this module, and no other, interrupted the prompt, to send a user's message. The retry ladder asks when the
+    /// engine answered such a prompt with a provider failure in place of `cancelled`: with `true` it takes its ordinary step and leaves
+    /// its next try to that message; with `false` the failure ends the stage, as for an interrupt that sends nothing (a brake of the goal loop). Read-only and
+    /// synchronous; a panic switches the module off and counts as `false`.
+    fn interrupted_to_send(&self) -> bool {
+        false
     }
 
     /// Protocol 1.90.0 (issue 1393): asked when the seal has voted `Done`: `Some(pause)` says this module holds something it will send once
@@ -1501,6 +1524,17 @@ impl Hooks {
             }
         });
         open.get()
+    }
+
+    /// Whether a module interrupted the prompt to send a user's message ([`DirectHook::interrupted_to_send`], issue 1493).
+    pub fn interrupted_to_send(&self) -> bool {
+        let sends = std::cell::Cell::new(false);
+        self.inner.each("interrupted_to_send", |h| {
+            if h.interrupted_to_send() {
+                sends.set(true);
+            }
+        });
+        sends.get()
     }
 
     /// The shortest pause any module asks the run to be kept open for after a seal that voted `Done` ([`DirectHook::seal_hold`], protocol

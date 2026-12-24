@@ -28,13 +28,13 @@ CLINE_DIR = REPO / "engine" / "cline"
 LOCK = CLINE_DIR / "lock.toml"
 PATCHES = CLINE_DIR / "patches"
 
-# Pins of the Cline series (2026-12-20): cli-v3.0.71 plus 20 patches (0012 and 0013 are the Bedrock additions for GLM 5.3, 0014 keeps Bedrock tool-use inputs free of blank keys, 0015 raises the run_commands command limit from 30 s to 10 min, 0016 keeps a bounded wait that is sent again out of the loop guard, 0017 makes the Bedrock fetch idle timeout configurable, 0018 lets an ACP session change its reasoning effort, 0019 keeps the matching line in the ripgrep results of the search tool, 0020 reports the session's token use after each model call during a turn). The numbering restarts at 0001 because the old
+# Pins of the Cline series (2026-12-23): cli-v3.0.71 plus 22 patches (0012 and 0013 are the Bedrock additions for GLM 5.3, 0014 keeps Bedrock tool-use inputs free of blank keys, 0015 raises the run_commands command limit from 30 s to 10 min, 0016 keeps a bounded wait that is sent again out of the loop guard, 0017 makes the Bedrock fetch idle timeout configurable, 0018 lets an ACP session change its reasoning effort, 0019 keeps the matching line in the ripgrep results of the search tool, 0020 reports the session's token use after each model call during a turn, 0021 counts the usage of spawned agents in the session's, 0022 keeps a prompt going when a spawned agent fails). The numbering restarts at 0001 because the old
 # 0004 (harness system prompt) and 0010 (refusal reason) serve the old multi-agent roles and 0014 is upstream since cli-v3.0.66;
 # old -> new: 0001-0003 same, 0005-0009 -> 0004-0008, 0011-0013 -> 0009-0011. The values are computed from the rebased series by
 # engine/cline/lock.toml's generator (see engine/cline/AGENTS.md, "Rebase onto a new upstream CLI release").
 UPSTREAM_COMMIT = "1a5c3f84e0933268a9dba14a55a6383a6578414d"
 TAG_OBJECT = "7418804b1460929f3ff701bcccc8184fb69c8e26"
-SERIES_TREE = "950c21263d4b1363e56b41d8e216e76662aef593"
+SERIES_TREE = "63d3bca6a9563e66f0be403388507612839b06c8"
 PATCH_SHA256 = {
     "0001-feat-llms-route-Bedrock-Mantle-models-through-SigV4-.patch":
         "607b134cd5964dd2a3c3a907aa567a06a9057c2bfa6dfaf3cf3b387cc9089960",
@@ -76,6 +76,10 @@ PATCH_SHA256 = {
         "4ee79ac970b12e051b1121c814a1399244eb9d8cf0772440ac37cdf94c8f8f03",
     "0020-feat-cli-stream-the-session-s-token-use-in-ACP-sessi.patch":
         "f4ff16fc54ea745fc525ad1e25730dcec037cc27b8d775e02f85da71c2a1727b",
+    "0021-fix-core-count-the-usage-of-spawned-agents-in-the-se.patch":
+        "7a8ad09938a5e2da5da976f0a3acdbc993da0bdb39577d738a0a5536366174a5",
+    "0022-fix-cli-a-failed-spawned-agent-does-not-fail-the-pro.patch":
+        "d60b19b443b902e217078610adf22235fb7d339582ebaccd11bfb5676ac38dda",
 }
 # Test-only patches: file -> (sha256, test-only commit, parent, tree after git am
 # onto the tag plus the preceding series patches).
@@ -170,6 +174,16 @@ TDD_PATCHES = {
         "34d6fd57db64402c2644fd431788a06337e2a63f",
         "87ceb6c6f87c442d1510c0dc4e750d6841b25d06",
         "0f4ca79ef00b1bfa065d7ba914b0c8412a540287"),
+    "tdd/0021-test-only.patch": (
+        "66f3d02daa53808c26e013bff81494ce7eadf3d7c30834bcbbe2aceda9e9662c",
+        "38818a838f9fa0c7e2e8778690fd9e3553712459",
+        "a390cafdff410ccb954875af5300941551120fb4",
+        "9e5f9d5112fff2f5b9508e78f6f7bb4b67ecd7a9"),
+    "tdd/0022-test-only.patch": (
+        "56f88f28444be36770d21ca2540a78ab92f19925249fa68315dde49a48e87c7b",
+        "9b564577d11841c39be7c2b42ee2627f0d2e1ade",
+        "50889a742067209706e3778f344f357bee939975",
+        "625c8d2943f43f454714f103e55aff3303a4916b"),
 }
 
 EXIT_USAGE = 2
@@ -438,7 +452,7 @@ class GatedBuildRecord(Case):
                                  "--record-dir", str(rec_dir), "--image-digest", image, env_extra=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = result.stdout.strip().splitlines()
-        self.assertRegex(lines[-1], r"^FORK-BUILD PASS series=20 tree=950c21263d4b bin=[0-9a-f]{12} telemetry=off leaks=0$")
+        self.assertRegex(lines[-1], r"^FORK-BUILD PASS series=22 tree=63d3bca6a956 bin=[0-9a-f]{12} telemetry=off leaks=0$")
         arch = target.split("-")[1]
         files = sorted(rec_dir.glob("*.json"))
         self.assertEqual(len(files), 1, files)

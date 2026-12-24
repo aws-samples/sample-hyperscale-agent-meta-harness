@@ -857,6 +857,16 @@ impl Execution for Recorder {
         ))
     }
 
+    async fn commit_exists(
+        &self,
+        repo: &harness_protocol::target::RepoTarget,
+        commit: &str,
+        delivered: &str,
+    ) -> Result<bool, StoreError> {
+        self.called(format!("commit_exists {repo} {commit} {delivered}"));
+        Ok(false)
+    }
+
     async fn fetch_message_branch(
         &self,
         run_id: &str,
@@ -1063,6 +1073,13 @@ async fn i1329_every_other_call_reaches_the_inner_client_with_its_arguments_and_
     want.push("request_tag_synonyms 01K5ZQ4T8M3N6P7R9S0V1W2X4Y".into());
     assert_eq!(recorded(&x), want, "one call each, in order, as sent");
     assert_eq!(want.len(), 21, "every method of the execution client");
+    // Issue 1503 adds a twenty-second, the read of a commit through the repo-gateway for a refused review: it reaches the inner client the
+    // same way.
+    let repo = "cc:hamh-e2e-hamh".parse().unwrap();
+    assert_eq!(x.commit_exists(&repo, "c-1503", "p-1503").await, Ok(false));
+    want.push("commit_exists cc:hamh-e2e-hamh c-1503 p-1503".into());
+    assert_eq!(recorded(&x), want, "one call each, in order, as sent");
+    assert_eq!(want.len(), 22, "every method of the execution client");
     let called: std::collections::BTreeSet<String> = want
         .iter()
         .map(|c| c.split(' ').next().unwrap_or_default().to_string())

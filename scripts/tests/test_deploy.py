@@ -97,7 +97,7 @@ ACCT_B2_PROFILE, ACCT_TWO_PROFILE = PROFILE_OF[ACCOUNT], PROFILE_OF[ACCT_TWO]
 OWNER_OF = {t.account: aws_target.owner_of(t) for t in aws_target.load(sf.ACCOUNTS)}
 CLINE_SHA = "d" * 64
 # The series pin of the test repository (engine/cline/lock.toml): the values of the real lock; the fake fork build writes them into its metadata.
-SERIES_TREE = "950c21263d4b1363e56b41d8e216e76662aef593"
+SERIES_TREE = "63d3bca6a9563e66f0be403388507612839b06c8"
 UPSTREAM_COMMIT = "1a5c3f84e0933268a9dba14a55a6383a6578414d"
 TOOLCHAIN = {
     "bun_version": "1.4.2",
@@ -2867,7 +2867,7 @@ class DeployCase(unittest.TestCase):
         self.assertIn('printf \'%s\\n\' "$CODEBUILD_BUILD_ID" > "$OUT/build-id.txt"', spec)
         self.assertIn('cp "$OUT"/*-cline-fork-build-arm64-*.json "$OUT/build-record.json"', spec)
         lines = [ln.strip() for ln in spec.splitlines()]
-        pass_check = next(i for i, ln in enumerate(lines) if "FORK-BUILD PASS series=20" in ln)
+        pass_check = next(i for i, ln in enumerate(lines) if "FORK-BUILD PASS series=22" in ln)
         self.assertLess(pass_check, next(i for i, ln in enumerate(lines) if "build-id.txt" in ln), "the files are written after the build passed")
         self.assertLess(next(i for i, ln in enumerate(lines) if "build-record.json" in ln), next(i for i, ln in enumerate(lines) if ln.startswith("finally:")))
 

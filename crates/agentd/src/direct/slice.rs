@@ -224,9 +224,19 @@ pub async fn first_prompt(
     }
 }
 
-/// Whether the slice that just ended hands the run over: it was told more time is left (`slice.last` false) and it ended on its prompt deadline.
+/// Issue 1507: whether another session of the run can follow this one: the invocation said that more time is left (`slice.last` false).
+pub fn session_can_follow(req: &DirectInvocationRequest) -> bool {
+    req.slice.as_ref().is_some_and(|s| !s.last)
+}
+
+/// Whether the slice that just ended hands the run over: another session can follow it and it ended on its prompt deadline.
 pub fn handoff(req: &DirectInvocationRequest, outcome: DirectOutcome) -> bool {
-    outcome == DirectOutcome::StoppedTimeout && req.slice.as_ref().is_some_and(|s| !s.last)
+    hands_over(session_can_follow(req), outcome)
+}
+
+/// [`handoff`] for a caller that holds [`session_can_follow`] and not the invocation (a module of the driver).
+pub fn hands_over(can_follow: bool, outcome: DirectOutcome) -> bool {
+    can_follow && outcome == DirectOutcome::StoppedTimeout
 }
 
 /// Issue 1148: what [`carry_into_tree`] did with the copy of an earlier session's end.

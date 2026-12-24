@@ -340,6 +340,9 @@ pub struct DiskNotice {
     pub text: String,
 }
 
+/// Issue 1439: the most notes on why the goal loop went on that the run view keeps apart (`RunView::goal_go_on`), the newest.
+pub const MAX_GO_ON_NOTES: usize = 32;
+
 /// Issue 876: the most stops of the engine's own guards that the run view keeps apart ([`EngineStopNotice`]), the newest.
 pub const MAX_ENGINE_STOPS: usize = 32;
 

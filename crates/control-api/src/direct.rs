@@ -509,11 +509,13 @@ fn engine_config_refusal(p: &EngineConfigProblem) -> Reply {
 }
 
 /// Why the target and base of a request with `continueFrom` cannot be right, or `None`. A follow-up starts from the commit
-/// the source run delivered: the `s3-only` target takes no `baseRef`; a CodeCommit repository takes no `baseRef` or the source's own branch
+/// the source run delivered: the `s3-only` target takes no `baseRef` (except a review of a later commit, issue 1503); a CodeCommit repository takes no `baseRef` or the source's own branch
 /// `harness/<source run>` (the base is that commit whatever has become of the branch); a new repository or any other kind of repository cannot be
 /// continued. That the repository is the one the source run used is checked against the source run ([`resolve_continue`]).
 fn continue_target_refusal(r: &StartDirectRunRequest, source: &str) -> Option<String> {
     match &r.target {
+        // Issue 1503: a review of a later commit names the source run's own branch, pinned to the commit; the run stays a zip alone.
+        RunTarget::S3Only if ham_core::review::later_head(r).is_some() => None,
         RunTarget::S3Only if r.base_ref.is_some() => Some(
             "continueFrom with the s3-only target takes no baseRef (a repository follow-up may name only harness/<runId> of the run it continues)"
                 .to_string(),
@@ -543,9 +545,11 @@ fn continue_target_refusal(r: &StartDirectRunRequest, source: &str) -> Option<St
 /// The source of a follow-up run. The run must be the caller's, or any run for a controller of the stage (issue 1396; any other case answers like a missing run, so a run id never
 /// reveals another principal's run), finished, and its verified bundle must name a head on `refs/heads/harness/<runId>`; a head the client
 /// named must be that one. Returns the `continueFrom` to store, with the head control-api resolved, and the status of the source run, or
-/// the reply that refuses the start. Nothing is written here.
+/// the reply that refuses the start. Nothing is written here. Issue 1503: `later` is the commit of a review of a later commit; the source
+/// run must have a CodeCommit repository, and a stored request that is retried names that commit as its head already.
 async fn resolve_continue<S: Store, B: Blobs, E: Execution>(
     c: &ContinueFrom,
+    later: Option<&str>,
     target: &RunTarget,
     caller: &str,
     deps: &Deps<S, B, E>,
@@ -574,6 +578,30 @@ async fn resolve_continue<S: Store, B: Blobs, E: Execution>(
             ));
         }
     }
+    // Issue 1503: the one repository a review of a later commit reads is the source run's own.
+    let later = match (later, &source.target) {
+        (None, _) => None,
+        (
+            Some(commit),
+            RunTarget::Repo {
+                repo: repo @ RepoTarget::CodeCommit { .. },
+            }
+            | RunTarget::NewRepo {
+                repo: repo @ RepoTarget::CodeCommit { .. },
+            },
+        ) => Some((commit.to_string(), repo.clone())),
+        (Some(commit), _) => {
+            return Err(error(
+                400,
+                "invalid-continue-from",
+                &format!(
+                    "run {} delivered to {}, so it has no repository that could hold commit {commit}; review the head it delivered instead",
+                    c.run_id,
+                    ham_core::run_index::target_text(&source.target)
+                ),
+            ));
+        }
+    };
     if source.status == GoalStatus::Active {
         return Err(error(
             409,
@@ -627,6 +655,7 @@ async fn resolve_continue<S: Store, B: Blobs, E: Execution>(
     };
     if let Some(named) = &c.head_sha
         && *named != head
+        && later.as_ref().is_none_or(|(commit, _)| commit != named)
     {
         return Err(error(
             409,
@@ -640,6 +669,12 @@ async fn resolve_continue<S: Store, B: Blobs, E: Execution>(
         ));
     }
     Ok(ResolvedContinue {
+        later: later.map(|(commit, repo)| crate::review_head::Later {
+            run_id: c.run_id.clone(),
+            repo,
+            delivered: head.clone(),
+            commit,
+        }),
         from: ContinueFrom {
             run_id: c.run_id.clone(),
             head_sha: Some(head),
@@ -660,6 +695,8 @@ struct ResolvedContinue {
     external_ref: Option<harness_protocol::api::v1::ExternalRef>,
     /// Issue 1396: the owner of the source run, who owns the follow-up too when a controller of the stage starts it.
     owner: String,
+    /// Issue 1503: the later commit of the source run's repository that the start reviews.
+    later: Option<crate::review_head::Later>,
 }
 
 /// Why a follow-up keeps the lifecycle records of the run it continues in the work tree, or `None` when the worker takes them
@@ -1028,6 +1065,9 @@ pub(crate) struct Prepared {
     /// continues none. When it is not the caller (a controller of the stage acting on another owner's run), the new run is that owner's
     /// and names the caller in `actingPrincipalArn`.
     pub(crate) owner: Option<String>,
+    /// Issue 1503: the later commit of the source run's repository that this start reviews, which [`start_prepared`] checks before it
+    /// writes the run; `None` for every other start.
+    pub(crate) later: Option<crate::review_head::Later>,
 }
 
 /// Every check of a start that needs no write: the request's own limits ([`refusal`]) and, for a follow-up, the source run, its delivered
@@ -1144,9 +1184,11 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
     request.remove_earlier_records = users_false.then_some(false);
     let mut notes: Vec<String> = Vec::new();
     let mut owner = None;
+    let mut later = None;
     // The follow-up's source is read before anything is written; the stored request carries the head resolved here.
     if let Some(c) = request.continue_from.clone() {
-        let source = resolve_continue(&c, &request.target, caller, deps).await?;
+        let commit = ham_core::review::later_head(&request).map(str::to_string);
+        let source = resolve_continue(&c, commit.as_deref(), &request.target, caller, deps).await?;
         owner = Some(source.owner.clone());
         // `true` is stored only for the start of a follow-up of a run that reported done, by the evidence of that run. A resume is
         // the same request going on and is never asked. In every other case the stored request holds no member, and the reason goes to
@@ -1167,7 +1209,13 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
         if request.external_ref.is_none() {
             request.external_ref = source.external_ref;
         }
-        request.continue_from = Some(source.from);
+        // Issue 1503: a review of a later commit starts on that commit: run-session stages it and the worker holds its checkout to it.
+        let mut from = source.from;
+        if let Some(commit) = commit {
+            from.head_sha = Some(commit);
+        }
+        later = source.later;
+        request.continue_from = Some(from);
     }
     // Issue 1145: the stored request object holds no `startWhen` (the worker never reads it; the Run item holds it), so the bytes of a
     // held run are those of the same run started at once. Row R43: nor does it hold `schedule`, which the Run item holds too, so the stage
@@ -1202,6 +1250,7 @@ pub(crate) async fn prepare<S: Store, B: Blobs, E: Execution>(
             claim,
             notes,
             owner,
+            later,
         }),
         (Err(e), _) => Err(error(
             400,
@@ -1265,6 +1314,7 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
         claim: _,
         notes: prepared_notes,
         owner,
+        later,
     } = prepared;
     // Issue 1396: the owner of the new run, and the controller that acts when it starts a run from another owner's run. The claim of the
     // key stays the caller's own.
@@ -1327,6 +1377,26 @@ pub(crate) async fn start_prepared<S: Store, B: Blobs, E: Execution>(
                 && let Err(reply) = repos_admitted(request, deps).await
             {
                 return reply;
+            }
+            // Issue 1503: a review of a later commit reads the source run's repository, which gets the same checks as a target; then the commit
+            // is compared with what that run delivered, before anything of the run is written.
+            if found.is_none()
+                && let Some(l) = later
+            {
+                match repo_refusal(&l.repo, deps).await {
+                    Ok(None) => {}
+                    Ok(Some(why)) => {
+                        let (resp, _) = error(422, ham_core::allowlist::REPO_NOT_ALLOWED, &why);
+                        let line = format!("start refused for {}: {why}", l.repo);
+                        return (resp, vec![line]);
+                    }
+                    Err(reply) => return reply,
+                }
+                if let Some(reply) =
+                    crate::review_head::refusal(l, &run_id, deps, crate::review_head::WAIT).await
+                {
+                    return reply;
+                }
             }
             // Issue 1212: the tokens-per-minute quota of the model's route in the stage's own account, read now, by the same rule as the repository: only a
             // start that would create the run asks, before the deploy lock and the write that creates it, so only the claim above is written when it refuses,
@@ -1895,7 +1965,8 @@ async fn base_reason<S: Store, B: Blobs, E: Execution>(
 
 /// Issue 1365: why a start cannot take its `requiredBaseSha`, in one sentence that names the member, or `None`. The commit is 40 lowercase
 /// hex characters and pins the tip of `baseRef` of an existing repository; a follow-up starts from the head an earlier run delivered, and
-/// each later run of a series starts from the branch as it is then, so neither takes it.
+/// each later run of a series starts from the branch as it is then, so neither takes it. Issue 1503: the one follow-up that takes it is a
+/// review of a later commit of the source run's own repository ([`ham_core::review::later_head`]).
 fn required_base_refusal(r: &StartDirectRunRequest, sha: &str) -> Option<String> {
     if !harness_protocol::direct::required_base_sha_ok(sha) {
         return Some(
@@ -1903,15 +1974,19 @@ fn required_base_refusal(r: &StartDirectRunRequest, sha: &str) -> Option<String>
                 .to_string(),
         );
     }
-    if r.continue_from.is_some() {
+    let later = ham_core::review::later_head(r).is_some();
+    if r.continue_from.is_some() && !later {
         return Some(
-            "requiredBaseSha does not go with continueFrom: a follow-up starts from the head the earlier run delivered".to_string(),
+            "requiredBaseSha goes with continueFrom only in a review of a later commit of that run (ham continue <runId> --review --head <commit>: the s3-only target, baseRef harness/<runId> and the review's first line with the same run and commit); any other follow-up starts from the head the earlier run delivered".to_string(),
         );
     }
     if r.schedule.is_some() {
         return Some(
             "requiredBaseSha does not go with schedule: each later run of a series starts from the branch as it is then".to_string(),
         );
+    }
+    if later {
+        return None;
     }
     if !matches!(r.target, RunTarget::Repo { .. }) {
         return Some(

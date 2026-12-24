@@ -847,7 +847,10 @@ pub fn continue_preview_text(inv: &Invocation, known: Option<&TargetArg>) -> Opt
         return Some(format!(
             "Run ham {}. {}",
             clip(&inv.to_argv().join(" "), 160),
-            crate::followup::review_preview_tail(d.continue_from.as_deref().unwrap_or_default())
+            crate::followup::review_preview_tail(
+                d.continue_from.as_deref().unwrap_or_default(),
+                d.review_head.as_deref()
+            )
         ));
     }
     Some(format!(

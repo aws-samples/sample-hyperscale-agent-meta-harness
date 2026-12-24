@@ -129,7 +129,7 @@ Each count comes from the source file in the last column. Message-box commands a
 | Fixed stop outcomes | 15 | `crates/harness-protocol/src/direct.rs` |
 | CloudFormation stacks in stage `direct` | 9 | `infra/lib/config.ts` |
 | States in the run state machine `hamh-direct-run` | 35 (16 of them task states) | `statemachines/direct.asl.json` |
-| Patches on the pinned Cline series | 20 | `engine/cline/lock.toml` |
+| Patches on the pinned Cline series | 22 | `engine/cline/lock.toml` |
 | Rust workspace crates | 16 | `Cargo.toml` |
 
 ### What "tested code" means
@@ -2342,7 +2342,7 @@ hyperscale-agent-meta-harness/                          # repository root
 │
 ├── engine/                                       # pinned Cline fork, engine profiles and model list
 │   ├── lock.toml                                 # pins the Cline binary in every worker image by SHA-256
-│   ├── cline/                                    # Cline fork lock, 20 patches and rebase script; no upstream source stored
+│   ├── cline/                                    # Cline fork lock, 22 patches and rebase script; no upstream source stored
 │   ├── profiles/                                 # profiles for Cline, OpenCode, Codex (a preview) and a fake-ACP test engine
 │   ├── catalog/                                  # models.json: five supported Bedrock models with smoke records, saved live test results
 │   ├── plugins/                                  # observer plugin shipped in the worker image and the lock of both plugin folders; the goal plugin is fetched at image build

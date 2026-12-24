@@ -193,6 +193,11 @@ pub fn before_first_session(m: &MessageView) -> bool {
     m.epoch.is_none() && m.epoch_no == 0
 }
 
+/// Issue 1507: whether `m` waits between two sessions of the run: it is pending, it belongs to no session, and the run has had one.
+pub fn waits_for_next_session(m: &MessageView) -> bool {
+    m.state == MessageState::Pending && m.epoch.is_none() && m.epoch_no > 0
+}
+
 /// Issue 1257: [`status_line_for`] for a run the stage holds (an active run with a start condition: `--after`, `--start-at` or the
 /// stage's update). A pending `next` message that no session has taken goes out with the run's first prompt, and the words say so
 /// ([`FIRST_PROMPT_WORDS`]); every other message keeps the words of [`status_line_for`]. The caller knows the run is held from the run's
@@ -214,6 +219,9 @@ pub fn status_line(m: &MessageView, current_epoch_no: u32) -> String {
 pub fn status_line_for(engine: Option<&str>, m: &MessageView, current_epoch_no: u32) -> String {
     let say = |t: &str| crate::engines::say_for(engine, t);
     match m.state {
+        MessageState::Pending if waits_for_next_session(m) => {
+            "waiting for the run's next session".into()
+        }
         MessageState::Pending if m.mode == MessageMode::Now => say("waiting to interrupt {engine}"),
         MessageState::Pending => say("waiting for {engine} to finish its turn"),
         MessageState::Held => format!(
@@ -283,7 +291,11 @@ pub fn status_line_during_retry_for(
 ) -> String {
     let words = status_line_for(engine, m, current_epoch_no);
     match retry {
-        Some((attempt, of)) if m.state == MessageState::Pending && m.mode == MessageMode::Next => {
+        Some((attempt, of))
+            if m.state == MessageState::Pending
+                && m.mode == MessageMode::Next
+                && !waits_for_next_session(m) =>
+        {
             if asks_model {
                 format!("{words}{}", retry_chain_words_for_model(attempt, of))
             } else {
@@ -538,6 +550,10 @@ pub fn explain_refusal_for(
         "run-finished" | "no-live-session" => definitive(
             "the run is finished; Enter prepares a follow-up run from its delivered result",
         ),
+        // Issue 1507: the service says that the run makes its test report.
+        "run-sealed" if message == crate::session_end::TEST_REPORT_WORDS => {
+            definitive(crate::session_end::TEST_REPORT_WORDS)
+        }
         "run-sealed" => definitive(
             "the run is ending and takes no more messages; its work is delivered when the run ends, and a follow-up run can start from that result then",
         ),

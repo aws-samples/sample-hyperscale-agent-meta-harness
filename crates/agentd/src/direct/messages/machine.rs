@@ -239,6 +239,12 @@ impl Budget {
         }
     }
 
+    /// Issue 1507: another session of the run can follow this one, so a message turn may start however little of this session's time is
+    /// left: a turn that reaches the session's time limit hands the run over, and the run does not end with a message that waits.
+    pub fn session_can_follow(&mut self) {
+        self.min_left = Duration::ZERO;
+    }
+
     /// A stop of the engine's turn. The first one that looks like done starts the allowance; later ones change nothing.
     pub fn note_stop(&mut self, done_looking: bool) {
         if done_looking {

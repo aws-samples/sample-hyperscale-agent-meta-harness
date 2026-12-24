@@ -36,6 +36,7 @@ pub mod help_prompt;
 pub mod hold;
 pub mod index;
 pub mod lambda;
+pub mod messages;
 pub mod name_run;
 pub mod ops;
 pub mod pause;

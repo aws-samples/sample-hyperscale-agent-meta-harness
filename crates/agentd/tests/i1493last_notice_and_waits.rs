@@ -566,7 +566,8 @@ async fn i1493drop_a_now_message_in_the_wait_for_a_retry_cancels_that_try_and_go
     let r = Rig::with(
         Opts {
             prompt: prompt.clone(),
-            engine_env: env(&[]),
+            // The retry's own prompt works long enough for the message to find it open on a busy machine.
+            engine_env: env(&[("FAKE_ACP_CLINE_WORK_MS", "3000")]),
             edit_cfg: Some(Box::new(|c: &mut agentd::config::Config| {
                 c.direct.provider_retries = 3;
                 c.direct.engine_stop_resumes = 1;

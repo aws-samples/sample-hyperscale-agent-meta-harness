@@ -1047,6 +1047,22 @@ pub trait Execution: Send + Sync {
         let _ = (repo, base_ref);
         async { Ok(BaseRead::NotAsked) }
     }
+    /// Issue 1503: whether `repo` (a `cc:` target) holds `commit`, for the refusal of a review of a commit the run's branch does not hold;
+    /// `delivered` is the head the reviewed run delivered, a commit of the same repository. `Err` is a call that did not say. Defaults to an
+    /// error: an execution client without the repo-gateway reads no repository.
+    fn commit_exists(
+        &self,
+        repo: &harness_protocol::target::RepoTarget,
+        commit: &str,
+        delivered: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let _ = (repo, commit, delivered);
+        async {
+            Err(StoreError::NotSetUp(
+                "this stage names no repo-gateway to read a commit with".into(),
+            ))
+        }
+    }
     /// Starts the `run` execution `name`; a start of a name that already has one is a success.
     fn start(
         &self,

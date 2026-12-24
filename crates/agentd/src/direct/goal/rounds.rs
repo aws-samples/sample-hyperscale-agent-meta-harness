@@ -12,7 +12,7 @@ use harness_protocol::direct::{
 };
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
@@ -271,12 +271,81 @@ pub struct RunUsage {
     pub t_ms: u64,
     /// Input without the cache tokens, as the run's usage is kept everywhere else.
     pub usage: Usage,
+    /// Issue 1290: when the run began and beside which others; `None` when the log did not say ([`OpenRuns`]).
+    pub span: Option<RunSpan>,
+}
+
+/// Issue 1290: where a run stands among the runs of its engine process, by the engine's clock in milliseconds since the epoch. A stretch of
+/// work is the time in which at least one run was open: the run of a prompt with the helper agents it started is one stretch, and a round
+/// the engine begins when no run is open begins the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunSpan {
+    /// The time of the run's start line.
+    pub began_ms: u64,
+    /// The newest start in the stretch before the run's own, in the same process; `None` for a run of the first one.
+    pub before_ms: Option<u64>,
+}
+
+/// The most open runs whose start is kept. A run begun beyond it ends with no span, and is counted by its end alone.
+const MAX_OPEN_RUNS: usize = 4096;
+/// The longest run id kept.
+const MAX_RUN_ID: usize = 128;
+
+/// Issue 1290: the runs the log shows as open, by the run id both lines of a run carry, for the [`RunSpan`] of each end line.
+#[derive(Debug, Default)]
+struct OpenRuns {
+    open: HashMap<String, RunSpan>,
+    /// The time of the newest start line.
+    newest_ms: Option<u64>,
+    /// The newest start in the stretch before the one the newest start is in.
+    before_ms: Option<u64>,
+}
+
+impl OpenRuns {
+    /// The line is a start: the run is open. A start numbered 1 is the first line of an engine process, so what an earlier process left open
+    /// has ended with it.
+    fn began(&mut self, line: &str, start: RoundStart) {
+        if start.n == 1 {
+            *self = Self::default();
+        }
+        let (Some(id), Some(began_ms)) = (run_id(line), start.t_ms) else {
+            return;
+        };
+        if self.open.is_empty() {
+            self.before_ms = self.newest_ms;
+        }
+        self.newest_ms = Some(began_ms);
+        if self.open.len() < MAX_OPEN_RUNS {
+            let before_ms = self.before_ms;
+            self.open.insert(
+                id,
+                RunSpan {
+                    began_ms,
+                    before_ms,
+                },
+            );
+        }
+    }
+
+    /// The line is an end, with or without counts: the run is open no longer.
+    fn ended(&mut self, line: &str) -> Option<RunSpan> {
+        self.open.remove(&run_id(line)?)
+    }
+}
+
+fn run_id(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    v.get("runId")?
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= MAX_RUN_ID)
+        .map(String::from)
 }
 
 /// The tokens of an end line: its time `t` and the four counts the observer writes as the engine counts a run (`inputTokens` with
 /// both cache counts in it, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`). `None` for a start line, a line without the time or
 /// without all four counts (an observer older than the cache counts, whose input could not be priced), a count that is not a whole number
-/// or is larger than [`MAX_RUN_TOKENS`], and cache counts larger than the input they are part of.
+/// or is larger than [`MAX_RUN_TOKENS`], and cache counts larger than the input they are part of. One line does not say when its run began:
+/// `span` is `None` here and [`RoundsReader::poll`] fills it in.
 pub fn parse_usage(line: &str) -> Option<RunUsage> {
     let v: Value = serde_json::from_str(line.trim()).ok()?;
     if v.get("ev")?.as_str()? != "end" {
@@ -296,6 +365,7 @@ pub fn parse_usage(line: &str) -> Option<RunUsage> {
             cache_read_input_tokens: read,
             cache_write_input_tokens: write,
         },
+        span: None,
     })
 }
 
@@ -839,6 +909,8 @@ pub struct RoundsReader {
     damaged: bool,
     /// How the last poll stood to the end of the file.
     reach: Reach,
+    /// Issue 1290: the runs begun and not ended in what was read so far.
+    open: OpenRuns,
 }
 
 impl RoundsReader {
@@ -851,6 +923,7 @@ impl RoundsReader {
             identity: None,
             damaged: false,
             reach: Reach::Unread,
+            open: OpenRuns::default(),
         }
     }
 
@@ -966,14 +1039,16 @@ impl RoundsReader {
             }
             match parse_line(&text) {
                 Some(l) => {
-                    if matches!(l, RoundLine::End(_))
-                        && let Some(u) = parse_usage(&text)
-                    {
-                        out.usage.push(u);
+                    if matches!(l, RoundLine::End(_)) {
+                        let span = self.open.ended(&text);
+                        if let Some(u) = parse_usage(&text) {
+                            out.usage.push(RunUsage { span, ..u });
+                        }
                     }
                     if matches!(l, RoundLine::Start { .. })
                         && let Some(s) = parse_start(&text)
                     {
+                        self.open.began(&text, s);
                         out.starts.push(s);
                     }
                     if matches!(l, RoundLine::End(_))

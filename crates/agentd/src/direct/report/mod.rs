@@ -1191,20 +1191,7 @@ async fn run_steps_from(
             }
             // The commands from here on never start: each is listed as not run with the time that kept it from starting (review of issue
             // 1296), so the report names every command of the file; one the report added behind them keeps its own reason.
-            done.extend(steps[i..].iter().enumerate().map(|(k, later)| {
-                let why = if i + k >= chosen_from {
-                    NO_TIME_FOR_CHOICE
-                } else {
-                    end.not_started_reason()
-                };
-                TestStep::not_run(
-                    later.role,
-                    later.source,
-                    &redact(&later.command),
-                    why,
-                    later.logged,
-                )
-            }));
+            done.extend(not_started_for_time(steps, i, chosen_from, end));
             return (
                 done,
                 TestReportStatus::TimedOut,
@@ -1320,7 +1307,9 @@ async fn run_steps_from(
         // `AGENTD_REPORT_BUDGET_S`. A guess the build allowance stopped first was stopped by the allowance, not by that time, and is listed
         // as not run below.
         if timed_out && rest_of_time && !building.at_allowance {
-            // The time ran out under this command, so no command behind it can run either (issue 1296).
+            // The time ran out under this command, so no command behind it can run either (issue 1296): each is listed as not run, as when the
+            // time runs out between two commands, so the report counts every command of the plan (issue 1500).
+            done.extend(not_started_for_time(steps, i + 1, chosen_from, end));
             return (
                 done,
                 TestReportStatus::TimedOut,
@@ -1385,6 +1374,30 @@ async fn run_steps_from(
         );
     }
     (done, TestReportStatus::Ran, None)
+}
+
+/// The steps from the place `from` on as the end of the report's time leaves them (review of issue 1296, issue 1500): each is listed as not run
+/// with the time that kept it from starting, and one the report added (from `chosen_from` on) with [`NO_TIME_FOR_CHOICE`].
+fn not_started_for_time(
+    steps: &[PlannedStep],
+    from: usize,
+    chosen_from: usize,
+    end: TimeEnd,
+) -> impl Iterator<Item = TestStep> + '_ {
+    steps.iter().enumerate().skip(from).map(move |(i, later)| {
+        let why = if i >= chosen_from {
+            NO_TIME_FOR_CHOICE
+        } else {
+            end.not_started_reason()
+        };
+        TestStep::not_run(
+            later.role,
+            later.source,
+            &redact(&later.command),
+            why,
+            later.logged,
+        )
+    })
 }
 
 /// The steps of `rest` as the user's cancel leaves them (issue 1494): each is listed as not run with [`NOT_STARTED_CANCELLED`].

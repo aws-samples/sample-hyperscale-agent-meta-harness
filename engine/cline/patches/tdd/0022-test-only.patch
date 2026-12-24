@@ -1,0 +1,354 @@
+From 9b564577d11841c39be7c2b42ee2627f0d2e1ade Mon Sep 17 00:00:00 2001
+From: ham agent <agent@harness.invalid>
+Date: Wed, 23 Dec 2026 15:21:44 +0000
+X-Harness-Test-Only: commit=9b564577d11841c39be7c2b42ee2627f0d2e1ade parent=50889a742067209706e3778f344f357bee939975 tree=625c8d2943f43f454714f103e55aff3303a4916b
+Subject: [PATCH] test: answer a prompt whose spawned agent failed (red first)
+
+The tests of fork patch 0022 without the fix. On fork patch 0021 they
+fail on assertions: through the ACP agent 3 failed | 2 passed (5), the
+interactive client's event handler 2 failed | 1 passed (3). The ones
+that pass are the failures of the main agent.
+---
+ .../src/acp/acpAgent.subagent-error.test.ts   | 242 ++++++++++++++++++
+ .../src/tui/hooks/use-agent-events.test.ts    |  80 ++++++
+ 2 files changed, 322 insertions(+)
+ create mode 100644 apps/cli/src/acp/acpAgent.subagent-error.test.ts
+ create mode 100644 apps/cli/src/tui/hooks/use-agent-events.test.ts
+
+diff --git a/apps/cli/src/acp/acpAgent.subagent-error.test.ts b/apps/cli/src/acp/acpAgent.subagent-error.test.ts
+new file mode 100644
+index 0000000..c4265c7
+--- /dev/null
++++ b/apps/cli/src/acp/acpAgent.subagent-error.test.ts
+@@ -0,0 +1,242 @@
++import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import type {
++	AgentSideConnection,
++	PromptResponse,
++} from "@agentclientprotocol/sdk";
++import { Llms } from "@cline/core";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++const MODEL = "us.anthropic.claude-sonnet-5";
++
++vi.mock("../session/session", async () => {
++	const { ClineCore } = await import("@cline/core");
++	return {
++		createCliCore: vi.fn(async (options: Record<string, unknown>) =>
++			ClineCore.create({
++				backendMode: "local",
++				capabilities: options.capabilities as never,
++				toolPolicies: options.toolPolicies as never,
++			}),
++		),
++	};
++});
++vi.mock("../runtime/prompt", () => ({
++	resolveSystemPrompt: vi.fn(async () => "agent:main"),
++}));
++
++import { AcpAgent } from "./acpAgent";
++
++// Fork patch 0022: a failed agent started with spawn_agent is a tool result of
++// the agent that started it, not the end of the prompt. The ACP agent, the core
++// and every agent are real; only the model is scripted.
++
++/** One scripted model call: an answer, tool calls, or a failure. */
++interface Call {
++	input: number;
++	output: number;
++	tools?: Array<{ name: string; input: Record<string, unknown> }>;
++	/** Fail the call without an answer or a usage report. */
++	fail?: string;
++}
++
++/** The scripted calls per agent; the system prompt `agent:<name>` picks one. */
++let scripts: Record<string, Call[]> = {};
++/** The last request of each agent, as the model was shown it. */
++let shown: Record<string, string> = {};
++
++class ScriptedHandler implements Llms.ApiHandler {
++	getMessages(): unknown {
++		return [];
++	}
++
++	getModel() {
++		return { id: MODEL, info: { id: MODEL } };
++	}
++
++	async *createMessage(
++		systemPrompt: string,
++		messages: unknown[],
++	): AsyncGenerator<Llms.ApiStreamChunk> {
++		const agent = /agent:([\w-]+)/.exec(systemPrompt)?.[1] ?? "?";
++		const call = scripts[agent]?.shift();
++		if (!call) {
++			throw new Error(`no scripted call left for agent ${agent}`);
++		}
++		shown[agent] = JSON.stringify(messages);
++		if (call.fail) {
++			throw new Error(call.fail);
++		}
++		yield {
++			type: "usage",
++			id: "r",
++			inputTokens: call.input,
++			outputTokens: call.output,
++			totalCost: 0.25,
++		};
++		if (!call.tools) {
++			yield { type: "text", id: "r", text: `${agent} done` };
++			return;
++		}
++		for (const [index, tool] of call.tools.entries()) {
++			const id = `${agent}-${scripts[agent]?.length}-${index}`;
++			yield {
++				type: "tool_calls",
++				id: "r",
++				tool_call: {
++					call_id: id,
++					function: { id, name: tool.name, arguments: tool.input },
++				},
++			};
++		}
++	}
++}
++
++function spawn(name: string) {
++	return {
++		name: "spawn_agent",
++		input: { systemPrompt: `agent:${name}`, task: `work of ${name}` },
++	};
++}
++
++/** A model call that fails for good; the engine does not send it again. */
++function broken(agent: string): Call {
++	return { input: 0, output: 0, fail: `invalid request: ${agent} broke` };
++}
++
++const conn = {
++	sessionUpdate: vi.fn(async () => {}),
++} as unknown as AgentSideConnection;
++
++describe("ACP prompt with a failed spawned agent", () => {
++	const saved = { ...process.env };
++	let dir = "";
++	let agent: AcpAgent;
++	let sessionId = "";
++
++	beforeEach(async () => {
++		dir = mkdtempSync(join(tmpdir(), "acp-subagent-error-"));
++		for (const key of Object.keys(process.env)) {
++			if (/^(CLINE|AWS)_/.test(key)) delete process.env[key];
++		}
++		process.env.HOME = join(dir, "home");
++		process.env.CLINE_DIR = join(dir, "home", ".cline");
++		process.env.CLINE_DATA_DIR = join(dir, "data");
++		process.env.CLINE_PROVIDER = "bedrock";
++		process.env.CLINE_MODEL = MODEL;
++		Llms.registerHandler("bedrock", () => new ScriptedHandler());
++		scripts = {};
++		shown = {};
++		agent = new AcpAgent(conn, { autoApproveTools: true, localBackend: true });
++		const created = await agent.newSession({ cwd: dir, mcpServers: [] });
++		sessionId = created.sessionId;
++	});
++
++	afterEach(async () => {
++		const { sessions } = agent as unknown as {
++			sessions: Map<
++				string,
++				{ sessionManager?: { dispose(reason: string): Promise<void> } }
++			>;
++		};
++		await sessions.get(sessionId)?.sessionManager?.dispose("test");
++		process.env = { ...saved };
++		rmSync(dir, { recursive: true, force: true });
++	});
++
++	/** A tool call that lets an agent make a further model call. */
++	function look() {
++		const path = join(dir, "note.txt");
++		writeFileSync(path, "note");
++		return { name: "read_files", input: { files: [{ path }] } };
++	}
++
++	/** The prompt's answer, or the error it was rejected with. */
++	function prompt(): Promise<PromptResponse | Error> {
++		return agent
++			.prompt({ sessionId, prompt: [{ type: "text", text: "go" }] })
++			.catch((error: Error) => error);
++	}
++
++	it("answers when the sub-agent fails and the main agent completes", async () => {
++		scripts = {
++			main: [
++				{ input: 100, output: 10, tools: [spawn("sub")] },
++				{ input: 110, output: 11 },
++			],
++			sub: [{ input: 30, output: 3, tools: [look()] }, broken("sub")],
++		};
++		expect(await prompt()).toMatchObject({
++			stopReason: "end_turn",
++			usage: { inputTokens: 240, outputTokens: 24, totalTokens: 264 },
++		});
++		// The main agent was told, and went on.
++		expect(shown.main).toContain("invalid request: sub broke");
++		expect(scripts.main).toEqual([]);
++	});
++
++	it("answers when one of two sub-agents fails", async () => {
++		scripts = {
++			main: [
++				{ input: 100, output: 10, tools: [spawn("good"), spawn("bad")] },
++				{ input: 110, output: 11 },
++			],
++			good: [
++				{ input: 5, output: 1, tools: [look()] },
++				{ input: 6, output: 2 },
++			],
++			bad: [{ input: 30, output: 3, tools: [look()] }, broken("bad")],
++		};
++		expect(await prompt()).toMatchObject({
++			stopReason: "end_turn",
++			usage: { inputTokens: 251, outputTokens: 27, totalTokens: 278 },
++		});
++		expect(shown.main).toContain("invalid request: bad broke");
++		expect(shown.main).toContain("good done");
++	});
++
++	it("answers when a nested sub-agent fails", async () => {
++		scripts = {
++			main: [
++				{ input: 100, output: 10, tools: [spawn("child")] },
++				{ input: 110, output: 11 },
++			],
++			child: [
++				{ input: 30, output: 3, tools: [spawn("nested")] },
++				{ input: 40, output: 4 },
++			],
++			nested: [{ input: 7, output: 1, tools: [look()] }, broken("nested")],
++		};
++		expect(await prompt()).toMatchObject({
++			stopReason: "end_turn",
++			usage: { inputTokens: 287, outputTokens: 29, totalTokens: 316 },
++		});
++		expect(shown.child).toContain("invalid request: nested broke");
++		expect(shown.main).toContain("child done");
++	});
++
++	it("fails with the main agent's error when the main agent fails", async () => {
++		scripts = {
++			main: [{ input: 100, output: 10, tools: [look()] }, broken("main")],
++		};
++		expect(await prompt()).toMatchObject({
++			code: -32603,
++			message: "Internal error: invalid request: main broke",
++			data: { message: "invalid request: main broke" },
++		});
++	});
++
++	it("fails with the main agent's error when it fails after a sub-agent failed", async () => {
++		scripts = {
++			main: [{ input: 100, output: 10, tools: [spawn("sub")] }, broken("main")],
++			sub: [broken("sub")],
++		};
++		expect(await prompt()).toMatchObject({
++			code: -32603,
++			message: "Internal error: invalid request: main broke",
++			data: { message: "invalid request: main broke" },
++		});
++		expect(shown.main).toContain("invalid request: sub broke");
++	});
++});
+diff --git a/apps/cli/src/tui/hooks/use-agent-events.test.ts b/apps/cli/src/tui/hooks/use-agent-events.test.ts
+new file mode 100644
+index 0000000..5b88e8d
+--- /dev/null
++++ b/apps/cli/src/tui/hooks/use-agent-events.test.ts
+@@ -0,0 +1,80 @@
++import type { AgentEvent } from "@cline/core";
++import { describe, expect, it, vi } from "vitest";
++import { useAgentEventHandlers } from "./use-agent-events";
++
++vi.mock("react", () => ({
++	useCallback: <T>(callback: T) => callback,
++	useRef: <T>(current: T) => ({ current }),
++}));
++
++// Fork patch 0022: the failure of an agent started with spawn_agent is not the
++// end of the main agent's turn.
++
++function useHandlers(verbose = false) {
++	const deps = {
++		appendEntry: vi.fn(),
++		updateLastEntry: vi.fn(),
++		updateEntry: vi.fn(),
++		closeInlineStream: vi.fn(),
++		activeInlineStreamRef: { current: undefined },
++		setIsRunning: vi.fn(),
++		setIsStreaming: vi.fn(),
++		addUsageDelta: vi.fn(),
++		onTurnErrorReported: vi.fn(),
++		verbose,
++	};
++	return { deps, handlers: useAgentEventHandlers(deps) };
++}
++
++const failure: AgentEvent = {
++	type: "error",
++	error: new Error("invalid request"),
++	recoverable: false,
++	iteration: 1,
++};
++const subAgentFailure: AgentEvent = {
++	...failure,
++	agentId: "agent-2",
++	parentAgentId: "agent-1",
++};
++
++describe("useAgentEventHandlers error events", () => {
++	it("keeps the turn running when a spawned agent fails", () => {
++		const { deps, handlers } = useHandlers();
++
++		handlers.handleAgentEvent(subAgentFailure);
++
++		expect(deps.setIsRunning).not.toHaveBeenCalled();
++		expect(deps.setIsStreaming).not.toHaveBeenCalled();
++		expect(deps.onTurnErrorReported).not.toHaveBeenCalled();
++		expect(handlers.turnErrorReportedRef.current).toBe(false);
++		expect(deps.appendEntry).not.toHaveBeenCalled();
++	});
++
++	it("shows a spawned agent's error in verbose mode only", () => {
++		const { deps, handlers } = useHandlers(true);
++
++		handlers.handleAgentEvent(subAgentFailure);
++
++		expect(deps.appendEntry).toHaveBeenCalledExactlyOnceWith({
++			kind: "error",
++			text: "invalid request",
++		});
++		expect(deps.setIsRunning).not.toHaveBeenCalled();
++	});
++
++	it("ends the turn when the main agent fails", () => {
++		const { deps, handlers } = useHandlers();
++
++		handlers.handleAgentEvent(failure);
++
++		expect(deps.setIsRunning).toHaveBeenCalledExactlyOnceWith(false);
++		expect(deps.setIsStreaming).toHaveBeenCalledExactlyOnceWith(false);
++		expect(deps.onTurnErrorReported).toHaveBeenCalledExactlyOnceWith(true);
++		expect(handlers.turnErrorReportedRef.current).toBe(true);
++		expect(deps.appendEntry).toHaveBeenCalledExactlyOnceWith({
++			kind: "error",
++			text: "invalid request",
++		});
++	});
++});
+-- 
+2.50.1
+

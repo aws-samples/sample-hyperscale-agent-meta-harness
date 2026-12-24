@@ -392,7 +392,7 @@ async fn i1494_a_cancel_while_command_2_of_4_runs_stops_its_group_and_keeps_comm
     assert_eq!(status, "ran");
     assert_eq!(
         text,
-        "Stopped by ham cancel: 1 of 4 test commands had finished; the report is saved with the run."
+        "Stopped by ham cancel: 1 of 4 commands had finished; the report is saved with the run."
     );
     assert!(text.chars().count() <= 160);
     assert!(
@@ -425,14 +425,14 @@ async fn i1494_a_first_command_that_failed_stays_failed_beside_a_second_that_was
     for later in &r.steps[2..] {
         not_run_with(later, "not started: the run was cancelled");
     }
-    // The summary line of 1 failed of 8, pinned as the protocol words it: no claim, and the failure is named.
+    // The summary line of 1 failed of 8, pinned as the protocol words it: no claim, the failure first and then the cancel (issue 1500).
     let s = r.summary();
     assert_eq!(s.claim(), None, "{s:?}");
     let sentence = s.sentence();
     println!("summary of 1 failed of 8: {sentence}");
     assert_eq!(
         sentence,
-        "`sh -c 'echo \"1 failed in 0.01s\"; exit 1'` exited 1 in a clean checkout; the runner reported 0 passed, 1 failed."
+        "1 of 8 test commands failed in a clean checkout. `sh -c 'echo \"1 failed in 0.01s\"; exit 1'` exited 1; the runner reported 0 passed, 1 failed for it. ham cancel stopped the report after 1 of 8 test commands had ended."
     );
 }
 
@@ -497,7 +497,7 @@ async fn i1494_the_store_runs_after_the_cancel_and_its_pin_reaches_the_caller() 
     let (_, text) = ended_event(&d);
     assert_eq!(
         text,
-        "Stopped by ham cancel: 1 of 2 test commands had finished; the report is saved with the run."
+        "Stopped by ham cancel: 1 of 2 commands had finished; the report is saved with the run."
     );
 }
 
@@ -792,7 +792,7 @@ async fn i1494_a_cancel_between_two_commands_starts_the_second_not() {
     let (_, text) = ended_event(&d);
     assert_eq!(
         text,
-        "Stopped by ham cancel: 1 of 2 test commands had finished; the report is saved with the run."
+        "Stopped by ham cancel: 1 of 2 commands had finished; the report is saved with the run."
     );
 }
 

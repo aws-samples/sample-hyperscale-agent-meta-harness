@@ -56,27 +56,16 @@ fn frames() -> Vec<Value> {
     frames
 }
 
+/// The trace is a record of the 20-patch build; those of the 22-patch build are read in `i1290_subagent_usage.rs`.
 #[test]
-fn i1335p_the_trace_is_of_the_pinned_series() {
-    let lock = std::fs::read_to_string(common::repo_root().join("engine/cline/lock.toml")).unwrap();
-    let mut in_series = false;
-    let mut tree = None;
-    for line in lock.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_series = line == "[series]";
-        } else if in_series && let Some(v) = line.strip_prefix("tree = ") {
-            tree = Some(v.trim_matches('"').to_string());
-        }
-    }
-    let tree = tree.expect("engine/cline/lock.toml has a [series] tree");
-    let first = &trace_lines()[0];
-    assert_eq!(first["recordedFrom"]["engine"], "cline");
-    assert_eq!(first["recordedFrom"]["version"], "3.0.71");
+fn i1335p_the_trace_names_the_build_it_is_from() {
+    let from = &trace_lines()[0]["recordedFrom"];
+    assert_eq!(from["engine"], "cline");
+    assert_eq!(from["version"], "3.0.71");
     assert_eq!(
-        first["recordedFrom"]["seriesTree"].as_str(),
-        Some(tree.as_str()),
-        "the trace is of another series than the lock pins"
+        from["seriesTree"].as_str().map(|t| &t[..12]),
+        Some("8e7f47fead16"),
+        "the tree of the 20-patch series"
     );
 }
 

@@ -551,6 +551,10 @@ pub struct DirectArgs {
     /// sends the zip-only target, the delivered head, the review round off and the contract of `crate::review` before the text. Not a member
     /// of the request.
     pub review: bool,
+    /// Issue 1503: `--head <commit>` (only with `--review`): the later commit of the run's own repository that is reviewed, 40 lowercase hex
+    /// characters (`crate::review::parse_head`). `None` reviews the head the run delivered. Not a member of the request: the client turns it
+    /// into the run's own branch pinned to the commit.
+    pub review_head: Option<String>,
     /// Issue 1399: `--no-carry` (only with `ham continue <runId>`): the new run keeps nothing of the run it continues, neither its `--read`
     /// repositories nor its compute choice, and `ham` writes none of the sentences of `crate::continue_inputs`. Not a member of the request.
     pub no_carry: bool,
@@ -1283,6 +1287,7 @@ fn parse_start_mode(
     let mut watch_session: Option<String> = None;
     let mut tags: Vec<String> = Vec::new();
     let mut review = false;
+    let mut review_head: Option<String> = None;
     let mut no_carry = false;
     let mut pending = first;
     while let Some(tok) = pending.take().or_else(|| a.next()) {
@@ -1384,6 +1389,16 @@ fn parse_start_mode(
                     return err("--review is given twice");
                 }
                 review = true;
+            }
+            // Issue 1503: the later commit of the run's own repository that the review reads.
+            "--head" => {
+                if mode != StartMode::Continue {
+                    return err(crate::review::HEAD_NEW_RUN_REFUSAL);
+                }
+                let head = crate::review::parse_head(&a.value("--head")?).map_err(ParseError)?;
+                if review_head.replace(head).is_some() {
+                    return err("--head is given twice; a review reads one commit");
+                }
             }
             // Issue 1399: the follow-up keeps nothing of the run it continues. A new run continues no run.
             "--no-carry" => {
@@ -1559,6 +1574,12 @@ fn parse_start_mode(
         // Issue 1209: a review run is a zip alone; it never writes a branch of a repository.
         if review && matches!(explicit_target, Some(TargetArg::Repo(_))) {
             return err(crate::review::REVIEW_REPO_REFUSAL);
+        }
+        if review_head.is_some() && !review {
+            return err(crate::review::HEAD_NEEDS_REVIEW);
+        }
+        if review_head.is_some() && every.is_some() {
+            return err(crate::review::HEAD_WITH_EVERY);
         }
         explicit_target.clone().unwrap_or(TargetArg::S3Only)
     } else {
@@ -1755,6 +1776,7 @@ fn parse_start_mode(
         tags,
         ticket,
         review,
+        review_head,
         no_carry,
         test_account: match (test_account_on, test_account_off) {
             (true, _) => Some(true),
@@ -3074,7 +3096,7 @@ fn mistyped_command(first: &str, rest: &[String]) -> Option<String> {
 }
 
 /// The options that take the next word as their value, wherever they stand (a value is never read as a flag such as `--json` or `--help`).
-pub const VALUE_OPTIONS: [&str; 36] = [
+pub const VALUE_OPTIONS: [&str; 37] = [
     "--read",
     "--tag",
     "--fetch-branch",
@@ -3111,6 +3133,7 @@ pub const VALUE_OPTIONS: [&str; 36] = [
     "--ref-url",
     "--q",
     "--spec",
+    "--head",
 ];
 
 /// For each word of `args`: true when it stands as the value of the option before it. `--skills` is a switch of `ham rules init --pack ..`
@@ -3412,6 +3435,9 @@ impl Invocation {
                 }
                 if d.review {
                     push(&["--review"]);
+                }
+                if let Some(h) = &d.review_head {
+                    push(&["--head", h]);
                 }
                 if d.no_carry {
                     push(&["--no-carry"]);

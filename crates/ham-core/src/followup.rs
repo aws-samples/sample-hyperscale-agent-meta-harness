@@ -401,10 +401,14 @@ pub fn continue_target_line(target: &TargetArg, source_run: &str, explicit: bool
 }
 
 /// The sentences a preview of `ham continue <runId> --review` adds to the command (issue 1209): the review run, the two commits it is bound to
-/// and that it delivers a zip alone.
-pub fn review_preview_tail(source_run: &str) -> String {
+/// and that it delivers a zip alone. `head` is the later commit of `--head` (issue 1503).
+pub fn review_preview_tail(source_run: &str, head: Option<&str>) -> String {
+    let head = head.map_or_else(
+        || "its delivered head".to_string(),
+        |h| format!("commit {h}"),
+    );
     format!(
-        "A new billable review run of the change run {source_run} delivered, bound to the base of its change record and its delivered head. Target: {}. ham waits here until the new run ends.",
+        "A new billable review run of the change run {source_run} delivered, bound to the base of its change record and {head}. Target: {}. ham waits here until the new run ends.",
         target_words(&TargetArg::S3Only)
     )
 }

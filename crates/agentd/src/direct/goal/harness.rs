@@ -15,7 +15,7 @@
 //!   started (the verification prompt or a later continue), never in the round of the user's own prompt, which cannot know the nonce.
 //! - A round that does not claim is followed by one prompt of the module: the verification prompt ("Are you sure you have completed the goal?")
 //!   after the first round, the continue prompt after every later one. There is no cap on rounds: every brake is a stall, as in the plugin loop.
-//! - The brakes are the machine's (the same `BLOCKED:` line twice, rounds with no tool call and no change, rounds with no change) and, inside a
+//! - The brakes are the machine's (the same `BLOCKED:` line twice, rounds with no tool call and no change, rounds with no change and nothing new) and, inside a
 //!   round, the watch's (tool calls that change no file, a wait for helper agents that never return), which the module runs for every engine.
 //!
 //! The claim is the model's own word, like a call of the completion tool is. The label of the run is the engine's stop and the harness never says
@@ -136,11 +136,16 @@ impl GoalHook {
     }
 
     /// A fresh session replaced the one that held the loop: the new session knows nothing of the verification, so it is asked again.
-    pub(super) fn rearm_harness(&self) {
+    /// `carry`: the count of rounds with nothing new goes on (issue 1439).
+    pub(super) fn rearm_harness(&self, carry: bool) {
         {
             let mut c = lock(&self.core);
             // The trees seen stay (they are the run's evidence); the tree the last round ended in is the base of the new machine.
-            c.machine = Machine::new(self.limits()).with_base(c.last_tree.clone());
+            let mut machine = Machine::new(self.limits()).with_base(c.last_tree.clone());
+            if carry {
+                machine = machine.carrying(&c.machine);
+            }
+            c.machine = machine;
             c.phase = Phase::Running;
             c.noted_ends = 0;
             c.verifying = false;
@@ -201,6 +206,11 @@ impl GoalHook {
                 }
             ));
         }
+        let changed = match &fp {
+            Fp::Is(tree) => !lock(&self.core).seen.contains(tree),
+            _ => true,
+        };
+        let news = self.round_news(changed).await;
         // Issue 1155: the round answered a message of the user that ends the loop: nothing follows it (the event said so at the delivery).
         if stop_message.is_some() {
             {
@@ -221,9 +231,11 @@ impl GoalHook {
             // A tree the work was already in is no progress, whatever the round before it looked like (edits that undo each other).
             let fp = match fp {
                 Fp::Is(tree) => {
-                    c.last_tree = Some(tree.clone());
-                    if c.seen.contains(&tree) {
+                    let before = c.last_tree.replace(tree.clone());
+                    if before.as_ref() == Some(&tree) {
                         Fp::Same
+                    } else if c.seen.contains(&tree) {
+                        Fp::Seen
                     } else {
                         if c.seen.len() < SEEN_TREES_MAX {
                             c.seen.insert(tree.clone());
@@ -234,6 +246,7 @@ impl GoalHook {
                 other => other,
             };
             c.machine.observe(at, Obs::Start { n });
+            c.machine.observe(at, Obs::News(news));
             c.machine.observe(
                 at,
                 Obs::End {
@@ -288,7 +301,10 @@ impl GoalHook {
                 self.note_with("brake", &brake.detail, json!({"rule": brake.rule.word()}));
                 self.stop_for(&brake)
             }
-            Decision::Wait | Decision::Kick | Decision::Checks => {
+            Decision::Wait | Decision::Kick | Decision::Checks | Decision::GoOn { .. } => {
+                if let Decision::GoOn { from, to, news } = decision {
+                    self.go_on(from, to, news);
+                }
                 let cfg = self.cfg();
                 let goal = self.goal_now();
                 let (text, again) = if asked {

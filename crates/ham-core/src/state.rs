@@ -386,6 +386,10 @@ pub struct RunView {
     pub message_notices: Vec<crate::notice::MessageNotice>,
     /// The route in use and a retry or wait in progress.
     pub route: RouteStatus,
+    /// Issue 1439: why the goal loop went on after rounds without a changed file (`turn.progress` of kind `goal-loop`, phase `go-on`), as the
+    /// event's id and the worker's sentence, in event order, the newest `notice::MAX_GO_ON_NOTES`. They are in `notices` too. The run screen
+    /// shows them in the conversation; `ham watch` prints these, each once by its event.
+    pub goal_go_on: Vec<(String, String)>,
     /// The card of a goal-loop brake: which stopping rule ended the run, how far the loop got and the follow-up command.
     pub goal_brake: Option<crate::goal_card::GoalBrakeCard>,
     /// How many prompts the run's own events say the harness sent to the engine on its own: a goal-loop continue
@@ -715,6 +719,22 @@ impl RunView {
                 (self.session_open && told).then(|| lost.sentence_started())
             }
         }
+    }
+
+    /// Issue 1507: the run's newest closed question when its close ended the run ([`crate::input::close_ends_the_run`]): no turn follows.
+    /// A question that closed at the time limit ends its session, and not the run when another session follows. While the service has not
+    /// told how the newest session ended (its end sequence takes minutes), that is not known here, and the service answers the message.
+    pub fn close_that_ended_the_run(&self) -> Option<&crate::input::InputOutcome> {
+        let last = self.input.history.last()?;
+        if !crate::input::close_ends_the_run(&last.how) {
+            return None;
+        }
+        let goes_on = last.how == "deadline"
+            && self
+                .session_list
+                .last()
+                .is_some_and(|r| r.next_session.is_some() || !r.has_ended());
+        (!goes_on).then_some(last)
     }
 
     /// The number of the session the service starts in place of the newest lost one, while that session has not written its
@@ -1231,6 +1251,7 @@ impl RunState {
             memory_notices_dropped: 0,
             message_notices: Vec::new(),
             route: RouteStatus::default(),
+            goal_go_on: Vec::new(),
             goal_brake: None,
             harness_prompts: 0,
             goal_rounds_running: false,
@@ -1451,6 +1472,14 @@ fn fold_progress(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
             ) =>
         {
             v.goal_rounds_running = false;
+        }
+        NoticeKind::GoalLoop
+            if payload.and_then(|p| p.get("phase")).and_then(Value::as_str) == Some("go-on") =>
+        {
+            if v.goal_go_on.len() >= crate::notice::MAX_GO_ON_NOTES {
+                v.goal_go_on.remove(0);
+            }
+            v.goal_go_on.push((n.event_id.clone(), n.text.clone()));
         }
         NoticeKind::GoalLoop
             if payload.and_then(|p| p.get("phase")).and_then(Value::as_str) == Some("kick") =>

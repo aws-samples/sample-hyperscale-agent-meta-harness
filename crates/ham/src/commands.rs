@@ -11,8 +11,7 @@ use crate::message_routes::mint_message_id;
 use crate::output::Output;
 use ham_core::exit::ERROR;
 use ham_core::input::{
-    InputRequest, check_text_for, close_ends_the_run, ignored_phrase, outcome_phrase,
-    resolve_offered,
+    InputRequest, check_text_for, ignored_phrase, outcome_phrase, resolve_offered,
 };
 use ham_core::models;
 use ham_core::render::model_name;
@@ -885,7 +884,7 @@ pub async fn cmd_say<P: ControlPlane>(
 }
 
 /// The sentence a plain `ham say` that found no question adds (issue 1123): the switches that send the text as a message. Only for a run
-/// that is active, whose newest closed question did not end it ([`close_ends_the_run`]), and whose session record offers `message.next`;
+/// that is active, whose newest closed question did not end it (`RunView::close_that_ended_the_run`), and whose session record offers `message.next`;
 /// `--now` is named when the record offers it too. `None` when the run cannot be read, nothing is known of its session, or the session takes
 /// no message: the sentence stays the one of before.
 async fn message_hint<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Option<&'static str> {
@@ -894,11 +893,7 @@ async fn message_hint<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Option<&'s
     let view = state.view_at(Some(now_unix()));
     if view.status.is_some_and(|s| s != GoalStatus::Active)
         || view.input.waiting().is_some()
-        || view
-            .input
-            .history
-            .last()
-            .is_some_and(|l| close_ends_the_run(&l.how))
+        || view.close_that_ended_the_run().is_some()
     {
         return None;
     }
@@ -915,7 +910,7 @@ async fn message_hint<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Option<&'s
 
 /// `ham say <runId> '<text>' --next | --now` (issue 1123): the text as a message to an active run with no open question, through
 /// `Api::send_message` with a minted id, as the app's chat sends it. Nothing is sent, and the command exits 1, while a question is open (the
-/// text would be its answer), on a run that has ended, after a close that ends the run ([`close_ends_the_run`]: no turn follows to take the
+/// text would be its answer), on a run that has ended, after a close that ends the run (`RunView::close_that_ended_the_run`: no turn follows to take the
 /// message), and for `--now` when the session's record does not offer an interrupt. A refusal of the message route is the message's
 /// refusal: nothing falls back to the answer path. A send whose answer never came back names the message id: the service may hold it.
 async fn say_message<P: ControlPlane>(
@@ -963,12 +958,7 @@ async fn say_message<P: ControlPlane>(
             },
         );
     }
-    if let Some(last) = view
-        .input
-        .history
-        .last()
-        .filter(|l| close_ends_the_run(&l.how))
-    {
+    if let Some(last) = view.close_that_ended_the_run() {
         return fail(
             out,
             format!(
@@ -1037,7 +1027,7 @@ async fn say_message<P: ControlPlane>(
         Ok(sent) => {
             let m = &sent.message;
             if json {
-                let mut line = json!({"runId": run_id, "messageId": m.message_id, "mode": mode.word(),
+                let mut line = json!({"runId": run_id, "messageId": m.message_id, "mode": m.mode.word(),
                     "state": m.state, "outcome": sent.outcome});
                 // Issue 1393: the branch the stage staged for the message, as the stage answered it.
                 if let (Some(b), Some(o)) = (&sent.fetch_branch, line.as_object_mut()) {

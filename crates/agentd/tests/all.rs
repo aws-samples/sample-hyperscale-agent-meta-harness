@@ -781,7 +781,13 @@ mod i1233_sealed_message;
 mod i1257_first_prompt_message;
 
 #[cfg(target_os = "linux")]
+mod i1493_a_sent_message_is_never_unsent;
+
+#[cfg(target_os = "linux")]
 mod i1493_now_before_the_first_prompt;
+
+#[cfg(target_os = "linux")]
+mod i1493_now_message_meets_a_provider_failure;
 
 #[cfg(target_os = "linux")]
 mod i1493fix_late_hand_out;
@@ -1063,6 +1069,8 @@ mod i1335_live_usage;
 
 mod i1335p_cline_frames;
 
+mod i1290_subagent_usage;
+
 mod i1437_review_seed;
 
 mod i295_outage_run;
@@ -1071,8 +1079,11 @@ mod i295_equal_jitter;
 
 mod i295fix_spent_jitter;
 
+mod i1439_circles_end;
 mod i1439_d1439fix_review;
 mod i1439_dead_loop_open_goal;
+mod i1439_memory_and_tree;
+mod i1439_rounds_that_read;
 
 #[cfg(target_os = "linux")]
 mod i590_base_tests;
@@ -1122,3 +1133,8 @@ mod i1488_store_parts;
 mod i1494_cancel_report;
 
 mod i1494fix_cancel_words;
+
+mod i1500_report_stop_words;
+mod i1503_review_head;
+
+mod i1507_session_hand_over;

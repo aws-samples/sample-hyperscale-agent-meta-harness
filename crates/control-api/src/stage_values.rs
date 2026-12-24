@@ -321,6 +321,16 @@ impl<E: Execution, L: LockItem> Execution for StageValues<E, L> {
         self.inner.base_exists(repo, base_ref).await
     }
 
+    async fn commit_exists(
+        &self,
+        repo: &harness_protocol::target::RepoTarget,
+        commit: &str,
+        delivered: &str,
+    ) -> Result<bool, StoreError> {
+        // Issue 1503: one call, no keep and no try again; only a refused review of a later commit asks.
+        self.inner.commit_exists(repo, commit, delivered).await
+    }
+
     async fn start(&self, name: &str, input: &Value) -> Result<(), StoreError> {
         self.inner.start(name, input).await
     }

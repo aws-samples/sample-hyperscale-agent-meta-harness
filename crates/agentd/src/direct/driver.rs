@@ -998,6 +998,17 @@ where
                 _ => {}
             }
         }
+        // Issue 1493: no module sent the prompt that a handed-over retry chain waits for, and a later stage starts a chain of its own. With
+        // the user's cancel up that is the user's stop, as in the ladder's wait: the run would have gone on.
+        if inner.failover.handed.take().is_some()
+            && matches!(raw.watched, Watched::Done(Err(_)))
+            && plan.cancel.as_ref().is_some_and(|c| *c.borrow())
+        {
+            write_cancel(client, inner.session_id.as_deref()).await;
+            activity.cancel_written();
+            raw.watched = Watched::Done(Err(AcpError::CancelWithNoPromptOpen));
+            raw.cancel_sent = true;
+        }
         let finished = match machine.as_mut() {
             None => true,
             Some(_) if round_ended => true,
@@ -1810,9 +1821,18 @@ async fn consult(
     let cancelled = || plan.cancel.as_ref().is_some_and(|c| *c.borrow());
     let left = deadline.saturating_duration_since(Instant::now());
     // A module's interrupt was answered by the engine, or the engine did not answer it within the grace: both are the module's to decide.
+    // Issue 1493: the engine may answer it with the provider's error; the module is asked at the turn end when the retry ladder left its next
+    // try to the module's prompt (`FailoverRecord::handed`), and not when the ladder ended there.
     let interrupted = activity.interrupted();
     let answered = matches!(raw.watched, Watched::Done(Ok(_)))
-        || (interrupted && matches!(raw.watched, Watched::Done(Err(AcpError::CancelIgnored))));
+        || (interrupted
+            && match &raw.watched {
+                Watched::Done(Err(AcpError::CancelIgnored)) => true,
+                Watched::Done(Err(AcpError::Rpc { .. } | AcpError::EngineBlocked { .. })) => {
+                    !seal && inner.failover.handed.is_some()
+                }
+                _ => false,
+            });
     if raw.setup_error.is_some() || !answered || cancelled() || left.is_zero() {
         return (None, false);
     }

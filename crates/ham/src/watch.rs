@@ -205,6 +205,10 @@ async fn print_once<P: ControlPlane, O: Write, E: Write>(
         if let (Some(h), Some(o)) = (&detail.risk_decisions, run.as_object_mut()) {
             o.insert("riskDecisions".into(), json!(h));
         }
+        // Issue 1503: what a review of a later commit is bound to; no other run has the member.
+        if let (Some(r), Some(o)) = (ham_core::review::later_review(detail), run.as_object_mut()) {
+            o.insert("review".into(), r.json());
+        }
         // Issue 1366: only a view that shows a delivery of a run that works no more reads the head (the route answers 409 `run-active`
         // while the run is active), so every other view is unchanged.
         insert_final_message(api, run_id, view, &mut run, err).await;
@@ -212,6 +216,10 @@ async fn print_once<P: ControlPlane, O: Write, E: Write>(
         writeln!(out, "{line}").map_err(out_err)?;
     } else {
         writeln!(out, "{}", status_line(view)).map_err(out_err)?;
+        // Issue 1503: the base and the head a review of a later commit is bound to.
+        if let Some(r) = ham_core::review::later_review(detail) {
+            writeln!(out, "{}", r.line()).map_err(out_err)?;
+        }
         write_held_next(out, view)?;
         // Issue 1470: the next step the detail of `--json` carries, alone on the line after the status line, as that detail holds it.
         if let Some(next) = view
@@ -439,6 +447,14 @@ pub fn exit_of(v: &RunView) -> i32 {
 fn with_messages(mut view: Value, messages: Option<Value>) -> Value {
     if let (Some(m), Some(o)) = (messages, view.as_object_mut()) {
         o.insert("messages".into(), m);
+    }
+    view
+}
+
+/// Issue 1503: the view as JSON with the member `review` when the run reviews a later commit than the reviewed run delivered.
+fn with_review(mut view: Value, review: Option<&ham_core::review::ReviewHeader>) -> Value {
+    if let (Some(r), Some(o)) = (review, view.as_object_mut()) {
+        o.insert("review".into(), r.json());
     }
     view
 }
@@ -957,6 +973,12 @@ impl InputMemo {
                 ));
             }
         }
+        // Issue 1439: why the goal loop went on after rounds without a changed file, once for each note, in the worker's sentence.
+        for (id, text) in &v.goal_go_on {
+            if self.shown.insert(format!("go-on:{id}")) {
+                out.push(text.clone());
+            }
+        }
         // The card of a goal-loop brake: the run is over, so it names the follow-up command and not a question to answer.
         if let Some(b) = &v.goal_brake
             && self.shown.insert(b.request_id.clone())
@@ -1412,6 +1434,12 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
     {
         writeln!(out, "{l}").map_err(out_err)?;
     }
+    // Issue 1503: the base and the head a review of a later commit is bound to: a line before the run's lines, and the member `review` of
+    // every view of `--json`.
+    let review = ham_core::review::later_review(&first);
+    if let Some(r) = review.as_ref().filter(|_| !opts.json) {
+        writeln!(out, "{}", r.line()).map_err(out_err)?;
+    }
     let mut state = RunState::new(run_id);
     let mut last: Option<String> = None;
     let mut last_blocked: Option<String> = None;
@@ -1547,7 +1575,12 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
         let engine = ham_core::engines::of_view(&view).id;
         let line = if opts.json {
             // Issue 1325: the view with its `messages`, written as every view line is.
-            let view_json = |v: &RunView| with_messages(view_json(v), msgs.json(engine, v));
+            let view_json = |v: &RunView| {
+                with_review(
+                    with_messages(view_json(v), msgs.json(engine, v)),
+                    review.as_ref(),
+                )
+            };
             json!({ "run": view_json(&view) }).to_string()
         } else {
             status_line(&view)
@@ -1657,7 +1690,10 @@ async fn watch_inner<P: ControlPlane, O: Write, E: Write>(
         }
         // Issue 1325: the last state of each message the user sent, as the lines before it carried it.
         let view_json = |v: &RunView| {
-            with_messages(view_json(v), msgs.json(ham_core::engines::of_view(v).id, v))
+            with_review(
+                with_messages(view_json(v), msgs.json(ham_core::engines::of_view(v).id, v)),
+                review.as_ref(),
+            )
         };
         let mut last = json!({
             "run": view_json(&view),

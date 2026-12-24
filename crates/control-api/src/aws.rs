@@ -2590,10 +2590,24 @@ impl RunSessionHelper {
 /// target. `ham` waits for the check as for a read.
 pub const BASE_EXISTS_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Issue 1336: the payload of `base-exists`: the fixed operation, the `cc:` target and the branch. This service sends the gateway no other
-/// operation.
+/// Issue 1336: the payload of `base-exists`: the fixed operation, the `cc:` target and the branch. The other operations this
+/// service sends are `stage-message-branch` ([`stage_message_branch_payload`]) and `pr-check` ([`commit_exists_payload`]).
 pub fn base_exists_payload(repo: &RepoTarget, base_ref: &str) -> Value {
     serde_json::json!({"operation": "base-exists", "target": repo.to_string(), "baseRef": base_ref})
+}
+
+/// Issue 1503: the longest a refused review of a later commit waits for the repo-gateway to say whether the commit exists.
+pub const COMMIT_EXISTS_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Issue 1503: the payload that asks the repo-gateway whether a repository holds `commit`: its operation `pr-check`, which lists the root of
+/// the source commit and writes nothing (no pull request is read or made: the two ids are fixed words the answer repeats at the most).
+pub fn commit_exists_payload(name: &str, commit: &str, delivered: &str) -> Value {
+    serde_json::json!({
+        "operation": "pr-check",
+        "pr": {"repository": name, "pullRequestId": "none", "revisionId": "none",
+               "sourceCommit": commit, "destinationCommit": delivered},
+        "tries": 0, "pausedS": 0, "budgetS": 0, "failure": null
+    })
 }
 
 /// Protocol 1.90.0 (issue 54): the log line of a download link the signer role should have signed when the role gave no
@@ -2692,6 +2706,37 @@ impl RepoGatewayReader {
             _ => Err(StoreError::Unavailable(
                 "the repo-gateway's answer is no base-exists answer".into(),
             )),
+        }
+    }
+
+    /// Issue 1503: whether `repo` holds `commit` ([`commit_exists_payload`]): `true` when the gateway listed the commit's root, `false` when
+    /// CodeCommit answered that the commit does not exist, and an error for every other answer.
+    pub async fn commit_exists(
+        &self,
+        repo: &RepoTarget,
+        commit: &str,
+        delivered: &str,
+    ) -> Result<bool, StoreError> {
+        let unclear = || StoreError::Unavailable("the repo-gateway did not read the commit".into());
+        let RepoTarget::CodeCommit { name } = repo else {
+            return Err(unclear());
+        };
+        let out = self
+            .invoke(
+                commit_exists_payload(name, commit, delivered),
+                COMMIT_EXISTS_TIMEOUT,
+            )
+            .await?;
+        if out.function_error().is_some() {
+            return Err(unclear());
+        }
+        let bytes = out.payload().map(|b| b.as_ref()).unwrap_or_default();
+        let v: Value = serde_json::from_slice(bytes).map_err(|_| unclear())?;
+        let text = |member: &str| v.get(member).and_then(Value::as_str).unwrap_or_default();
+        match text("action") {
+            "start" | "none" => Ok(true),
+            "fail" if text("message").contains("CommitDoesNotExistException") => Ok(false),
+            _ => Err(unclear()),
         }
     }
 
@@ -3057,6 +3102,20 @@ impl Execution for SfnExecution {
         match &self.gateway {
             Some(gateway) => gateway.base_exists(repo, base_ref).await,
             None => Ok(crate::handler::BaseRead::NotAsked),
+        }
+    }
+
+    async fn commit_exists(
+        &self,
+        repo: &RepoTarget,
+        commit: &str,
+        delivered: &str,
+    ) -> Result<bool, StoreError> {
+        match &self.gateway {
+            Some(gateway) => gateway.commit_exists(repo, commit, delivered).await,
+            None => Err(StoreError::NotSetUp(
+                "this stage names no repo-gateway to read a commit with".into(),
+            )),
         }
     }
 

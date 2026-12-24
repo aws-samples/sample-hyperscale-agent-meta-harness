@@ -34,6 +34,14 @@ const NEXT_STEP: &str = " Next: ham ";
 /// writes them in the brake's first sentence.
 const HELPER_GAVE_UP: &str = "helper agent calls stayed open after the harness cancelled them";
 
+/// Issue 1439: how a `no-progress` stop says that its rounds brought nothing new, and where its sentence on what was compared begins
+/// (`Rounds 2 to 6 were compared: ...`), as agentd's goal machine writes them.
+const NOTHING_NEW: &str = "brought nothing new";
+/// The same for a stop whose rounds still changed something past the bound of what counts as new.
+const NOTHING_COUNTS: &str = "brought nothing that still counts as new";
+const ROUNDS: &str = " Rounds ";
+const COMPARED: &str = " were compared: ";
+
 /// What the card of a brake holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GoalBrakeCard {
@@ -51,6 +59,8 @@ pub struct GoalBrakeCard {
     pub status: Option<String>,
     /// The first sentence of the brake's words ("The harness ended the run: ...").
     pub headline: String,
+    /// Issue 1439: which rounds a `no-progress` stop compared and what was equal; `None` for a stop that does not say.
+    pub compared: Option<String>,
     /// The engine's own `BLOCKED:` line, for the `blocked-twice` rule.
     pub blocked_line: Option<String>,
     /// The files that differed from the base when the harness braked, as the brake event names them; `None` when the event
@@ -153,6 +163,12 @@ pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> Option
     let words = v.get("text").and_then(Value::as_str).unwrap_or("");
     let first = words.split(QUOTE).next().unwrap_or(words);
     let first = first.split(NEXT_STEP).next().unwrap_or(first);
+    let (first, compared) = match first.split_once(ROUNDS) {
+        Some((head, rest)) if rest.contains(COMPARED) => {
+            (head, Some(clean(&format!("{}{rest}", ROUNDS.trim_start()))))
+        }
+        _ => (first, None),
+    };
     let first = clean(first).trim().to_string();
     let headline = if !first.is_empty() {
         cut_closing_quote(&first, NOTICE_MAX_CHARS)
@@ -168,6 +184,7 @@ pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> Option
         rounds,
         status,
         headline,
+        compared,
         blocked_line: goal_blocked_line(brake),
         files_changed: v.get("filesChanged").and_then(Value::as_u64),
         run_status: None,
@@ -243,6 +260,8 @@ impl GoalBrakeCard {
         match self.rule.as_str() {
             "blocked-twice" => say("{engine} ended two rounds in a row with the same line that begins BLOCKED:, so the harness stopped the loop."),
             "text-only-stall" => "Several rounds in a row had no tool call and changed no file, so the harness stopped the loop.".to_string(),
+            "no-progress" if self.headline.contains(NOTHING_NEW) => "Several rounds in a row changed no file and brought nothing new, so the harness stopped the loop.".to_string(),
+            "no-progress" if self.headline.contains(NOTHING_COUNTS) => "Several rounds in a row changed no file and brought nothing that still counts as new, so the harness stopped the loop.".to_string(),
             "no-progress" => "Several rounds in a row changed no file, so the harness stopped the loop.".to_string(),
             "dead-loop" => "The goal loop stopped and the harness's continues did not start it again.".to_string(),
             "unfinished-claim" => say("{engine} called its goal-complete tool, but the round after it failed or ended with no message; the first line says which."),
@@ -291,6 +310,9 @@ impl GoalBrakeCard {
         let wrap = |text: &str| sanitize_block(text, 8, w);
         let mut out = wrap(&self.headline);
         out.extend(wrap(&self.explain()));
+        if let Some(c) = &self.compared {
+            out.extend(wrap(c));
+        }
         // Issue 686: a run that changed files before the stretch the stop is about says so, whatever the rule.
         if let Some(n) = self.files_changed.filter(|n| *n >= 1) {
             out.extend(wrap(&files_at_stop(n)));

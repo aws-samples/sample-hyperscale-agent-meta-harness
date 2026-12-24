@@ -929,8 +929,16 @@ mod i1459_dashboard_tries;
 
 mod i1488_tests_line;
 
+mod i1500_tests_line;
+
 mod i1495_aws_review_switch;
 
 mod i1490d_review_words;
 
 mod i1490d_default_paths;
+
+mod i1503_review_head_start;
+
+mod i1507_say_across_sessions;
+
+mod i1507_box_across_sessions;

@@ -27,7 +27,7 @@ use harness_protocol::store::append::{
 };
 use harness_protocol::store::{AgentItem, EventItem, GoalItem, Keyed, RunItem, TurnItem, keys};
 use message_ledger::dynamo::DynamoTable;
-use message_ledger::{CloseReason, Ledger};
+use message_ledger::{CloseReason, Ledger, NextSession};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -754,6 +754,48 @@ impl Store for DynamoStore {
             .close(run_id, CloseReason::Finalize)
             .await
             .map(|_| ())
+            .map_err(|e| unavailable(e.to_string()))
+    }
+
+    async fn message_worker(&self, run_id: &str) -> Res<Option<String>> {
+        Ledger::new(DynamoTable::new(self.client.clone(), self.table.clone()))
+            .worker(run_id)
+            .await
+            .map_err(|e| unavailable(e.to_string()))
+    }
+
+    async fn next_session_messages(&self, run_id: &str, seen: Option<&str>) -> Res<NextSession> {
+        Ledger::new(DynamoTable::new(self.client.clone(), self.table.clone()))
+            .next_session(run_id, seen)
+            .await
+            .map_err(|e| unavailable(e.to_string()))
+    }
+
+    /// The switch is the control item under the message's id (control-api puts it before the message is admitted); a message without one,
+    /// or one whose switch no worker took, fails the condition and nothing is written.
+    async fn rearm_switch(&self, run_id: &str, message_id: &str) -> Res<()> {
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::control_sk(DIRECT_AGENT_ID, message_id)))
+            .update_expression("REMOVE deliveredAt")
+            .condition_expression("attribute_exists(deliveredAt)")
+            .send()
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            Err(e) if conditional_failed(&e) => Ok(()),
+            Err(e) => Err(unavailable(sdk_context(&e))),
+        }
+    }
+
+    async fn sealed_messages(&self, run_id: &str) -> Res<Vec<String>> {
+        Ledger::new(DynamoTable::new(self.client.clone(), self.table.clone()))
+            .list(run_id)
+            .await
+            .map(|page| crate::messages::sealed_ids(&page))
             .map_err(|e| unavailable(e.to_string()))
     }
 

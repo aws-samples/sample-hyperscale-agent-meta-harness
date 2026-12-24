@@ -1,0 +1,1244 @@
+From 50889a742067209706e3778f344f357bee939975 Mon Sep 17 00:00:00 2001
+From: ham agent <agent@harness.invalid>
+Date: Wed, 23 Dec 2026 15:21:44 +0000
+Subject: [PATCH] fix(core): count the usage of spawned agents in the session
+ total
+
+Issue 1290: the token use of agents the model starts with spawn_agent was
+missing from the session's usage. A spawned agent's events reached the
+host without an agentId, so its usage was taken for the main agent's
+during the turn and dropped when the turn's end rebuilt the total from
+the main run's result and an empty list of sub-agents.
+
+- createDelegatedAgent stamps every event it forwards with the
+  sub-agent's agentId, conversationId and parentAgentId. The per-agent
+  accounting of team members then takes it: the calls are in
+  aggregateUsage and no longer pass through usage, which stays the main
+  agent's.
+- A call of a spawned agent or team member that ends with no turn open is
+  added to the session's aggregate; before, handleAgentEvent dropped it. A
+  closed session's totals stay as they are.
+- A late event of a sub-agent, after the session is closed, keeps its own
+  ids; the bridge labelled it with the main agent's.
+
+Each call is one event, dispatched once to the root session, a nested
+agent's too. The usage inside a spawn_agent result is tool output only and
+is not added. The session/prompt answer (patch 0007) and the live figure
+(patch 0020) read aggregateUsage and need no change.
+
+Test: with a real host, spawn tool and agents and a scripted model,
+local-runtime-host.subagent-usage.test.ts 14 passed and
+acpAgent.subagent-usage.test.ts 4 passed (red without the fix: 13 failed |
+1 passed and 3 failed | 1 passed; the sessions without sub-agents pass).
+agent-event-bridge.test.ts 9 passed (red: 1 failed | 8 passed). The polls
+of the two usage files wait up to ten seconds, for a loaded machine.
+---
+ .../src/acp/acpAgent.subagent-usage.test.ts   | 406 +++++++++++
+ .../extensions/tools/team/delegated-agent.ts  |  16 +-
+ .../local-runtime-host.subagent-usage.test.ts | 665 ++++++++++++++++++
+ .../host/local/agent-event-bridge.test.ts     |  30 +
+ .../runtime/host/local/agent-event-bridge.ts  |   9 +-
+ .../core/src/services/agent-events.ts         |  14 +
+ 6 files changed, 1134 insertions(+), 6 deletions(-)
+ create mode 100644 apps/cli/src/acp/acpAgent.subagent-usage.test.ts
+ create mode 100644 sdk/packages/core/src/runtime/host/local-runtime-host.subagent-usage.test.ts
+
+diff --git a/apps/cli/src/acp/acpAgent.subagent-usage.test.ts b/apps/cli/src/acp/acpAgent.subagent-usage.test.ts
+new file mode 100644
+index 0000000..826bde0
+--- /dev/null
++++ b/apps/cli/src/acp/acpAgent.subagent-usage.test.ts
+@@ -0,0 +1,406 @@
++import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import type {
++	AgentSideConnection,
++	PromptResponse,
++	SessionNotification,
++} from "@agentclientprotocol/sdk";
++import { Llms } from "@cline/core";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++const MODEL = "us.anthropic.claude-sonnet-5";
++/** For every poll: the first one covers the lazy start of the core. */
++const POLL = { timeout: 10_000 };
++
++/** Runs after every tool call of every agent in the session. */
++const afterTool = vi.hoisted(() => ({
++	run: undefined as ((input: unknown) => void) | undefined,
++}));
++
++vi.mock("../session/session", async () => {
++	const { ClineCore } = await import("@cline/core");
++	return {
++		createCliCore: vi.fn(async (options: Record<string, unknown>) => {
++			const core = await ClineCore.create({
++				backendMode: "local",
++				capabilities: options.capabilities as never,
++				toolPolicies: options.toolPolicies as never,
++			});
++			const start = core.start.bind(core);
++			core.start = (input: Parameters<typeof start>[0]) =>
++				start({
++					...input,
++					localRuntime: {
++						...input.localRuntime,
++						hooks: {
++							afterTool: async (context) => {
++								afterTool.run?.(context.input);
++								return undefined;
++							},
++						},
++					},
++				});
++			return core;
++		}),
++	};
++});
++vi.mock("../runtime/prompt", () => ({
++	resolveSystemPrompt: vi.fn(async () => "agent:main"),
++}));
++
++import { AcpAgent } from "./acpAgent";
++
++// Fork patch 0021 (issue 1290): the session/prompt answer (patch 0007) and the
++// live figure (patch 0020) hold the calls of agents started with spawn_agent.
++// The ACP agent, the core and every agent are real; only the model is scripted.
++
++interface Figure {
++	inputTokens: number;
++	outputTokens: number;
++	cachedReadTokens: number;
++	cachedWriteTokens: number;
++}
++
++/** One scripted model call; `input` is uncached input. */
++interface Call {
++	input: number;
++	output: number;
++	read?: number;
++	write?: number;
++	tools?: Array<{ name: string; input: Record<string, unknown> }>;
++	/** Hold the answer until this resolves. */
++	until?: Promise<unknown>;
++	/** Never answer: called when in flight, ends when the request is aborted. */
++	hang?: () => void;
++}
++
++const ZERO: Figure = {
++	inputTokens: 0,
++	outputTokens: 0,
++	cachedReadTokens: 0,
++	cachedWriteTokens: 0,
++};
++
++let scripts: Record<string, Call[]> = {};
++/** What the provider counted, per call. */
++let billed: Figure[] = [];
++let figures: Figure[] = [];
++
++function sum(items: Figure[]): Figure {
++	return items.reduce(
++		(a, b) => ({
++			inputTokens: a.inputTokens + b.inputTokens,
++			outputTokens: a.outputTokens + b.outputTokens,
++			cachedReadTokens: a.cachedReadTokens + b.cachedReadTokens,
++			cachedWriteTokens: a.cachedWriteTokens + b.cachedWriteTokens,
++		}),
++		ZERO,
++	);
++}
++
++class ScriptedHandler implements Llms.ApiHandler {
++	private signal?: AbortSignal;
++
++	getMessages(): unknown {
++		return [];
++	}
++
++	getModel() {
++		return { id: MODEL, info: { id: MODEL } };
++	}
++
++	setAbortSignal(signal: AbortSignal | undefined): void {
++		this.signal = signal;
++	}
++
++	async *createMessage(
++		systemPrompt: string,
++	): AsyncGenerator<Llms.ApiStreamChunk> {
++		const agent = /agent:([\w-]+)/.exec(systemPrompt)?.[1] ?? "?";
++		const call = scripts[agent]?.shift();
++		if (!call) {
++			throw new Error(`no scripted call left for agent ${agent}`);
++		}
++		const inFlight = call.hang;
++		if (inFlight) {
++			await new Promise<void>((resolve) => {
++				this.signal?.addEventListener("abort", () => resolve(), { once: true });
++				inFlight();
++			});
++			throw new Error("aborted");
++		}
++		await call.until;
++		const read = call.read ?? 0;
++		const write = call.write ?? 0;
++		billed.push({
++			inputTokens: call.input,
++			outputTokens: call.output,
++			cachedReadTokens: read,
++			cachedWriteTokens: write,
++		});
++		yield {
++			type: "usage",
++			id: "r",
++			inputTokens: call.input + read + write,
++			outputTokens: call.output,
++			cacheReadTokens: read,
++			cacheWriteTokens: write,
++			totalCost: 0.25,
++		};
++		if (!call.tools) {
++			yield { type: "text", id: "r", text: `${agent} done` };
++			return;
++		}
++		for (const [index, tool] of call.tools.entries()) {
++			const id = `${agent}-${billed.length}-${index}`;
++			yield {
++				type: "tool_calls",
++				id: "r",
++				tool_call: {
++					call_id: id,
++					function: { id, name: tool.name, arguments: tool.input },
++				},
++			};
++		}
++	}
++}
++
++function spawn(name: string) {
++	return {
++		name: "spawn_agent",
++		input: { systemPrompt: `agent:${name}`, task: `work of ${name}` },
++	};
++}
++
++const conn = {
++	sessionUpdate: vi.fn(async (params: SessionNotification) => {
++		const meta = params.update._meta as
++			| { harness?: { sessionUsage?: Figure } }
++			| null
++			| undefined;
++		const figure = meta?.harness?.sessionUsage;
++		if (figure) figures.push(figure);
++	}),
++} as unknown as AgentSideConnection;
++
++/** The four counts of a prompt answer. */
++function answered(response: PromptResponse): Figure {
++	return {
++		inputTokens: response.usage?.inputTokens ?? -1,
++		outputTokens: response.usage?.outputTokens ?? -1,
++		cachedReadTokens: response.usage?.cachedReadTokens ?? -1,
++		cachedWriteTokens: response.usage?.cachedWriteTokens ?? -1,
++	};
++}
++
++describe("ACP usage of spawned agents (issue 1290)", () => {
++	const saved = { ...process.env };
++	let dir = "";
++	let agent: AcpAgent;
++	let sessionId = "";
++
++	beforeEach(async () => {
++		dir = mkdtempSync(join(tmpdir(), "acp-subagent-usage-"));
++		for (const key of Object.keys(process.env)) {
++			if (/^(CLINE|AWS)_/.test(key)) delete process.env[key];
++		}
++		process.env.HOME = join(dir, "home");
++		process.env.CLINE_DIR = join(dir, "home", ".cline");
++		process.env.CLINE_DATA_DIR = join(dir, "data");
++		process.env.CLINE_PROVIDER = "bedrock";
++		process.env.CLINE_MODEL = MODEL;
++		Llms.registerHandler("bedrock", () => new ScriptedHandler());
++		afterTool.run = undefined;
++		scripts = {};
++		billed = [];
++		figures = [];
++		agent = new AcpAgent(conn, { autoApproveTools: true, localBackend: true });
++		const created = await agent.newSession({ cwd: dir, mcpServers: [] });
++		sessionId = created.sessionId;
++	});
++
++	afterEach(async () => {
++		const { sessions } = agent as unknown as {
++			sessions: Map<
++				string,
++				{ sessionManager?: { dispose(reason: string): Promise<void> } }
++			>;
++		};
++		await sessions.get(sessionId)?.sessionManager?.dispose("test");
++		process.env = { ...saved };
++		rmSync(dir, { recursive: true, force: true });
++	});
++
++	/** A tool call that lets an agent make a further model call. */
++	function look() {
++		const path = join(dir, "note.txt");
++		writeFileSync(path, "note");
++		return { name: "read_files", input: { files: [{ path }] } };
++	}
++
++	function prompt(text: string): Promise<PromptResponse> {
++		return agent.prompt({ sessionId, prompt: [{ type: "text", text }] });
++	}
++
++	it("answers with the sub-agents' calls, and the last live figure is the answer", async () => {
++		scripts = {
++			main: [
++				{
++					input: 100,
++					output: 10,
++					read: 800,
++					tools: [spawn("left"), spawn("right")],
++				},
++				{ input: 110, output: 11, read: 900 },
++			],
++			left: [
++				{ input: 30, output: 3, write: 200, tools: [spawn("nested")] },
++				{ input: 40, output: 4, read: 200 },
++			],
++			right: [{ input: 5, output: 2 }],
++			nested: [{ input: 7, output: 1 }],
++		};
++		const response = await prompt("go");
++
++		expect(response.stopReason).toBe("end_turn");
++		expect(billed).toHaveLength(6);
++		expect(answered(response)).toEqual({
++			inputTokens: 292,
++			outputTokens: 31,
++			cachedReadTokens: 1900,
++			cachedWriteTokens: 200,
++		});
++		expect(answered(response)).toEqual(sum(billed));
++		expect(figures).toHaveLength(6);
++		expect(figures.at(-1)).toEqual(answered(response));
++	});
++
++	it("counts a cancelled prompt's running sub-agent, then a second prompt on its own", async () => {
++		let markInFlight!: () => void;
++		const inFlight = new Promise<void>((resolve) => {
++			markInFlight = resolve;
++		});
++		scripts = {
++			main: [{ input: 100, output: 10, tools: [spawn("sub")] }],
++			sub: [
++				{ input: 30, output: 3, tools: [look()] },
++				{ input: 0, output: 0, hang: markInFlight },
++			],
++		};
++		const cancelled = prompt("go");
++		await inFlight;
++		await agent.cancel({ sessionId });
++		const first = await cancelled;
++		expect(first.stopReason).toBe("cancelled");
++		expect(answered(first)).toEqual({
++			...ZERO,
++			inputTokens: 130,
++			outputTokens: 13,
++		});
++		expect(figures.at(-1)).toEqual(answered(first));
++
++		scripts = {
++			main: [
++				{ input: 200, output: 20, tools: [spawn("next")] },
++				{ input: 210, output: 21 },
++			],
++			next: [{ input: 9, output: 2 }],
++		};
++		const second = await prompt("again");
++		expect(second.stopReason).toBe("end_turn");
++		expect(answered(second)).toEqual({
++			...ZERO,
++			inputTokens: 419,
++			outputTokens: 43,
++		});
++		// The live figure is the session's: both answers, nothing twice.
++		expect(figures.at(-1)).toEqual(sum([answered(first), answered(second)]));
++		expect(figures.at(-1)).toEqual(sum(billed));
++	});
++
++	it("puts a call that ends between two prompts in the live figure, and one that ends in the next prompt in that answer", async () => {
++		const gates = Array.from({ length: 4 }, () => {
++			let open!: () => void;
++			const opened = new Promise<void>((resolve) => {
++				open = resolve;
++			});
++			return { open, opened };
++		});
++		const [slowIsBusy, betweenPrompts, inNextPrompt, slowEnded] = gates;
++		// A hook that throws ends the prompt while the other sub-agent still runs.
++		afterTool.run = (input) => {
++			if ((input as { task?: string } | undefined)?.task === "work of quick") {
++				throw new Error("hook failed");
++			}
++		};
++		scripts = {
++			main: [
++				{ input: 100, output: 10, tools: [spawn("quick"), spawn("slow")] },
++			],
++			quick: [{ input: 5, output: 1, until: slowIsBusy?.opened }],
++			slow: [
++				{ input: 30, output: 3, tools: [look()] },
++				{
++					input: 40,
++					output: 4,
++					until: betweenPrompts?.opened,
++					tools: [look()],
++				},
++				{ input: 50, output: 5, until: inNextPrompt?.opened },
++			],
++		};
++		const first = prompt("go");
++		await expect.poll(() => scripts.slow?.length, POLL).toBe(1);
++		slowIsBusy?.open();
++		await expect(first).rejects.toThrow("hook failed");
++		expect(figures.at(-1)).toEqual({
++			...ZERO,
++			inputTokens: 135,
++			outputTokens: 14,
++		});
++
++		betweenPrompts?.open();
++		await expect.poll(() => scripts.slow?.length, POLL).toBe(0);
++		await expect.poll(() => figures.at(-1)?.inputTokens, POLL).toBe(175);
++
++		scripts.main = [{ input: 200, output: 20, until: slowEnded?.opened }];
++		const second = prompt("again");
++		await expect.poll(() => scripts.main?.length, POLL).toBe(0);
++		inNextPrompt?.open();
++		await expect.poll(() => figures.at(-1)?.inputTokens, POLL).toBe(225);
++		slowEnded?.open();
++		expect(answered(await second)).toEqual({
++			...ZERO,
++			inputTokens: 250,
++			outputTokens: 25,
++		});
++		expect(figures.at(-1)).toEqual(sum(billed));
++	});
++
++	it("reports a session without sub-agents as before", async () => {
++		scripts = {
++			main: [
++				{ input: 100, output: 10, read: 800, tools: [look()] },
++				{ input: 110, output: 11, write: 90 },
++			],
++		};
++		const response = await prompt("go");
++		expect(response.usage).toEqual({
++			inputTokens: 210,
++			outputTokens: 21,
++			cachedReadTokens: 800,
++			cachedWriteTokens: 90,
++			totalTokens: 1121,
++		});
++		expect(figures).toEqual([
++			{
++				inputTokens: 100,
++				outputTokens: 10,
++				cachedReadTokens: 800,
++				cachedWriteTokens: 0,
++			},
++			answered(response),
++		]);
++	});
++});
+diff --git a/sdk/packages/core/src/extensions/tools/team/delegated-agent.ts b/sdk/packages/core/src/extensions/tools/team/delegated-agent.ts
+index 37c38b5..fc0cc1a 100644
+--- a/sdk/packages/core/src/extensions/tools/team/delegated-agent.ts
++++ b/sdk/packages/core/src/extensions/tools/team/delegated-agent.ts
+@@ -151,8 +151,20 @@ export function createDelegatedAgent(
+ ): SessionRuntime {
+ 	const config = buildDelegatedAgentConfig(options);
+ 	const session = new SessionRuntime(config);
+-	if (config.onEvent) {
+-		session.subscribeEvents(config.onEvent);
++	const { onEvent, parentAgentId } = config;
++	if (onEvent) {
++		// The runtime's events carry no identity, and the host takes an event
++		// without one for the main agent's. Name the sub-agent, so its usage is
++		// accounted per agent as a teammate's is. The conversation id is read
++		// per event because a run starts a new conversation.
++		session.subscribeEvents((event) =>
++			onEvent({
++				...event,
++				agentId: session.getAgentId(),
++				conversationId: session.getConversationId(),
++				parentAgentId,
++			}),
++		);
+ 	}
+ 	return session;
+ }
+diff --git a/sdk/packages/core/src/runtime/host/local-runtime-host.subagent-usage.test.ts b/sdk/packages/core/src/runtime/host/local-runtime-host.subagent-usage.test.ts
+new file mode 100644
+index 0000000..4e664de
+--- /dev/null
++++ b/sdk/packages/core/src/runtime/host/local-runtime-host.subagent-usage.test.ts
+@@ -0,0 +1,665 @@
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import {
++	type ApiHandler,
++	type ApiStreamChunk,
++	type Message,
++	type MessageWithMetadata,
++	registerHandler,
++} from "@cline/llms";
++import type { AgentEvent } from "@cline/shared";
++import { setClineDir, setHomeDir } from "@cline/shared/storage";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { getCurrentContextSize } from "../../services/usage";
++import { FileSessionService } from "../../session/services/file-session-service";
++import type { CoreSessionConfig } from "../../types/config";
++import type { CoreSessionEvent } from "../../types/events";
++import { LocalRuntimeHost } from "./local-runtime-host";
++import type {
++	LocalRuntimeStartOptions,
++	SessionAccumulatedUsage,
++} from "./runtime-host";
++
++// Fork patch 0021 (issue 1290): the model calls of agents started with
++// spawn_agent count in the session's aggregate usage, each once. The host, the
++// runtime builder, the spawn tool and every agent are real; only the model is
++// scripted. `billed` is what the provider counted.
++
++const PROVIDER = "subagent-usage-provider";
++const MODEL = "subagent-usage-model";
++const WINDOW = 100_000;
++/** For every poll: the first one covers the lazy start of the core. */
++const POLL = { timeout: 10_000 };
++
++interface ToolCall {
++	name: string;
++	input: Record<string, unknown>;
++}
++
++/** One scripted model call. */
++interface Call {
++	/** Full input, cache reads and writes included. */
++	input: number;
++	output?: number;
++	cacheRead?: number;
++	cacheWrite?: number;
++	tools?: ToolCall[];
++	/** Hold the answer until this resolves. */
++	until?: Promise<unknown>;
++	/** Never answer: called when in flight, ends when the request is aborted. */
++	hang?: () => void;
++	/** Fail the call without an answer or a usage report. */
++	fail?: string;
++}
++
++const ZERO: SessionAccumulatedUsage = {
++	inputTokens: 0,
++	outputTokens: 0,
++	cacheReadTokens: 0,
++	cacheWriteTokens: 0,
++	totalCost: 0,
++};
++
++/** The scripted calls per agent; the system prompt `agent:<name>` picks one. */
++let scripts: Record<string, Call[]> = {};
++let billed: Array<{ agent: string; usage: SessionAccumulatedUsage }> = [];
++let requests: Array<{ agent: string; messages: Message[] }> = [];
++
++/** What the provider counted for these agents, or for all of them. */
++function billedTo(...agents: string[]): SessionAccumulatedUsage {
++	return billed
++		.filter((entry) => agents.length === 0 || agents.includes(entry.agent))
++		.reduce(
++			(sum, { usage }) => ({
++				inputTokens: sum.inputTokens + usage.inputTokens,
++				outputTokens: sum.outputTokens + usage.outputTokens,
++				cacheReadTokens: sum.cacheReadTokens + usage.cacheReadTokens,
++				cacheWriteTokens: sum.cacheWriteTokens + usage.cacheWriteTokens,
++				totalCost: sum.totalCost + usage.totalCost,
++			}),
++			ZERO,
++		);
++}
++
++class ScriptedHandler implements ApiHandler {
++	private signal?: AbortSignal;
++
++	getMessages(): unknown {
++		return [];
++	}
++
++	getModel() {
++		return { id: MODEL, info: { id: MODEL } };
++	}
++
++	setAbortSignal(signal: AbortSignal | undefined): void {
++		this.signal = signal;
++	}
++
++	async *createMessage(
++		systemPrompt: string,
++		messages: Message[],
++	): AsyncGenerator<ApiStreamChunk> {
++		const agent = /agent:([\w-]+)/.exec(systemPrompt)?.[1] ?? "?";
++		const call = scripts[agent]?.shift();
++		if (!call) {
++			throw new Error(`no scripted call left for agent ${agent}`);
++		}
++		requests.push({ agent, messages });
++		if (call.fail) {
++			throw new Error(call.fail);
++		}
++		const inFlight = call.hang;
++		if (inFlight) {
++			await new Promise<void>((resolve) => {
++				this.signal?.addEventListener("abort", () => resolve(), { once: true });
++				inFlight();
++			});
++			throw new Error("aborted");
++		}
++		await call.until;
++		const usage: SessionAccumulatedUsage = {
++			inputTokens: call.input,
++			outputTokens: call.output ?? 1,
++			cacheReadTokens: call.cacheRead ?? 0,
++			cacheWriteTokens: call.cacheWrite ?? 0,
++			totalCost: 0.25,
++		};
++		billed.push({ agent, usage });
++		yield { type: "usage", id: "r", ...usage };
++		if (!call.tools) {
++			yield { type: "text", id: "r", text: `${agent} done` };
++			return;
++		}
++		for (const [index, tool] of call.tools.entries()) {
++			const id = `${agent}-${billed.length}-${index}`;
++			yield {
++				type: "tool_calls",
++				id: "r",
++				tool_call: {
++					call_id: id,
++					function: { id, name: tool.name, arguments: tool.input },
++				},
++			};
++		}
++	}
++}
++
++registerHandler(PROVIDER, () => new ScriptedHandler());
++
++function spawn(name: string): ToolCall {
++	return {
++		name: "spawn_agent",
++		input: { systemPrompt: `agent:${name}`, task: `work of ${name}` },
++	};
++}
++
++function deferred(): { promise: Promise<void>; resolve: () => void } {
++	let resolve!: () => void;
++	const promise = new Promise<void>((done) => {
++		resolve = done;
++	});
++	return { promise, resolve };
++}
++
++describe("LocalRuntimeHost usage of spawned agents", () => {
++	const saved = { ...process.env };
++	let home = "";
++	let host: LocalRuntimeHost;
++	let usageEvents: Array<Extract<AgentEvent, { type: "usage" }>> = [];
++	/** The totals read when each usage event is emitted. */
++	let readings: Array<ReturnType<LocalRuntimeHost["getAccumulatedUsage"]>> = [];
++
++	beforeEach(() => {
++		home = mkdtempSync(join(tmpdir(), "core-subagent-usage-"));
++		process.env.HOME = home;
++		process.env.CLINE_DIR = join(home, ".cline");
++		process.env.CLINE_DATA_DIR = join(home, ".cline", "data");
++		setHomeDir(home);
++		setClineDir(process.env.CLINE_DIR);
++		scripts = {};
++		billed = [];
++		requests = [];
++		usageEvents = [];
++		readings = [];
++		host = new LocalRuntimeHost({
++			distinctId: "test-machine-id",
++			sessionService: new FileSessionService(join(home, "sessions")),
++		});
++		host.subscribe((event: CoreSessionEvent) => {
++			if (event.type !== "agent_event") return;
++			if (event.payload.event.type !== "usage") return;
++			usageEvents.push(event.payload.event);
++			readings.push(host.getAccumulatedUsage(event.payload.sessionId));
++		});
++	});
++
++	afterEach(async () => {
++		await host.dispose();
++		process.env = { ...saved };
++		setHomeDir(saved.HOME ?? "~");
++		setClineDir(saved.CLINE_DIR ?? join(saved.HOME ?? "~", ".cline"));
++		rmSync(home, { recursive: true, force: true });
++	});
++
++	async function start(
++		localRuntime: LocalRuntimeStartOptions = {},
++		options: {
++			sessionId?: string;
++			initialMessages?: MessageWithMetadata[];
++			teams?: boolean;
++		} = {},
++	): Promise<string> {
++		const config: CoreSessionConfig = {
++			sessionId: options.sessionId,
++			providerId: PROVIDER,
++			modelId: MODEL,
++			apiKey: "unused",
++			cwd: home,
++			workspaceRoot: home,
++			systemPrompt: "agent:main",
++			mode: "act",
++			enableTools: true,
++			enableSpawnAgent: true,
++			enableAgentTeams: options.teams === true,
++			knownModels: {
++				[MODEL]: { id: MODEL, contextWindow: WINDOW, maxInputTokens: WINDOW },
++			},
++		};
++		const started = await host.startSession({
++			config,
++			localRuntime: { configExtensions: [], ...localRuntime },
++			interactive: true,
++			initialMessages: options.initialMessages,
++		});
++		return started.sessionId;
++	}
++
++	/** A tool call that lets an agent make a further model call. */
++	function look(): ToolCall {
++		const path = join(home, "note.txt");
++		writeFileSync(path, "note");
++		return { name: "read_files", input: { files: [{ path }] } };
++	}
++
++	/**
++	 * The main agent's total holds its own calls, the aggregate every call the
++	 * provider counted; `input` pins the aggregate's input tokens.
++	 */
++	async function expectEveryCallOnce(
++		sessionId: string,
++		input: number,
++	): Promise<void> {
++		expect(await host.getAccumulatedUsage(sessionId)).toEqual({
++			usage: billedTo("main"),
++			aggregateUsage: billedTo(),
++		});
++		expect(billedTo().inputTokens).toBe(input);
++	}
++
++	it("counts the calls of one sub-agent in the aggregate and not in the main agent's usage", async () => {
++		scripts = {
++			main: [
++				{ input: 1000, output: 10, cacheRead: 800, tools: [spawn("sub")] },
++				{ input: 1100, output: 11, cacheRead: 900 },
++			],
++			sub: [
++				{ input: 300, output: 3, cacheWrite: 200, tools: [look()] },
++				{ input: 400, output: 4, cacheRead: 200 },
++			],
++		};
++		const sessionId = await start();
++		const result = await host.runTurn({ sessionId, prompt: "go" });
++
++		expect(result?.finishReason).toBe("completed");
++		expect(await host.getAccumulatedUsage(sessionId)).toEqual({
++			usage: {
++				inputTokens: 2100,
++				outputTokens: 21,
++				cacheReadTokens: 1700,
++				cacheWriteTokens: 0,
++				totalCost: 0.5,
++			},
++			aggregateUsage: {
++				inputTokens: 2800,
++				outputTokens: 28,
++				cacheReadTokens: 1900,
++				cacheWriteTokens: 200,
++				totalCost: 1,
++			},
++		});
++		await expectEveryCallOnce(sessionId, 2800);
++		expect((await host.getSession(sessionId))?.metadata).toMatchObject({
++			usage: { inputTokens: 2100 },
++			aggregateUsage: { inputTokens: 2800 },
++			totalCost: 0.5,
++			aggregatedAgentsCost: 1,
++		});
++	});
++
++	it("keeps the main agent's usage apart at every model call of the turn", async () => {
++		scripts = {
++			main: [{ input: 1000, tools: [spawn("sub")] }, { input: 1100 }],
++			sub: [{ input: 300, tools: [look()] }, { input: 400 }],
++		};
++		const sessionId = await start();
++		await host.runTurn({ sessionId, prompt: "go" });
++
++		const seen = (await Promise.all(readings)).map((reading) => [
++			reading?.usage?.inputTokens,
++			reading?.aggregateUsage?.inputTokens,
++		]);
++		expect(seen).toEqual([
++			[1000, 1000],
++			[1000, 1300],
++			[1000, 1700],
++			[2100, 2800],
++		]);
++	});
++
++	it("counts two sub-agents that run in parallel", async () => {
++		const rightIsBusy = deferred();
++		scripts = {
++			main: [
++				{ input: 1000, tools: [spawn("left"), spawn("right")] },
++				{ input: 1100 },
++			],
++			// The left agent answers only while the right one is at its second call.
++			left: [
++				{ input: 30, until: rightIsBusy.promise, tools: [look()] },
++				{ input: 40 },
++			],
++			right: [{ input: 5, tools: [look()] }, { input: 7 }],
++		};
++		const sessionId = await start();
++		const turn = host.runTurn({ sessionId, prompt: "go" });
++		await expect.poll(() => scripts.right?.length, POLL).toBe(0);
++		rightIsBusy.resolve();
++		await turn;
++
++		expect(billed).toHaveLength(6);
++		await expectEveryCallOnce(sessionId, 2182);
++	});
++
++	it("counts a nested sub-agent once and names each agent's parent", async () => {
++		scripts = {
++			main: [{ input: 1000, tools: [spawn("child")] }, { input: 1100 }],
++			child: [{ input: 300, tools: [spawn("grandchild")] }, { input: 400 }],
++			grandchild: [{ input: 50, tools: [look()] }, { input: 60 }],
++		};
++		const sessionId = await start();
++		await host.runTurn({ sessionId, prompt: "go" });
++
++		expect(billed).toHaveLength(6);
++		await expectEveryCallOnce(sessionId, 2910);
++
++		expect(usageEvents).toHaveLength(6);
++		const [, child, grand, grandAgain, childAgain] = usageEvents;
++		expect(child?.agentId).toMatch(/^agent_/);
++		expect(child?.conversationId).toEqual(expect.any(String));
++		expect(childAgain?.agentId).toBe(child?.agentId);
++		expect(grand?.agentId).not.toBe(child?.agentId);
++		expect(grandAgain?.agentId).toBe(grand?.agentId);
++		expect(grand?.parentAgentId).toBe(child?.agentId);
++		expect(child?.parentAgentId).toMatch(/^agent_/);
++		expect(child?.parentAgentId).not.toBe(child?.agentId);
++	});
++
++	it("names the conversation the sub-agent runs in", async () => {
++		scripts = {
++			main: [{ input: 1000, tools: [spawn("sub")] }, { input: 1100 }],
++			sub: [{ input: 300, tools: [look()] }, { input: 400 }],
++		};
++		// The runtime's own identity, as a hook of the running agent sees it.
++		const running = new Map<string, string | undefined>();
++		const sessionId = await start({
++			hooks: {
++				afterTool: async ({ snapshot }) => {
++					running.set(snapshot.agentId, snapshot.conversationId);
++					return undefined;
++				},
++			},
++		});
++		await host.runTurn({ sessionId, prompt: "go" });
++
++		const fromSub = usageEvents.filter((event) => event.parentAgentId);
++		expect(fromSub).toHaveLength(2);
++		for (const event of fromSub) {
++			expect(running.get(event.agentId ?? "")).toEqual(expect.any(String));
++			expect(event.conversationId).toBe(running.get(event.agentId ?? ""));
++		}
++	});
++
++	it("counts the calls a sub-agent made before it failed", async () => {
++		scripts = {
++			main: [{ input: 1000, tools: [spawn("sub")] }, { input: 1100 }],
++			sub: [
++				{ input: 300, tools: [look()] },
++				{ input: 0, fail: "invalid request: scripted failure" },
++			],
++		};
++		const sessionId = await start();
++		const result = await host.runTurn({ sessionId, prompt: "go" });
++
++		expect(result?.finishReason).toBe("completed");
++		await expectEveryCallOnce(sessionId, 2400);
++	});
++
++	it("counts a sub-agent cancelled with its prompt, and a second prompt on top", async () => {
++		const inFlight = deferred();
++		scripts = {
++			main: [{ input: 1000, tools: [spawn("sub")] }],
++			sub: [
++				{ input: 300, tools: [look()] },
++				{ input: 0, hang: inFlight.resolve },
++			],
++		};
++		const sessionId = await start();
++		const turn = host.runTurn({ sessionId, prompt: "go" });
++		await inFlight.promise;
++		await host.abort(sessionId, new Error("user cancelled"));
++		expect((await turn)?.finishReason).toBe("aborted");
++		await expectEveryCallOnce(sessionId, 1300);
++
++		scripts = {
++			main: [{ input: 2000, tools: [spawn("next")] }, { input: 2100 }],
++			next: [{ input: 70 }],
++		};
++		const second = await host.runTurn({ sessionId, prompt: "again" });
++		expect(second?.finishReason).toBe("completed");
++		await expectEveryCallOnce(sessionId, 5470);
++	});
++
++	it("counts a call that ends after the prompt's answer, once, in the session total", async () => {
++		const slowIsBusy = deferred();
++		const afterTheAnswer = deferred();
++		const inTheNextPrompt = deferred();
++		const slowEnded = deferred();
++		scripts = {
++			main: [{ input: 1000, tools: [spawn("quick"), spawn("slow")] }],
++			quick: [{ input: 5, until: slowIsBusy.promise }],
++			slow: [
++				{ input: 300, tools: [look()] },
++				{ input: 400, until: afterTheAnswer.promise, tools: [look()] },
++				{ input: 500, until: inTheNextPrompt.promise },
++			],
++		};
++		// A hook that throws ends the turn while the other sub-agent still runs.
++		const sessionId = await start({
++			hooks: {
++				afterTool: async (context) => {
++					const input = context.input as { task?: string } | undefined;
++					if (input?.task === "work of quick") {
++						throw new Error("hook failed");
++					}
++					return undefined;
++				},
++			},
++		});
++		const turn = host.runTurn({ sessionId, prompt: "go" });
++		await expect.poll(() => scripts.slow?.length, POLL).toBe(1);
++		slowIsBusy.resolve();
++		expect((await turn)?.finishReason).toBe("error");
++		await expectEveryCallOnce(sessionId, 1305);
++
++		// The second call of the sub-agent ends with no turn open.
++		afterTheAnswer.resolve();
++		await expect.poll(() => scripts.slow?.length, POLL).toBe(0);
++		await expectEveryCallOnce(sessionId, 1705);
++		// The live figure reads the total at the call's event: it is in there.
++		expect((await readings.at(-1))?.aggregateUsage).toEqual(billedTo());
++
++		// Its third call ends while the next prompt runs.
++		scripts.main = [{ input: 2000, until: slowEnded.promise }];
++		const next = host.runTurn({ sessionId, prompt: "again" });
++		await expect.poll(() => scripts.main?.length, POLL).toBe(0);
++		inTheNextPrompt.resolve();
++		await expect.poll(() => usageEvents.at(-1)?.inputTokens, POLL).toBe(500);
++		slowEnded.resolve();
++		expect((await next)?.finishReason).toBe("completed");
++		await expectEveryCallOnce(sessionId, 4205);
++	});
++
++	it("leaves a closed session's totals alone and finds the late call when it is loaded again", async () => {
++		const afterTheClose = deferred();
++		const slowIsBusy = deferred();
++		scripts = {
++			main: [{ input: 1000, tools: [spawn("quick"), spawn("slow")] }],
++			quick: [{ input: 5, until: slowIsBusy.promise }],
++			slow: [
++				{ input: 300, tools: [look()] },
++				{ input: 400, until: afterTheClose.promise },
++			],
++		};
++		const sessionId = await start({
++			hooks: {
++				afterTool: async (context) => {
++					const input = context.input as { task?: string } | undefined;
++					if (input?.task === "work of quick") {
++						throw new Error("hook failed");
++					}
++					return undefined;
++				},
++			},
++		});
++		const turn = host.runTurn({ sessionId, prompt: "go" });
++		await expect.poll(() => scripts.slow?.length, POLL).toBe(0);
++		slowIsBusy.resolve();
++		await turn;
++		await host.stopSession(sessionId);
++		afterTheClose.resolve();
++		await expect.poll(() => usageEvents.at(-1)?.inputTokens, POLL).toBe(400);
++		const closed = await host.getAccumulatedUsage(sessionId);
++		expect(closed?.aggregateUsage?.inputTokens).toBe(1305);
++
++		// The sub-agent's stored transcript holds the call.
++		await expect
++			.poll(async () => {
++				const initialMessages = await host.readSessionMessages(sessionId);
++				await start({}, { sessionId, initialMessages });
++				const loaded = await host.getAccumulatedUsage(sessionId);
++				await host.stopSession(sessionId);
++				return loaded?.aggregateUsage?.inputTokens;
++			}, POLL)
++			.toBe(1705);
++	});
++
++	it("counts a team member's call that ends after the prompt's answer", async () => {
++		const afterTheAnswer = deferred();
++		scripts = {
++			main: [
++				{
++					input: 1000,
++					tools: [
++						{
++							name: "team_spawn_teammate",
++							input: { agentId: "mate", rolePrompt: "agent:mate" },
++						},
++					],
++				},
++				{
++					input: 1100,
++					tools: [
++						{
++							name: "team_run_task",
++							input: { agentId: "mate", task: "work", runMode: "async" },
++						},
++					],
++				},
++				{ input: 0, fail: "invalid request: scripted failure" },
++			],
++			mate: [{ input: 300, until: afterTheAnswer.promise }],
++		};
++		const sessionId = await start({}, { teams: true });
++		const result = await host.runTurn({ sessionId, prompt: "go" });
++		expect(result?.finishReason).toBe("error");
++		await expectEveryCallOnce(sessionId, 2100);
++
++		afterTheAnswer.resolve();
++		await expect.poll(() => usageEvents.at(-1)?.inputTokens, POLL).toBe(300);
++		await expectEveryCallOnce(sessionId, 2400);
++	});
++
++	it("keeps the totals of a session that is loaded again", async () => {
++		scripts = {
++			main: [{ input: 1000, tools: [spawn("sub")] }, { input: 1100 }],
++			sub: [{ input: 300, tools: [look()] }, { input: 400 }],
++		};
++		const sessionId = await start();
++		await host.runTurn({ sessionId, prompt: "go" });
++		await expectEveryCallOnce(sessionId, 2800);
++		await host.dispose();
++
++		// The stored aggregate and the sub-agent's stored transcript both hold
++		// its calls; loading takes them once.
++		const initialMessages = await host.readSessionMessages(sessionId);
++		expect(initialMessages.length).toBeGreaterThan(0);
++		await start({}, { sessionId, initialMessages });
++		await expectEveryCallOnce(sessionId, 2800);
++	});
++
++	it("counts the calls of a configured agent", async () => {
++		const agents = join(home, ".cline", "agents");
++		mkdirSync(agents, { recursive: true });
++		writeFileSync(
++			join(agents, "reviewer.yml"),
++			"---\nname: reviewer\ndescription: Reviews code\n---\nagent:reviewer",
++		);
++		scripts = {
++			main: [
++				{
++					input: 1000,
++					tools: [{ name: "subagent_reviewer", input: { prompt: "review" } }],
++				},
++				{ input: 1100 },
++			],
++			reviewer: [{ input: 300 }],
++		};
++		const sessionId = await start();
++		await host.runTurn({ sessionId, prompt: "go" });
++
++		await expectEveryCallOnce(sessionId, 2400);
++	});
++
++	it("gives a session without sub-agents the same figures for both totals", async () => {
++		scripts = {
++			main: [
++				{ input: 1000, output: 10, cacheRead: 800, tools: [look()] },
++				{ input: 1100, output: 11, cacheWrite: 90 },
++				{ input: 1200, output: 12, cacheRead: 1100 },
++			],
++		};
++		const sessionId = await start();
++		await host.runTurn({ sessionId, prompt: "go" });
++		await host.runTurn({ sessionId, prompt: "again" });
++
++		const total: SessionAccumulatedUsage = {
++			inputTokens: 3300,
++			outputTokens: 33,
++			cacheReadTokens: 1900,
++			cacheWriteTokens: 90,
++			totalCost: 0.75,
++		};
++		expect(await host.getAccumulatedUsage(sessionId)).toEqual({
++			usage: total,
++			aggregateUsage: total,
++		});
++	});
++
++	it("decides on compaction from the main agent's requests only", async () => {
++		const compact = vi.fn(async () => undefined);
++		const sessionId = await start({ compaction: { enabled: true, compact } });
++		// Compaction trusts a reported count up to four times its own estimate, so
++		// the main agent's transcript must be long enough for 95,000 to count.
++		const longPrompt = "word ".repeat(25_000);
++		// The sub-agents' calls sum far above the main agent's window.
++		scripts = {
++			main: [
++				{ input: 1000, tools: [spawn("sub"), spawn("other")] },
++				{ input: 1100, output: 7, tools: [look()] },
++				{ input: 1200 },
++			],
++			sub: [{ input: 95_000, tools: [look()] }, { input: 96_000 }],
++			other: [{ input: 97_000 }],
++		};
++		const result = await host.runTurn({ sessionId, prompt: longPrompt });
++
++		expect(compact).not.toHaveBeenCalled();
++		// The run's own result and the context size stay the main agent's.
++		expect(result?.usage).toMatchObject({ inputTokens: 3300, outputTokens: 9 });
++		expect(getCurrentContextSize(result?.messages ?? [])).toBe(1200);
++		// The model is shown each sub-agent's own result, never a session total.
++		const shown = JSON.stringify(
++			requests.filter((request) => request.agent === "main").at(-1)?.messages,
++		);
++		expect(shown).toContain("191000");
++		expect(shown).not.toContain(String(billedTo().inputTokens));
++		await expectEveryCallOnce(sessionId, 291_300);
++
++		// One such count on the main agent's own request does compact.
++		scripts = { main: [{ input: 95_000, tools: [look()] }, { input: 1200 }] };
++		await host.runTurn({ sessionId, prompt: "again" });
++		expect(compact).toHaveBeenCalledTimes(1);
++	});
++});
+diff --git a/sdk/packages/core/src/runtime/host/local/agent-event-bridge.test.ts b/sdk/packages/core/src/runtime/host/local/agent-event-bridge.test.ts
+index 57a0d8f..881a41c 100644
+--- a/sdk/packages/core/src/runtime/host/local/agent-event-bridge.test.ts
++++ b/sdk/packages/core/src/runtime/host/local/agent-event-bridge.test.ts
+@@ -110,6 +110,36 @@ describe("AgentEventBridge.dispatchAgentEvent", () => {
+ 		});
+ 	});
+ 
++	it("labels a sub-agent's late event with its own ids, not the main agent's", () => {
++		const { telemetry, config, sessions, bridge } = createDispatchFixture();
++		const session = sessions.get("session-1");
++		// A team session: the remembered identity holds the lead's role too.
++		if (session) {
++			session.runtime = {
++				teamRuntime: { getTeamId: () => "team-1", getTeamName: () => "team" },
++			} as never;
++		}
++		bridge.dispatchAgentEvent("session-1", config, {
++			type: "notice",
++		} as unknown as AgentEvent);
++
++		sessions.delete("session-1");
++		bridge.dispatchAgentEvent("session-1", config, {
++			...toolEvent,
++			agentId: "agent-2",
++			conversationId: "conv-2",
++			parentAgentId: "agent-1",
++		});
++
++		expect(toolUsedProperties(telemetry)).toMatchObject({
++			agentId: "agent-2",
++			agentKind: "subagent",
++			isSubagent: true,
++			conversationId: "conv-2",
++			parentAgentId: "agent-1",
++		});
++	});
++
+ 	it("emits without identity when a session was never registered (no snapshot to reuse)", () => {
+ 		const { telemetry, config, bridge } = createDispatchFixture();
+ 
+diff --git a/sdk/packages/core/src/runtime/host/local/agent-event-bridge.ts b/sdk/packages/core/src/runtime/host/local/agent-event-bridge.ts
+index e761784..9904d6e 100644
+--- a/sdk/packages/core/src/runtime/host/local/agent-event-bridge.ts
++++ b/sdk/packages/core/src/runtime/host/local/agent-event-bridge.ts
+@@ -93,10 +93,11 @@ export class AgentEventBridge {
+ 			// Session-map miss: the session was already deregistered but its
+ 			// agent is still emitting. Reuse the identity captured while it was
+ 			// live so task.tool_used and friends keep their agentId/agentKind
+-			// attributes. When the session IS live this is a non-root
+-			// (sub-agent) event carrying its own metadata, so no fallback is
+-			// applied.
+-			...(liveSession ? {} : this.lastKnownIdentityBySession.get(sessionId)),
++			// attributes. An event that names its agent (a sub-agent's, live or
++			// late) carries its own metadata, so no fallback is applied.
++			...(liveSession || eventMetadata.agentId
++				? {}
++				: this.lastKnownIdentityBySession.get(sessionId)),
+ 			isPrimaryAgentEvent: false,
+ 		});
+ 	}
+diff --git a/sdk/packages/core/src/services/agent-events.ts b/sdk/packages/core/src/services/agent-events.ts
+index ea4875d..622e241 100644
+--- a/sdk/packages/core/src/services/agent-events.ts
++++ b/sdk/packages/core/src/services/agent-events.ts
+@@ -307,6 +307,20 @@ export function handleAgentEvent(
+ 				aggregateTurnUsage,
+ 			),
+ 		);
++	} else if (event.type === "usage" && liveSession && !isPrimaryAgentEvent) {
++		// A spawned agent or team member can outlive its turn. With no turn open
++		// the call goes straight to the session's aggregate, which is the next
++		// turn's baseline. A closed session is left alone: there the main agent's
++		// own late events arrive as non-primary too.
++		ctx.aggregateUsageBySession.set(
++			sessionId,
++			accumulateUsageTotals(
++				ctx.aggregateUsageBySession.get(sessionId) ??
++					ctx.usageBySession.get(sessionId) ??
++					createInitialAccumulatedUsage(),
++				usageDeltaFromEvent(event),
++			),
++		);
+ 	}
+ 
+ 	if (event.type === "iteration_end" && isPrimaryAgentEvent) {
+-- 
+2.50.1
+

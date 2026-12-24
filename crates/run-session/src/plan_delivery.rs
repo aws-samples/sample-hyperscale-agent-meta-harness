@@ -1315,6 +1315,12 @@ where
     if session.failure.as_ref().is_some_and(StatesFailure::is_set) {
         crate::finalize::end_session(deps, run_id).await?;
     }
+    // Issue 1507: a session that handed over sealed nothing, and neither did one that could not restore the work. The run is delivered, so
+    // no session takes what waits: it is closed here when `next-slice` failed before it could.
+    let several_sessions = slice > 1 || turn.as_ref().is_some_and(|t| t.handoff == Some(true));
+    if several_sessions {
+        deps.store.close_messages(run_id).await?;
+    }
 
     // Issue 1206: a start refused for its machine before anything of the session was written (the stored request, the stage's policy
     // and the staged check give the same refusal again). No session ran. A recorded cancel keeps its own end. Issue 1404: a first start the
@@ -1825,6 +1831,10 @@ where
         && summary.is_none()
         && integrity_refusal.is_none()
         && cancel_at.is_none();
+    // Issue 1507: the run names every message its end rejected: the summary speaks of its own session only, and of the messages that
+    // session had been told of.
+    let named = observations_of(summary.as_ref(), run_id);
+    let observations = crate::messages::not_delivered(&deps.store, run_id, named).await;
 
     let (Some(head_sha), Some(head_source)) = (head_sha, head_source) else {
         return Ok(PlannedDelivery {
@@ -1854,7 +1864,7 @@ where
             outcome,
             label: outcome.label_for_engine(engine, detail.as_deref()),
             detail,
-            observations: observations_of(summary.as_ref(), run_id),
+            observations,
             head_sha: None,
             head_source: None,
             validate: None,
@@ -2249,7 +2259,7 @@ where
         outcome,
         label: outcome.label_for_engine(engine, detail.as_deref()),
         detail,
-        observations: observations_of(summary.as_ref(), run_id),
+        observations,
         head_sha: Some(head_sha),
         head_source: Some(head_source),
         validate: Some(validate),

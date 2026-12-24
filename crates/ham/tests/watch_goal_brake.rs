@@ -69,3 +69,43 @@ fn a_run_without_a_brake_prints_nothing() {
     )]);
     assert!(memo.lines(&v).is_empty());
 }
+
+/// Issue 1439: `ham watch` in line mode says why the loop went on, in the worker's sentence, once for each note.
+#[test]
+fn i1439_the_watch_says_once_why_the_loop_went_on() {
+    let said = |from: u64, to: u64| {
+        format!(
+            "Goal loop goes on: rounds {from} to {to} changed no file but had new tool answers. The goal now quotes the card's checks."
+        )
+    };
+    let note = |n: u32, from: u64, to: u64| {
+        goal(
+            n,
+            "go-on",
+            json!({"from": from, "to": to, "text": said(from, to)}),
+        )
+    };
+    let mut memo = InputMemo::new();
+    let first = view(vec![note(1, 2, 6)]);
+    assert_eq!(
+        memo.lines(&first),
+        [said(2, 6)],
+        "the watch does not say why the loop went on"
+    );
+    assert!(memo.lines(&first).is_empty(), "the line prints once");
+    let second = view(vec![note(1, 2, 6), note(2, 7, 11)]);
+    assert_eq!(memo.lines(&second), [said(7, 11)]);
+    // The view keeps the newest 32 notes, and a note comes before the card of the stop that followed it.
+    let mut all: Vec<Envelope> = (1..=40)
+        .map(|n| note(n, 5 * u64::from(n), 5 * u64::from(n) + 4))
+        .collect();
+    all.push(goal(
+        41,
+        "brake",
+        json!({"rule": "no-progress", "text": "The harness ended the run: 5 rounds in a row changed no file and brought nothing new."}),
+    ));
+    let lines = InputMemo::new().lines(&view(all));
+    assert_eq!(lines[0], said(45, 49), "{lines:#?}");
+    assert_eq!(lines[31], said(200, 204), "{lines:#?}");
+    assert_eq!(lines[32], "Goal loop stopped by the harness:", "{lines:#?}");
+}

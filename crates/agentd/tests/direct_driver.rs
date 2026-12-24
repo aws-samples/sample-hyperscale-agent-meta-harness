@@ -1173,6 +1173,7 @@ async fn a_failure_of_a_helper_agent_that_the_main_agent_outlived_is_absorbed_by
 {
     // Measured on the 3.0.71 binary against a fake Bedrock (2026-10-14): the main agent called spawn_agent, the sub-agent's request got
     // a 400, the main agent finished and said so, and the prompt still ended in -32603 with the sub-agent's error. One resume ends it.
+    // Since fork patch 0022 (issue 1505) the pinned engine answers that prompt; the retry stays for an engine that does not.
     let refused = vec![
         chunk("All done: the helper failed but I finished."),
         Step::ErrorWith(

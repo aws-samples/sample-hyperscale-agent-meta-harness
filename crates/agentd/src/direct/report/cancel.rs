@@ -9,10 +9,11 @@
 //!
 //! The reason of a report with a finished command starts with [`NOT_RUN_PREFIX`] (review of issue 1494): the protocol's sentence of a report
 //! whose commands that ran all exited 0 is then that reason itself, so the `Tests` line says that the cancel stopped the report and how many
-//! commands had finished, and nothing that reads as a pass. A failed command keeps the words of its failure; a command stopped at its own
-//! limit keeps the report `timed_out` and its words.
+//! commands had finished, and nothing that reads as a pass. After a failed command, or one stopped at its own limit (which keeps the report
+//! `timed_out`), the protocol's sentence names that command first and then the cancel, with the count of every test command (issue 1500); it
+//! reads the cancel from this reason.
 
-use harness_protocol::direct::NOT_RUN_PREFIX;
+use harness_protocol::direct::{CANCEL_STOPPED_REPORT, NOT_RUN_PREFIX};
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -43,7 +44,7 @@ impl Stopped {
     /// The report's `reason` when at least one command had finished: `NOT RUN: ham cancel stopped the report: N of M commands had finished`.
     pub fn reason(self) -> String {
         format!(
-            "{NOT_RUN_PREFIX}ham cancel stopped the report: {} of {} commands had finished",
+            "{NOT_RUN_PREFIX}{CANCEL_STOPPED_REPORT}: {} of {} commands had finished",
             self.finished, self.of
         )
     }
@@ -62,7 +63,7 @@ impl Stopped {
             ENDED_BEFORE_A_COMMAND.to_string()
         } else {
             format!(
-                "Stopped by ham cancel: {} of {} test commands had finished; the report is saved with the run.",
+                "Stopped by ham cancel: {} of {} commands had finished; the report is saved with the run.",
                 self.finished, self.of
             )
         }

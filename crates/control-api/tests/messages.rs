@@ -3100,3 +3100,73 @@ async fn int_p190_566fixfix_a_record_whose_stage_cannot_be_read_is_an_error_and_
         .unwrap();
     assert!(f.objects.lock().unwrap().contains_key(&key));
 }
+
+// ---- issue 1507: a run of several sessions ------------------------------------------------------------------------------------------
+
+/// The service's word about session `n` (`run.waiting`), as run-session writes it.
+fn session_word(seq: u32, v: Value) -> Envelope {
+    Envelope {
+        event_id: format!("01M5A2R7K3C9XJ4D8E70{seq:06}"),
+        agent_id: None,
+        event_type: EventType::RunWaiting,
+        authority: Authority::Harness,
+        payload: Payload::Inline { value: v },
+        ..question(false)
+    }
+}
+
+/// The refusal of a run whose engine is done and whose last session makes only the test report says what the run is doing. Every other end
+/// keeps today's words, and so does a run whose events cannot be read.
+#[tokio::test]
+async fn i1507_a_refusal_during_the_report_session_says_what_the_run_is_doing() {
+    let at = "2026-12-23T10:00:00Z";
+    let report = json!({"kind": "session-ended", "session": 1, "decidedAt": at, "reason": "engine-stop", "then": "restart", "nextSession": 2});
+    let over = json!({"kind": "session-ended", "session": 2, "decidedAt": at, "reason": "test-report", "then": "end"});
+    let ending = json!({"kind": "session-ended", "session": 1, "decidedAt": at, "reason": "run-time", "then": "end"});
+    for (events, tail_down, says_report) in [
+        (vec![report.clone()], false, true),
+        (vec![report.clone(), over], false, false),
+        (vec![ending], false, false),
+        (vec![report], true, false),
+    ] {
+        let mut f = Fake::new();
+        f.tail_down = tail_down;
+        for (n, v) in (1..).zip(events) {
+            f.events.lock().unwrap().push(session_word(n, v));
+        }
+        f.ledger().close(RUN, CloseReason::Finalize).await.unwrap();
+        let (status, v) = post_message(&f, 1, "m").await;
+        assert_eq!((status, code(&v)), (409, "run-sealed"), "{v}");
+        let words = v["message"].as_str().unwrap();
+        assert_eq!(
+            words.contains("making its test report"),
+            says_report,
+            "{words}"
+        );
+        assert_eq!(
+            words.contains("the run is ending and takes no more"),
+            !says_report,
+            "{words}"
+        );
+    }
+}
+
+/// Between two sessions a `now` message has no turn to interrupt: it is stored as a `next` one and waits for the next session.
+#[tokio::test]
+async fn i1507_a_message_between_two_sessions_is_stored_for_the_next_one() {
+    let f = Fake::new();
+    let ledger = f.ledger();
+    ledger.report_session(RUN, GEN, "sess-1", 1).await.unwrap();
+    let run = json!({"PK": format!("RUN#{RUN}"), "SK": "META", "status": "active"});
+    f.table.put_raw(run.as_object().unwrap().clone());
+    ledger.next_session(RUN, Some(GEN)).await.unwrap();
+    let path = format!("/v1/runs/{RUN}/messages");
+    let now = json!({"messageId": mid(1), "text": "stop that", "mode": "now"});
+    let (status, v) = call(&f, ME, "POST", &path, &now).await;
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(v["message"]["mode"], "next");
+    assert_eq!(v["message"]["state"], "pending");
+    // The retry of the same id is the same message, not a conflict.
+    let (status, v) = call(&f, ME, "POST", &path, &now).await;
+    assert_eq!(status, 200, "{v}");
+}

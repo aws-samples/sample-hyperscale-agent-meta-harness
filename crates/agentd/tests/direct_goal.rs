@@ -584,7 +584,9 @@ async fn five_rounds_with_tool_calls_and_no_change_end_the_run() {
         d.engine_trace()
     );
     assert!(
-        detail(&d).ends_with(" rounds in a row changed no file. Rule: no-progress."),
+        detail(&d).contains(
+            " rounds in a row changed no file and brought nothing new. Rule: no-progress. Rounds "
+        ),
         "{}",
         detail(&d)
     );

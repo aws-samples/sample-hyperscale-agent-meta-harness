@@ -4,9 +4,8 @@
 //! the cancel stopped and those behind it as not run (`crates/agentd/src/direct/report/cancel.rs`, tests in
 //! `crates/agentd/tests/i1494fix_cancel_words.rs`). The client recomputes the summary from the steps (`TestReport::summary`) and the card prints
 //! its sentence on the `Tests` line (`ham_core::render::final_card`). These tests build the reports as agentd stores them and read the line:
-//! it says that the cancel stopped the report and how many commands had finished, and nothing that reads as a pass; a failed command keeps the
-//! words of its failure. The protocol's sentence of a failed command reads no reason (`crates/harness-protocol/src/test_report.rs`,
-//! `steps_sentence`), so beside a failure the cancel stands in the report's reason and the lines of EVIDENCE.md, not on the `Tests` line.
+//! it says that the cancel stopped the report and how many commands had finished, and nothing that reads as a pass; after a failure it names
+//! the failure first, then the cancel, and counts every test command of the plan (issue 1500).
 #![allow(clippy::unwrap_used)]
 
 use ham_core::render::{FinalCard, TESTS_LABEL, final_card};
@@ -149,8 +148,8 @@ fn i1494fix_npm_ci_finished_and_npm_test_stopped_names_no_exit_code_on_the_card(
     );
 }
 
-/// The chosen reason beside a failure: the `Tests` line names the failure as before, and the reason the summary carries (EVIDENCE.md prints
-/// the details under it) says that the cancel stopped the report.
+/// Issue 1500: beside a failure the `Tests` line names the failure first and then the cancel, with the count of all five test commands. The
+/// reason the summary carries stays.
 #[test]
 fn i1494fix_one_of_three_finished_failed_names_the_failure_on_the_card_and_keeps_the_cancel() {
     let failing = "sh -c 'exit 1'";
@@ -164,7 +163,7 @@ fn i1494fix_one_of_three_finished_failed_names_the_failure_on_the_card_and_keeps
     assert_eq!(
         line,
         format!(
-            "{TESTS_LABEL}1 of 3 test commands failed in a clean checkout. `{failing}` exited 1; the runner reported 0 passed, 1 failed for it."
+            "{TESTS_LABEL}1 of 5 test commands failed in a clean checkout. `{failing}` exited 1; the runner reported 0 passed, 1 failed for it. ham cancel stopped the report after 3 of 5 test commands had ended."
         )
     );
     let s = r.summary();

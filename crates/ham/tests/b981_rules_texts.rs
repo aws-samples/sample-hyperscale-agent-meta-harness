@@ -165,6 +165,7 @@ fn b981_a_start_refuses_a_rules_file_named_agents_md_in_the_words_of_the_engine_
             schedule: None,
             no_follow: false,
             review: false,
+            review_head: None,
             no_carry: false,
             test_account: None,
             test_command_file: None,

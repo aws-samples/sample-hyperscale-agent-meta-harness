@@ -127,7 +127,7 @@ fn b831_a_test_that_failed_before_the_install_failed_leads_the_sentence() {
     assert_eq!(s.failed_command.as_deref(), Some("go test -v ./..."));
     assert_eq!(
         s.sentence(),
-        "`go test -v ./...` exited 1 in a clean checkout; the runner reported 3 passed, 1 failed."
+        "1 of 2 test commands failed in a clean checkout. `go test -v ./...` exited 1; the runner reported 3 passed, 1 failed for it. Setup `npm ci` failed too, so `npm test` did not run; 1 of 2 test commands had ended."
     );
 }
 

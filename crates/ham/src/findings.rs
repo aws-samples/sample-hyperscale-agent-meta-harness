@@ -262,6 +262,7 @@ pub async fn pull_findings<P: ControlPlane>(
             run_id,
             &header,
             record["startedOnSha"].as_str(),
+            review::later_review(&detail).is_some(),
         ));
         out.out_line(format!("findings record: {}", path.display()));
         if let Some(f) = record["findingsFile"].as_str() {
@@ -283,10 +284,21 @@ pub async fn pull_findings<P: ControlPlane>(
 /// Issue 1437: the first line of the pull without `--json`, from the record's values: the commit the review run started on and why, and
 /// the diff the review is bound to. A review run starts only on the proposed head or on the one commit the harness makes on it that takes
 /// the reviewed run's records out (agentd's `continue_from` tripwire refuses any other), so another commit is that one.
-fn started_line(run_id: &str, header: &ReviewHeader, started_on: Option<&str>) -> String {
+/// Issue 1503: `later` says that the reviewed commit is a later one than the run delivered.
+fn started_line(
+    run_id: &str,
+    header: &ReviewHeader,
+    started_on: Option<&str>,
+    later: bool,
+) -> String {
     let (reviewed, base, head) = (&header.run_id, &header.base, &header.head);
     let bound = format!("the review is bound to git diff {base} {head}");
     match started_on {
+        Some(s) if s == head && later => {
+            format!(
+                "review run {run_id} started on {s}, a later commit than run {reviewed} delivered; {bound}"
+            )
+        }
         Some(s) if s == head => {
             format!(
                 "review run {run_id} started on {s}, the proposed head of run {reviewed}; {bound}"

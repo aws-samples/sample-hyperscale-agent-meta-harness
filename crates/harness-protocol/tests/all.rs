@@ -247,6 +247,8 @@ mod i1479_fetch_branch_bound;
 
 mod i1489_review_round_sentence;
 
+mod i1500_stop_after_failure;
+
 mod i277v_other_vendor_members;
 
 mod i308_heartbeat_tail;

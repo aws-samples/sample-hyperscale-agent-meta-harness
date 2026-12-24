@@ -1094,6 +1094,7 @@ where
     let n = prev.slice.max(1);
     // 1. a decision is made once; its word to the run's events is written again, the same
     if let Some(end) = read_end(&deps.blobs, run_id, n).await? {
+        close_when_over(deps, run_id, &end).await?;
         note_recovered(deps, run_id, &end).await;
         tell_lost(deps, run_id, &end).await;
         tell_ended(deps, run_id, &end).await;
@@ -1168,6 +1169,7 @@ where
                 start_failure: None,
             };
             let end = write_once(&deps.blobs, &end_key(run_id, n), end).await?;
+            close_when_over(deps, run_id, &end).await?;
             return Ok(end.answer());
         }
     }
@@ -1638,10 +1640,28 @@ where
         }
     };
     let end = write_once(&deps.blobs, &end_key(run_id, n), end).await?;
+    close_when_over(deps, run_id, &end).await?;
     note_recovered(deps, run_id, &end).await;
     tell_lost(deps, run_id, &end).await;
     tell_ended(deps, run_id, &end).await;
     Ok(end.answer())
+}
+
+/// Issue 1507: no session follows, and this decision is the first to know it: the run takes no more messages from here on. A session that
+/// handed over, or that was lost, sealed nothing. It comes after the decision is stored, so a close that fails fails the op, and the
+/// machine's retry reads the same decision and closes.
+async fn close_when_over<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    end: &SliceEnd,
+) -> Res<()>
+where
+    S: Store,
+{
+    if end.cont {
+        return Ok(());
+    }
+    deps.store.close_messages(run_id).await
 }
 
 /// Names the read-back copy a stored decision uses on the Run item (`recoveredCopy`), where the download route finds the copy the

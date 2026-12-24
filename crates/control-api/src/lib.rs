@@ -54,6 +54,7 @@ pub mod quota;
 pub mod repo_names;
 pub mod resume;
 pub mod retry;
+pub mod review_head;
 /// Issue 763: `POST /v1/runs/{runId}/decision` and `GET /v1/risk/calibration`.
 pub mod risk_decision;
 pub mod run_index;

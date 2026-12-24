@@ -526,6 +526,7 @@ pub(crate) fn follow_up_args(
         // Issue 757: no ticket of its own; control-api gives the follow-up the ticket of the run it continues.
         ticket: None,
         review: false,
+        review_head: None,
         no_carry: false,
         // Issue 773: no switch of its own; the file's run.test_account decides, and the source run's ask is never copied.
         test_account: None,

@@ -1557,12 +1557,16 @@ async fn cmd_start_direct(
         }
     }
     // Issue 1146: the files that do not fit in one request; the start PUTs each one before the run starts, and says so first.
-    let (request, files) =
-        match finish_request(&resolved, inputs, follows.and_then(|n| n.head.as_deref())) {
-            Ok(built) => built,
-            Err(RequestStop::Fail(e)) => return fail(e),
-            Err(RequestStop::Usage(e)) => return usage(e),
-        };
+    let (request, files) = match finish_request(
+        &resolved,
+        inputs,
+        follows.and_then(|n| n.head.as_deref()),
+        follows.and_then(|n| n.later.as_ref()),
+    ) {
+        Ok(built) => built,
+        Err(RequestStop::Fail(e)) => return fail(e),
+        Err(RequestStop::Usage(e)) => return usage(e),
+    };
     let mut request = request;
     if let Some((runs, name)) = &earlier {
         request.attachments.push(runs.file(name));
@@ -1718,6 +1722,9 @@ async fn cmd_start_direct(
         if let Some(note) = follows {
             start["target"] = note.target.clone();
             start["targetSource"] = json!(note.source);
+            if let Some(later) = &note.later {
+                start["review"] = later.json();
+            }
         }
         println!("{start}");
     } else {
@@ -1826,6 +1833,7 @@ pub(crate) fn finish_request(
     resolved: &ham_core::request::ResolvedRun,
     inputs: ham_core::request::DirectInputs,
     head: Option<&str>,
+    later: Option<&ham_core::review::ReviewHeader>,
 ) -> Result<
     (
         harness_protocol::api::v1::StartDirectRunRequest,
@@ -1839,6 +1847,12 @@ pub(crate) fn finish_request(
         .map_err(|e| RequestStop::Fail(e.to_string()))?;
     if let (Some(head), Some(from)) = (head, request.continue_from.as_mut()) {
         from.head_sha = Some(head.to_string());
+    }
+    // Issue 1503: a review of a later commit names the reviewed run's own branch, pinned to the commit; `continueFrom` keeps the head that
+    // run delivered, which the stage compares with the commit. Set before the files are placed, which counts the whole request.
+    if let Some(later) = later {
+        request.base_ref = Some(ham_core::review::run_branch(&later.run_id));
+        request.required_base_sha = Some(later.head.clone());
     }
     let (request, files) =
         ham_core::attachments::fit_request(request, files, &resolved.args.attach)
@@ -1865,6 +1879,8 @@ struct FollowNote {
     /// Issue 1490: the model id of the run that is continued, which the new run keeps when the line names none; `None` for a review run, which
     /// reads the change on the model a new run gets.
     model: Option<String>,
+    /// Issue 1503: what a review of a later commit is bound to; `None` for every other follow-up, a review of the delivered head included.
+    later: Option<ham_core::review::ReviewHeader>,
 }
 
 /// The words of the usage error when no text was given and nothing can ask for it.
@@ -1969,6 +1985,7 @@ async fn cmd_continue(
         source: if explicit.is_some() { "flag" } else { "run" },
         head: None,
         model: kept,
+        later: None,
     };
     if !json {
         eprintln!(
@@ -1989,6 +2006,10 @@ async fn cmd_continue(
 /// delivered head `P` and the base `B` of the delivery's change record; without that record, with an answer about another run or with an error
 /// of the route the command stops here and starts nothing. The one start then has the zip-only target, `continueFrom` at `P`, the review round
 /// off and the prompt of `ham_core::review::prompt`: the header that names the run, `B` and `P`, the contract, a blank line and the text.
+///
+/// Issue 1503: with `--head <commit>` the header and the contract name that commit in the place of `P`, and the start carries it as the run's
+/// own branch pinned to it. The run is read first for its target: one without a repository has no other commit, and nothing is sent. A
+/// `--head` that names `P` itself is the start without the option.
 async fn cmd_continue_review(
     api: &CliApi,
     mut args: DirectArgs,
@@ -1998,22 +2019,47 @@ async fn cmd_continue_review(
     cfg: &Config,
 ) -> i32 {
     let source = args.continue_from.clone().unwrap_or_default();
+    if let Some(commit) = &args.review_head {
+        match api.get_run(&source).await {
+            Ok(d)
+                if matches!(
+                    d.summary.target,
+                    harness_protocol::target::RunTarget::S3Only
+                ) =>
+            {
+                return fail(ham_core::review::no_repository_words(&source, commit));
+            }
+            Ok(_) => {}
+            Err(e) => return fail(review_run_read_failed(&source, &e.to_string())),
+        }
+    }
     let (base, head) = match review_commits(api, &source).await {
         Ok(pair) => pair,
         Err(msg) => return fail(msg),
     };
     args.target = TargetArg::S3Only;
-    args.prompt = ham_core::review::prompt(&source, &base, &head, &args.prompt);
+    let later = args
+        .review_head
+        .take()
+        .filter(|commit| *commit != head)
+        .map(|commit| ham_core::review::ReviewHeader {
+            run_id: source.clone(),
+            base: base.clone(),
+            head: commit,
+        });
+    let reviewed = later.as_ref().map_or(&head, |l| &l.head).clone();
+    args.prompt = ham_core::review::prompt_of(&source, &base, &head, &reviewed, &args.prompt);
     let note = FollowNote {
         target: serde_json::to_value(ham_core::request::run_target(&args.target))
             .unwrap_or_default(),
         source: if explicit.is_some() { "flag" } else { "review" },
         head: Some(head.clone()),
         model: None,
+        later,
     };
     if !json {
         eprintln!(
-            "review: run {source}, base {base}, proposed head {head}; target: {}",
+            "review: run {source}, base {base}, proposed head {reviewed}; target: {}",
             ham_core::followup::target_words(&args.target)
         );
     }
@@ -2144,6 +2190,14 @@ pub fn review_head_read_failed(run_id: &str, error: &str) -> String {
     let error = without_period(error);
     format!(
         "GET /v1/runs/{run_id}/head: {error}. A review run starts only from a run that delivered its work; nothing was started."
+    )
+}
+
+/// Issue 1503: the sentence of a review with `--head` of `run_id` whose read of that run failed with `error`.
+pub fn review_run_read_failed(run_id: &str, error: &str) -> String {
+    let error = without_period(error);
+    format!(
+        "GET /v1/runs/{run_id}: {error}. A review with --head reads the repository of the run it reviews; nothing was started."
     )
 }
 
@@ -2621,6 +2675,9 @@ async fn cmd_pull<P: ControlPlane>(
         if let Some(obj) = v.as_object_mut() {
             obj.insert("runId".into(), json!(run_id));
             obj.insert("prUrl".into(), json!(view.pr_url));
+            if let Some(r) = detail.as_ref().and_then(ham_core::review::later_review) {
+                obj.insert("review".into(), r.json());
+            }
             crate::watch::insert_result(obj, &view);
             // A run the stage reported no usage for has neither member (never a fake 0); a range adds `usdHigh`, and the card's `Outside`
             // row adds `outsidePrompts` (`pull::insert_usage_json`, `pull::insert_outside_json`).
@@ -2642,6 +2699,10 @@ async fn cmd_pull<P: ControlPlane>(
         let (shown, whole) = (shown.to_string(), v.to_string());
         out.out_bearer_line(if signed { &whole } else { &shown }, &shown, &secret);
     } else {
+        // Issue 1503: a review of a later commit says what it read, on a line of its own before the card.
+        if let Some(r) = detail.as_ref().and_then(ham_core::review::later_review) {
+            out.out_line(r.line());
+        }
         let shown = FinalCard {
             presigned_url: c.presigned_url.as_deref().map(redact_url),
             ..c.clone()

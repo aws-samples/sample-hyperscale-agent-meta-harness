@@ -5,7 +5,8 @@
 //!
 //! There is no cap on rounds or tokens: every brake is a stall. The numbers are [`Limits`].
 //!
-//! Order of the answer: a done claim, then BLOCKED twice, then a text-only stall, then rounds that change nothing, then a round in flight
+//! Order of the answer: a done claim, then BLOCKED twice, then a text-only stall, then rounds that change nothing and bring
+//! nothing new (issue 1439: [`News`]; rounds that change nothing and bring something new go on, [`Decision::GoOn`]), then a round in flight
 //! (wait), then a goal that left the state file, then a dead loop (a continue, or, after [`Limits::kicks_max`] continues with nothing
 //! changed, the numbered checks of the goal card: issue 1439, the dead loop ends no run while the goal is open). The first continue after a
 //! round that ended aborted counts toward no stop ([`Machine::continue_follows_abort`]: the goal module sends it as the open checks of the
@@ -28,7 +29,8 @@ pub struct Limits {
     pub blocked_rounds: u32,
     /// Rounds in a row with no tool call and no change of the tree.
     pub stall_rounds: u32,
-    /// Rounds in a row with no change of the tree, whatever they did.
+    /// Rounds in a row with no change of the tree. Issue 1439: that many end the run when they also brought nothing new ([`News`]); with
+    /// something new among them the loop goes on ([`Decision::GoOn`]).
     pub idle_rounds: u32,
     /// How long after a completed round with no new round the loop counts as dead.
     pub kick_after: Duration,
@@ -69,8 +71,100 @@ pub enum Fp {
     Unknown,
     /// The same as at the end of the round before.
     Same,
+    /// Not the same as at the end of the round before, but a tree the work was in earlier (edits that undo each other): no change.
+    Seen,
     /// This fingerprint (compared with the last one known).
     Is(String),
+}
+
+/// Issue 1439: what a round brought beside changed files, as [`news`](super::news) reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct News {
+    /// A tool answered something the run had not seen.
+    pub answers: bool,
+    /// A call gave an answer the run had seen, but not from this call.
+    pub calls: bool,
+    /// A check of the goal card ran with a result it did not have since the last changed file.
+    pub checks: bool,
+    /// The lifecycle records hold a line they did not hold before.
+    pub records: bool,
+    /// What changed and no longer counts; no news.
+    pub over: Over,
+}
+
+/// Issue 1439: what a round with no news still brought, past the bound of rounds it counts in between two changed files
+/// ([`news::RESULTS_MAX`](super::news::RESULTS_MAX)). The stop names it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Over {
+    /// A short answer, or the short result of a check, that the run had not seen.
+    pub short: bool,
+    /// The result of a check, longer than that.
+    pub checks: bool,
+    /// An answer the run had seen, from a call that had not given it.
+    pub known: bool,
+    /// A new line in the lifecycle records.
+    pub records: bool,
+    /// A helper agent answered, which never counts.
+    pub helpers: bool,
+}
+
+impl Over {
+    fn and(self, other: Self) -> Self {
+        Self {
+            short: self.short || other.short,
+            checks: self.checks || other.checks,
+            known: self.known || other.known,
+            records: self.records || other.records,
+            helpers: self.helpers || other.helpers,
+        }
+    }
+
+    /// `short answers changed and the records gained lines`; empty when nothing changed that counts in a bounded number of rounds.
+    fn words(self) -> String {
+        let counts = self.short || self.checks || self.known || self.records;
+        listed(&[
+            (self.short, "short answers changed"),
+            (self.checks, "results of checks changed"),
+            (self.known, "answers seen before came back"),
+            (self.records, "the records gained lines"),
+            (counts && self.helpers, "helper agents answered"),
+        ])
+    }
+}
+
+/// The words that are on, as a list in a sentence.
+fn listed(all: &[(bool, &str)]) -> String {
+    let said: Vec<&str> = all.iter().filter(|(on, _)| *on).map(|(_, w)| *w).collect();
+    match said.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => said.concat(),
+    }
+}
+
+impl News {
+    pub fn any(self) -> bool {
+        self.answers || self.calls || self.checks || self.records
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            answers: self.answers || other.answers,
+            calls: self.calls || other.calls,
+            checks: self.checks || other.checks,
+            records: self.records || other.records,
+            over: self.over.and(other.over),
+        }
+    }
+
+    /// The news in words (`new tool answers and new record lines`); empty for none.
+    pub fn words(self) -> String {
+        listed(&[
+            (self.answers, "new tool answers"),
+            (self.calls && !self.answers, "new calls"),
+            (self.checks, "a new check result"),
+            (self.records, "new record lines"),
+        ])
+    }
 }
 
 /// A fact the supervisor is told.
@@ -80,6 +174,8 @@ pub enum Obs {
     Start { n: u64 },
     /// An engine run ended.
     End { end: RoundEnd, fp: Fp },
+    /// Issue 1439: what the round whose end is told next brought beside changed files. A round with none told brought nothing new.
+    News(News),
     /// The model called the completion tool and the plugin accepted it (the ACP stream says so).
     Candidate { summary: Option<String> },
     /// The engine sent a line (the observer may be missing; this is the only clock then).
@@ -93,7 +189,7 @@ pub enum Rule {
     Blocked,
     /// Rounds with no tool call and no change.
     TextOnly,
-    /// Rounds with no change.
+    /// Rounds with no change that brought nothing new (issue 1439).
     NoProgress,
     /// The loop stopped again and again and nothing changed. Issue 1439: the machine no longer takes this brake (a dead loop gets the checks
     /// of the goal card); the word stays for the summaries of earlier workers and the readers of the stop.
@@ -198,6 +294,10 @@ pub enum Decision {
     /// Issue 1439: the loop is dead and the continues before changed nothing: send the numbered checks of the goal card
     /// ([`Machine::checks_sent`] after it was sent). The run goes on.
     Checks,
+    /// Issue 1439: as many rounds as [`Limits::idle_rounds`] changed no file, but they brought something new and the goal is open: the loop goes
+    /// on with the checks of the goal card. `from` and `to` are the rounds as [`Machine::ends`] counts them; the count of these rounds
+    /// has started again.
+    GoOn { from: u64, to: u64, news: News },
 }
 
 /// Issue 1439: a cancel agentd sent while a round was open, one of the causes of a round that ended aborted.
@@ -281,7 +381,20 @@ pub struct Machine {
     last_end: Option<(RoundEnd, Instant)>,
     blocked: Option<(String, String, u32)>,
     text_only: u32,
+    /// Completed rounds in a row with no change and nothing new.
     idle: u32,
+    /// Issue 1439: the first round of that row ([`Self::ends`]), and whether a round of it went back to an earlier tree ([`Fp::Seen`]).
+    idle_from: u64,
+    idle_back: bool,
+    /// Issue 1439: how many of that row a session before this one ended ([`Self::carrying`]), and what still changed in the row.
+    idle_before: u32,
+    idle_over: Over,
+    /// Issue 1439: completed rounds with no change since the last change or [`Decision::GoOn`], the first of them, and what they brought.
+    still: u32,
+    still_from: u64,
+    still_news: News,
+    /// Issue 1439: what was told of the round whose end comes next.
+    news: News,
     kicks: u32,
     kicked: Option<Kicked>,
     /// Issue 1439: the number of rounds ended ([`Self::ends`]) when the loop's last prompt was sent (a continue or the checks of
@@ -315,6 +428,14 @@ impl Machine {
             blocked: None,
             text_only: 0,
             idle: 0,
+            idle_from: 0,
+            idle_back: false,
+            idle_before: 0,
+            idle_over: Over::default(),
+            still: 0,
+            still_from: 0,
+            still_news: News::default(),
+            news: News::default(),
             kicks: 0,
             kicked: None,
             prompted_at_end: None,
@@ -333,6 +454,25 @@ impl Machine {
     pub fn with_base(mut self, fp: Option<String>) -> Self {
         self.last_fp = fp;
         self
+    }
+
+    /// Issue 1439: a new session goes on with the row of rounds that changed no file and brought nothing new, and with the tree they ended in.
+    /// Every other count starts again. A full row (its stop was not reached) lacks one round, so the new session has one before it ends.
+    pub fn carrying(mut self, before: &Self) -> Self {
+        self.last_fp = self.last_fp.or_else(|| before.last_fp.clone());
+        self.idle = before.idle.min(self.limits.idle_rounds.saturating_sub(1));
+        self.idle_before = self.idle;
+        self.idle_back = before.idle_back;
+        self.idle_over = before.idle_over;
+        self
+    }
+
+    /// The row of rounds with no change and nothing new is broken.
+    fn end_idle_row(&mut self) {
+        self.idle = 0;
+        self.idle_before = 0;
+        self.idle_back = false;
+        self.idle_over = Over::default();
     }
 
     pub fn open_round(&self) -> bool {
@@ -488,7 +628,8 @@ impl Machine {
             self.cancel_seen(Cancel::Person);
         }
         self.kicks = 0;
-        self.idle = 0;
+        self.end_idle_row();
+        self.still = 0;
         self.text_only = 0;
         self.kicked = None;
         self.excused = self.open.is_some();
@@ -515,6 +656,7 @@ impl Machine {
                     self.candidate = Some((at, summary));
                 }
             }
+            Obs::News(news) => self.news = self.news.and(news),
             Obs::End { end, fp } => self.round_ended(at, end, fp),
         }
     }
@@ -526,16 +668,24 @@ impl Machine {
         let excused = std::mem::take(&mut self.excused);
         let progress = match &fp {
             Fp::Unknown => true,
-            Fp::Same => false,
+            Fp::Same | Fp::Seen => false,
             Fp::Is(f) => self.last_fp.as_deref() != Some(f.as_str()),
         };
+        let back = fp == Fp::Seen;
         if let Fp::Is(f) = fp {
             self.last_fp = Some(f);
         }
+        // Issue 1439: a round that brought something new is no round of a circle, however it ended.
+        let news = std::mem::take(&mut self.news);
         if progress {
             self.text_only = 0;
-            self.idle = 0;
             self.kicks = 0;
+            self.still = 0;
+        }
+        if progress || news.any() {
+            self.end_idle_row();
+        } else {
+            self.idle_over = self.idle_over.and(news.over);
         }
         // Issue 1439: the cancels agentd sent before this end are its cause when it ended aborted; they are spent by it either way.
         let cancels = std::mem::take(&mut self.cancels);
@@ -560,7 +710,23 @@ impl Machine {
             if progress || excused {
                 // counters were reset above, or by the person's interrupt
             } else {
-                self.idle += 1;
+                if !news.any() {
+                    if self.idle == self.idle_before {
+                        self.idle_from = self.ends;
+                        if self.idle == 0 {
+                            // What a round before the row changed is no part of what the stop says of the row.
+                            self.idle_over = news.over;
+                        }
+                    }
+                    self.idle += 1;
+                    self.idle_back |= back;
+                }
+                if self.still == 0 {
+                    self.still_from = self.ends;
+                    self.still_news = News::default();
+                }
+                self.still += 1;
+                self.still_news = self.still_news.and(news);
                 self.text_only = if end.iterations <= 1 {
                     self.text_only + 1
                 } else {
@@ -575,6 +741,17 @@ impl Machine {
     /// rule word in a sentence of its own, `Rule: <word>.`.
     fn take_brake(&mut self, rule: Rule, first: String) -> Decision {
         self.take_brake_quoting(rule, first, None)
+    }
+
+    /// [`Self::take_brake`] with a sentence after the rule word: what the rule compared (issue 1439).
+    fn take_brake_comparing(&mut self, rule: Rule, first: &str, compared: &str) -> Decision {
+        let b = Brake {
+            rule,
+            detail: format!("{first} Rule: {}. {compared}", rule.word()),
+            line: None,
+        };
+        self.brake = Some(b.clone());
+        Decision::Brake(b)
     }
 
     /// [`Self::take_brake`] with the engine's own line after `Its words:`, where the client reads it (its notice shows what comes
@@ -632,11 +809,62 @@ impl Machine {
             return self.take_brake(Rule::TextOnly, detail);
         }
         if self.idle >= self.limits.idle_rounds {
-            let detail = format!(
-                "The harness ended the run: {} rounds in a row changed no file.",
-                self.idle
+            // Issue 1439: the first sentence is the label's; the last one says which rounds were compared and what was equal.
+            let over = self.idle_over.words();
+            let first = format!(
+                "The harness ended the run: {} rounds in a row changed no file and brought {}.",
+                self.idle,
+                if over.is_empty() {
+                    "nothing new"
+                } else {
+                    "nothing that still counts as new"
+                }
             );
-            return self.take_brake(Rule::NoProgress, detail);
+            let files = if self.idle_back {
+                "the files were as an earlier round left them"
+            } else {
+                "the files were the same"
+            };
+            let mut rounds = if self.idle_from == self.ends {
+                format!("Round {}", self.ends)
+            } else {
+                format!("Rounds {} to {}", self.idle_from, self.ends)
+            };
+            if self.idle_before > 0 {
+                rounds.push_str(&format!(
+                    " of this session and the {} before it",
+                    self.idle_before
+                ));
+            }
+            let compared = if over.is_empty() {
+                format!(
+                    "{rounds} were compared: {files}, and the harness saw no new tool answer{}, no new check result and no new line in the records.",
+                    if self.idle_over.helpers {
+                        " but the words of helper agents"
+                    } else {
+                        ""
+                    }
+                )
+            } else {
+                format!(
+                    "{rounds} were compared: {files}; only {over}; that counts in at most {} rounds between two changed files.",
+                    super::news::RESULTS_MAX
+                )
+            };
+            return self.take_brake_comparing(Rule::NoProgress, &first, &compared);
+        }
+        // Issue 1439: the goal is open and the rounds brought something new, so they end nothing: the loop goes on as a dead loop does,
+        // with the checks of the goal card.
+        if self.still >= self.limits.idle_rounds
+            && self.still_news.any()
+            && self.goal_missing_since.is_none()
+        {
+            self.still = 0;
+            return Decision::GoOn {
+                from: self.still_from,
+                to: self.ends,
+                news: self.still_news,
+            };
         }
         if self.open.is_some() {
             return Decision::Wait;

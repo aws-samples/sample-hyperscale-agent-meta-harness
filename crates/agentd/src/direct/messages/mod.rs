@@ -37,7 +37,7 @@
 //!   module claims nothing once it is up and closes the run for the cancel.
 //! - `on_shutdown` / `on_finalize`: every ending. A claimed message that never went out ends failed (not sent), admission closes
 //!   with a terminal seal (pending and held messages end rejected), and the engine's leftover processes are reaped before the end
-//!   commit and the bundle.
+//!   commit and the bundle. Issue 1507: a session that hands the run over asks no seal; what waits goes to the next session.
 //! - Tripwire: a reply of `end_turn` with usage 0, no update since the prompt and an answer within moments is the engine's queue, never
 //!   a done report. The engine is replaced (processes reaped, a fresh session follows) and no `/now` relies on its cancel. When
 //!   the reap cannot vouch that the engine's processes are gone the run stops instead of sending a prompt beside them. One answer of
@@ -55,8 +55,8 @@
 //!   again, or the time is spent), each is named to the user, once: "may not have been read" when a run that carried it began and did
 //!   not complete, or when nothing could name it, and "not read" otherwise.
 //! - Continuation: after the first done-looking stop 300 s of the run's time must remain for another message turn; a message that finds
-//!   less ends rejected (`run-sealed`) and the run is sealed. No count of turns and no limit on extra work apply by default. A stage may
-//!   still set `AGENTD_MESSAGES_MAX_TURNS` and `AGENTD_MESSAGES_MAX_EXEC_S`: a message beyond them ends rejected (`continuation-limit`) and the
+//!   less ends rejected (`run-sealed`) and the run is sealed. While another session can follow, that time is not asked for
+//!   (issue 1507). No count of turns and no limit on extra work apply by default. A stage may still set `AGENTD_MESSAGES_MAX_TURNS` and `AGENTD_MESSAGES_MAX_EXEC_S`: a message beyond them ends rejected (`continuation-limit`) and the
 //!   run is sealed. The time is a boundary check: no new turn starts once it is spent, and the turn in flight is not cut short.
 //!
 //! What the module owes the control plane stays owned until it is settled: a claim is
@@ -87,7 +87,7 @@ pub use types::{
 };
 
 use crate::BoxFuture;
-use crate::acp::{Dir, Watched};
+use crate::acp::{AcpError, Dir, Watched};
 use crate::direct::goal::rounds::{RoundsReader, RunNamed};
 use crate::direct::hooks::{
     DirectHook, DriverCtl, EngineStop, Event, Finalize, FirstPromptAsk, HookEnv, ResumeAsk,
@@ -227,6 +227,8 @@ pub struct Wiring {
     /// input carried (issue 1410). `None` when the engine has no such log: no prompt then carries a mark. The engine's user writes the
     /// file, so it vouches for nothing: here it only decides whether a message the engine took behind a round is sent again.
     pub rounds: Option<PathBuf>,
+    /// Issue 1507: another session of the run can follow this one ([`HookEnv::session_can_follow`]).
+    pub session_can_follow: bool,
 }
 
 impl std::fmt::Debug for Wiring {
@@ -247,7 +249,14 @@ impl Wiring {
             events: None,
             said: None,
             rounds: None,
+            session_can_follow: false,
         }
+    }
+
+    /// Whether another session of the run can follow this one ([`Wiring::session_can_follow`]).
+    pub fn with_session_can_follow(mut self, can_follow: bool) -> Self {
+        self.session_can_follow = can_follow;
+        self
     }
 
     pub fn with_reaper(mut self, r: Reaper) -> Self {
@@ -312,6 +321,9 @@ const READ_LINE: &str = "a run of the engine that carried this message by its id
 /// may have read part of it. "Round" is the engine's run; "the run" is the run of the harness.
 const MAYBE_AT_END: &str = "may not have been read; the run ended before the engine finished the round that carried this message";
 
+/// Issue 1507: the notice at a session that hands the run over, for every message its engine took and is not known to have read.
+const MAYBE_AT_HAND_OVER: &str = "may not have been read; the session ended before the engine was done with this message, and a session that follows is told it";
+
 /// The same notice when the message cannot go out again before the run ends ([`Inner::unread`]): too little of the run's time is left.
 const MAYBE_TIME: &str =
     "may not have been read; time ran out before the round that carried this message completed";
@@ -324,6 +336,8 @@ const MAYBE_ALLOWANCE: &str = "may not have been read; the run's allowance of me
 enum Stopped {
     /// The run ended (the close).
     RunEnded,
+    /// Issue 1507: the session ended and handed the run over (the close).
+    SessionEnded,
     /// Too little of the run's time is left for another message turn.
     Time,
     /// The run's allowance of message turns is spent.
@@ -344,6 +358,7 @@ impl Stopped {
     fn words(self) -> &'static str {
         match self {
             Self::RunEnded => MAYBE_AT_END,
+            Self::SessionEnded => MAYBE_AT_HAND_OVER,
             Self::Time => MAYBE_TIME,
             Self::Allowance => MAYBE_ALLOWANCE,
         }
@@ -606,6 +621,14 @@ impl Run {
             || self.voted.as_ref().is_some_and(|m| m.id == id)
             || self.sent.as_ref().is_some_and(|s| s.id == id)
             || self.ready.iter().any(|m| m.id == id)
+    }
+
+    /// Issue 1493: message `id` goes out now (voted, or taken as a check result). Two claims can return one message (the second question
+    /// of a prompt's job and a turn end): the copy the other one put in `ready` leaves it in the same step, so the close does not name a
+    /// message that went out not sent, and a session change does not give its claim back.
+    fn take_over(&mut self, id: &str) {
+        self.handled.insert(id.to_string());
+        self.ready.retain(|m| m.id != id);
     }
 }
 
@@ -932,6 +955,9 @@ impl MessagesHook {
     /// Wires the module to a run and starts its worker (the background calls to the store). Once; a second call changes nothing.
     /// `on_startup` does it; a test calls it itself. Needs a running tokio runtime.
     pub fn bind(&self, w: Wiring) {
+        if w.session_can_follow {
+            self.inner.lock().budget.session_can_follow();
+        }
         if self.inner.wiring.set(w).is_ok() {
             let rx = self
                 .inner
@@ -1010,8 +1036,14 @@ impl MessagesHook {
     /// outcome still owed, seals the run for good (pending and held messages end rejected, nothing more is accepted) and reaps what the
     /// engine left. Idempotent; bounded.
     pub async fn close(&self) {
+        self.close_for(false).await;
+    }
+
+    /// [`Self::close`]; `hands_over` (issue 1507): the run goes on in another session, so the run is not sealed: what waits stays pending on the
+    /// control plane, and messages are accepted until that session takes them.
+    async fn close_for(&self, hands_over: bool) {
         let started = Instant::now();
-        let _ = tokio::time::timeout(Duration::from_secs(12), self.inner.close()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(12), self.inner.close(hands_over)).await;
         // The record of what was delivered reaches the run's bucket before the end sequence goes on. A delivery was handed over
         // when its prompt went out, so this waits for the write in flight and the newest record behind it, within what is left of the
         // time the driver gives a module at the end (`earlier::flush_bound`).
@@ -1488,10 +1520,10 @@ impl Inner {
             Some(l) => format!("{l}\n\n{body}"),
             None => body,
         };
-        self.lock().handled.insert(m.id.clone());
         // A vote the driver never sent is given back before this one replaces it.
         let older = {
             let mut st = self.lock();
+            st.take_over(&m.id);
             st.voted_working = working;
             st.voted_prompt = (line.is_some() || made).then(|| text.clone());
             st.voted.replace(m)
@@ -1735,7 +1767,7 @@ impl Inner {
         if taken.prompts() {
             return CheckPath::Prompt(crate::direct::check_hold::failed_prompt(&m.text, &check));
         }
-        self.lock().handled.insert(m.id.clone());
+        self.lock().take_over(&m.id);
         if let Err(e) = self
             .call("check-taken", || self.store.check_taken(&m.id))
             .await
@@ -1916,7 +1948,10 @@ impl Inner {
     /// and takes over what it does not know. A message it never sent and that was claimed in the current session is queued to go out
     /// (`ready`); one claimed in an older session is given back, and the control plane holds it for the user to confirm. Nothing the module
     /// already handles is touched. A failed question leaves the doubt for the next try.
-    async fn reconcile(&self, quick: bool) {
+    ///
+    /// Issue 1507: with `hands_over` (the close of a session that hands the run over) a pending message this question claimed just now goes
+    /// back at once: it was on no way to the engine, and the next session takes it.
+    async fn reconcile(&self, quick: bool, hands_over: bool) {
         let epoch = {
             let st = self.lock();
             if !st.claim_unsure {
@@ -1952,6 +1987,18 @@ impl Inner {
                 continue;
             }
             let id = h.message.id.clone();
+            if hands_over && !h.redelivered {
+                self.log(&format!(
+                    "message {id} waited when the session ended; its claim is given back for the next session"
+                ));
+                if let Err(e) = self
+                    .attempt(quick, "release", || self.store.release(&id))
+                    .await
+                {
+                    self.owe_or_log(Owed::Release(id.clone()), "giving a claim back", &e);
+                }
+                continue;
+            }
             // The decision is taken under the lock; the call to the control plane is made after it.
             let adopt = {
                 let mut st = self.lock();
@@ -2380,7 +2427,7 @@ impl Inner {
             // Issue 1493: when the first question never reached the store, the second one can take a waiting `next` message. It then goes out
             // at the end of the first turn (after a `now` message that interrupts that turn, which goes first) and cannot be withdrawn before
             // that.
-            self.reconcile(false).await;
+            self.reconcile(false, false).await;
             {
                 // Every try failed: the doubt stays, and the job of the next prompt asks again.
                 let mut st = self.lock();
@@ -2470,9 +2517,13 @@ impl Inner {
         }
     }
 
-    /// The stage ended because of this module's interrupt.
+    /// The stage ended because of this module's interrupt. Issue 1493: an engine that answered the prompt with the provider's error has
+    /// ended it too, so the message goes out as after `cancelled`, in the same session, and the engine is not killed.
     async fn after_interrupt(&self, end: &TurnEnd<'_>, until: Instant) -> TurnVote {
-        let acknowledged = matches!(end.raw.watched, Watched::Done(Ok(_)));
+        let acknowledged = matches!(
+            end.raw.watched,
+            Watched::Done(Ok(_) | Err(AcpError::Rpc { .. } | AcpError::EngineBlocked { .. }))
+        );
         if acknowledged {
             // The engine answered the cancel. Its tools are not told: a cancel kills the shell, not what the shell started.
             let report = self.reap(true, self.settings.quiesce).await;
@@ -2673,7 +2724,9 @@ impl Inner {
     /// the list is emptied. A message whose run began and did not complete "may not have been read" (its record stays delivered); one the
     /// log showed unread (`Behind::known_unread`, or the log now) is named "not read" and its record is taken to never sent (the outcome
     /// `not-read`, owed and posted by the close after the acknowledgements in flight); one nothing could name "may not have been read".
-    fn name_unread_at_end(&self) {
+    /// Issue 1507: with `hands_over` the session ends and not the run. The next session is told the message with those delivered before it,
+    /// so its record stays delivered and it is never named "not read".
+    fn name_unread_at_end(&self, hands_over: bool) {
         let now = self.rounds_seen();
         if self.lock().behind.is_empty() {
             return;
@@ -2707,6 +2760,7 @@ impl Inner {
         }
         for (id, how) in unread {
             match how {
+                _ if hands_over => self.notice_unread_in_run(&id, Stopped::SessionEnded),
                 Unread::NotRead => {
                     self.notice_unread(&id);
                     self.owe_not_read(&id);
@@ -2855,12 +2909,14 @@ impl Inner {
     /// The close, in this order: the engine's processes are stopped; a claim an interrupt is making is waited for (briefly); the
     /// acknowledgements in flight reach the store; what was claimed and never sent ends failed (not sent); every outcome still owed is
     /// tried again; and admission closes with the terminal seal. Each call has one bounded attempt: the close has a budget of 12 s.
-    async fn close(&self) {
+    /// Issue 1507: with `hands_over` the seal is not asked: only the service knows whether another session comes, and it closes the
+    /// run when none does. A message that was claimed and never sent then says that the session changed, not that the run ended.
+    async fn close(&self, hands_over: bool) {
         self.lock().closing = true;
         self.note_unavailable();
         // Nothing the engine started may outlive it: the end commit and the bundle come next.
         let _ = self.reap(false, Duration::from_secs(2)).await;
-        self.name_unread_at_end();
+        self.name_unread_at_end(hands_over);
         if !self.usable() {
             // Nothing to tell a store that cannot serve this run.
             return;
@@ -2871,17 +2927,28 @@ impl Inner {
         // longer, so the mark follows it.
         self.acks_of_not_read_for(Duration::from_secs(2)).await;
         // A claim the module never saw is found now, so that it ends failed (not sent), not delivery-unknown.
-        self.reconcile(true).await;
+        self.reconcile(true, hands_over).await;
         let unsent: Vec<Message> = {
             let mut st = self.lock();
             let mut v: Vec<Message> = st.ready.drain(..).collect();
             v.extend(st.voted.take());
             v
         };
+        let why = if hands_over {
+            FailReason::SessionChanged
+        } else {
+            FailReason::NotSent
+        };
         for m in unsent {
-            self.settle_failed(&m.id, FailReason::NotSent, true).await;
+            self.settle_failed(&m.id, why, true).await;
         }
         self.settle_owed(true).await;
+        if hands_over && !self.lock().terminal && !self.cancelled() {
+            self.log(
+                "the session hands the run over: no seal is asked, and what waits goes to the next session",
+            );
+            return;
+        }
         let done = self.lock().terminal;
         if !done {
             let epoch = self
@@ -3089,6 +3156,7 @@ impl DirectHook for MessagesHook {
                 ctx.env.log.clone(),
             )
             .with_reaper(reaper)
+            .with_session_can_follow(ctx.env.session_can_follow)
             .with_events(ctx.env.rec.clone())
             // The record of what the user said to the run. A later session asks the service for the messages that were delivered
             // in the sessions before it, here, before its first prompt is written; the record those sessions left in the run's storage
@@ -3232,6 +3300,12 @@ impl DirectHook for MessagesHook {
                 let mut st = i.lock();
                 st.prompt_at = Some(now);
                 st.prompt_no = p.no;
+                // Issue 1493: an interrupt still set was asked for the prompt before, whose answer the client had read already, so no
+                // cancel went out and no turn end settled it (the retry ladder sends this prompt). Its message waits in `ready` and may
+                // interrupt this prompt; the user is told when it goes out without an interrupt.
+                if let Some(id) = st.interrupting.take() {
+                    st.untold.insert(id);
+                }
                 // Issue 1360: the prompt after the seal before the round is the round's only when it is one of the harness's own; a
                 // module's prompt (a goal continue) is no round, and a `now` message may interrupt it.
                 if std::mem::take(&mut st.round_due) {
@@ -3521,7 +3595,7 @@ impl DirectHook for MessagesHook {
             i.flush().await;
             i.settle_owed(false).await;
             // A claim whose answer was lost: the control plane would refuse a normal seal for it. Learn what is held first.
-            i.reconcile(false).await;
+            i.reconcile(false, false).await;
             // A message the engine took behind a round and cannot have read is sent again before anything is sealed.
             if let Some(v) = i.unread(until) {
                 return v;
@@ -3564,7 +3638,11 @@ impl DirectHook for MessagesHook {
                 // Issue 1360: the review round follows this seal. A message the module knows goes out first, as at any seal; with none,
                 // admission stays open for the round (no seal is asked of the store), so a message sent while the round works is taken at
                 // the round's turn end, or by the seal after the round, which closes admission. A spent allowance or too little time seals now.
-                if before_round && mode == SealMode::Normal {
+                // Issue 1507: too little time does not while another session can follow: the round may reach the session's time limit and
+                // hand the run over, and what waits then goes to that session.
+                let can_follow = i.wiring.get().is_some_and(|w| w.session_can_follow);
+                let open = mode == SealMode::Normal || (mode == SealMode::Terminal && can_follow);
+                if before_round && open && unsendable < 2 {
                     if let Some(v) = i.next_message(until, false).await {
                         return v;
                     }
@@ -3622,6 +3700,16 @@ impl DirectHook for MessagesHook {
         })
     }
 
+    fn interrupted_to_send(&self) -> bool {
+        // One ask is this module's own. With a second one another module (a brake of the goal loop) interrupted the prompt too, and its vote
+        // must not wait for the ladder.
+        let i = &self.inner;
+        i.lock().interrupting.is_some()
+            && i.wiring
+                .get()
+                .is_some_and(|w| w.ctl.interrupts_asked() == 1)
+    }
+
     fn seal_hold(&self) -> Option<Duration> {
         self.inner.staging_hold()
     }
@@ -3644,9 +3732,10 @@ impl DirectHook for MessagesHook {
         self.on_seal(end)
     }
 
-    fn on_shutdown<'a>(&'a self, _end: &'a Shutdown<'a>) -> BoxFuture<'a, ()> {
+    /// Issue 1507: a session that hands the run over closes without the seal.
+    fn on_shutdown<'a>(&'a self, end: &'a Shutdown<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            self.close().await;
+            self.close_for(end.env.hands_over(end.classified)).await;
         })
     }
 
@@ -3820,10 +3909,12 @@ impl DirectHook for MessagesHook {
         })
     }
 
-    fn on_finalize<'a>(&'a self, _fin: Finalize<'a>) -> BoxFuture<'a, ()> {
+    /// Issue 1507: the end can still change after the shutdown (an upload that was refused): a session that handed over then and does not
+    /// any more seals the run here, before turn-complete says that no session follows.
+    fn on_finalize<'a>(&'a self, fin: Finalize<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if !self.inner.lock().terminal {
-                self.close().await;
+                self.close_for(fin.env.hands_over(fin.classified)).await;
             } else if let Some(said) = self.inner.wiring.get().and_then(|w| w.said.clone()) {
                 // The tree was committed and uploaded since the close: a write of the record that was still in flight then has
                 // had that time, and gets a last wait here before the turn is reported complete.

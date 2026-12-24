@@ -92,7 +92,7 @@ fn the_sdk_s_retryable_flag_a_transient_name_or_a_server_status_is_transient() {
 
 #[test]
 fn a_request_the_provider_refused_is_permanent_and_gets_one_more_try() {
-    // The sub-agent of a run can fail with it while the main agent finishes (measured on the 3.0.71 binary, 2026-10-14), so one try on
+    // The sub-agent of a run can fail with it while the main agent finishes (measured on the 3.0.71 binary, 2026-10-14, before fork patch 0022), so one try on
     // the same session is worth its cost; the same request failing again is not transient.
     for data in [
         json!({"errorName": "ValidationException", "statusCode": 400, "isRetryable": false}),

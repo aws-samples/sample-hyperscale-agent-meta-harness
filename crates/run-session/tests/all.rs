@@ -6,6 +6,9 @@
 #[path = "../../worker-api/tests/i309_support/mod.rs"]
 mod i309_support;
 
+#[path = "../../delivery/tests/common/mod.rs"]
+mod delivery_common;
+
 mod support;
 
 // Test files: one module each.
@@ -351,3 +354,7 @@ mod i864n5_unseen_last_session;
 mod i616_command_window_waits;
 
 mod i1490d_series_model;
+
+mod i1503_review_head;
+
+mod i1507_messages_across_sessions;

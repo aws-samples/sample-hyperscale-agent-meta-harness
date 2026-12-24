@@ -293,6 +293,18 @@ where
         .get("baseSha")
         .and_then(Value::as_str)
         .map(str::to_string);
+    // Issue 1365: a run pinned to its start commit runs on that commit. A repo-gateway image that predates `requiredBaseSha` ignores the
+    // member and stages the branch tip as it is, which may be another commit; the start is refused instead, before anything is minted or
+    // invoked, with the two commits named.
+    if let Some(want) = &request.required_base_sha
+        && base_sha.as_deref() != Some(want.as_str())
+    {
+        return Err(invalid(format!(
+            "requiredBaseSha {}: the staged base {} is not the commit the run must start from; the run did not start",
+            short(want),
+            short(base_sha.as_deref().unwrap_or("none"))
+        )));
+    }
     // A follow-up runs on the head the earlier run delivered. A repo-gateway image that predates `fromRun` ignores the member and
     // stages the empty root commit, and the run would start on an empty tree and be delivered with no error. The start is refused instead.
     if let Some(c) = &request.continue_from {
@@ -306,23 +318,18 @@ where
             )));
         }
     }
-    // Issue 1365: a run pinned to its start commit runs on that commit. A repo-gateway image that predates `requiredBaseSha` ignores the
-    // member and stages the branch tip as it is, which may be another commit; the start is refused instead, before anything is minted or
-    // invoked, with the two commits named.
-    if let Some(want) = &request.required_base_sha
-        && base_sha.as_deref() != Some(want.as_str())
-    {
-        return Err(invalid(format!(
-            "requiredBaseSha {}: the staged base {} is not the commit the run must start from; the run did not start",
-            short(want),
-            short(base_sha.as_deref().unwrap_or("none"))
-        )));
-    }
 
     // 2. the machine, its runtime and the endpoint the run is pinned to. The machine is chosen once: a run whose Agent item
     // exists (an earlier attempt got that far) keeps what the item records, and a fresh run takes the user's explicit word, else the stage's
     // policy, so no deploy between two attempts moves a run. The worker runtime's ARN is the config's when the deployment fixes one, else it is
     // read now (the function does not read it at start): a stage whose runtimes stack has not written it ends this run with the reason.
+    // Issue 1507: the worker that holds the run's messages is read before the Agent item: while the item is at the session before, this
+    // worker is not the one of the session that starts here.
+    let worker = if n > 1 {
+        deps.store.message_worker(run_id).await?
+    } else {
+        None
+    };
     let prior = deps.store.get_agent(run_id, DIRECT_AGENT_ID).await?;
     let compute = match prior.as_ref() {
         Some(a) => compute::recorded(a).ok_or_else(|| {
@@ -648,6 +655,14 @@ where
         deps.store.put_agent(&agent).await?;
         (agent, nonce)
     } else {
+        // Issue 1507: what waits goes to this session, before the item moves to it and long before its worker can ask.
+        if prior
+            .as_ref()
+            .is_some_and(|a| a.session_generation == Some(n - 1))
+        {
+            let (only, seen) = (plan.report_only, worker.as_deref());
+            crate::messages::before_session(deps, run_id, n, only, seen).await?;
+        }
         move_agent_to_slice(deps, run_id, n, &session, now_ms, prior).await?
     };
     let mint = mint_plan(&agent, &nonce).map_err(|e| invalid(e.message().to_string()))?;

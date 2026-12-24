@@ -276,7 +276,7 @@ fn slot_request<P: ControlPlane>(
     resolved.args.continue_from = Some(from.to_string());
     resolved.args.target = TargetArg::S3Only;
     resolved.args.review = true;
-    crate::cli::finish_request(&resolved, s.inputs.clone(), Some(head))
+    crate::cli::finish_request(&resolved, s.inputs.clone(), Some(head), None)
 }
 
 /// The arguments the start form resolves its settings with: a zip-only review follow-up of `run_id`, detached.

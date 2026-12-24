@@ -5,7 +5,8 @@
 //! Why on the same session, with no restart: the failures this slice exists for end the prompt, not the engine. Measured on the
 //! 3.0.71 binary against a fake Bedrock: a prompt that ended
 //! `-32603` leaves the session usable (the next `session/prompt` runs and keeps the history), and a helper agent (the engine's helper-agent tool)
-//! whose request timed out turns the main agent's otherwise finished prompt into the same `-32603 The operation timed out.`.
+//! whose request timed out turned the main agent's otherwise finished prompt into the same `-32603 The operation timed out.`. Since fork patch
+//! 0022 (issue 1505) the pinned engine answers such a prompt; a main agent's own failure still ends it as before.
 //! A dead engine (a closed pipe) and a silent one (the 900 s watchdog) need a restart; that is the second slice.
 //!
 //! What this module decides: which failures are worth another try ([`classify_failure`]), how many ([`RetryPolicy::allowed`]) and
@@ -20,8 +21,8 @@ use crate::direct::disk::{self, DiskCheck, Limits, Reading};
 use crate::direct::driver::{AuditSink, PromptPlan, send_prompt};
 use crate::direct::engine_stop::{StopReport, Verdict};
 use crate::direct::failover::{
-    FRUITLESS_PROMPTS_MAX, FailoverPlan, FailoverRecord, Ladder, LadderPolicy, Next, ProbeAnswer,
-    Route, StopWhy, detail_with_note,
+    FRUITLESS_PROMPTS_MAX, FailoverPlan, FailoverRecord, HandedOver, Ladder, LadderPolicy, Next,
+    Outage, ProbeAnswer, Route, StopWhy, detail_with_note,
 };
 use crate::direct::local_fault::{self, Tally};
 use crate::direct::storage_watch::{Seen, StorageWatch, StorageWrite};
@@ -141,8 +142,8 @@ pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
 pub enum RetryClass {
     /// The provider or the network failed in a way that passes: a timeout, a throttle, a 5xx, a cut stream.
     Transient,
-    /// The provider refused the request or the shape is unknown. The same request would fail again, but the failure may be a helper
-    /// agent's while the main agent finished, so one more try is worth its small cost.
+    /// The provider refused the request or the shape is unknown. The same request would fail again, but on an engine that
+    /// ends the prompt with a helper agent's failure the main agent may have finished, so one more try is worth its small cost.
     Permanent,
     /// The provider refuses the route itself: the model is not found, or access to it is denied. The same route cannot work, so
     /// there is no resume on it, and with failover the route is out for the session.
@@ -1117,6 +1118,10 @@ fn is_internal_error(err: &AcpError) -> bool {
 /// as the user's stop: a `cancelled` answer is returned without another prompt. Any error that is not retried, and the last error
 /// after the last retry, is returned unchanged.
 ///
+/// Issue 1493: a prompt that was interrupted for a user's message can end in a provider failure too (the engine answered the cancel with the provider's
+/// error). The user cancelled nothing, so the failure is judged as any other, and only where the resume would go out the call returns the
+/// error: the message goes in the place of the resume, on the same ladder ([`HandedOver`]).
+///
 /// A call is a stage of the run: its attempts continue the numbers of
 /// `attempts`, its budgets (resumes, the engine-stop resume) are its own, and `record.stage` holds what it learned
 /// ([`FailoverRecord::begin_stage`] starts a stage over). The first send is an attempt of kind `Prompt`; use
@@ -1181,6 +1186,14 @@ where
             LadderPolicy::new(policy.clone()),
         ),
     };
+    // Issue 1493: the chain of the interrupted prompt before this one goes on.
+    let (handed_stops, outage) = match record.handed.take() {
+        Some(h) => {
+            ladder = ladder.going_on(h.ladder);
+            (h.engine_stops, h.outage)
+        }
+        None => (0, Outage::default()),
+    };
     // Issue 1198: the level of the session, when its own option can change it between two prompts.
     ladder.set_effort(record.effort.as_ref().map(|e| e.level.as_str()));
     let mut sending = text.to_string();
@@ -1188,14 +1201,14 @@ where
     let mut n = u32::try_from(attempts.len()).unwrap_or(u32::MAX);
     let mut first_send = true;
     // Resumes already sent for a stop the engine chose itself (a run-wide count: the engine's brake is not a route's budget).
-    let mut engine_stop_used = 0u32;
-    // The outage in progress: how long the run has waited with every route down, across passes that failed again at once, and whether it
-    // has said so.
-    let mut outage_waited = Duration::ZERO;
-    let mut alarmed = false;
-    let mut noticed = false;
-    // The request id of the outage notice while it is open: a prompt that succeeds again closes it `recovered`.
-    let mut notice_id: Option<String> = None;
+    let mut engine_stop_used = handed_stops;
+    // The outage in progress.
+    let Outage {
+        waited: mut outage_waited,
+        mut alarmed,
+        mut noticed,
+        mut notice_id,
+    } = outage;
     // The machine's own report is logged once, at the first -32603 that names no cause. Issue 1428: it is kept, so the disk stop
     // that the same error ends in reuses it for its audit copy and takes no second report.
     let mut diagnosed: Option<String> = None;
@@ -1304,12 +1317,22 @@ where
             // Issue 1142: the summary's timing sums the length of such tries.
             record.timed_out = Some(record.timed_out.unwrap_or_default() + ran);
         }
+        // Issue 1493: the cancel was made for a user's message, the user's own is not up, and the provider failed the prompt: the failure is
+        // judged as any other.
+        let interrupted = activity.interrupted()
+            && !plan.cancel.as_ref().is_some_and(|c| *c.borrow())
+            && matches!(
+                &result,
+                Err(AcpError::Rpc { .. } | AcpError::EngineBlocked { .. })
+            )
+            && collector.hooks().interrupted_to_send();
+        let cancelled = activity.cancel_sent() && !interrupted;
         // Error -32603 while the session disk is short is the disk, not the provider: the checkout mount holds 1 GiB and reports no
         // use, and a full mount made the engine answer -32603 on every turn, which route failover took for a provider fault and cycled every
         // route for. The measurement is fresh (never the reading of the prompt boundary) and comes before any bookkeeping of the routes. An
         // error that names its own cause (a content filter, a full context window, a refused route) is not measured.
         let disk_full = match (&result, &policy.disk) {
-            (Err(e), Some(check)) if is_internal_error(e) && !activity.cancel_sent() => {
+            (Err(e), Some(check)) if is_internal_error(e) && !cancelled => {
                 // The engine's own text can name the disk (the managed storage turns read-only once it is full), whatever class the
                 // error has; without a text the measurement decides, for the classes a provider fault can have.
                 let signal = disk::signal_of_error(e);
@@ -1392,7 +1415,7 @@ where
         });
         attempts.push(attempt);
         // A failure after the user's own cancel is not retried.
-        if activity.cancel_sent() {
+        if cancelled {
             return result;
         }
         // The cause is written down first, then announced; nothing below it runs: no resume, no wait, no switch, no probe of a route, no
@@ -1921,6 +1944,19 @@ where
                     break 'decide;
                 }
             }
+        }
+        if interrupted {
+            record.handed = Some(HandedOver {
+                ladder,
+                engine_stops: engine_stop_used,
+                outage: Outage {
+                    waited: outage_waited,
+                    alarmed,
+                    noticed,
+                    notice_id,
+                },
+            });
+            return result;
         }
         sending = resume_text(collector, plan, resume).await;
     }

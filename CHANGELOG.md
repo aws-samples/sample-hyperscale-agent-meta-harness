@@ -6,6 +6,36 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.79] - 2026-12-23
+
+### Added
+
+- `ham continue <runId> --review --head <commit>` reviews a later commit in the CodeCommit repository the run delivered to. Use the full 40-character ID at the tip of `harness/<runId>`; it must descend from the delivered head. The report, `ham watch`, `ham pull` and JSON output show the reviewed base and head. A run that delivered only a zip is refused, and an older stage asks for `ham update`.
+
+### Changed
+
+- A goal run no longer stops after five rounds without a file change if those rounds brought new tool output or check results. Repeated commands with a changed short answer, answers seen before, and new lines in the run's records each count for at most five rounds between file changes. `ham watch` says when a run goes on for this reason. If the run stops, its card names the rounds compared and what stayed the same.
+
+- Between two sessions, `ham say --now` is stored as a `--next` message, and `--json` shows that mode.
+
+### Fixed
+
+- Cline's live and final token counts and costs now include sub-agents, counting each model call once. With the goal loop off, calls a sub-agent makes after its prompt was answered are still left out. Totals of earlier runs are not recalculated; where Cline used sub-agents, read them as lower bounds.
+
+- On GPT models with long-context prices, Cline runs that use sub-agents may show a cost range more often, because sub-agent input now counts toward the 272,000-token threshold of a turn.
+
+- When a Cline sub-agent fails but the main agent finishes, the turn is no longer marked as failed and its token counts are kept.
+
+- `ham say` works across a run's sessions, and messages that wait when a session ends go to the next one. A message Cline was taking at that moment is not sent again; its status says so. A run in progress during an update accepts messages again from its next session, but its older worker rejects those still waiting when a session ends.
+
+- A message sent in the last five minutes of a session is no longer refused when another session can follow. `ham say` explains why it cannot deliver a message while a session is only making the test report.
+
+- If the model provider fails during a turn interrupted by `ham say --now`, the message becomes the next prompt in the same session when a retry is left; before, the run ended. The number of retries is unchanged. A message that was sent is no longer sometimes reported as not sent.
+
+- Goal runs in a repository that ignores `.ham/` now stop when they make no progress; before, every round counted as a change.
+
+- If a clean-checkout test report stops early after a command failed, the `Tests` line names the failure first, counts all planned test commands, and says what stopped the report: `ham cancel`, a time limit, the run's deadline, a full disk or a failed install.
+
 ## [5.78] - 2026-12-23
 
 ### Changed

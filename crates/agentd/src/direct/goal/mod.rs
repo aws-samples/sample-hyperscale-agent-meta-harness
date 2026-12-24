@@ -15,7 +15,7 @@
 //!   open and does not say that the engine works;
 //! - reads the observer's rounds log and the state file at every vote and feeds the pure rules of [`machine`]: a done claim counts when
 //!   the round that made it ended with a message and a quiet moment passed; `BLOCKED:` twice, a text-only stall and rounds that change
-//!   no file end the run; a loop that stopped gets one "continue" ([`TurnVote::Prompt`], sent through the driver's one sender, so it
+//!   no file and bring nothing new ([`news`]) end the run; rounds that change no file and bring something new go on (issue 1439); a loop that stopped gets one "continue" ([`TurnVote::Prompt`], sent through the driver's one sender, so it
 //!   never overlaps a user's message), and after the continues the stage allows changed nothing the numbered checks of the goal card
 //!   ([`checks_prompt`]); a dead loop ends no run while the goal is open (issue 1439);
 //! - ends a run by clearing the state file, letting the round in flight finish for a bounded time and voting [`TurnVote::Stop`]; for the
@@ -37,6 +37,7 @@ pub mod files;
 pub mod harness;
 pub mod heard;
 pub mod machine;
+pub mod news;
 pub mod rounds;
 pub mod settings;
 pub mod state;
@@ -196,6 +197,42 @@ fn numbered_checks(card: &str) -> (String, bool) {
         out.push('\n');
     }
     (out, false)
+}
+
+/// Issue 1439: `goal` with the numbered checks of the goal card at `card` under it, for the prompts of a loop that goes on without a changed
+/// file ([`machine::Decision::GoOn`]). The quoted lines are those of [`checks_prompt`], in a block of their own of at most
+/// [`settings::MAX_GOAL_TEXT`] bytes, as the user's messages have one. `None` when there is no check to quote.
+fn goal_with_checks(repo: &std::path::Path, card: Option<&str>, goal: &str) -> Option<String> {
+    let root = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let (rel, lines, cut) = card_checks(&root, card)?;
+    Some(format!(
+        "{goal}\n\nThese are the open checks of this task's goal card ({rel}):\n{lines}{}Work on every check that does not pass.",
+        if cut { CUT_NOTE } else { "" }
+    ))
+}
+
+/// Issue 1439: what the goal can quote of the goal card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardQuote {
+    /// Its numbered checks.
+    Checks,
+    /// Nothing: the card has no numbered line.
+    NoChecks,
+    /// Nothing: there is no card, or it cannot be read.
+    NoCard,
+}
+
+/// Issue 1439: the text of a `go-on` event: which rounds changed no file, what they brought, and what the next prompt holds.
+pub fn go_on_text(from: u64, to: u64, news: machine::News, card: CardQuote) -> String {
+    format!(
+        "Goal loop goes on: rounds {from} to {to} changed no file but had {}. {}",
+        news.words(),
+        match card {
+            CardQuote::Checks => "The goal now quotes the card's checks.",
+            CardQuote::NoChecks => "The card has no numbered checks to quote.",
+            CardQuote::NoCard => "There is no goal card to quote.",
+        }
+    )
 }
 
 /// Issue 1439: the text of a `round` event: `ends` rounds ended, the last one `status`, then the number and cause of each round of `aborted`
@@ -563,6 +600,8 @@ struct Core {
     /// Issue 1439: the prompt of the open checks of the goal card this module voted for a continue after a round that ended
     /// aborted ([`abort_checks_prompt`]), until the driver reports it sent.
     abort_checks_text: Option<String>,
+    /// Issue 1439: the loop went on without a changed file ([`Decision::GoOn`]): the goal quotes the checks of the goal card from then on.
+    quote_checks: bool,
     fallback_noted: bool,
     /// The loop the harness drives: rounds counted so far.
     rounds: u64,
@@ -890,6 +929,8 @@ pub struct GoalHook {
     /// Issue 1110 (protocol 1.75.0): the tree when the worker last read a round's end (the tree as the session began, before the first), the
     /// base of the next round's count of changed files; `None` when it is not known.
     last_end: Mutex<Option<String>>,
+    /// Issue 1439: what the rounds bring beside changed files.
+    news: Mutex<news::Reader>,
     /// Issue 1174 (protocol 1.78.0): the rule of the brake whose stop this module voted, for the summary's `goalStop`.
     stopped_by: Mutex<Option<Rule>>,
 }
@@ -1074,7 +1115,66 @@ impl GoalHook {
     fn goal_now(&self) -> String {
         let heard = lock(&self.core).heard.clone();
         let cfg = self.cfg();
-        heard::goal_with_heard(&cfg.goal_text, &heard, self.asks_answers(cfg))
+        let goal = heard::goal_with_heard(&cfg.goal_text, &heard, self.asks_answers(cfg));
+        self.checks_quoted(&goal).unwrap_or(goal)
+    }
+
+    /// Issue 1439: `goal` with the checks of the goal card, once the loop went on without a changed file; `None` before, and with no card.
+    fn checks_quoted(&self, goal: &str) -> Option<String> {
+        let paths = {
+            let c = lock(&self.core);
+            c.paths.clone().filter(|_| c.quote_checks)?
+        };
+        goal_with_checks(&paths.repo, goal_card(&paths).as_deref(), goal)
+    }
+
+    /// Issue 1439: what the round that ended brought beside changed files ([`news`]). `changed`: a file of the work changed in it.
+    async fn round_news(&self, changed: bool) -> machine::News {
+        let lines = match self.tree.get().cloned() {
+            Some(tree) => tokio::task::spawn_blocking(move || tree.record_lines())
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let paths = lock(&self.core).paths.clone();
+        let checks = paths.and_then(|p| {
+            let root = p.repo.canonicalize().ok()?;
+            card_checks(&root, goal_card(&p).as_deref())
+                .map(|(_, lines, _)| news::commands_of(&lines))
+        });
+        let mut r = lock(&self.news);
+        r.records_read(&lines);
+        r.set_checks(checks.unwrap_or_default());
+        // What a round with a changed file brought uses nothing of the bounds that start with it.
+        let news = r.take();
+        if changed {
+            r.file_changed();
+        }
+        news
+    }
+
+    /// Issue 1439: the loop goes on without a changed file: the goal quotes the checks of the card from now on, and a `go-on` note says why.
+    fn go_on(&self, from: u64, to: u64, news: machine::News) {
+        lock(&self.core).quote_checks = true;
+        let paths = lock(&self.core).paths.clone();
+        let card_there = paths.is_some_and(|p| {
+            let root = p.repo.canonicalize().unwrap_or_else(|_| p.repo.clone());
+            goal_card(&p)
+                .and_then(|rel| crate::direct::report::plan::read_source(&root, &rel))
+                .is_some()
+        });
+        let card = if self.checks_quoted("").is_some() {
+            CardQuote::Checks
+        } else if card_there {
+            CardQuote::NoChecks
+        } else {
+            CardQuote::NoCard
+        };
+        self.note_with(
+            "go-on",
+            &go_on_text(from, to, news, card),
+            json!({"from": from, "to": to}),
+        );
     }
 
     /// Issue 1410: whether the goal asks the engine for one line per quoted message, and the run's end checks those lines: the stage's
@@ -1254,6 +1354,7 @@ impl GoalHook {
                 noted_ends: 0,
                 checks_text: None,
                 abort_checks_text: None,
+                quote_checks: false,
                 fallback_noted: false,
                 rounds: 0,
                 verifying: false,
@@ -1295,6 +1396,7 @@ impl GoalHook {
             ends_noted: Mutex::new(rounds::EndsNoted::default()),
             seen: Mutex::new(rounds::RoundsSeen::default()),
             last_end: Mutex::new(None),
+            news: Mutex::new(news::Reader::default()),
             stopped_by: Mutex::new(None),
         })
     }
@@ -1472,22 +1574,9 @@ impl GoalHook {
             *lock(&self.reader) = Some(RoundsReader::new(rounds.clone()));
         }
         *lock(&self.last_end) = base.clone();
-        let mut c = lock(&self.core);
-        c.machine = Machine::new(self.limits()).with_base(base.clone());
-        if let Some(tree) = base {
-            c.seen.insert(tree.clone());
-            c.last_tree = Some(tree);
-        }
-        c.paths = Some(Paths {
-            state: plugin.then_some(state),
-            repo: ctx.repo.to_path_buf(),
-            records: crate::direct::records::choose(ctx.repo).ok(),
-        });
-        c.owner = ctx.engine_uid;
-        c.armed_at = Some(now());
-        // A loop the harness drives has no claim to wait for: the first turn end is the end of its first round.
-        c.phase = if plugin { Phase::Armed } else { Phase::Running };
-        drop(c);
+        self.begin(ctx, base, plugin.then_some(state));
+        // Issue 1439: the records the run starts with are no news, and they use nothing of its bounds.
+        let _ = self.round_news(true).await;
         ctx.env
             .log
             .line(&armed_line(plugin, self.cfg(), &ctx.request.prompt));
@@ -1508,6 +1597,30 @@ impl GoalHook {
             );
         }
         Ok(())
+    }
+
+    /// The last step of [`Self::arm`]: the machine on the tree `base` as the run begins, and the paths of the run (`state`: the plugin's file).
+    fn begin(&self, ctx: &StartupCtx<'_>, base: Option<String>, state: Option<PathBuf>) {
+        let mut c = lock(&self.core);
+        c.machine = Machine::new(self.limits()).with_base(base.clone());
+        if let Some(tree) = base {
+            c.seen.insert(tree.clone());
+            c.last_tree = Some(tree);
+        }
+        c.quote_checks = false;
+        c.paths = Some(Paths {
+            state,
+            repo: ctx.repo.to_path_buf(),
+            records: crate::direct::records::choose(ctx.repo).ok(),
+        });
+        c.owner = ctx.engine_uid;
+        c.armed_at = Some(now());
+        // A loop the harness drives has no claim to wait for: the first turn end is the end of its first round.
+        c.phase = if c.paths.as_ref().is_some_and(|p| p.state.is_some()) {
+            Phase::Armed
+        } else {
+            Phase::Running
+        };
     }
 
     /// Where the evidence that a command is running comes from: the probe a test named, else the process table of the engine's user, else
@@ -1618,8 +1731,9 @@ impl GoalHook {
     }
 
     /// A fresh session replaced the one that held the goal: the engine claims goals per session, so the goal is written again. Issue 461:
-    /// also the first prompt after a stop handed to the question rule (the person's answer), from the braked state.
-    fn rearm(&self) {
+    /// also the first prompt after a stop handed to the question rule (the person's answer), from the braked state. Issue 1439: the count of
+    /// rounds with nothing new goes on in the new session, unless a person's answer (`person`) began it.
+    fn rearm(&self, person: bool) {
         let (paths, owner, asked) = {
             let mut c = lock(&self.core);
             // Issue 461: a run whose brake was handed to the question rule is set again after the person's answer.
@@ -1642,7 +1756,7 @@ impl GoalHook {
         };
         let Some(p) = paths else { return };
         let Some(state) = &p.state else {
-            self.rearm_harness();
+            self.rearm_harness(!asked && !person);
             return;
         };
         let created = format_rfc3339(now_unix());
@@ -1652,7 +1766,11 @@ impl GoalHook {
         }
         {
             let mut c = lock(&self.core);
-            c.machine = Machine::new(self.limits());
+            let mut machine = Machine::new(self.limits());
+            if !asked && !person {
+                machine = machine.carrying(&c.machine);
+            }
+            c.machine = machine;
             c.phase = Phase::Armed;
             c.noted_ends = 0;
         }
@@ -1742,7 +1860,7 @@ impl GoalHook {
     /// rule leaves `goalStop`, and the loop pursues the goal with the answer.
     fn answered_after_stop(&self) {
         if lock(&self.core).asked_stop.is_some() {
-            self.rearm();
+            self.rearm(true);
         }
     }
 
@@ -1905,6 +2023,7 @@ impl GoalHook {
             title: self.engine.title,
         };
         watch::feed_update(&mut lock(&rw.watch), now(), u, tools);
+        lock(&self.news).update(u, tools);
     }
 
     /// A wait for helper agents that reached a limit. The monitor cancelled the prompt, which ended every helper call it held
@@ -2108,7 +2227,8 @@ impl GoalHook {
         // Issue 1155: the plugin's own write may have put the goal of before the user's message back.
         let (has_heard, owner) = {
             let c = lock(&self.core);
-            (!c.heard.is_empty(), c.owner)
+            // Issue 1439: and the goal of before the checks of the card joined it.
+            (!c.heard.is_empty() || c.quote_checks, c.owner)
         };
         if has_heard {
             self.write_goal(&state, owner);
@@ -2123,6 +2243,7 @@ impl GoalHook {
             .iter()
             .filter(|l| matches!(l, RoundLine::End(_)))
             .count();
+        let mut changed = false;
         let fp = if ends > 0 {
             match self.tree.get() {
                 Some(t) => {
@@ -2131,12 +2252,20 @@ impl GoalHook {
                     let made = t.fingerprint_since(earlier.as_deref()).await;
                     *lock(&self.last_end) = made.as_ref().map(|(f, _)| f.clone());
                     lock(&self.seen).note_changed(made.as_ref().and_then(|(_, n)| *n));
+                    changed = made
+                        .as_ref()
+                        .is_none_or(|(f, _)| Some(f) != earlier.as_ref());
                     made.map(|(f, _)| f)
                 }
                 None => None,
             }
         } else {
             None
+        };
+        let news = if ends > 0 {
+            self.round_news(changed).await
+        } else {
+            machine::News::default()
         };
         let goal = read_state(&state);
         let claim_seen = claim.is_some();
@@ -2154,6 +2283,9 @@ impl GoalHook {
                             (Some(f), true) => Fp::Is(f.clone()),
                             (None, true) => Fp::Unknown,
                         };
+                        if seen == ends {
+                            c.machine.observe(at, Obs::News(news));
+                        }
                         c.machine.observe(at, Obs::End { end, fp });
                     }
                 }
@@ -2236,6 +2368,15 @@ impl GoalHook {
             Decision::Wait => TurnVote::Wait {
                 until: self.settings.poll,
             },
+            Decision::GoOn { from, to, news } => {
+                // Issue 1439: the plugin queues its next prompt itself, and a prompt sent beside it would only wait behind that round, so the
+                // checks of the card go into the goal its prompt quotes.
+                self.go_on(from, to, news);
+                self.write_goal(&state, owner);
+                TurnVote::Wait {
+                    until: self.settings.poll,
+                }
+            }
             Decision::Done { summary } => {
                 lock(&self.core).phase = Phase::Finished;
                 self.watch_done();
@@ -2463,7 +2604,7 @@ impl GoalHook {
 }
 
 /// Issue 461: the brakes of rounds that ended with a message, whose stop the driver's question rule goes before when the run has an answer
-/// window: the same `BLOCKED:` line twice, text-only rounds, rounds with no change and a loop that stopped. A stop that changed no file
+/// window: the same `BLOCKED:` line twice, text-only rounds, rounds with no change and nothing new, and a loop that stopped. A stop that changed no file
 /// (the stage classifies as `stopped_no_changes`; any other stage is a plain stop, but for a `blocked-twice` line that names options, issue
 /// 1338) is then a question, as a run without the loop asks it. The brake inside a round keeps its last turn, and the brakes of a claim keep their stop.
 pub fn asks_first(rule: Rule) -> bool {
@@ -2557,6 +2698,12 @@ impl DirectHook for GoalHook {
         if wire.stale || wire.dir != Dir::FromEngine {
             return;
         }
+        // Issue 1439: the answer of a prompt that reports a compaction: the engine no longer has what it read.
+        if let Some(result) = wire.msg.get("result")
+            && !crate::direct::compaction::read(result).entries.is_empty()
+        {
+            lock(&self.news).compaction_reported();
+        }
         self.watch_wire(wire.msg);
         if matches!(
             lock(&self.core).phase,
@@ -2573,6 +2720,7 @@ impl DirectHook for GoalHook {
             Event::PromptSent(p) => {
                 // Issue 461: the first prompt after the stop was handed to the question rule (the person's answer) sets the goal again.
                 self.answered_after_stop();
+                lock(&self.news).prompt_began();
                 lock(&self.core).prompt_no = p.no;
                 lock(&self.outside).prompt_sent(p.no, now_ms());
                 // One more prompt begun in the engine process that runs now.
@@ -2707,7 +2855,9 @@ impl DirectHook for GoalHook {
                     probe.rebaseline();
                 }
                 if s.number >= 2 {
-                    self.rearm();
+                    // Issue 1439: the new session knows nothing of what the one before it read.
+                    lock(&self.news).session_began();
+                    self.rearm(s.trigger == Some("user"));
                 }
             }
             _ => {}

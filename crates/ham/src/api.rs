@@ -398,6 +398,13 @@ pub fn predates_required_base_words() -> String {
     "this stage predates a pinned start commit, so it cannot start a run with --base <branch>@<commit>; update the stage with ham update (ask the person who runs the stage if that is not you), or start the run with --base <branch> alone".to_string()
 }
 
+/// What `ham` says when the stage predates a review of a later commit (`ham continue <runId> --review --head <commit>`, issue 1503): one
+/// sentence that names the option and `ham update`. The members the start carries are older than the option, and a stage before it refuses
+/// them together before it writes anything, so nothing was started.
+pub fn predates_review_head_words() -> String {
+    "this stage predates a review of a later commit, so it cannot start a review with --head; nothing was started. Update the stage with ham update (ask the person who runs the stage if that is not you), or review the head the run delivered without --head".to_string()
+}
+
 /// What `ham` says when the stage predates the scan of attached files (`--allow-attached-secrets`, the `allowAttachedSecrets` member, protocol
 /// 1.90.0, issue 1400): one sentence that names the option and `ham update`. Such a stage has no scan of the files of `--attach` to allow, so
 /// the request is not sent again without the member.
@@ -1772,6 +1779,28 @@ impl<P: ControlPlane> Api<P> {
                     error: WireError {
                         code: "stage-predates-fetch-branches".into(),
                         message: predates_fetch_branches_words(),
+                        request_id: error.request_id,
+                    },
+                });
+            }
+            (other, _) => other,
+        };
+        // Issue 1503: a review of a later commit names a pinned branch beside `continueFrom`. A stage before the option refuses the two
+        // together (400 `invalid-base`, in the words below), and one before protocol 1.89.0 does not know the pin.
+        let result = match (
+            result,
+            req.required_base_sha.is_some() && req.continue_from.is_some(),
+        ) {
+            (Err(ApiError::Http { status: 400, error }), true)
+                if (error.code == "invalid-base"
+                    && error.message.contains("does not go with continueFrom"))
+                    || names_member(&error, &body, "requiredBaseSha") =>
+            {
+                return Err(ApiError::Http {
+                    status: 400,
+                    error: WireError {
+                        code: "stage-predates-review-head".into(),
+                        message: predates_review_head_words(),
                         request_id: error.request_id,
                     },
                 });

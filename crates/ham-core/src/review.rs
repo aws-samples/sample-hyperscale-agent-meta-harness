@@ -13,6 +13,11 @@
 //! says how to tell them apart (`git rev-parse HEAD^` prints `P`) and asks for the start commit on the report's first line; the change
 //! under review stays `git diff B P` either way.
 //!
+//! Issue 1503: `--head <commit>` reviews a later commit `C` of the run's own repository, such as the merge a pipeline made on the run's
+//! branch: the header and the contract name `C` as the proposed head ([`prompt_of`]), and existing request members carry it: `continueFrom`
+//! (the run and `P`), `baseRef` (the run's own branch, [`run_branch`]) and `requiredBaseSha` (`C`). [`later_head`] is the one rule of a start
+//! that asks for it, which control-api and run-session both use. The commit is what the branch holds when the review starts.
+//!
 //! The text is the client's own and is sent with the run like the user's text (root invariant 5: `ham` keeps no state). It names no engine.
 //! Nothing here calls a run or a change approved: acceptance stays with the coordinator, who reviews the change itself and runs the tests.
 
@@ -92,9 +97,15 @@ pub fn parse_header(prompt: &str) -> Option<ReviewHeader> {
 
 /// The prompt of a review run: the header, the contract, then a blank line and the coordinator's `text` when there is any.
 pub fn prompt(run_id: &str, base: &str, head: &str, text: &str) -> String {
+    prompt_of(run_id, base, head, head, text)
+}
+
+/// [`prompt`] of a review of `head` when the run delivered `delivered` (issue 1503). The two are the same commit for a review without
+/// `--head`, whose text is the one of [`prompt`].
+pub fn prompt_of(run_id: &str, base: &str, delivered: &str, head: &str, text: &str) -> String {
     let mut p = header_line(run_id, base, head);
     p.push('\n');
-    p.push_str(&contract(run_id, base, head));
+    p.push_str(&contract(run_id, base, delivered, head));
     let text = text.trim();
     if !text.is_empty() {
         p.push_str("\n\n");
@@ -103,8 +114,81 @@ pub fn prompt(run_id: &str, base: &str, head: &str, text: &str) -> String {
     p
 }
 
+/// Issue 1503: the branch a run delivers to, `harness/<runId>`.
+pub fn run_branch(run_id: &str) -> String {
+    format!("harness/{run_id}")
+}
+
+/// Issue 1503: the value of `--head`: a full 40-character commit id, in lower case. `Err` is the sentence of the refusal: one for a short id
+/// and one for anything else (a branch name, a tag, an address).
+pub fn parse_head(value: &str) -> Result<String, String> {
+    use harness_protocol::direct::{FULL_COMMIT_CHARS, MIN_SHORT_COMMIT_CHARS};
+    let hex = value.bytes().all(|b| b.is_ascii_hexdigit());
+    if hex && value.len() == FULL_COMMIT_CHARS {
+        return Ok(value.to_ascii_lowercase());
+    }
+    Err(
+        if hex && (MIN_SHORT_COMMIT_CHARS..FULL_COMMIT_CHARS).contains(&value.len()) {
+            format!(
+                "--head {value} is a short commit id; give the full 40-character id (git rev-parse {value} prints it)"
+            )
+        } else {
+            format!(
+                "--head {value} is no commit id: it takes the full 40-character id of a commit in the repository the run delivered to (git rev-parse prints it), not a branch, a tag or an address"
+            )
+        },
+    )
+}
+
+/// Issue 1503: the refusal of `--head` for a run without a repository target.
+pub fn no_repository_words(run_id: &str, commit: &str) -> String {
+    format!(
+        "run {run_id} delivered a zip alone, so there is no repository that could hold commit {commit}; leave --head out to review the head the run delivered; nothing was started"
+    )
+}
+
+/// Issue 1503: the later commit a start reviews, when the request is such a review and nothing else: a follow-up on the zip-only target that
+/// names the run's own branch ([`run_branch`]) as `baseRef`, a full commit as `requiredBaseSha`, and a prompt whose header names the same run
+/// and the same commit. The head in `continueFrom` is the caller's to check: the delivered head on the wire, the commit in a stored request.
+pub fn later_head(r: &harness_protocol::api::v1::StartDirectRunRequest) -> Option<&str> {
+    let from = r.continue_from.as_ref()?;
+    let head = r.required_base_sha.as_deref()?;
+    let header = parse_header(&r.prompt)?;
+    let ok = matches!(r.target, harness_protocol::target::RunTarget::S3Only)
+        && r.base_ref.as_deref() == Some(run_branch(&from.run_id).as_str())
+        && harness_protocol::direct::required_base_sha_ok(head)
+        && header.run_id == from.run_id
+        && header.head == head;
+    ok.then_some(head)
+}
+
+/// Issue 1503: the header of a run that reviews a later commit than the reviewed run delivered, told by the reviewed run's branch pinned to
+/// the commit; `None` for every other run, a review of the delivered head among them, so what is shown of those does not change. The run it
+/// continues is not asked: a retry of a blocked review names the blocked run there.
+pub fn later_review(d: &harness_protocol::api::v1::RunDetail) -> Option<ReviewHeader> {
+    let header = parse_header(d.objective.as_deref()?)?;
+    let ok = d.summary.base_ref.as_deref() == Some(run_branch(&header.run_id).as_str())
+        && d.summary.required_base_sha.as_deref() == Some(header.head.as_str());
+    ok.then_some(header)
+}
+
+impl ReviewHeader {
+    /// The line of `ham watch` and `ham pull` for a review of [`later_review`].
+    pub fn line(&self) -> String {
+        format!(
+            "review of run {}: base {}, head {}",
+            self.run_id, self.base, self.head
+        )
+    }
+
+    /// The member `review` of `--json` for the same review.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"runId": self.run_id, "baseSha": self.base, "headSha": self.head})
+    }
+}
+
 /// The fixed text after the header.
-fn contract(run_id: &str, base: &str, head: &str) -> String {
+fn contract(run_id: &str, base: &str, delivered: &str, head: &str) -> String {
     let from_nothing = if base == EMPTY_TREE_SHA1 || base == EMPTY_TREE_SHA256 {
         format!(
             " Run {run_id} started from nothing, so the base is git's empty tree and every file of {head} is an addition."
@@ -112,17 +196,31 @@ fn contract(run_id: &str, base: &str, head: &str) -> String {
     } else {
         String::new()
     };
+    let under_review = if delivered == head {
+        format!("The change under review is what run {run_id} delivered: git diff {base} {head}.")
+    } else {
+        format!(
+            "The change under review is git diff {base} {head}: run {run_id} delivered {delivered}, and {head} is a later commit of its \
+branch {}. Review the state at {head}: what a commit after {delivered} settled is no finding.",
+            run_branch(run_id)
+        )
+    };
+    let second_line = if delivered == head {
+        String::new()
+    } else {
+        format!(" The second line of {FINDINGS_PATH} reads: Reviewed: base {base}, head {head}.")
+    };
     let headings: String = HEADINGS.iter().map(|h| format!("\n## {h}")).collect();
     format!(
         "This is a review run: it reads a change and reports on it, and it changes nothing.\n\
-The change under review is what run {run_id} delivered: git diff {base} {head}.{from_nothing} \
+{under_review}{from_nothing} \
 Your checkout starts at {head}, or, when run {run_id} reported done, at the one commit the harness made on it whose parent is {head} and \
 whose only change takes that run's lifecycle and research records out of the work tree: git rev-parse HEAD^ then prints {head}, and \
 git log -1 --format=%s prints harness: earlier request's records removed from the work tree. Either start is expected, and the change \
 under review stays git diff {base} {head}: read the records, and any file of the change, with git show {head}:<path> and \
 git diff {base} {head} -- <path>.\n\
 Run git rev-parse HEAD first. The first line of {FINDINGS_PATH} names the commit git rev-parse HEAD printed before you read anything \
-and, when it is not {head}, says that it is the harness's commit on {head} that took run {run_id}'s records out.\n\
+and, when it is not {head}, says that it is the harness's commit on {head} that took run {run_id}'s records out.{second_line}\n\
 Write your report to {FINDINGS_PATH}, under these four headings, each on a line of its own:{headings}\n\
 Under Files and lines examined, list every file and line range you read. Under Findings, give each finding its severity (high, medium \
 or low), the file and line, what is wrong, the scenario in which it fails, and the evidence. Under Evidence, give the commands you ran \
@@ -165,6 +263,16 @@ pub const NOT_APPROVAL: &str = "This record is evidence for the coordinator's ow
 
 /// The refusal of `--review` with `--repo cc:<name>`.
 pub const REVIEW_REPO_REFUSAL: &str = "ham continue --review never pushes, merges or opens a pull request: a review run delivers its findings in a zip in the stage's bucket alone, so it takes --s3-only or no target, not --repo cc:<name>";
+
+/// Issue 1503: the refusal of `--head` on a new run.
+pub const HEAD_NEW_RUN_REFUSAL: &str = "--head is an option of ham continue <runId> --review: it names a later commit of the delivered run's own repository to review";
+
+/// Issue 1503: the refusal of `--head` without `--review`.
+pub const HEAD_NEEDS_REVIEW: &str = "--head names the commit a review reads; add --review: ham continue <runId> --review --head <commit>";
+
+/// Issue 1503: the refusal of `--head` with `--every`.
+pub const HEAD_WITH_EVERY: &str =
+    "--head reviews one commit and --every starts a run again and again; give one";
 
 /// The refusal of `--review` on a new run.
 pub const REVIEW_NEW_RUN_REFUSAL: &str = "--review is an option of ham continue <runId>: a review run reviews the change a delivered run made";

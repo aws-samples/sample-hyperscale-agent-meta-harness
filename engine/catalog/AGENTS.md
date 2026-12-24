@@ -115,7 +115,7 @@ Owned by `engine/AGENTS.md`. `crates/ham-core/src/models.rs` compiles `models.js
   with the file written (low, medium and high in about 4 s, xhigh, which goes out as `max`, in 13.1 s). One long-reasoning turn per level (`hardRuns`, prompt `matrices-8x8`): `high` finished in
   193.7 s with a longest silent stretch of 180.5 s and `xhigh` in 294.4 s with 279.7 s, against the idle limit of 361.6 s measured on that build (`idleLimitSByModel`);
   so `default` is `high`, the level of the other Claude rows, and `accepted` is `low` to `xhigh`. The launch cells and the two long-reasoning turns ran on the November linux-x64
-  development build of the 16-patch series (tree 62d51afae34a; `engineByModel` names it), while the pinned series has 20 patches (tree 950c21263d4b), so no cell
+  development build of the 16-patch series (tree 62d51afae34a; `engineByModel` names it), while the pinned series has 22 patches (tree 63d3bca6a956), so no cell
   of this model was measured on the pinned engine. `crates/ham-core/tests/model_reasoning.rs` pins the default.
 - A `smoke-opencode-<model id>.json` that the recorder writes from now on also holds, inside `turn`, `modelConfirmed` (the ACP model value the engine
   named as current before the first prompt) and, when the run declared the model's limits, `declaredLimit` {`context`, `output`}. The recorder sends no

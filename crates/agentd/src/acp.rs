@@ -723,6 +723,8 @@ pub trait WireTap: Send + Sync {
 pub struct Interrupt {
     tx: Arc<watch::Sender<u64>>,
     open: Arc<AtomicBool>,
+    /// How often the prompt that is open, or the last one, was asked to be cancelled.
+    asked: Arc<AtomicU32>,
 }
 
 impl Default for Interrupt {
@@ -736,6 +738,7 @@ impl Interrupt {
         Self {
             tx: Arc::new(watch::channel(0).0),
             open: Arc::new(AtomicBool::new(false)),
+            asked: Arc::new(AtomicU32::new(0)),
         }
     }
 
@@ -746,8 +749,15 @@ impl Interrupt {
         if !self.open.load(Ordering::SeqCst) {
             return false;
         }
+        self.asked.fetch_add(1, Ordering::SeqCst);
         self.tx.send_modify(|n| *n = n.wrapping_add(1));
         true
+    }
+
+    /// Issue 1493: how often [`Interrupt::interrupt`] was asked for the prompt that is open, or for the last one: a module that asked once
+    /// and reads 1 is the only one that interrupted it.
+    pub fn asked(&self) -> u32 {
+        self.asked.load(Ordering::SeqCst)
     }
 
     /// Whether a `session/prompt` request is open: from just before it is written until its answer arrives or the request ends.
@@ -760,9 +770,10 @@ impl Interrupt {
 struct OpenGuard(Arc<AtomicBool>);
 
 impl OpenGuard {
-    fn open(flag: &Arc<AtomicBool>) -> Self {
-        flag.store(true, Ordering::SeqCst);
-        Self(flag.clone())
+    fn open(i: &Interrupt) -> Self {
+        i.asked.store(0, Ordering::SeqCst);
+        i.open.store(true, Ordering::SeqCst);
+        Self(i.open.clone())
     }
 }
 
@@ -1030,10 +1041,9 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> AcpClient<R, W> 
         // A module may interrupt this prompt from just before it is written until its answer arrives; what was asked before is not
         // this prompt's business (a new receiver starts at the value now).
         let (mut intr, _open) = match (&self.interrupt, method == "session/prompt") {
-            (Some((i, grace)), true) => (
-                Some((i.tx.subscribe(), *grace)),
-                Some(OpenGuard::open(&i.open)),
-            ),
+            (Some((i, grace)), true) => {
+                (Some((i.tx.subscribe(), *grace)), Some(OpenGuard::open(i)))
+            }
             _ => (None, None),
         };
         let mut interrupt_asked = false;

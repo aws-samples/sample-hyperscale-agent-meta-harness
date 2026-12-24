@@ -242,7 +242,35 @@ async fn send_to<S: Store, B: Blobs, E: Execution>(
     )
     .await;
     more.splice(0..0, logs);
-    (resp, more)
+    sealed_words((resp, more), run_id, deps).await
+}
+
+/// Issue 1507: a refusal `run-sealed` of a run that ends keeps its words, except while its last session makes only the test report: the
+/// words then say so. The service's own events tell it ([`ham_core::session_end::events_say_test_report`]), read only for such a refusal; a
+/// read that fails is one log line and leaves the words as they are.
+async fn sealed_words<S: Store, B: Blobs, E: Execution>(
+    (mut resp, mut logs): Reply,
+    run_id: &str,
+    deps: &Deps<S, B, E>,
+) -> Reply {
+    let sealed = Refusal::RunSealed(None);
+    // This service's own answer, never the caller's request.
+    let answer = resp.body.clone();
+    let answer = serde_json::from_str::<harness_protocol::api::ApiError>(&answer);
+    if resp.status != sealed.status()
+        || !answer.is_ok_and(|a| a.code == sealed.code() && a.message == sealed.message())
+    {
+        return (resp, logs);
+    }
+    match input::harness_tail(&deps.store, run_id).await {
+        Ok(events) if ham_core::session_end::events_say_test_report(&events) => {
+            let words = ham_core::session_end::TEST_REPORT_WORDS;
+            resp = error(sealed.status(), sealed.code(), words).0;
+        }
+        Ok(_) => {}
+        Err(e) => logs.push(format!("session check of run {run_id}: {e}")),
+    }
+    (resp, logs)
 }
 
 /// Issue 1393: the branch a message brings in: its own `fetchBranch`, or, for a confirmation that names none and that the ledger has not

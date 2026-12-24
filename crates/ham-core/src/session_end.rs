@@ -272,6 +272,37 @@ impl SessionRow {
     }
 }
 
+/// Issue 1507: why a run whose last session makes only the test report takes no message: the refusal of the message route and the line of the
+/// message box.
+pub const TEST_REPORT_WORDS: &str = "the run is making its test report, so no turn follows to take a message; its work is delivered when the run ends, and a follow-up run can start from that result then";
+
+/// Issue 1507: the run is in its report session (issue 1339), as its list of sessions tells it: the engine ended the run and one more session
+/// followed for the report. A report session that was lost is followed by another one. A repair session is announced with an end of its
+/// own (`then: end`), so it is none.
+pub fn makes_test_report(list: &[SessionRow]) -> bool {
+    list.iter()
+        .rev()
+        .find(|r| {
+            r.has_ended() && !(r.reason.as_deref() == Some(REASON_LOST) && r.next_session.is_some())
+        })
+        .is_some_and(|r| {
+            r.reason.as_deref() == Some(REASON_ENGINE_STOP) && r.next_session.is_some()
+        })
+}
+
+/// [`makes_test_report`] from the service's own events, oldest first.
+pub fn events_say_test_report(events: &[Envelope]) -> bool {
+    let mut list = Vec::new();
+    for e in events {
+        if let Some(lost) = SessionLost::parse(e) {
+            note_lost(&mut list, &lost);
+        } else if let Some(ended) = SessionEnded::parse(e) {
+            note_ended(&mut list, &ended);
+        }
+    }
+    makes_test_report(&list)
+}
+
 /// The row of session `n` in `list`, made where the list has none; the list stays in session order and keeps the newest [`MAX_KEPT`].
 fn row(list: &mut Vec<SessionRow>, n: u32) -> Option<&mut SessionRow> {
     let at = match list.binary_search_by_key(&n, |r| r.session) {

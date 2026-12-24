@@ -2,7 +2,8 @@
 //!
 //! - A finished command that hit its own time limit keeps the report `timed_out`, and the sentence names it.
 //! - The reason of a cancelled report with a finished command starts with `NOT RUN: `, so the `Tests` line says that the cancel stopped the
-//!   report and how many commands had finished, and nothing that reads as a pass. A failed command keeps the words of its failure.
+//!   report and how many commands had finished, and nothing that reads as a pass. After a failure the line names the failure first and then
+//!   the cancel, with the count of every test command (issue 1500).
 //! - "Finished" counts the commands before the cut that ran; with none, the report is `not_run`.
 //! - The npm cache of a command that finished is emptied when the cancel comes as it ends.
 //! - The cancel is looked at once more right before a command starts, also the start of a service; the servers are stopped only when a
@@ -193,13 +194,13 @@ async fn i1494fix_a_command_at_its_own_limit_then_a_pass_then_the_cancel_keeps_t
     println!("summary of A at its limit, B passed, the cancel in C: {sentence}");
     assert_eq!(
         sentence,
-        "`sleep 30` timed out after 2 s; the commands that finished are listed in the report. Commands that finished: `echo \"1 passed in 0.01s\"` ended with exit 0 and 1 of 1 passed."
+        "`sleep 30` timed out after 2 s; the commands that finished are listed in the report. ham cancel stopped the report after 2 of 3 test commands had ended. Commands that finished: `echo \"1 passed in 0.01s\"` ended with exit 0 and 1 of 1 passed."
     );
     let (status, text) = ended_event(&d);
     assert_eq!(status, "timed_out");
     assert_eq!(
         text,
-        "Stopped by ham cancel: 2 of 3 test commands had finished; the report is saved with the run."
+        "Stopped by ham cancel: 2 of 3 commands had finished; the report is saved with the run."
     );
 }
 
@@ -220,7 +221,7 @@ async fn i1494fix_a_command_at_its_own_limit_alone_then_the_cancel_keeps_the_rep
     println!("summary of A alone at its limit, the cancel in B: {sentence}");
     assert_eq!(
         sentence,
-        "`sleep 30` timed out after 2 s; the commands that finished are listed in the report."
+        "`sleep 30` timed out after 2 s; the commands that finished are listed in the report. ham cancel stopped the report after 1 of 2 test commands had ended."
     );
     let (status, _) = ended_event(&d);
     assert_eq!(status, "timed_out");
@@ -306,10 +307,8 @@ async fn i1494fix_npm_ci_finished_and_npm_test_stopped_says_the_cancel_and_no_ex
     );
 }
 
-/// One of the three commands that finished failed: the `Tests` line names the failure as the protocol words it, and the cancel stands in the
-/// report's reason and in the lines of EVIDENCE.md. The protocol's sentence of a failed command reads no reason
-/// (`crates/harness-protocol/src/test_report.rs`, `steps_sentence`), so no reason puts the cancel on the `Tests` line beside a failure
-/// without a change of that file, which the review leaves as it is.
+/// One of the three commands that finished failed: the `Tests` line names the failure first and then the cancel, with the count of all five
+/// test commands (issue 1500). The cancel stands in the report's reason and in the lines of EVIDENCE.md too.
 #[tokio::test(flavor = "multi_thread")]
 async fn i1494fix_one_of_three_finished_failed_names_the_failure_and_keeps_the_cancel_in_the_report()
  {
@@ -327,7 +326,7 @@ async fn i1494fix_one_of_three_finished_failed_names_the_failure_and_keeps_the_c
     assert_eq!(s.claim(), None, "{s:?}");
     assert_eq!(
         s.sentence(),
-        "1 of 3 test commands failed in a clean checkout. `sh -c 'echo \"1 failed in 0.01s\"; exit 1'` exited 1; the runner reported 0 passed, 1 failed for it."
+        "1 of 5 test commands failed in a clean checkout. `sh -c 'echo \"1 failed in 0.01s\"; exit 1'` exited 1; the runner reported 0 passed, 1 failed for it. ham cancel stopped the report after 3 of 5 test commands had ended."
     );
     assert_eq!(
         s.reason.as_deref().and_then(|r| r.lines().next()),
@@ -371,7 +370,7 @@ async fn i1494fix_a_command_that_was_not_run_is_not_counted_as_finished() {
     let (_, text) = ended_event(&d);
     assert_eq!(
         text,
-        "Stopped by ham cancel: 1 of 4 test commands had finished; the report is saved with the run."
+        "Stopped by ham cancel: 1 of 4 commands had finished; the report is saved with the run."
     );
 }
 

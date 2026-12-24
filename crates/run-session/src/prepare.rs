@@ -439,12 +439,23 @@ where
     // resolved; the stored request is a file the control plane wrote, so the owner, the target and the head are checked again here. The
     // target is `s3-only` with no `baseRef`, or the source run's own repository with no `baseRef` or its branch `harness/<source run>`. The
     // repo-gateway loads the source's verified bundle and refuses a head it does not hold.
+    // Issue 1503: a review of a later commit is staged from the source run's own repository, its branch pinned to the commit, while the run
+    // itself stays a zip alone; `later_repo` is that repository.
+    let mut later_repo = None;
     let from_run = match &request.continue_from {
         None => None,
         Some(c) => {
+            let later = ham_core::review::later_head(&request)
+                .filter(|commit| c.head_sha.as_deref() == Some(*commit));
             let bad =
                 |why: &str| RunSessionError::Invalid(format!("continueFrom {}: {why}", c.run_id));
+            if request.required_base_sha.is_some() && later.is_none() {
+                return Err(bad(
+                    "requiredBaseSha goes with a follow-up only in a review of a later commit of the source run",
+                ));
+            }
             match &run.target {
+                RunTarget::S3Only if later.is_some() => {}
                 RunTarget::S3Only if base_ref.is_some() => {
                     return Err(bad("a follow-up on s3-only has no baseRef"));
                 }
@@ -488,7 +499,25 @@ where
                     )));
                 }
             }
-            Some(json!({"runId": c.run_id, "headSha": head}))
+            if later.is_some() {
+                match &source.target {
+                    RunTarget::Repo {
+                        repo: repo @ RepoTarget::CodeCommit { .. },
+                    }
+                    | RunTarget::NewRepo {
+                        repo: repo @ RepoTarget::CodeCommit { .. },
+                    } => later_repo = Some(repo.clone()),
+                    other => {
+                        return Err(bad(&format!(
+                            "the source run targeted {}, so it has no repository whose later commit could be reviewed",
+                            ham_core::run_index::target_text(other)
+                        )));
+                    }
+                }
+                None
+            } else {
+                Some(json!({"runId": c.run_id, "headSha": head}))
+            }
         }
     };
     // The repo-gateway looks for container use in the staged repository only when the run could end up on the Instances machine. The list is
@@ -574,7 +603,10 @@ where
             stage_of(to_json(repo)?),
         ),
         // repo-gateway writes the empty base for the run target itself (no repository call).
-        RunTarget::S3Only => (None, stage_of(json!({"mode": "s3-only"}))),
+        RunTarget::S3Only => match &later_repo {
+            Some(repo) => (None, stage_of(to_json(repo)?)),
+            None => (None, stage_of(json!({"mode": "s3-only"}))),
+        },
     };
     let now = deps.cfg.now_ms();
     let deadline =

@@ -722,7 +722,9 @@ impl RowMessages {
                     mode: m.mode,
                     state: m.state,
                     text: String::new(),
-                    epoch: None,
+                    // Issue 1507: a row carries the session's number and not its id. A message of a session gets an empty id, so it is not
+                    // taken for one that waits between two sessions (`messages::waits_for_next_session`).
+                    epoch: (m.epoch_no > 0).then(String::new),
                     epoch_no: m.epoch_no,
                     reason: m.reason,
                     detail: m.detail.clone(),

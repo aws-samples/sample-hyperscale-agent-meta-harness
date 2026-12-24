@@ -18,7 +18,7 @@ use crate::direct_support;
 
 use agentd::BoxFuture;
 use agentd::direct::Deps;
-use agentd::direct::hooks::{DirectHook, Event, FirstPromptAsk, Hooks, TurnEnd, TurnVote};
+use agentd::direct::hooks::{DirectHook, Event, FirstPromptAsk, Hooks, TurnEnd, TurnVote, Wire};
 use agentd::direct::messages::{
     ClaimOutcome, FailReason, Held, History, HistoryError, MemoryStore, Message, MessageStore,
     MessagesHook, Mode, Notice, Op, RejectReason, SealMode, SealOutcome, Settings, State,
@@ -46,8 +46,8 @@ pub(crate) const LONG: &str = r#"Redirect: start with the parser @fake{"work_ms"
 /// What a module of the test votes at the first turn end: the goal loop's continuation, so no seal follows that turn end.
 const CONTINUE: &str = "Go on with the task.";
 const NOTICE: &str = "could not interrupt; delivered after this turn";
-const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
-const OPUS_GLOBAL: &str = "global.anthropic.claude-opus-5-5";
+pub(crate) const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
+pub(crate) const OPUS_GLOBAL: &str = "global.anthropic.claude-opus-5-5";
 
 /// The task: it works for `ms` and writes a file.
 pub(crate) fn task(ms: u64) -> String {
@@ -110,14 +110,16 @@ pub(crate) async fn until(what: &str, secs: u64, f: impl Fn() -> bool, why: impl
 pub(crate) type Act = Arc<dyn Fn(String) -> BoxFuture<'static, ()> + Send + Sync>;
 pub(crate) type OnSent = Arc<dyn Fn(u32) + Send + Sync>;
 pub(crate) type Vote = Arc<dyn Fn() -> TurnVote + Send + Sync>;
+pub(crate) type OnWire = Arc<dyn Fn(&Wire<'_>) + Send + Sync>;
 type Arrange = Arc<dyn Fn(Arc<MemoryStore>, String) -> BoxFuture<'static, ()> + Send + Sync>;
 
-/// Acts at the question of the first prompt (with the session's id), at each `PromptSent` (with its number), and votes at the turn ends
-/// and the seals; it answers no question.
+/// Acts at the question of the first prompt (with the session's id), at each `PromptSent` (with its number) and at each message of the
+/// engine's connection, and votes at the turn ends and the seals; it answers no question.
 #[derive(Default)]
 pub(crate) struct Probe {
     pub(crate) first_prompt: Option<Act>,
     pub(crate) sent: Option<OnSent>,
+    pub(crate) wire: Option<OnWire>,
     pub(crate) turn_end: Option<Vote>,
     pub(crate) seal: Option<Vote>,
     pub(crate) session: Mutex<Option<String>>,
@@ -126,6 +128,12 @@ pub(crate) struct Probe {
 impl DirectHook for Probe {
     fn name(&self) -> &'static str {
         "i1493fix-probe"
+    }
+
+    fn on_wire(&self, wire: &Wire<'_>) {
+        if let Some(f) = &self.wire {
+            f(wire);
+        }
     }
 
     fn on_event(&self, event: &Event<'_>) {
@@ -937,7 +945,7 @@ async fn i1493fix_a_question_whose_answer_was_lost_is_asked_again_when_the_first
 
 // ---- the model question: a message adopted before its switch arrived -----------------------------------------------------------------
 
-fn spec(id: &str) -> DirectModelSpec {
+pub(crate) fn spec(id: &str) -> DirectModelSpec {
     DirectModelSpec {
         id: id.into(),
         region: "us-east-1".into(),
@@ -949,7 +957,7 @@ fn spec(id: &str) -> DirectModelSpec {
 }
 
 /// The model the engine was on when it got each prompt: `session/new` names the first, every `session/set_config_option` the next.
-fn models_per_prompt(engine_log: &str) -> Vec<String> {
+pub(crate) fn models_per_prompt(engine_log: &str) -> Vec<String> {
     let mut on = MODEL.to_string();
     let mut out = Vec::new();
     for l in engine_log.lines() {

@@ -34,23 +34,34 @@ pub struct TreeFp {
     scratch: ScratchRepo,
 }
 
-/// A folder of the records as a plain path in the repository (`dir/**` is the directory), or `None` for one with pattern characters.
-fn record_dir(path: &str) -> Option<String> {
-    exclude_spec(path).map(|_| {
-        path.strip_suffix("/**")
-            .unwrap_or(path)
-            .trim_matches('/')
-            .to_string()
-    })
-}
-
-/// The pathspec of a hidden path (`dir/**` is the directory), or `None` for one with pattern characters.
-fn exclude_spec(path: &str) -> Option<String> {
+/// A folder left out as a plain path in the repository (`dir/**` is the directory), or `None` for one with pattern characters.
+fn plain_dir(path: &str) -> Option<String> {
     let p = path.strip_suffix("/**").unwrap_or(path).trim_matches('/');
     let plain = !p.is_empty()
         && !p.split('/').any(|c| c == ".." || c == ".")
         && !p.contains(['*', '?', '[', ']', '\\', ':']);
-    plain.then(|| format!(":(exclude){p}"))
+    plain.then(|| p.to_string())
+}
+
+/// The pathspecs that leave out the path `path` and what is under it; none for a path with pattern characters. Issue 1439: they are written as
+/// patterns (one character in brackets). `git add` asks the ignore rules about every pathspec without a pattern, an excluded one too, and fails
+/// when a rule matches it, so a repository that ignores `.ham/` had no fingerprint and each of its rounds counted as a change. A path with no
+/// ASCII letter, digit, `.`, `_` or `-` stays plain.
+fn exclude_specs(path: &str) -> Vec<String> {
+    let Some(p) = plain_dir(path) else {
+        return Vec::new();
+    };
+    let one = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    match p.find(one) {
+        Some(i) => {
+            let pattern = format!("{}[{}]{}", &p[..i], &p[i..=i], &p[i + 1..]);
+            vec![
+                format!(":(exclude){pattern}"),
+                format!(":(exclude){pattern}/*"),
+            ]
+        }
+        None => vec![format!(":(exclude){p}")],
+    }
 }
 
 impl TreeFp {
@@ -66,12 +77,12 @@ impl TreeFp {
         let earlier = format!("{EARLIER_BASE}/lifecycle");
         let records = [LIFECYCLE_DIR, earlier.as_str(), LEGACY_LIFECYCLE_DIR]
             .into_iter()
-            .filter_map(record_dir)
+            .filter_map(plain_dir)
             .collect();
         let excludes = [LIFECYCLE_DIR, earlier.as_str(), LEGACY_LIFECYCLE_DIR]
             .into_iter()
             .chain(hidden.iter().map(String::as_str))
-            .filter_map(exclude_spec)
+            .flat_map(exclude_specs)
             .collect();
         Ok(Self {
             git_dir,
@@ -97,18 +108,28 @@ impl TreeFp {
         self
     }
 
+    /// The folders of the lifecycle records: those of this fingerprint and the one `.ham/records` names now.
+    fn record_dirs(&self) -> Vec<PathBuf> {
+        let named = Records::read(&self.repo).progress_excludes();
+        self.records
+            .iter()
+            .cloned()
+            .chain(named.iter().filter_map(|p| plain_dir(p)))
+            .map(|p| self.repo.join(p))
+            .collect()
+    }
+
+    /// Issue 1439: the lines of the lifecycle records as they are now ([`super::news::record_lines`]): the fingerprint leaves these folders
+    /// out, so a round that only wrote there is told by them.
+    pub fn record_lines(&self) -> Vec<u64> {
+        super::news::record_lines(&self.repo, self.record_dirs())
+    }
+
     /// Issue 1139: whether a regular file in the folders of the lifecycle records (those of this fingerprint and the one `.ham/records`
     /// names now) was written at `since` or later, by its modification time. A link is never followed, and past [`RECORD_ENTRIES_MAX`]
     /// entries the answer is no. A removed file leaves no time, so a removal alone is not seen.
     pub fn records_changed_since(&self, since: SystemTime) -> bool {
-        let named = Records::read(&self.repo).progress_excludes();
-        let mut stack: Vec<PathBuf> = self
-            .records
-            .iter()
-            .cloned()
-            .chain(named.iter().filter_map(|p| record_dir(p)))
-            .map(|p| self.repo.join(p))
-            .collect();
+        let mut stack = self.record_dirs();
         let mut read = 0usize;
         while let Some(path) = stack.pop() {
             read += 1;
@@ -204,7 +225,7 @@ impl TreeFp {
         let moved: Vec<String> = Records::read(&self.repo)
             .progress_excludes()
             .iter()
-            .filter_map(|p| exclude_spec(p))
+            .flat_map(|p| exclude_specs(p))
             .collect();
         let mut add = vec!["add", "-A", "--", "."];
         add.extend(self.excludes.iter().map(String::as_str));

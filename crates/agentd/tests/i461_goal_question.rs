@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 /// The question the scenarios' rounds end with (the `BLOCKED:` form and the plain form).
 const BLOCKED_LINE: &str = "BLOCKED: should percent_change return a fraction or a percent?";
 const PLAIN_QUESTION: &str = "Should percent_change return a fraction or a percent?";
+/// The stop of `no-progress` since issue 1439: the rounds it compared and what was equal.
+const NOTHING_NEW: &str = "The harness ended the run: 5 rounds in a row changed no file and brought nothing new. Rule: no-progress. Rounds 1 to 5 were compared: the files were the same, and the harness saw no new tool answer, no new check result and no new line in the records.";
 /// The person's answer.
 const SAY: &str = "A percent, please: return (b - a) / a * 100.";
 
@@ -574,7 +576,7 @@ fn i461_only_the_four_round_rules_hand_their_stop_to_the_question_rule() {
     }
 }
 
-/// With no answer window the four scenarios end exactly as the base ends them (the lines were read from a run of this test's scenarios on
+/// With no answer window the four scenarios end exactly as the base ends them, but for the words of `no-progress` (issue 1439; the lines were read from a run of this test's scenarios on
 /// the base code, f4f597a8707b): the outcome, the detail, the label, `goalStop`, the goal-loop phases without the round notes, and no other
 /// progress kind but the messages.
 #[tokio::test(flavor = "multi_thread")]
@@ -591,15 +593,15 @@ async fn i461_with_no_window_the_end_and_the_events_are_the_bases() {
         // run on `no-progress`, no longer on `dead-loop` as on the base.
         (
             "goal_question_dead_loop",
-            "The harness ended the run: 5 rounds in a row changed no file. Rule: no-progress.",
-            "Cline stopped: the harness ended the run (5 rounds in a row changed no file)",
+            NOTHING_NEW,
+            "Cline stopped: the harness ended the run (5 rounds in a row changed no file and brought nothing new)",
             "no-progress",
             &["on", "kick", "kick", "kick", "brake"],
         ),
         (
             "goal_question_no_progress",
-            "The harness ended the run: 5 rounds in a row changed no file. Rule: no-progress.",
-            "Cline stopped: the harness ended the run (5 rounds in a row changed no file)",
+            NOTHING_NEW,
+            "Cline stopped: the harness ended the run (5 rounds in a row changed no file and brought nothing new)",
             "no-progress",
             &["on", "brake"],
         ),

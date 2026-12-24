@@ -2655,3 +2655,24 @@ async fn d1402fixfixfix_the_pause_is_stored_only_while_no_cancel_is_recorded_and
     assert_eq!(b[3]["ExpressionAttributeValues"][":n"]["N"], "3");
     assert_eq!(b[4]["ExpressionAttributeValues"][":n"]["N"], "4");
 }
+
+/// Issue 1507: the model switch of a waiting message is handed out again only when a worker took it (one conditional update), and a message
+/// without one is no error.
+#[tokio::test]
+async fn i1507_the_model_switch_is_handed_out_again_with_one_conditional_update() {
+    let r = json10(vec![(200, "{}"), (400, CCF), (500, DDB_500)]);
+    let s = ddb(&r);
+    let id = "01M5A2R7K3C9XJ4D8E6F000001";
+    s.rearm_switch(RUN, id).await.unwrap();
+    s.rearm_switch(RUN, id).await.unwrap();
+    let e = s.rearm_switch(RUN, id).await.unwrap_err();
+    assert_eq!(e.error_type(), "RunSessionUnavailable");
+    let b = bodies(&r);
+    let sk = format!("CTRL#direct#{id}");
+    assert_eq!(
+        b[0]["Key"],
+        json!({"PK": {"S": format!("RUN#{RUN}")}, "SK": {"S": sk}})
+    );
+    assert_eq!(b[0]["UpdateExpression"], "REMOVE deliveredAt");
+    assert_eq!(b[0]["ConditionExpression"], "attribute_exists(deliveredAt)");
+}

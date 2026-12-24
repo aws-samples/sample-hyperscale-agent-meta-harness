@@ -112,9 +112,9 @@ pub const NO_RUNTIME: &str = "the session has no container runtime";
 /// Why a step is marked not run when the session started a runtime and the command still found none to talk to.
 pub const RUNTIME_DOWN: &str = "the session's container runtime did not answer";
 /// The start of the reason of a step that failed and printed the system's words for a full disk; the line follows after `: `.
-pub const OUT_OF_DISK: &str = "ran out of disk";
+pub const OUT_OF_DISK: &str = harness_protocol::direct::OUT_OF_DISK_REASON;
 /// The reason of a step that was not started because an earlier one filled the disk: on a volume that is still full its result would say nothing.
-pub const SKIPPED_FOR_DISK: &str = "skipped: the session ran out of disk in an earlier command";
+pub const SKIPPED_FOR_DISK: &str = harness_protocol::direct::SKIPPED_FOR_DISK_REASON;
 
 /// The reason of a test command the harness guessed from the manifests of the tree, stopped after `after_s` seconds while its output still
 /// showed build work. The words are written once, in [`harness_protocol::direct::guess_still_building_reason`], whose reader

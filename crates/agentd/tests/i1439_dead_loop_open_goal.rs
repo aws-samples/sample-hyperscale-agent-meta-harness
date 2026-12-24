@@ -22,7 +22,7 @@ use crate::common;
 use crate::direct_support;
 
 use agentd::direct::Deps;
-use agentd::direct::goal::machine::{Cancel, Decision, Fp, Limits, Machine, Obs, Rule};
+use agentd::direct::goal::machine::{Cancel, Decision, Fp, Limits, Machine, News, Obs, Rule};
 use agentd::direct::goal::rounds::RoundEnd;
 use agentd::direct::goal::settings::{GoalSettings, MAX_GOAL_TEXT};
 use agentd::direct::goal::{GoalHook, KICK_PROMPT, checks_prompt, kick_prompt, round_event_text};
@@ -230,8 +230,9 @@ fn i1439_a_done_claim_after_the_checks_ends_as_done() {
     );
 }
 
-/// The other rules still end the run while the goal is open: five completed rounds in a row with no change are `no-progress`, also after
-/// the checks were sent.
+/// The other rules still end the run while the goal is open: five completed rounds in a row with no change and nothing new (the machine was
+/// told of nothing new) are `no-progress`, also after the checks were sent. The stop names the rounds it compared and what was equal. Rounds that
+/// read something new go on: `i1439_the_reading_case_five_rounds_with_new_answers_do_not_end_the_run` below, and `i1439_rounds_that_read.rs`.
 #[test]
 fn i1439_rounds_with_no_change_still_end_the_run_as_no_progress() {
     let c = Clock::new();
@@ -245,9 +246,87 @@ fn i1439_rounds_with_no_change_still_end_the_run_as_no_progress() {
         last = m.decide(c.at(15 + n));
     }
     match last {
-        Decision::Brake(b) => assert_eq!(b.rule, Rule::NoProgress, "{}", b.detail),
+        Decision::Brake(b) => {
+            assert_eq!(b.rule, Rule::NoProgress, "{}", b.detail);
+            assert_eq!(
+                b.detail,
+                "The harness ended the run: 5 rounds in a row changed no file and brought nothing new. Rule: no-progress. Rounds 1 to 5 were compared: the files were the same, and the harness saw no new tool answer, no new check result and no new line in the records."
+            );
+        }
         other => panic!("expected the no-progress brake, got {other:?}"),
     }
+}
+
+/// A person's `ham say --now` message starts the count of rounds that go on again too: four rounds with something new before it and four
+/// after it make no note, the fifth after it does, and the note names the rounds since the message.
+#[test]
+fn i1439_the_count_of_rounds_that_go_on_starts_again_after_a_persons_message() {
+    let c = Clock::new();
+    let mut m = machine(2);
+    m.goal_seen(c.at(0), true);
+    let read = |m: &mut Machine, n: u64| {
+        m.observe(
+            c.at(n),
+            Obs::News(News {
+                answers: true,
+                ..News::default()
+            }),
+        );
+        round(m, &c, n, n, "completed", None);
+        m.decide(c.at(n))
+    };
+    for n in 1..=4 {
+        assert_eq!(read(&mut m, n), Decision::Wait, "round {n}");
+    }
+    m.person_interrupted(c.at(5));
+    for n in 5..=8 {
+        assert_eq!(read(&mut m, n), Decision::Wait, "round {n}");
+    }
+    match read(&mut m, 9) {
+        Decision::GoOn { from, to, .. } => assert_eq!((from, to), (5, 9)),
+        other => panic!("expected the loop to go on, got {other:?}"),
+    }
+}
+
+/// The reading case beside it: the first prompt and five rounds that change no file and each read something new, with the goal open. The run
+/// goes on to the round that claims the goal.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1439_the_reading_case_five_rounds_with_new_answers_do_not_end_the_run() {
+    let mut rounds: Vec<Value> = ["alpha", "beta", "gamma", "delta", "omega"]
+        .iter()
+        .map(|name| {
+            let lines: String = (0..8).map(|n| format!("{name} reads part {n}\n")).collect();
+            serde_json::json!({"text": "I read one more file.", "iterations": 3, "tools": [{"title": format!("read_files: {name}.py"), "kind": "read",
+                "input": {"files": [{"path": format!("{name}.py")}]}, "output": [{"query": name, "result": lines, "success": true}]}]})
+        })
+        .collect();
+    rounds.push(serde_json::json!({"text": "The answer is in my message.", "complete": "the question is answered", "iterations": 2}));
+    let dir = common::scratch("i1439-reading");
+    let script =
+        serde_json::json!({"transcripts": "gave_up_no_change", "gap_ms": 200, "rounds": rounds});
+    std::fs::write(dir.join("goal.json"), script.to_string()).unwrap();
+    let d = Direct::start(Opts {
+        scenario: Box::leak(dir.display().to_string().into_boxed_str()),
+        timeout_s: 60,
+        ..Opts::default()
+    })
+    .await;
+    let goal = GoalHook::for_engine("cline", settings(&[])).expect("the plugin folder");
+    run_modules(&d, vec![goal as Arc<dyn DirectHook>]).await;
+    let events = goal_events(&d);
+    let brakes = texts_of(&events, "brake");
+    assert!(
+        brakes.is_empty(),
+        "TRIGGER PRESENT: five rounds that read something new were ended for changing no file: {brakes:?}"
+    );
+    assert_eq!(texts_of(&events, "done").len(), 1, "{}", d.engine_trace());
+    // The task has no goal card, so the goal stands alone, and the note says so.
+    let notes = texts_of(&events, "go-on");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].ends_with(" but had new tool answers. There is no goal card to quote."),
+        "{notes:?}"
+    );
 }
 
 // ---- the cause of a round that ended aborted ---------------------------------------------------------------------------------------
