@@ -6,6 +6,10 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+### Changed
+
+- Local gate tooling now uses exact pinned assets on ARM64 for uv, cargo-nextest, gitleaks and managed Python while retaining the x86_64 path.
+
 ## [5.86] - 2026-12-31
 
 ### Added

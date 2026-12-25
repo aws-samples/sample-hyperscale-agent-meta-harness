@@ -10,6 +10,7 @@ use bytes::Bytes;
 use common::*;
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
@@ -399,6 +400,49 @@ async fn maven_resolver_requests_work_through_the_proxy() {
 // ---------------------------------------------------------------------------------------------------------------------
 // npm and Go, in containers
 
+const SEEDED_PNPM_VERSION: &str = "12.29.0";
+
+fn seeded_pnpm_platform_package() -> Result<(&'static str, &'static str), String> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok(("@pnpm/exe.linux-x64", "@pnpm/exe.linux-x64/pnpm")),
+        "aarch64" => Ok(("@pnpm/exe.linux-arm64", "@pnpm/exe.linux-arm64/pnpm")),
+        arch => Err(format!("seeded pnpm tool does not support {arch}")),
+    }
+}
+
+fn seeded_pnpm_tool_root(value: Option<&OsStr>) -> Result<PathBuf, String> {
+    let value = value.ok_or_else(|| "PKGPROXY_PNPM_TOOL_ROOT is required".to_string())?;
+    let root = PathBuf::from(value);
+    if !root.is_absolute() || !root.is_dir() {
+        return Err("PKGPROXY_PNPM_TOOL_ROOT must be an absolute directory".to_string());
+    }
+    let (platform_package, platform_executable) = seeded_pnpm_platform_package()?;
+    for (package, executable) in [
+        ("pnpm", "pnpm/bin/pnpm.mjs"),
+        (platform_package, platform_executable),
+    ] {
+        let manifest = root.join(package).join("package.json");
+        let document: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&manifest)
+                .map_err(|_| format!("seeded pnpm tool has no {}", manifest.display()))?,
+        )
+        .map_err(|_| format!("seeded pnpm tool has invalid {}", manifest.display()))?;
+        if document.get("version").and_then(serde_json::Value::as_str) != Some(SEEDED_PNPM_VERSION)
+        {
+            return Err(format!(
+                "seeded pnpm tool requires {package} {SEEDED_PNPM_VERSION}"
+            ));
+        }
+        if !root.join(executable).is_file() {
+            return Err(format!(
+                "seeded pnpm tool has no {}",
+                root.join(executable).display()
+            ));
+        }
+    }
+    Ok(root)
+}
+
 fn docker_run(
     image: &str,
     scratch: &Path,
@@ -425,6 +469,12 @@ fn docker_run(
         ]);
     for (k, v) in env {
         cmd.arg("-e").arg(format!("{k}={v}"));
+    }
+    if let Some(value) = std::env::var_os("PKGPROXY_PNPM_TOOL_ROOT") {
+        let root = seeded_pnpm_tool_root(Some(value.as_os_str()))
+            .expect("PKGPROXY_PNPM_TOOL_ROOT must name the exact seeded pnpm tool");
+        cmd.arg("-v")
+            .arg(format!("{}:/pnpm-tool:ro", root.display()));
     }
     cmd.arg(image).args(["sh", "-ec", script]);
     cmd
@@ -731,24 +781,68 @@ async fn npm_writes_a_lockfile_that_names_the_public_registry_and_npm_ci_reads_i
     }
 }
 
+#[test]
+fn seeded_pnpm_tool_root_is_required_for_the_offline_client_probe() {
+    let error = seeded_pnpm_tool_root(None).unwrap_err();
+    assert_eq!(error, "PKGPROXY_PNPM_TOOL_ROOT is required");
+}
+
+#[test]
+fn seeded_pnpm_tool_root_accepts_only_the_exact_wrapper_and_platform_executable() {
+    let root = tempfile::tempdir().unwrap();
+    let (platform_package, platform_executable) = seeded_pnpm_platform_package().unwrap();
+    for package in ["pnpm", platform_package] {
+        let directory = root.path().join(package);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("package.json"),
+            format!(r#"{{"version":"{SEEDED_PNPM_VERSION}"}}"#),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(root.path().join("pnpm/bin")).unwrap();
+    std::fs::write(root.path().join("pnpm/bin/pnpm.mjs"), "").unwrap();
+    std::fs::write(root.path().join(platform_executable), "").unwrap();
+    assert_eq!(
+        seeded_pnpm_tool_root(Some(root.path().as_os_str())).unwrap(),
+        root.path()
+    );
+
+    std::fs::write(
+        root.path().join(platform_package).join("package.json"),
+        r#"{"version":"12.28.0"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        seeded_pnpm_tool_root(Some(root.path().as_os_str())).unwrap_err(),
+        format!("seeded pnpm tool requires {platform_package} {SEEDED_PNPM_VERSION}")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker, the node image and the public npm registry (pnpm is installed from it); run with --run-ignored ignored-only"]
+#[ignore = "needs Docker, the node image and an exact PKGPROXY_PNPM_TOOL_ROOT; run with --run-ignored ignored-only"]
 async fn pnpm_installs_through_the_proxy_and_its_lockfile_holds_no_url() {
     const NODE: &str = "node:24-bookworm";
     let scratch = tempfile::tempdir().unwrap();
     let pkgs = pack_lk_packages(scratch.path()).await;
     let r = rig(lk_registry(&pkgs), nothing(), nothing()).await;
-    // pnpm comes from the public registry, with no proxy in the way.
-    let tool = "mkdir -p /work/tool && cd /work/tool && npm init -y >/dev/null && npm install pnpm@12.29.0 --no-audit --no-fund >/dev/null 2>&1 && node node_modules/pnpm/bin/pnpm.mjs --version";
+    let seeded = std::env::var_os("PKGPROXY_PNPM_TOOL_ROOT");
+    let tool_root = seeded_pnpm_tool_root(seeded.as_deref()).unwrap();
+    assert!(tool_root.is_absolute());
+    // The exact task-local tool is mounted read-only by `docker_run`; no package manager reaches a public registry to install it.
+    let tool = "node /pnpm-tool/pnpm/bin/pnpm.mjs --version";
     let (ok, text) = run(
         &mut docker_run(NODE, scratch.path(), "/work", &BTreeMap::new(), tool),
-        "install pnpm",
+        "check pnpm",
     )
     .await;
-    assert!(ok && text.contains("12.29.0"), "installing pnpm:\n{text}");
+    assert!(
+        ok && text.contains(SEEDED_PNPM_VERSION),
+        "checking pnpm:\n{text}"
+    );
     std::fs::create_dir_all(scratch.path().join("proj")).unwrap();
     let before = tarball_requests(&r);
-    let add = "cd /work/proj && printf '{\"name\":\"proj\",\"version\":\"1.0.0\"}' > package.json && node /work/tool/node_modules/pnpm/bin/pnpm.mjs add lk-a && node -e 'if (require(\"lk-a\") !== 1) process.exit(3)'";
+    let add = "cd /work/proj && printf '{\"name\":\"proj\",\"version\":\"1.0.0\"}' > package.json && node /pnpm-tool/pnpm/bin/pnpm.mjs add lk-a && node -e 'if (require(\"lk-a\") !== 1) process.exit(3)'";
     let (ok, text) = run(
         &mut docker_run(NODE, scratch.path(), "/work", &r.proxy.env(), add),
         "pnpm add",
@@ -763,6 +857,25 @@ async fn pnpm_installs_through_the_proxy_and_its_lockfile_holds_no_url() {
         tarball_requests(&r) - before,
         3,
         "pnpm followed the loopback links it was given"
+    );
+    let seen = r.ca.seen();
+    assert!(
+        seen.iter()
+            .all(|request| request.target.starts_with("/npm/")),
+        "every fake-upstream request stays on the local npm fixture: {seen:?}"
+    );
+    let snapshot = r.proxy.snapshot();
+    let npm_requests = snapshot.by_prefix.get("npm").copied().unwrap_or(0);
+    assert!(
+        npm_requests >= 4,
+        "packument and three tarballs reached the proxy"
+    );
+    assert_eq!(snapshot.requests, npm_requests);
+    eprintln!(
+        "PNPM-CLIENT-LEDGER tool=seeded-read-only version={SEEDED_PNPM_VERSION} registry=http://127.0.0.1:{}/npm/ requests={} fake-upstream-requests={} external=0",
+        r.proxy.addr().port(),
+        npm_requests,
+        seen.len()
     );
 }
 

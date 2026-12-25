@@ -178,7 +178,7 @@ class BuildCase(Base):
         (call,) = self.calls()
         self.assertEqual(call["argv"], ab.zigbuild_args())
         want = self.repo / "target" / "deploy" / f"{TARGET.account}-{TARGET.region}"
-        self.assertEqual(call["env"]["CARGO_TARGET_DIR"], str(want))
+        self.assertEqual(Path(call["env"]["CARGO_TARGET_DIR"]).resolve(), want.resolve())
         self.assertEqual(call["env"]["HAMH_AWS_PROFILE"], TARGET.profile)
         self.assertEqual(call["env"]["RUSTFLAGS"], f"--remap-path-prefix={self.tmp / 'cargo-home'}=/cargo-home")
         self.assertIsNone(call["env"]["RUSTC_WRAPPER"])
@@ -238,12 +238,18 @@ class ProveCase(Base):
         self.assertNotEqual(zig[0]["env"]["CARGO_HOME"], zig[1]["env"]["CARGO_HOME"])
         self.assertNotEqual(zig[0]["env"]["CARGO_TARGET_DIR"], zig[1]["env"]["CARGO_TARGET_DIR"])
 
+    def test_root_b_is_below_the_work_folder_across_home_aliases(self) -> None:
+        p = self.prove()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        b = [c for c in self.calls() if c["argv"][0] == "zigbuild"][1]
+        self.assertTrue(Path(b["cwd"]).resolve().is_relative_to((self.tmp / "work").resolve()), b["cwd"])
+
     def test_root_b_is_a_copy_of_the_working_tree_including_edits(self) -> None:
         (self.repo / "crates/agentd/src/main.rs").write_text("fn main() { /* dirty */ }\n")
         (self.repo / "crates/agentd/src/new.rs").write_text("// untracked\n")
         p = self.prove()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        b = next(c for c in self.calls() if c["argv"][0] == "zigbuild" and c["cwd"].startswith(str(self.tmp / "work")))
+        b = next(c for c in self.calls() if c["argv"][0] == "zigbuild" and Path(c["cwd"]).resolve().is_relative_to((self.tmp / "work").resolve()))
         self.assertIn("dirty", Path(b["cwd"], "crates/agentd/src/main.rs").read_text())
         self.assertTrue(Path(b["cwd"], "crates/agentd/src/new.rs").is_file())
         self.assertFalse(Path(b["cwd"], ".git").exists(), "a copy of the files, not a clone of the history")

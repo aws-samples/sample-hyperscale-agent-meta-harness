@@ -34,10 +34,11 @@ version and sha256 and every `bin` entry exists; it prints TOOL OK <name> <versi
 TOOL FAIL <name> not installed and exits 1 when any tool is missing. It never downloads or unpacks.
 
 gate-tools builds the harness-gates tool set at <dest>/gate-tools: it installs the [gate_tools]
-tools (uv, gitleaks), then CPython [gate_tools].python through `uv python install --no-bin` under
-<dest>/python, then runs images/tools/install.sh <dest>/gate-tools <python> <uv>
-<gitleaks>. Exit codes: 0 ok, 2 usage, refused dest or a malformed HAMH_RETRY_ATTEMPTS or HAMH_RETRY_PAUSES, 3 invalid lock, 4 checksum mismatch,
-5 download, unpack or install failure.
+tools (uv, gitleaks); on Linux aarch64 it installs the exact [gate_tools].python_asset with the generic
+byte-count, SHA-256, ELF and version checks, while Linux x86_64 installs CPython [gate_tools].python
+through `uv python install --no-bin` under <dest>/python. It then runs images/tools/install.sh
+<dest>/gate-tools <python> <uv> <gitleaks>. Exit codes: 0 ok, 2 usage, refused dest or malformed
+HAMH_RETRY_ATTEMPTS or HAMH_RETRY_PAUSES, 3 invalid lock, 4 checksum mismatch, 5 download, unpack or install failure.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ import hashlib
 import http.client
 import json
 import os
+import platform
 import random
 import re
 import shutil
@@ -58,6 +60,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -89,6 +92,33 @@ REASON_MOST = 300
 
 class LockError(ValueError):
     pass
+
+
+def host_platform() -> str:
+    if platform.system() != "Linux":
+        raise LockError(f"unsupported tool platform {platform.system()} {platform.machine()}")
+    machine = platform.machine().lower()
+    if machine in ("x86_64", "amd64"):
+        return "linux-x86_64"
+    if machine in ("aarch64", "arm64"):
+        return "linux-aarch64"
+    raise LockError(f"unsupported tool platform Linux {platform.machine()}")
+
+
+def selected_tool(tool: dict) -> dict:
+    """One flat tool record or the exact platform row for this host, never a fallback."""
+    rows = tool.get("platform")
+    if rows is None:
+        return dict(tool)
+    if any(key in tool for key in ("url", "sha256", "bytes")):
+        raise LockError(f"tool {tool.get('name')}: flat asset and platform map are mutually exclusive")
+    if not isinstance(rows, dict):
+        raise LockError(f"tool {tool.get('name')}: platform must be a table")
+    key = host_platform()
+    row = rows.get(key)
+    if not isinstance(row, dict):
+        raise LockError(f"tool {tool.get('name')}: no exact asset for {key}")
+    return {**tool, **row, "platform": key}
 
 
 if HAVE_URL_GUARD:
@@ -134,11 +164,47 @@ def check_source(url: str, rule: tuple[bool, bool]) -> None:
         raise SourceRefused("url_guard.py is not beside this copy of tools_lock.py: https and every other source but a file:// URL of the file mode are refused")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def release_redirect_allowed(source: str, target: str, attempt: int) -> bool:
+    """Whether one GitHub release-asset redirect is the reviewed, bounded destination."""
+    try:
+        src = urllib.parse.urlsplit(source)
+        dst = urllib.parse.urlsplit(target)
+        src.port
+        dst.port
+    except ValueError:
+        return False
+    return (attempt == 0 and src.scheme == "https" and src.hostname == "github.com"
+            and "/releases/download/" in src.path and not src.username and not src.password
+            and dst.scheme == "https" and dst.hostname == "release-assets.githubusercontent.com"
+            and not dst.username and not dst.password)
+
+
 def open_source(url: str, rule: tuple[bool, bool], timeout: float):
-    """One source of a tool, opened under `rule` (check_source first). Without url_guard.py a file:// source is read as the file it names."""
+    """One source of a tool, opened under `rule` (check_source first). GitHub release assets accept exactly one redirect to GitHub's asset host.
+    Without url_guard.py a file:// source is read as the file it names."""
     check_source(url, rule)
     if not HAVE_URL_GUARD:
         return open(urllib.request.url2pathname(urllib.parse.urlsplit(url).path), "rb")
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "https" and parts.hostname == "github.com" and "/releases/download/" in parts.path:
+        current = url
+        opener = urllib.request.build_opener(_NoRedirect())
+        for attempt in range(2):
+            try:
+                return opener.open(urllib.request.Request(current, headers=USER_AGENT), timeout=timeout)
+            except urllib.error.HTTPError as exc:
+                location = exc.headers.get("Location") if exc.code in (301, 302, 303, 307, 308) else None
+                target = urllib.parse.urljoin(current, location or "")
+                if not location or not release_redirect_allowed(current, target, attempt):
+                    raise
+                check_source(target, rule)
+                current = target
+        raise OSError("release redirect limit exceeded")
     loopback, files = rule
     return url_guard.open_url(urllib.request.Request(url, headers=USER_AGENT), loopback_http=loopback, file_urls=files, timeout=timeout)
 
@@ -157,31 +223,80 @@ def load(path: Path | str, allow_file_urls: bool = False) -> dict:
     seen = set()
     for tool in lock.get("tool", []):
         name = tool.get("name")
-        for key in ("name", "version", "url", "sha256", "kind", "bin"):
+        for key in ("name", "version", "kind"):
             if key not in tool:
                 raise LockError(f"tool {name}: missing {key}")
         if name in seen:
             raise LockError(f"duplicate tool {name}")
         seen.add(name)
-        if not allowed_url(tool["url"]):
-            raise LockError(f"tool {name}: url must be https://")
-        mirrors = tool.get("mirrors", [])
-        if not isinstance(mirrors, list) or not all(allowed_url(m) for m in mirrors):
-            raise LockError(f"tool {name}: mirrors must be a list of https:// URLs")
-        if mirrors:
-            # `size` is the ceiling of a further source and is read only here, where one is named: a tool without further sources is read as it
-            # was before the key existed, whatever its entry holds under `size`.
-            size = tool.get("size")
-            if size is None:
-                raise LockError(f"tool {name}: mirrors need size, the archive's size in bytes: a further source is given up when it sends more")
-            if type(size) is not int or size < 1:
-                raise LockError(f"tool {name}: size must be the archive's size in bytes, a whole number above 0")
-        if not SHA_RE.match(tool["sha256"]):
-            raise LockError(f"tool {name}: sha256 must be 64 lowercase hex")
+        rows = tool.get("platform")
+        if rows is None:
+            for key in ("url", "sha256"):
+                if key not in tool:
+                    raise LockError(f"tool {name}: missing {key}")
+            assets = [tool]
+        else:
+            if any(key in tool for key in ("url", "sha256", "bytes")) or not isinstance(rows, dict) or not rows:
+                raise LockError(f"tool {name}: use either one flat asset or a nonempty platform table")
+            if set(rows) - {"linux-x86_64", "linux-aarch64"}:
+                raise LockError(f"tool {name}: unsupported platform row")
+            assets = list(rows.values())
+        for asset in assets:
+            if not isinstance(asset, dict) or not allowed_url(asset.get("url")):
+                raise LockError(f"tool {name}: url must be https://")
+            mirrors = asset.get("mirrors", [])
+            if not isinstance(mirrors, list) or not all(allowed_url(m) for m in mirrors):
+                raise LockError(f"tool {name}: mirrors must be a list of https:// URLs")
+            if mirrors:
+                size = asset.get("size")
+                if size is None:
+                    raise LockError(f"tool {name}: mirrors need size, the archive's size in bytes: a further source is given up when it sends more")
+                if type(size) is not int or size < 1:
+                    raise LockError(f"tool {name}: size must be the archive's size in bytes, a whole number above 0")
+            if not SHA_RE.match(str(asset.get("sha256", ""))):
+                raise LockError(f"tool {name}: sha256 must be 64 lowercase hex")
+            if rows is not None and (not isinstance(asset.get("bytes"), int) or asset["bytes"] < 1):
+                raise LockError(f"tool {name}: platform asset bytes must be a positive integer")
         if tool["kind"] not in KINDS:
             raise LockError(f"tool {name}: kind must be one of {KINDS}")
-        if not isinstance(tool["bin"], list):
-            raise LockError(f"tool {name}: bin must be a list")
+        common_bin = tool.get("bin")
+        if rows is None:
+            if not isinstance(common_bin, list):
+                raise LockError(f"tool {name}: bin must be a list")
+        else:
+            if common_bin is not None and not isinstance(common_bin, list):
+                raise LockError(f"tool {name}: bin must be a list")
+            if common_bin is None and not all(isinstance(asset.get("bin"), list) for asset in assets):
+                raise LockError(f"tool {name}: every platform needs bin when no common bin is given")
+            if common_bin is not None and any("bin" in asset for asset in assets):
+                raise LockError(f"tool {name}: bin must be common or per-platform, never mixed")
+        args, pattern = tool.get("version_args"), tool.get("version_pattern")
+        if ((args is None) != (pattern is None)
+                or (args is not None and (not isinstance(args, list) or not args
+                                          or not all(isinstance(x, str) for x in args)
+                                          or not isinstance(pattern, str) or not pattern))):
+            raise LockError(f"tool {name}: version_args and version_pattern must be set together")
+    gate = lock.get("gate_tools")
+    if isinstance(gate, dict) and "python_asset" in gate:
+        asset = gate["python_asset"]
+        if not isinstance(asset, dict) or asset.get("kind") not in KINDS:
+            raise LockError("gate_tools python_asset: kind must name a supported archive")
+        rows = asset.get("platform")
+        if not isinstance(rows, dict) or set(rows) != {"linux-aarch64"}:
+            raise LockError("gate_tools python_asset: platform must contain only linux-aarch64")
+        row = rows["linux-aarch64"]
+        if not isinstance(row, dict) or not allowed_url(row.get("url")):
+            raise LockError("gate_tools python_asset: url must be https://")
+        if not SHA_RE.match(str(row.get("sha256", ""))):
+            raise LockError("gate_tools python_asset: sha256 must be 64 lowercase hex")
+        if not isinstance(row.get("bytes"), int) or row["bytes"] < 1:
+            raise LockError("gate_tools python_asset: bytes must be a positive integer")
+        if not isinstance(row.get("bin"), list) or len(row["bin"]) != 1 or not all(isinstance(x, str) for x in row["bin"]):
+            raise LockError("gate_tools python_asset: bin must name one archive member")
+        args, pattern = asset.get("version_args"), asset.get("version_pattern")
+        if (not isinstance(args, list) or not args or not all(isinstance(x, str) for x in args)
+                or not isinstance(pattern, str) or not pattern):
+            raise LockError("gate_tools python_asset: version_args and version_pattern are required")
     loaded = LoadedLock(lock)
     loaded.allow_file_urls = allow_file_urls
     return loaded
@@ -332,6 +447,44 @@ def link_bins(tool: dict, pkg: Path, bindir: Path) -> None:
         link.symlink_to(pkg / rel)
 
 
+def _package(tool: dict, dest: Path) -> tuple[dict, Path, dict]:
+    selected = selected_tool(tool)
+    platform_key = selected.get("platform")
+    suffix = f"-{platform_key}" if platform_key else ""
+    pkg = dest / "pkgs" / f"{tool['name']}-{tool['version']}{suffix}"
+    state = {"version": tool["version"], "sha256": selected["sha256"]}
+    if platform_key:
+        state.update({"platform": platform_key, "url": selected["url"], "bytes": selected["bytes"], "bin": selected["bin"]})
+    if selected.get("version_args"):
+        state.update({"version_args": selected["version_args"], "version_pattern": selected["version_pattern"]})
+    return selected, pkg, state
+
+
+def verify_platform_bins(tool: dict, pkg: Path) -> None:
+    key = tool.get("platform")
+    if not key:
+        return
+    expected = {"linux-x86_64": 62, "linux-aarch64": 183}[key]
+    for rel in tool["bin"]:
+        data = (pkg / rel).read_bytes()[:20]
+        if len(data) < 20 or data[:6] != b"\x7fELF\x02\x01" or int.from_bytes(data[18:20], "little") != expected:
+            raise LockError(f"tool {tool['name']}: {rel} is not ELF64 little-endian for {key}")
+
+
+def verify_version(tool: dict, pkg: Path) -> None:
+    args = tool.get("version_args")
+    if not args:
+        return
+    binary = pkg / tool["bin"][0]
+    try:
+        proc = subprocess.run([str(binary), *args], capture_output=True, text=True, timeout=30)  # nosec B603: exact hash/ELF-verified package binary and locked literal args  # nosemgrep: dangerous-subprocess-use-audit -- required runtime identity probe of the SHA/size/ELF-verified locked package binary with literal lock-owned argv; no shell or user input
+    except OSError as exc:
+        raise LockError(f"tool {tool['name']}: version probe cannot start: {exc}") from None
+    text = (proc.stdout + "\n" + proc.stderr).strip()
+    if proc.returncode != 0 or not re.search(tool["version_pattern"], text):
+        raise LockError(f"tool {tool['name']}: version probe mismatch (exit {proc.returncode})")
+
+
 # The forms of the two settings, as images/tools/fetch.sh checks them (matched whole: fullmatch).
 RETRY_ATTEMPTS_RE = re.compile(r"[1-9][0-9]*")
 RETRY_PAUSES_RE = re.compile(r"[0-9]+(\.[0-9]+)?( [0-9]+(\.[0-9]+)?)*")
@@ -437,14 +590,25 @@ def _install(lock: dict, dest: Path, only: set[str] | None, limit_s: float, draw
     state_dir = dest / ".installed"
     state_dir.mkdir(parents=True, exist_ok=True)
     rc = 0
-    for tool in lock.get("tool", []):
-        name, version = tool["name"], tool["version"]
+    for base_tool in lock.get("tool", []):
+        name, version = base_tool["name"], base_tool["version"]
         if only and name not in only:
             continue
-        pkg = dest / "pkgs" / f"{name}-{version}"
+        try:
+            tool, pkg, want = _package(base_tool, dest)
+        except LockError as exc:
+            say(f"TOOL FAIL {name} {exc}")
+            rc = rc or 5
+            continue
         state = state_dir / f"{name}.json"
-        want = {"version": version, "sha256": tool["sha256"]}
-        if state.exists() and json.loads(state.read_text()) == want and all((pkg / b).exists() for b in tool["bin"]):
+        try:
+            ready = state.exists() and json.loads(state.read_text()) == want and all((pkg / b).exists() for b in tool["bin"])
+            if ready:
+                verify_platform_bins(tool, pkg)
+                verify_version(tool, pkg)
+        except (OSError, ValueError, LockError):
+            ready = False
+        if ready:
             link_bins(tool, pkg, dest / "bin")
             say(f"TOOL OK {name} {version} (present)")
             continue
@@ -455,11 +619,17 @@ def _install(lock: dict, dest: Path, only: set[str] | None, limit_s: float, draw
             if archive is None:
                 rc = 4 if code == 4 else rc or code
                 continue
+            if tool.get("platform") and archive.stat().st_size != tool["bytes"]:
+                say(f"TOOL FAIL {name} bytes want={tool['bytes']} got={archive.stat().st_size}")
+                rc = 4
+                continue
             staging = Path(tmp) / "pkg"
             staging.mkdir()
             try:
                 unpack(tool, archive, staging)
-            except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
+                verify_platform_bins(tool, staging)
+                verify_version(tool, staging)
+            except (OSError, tarfile.TarError, zipfile.BadZipFile, LockError) as exc:
                 say(f"TOOL FAIL {name} unpack {exc}")
                 rc = rc or 5
                 continue
@@ -468,21 +638,25 @@ def _install(lock: dict, dest: Path, only: set[str] | None, limit_s: float, draw
             pkg.parent.mkdir(parents=True, exist_ok=True)
             staging.rename(pkg)
         link_bins(tool, pkg, dest / "bin")
-        state.write_text(json.dumps(want) + "\n")
+        state.write_text(json.dumps(want, sort_keys=True) + "\n")
         say(f"TOOL OK {name} {version} {time.monotonic() - started:.1f}s from {host}")
     return rc
 
 
 def check(lock: dict, dest: Path) -> int:
     rc = 0
-    for tool in lock.get("tool", []):
-        name, version = tool["name"], tool["version"]
-        pkg, state = dest / "pkgs" / f"{name}-{version}", dest / ".installed" / f"{name}.json"
+    for base_tool in lock.get("tool", []):
+        name, version = base_tool["name"], base_tool["version"]
+        state = dest / ".installed" / f"{name}.json"
         try:
-            ok = json.loads(state.read_text()) == {"version": version, "sha256": tool["sha256"]}
-        except (OSError, ValueError):
+            tool, pkg, want = _package(base_tool, dest)
+            ok = json.loads(state.read_text()) == want and all((pkg / b).exists() for b in tool["bin"])
+            if ok:
+                verify_platform_bins(tool, pkg)
+                verify_version(tool, pkg)
+        except (OSError, ValueError, LockError):
             ok = False
-        if ok and all((pkg / b).exists() for b in tool["bin"]):
+        if ok:
             print(f"TOOL OK {name} {version} (present)")
         else:
             print(f"TOOL FAIL {name} not installed")
@@ -500,20 +674,42 @@ def gate_tools(lock: dict, dest: Path, installer: Path) -> int:
     if missing or not {"uv", "gitleaks"} <= set(table["tools"]):
         print(f"invalid lock: [gate_tools] tools must name uv and gitleaks entries (missing {missing})", file=sys.stderr)
         return 3
-    rc = install(lock, dest, set(table["tools"]))
+    version = table["python"]
+    platform_key = host_platform()
+    selected_names = set(table["tools"])
+    install_lock = lock
+    python_tool = None
+    if platform_key == "linux-aarch64":
+        asset = table.get("python_asset")
+        if not isinstance(asset, dict):
+            print("invalid lock: [gate_tools] needs python_asset for linux-aarch64", file=sys.stderr)
+            return 3
+        python_tool = {"name": "python", "version": version, **asset}
+        install_lock = LoadedLock(lock)
+        install_lock["tool"] = [*lock.get("tool", []), python_tool]
+        install_lock.allow_file_urls = bool(getattr(lock, "allow_file_urls", False))
+        selected_names.add("python")
+    rc = install(install_lock, dest, selected_names)
     if rc:
         return rc
-    version = table["python"]
     uv, gitleaks = dest / "bin" / "uv", dest / "bin" / "gitleaks"
-    env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(dest / "python"))
     found = None
-    if subprocess.run([str(uv), "python", "install", "--no-bin", version], env=env, cwd=dest).returncode == 0:  # nosec B603: argument list built here, no shell, program is git, the interpreter or a configured binary  # nosemgrep: dangerous-subprocess-use-audit -- argument list built here from its own options and paths, no shell
-        proc = subprocess.run([str(uv), "python", "find", "--managed-python", "--no-project", version],  # nosec B603: argument list built here, no shell, program is git, the interpreter or a configured binary  # nosemgrep: dangerous-subprocess-use-audit -- argument list built here from its own options and paths, no shell
-                              env=env, cwd=dest, capture_output=True, text=True)
-        if proc.returncode == 0 and proc.stdout.strip():
-            found = proc.stdout.strip().splitlines()[-1]
+    if python_tool is not None:
+        try:
+            selected_python, package, _ = _package(python_tool, dest)
+            found = str(package / selected_python["bin"][0])
+        except LockError as exc:
+            print(f"invalid lock: [gate_tools] python_asset: {exc}", file=sys.stderr)
+            return 3
+    else:
+        env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(dest / "python"))
+        if subprocess.run([str(uv), "python", "install", "--no-bin", version], env=env, cwd=dest).returncode == 0:  # nosec B603: argument list built here, no shell, program is git, the interpreter or a configured binary  # nosemgrep: dangerous-subprocess-use-audit -- argument list built here from its own options and paths, no shell
+            proc = subprocess.run([str(uv), "python", "find", "--managed-python", "--no-project", version],  # nosec B603: argument list built here, no shell, program is git, the interpreter or a configured binary  # nosemgrep: dangerous-subprocess-use-audit -- argument list built here from its own options and paths, no shell
+                                  env=env, cwd=dest, capture_output=True, text=True)
+            if proc.returncode == 0 and proc.stdout.strip():
+                found = proc.stdout.strip().splitlines()[-1]
     if not found:
-        print(f"GATE-TOOLS FAIL python {version} not installed under {dest / 'python'}")
+        print(f"GATE-TOOLS FAIL python {version} not installed")
         return 5
     rc = subprocess.run(["bash", str(installer), str(dest / "gate-tools"), found, str(uv), str(gitleaks)]).returncode  # nosec B603: argument list built here, no shell, program is git, the interpreter or a configured binary; B607: bare name of a standard tool such as git, bash, tar or aws looked up on the PATH of the host running this tool
     if rc != 0:

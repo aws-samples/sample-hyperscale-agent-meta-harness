@@ -84,6 +84,7 @@ When the user requests a durable behavior change, record it here or in the relev
 - Development, builds, and tests run on a Linux machine with the tools pinned in `tools.lock`.
   The `accounts.json` entry selected by `HAMH_AWS_PROFILE` hosts only the final full-stack build,
   deployment, and live E2E. The entry with role `active` is selected when the variable is unset.
+- Before publication, the complete local CI must pass on at least one supported Linux architecture: ARM64 or x86_64. Neither architecture is preferred, and a release does not need both.
 - Temp files and tool caches go only in one scratch directory named by `TMPDIR` and the caches' own variables.
 - Keep this DOX tree current: every durable directory has an AGENTS.md, and `scripts/dox_lint.py`
   must print DOX PASS before a change is done.
@@ -228,4 +229,5 @@ Node runs only through `scripts/node.sh`. A check whose program is missing on yo
 | `schemas/AGENTS.md` | Generated contract artifacts (JSON Schema 2020-12, OpenAPI 3.1) from harness-protocol |
 | `security/AGENTS.md` | The scanner kit's rules package pin in `security/scanner-kit.toml` and the build and publish tool `scripts/scanner_kit_rules.py`. |
 | `statemachines/AGENTS.md` | Amazon States Language definitions of this product: `direct` (one engine session per run; a Blocked that cannot run fails in `RunMachineFailed`) and `direct-run-ended` (retries run-session until a run whose execution failed is cleared) |
+| `tools/AGENTS.md` | Immutable source, asset, build and license provenance for platform-scoped host tools pinned by `tools.lock` |
 | `scripts/AGENTS.md` | Repository tooling that deploys, tears down and sets up the stage: deploy and teardown with their libraries, the Node wrapper, the engine fetch, the Cline fork build, the worker image key guard, the Go module store, the research key helper and the DOX lint |

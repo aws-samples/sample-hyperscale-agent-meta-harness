@@ -1,0 +1,12 @@
+{
+ "assets": {
+  "linux-aarch64": {"bin": "cargo-audit-aarch64-unknown-linux-gnu-v0.22.2/cargo-audit", "bytes": 6027187, "filename": "cargo-audit-aarch64-unknown-linux-gnu-v0.22.2.tgz", "sha256": "c6603814ddaa45e51263dafd31c0ac98808f688d26f7395804f9670b0fd599dd", "url": "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.22.2/cargo-audit-aarch64-unknown-linux-gnu-v0.22.2.tgz"},
+  "linux-x86_64": {"bin": "cargo-audit-x86_64-unknown-linux-musl-v0.22.2/cargo-audit", "bytes": 6648968, "filename": "cargo-audit-x86_64-unknown-linux-musl-v0.22.2.tgz", "sha256": "7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428", "url": "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.22.2/cargo-audit-x86_64-unknown-linux-musl-v0.22.2.tgz"}
+ },
+ "build": {"bytes": 4125, "path": ".github/workflows/release.yml", "sha256": "c38af4055ec3ed070022361c30b876d50369d3c9b7a842a7c6d6d2a2a2a77d57"},
+ "license": {"apache": {"bytes": 10847, "path": "cargo-audit/LICENSE-APACHE", "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"}, "mit": {"bytes": 1071, "path": "cargo-audit/LICENSE-MIT", "sha256": "29662666b44dff84977b46e05642cdef910bc3a93a17b5fd86e632bafa59cf21"}, "spdx": "Apache-2.0 OR MIT"},
+ "manifest": {"bytes": 1452, "path": "cargo-audit/Cargo.toml", "sha256": "9642463d020eb6f33fa087df4b3e89ba2796e02fb5c845f71ebf18ff188406a9"},
+ "package": "cargo-audit", "schema": 1,
+ "source": {"commit": "281452c35cf0870969042374110f099a411bc185", "ref": "cargo-audit/v0.22.2", "tagObject": "78bd4d48923d207898e94827cbd79d73903a85fa", "tree": "62833baf6c7ae4ac676f00bb52687e62cd5bed4c"},
+ "version": "0.22.2"
+}
