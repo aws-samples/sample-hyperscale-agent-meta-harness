@@ -140,3 +140,190 @@ async fn i1507_while_a_session_ends_after_a_question_the_service_decides_about_t
         assert_eq!(err.contains("(run-sealed)"), sealed, "{err}");
     }
 }
+
+/// `ham say --now` in the gap: the line, and `ham say --status` later, say that the message keeps its wish to interrupt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1507_a_now_message_in_the_gap_says_that_it_goes_out_first_or_interrupts() {
+    let fake = Fake::start().await;
+    let run = working(&fake, "i1507-now").await;
+    let ledger = Ledger::new(fake.mem.msgs.clone());
+    let worker = "01M5G000000000000000000001";
+    ledger.report_session(&run, worker, "s1", 1).await.unwrap();
+    fake.mem.msgs.put_raw(
+        json!({"PK": format!("RUN#{run}"), "SK": "META", "status": "active"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    ledger.next_session(&run, Some(worker)).await.unwrap();
+    let h = home(&fake, "i1507-now");
+    let o = ham(&h, &["say", &run, "wrong branch, stop", "--now"]).await;
+    let said = text(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let status = text(&ham(&h, &["say", &run, "--status"]).await.stdout);
+    for out in [said, status] {
+        assert!(out.contains("waiting for the run's next session"), "{out}");
+        assert!(out.contains("sent to interrupt"), "{out}");
+    }
+}
+
+/// The service could not open the run to messages when its session started: `ham say` passes on what the service says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1507_a_refusal_after_a_start_that_did_not_reach_the_ledger_is_not_called_the_end_of_the_run()
+ {
+    let fake = Fake::start().await;
+    let shut = |f: &Fake, run: &str| {
+        let v =
+            json!({"kind": "messages-closed", "session": 2, "decidedAt": "2026-12-23T10:00:00Z"});
+        f.mem.harness(run, EventType::RunWaiting, v);
+    };
+    let words = refused(&fake, "i1507-shut", shut).await;
+    assert!(words.contains("next session starts"), "{words}");
+    assert!(!words.contains("the run is ending"), "{words}");
+}
+
+/// Issue 1375: a `finish` the service accepted and no session has taken ends the run, so `ham say --next` sends nothing. After its session was
+/// lost the finish reaches nobody: a message goes to the session that follows, and is refused where none does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1375_an_untaken_finish_refuses_a_message_until_its_session_is_lost() {
+    let fake = Fake::start().await;
+    for (label, then, code) in [
+        ("i1375-finish-waits", None, 1),
+        ("i1375-finish-restart", Some("restart"), 0),
+        ("i1375-finish-end", Some("end"), 1),
+    ] {
+        let run = working(&fake, label).await;
+        let q = fake
+            .mem
+            .needs_input_with(&run, "engine_stop", |p| p.reports_taken = Some(true));
+        let accepted = json!({"kind": "answer-accepted", "requestId": q, "action": "finish", "acceptedAt": "2026-12-23T10:00:00Z"});
+        fake.mem.harness(&run, EventType::RunWaiting, accepted);
+        if let Some(then) = then {
+            let mut lost = json!({"kind": "session-lost", "session": 1, "decidedAt": "2026-12-23T10:10:00Z",
+                "cause": "no-heartbeat", "silenceS": 600, "lostInARow": 1, "then": then});
+            if then == "restart" {
+                lost["nextSession"] = json!(2);
+            }
+            fake.mem.harness(&run, EventType::RunWaiting, lost);
+        }
+        let h = home(&fake, label);
+        let o = ham(&h, &["say", &run, "also handle b = 0", "--next"]).await;
+        let err = text(&o.stderr);
+        assert_eq!(o.status.code(), Some(code), "{label}: {err}");
+        if code == 1 {
+            assert!(err.contains("takes no further turn"), "{label}: {err}");
+        }
+        let sent = fake.mem.posts(&format!("/v1/runs/{run}/messages")).len();
+        assert_eq!(sent, usize::from(code == 0), "{label}");
+    }
+}
+
+/// Issue 1375: the session took the `finish` and was lost in its end sequence. The session that follows works and takes messages; a cancel
+/// leaves none to follow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1375_a_message_goes_to_the_session_after_a_lost_finish() {
+    let fake = Fake::start().await;
+    for (label, started, cancelled, code) in [
+        ("i1375-lost-finish", false, false, 0),
+        ("i1375-lost-finish-on", true, false, 0),
+        ("i1375-lost-finish-cancel", false, true, 1),
+    ] {
+        let run = working(&fake, label).await;
+        let q = fake.mem.needs_input(&run, "engine_stop");
+        fake.mem
+            .input_event(&run, PROGRESS_INPUT_CLOSED, &q, json!({"how": "finish"}));
+        fake.mem.harness(
+            &run,
+            EventType::RunWaiting,
+            json!({"kind": "session-lost", "session": 1, "decidedAt": "2026-12-23T10:10:00Z", "cause": "no-heartbeat",
+                   "silenceS": 600, "lostInARow": 1, "then": "restart", "nextSession": 2}),
+        );
+        if started {
+            fake.mem.agent(
+                &run,
+                "direct",
+                EventType::TurnStarted,
+                json!({"turn": 1, "engine": "cline", "session": 2}),
+            );
+        }
+        if cancelled {
+            fake.mem.harness(
+                &run,
+                EventType::RunWaiting,
+                json!({"kind": "cancel-recorded", "requestedAt": "2026-12-23T10:11:00Z", "sessionLive": false}),
+            );
+        }
+        let h = home(&fake, label);
+        let o = ham(&h, &["say", &run, "also handle b = 0", "--next"]).await;
+        assert_eq!(o.status.code(), Some(code), "{label}: {}", text(&o.stderr));
+    }
+}
+
+/// Issue 1375: a plain `ham say` to a run that makes its test report names no switch: the service refuses a message then too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1375_a_plain_say_during_the_test_report_names_no_switch() {
+    let fake = Fake::start().await;
+    let run = working(&fake, "i1375-report-say").await;
+    let record = std::fs::read_to_string(format!(
+        "{}/../ham-core/tests/fixtures/capability/first-engine.json",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    fake.mem.agent(
+        &run,
+        "direct",
+        EventType::SessionCapabilities,
+        serde_json::from_str(&record).unwrap(),
+    );
+    let h = home(&fake, "i1375-report-say");
+    let o = ham(&h, &["say", &run, "hello"]).await;
+    assert!(
+        text(&o.stderr).contains("--next"),
+        "TRIGGER ABSENT: {}",
+        text(&o.stderr)
+    );
+    ended(&fake, &run, 1, "engine-stop", Some(2));
+    let o = ham(&h, &["say", &run, "hello"]).await;
+    let err = text(&o.stderr);
+    assert!(err.contains("making its test report"), "{err}");
+    assert!(!err.contains("--next"), "{err}");
+}
+
+/// Issue 1375: a run that was finished and makes its test report refuses a message in those words here too, as the box does. A report session
+/// the service could not start for the run's older worker makes no report, and no command says that it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1375_the_test_report_reads_the_same_for_a_message_and_an_answer() {
+    let fake = Fake::start().await;
+    for (label, refused) in [("i1375-report-on", false), ("i1375-report-off", true)] {
+        let run = working(&fake, label).await;
+        let q = fake.mem.needs_input(&run, "engine_stop");
+        fake.mem
+            .input_event(&run, PROGRESS_INPUT_CLOSED, &q, json!({"how": "finish"}));
+        ended(&fake, &run, 1, "engine-stop", Some(2));
+        if refused {
+            let words = json!({"kind": "older-worker", "session": 2, "text": "This run's worker is older than the stage."});
+            fake.mem.harness(&run, EventType::RunWaiting, words);
+        }
+        let h = home(&fake, label);
+        for args in [
+            vec!["say", run.as_str(), "m", "--next"],
+            vec!["finish", run.as_str()],
+        ] {
+            let o = ham(&h, &args).await;
+            let err = text(&o.stderr);
+            assert_eq!(o.status.code(), Some(1), "{label} {args:?}: {err}");
+            assert_eq!(
+                err.contains("making its test report"),
+                !refused,
+                "{label} {args:?}: {err}"
+            );
+        }
+        // What became of the last question is said beside it.
+        let o = ham(&h, &["finish", &run]).await;
+        let err = text(&o.stderr);
+        assert!(
+            err.contains("Its last question was answered with finish"),
+            "{label}: {err}"
+        );
+    }
+}

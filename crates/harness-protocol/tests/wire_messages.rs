@@ -61,7 +61,7 @@ fn request(text: &str) -> SendMessageRequest {
 #[test]
 fn the_protocol_is_1_38_0() {
     // The message routes, the research route and the stored conversation share the one version of the release.
-    assert_eq!(PROTOCOL_VERSION, "1.92.0");
+    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

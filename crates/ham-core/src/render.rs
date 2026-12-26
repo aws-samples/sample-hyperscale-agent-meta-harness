@@ -598,6 +598,10 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
         ));
         lines.extend(storage_rows(v));
     } else {
+        // Issue 1507: a run whose delivery plan failed has no label, and its end still names the messages it did not deliver.
+        for o in &v.observations {
+            lines.push(format!("Observed  {}", o.text));
+        }
         // A run that ended without a result (a blocked run) has no detail; the rows stand under its Run line.
         lines.extend(storage_rows(v));
     }
@@ -618,7 +622,7 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
     // The sessions the run lost (the newest three) and what each new session started from.
     let first = v.lost.len().saturating_sub(3);
     for lost in &v.lost[first..] {
-        lines.push(lost.card_row());
+        lines.push(v.lost_as_it_went(lost).card_row());
     }
     // Issue 1368: the sessions that handed over at the session time limit (the newest three) and what each next session started from.
     let handed: Vec<_> = v
@@ -627,7 +631,7 @@ fn card_text(v: &RunView, card: &FinalCard, on_screen: bool) -> String {
         .filter_map(crate::session_end::SessionRow::handed_over)
         .collect();
     for ended in &handed[handed.len().saturating_sub(3)..] {
-        lines.push(ended.card_row());
+        lines.push(v.ended_as_it_went(ended).card_row());
     }
     // Issue 470: the run's one repair attempt after a refusal for secret findings alone, and whose outcome the label is.
     if let Some(repair) = &v.secret_repair {
@@ -750,6 +754,8 @@ pub fn status_line(v: &RunView) -> String {
     }
     if let Some(q) = v.input.waiting() {
         s.push_str(&format!(" needs input: {}", q.title));
+    } else if let Some(note) = v.input.answer_note() {
+        s.push_str(&format!(" last question: {note}"));
     }
     if let Some(h) = held {
         s.push_str(&format!(" \u{b7} {}", h.words));

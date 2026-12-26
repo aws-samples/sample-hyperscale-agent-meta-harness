@@ -212,7 +212,7 @@ fn i1102_without_the_members_the_sentence_is_the_one_before() {
 
 #[test]
 fn i1102_the_protocol_is_1_92_0_and_the_runtime_schema_holds_the_two_members() {
-    assert_eq!(PROTOCOL_VERSION, "1.92.0");
+    assert_eq!(PROTOCOL_VERSION, "1.93.0");
     let docs: std::collections::BTreeMap<&str, Value> = all_schemas().into_iter().collect();
     let rt = &docs["runtime.schema.json"];
     let defs = rt

@@ -171,6 +171,45 @@ async fn a_question_prints_its_card_and_commands_once_and_one_line_when_it_close
     finish(&fake, &run, h).await;
 }
 
+/// Issue 1375: a follow says once for each state where the answer is, and the close after it stays one line.
+#[tokio::test]
+async fn i1375_a_follow_says_each_state_of_an_answer_once() {
+    let fake = Fake::start().await;
+    let run = new_run(&fake, "watch answers").await;
+    let q = fake.mem.needs_input(&run, "engine_stop");
+    let (out, h) = spawn_watch(&fake, &run, false);
+    until(&out, "Cline needs you:").await;
+    fake.mem.harness(
+        &run,
+        EventType::RunWaiting,
+        json!({"kind": "answer-accepted", "requestId": q, "action": "continue_with_prompt", "acceptedAt": "2026-10-15T13:42:00Z"}),
+    );
+    let waits = "Question 1: answered with a message, waiting for the session to take it.";
+    until(&out, waits).await;
+    fake.mem.agent(
+        &run,
+        "direct",
+        EventType::TurnProgress,
+        json!({"turn": 1, "answerTaken": {"requestId": q, "action": "continue_with_prompt", "takenAt": "2026-10-15T13:42:02Z"}}),
+    );
+    let took = "Question 1: answered with a message; the session took it.";
+    until(&out, took).await;
+    fake.mem.input_event(
+        &run,
+        "input-received",
+        &q,
+        json!({"action": "continue_with_prompt", "textBytes": 5}),
+    );
+    let closed = "Question 1 closed: answered with a message.";
+    until(&out, closed).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let text = out.text();
+    for line in [waits, took, closed] {
+        assert_eq!(text.matches(line).count(), 1, "{line:?}:\n{text}");
+    }
+    finish(&fake, &run, h).await;
+}
+
 #[tokio::test]
 async fn a_dead_session_lists_only_the_commands_that_can_work() {
     let fake = Fake::start().await;

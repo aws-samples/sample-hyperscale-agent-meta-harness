@@ -14,6 +14,7 @@
 //! by [`gotestsum_line`]. When both are in one stream the gotestsum line wins, because it counts subtests and the other lines do not.
 
 use super::command::EXPLAINED_PREFIX;
+use harness_core::refusal::redact;
 use harness_protocol::direct::{
     TestCounts, collection_stop_line, errors_only_summary, is_build_line, is_pytest_summary,
     is_short_summary_border, is_test_line, pytest_error_line,
@@ -21,6 +22,11 @@ use harness_protocol::direct::{
 
 /// The longest line the scanner reads; the rest of a longer line is dropped.
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
+/// How far in front of the kept end of an output the reading for values to hide begins (issue 1339): more than a private key or a long token with
+/// its name takes.
+pub(super) const BEFORE_THE_EDGE: usize = 16 * 1024;
+/// How much of the start of that reading is never kept: more than a token or a private key of 4,096 bits takes.
+pub(super) const AT_THE_START: usize = BEFORE_THE_EDGE / 4;
 
 /// What a scan found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +94,8 @@ pub fn refused_port(line: &str) -> Option<u16> {
 /// The system's words for a full disk (`strerror(ENOSPC)`), looked for without regard to letter case. Node's `ENOSPC: System limit for number of file
 /// watchers reached` is a limit of the kernel and no full disk, so the code name alone does not count.
 const DISK_FULL_PHRASE: &str = "no space left on device";
+/// The same as a report prints them when a hidden value reached over them.
+const DISK_FULL_WORDS: &str = "No space left on device";
 /// Rust's `io::Error` adds the errno to the phrase; it belongs to it.
 const DISK_FULL_ERRNO: &str = " (os error 28)";
 /// The most characters of the line a report keeps.
@@ -95,12 +103,25 @@ pub const MAX_DISK_LINE_CHARS: usize = 100;
 
 /// The line of the output that says the disk is full, cut to what names the cause: the text up to the end of the system's phrase (and the errno that
 /// follows it), without a leading `error: `, and at most [`MAX_DISK_LINE_CHARS`] characters of its end. `None` for any other line. A path or a
-/// message after the phrase is dropped; the line is plain text, without escape codes and control characters.
+/// message after the phrase is dropped; the line is plain text, without escape codes and control characters. A value of a form the report knows
+/// is hidden before the cut (issue 1346): behind it, a part of the value would match no form.
 pub fn out_of_disk_line(line: &str) -> Option<String> {
+    let whole = full_disk_line(line)?;
+    disk_excerpt(&redact(&whole))
+}
+
+/// `line` as plain text when it says that the disk is full, whole.
+fn full_disk_line(line: &str) -> Option<String> {
     let clean: String = strip_ansi(line)
         .chars()
         .filter(|c| !c.is_control())
         .collect();
+    let says = clean.to_ascii_lowercase().contains(DISK_FULL_PHRASE);
+    says.then_some(clean)
+}
+
+/// The part of [`out_of_disk_line`] that is kept of `clean`, a line whose values are hidden.
+fn disk_excerpt(clean: &str) -> Option<String> {
     let text = clean.trim();
     // ASCII lower-casing keeps every byte offset, so the position found in the folded copy is the position in `text`.
     let lower = text.to_ascii_lowercase();
@@ -345,7 +366,7 @@ fn without_time(line: &str) -> &str {
 }
 
 /// The first `max` bytes of `s` at a character boundary, and whether anything was cut.
-fn first_bytes(s: &str, max: usize) -> (String, bool) {
+pub(super) fn first_bytes(s: &str, max: usize) -> (String, bool) {
     if s.len() <= max {
         return (s.to_string(), false);
     }
@@ -418,11 +439,13 @@ pub struct OutputScan {
     maven: Sums,
     container_runtime_missing: bool,
     missing_program: Option<String>,
+    /// The first line that says the disk is full, whole: it is cut when its values are hidden ([`OutputScan::finish_hiding`]).
     out_of_disk: Option<String>,
     pytest_not_found: Option<String>,
     refused_ports: Vec<u16>,
+    /// The lines about the container runtime, whole for the same reason.
     runtime_lines: Vec<String>,
-    /// The bytes of `runtime_lines`, one more for each line's newline.
+    /// The bytes of `runtime_lines` once each is cut, one more for each line's newline.
     runtime_bytes: usize,
     /// Lines after a runtime line that may still be its cause: an exception head. Counts down; a stack frame does not count.
     runtime_follow: u8,
@@ -476,12 +499,18 @@ impl OutputScan {
         self.build_seen && !self.test_seen
     }
 
+    /// A line read so far says that the disk is full ([`out_of_disk_line`], issue 1346).
+    pub fn names_full_disk(&self) -> bool {
+        self.out_of_disk.is_some()
+    }
+
     /// Reads the next bytes of the stream.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.total = self.total.saturating_add(bytes.len());
         self.tail.extend_from_slice(bytes);
-        if self.tail.len() > self.cap * 2 {
-            let excess = self.tail.len() - self.cap;
+        let keep = self.cap + BEFORE_THE_EDGE;
+        if self.tail.len() > keep * 2 {
+            let excess = self.tail.len() - keep;
             self.tail.drain(..excess);
         }
         for &b in bytes {
@@ -510,8 +539,8 @@ impl OutputScan {
         self.on_line(own, trimmed);
     }
 
-    /// Keeps the line when it concerns the container runtime ([`runtime_line`]) or is the exception head right under one, cut to
-    /// [`RUNTIME_LINE_BYTES`], once, while the lines fit in [`RUNTIME_LOG_BYTES`]. The earliest lines are kept: they are nearest the cause.
+    /// Keeps the line when it concerns the container runtime ([`runtime_line`]) or is the exception head right under one, once, while the lines,
+    /// each cut to [`RUNTIME_LINE_BYTES`], fit in [`RUNTIME_LOG_BYTES`]. The earliest lines are kept: they are nearest the cause.
     fn runtime_scan(&mut self, line: &str) {
         if is_stack_frame(line) {
             return;
@@ -534,7 +563,7 @@ impl OutputScan {
         if self
             .runtime_lines
             .iter()
-            .any(|kept| without_time(kept) == key)
+            .any(|kept| without_time(&first_bytes(kept, RUNTIME_LINE_BYTES).0) == key)
         {
             return;
         }
@@ -542,7 +571,7 @@ impl OutputScan {
             return;
         }
         self.runtime_bytes += cut.len() + 1;
-        self.runtime_lines.push(cut);
+        self.runtime_lines.push(line.to_string());
     }
 
     fn on_line(&mut self, raw: &str, line: &str) {
@@ -559,7 +588,7 @@ impl OutputScan {
             self.missing_program = missing_program_in(line);
         }
         if self.out_of_disk.is_none() {
-            self.out_of_disk = out_of_disk_line(line);
+            self.out_of_disk = full_disk_line(line);
         }
         if self.pytest_not_found.is_none() {
             self.pytest_not_found = pytest_not_found(line);
@@ -765,8 +794,13 @@ impl OutputScan {
         out
     }
 
-    /// The tail and the counts, for the command that produced the stream.
+    /// The tail and the counts, for the command that produced the stream. The tail holds no value of a form the report knows ([`redact`]).
     pub fn finish(self, command: &str) -> Scanned {
+        self.finish_hiding(command, &[])
+    }
+
+    /// [`OutputScan::finish`] with each of `secrets` hidden too: the values of the report's own servers, which have no form to know them by.
+    pub fn finish_hiding(self, command: &str, secrets: &[String]) -> Scanned {
         let mut scan = self;
         // A last line with no newline after it.
         scan.end_line();
@@ -785,32 +819,47 @@ impl OutputScan {
                 .iter()
                 .find_map(|n| found.iter().find(|(f, _)| f == n).copied())
         };
-        let start = scan.tail.len().saturating_sub(scan.cap);
-        let mut bytes = &scan.tail[start..];
-        // Do not start in the middle of a character.
-        while let Some((&b, rest)) = bytes.split_first() {
-            if b & 0b1100_0000 == 0b1000_0000 {
-                bytes = rest;
-            } else {
-                break;
-            }
-        }
-        let text = strip_ansi(&String::from_utf8_lossy(bytes));
+        // What the report hides is hidden before the cut (issue 1339): behind it, a part of a value, or a value whose name was cut off, would match
+        // no form. So the reading begins [`BEFORE_THE_EDGE`] bytes in front of the end that is kept.
+        let start = scan.tail.len().saturating_sub(scan.cap + BEFORE_THE_EDGE);
+        let text = strip_ansi(&String::from_utf8_lossy(&scan.tail[start..]));
         let clean: String = text
             .chars()
             .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
             .collect();
+        let hide = |text: &str| {
+            let known = |text: String, secret: &String| text.replace(secret.as_str(), "***");
+            redact(&secrets.iter().fold(text.to_string(), known))
+        };
+        let clean = hide(&clean);
+        // The first bytes that were read can be a part of a value themselves, and where much was hidden the kept end reaches back to them: they never
+        // stay. A value longer than [`AT_THE_START`] that lies there is the one case this does not cover.
+        let whole = scan.total <= scan.tail.len() - start;
+        let clean = if whole {
+            clean
+        } else {
+            last_bytes(&clean, clean.len().saturating_sub(AT_THE_START)).0
+        };
         let (tail, cut) = last_bytes(&clean, scan.cap);
+        // The lines the reasons and the runtime block quote are hidden whole too, and cut then (issue 1346).
+        let out_of_disk = scan
+            .out_of_disk
+            .map(|line| disk_excerpt(&hide(&line)).unwrap_or_else(|| DISK_FULL_WORDS.to_string()));
+        let runtime_lines = scan
+            .runtime_lines
+            .iter()
+            .map(|line| first_bytes(&hide(line), RUNTIME_LINE_BYTES).0)
+            .collect();
         Scanned {
             tail,
             truncated: scan.total > scan.cap || cut,
             counts,
             container_runtime_missing: scan.container_runtime_missing,
             missing_program: scan.missing_program,
-            out_of_disk: scan.out_of_disk,
+            out_of_disk,
             pytest_not_found: scan.pytest_not_found,
             refused_ports: scan.refused_ports,
-            runtime_lines: scan.runtime_lines,
+            runtime_lines,
         }
     }
 }

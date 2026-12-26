@@ -333,6 +333,26 @@ async fn r43_a_hold_that_cannot_start_blocks_the_next_run_and_keeps_the_start() 
     assert!(reason.contains(&next[0].run_id), "{reason}");
 }
 
+/// Issue 1515: nothing looks at that next run again, so its block is tried a second time: at the move to `blocked` and at its last event.
+#[tokio::test]
+async fn i1515_the_block_of_a_next_run_that_nothing_holds_is_tried_twice() {
+    for call in ["set_run_status", "put_event"] {
+        let mem = series(FIRST, None);
+        let down = || RunSessionError::Unavailable("throttled".into());
+        mem.fail("start_hold", down());
+        mem.fail(call, down());
+        look(&mem, RUN, 1).await.unwrap();
+        let next = others(&mem);
+        assert_eq!(next[0].status, GoalStatus::Blocked, "{call}");
+        let mut ends = mem.envelopes();
+        ends.retain(|e| {
+            e.run_id == next[0].run_id
+                && e.event_type == harness_protocol::envelope::EventType::RunCompleted
+        });
+        assert_eq!(ends.len(), 1, "{call}: its last events");
+    }
+}
+
 #[tokio::test]
 async fn r43_a_run_without_a_schedule_writes_no_next_run() {
     set_clock(u64::try_from(at_s(FIRST)).unwrap() * 1_000);

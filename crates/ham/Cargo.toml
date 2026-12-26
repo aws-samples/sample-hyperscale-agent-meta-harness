@@ -36,6 +36,9 @@ hyper-rustls.workspace = true
 hyper-util.workspace = true
 ratatui.workspace = true
 ratatui-textarea.workspace = true
+# The terminal of the app: `src/tui/turn.rs` writes to it without blocking and gives up a copy that it does not take. The workspace pins the
+# package, and the lock held it for the tests, so Cargo.lock does not change.
+rustix = { workspace = true, features = ["termios"] }
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -63,8 +66,8 @@ proptest.workspace = true
 # `tests/b584_backends.rs`). It adds no package to the lock.
 tokio = { workspace = true, features = ["test-util"] }
 # `tests/support/reachable.rs` (issues 1295 and 1322): a socket bound before it listens, to ask its port with a connect first. A workspace
-# package, so it adds no package to the lock.
-rustix = { workspace = true, features = ["net"] }
+# package, so it adds no package to the lock. `pty`: `tests/i1509_frame_writers.rs` runs the app on a pseudo-terminal it opens.
+rustix = { workspace = true, features = ["net", "pty"] }
 
 [[test]]
 name = "i972_draw_allocations"

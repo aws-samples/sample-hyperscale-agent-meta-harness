@@ -53,9 +53,9 @@ pub const CAUSE_END_REQUESTED: &str = "end-requested";
 /// (its start was refused, the files could not be restored, or it was lost before it began). It is not counted as a lost session.
 pub const CAUSE_RESTORE_FAILED: &str = "restore-failed";
 /// `then`: the service starts a new session.
-pub const THEN_RESTART: &str = "restart";
+pub const THEN_RESTART: &str = harness_protocol::direct_input::THEN_RESTART;
 /// `then`: the run ends; the service delivers the last saved copy when there is one.
-pub const THEN_END: &str = "end";
+pub const THEN_END: &str = harness_protocol::direct_input::THEN_END;
 /// `endReason` (review of issue 1402): the run ends after this lost session because it has no time left for another session.
 pub const END_TIME: &str = "time";
 /// `endReason` (review of issue 1402): the run ends after this lost session because it reached the most sessions a run may use
@@ -454,7 +454,10 @@ impl SessionLost {
                 "The start of session {n} did not run ({cause}); session {m} starts in {pause_s} s."
             );
         }
-        let head = if let Some(head) = self.head_of_the_read() {
+        let head = if let Some(cause) = self.start_failure.as_deref() {
+            // The start never ran, and no other one follows.
+            format!("The start of session {n} did not run ({cause}).")
+        } else if let Some(head) = self.head_of_the_read() {
             head
         } else if self.cause == CAUSE_NO_HEARTBEAT {
             match self.last_heartbeat_at.as_deref() {
@@ -693,6 +696,9 @@ impl SessionLost {
         } else {
             then
         };
+        if let Some(cause) = self.start_failure.as_deref() {
+            return format!("{LOST_LABEL}session {n}: its start did not run ({cause}); {then}");
+        }
         // A session whose worker gave notice of its end is dated by that notice.
         if self.cause == CAUSE_END_REQUESTED
             && let Some(t) = self.ended_at.as_deref()
@@ -720,6 +726,18 @@ impl SessionLost {
     fn pause(&self) -> Option<(u32, u32, &str)> {
         let m = self.restart()?;
         Some((m, self.pause_s?, self.start_failure.as_deref()?))
+    }
+
+    /// Issue 1375: this loss when the session it announced does not start: the run ends, because the user's cancel is recorded
+    /// (`cancelled_at`) or because the service started none.
+    pub(crate) fn none_followed(&self, cancelled_at: Option<&str>) -> Self {
+        Self {
+            then: THEN_END.to_string(),
+            next_session: None,
+            from: None,
+            cancelled_at: cancelled_at.map(str::to_string),
+            ..self.clone()
+        }
     }
 
     /// The number of the session the service starts, when it starts one.

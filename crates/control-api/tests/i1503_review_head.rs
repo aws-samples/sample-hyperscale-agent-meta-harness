@@ -256,6 +256,14 @@ async fn i1503_a_commit_the_runs_branch_does_not_hold_is_refused_with_the_commit
     for words in [MERGE, DELIVERED, OTHER, REPO, &branch] {
         assert!(m.contains(words), "{words}: {m}");
     }
+    // An earlier commit of the branch is refused too, so the words name its newest commit and not what the branch holds.
+    assert!(
+        m.starts_with(&format!(
+            "the newest commit of {branch} in {REPO} is {OTHER}, not commit {MERGE};"
+        )),
+        "{m}"
+    );
+    assert!(!m.contains("holds"), "{m}");
     nothing_started(&w);
 }
 

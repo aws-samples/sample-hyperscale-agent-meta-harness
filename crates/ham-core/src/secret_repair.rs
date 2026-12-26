@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// The `kind` of the payload of the `run.waiting` event that announces the repair attempt (run-session's `repair::KIND`).
-pub const KIND: &str = "secret-repair";
+pub const KIND: &str = harness_protocol::direct_input::SECRET_REPAIR_KIND;
 
 /// What the service told about the repair attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]

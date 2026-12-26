@@ -245,8 +245,10 @@ async fn send_to<S: Store, B: Blobs, E: Execution>(
     sealed_words((resp, more), run_id, deps).await
 }
 
-/// Issue 1507: a refusal `run-sealed` of a run that ends keeps its words, except while its last session makes only the test report: the
-/// words then say so. The service's own events tell it ([`ham_core::session_end::events_say_test_report`]), read only for such a refusal; a
+/// Issue 1507: a refusal `run-sealed` of a run that ends keeps its words, except while its last session makes only the test report, or while
+/// a session works whose start could not reach the message ledger: the words then say so, and whether the run was closed before that start or
+/// after it (issue 1510), which the ledger's own time tells. The service's own events tell the rest
+/// ([`ham_core::session_end::events_say_test_report`], [`ham_core::session_end::missed_the_ledger_at`]), read only for such a refusal; a
 /// read that fails is one log line and leaves the words as they are.
 async fn sealed_words<S: Store, B: Blobs, E: Execution>(
     (mut resp, mut logs): Reply,
@@ -267,7 +269,20 @@ async fn sealed_words<S: Store, B: Blobs, E: Execution>(
             let words = ham_core::session_end::TEST_REPORT_WORDS;
             resp = error(sealed.status(), sealed.code(), words).0;
         }
-        Ok(_) => {}
+        Ok(events) => {
+            // The start of the running session could not reach the ledger: the run goes on, and its next session takes messages again.
+            if let Some(missed) = ham_core::session_end::missed_the_ledger_at(&events) {
+                let closed = match deps.store.message_closed_at(run_id).await {
+                    Ok(at) => at,
+                    Err(e) => {
+                        logs.push(format!("close of run {run_id}: {e}"));
+                        None
+                    }
+                };
+                let words = ham_core::session_end::closed_words(&missed, closed.as_deref());
+                resp = error(sealed.status(), sealed.code(), words).0;
+            }
+        }
         Err(e) => logs.push(format!("session check of run {run_id}: {e}")),
     }
     (resp, logs)
@@ -558,7 +573,7 @@ async fn question_then_admit<S: Store, B: Blobs, E: Execution>(
     // While a question waits, the text is its answer; a message would sit behind the question for the whole window.
     let mut logs = Vec::new();
     match input::active_tail(&deps.store, run_id).await {
-        Ok((Some(q), _)) => {
+        Ok((input::Asked { open: Some(q), .. }, _)) => {
             return error(
                 409,
                 codes::QUESTION_OPEN,
@@ -568,7 +583,22 @@ async fn question_then_admit<S: Store, B: Blobs, E: Execution>(
                 ),
             );
         }
-        Ok((None, _)) => {}
+        // Issue 1375: an accepted `finish` ends the run, taken or not, so no turn follows to take a message. The words are the client's.
+        Ok((
+            input::Asked {
+                answered: Some(a), ..
+            },
+            _,
+        )) if a.action == input::word(harness_protocol::direct::InstructAction::Finish) => {
+            let sealed = Refusal::RunSealed(None);
+            let last = ham_core::input::brief_phrase(&a);
+            return error(
+                sealed.status(),
+                sealed.code(),
+                &format!("the run takes no further turn: its last question was {last}"),
+            );
+        }
+        Ok(_) => {}
         Err(e) => logs.push(format!("question check of run {run_id}: {e}")),
     }
     let (resp, mut more) = switch_then_admit(run_id, caller, body, deps, engine).await;

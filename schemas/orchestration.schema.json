@@ -1,5 +1,74 @@
 {
   "$defs": {
+    "AnswerAcceptedPayload": {
+      "description": "Protocol 1.93.0 (issue 1375): the payload of the harness's `run.waiting` event of kind [`ANSWER_ACCEPTED_KIND`]: the service accepted an\nanswer. It never carries the answer's text.",
+      "properties": {
+        "acceptedAt": {
+          "description": "When the service accepted it (RFC 3339 UTC).",
+          "type": "string"
+        },
+        "action": {
+          "description": "The wire word of an [`InstructAction`]: which kind of answer it is.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "[`ANSWER_ACCEPTED_KIND`].",
+          "type": "string"
+        },
+        "requestId": {
+          "description": "The question the answer is for: the event id of its `needs-input` event.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "requestId",
+        "action",
+        "acceptedAt"
+      ],
+      "type": "object"
+    },
+    "AnswerTaken": {
+      "description": "The answer a worker took. It never carries the answer's text.",
+      "properties": {
+        "action": {
+          "description": "The wire word of an [`InstructAction`]: which kind of answer it is.",
+          "type": "string"
+        },
+        "requestId": {
+          "description": "The question the answer is for, by the id the question is stored under.",
+          "type": "string"
+        },
+        "takenAt": {
+          "description": "When the worker took it (RFC 3339 UTC, the worker's clock).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "action",
+        "takenAt"
+      ],
+      "type": "object"
+    },
+    "AnswerTakenPayload": {
+      "description": "Protocol 1.93.0 (issue 1375): the payload of the `turn.progress` event the worker writes once for each answer it takes from the queue. It\nsays that the session has the answer, not what the session does with it (`input-received` and `input-ignored` say that).",
+      "properties": {
+        "answerTaken": {
+          "$ref": "#/$defs/AnswerTaken"
+        },
+        "turn": {
+          "default": 1,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "answerTaken"
+      ],
+      "type": "object"
+    },
     "CapabilityAgent": {
       "description": "The engine, as ACP's `initialize` names it.",
       "properties": {
@@ -700,6 +769,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The `orchestration.schema.json` contract document.",
   "properties": {
+    "answer_accepted": {
+      "$ref": "#/$defs/AnswerAcceptedPayload",
+      "description": "`run.waiting` of kind `answer-accepted` (1.93.0, issue 1375): written by control-api when it accepts an answer to a question."
+    },
+    "answer_taken": {
+      "$ref": "#/$defs/AnswerTakenPayload",
+      "description": "`turn.progress` with `answerTaken` (1.93.0, issue 1375): written by agentd when it takes an answer from the queue, an agent-authority event."
+    },
     "decision_records": {
       "$ref": "#/$defs/DecisionRecordsPayload",
       "description": "`decision.records` (1.83.0, issue 1262): written by agentd, an agent-authority event."
@@ -739,7 +816,9 @@
     "run_aborted",
     "session_started",
     "session_capabilities",
-    "decision_records"
+    "decision_records",
+    "answer_accepted",
+    "answer_taken"
   ],
   "title": "OrchestrationContract",
   "type": "object"

@@ -2,7 +2,7 @@
 //! The claim is made under the cap of one attempt, and the end can come under another: a deploy may remove the
 //! cap while the run works, and a retry may choose the microVM after an attempt on Instances claimed a slot and failed before the Agent item
 //! was written. A release that depends on the cap, or on the Agent item recording Instances, leaves the run's id in the stage's set for good;
-//! the set counts it against every later cap. The release is one idempotent DELETE of the run's own id, so `end_session` makes it for every run.
+//! the set counts it against every later cap. The release is one idempotent DELETE of the run's own id, so `end_closed_session` makes it for every run.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]

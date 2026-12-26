@@ -14,8 +14,10 @@
 
 use crate::envelope::{Authority, Envelope, EventType, Payload};
 use crate::goal::GoalStatus;
+use crate::image_rows::OLDER_WORKER_CODE;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 // ---- constants ------------------------------
 
@@ -38,6 +40,14 @@ pub const PROGRESS_CHECK_WAIT: &str = "check-wait";
 /// `messageId`, `roundId`, `headSha`, `outcome`, `hold` and `taken` (one of [`CHECK_TAKEN_WORDS`]); `no-result` names the hold alone. Never a
 /// log reference.
 pub const PROGRESS_CHECK_RESULT: &str = "check-result";
+/// Protocol 1.93.0 (issue 1375): the `kind` of the payload of the harness's `run.waiting` event that says the service accepted an answer to a
+/// question ([`AnswerAcceptedPayload`]). control-api writes it in the write that queues the answer's control, so the two are one fact. A client
+/// that predates the kind shows nothing for it.
+pub const ANSWER_ACCEPTED_KIND: &str = "answer-accepted";
+/// Protocol 1.93.0 (issue 1375): the member of a `turn.progress` event of the direct agent that says the worker took an answer from the queue
+/// ([`AnswerTakenPayload`]). The event has no `kind`, as the event of a saved copy has none: a client that predates it ignores such an event and
+/// would show one of an unknown kind as raw text.
+pub const ANSWER_TAKEN_MEMBER: &str = "answerTaken";
 /// The words of `taken` in a [`PROGRESS_CHECK_RESULT`] event: a pass for the head of the hold (`released`), a fail for it (`returned-to-work`),
 /// a pass for another head or outside a hold (`stale`), a fail for another head or outside a hold (`feedback`), and a hold that ended with
 /// no result for its head (`no-result`).
@@ -442,6 +452,11 @@ pub struct NeedsInputPayload {
     /// RFC 3339 UTC, agentd's clock; null for a notice.
     #[serde(default)]
     pub expires_at: Option<String>,
+    /// Protocol 1.93.0 (issue 1375): `true` on a blocking question: the worker that asks it writes an event when it takes an answer
+    /// ([`ANSWER_TAKEN_MEMBER`]), so an answer without one was not taken. Absent on a notice and on a question of an earlier worker, whose
+    /// silence says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reports_taken: Option<bool>,
 }
 
 fn default_turn() -> u32 {
@@ -471,7 +486,7 @@ pub fn tail_bytes(s: &str, max: usize) -> &str {
 
 impl NeedsInputPayload {
     /// The payload with every member cut to its stated limit (see the `MAX_NEEDS_INPUT_*` constants). Never changes `kind`, `requestId`,
-    /// `n`, `reason`, `blocking`, `options`, `canContinue`, `waitS` or `expiresAt`.
+    /// `n`, `reason`, `blocking`, `options`, `canContinue`, `waitS`, `expiresAt` or `reportsTaken`.
     pub fn clamp(mut self) -> Self {
         self.text = head_chars_owned(&self.text, MAX_NEEDS_INPUT_TEXT_CHARS);
         self.title = head_chars_owned(&self.title, MAX_NEEDS_INPUT_TITLE_CHARS);
@@ -504,7 +519,7 @@ impl NeedsInputPayload {
     /// ([`NEEDS_INPUT_PAYLOAD_BUDGET`] for an event), in this order: `lastMessage` (halved by bytes at a character boundary, keeping its
     /// tail, then dropped), `files` (halved, then dropped; `filesTotal` stays), `evidence.lastError`, `question`, `title` to 80
     /// characters, and last the model names (the ids stay). `kind`, `text`, `requestId`, `n`, `reason`, `blocking`, `options`,
-    /// `canContinue`, `waitS`, `expiresAt` and the model ids are never dropped or changed.
+    /// `canContinue`, `waitS`, `expiresAt`, `reportsTaken` and the model ids are never dropped or changed.
     pub fn bounded(self, budget: usize) -> Self {
         let mut p = self.clamp();
         // 1. lastMessage
@@ -548,6 +563,43 @@ impl NeedsInputPayload {
     pub fn to_value(&self) -> serde_json::Value {
         serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
     }
+}
+
+/// Protocol 1.93.0 (issue 1375): the payload of the harness's `run.waiting` event of kind [`ANSWER_ACCEPTED_KIND`]: the service accepted an
+/// answer. It never carries the answer's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerAcceptedPayload {
+    /// [`ANSWER_ACCEPTED_KIND`].
+    pub kind: String,
+    /// The question the answer is for: the event id of its `needs-input` event.
+    pub request_id: String,
+    /// The wire word of an [`InstructAction`]: which kind of answer it is.
+    pub action: String,
+    /// When the service accepted it (RFC 3339 UTC).
+    pub accepted_at: String,
+}
+
+/// Protocol 1.93.0 (issue 1375): the payload of the `turn.progress` event the worker writes once for each answer it takes from the queue. It
+/// says that the session has the answer, not what the session does with it (`input-received` and `input-ignored` say that).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerTakenPayload {
+    #[serde(default = "default_turn")]
+    pub turn: u32,
+    pub answer_taken: AnswerTaken,
+}
+
+/// The answer a worker took. It never carries the answer's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerTaken {
+    /// The question the answer is for, by the id the question is stored under.
+    pub request_id: String,
+    /// The wire word of an [`InstructAction`]: which kind of answer it is.
+    pub action: String,
+    /// When the worker took it (RFC 3339 UTC, the worker's clock).
+    pub taken_at: String,
 }
 
 /// `input-received`: the machine took the answer.
@@ -691,6 +743,63 @@ pub struct OpenRequest {
     pub payload: NeedsInputPayload,
 }
 
+/// Where an accepted answer is (issue 1375). [`fold_input`] is the one place that decides it; every reader shows what it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnswerState {
+    /// Accepted; no session has taken it yet.
+    Waiting,
+    /// A session took it from the queue.
+    Taken,
+    /// Accepted, for a question of a worker that does not report the taking: whether a session took it is not known.
+    Answered,
+    /// The question closed without it, or the run ended, and no session took it.
+    NotTaken,
+}
+
+impl AnswerState {
+    /// Every state, in declaration order.
+    pub const ALL: [AnswerState; 4] = [Self::Waiting, Self::Taken, Self::Answered, Self::NotTaken];
+
+    /// The wire word.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Taken => "taken",
+            Self::Answered => "answered",
+            Self::NotTaken => "not-taken",
+        }
+    }
+
+    /// The state for a wire word.
+    pub fn from_wire(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.as_str() == word)
+    }
+}
+
+/// The answer to a question, as the event log tells it. Never its text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldAnswer {
+    /// The wire word of an [`InstructAction`].
+    pub action: String,
+    /// When the service accepted it; when the session took it, for a log without the service's word.
+    pub at: String,
+    pub state: AnswerState,
+    /// Why the session that took it did not use it (`input-ignored`'s `why`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<String>,
+}
+
+/// A question that has an answer and that nothing has closed yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredRequest {
+    pub request_id: String,
+    pub payload: NeedsInputPayload,
+    pub answer: FoldAnswer,
+}
+
 /// A question that is over.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -698,19 +807,36 @@ pub struct ClosedRequest {
     pub request_id: String,
     pub n: u32,
     pub reason: String,
-    /// `answered:<action>`, `expired`, `cancelled`, `deadline`, `finish`, `superseded`, `recovered`, `ended` or `session-lost`
-    /// ([`CLOSED_SESSION_LOST`]).
+    /// `answered:<action>`, `expired`, `cancelled`, `deadline`, `finish`, `superseded`, `recovered`, `ended`, `session-lost`
+    /// ([`CLOSED_SESSION_LOST`]) or `session-ended` ([`CLOSED_SESSION_ENDED`]).
     pub how: String,
     /// The `ts` of the event that closed it.
     pub ts: String,
+    /// Issue 1375, for `session-lost` and `session-ended` while the run is not over: [`THEN_RESTART`] when a session follows that can ask again, [`THEN_END`] when
+    /// none does ([`SessionWord`]). `None` for a question that a later session followed while the run delivers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<String>,
+    /// Issue 1375: the answer it had, when the log holds one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<FoldAnswer>,
+}
+
+impl ClosedRequest {
+    /// The session used the answer: that is how the question closed.
+    pub fn used_its_answer(&self) -> bool {
+        self.how == "finish" || self.how.starts_with("answered:")
+    }
 }
 
 /// What the event log says about the correction path of a run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InputFold {
-    /// A blocking question or a non-blocking notice that nothing has closed.
+    /// A blocking question or a non-blocking notice that nothing has answered or closed.
     pub open: Option<OpenRequest>,
+    /// Issue 1375: the question that has an answer and is not closed: it waits for nobody's answer any more. Never set beside `open`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered: Option<AnsweredRequest>,
     /// The last [`MAX_FOLD_CLOSED`] closed requests, oldest first.
     pub closed: Vec<ClosedRequest>,
     /// 1 plus the `new-session` events (never below the highest `session` a payload names).
@@ -723,10 +849,27 @@ impl Default for InputFold {
     fn default() -> Self {
         Self {
             open: None,
+            answered: None,
             closed: Vec::new(),
             sessions: 1,
             last_session: None,
         }
+    }
+}
+
+impl InputFold {
+    /// The answer to the question `request_id`, when the fold holds one.
+    pub fn answer_to(&self, request_id: &str) -> Option<&FoldAnswer> {
+        self.answered
+            .iter()
+            .find(|a| a.request_id == request_id)
+            .map(|a| &a.answer)
+            .or_else(|| {
+                self.closed
+                    .iter()
+                    .find(|c| c.request_id == request_id)
+                    .and_then(|c| c.answer.as_ref())
+            })
     }
 }
 
@@ -741,6 +884,174 @@ pub const SESSION_LOST_KIND: &str = "session-lost";
 pub const CANCEL_RECORDED_KIND: &str = "cancel-recorded";
 /// The `how` of a request that was open when its session was lost: no engine knows the request any more.
 pub const CLOSED_SESSION_LOST: &str = "session-lost";
+/// The `how` of a request that was open when the service said that its session ended, or that the run ends, and that the session did not
+/// close itself in the log (issue 1375): nobody can answer it any more.
+pub const CLOSED_SESSION_ENDED: &str = SESSION_ENDED_KIND;
+
+/// The `kind` of the payload of the harness's `run.waiting` event that tells a session end that is no loss (issue 1368).
+pub const SESSION_ENDED_KIND: &str = "session-ended";
+/// The `kind` of the payload of the harness's `run.waiting` event that announces the one repair attempt of a run.
+pub const SECRET_REPAIR_KIND: &str = "secret-repair";
+/// `then` of the service's word on a session: another session follows.
+pub const THEN_RESTART: &str = "restart";
+/// `then` of the service's word on a session: the run ends.
+pub const THEN_END: &str = "end";
+/// `reason` of a [`SESSION_ENDED_KIND`] word: the engine ended the run itself.
+pub const ENDED_BY_ENGINE: &str = "engine-stop";
+/// `reason` of a [`SESSION_ENDED_KIND`] word: the session made the test report, or a part of it that another one goes on with (issue 1339).
+pub const ENDED_BY_REPORT: &str = "test-report";
+
+/// What follows the session that the service's newest word is about (issue 1375).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follows {
+    /// A session that goes on with the work.
+    Session,
+    /// Nothing: the run ends by itself.
+    End,
+    /// A session that makes only the test report (issue 1339): the engine ended the run, and no turn follows.
+    Report,
+}
+
+/// The service's newest word on the sessions of a run (issue 1375): the one rule, for the fold and for control-api, by which a run is known to
+/// have no session that could take an answer. The words are compared by their session numbers, so the order of two ids changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionWord {
+    session: u32,
+    follows: Option<Follows>,
+    /// The newest session that a word or a start names.
+    newest: u32,
+    /// The run delivers what it has ([`delivers`]). Only the one repair session can still follow: its word, or a later start, takes this back.
+    delivering: bool,
+    /// The user's cancel is recorded: no further session starts.
+    cancelled: bool,
+    /// The service said that the run ends and saved no copy of its work, so it delivers nothing.
+    pub delivers_nothing: bool,
+}
+
+impl SessionWord {
+    /// The newest word among `events`.
+    pub fn of<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> Self {
+        let mut word = Self::default();
+        for e in events {
+            word.note(e);
+        }
+        word
+    }
+
+    /// What follows session `at`, the one the run is at; `None` when the service has said nothing about it.
+    pub fn after(&self, at: u32) -> Option<Follows> {
+        if self.delivering {
+            return Some(Follows::End);
+        }
+        let follows = self
+            .follows
+            .filter(|f| self.session >= at || *f == Follows::Report)?;
+        // No session starts once the user's cancel is recorded, a report session no more than any other.
+        Some(if self.cancelled {
+            Follows::End
+        } else {
+            follows
+        })
+    }
+
+    /// [`Self::after`] the newest session the words and the starts name: `None` while that session works.
+    pub fn now(&self) -> Option<Follows> {
+        self.after(self.newest)
+    }
+
+    /// The run delivers what it has, so no session of it is at work.
+    pub fn delivering(&self) -> bool {
+        self.delivering
+    }
+
+    /// Whether a session can start after session `at`: the service has not said that the run ends, and no cancel of the user is recorded.
+    pub fn may_follow(&self, at: u32) -> bool {
+        !self.cancelled && self.after(at) != Some(Follows::End)
+    }
+
+    /// Whether a session can still ask again. Without a word on what follows one may, unless the user's cancel is recorded.
+    fn asks_again(&self) -> bool {
+        !self.cancelled && !self.delivering && matches!(self.follows, None | Some(Follows::Session))
+    }
+
+    fn note(&mut self, e: &Envelope) {
+        let Some(v) = inline_value(e) else {
+            return;
+        };
+        if delivers(e) {
+            self.delivering = true;
+            return;
+        }
+        let session = v
+            .get("session")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok());
+        if session_started(e) {
+            if let Some(n) = session.filter(|n| *n > self.newest) {
+                self.newest = n;
+                self.delivering = false;
+            }
+            // The start of a session takes back that the run ends, and never that only the report follows.
+            if session.is_some_and(|n| n > self.session) && self.follows != Some(Follows::Report) {
+                self.follows = Some(Follows::Session);
+            }
+            return;
+        }
+        let Some(kind) = session_word_kind(e) else {
+            return;
+        };
+        if kind == CANCEL_RECORDED_KIND {
+            self.cancelled = true;
+            return;
+        }
+        let session = match session {
+            // The word on the repair names the session that follows; what it says is about the one before.
+            Some(n) if kind == SECRET_REPAIR_KIND => n.saturating_sub(1),
+            Some(n) => n,
+            None => self.session,
+        };
+        if session < self.session {
+            return;
+        }
+        self.newest = self.newest.max(session);
+        self.delivering &= kind != SECRET_REPAIR_KIND;
+        let str_of = |k: &str| v.get(k).and_then(serde_json::Value::as_str);
+        let ends = str_of("then") == Some(THEN_END);
+        self.follows = Some(match kind {
+            SECRET_REPAIR_KIND => Follows::Session,
+            // The session the word names was not started, for the run's older worker.
+            OLDER_WORKER_CODE => Follows::End,
+            _ if ends => Follows::End,
+            SESSION_ENDED_KIND
+                if matches!(str_of("reason"), Some(ENDED_BY_ENGINE | ENDED_BY_REPORT)) =>
+            {
+                Follows::Report
+            }
+            // A report session is followed by another one or by none, whether it was lost or handed the rest of the report on (issue 1339).
+            _ if self.follows == Some(Follows::Report) => Follows::Report,
+            _ => Follows::Session,
+        });
+        self.session = session;
+        self.delivers_nothing = ends && str_of("delivers") == Some("nothing");
+    }
+}
+
+/// The kind of a `run.waiting` event of the harness that says what follows a session.
+fn session_word_kind(e: &Envelope) -> Option<&str> {
+    if e.event_type != EventType::RunWaiting || e.authority != Authority::Harness {
+        return None;
+    }
+    progress_kind(e).filter(|k| {
+        [
+            SESSION_LOST_KIND,
+            SESSION_ENDED_KIND,
+            SECRET_REPAIR_KIND,
+            OLDER_WORKER_CODE,
+            CANCEL_RECORDED_KIND,
+        ]
+        .contains(k)
+    })
+}
 
 /// The agent id the fold reads (the one agent of a direct run).
 const FOLD_AGENT: &str = crate::direct::DIRECT_AGENT_ID;
@@ -770,11 +1081,19 @@ fn ends_the_run(e: &Envelope) -> bool {
     }
 }
 
-/// The service's word that a session was lost: a `run.waiting` event of the harness whose payload kind is [`SESSION_LOST_KIND`].
-fn session_lost(e: &Envelope) -> bool {
-    e.event_type == EventType::RunWaiting
+/// The service's word that the run delivers what it has (`goal.status` of the harness for the run, `active` and `delivering`; issue 1375).
+/// run-session writes it with the delivery plan, which it makes only when no session follows, so it says that the run ends also where no word
+/// on a session does: the start of the session after a lost one was refused.
+fn delivers(e: &Envelope) -> bool {
+    let is = |k: &str, want: &str| {
+        let v = inline_value(e).and_then(|v| v.get(k));
+        v.and_then(serde_json::Value::as_str) == Some(want)
+    };
+    e.event_type == EventType::GoalStatus
         && e.authority == Authority::Harness
-        && progress_kind(e) == Some(SESSION_LOST_KIND)
+        && e.task_id.is_none()
+        && is("status", "active")
+        && is("phase", "delivering")
 }
 
 /// The start of a session of the `direct` agent (`turn.started`): every session's worker writes one before anything else.
@@ -786,6 +1105,110 @@ fn session_started(e: &Envelope) -> bool {
 
 fn decode<T: serde::de::DeserializeOwned>(e: &Envelope) -> Option<T> {
     serde_json::from_value(inline_value(e)?.clone()).ok()
+}
+
+/// The service's word that it accepted an answer (issue 1375).
+fn answer_accepted(e: &Envelope) -> bool {
+    e.event_type == EventType::RunWaiting
+        && e.authority == Authority::Harness
+        && progress_kind(e) == Some(ANSWER_ACCEPTED_KIND)
+}
+
+/// The direct agent's word that it took an answer from the queue (issue 1375).
+fn answer_taken(e: &Envelope) -> bool {
+    e.event_type == EventType::TurnProgress
+        && e.agent_id.as_deref() == Some(FOLD_AGENT)
+        && inline_value(e).is_some_and(|v| v.get(ANSWER_TAKEN_MEMBER).is_some())
+}
+
+/// What the log says about the answers of a run, by request id (issue 1375). It is collected before the questions are walked: the service's
+/// events and the worker's take their ids from two clocks, so the word of an accepted answer can sort before its question.
+#[derive(Default)]
+struct Answers {
+    /// `(action, time)` of the first word of the service, and of the first word of the worker.
+    accepted: BTreeMap<String, (String, String)>,
+    taken: BTreeMap<String, (String, String)>,
+    /// The questions a session acknowledged with `input-received`.
+    received: BTreeSet<String>,
+    ignored: BTreeMap<String, String>,
+    /// The questions of a worker that reports the taking.
+    reports: BTreeSet<String>,
+    run_over: bool,
+}
+
+impl Answers {
+    fn collect(events: &[&Envelope]) -> Self {
+        let mut a = Self::default();
+        for e in events {
+            if ends_the_run(e) {
+                a.run_over = true;
+            } else if answer_accepted(e) {
+                if let Some(p) = decode::<AnswerAcceptedPayload>(e) {
+                    a.accepted
+                        .entry(p.request_id)
+                        .or_insert((p.action, p.accepted_at));
+                }
+            } else if answer_taken(e) {
+                if let Some(AnswerTakenPayload {
+                    answer_taken: t, ..
+                }) = decode(e)
+                {
+                    a.taken
+                        .entry(t.request_id)
+                        .or_insert((t.action, t.taken_at));
+                }
+            } else {
+                match progress_kind(e) {
+                    Some(PROGRESS_NEEDS_INPUT) => {
+                        if let Some(p) = decode::<NeedsInputPayload>(e)
+                            && p.reports_taken == Some(true)
+                        {
+                            a.reports.insert(p.request_id);
+                        }
+                    }
+                    Some(PROGRESS_INPUT_RECEIVED) => {
+                        if let Some(p) = decode::<InputReceivedPayload>(e) {
+                            a.received.insert(p.request_id);
+                        }
+                    }
+                    Some(PROGRESS_INPUT_IGNORED) => {
+                        if let Some(p) = decode::<InputIgnoredPayload>(e) {
+                            a.ignored.entry(p.request_id).or_insert(p.why);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        a
+    }
+
+    /// The answer to `id` and its state. A question no word names has none, as in a log of an earlier service and worker.
+    fn of(&self, id: &str) -> Option<FoldAnswer> {
+        let taken = self.taken.get(id);
+        let (action, at) = self.accepted.get(id).or(taken)?;
+        let reports = self.reports.contains(id);
+        let acknowledged = self.received.contains(id) || self.ignored.contains_key(id);
+        let state = if taken.is_some() || (reports && acknowledged) {
+            AnswerState::Taken
+        } else if !reports {
+            AnswerState::Answered
+        } else if self.run_over {
+            AnswerState::NotTaken
+        } else {
+            AnswerState::Waiting
+        };
+        Some(FoldAnswer {
+            action: action.clone(),
+            at: at.clone(),
+            state,
+            ignored: self
+                .ignored
+                .get(id)
+                .filter(|_| !self.received.contains(id))
+                .cloned(),
+        })
+    }
 }
 
 /// Folds the events of a run into the correction path's state.
@@ -805,6 +1228,15 @@ fn decode<T: serde::de::DeserializeOwned>(e: &Envelope) -> Option<T> {
 ///   asked or a later one) and the start of a later session (`turn.started` of the agent with a greater `session` than the one in
 ///   progress when the request was opened) close an open request as [`CLOSED_SESSION_LOST`]: the session that asked is gone, and no
 ///   engine knows the request id any more. A reader of every shard holds the first, a reader of the agent's own events the second.
+/// - Issue 1375: the service's word that the session that asked, or a later one, ended (kind [`SESSION_ENDED_KIND`]) and that no session asks
+///   again, and its word that the run delivers, close an open request as [`CLOSED_SESSION_ENDED`]. After a hand-over (issue 1368) a request
+///   without an answer stays open until the next session starts, whose start then closes it as [`CLOSED_SESSION_ENDED`]: nothing was lost. The session's own
+///   close is truer: it takes the place of that one when it is read later.
+/// - Issue 1375: the service's word that it accepted an answer (`run.waiting` of the harness, kind [`ANSWER_ACCEPTED_KIND`]) and the worker's
+///   that it took one ([`ANSWER_TAKEN_MEMBER`]) give the question its answer: a question with one is not open, it stands in
+///   [`InputFold::answered`] until something closes it, and a closed one keeps it. The [`AnswerState`] is decided here and nowhere else.
+/// - A question of a lost or ended session says what follows ([`ClosedRequest::then`]) by the service's newest word on the run's sessions
+///   ([`SessionWord`]), until the run is over. Once the run delivers, only a question of its last session says that the run ends.
 ///
 /// An event that does not decode is skipped.
 pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFold {
@@ -812,7 +1244,10 @@ pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFo
         .into_iter()
         .filter(|e| {
             ends_the_run(e)
-                || session_lost(e)
+                || delivers(e)
+                || answer_accepted(e)
+                || answer_taken(e)
+                || session_word_kind(e).is_some()
                 || session_started(e)
                 || (e.event_type == EventType::TurnProgress
                     && e.agent_id.as_deref() == Some(FOLD_AGENT)
@@ -831,6 +1266,8 @@ pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFo
     evs.sort_by(|a, b| a.event_id.cmp(&b.event_id));
     evs.dedup_by(|a, b| a.event_id == b.event_id);
 
+    let answers = Answers::collect(&evs);
+    let word = SessionWord::of(evs.iter().copied());
     let mut fold = InputFold::default();
     let mut seen: Vec<String> = Vec::new();
     let mut new_sessions: u32 = 0;
@@ -839,6 +1276,12 @@ pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFo
     // that asked the open request.
     let mut worker_session: u32 = 1;
     let mut asked_by: u32 = 1;
+    // Issue 1375: the session that asked handed over to the next one.
+    let mut handed_over = false;
+    // Issue 1375: the session that asked each question, and the newest session that worked, by its start or by the word on its end.
+    let mut askers: BTreeMap<String, u32> = BTreeMap::new();
+    let mut last_worked: u32 = 1;
+    let mut names_sessions = false;
 
     fn close(fold: &mut InputFold, how: String, ts: &str) {
         if let Some(open) = fold.open.take() {
@@ -848,6 +1291,8 @@ pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFo
                 reason: open.payload.reason,
                 how,
                 ts: ts.to_string(),
+                then: None,
+                answer: None,
             });
             if fold.closed.len() > MAX_FOLD_CLOSED {
                 fold.closed.remove(0);
@@ -855,9 +1300,24 @@ pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFo
         }
     }
 
+    // The session's own word on how its request closed, read after the service's word that the session ended.
+    fn close_again(fold: &mut InputFold, request_id: &str, how: String, ts: &str) {
+        let mut closed = fold.closed.iter_mut();
+        if let Some(c) =
+            closed.find(|c| c.request_id == request_id && c.how == CLOSED_SESSION_ENDED)
+        {
+            c.how = how;
+            c.ts = ts.to_string();
+        }
+    }
+
     for e in evs {
         if ends_the_run(e) {
             close(&mut fold, "ended".into(), &e.ts);
+            continue;
+        }
+        if delivers(e) {
+            close(&mut fold, CLOSED_SESSION_ENDED.into(), &e.ts);
             continue;
         }
         // The session that asked the open request is gone. The service says which session it lost; a later session says its
@@ -868,17 +1328,60 @@ pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFo
             .and_then(serde_json::Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .filter(|n| *n > 0);
-        if session_lost(e) {
-            if named.is_none_or(|lost| lost >= asked_by) {
-                close(&mut fold, CLOSED_SESSION_LOST.into(), &e.ts);
+        let word_on_it = named.is_none_or(|over| over >= asked_by);
+        let over = matches!(
+            session_word_kind(e),
+            Some(SESSION_LOST_KIND | SESSION_ENDED_KIND)
+        );
+        // A word on a start that never ran names a session too: one that worked sent a heartbeat or has a time of its end.
+        let ran = || {
+            inline_value(e)
+                .is_some_and(|v| v.get("lastHeartbeatAt").is_some() || v.get("endedAt").is_some())
+        };
+        if session_started(e) || (over && ran()) {
+            last_worked = last_worked.max(named.unwrap_or(1));
+        }
+        // A worker of an earlier release names no session at its start: the word on the end of its session does.
+        names_sessions |= session_started(e) && named.is_some();
+        if over
+            && word_on_it
+            && !names_sessions
+            && !handed_over
+            && let (Some(open), Some(n)) = (&fold.open, named)
+        {
+            askers.insert(open.request_id.clone(), n);
+        }
+        match session_word_kind(e) {
+            Some(SESSION_LOST_KIND) if word_on_it => {
+                // The session that asked handed over: the lost one is a session after it.
+                let how = if handed_over && named.is_some_and(|lost| lost > asked_by) {
+                    CLOSED_SESSION_ENDED
+                } else {
+                    CLOSED_SESSION_LOST
+                };
+                close(&mut fold, how.into(), &e.ts);
             }
-            continue;
+            Some(SESSION_ENDED_KIND) if word_on_it => {
+                handed_over = SessionWord::of([e]).now() == Some(Follows::Session);
+                // The next session closes it, when one can still start. An answer waits for the session that asked and for no other one.
+                let open = fold.open.as_ref();
+                let answered = open.is_some_and(|o| answers.of(&o.request_id).is_some());
+                if answered || !handed_over || !word.asks_again() {
+                    close(&mut fold, CLOSED_SESSION_ENDED.into(), &e.ts);
+                }
+            }
+            _ => {}
         }
         if session_started(e) {
             if let Some(n) = named.filter(|n| *n > worker_session) {
                 worker_session = n;
                 if n > asked_by {
-                    close(&mut fold, CLOSED_SESSION_LOST.into(), &e.ts);
+                    let how = if handed_over {
+                        CLOSED_SESSION_ENDED
+                    } else {
+                        CLOSED_SESSION_LOST
+                    };
+                    close(&mut fold, how.into(), &e.ts);
                 }
             }
             continue;
@@ -894,6 +1397,8 @@ pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFo
                 close(&mut fold, "superseded".into(), &e.ts);
                 seen.push(p.request_id.clone());
                 asked_by = worker_session;
+                askers.insert(p.request_id.clone(), asked_by);
+                handed_over = false;
                 fold.open = Some(OpenRequest {
                     request_id: p.request_id.clone(),
                     opened_ts: e.ts.clone(),
@@ -905,8 +1410,14 @@ pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFo
                     continue;
                 };
                 let open_id = fold.open.as_ref().map(|o| o.request_id.as_str());
-                if open_id == Some(p.request_id.as_str()) && p.action != InstructAction::Finish {
-                    close(&mut fold, format!("answered:{}", p.action.as_str()), &e.ts);
+                if p.action == InstructAction::Finish {
+                    continue;
+                }
+                let how = format!("answered:{}", p.action.as_str());
+                if open_id == Some(p.request_id.as_str()) {
+                    close(&mut fold, how, &e.ts);
+                } else {
+                    close_again(&mut fold, &p.request_id, how, &e.ts);
                 }
             }
             Some(PROGRESS_INPUT_CLOSED) => {
@@ -916,6 +1427,8 @@ pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFo
                 let open_id = fold.open.as_ref().map(|o| o.request_id.as_str());
                 if open_id == Some(p.request_id.as_str()) {
                     close(&mut fold, p.how, &e.ts);
+                } else {
+                    close_again(&mut fold, &p.request_id, p.how, &e.ts);
                 }
             }
             Some(PROGRESS_NEW_SESSION) => {
@@ -930,5 +1443,47 @@ pub fn fold_input<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> InputFo
         }
     }
     fold.sessions = (1 + new_sessions).max(named_session);
+    for c in &mut fold.closed {
+        c.answer = answers.of(&c.request_id);
+        // A closed question waits for nothing: its answer was used, which a session that took it did, or no session took it.
+        let used = c.used_its_answer();
+        if let Some(a) = c.answer.as_mut() {
+            a.state = match a.state {
+                AnswerState::Waiting | AnswerState::NotTaken if used => AnswerState::Taken,
+                AnswerState::Waiting => AnswerState::NotTaken,
+                known => known,
+            };
+        }
+        if [CLOSED_SESSION_LOST, CLOSED_SESSION_ENDED].contains(&c.how.as_str())
+            && !answers.run_over
+        {
+            // While the run delivers, that it ends is the word of its last session: a question that a later session followed has none, as
+            // after the run.
+            let followed = askers
+                .get(&c.request_id)
+                .is_some_and(|asker| last_worked > *asker);
+            c.then = if word.asks_again() {
+                Some(THEN_RESTART.to_string())
+            } else if word.delivering() && followed {
+                None
+            } else {
+                Some(THEN_END.to_string())
+            };
+        }
+    }
+    // A notice asks nothing, so nothing answers it.
+    if let Some(answer) = fold
+        .open
+        .as_ref()
+        .filter(|o| o.payload.blocking)
+        .and_then(|o| answers.of(&o.request_id))
+        && let Some(open) = fold.open.take()
+    {
+        fold.answered = Some(AnsweredRequest {
+            request_id: open.request_id,
+            payload: open.payload,
+            answer,
+        });
+    }
     fold
 }

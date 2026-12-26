@@ -711,7 +711,7 @@ fn long_turn(label: &str, work_ms: u64) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sixth_interrupt_is_not_made_the_message_goes_out_after_the_turn_and_the_user_is_told() {
-    // Five interrupts per run. The task ends, a first message starts the allowance (item 13) and each of five `now`
+    // Five interrupts per session of a run. The task ends, a first message starts the allowance (item 13) and each of five `now`
     // messages cuts the turn before it. The sixth finds the cap spent: no sixth `session/cancel`, the message waits for the turn to end,
     // and the user is told why (the words of the decision record, as for a cancel the engine ignores).
     let w = World::start(&directive(r#"{"work_ms": 1200}"#), &[], quick(), &pid_dir()).await;

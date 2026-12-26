@@ -27,7 +27,7 @@ use crate::render::{model_name, model_text};
 use crate::sanitize::{display_line, sanitize_line};
 use harness_protocol::api::v1::EventsPage;
 use harness_protocol::direct::{DIRECT_AGENT_ID, DirectOutcome};
-use harness_protocol::direct_input::PROGRESS_NEW_SESSION;
+use harness_protocol::direct_input::{Follows, PROGRESS_NEW_SESSION, SessionWord};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, validate};
 use harness_protocol::goal::{GoalPhase, GoalStatus};
 use serde::de::DeserializeOwned;
@@ -425,6 +425,8 @@ pub struct RunView {
     /// Issue 1368: each session of the run, in session order, at most the newest [`crate::session_end::MAX_KEPT`]: its number and start
     /// from its worker's `turn.started`, its end from the service's `run.waiting` of kind `session-ended` or `session-lost`.
     pub session_list: Vec<crate::session_end::SessionRow>,
+    /// Issue 1507: the running session whose start could not reach the message ledger (`session_end::MESSAGES_CLOSED_KIND`).
+    pub messages_closed: Option<u32>,
     /// The time of the newest event of the run that was read (RFC 3339 UTC, as the event wrote it).
     pub heard_at: Option<String>,
     /// The seconds between two events the session in progress promised at its start (`beatS` of `turn.started`); `None` for a
@@ -459,6 +461,9 @@ pub struct RunView {
     /// [`RunView::copy_notices`]. `None` without one, after the notice of a request whose copy could not be saved, once the service
     /// called the session lost and once a later session started.
     pub end_work_saved: Option<Notice>,
+    /// Issue 1375: the service's newest word on the run's sessions, by the rule control-api refuses by. [`RunView::makes_test_report`],
+    /// [`RunView::run_ends`], [`RunView::between_sessions`] and [`RunView::not_opened`] read it.
+    pub session_word: SessionWord,
     /// The user's cancel as the service recorded it (its `run.waiting` event of kind `cancel-recorded`; the first one of the
     /// run). It stays on the view; [`RunView::cancel_recorded`] answers it while the run goes on.
     pub cancel: Option<crate::cancel_note::CancelNote>,
@@ -699,7 +704,7 @@ impl RunView {
         if self.has_ended() {
             return None;
         }
-        let lost = self.lost.last()?;
+        let lost = self.lost_as_it_went(self.lost.last()?);
         let Some(next) = lost.restart() else {
             return Some(lost.sentence());
         };
@@ -724,12 +729,21 @@ impl RunView {
     /// Issue 1507: the run's newest closed question when its close ended the run ([`crate::input::close_ends_the_run`]): no turn follows.
     /// A question that closed at the time limit ends its session, and not the run when another session follows. While the service has not
     /// told how the newest session ended (its end sequence takes minutes), that is not known here, and the service answers the message.
+    /// Issue 1375: a `finish` the service accepted ends the run too, taken or not, until its session is lost; a question of a lost session
+    /// ended the run when no session follows.
     pub fn close_that_ended_the_run(&self) -> Option<&crate::input::InputOutcome> {
         let last = self.input.history.last()?;
+        if last.then.as_deref() == Some(crate::lost_session::THEN_END) {
+            return Some(last);
+        }
         if !crate::input::close_ends_the_run(&last.how) {
             return None;
         }
+        if self.repair_follows(last) || self.session_follows_lost_finish(last) {
+            return None;
+        }
         let goes_on = last.how == "deadline"
+            && !self.run_ends()
             && self
                 .session_list
                 .last()
@@ -737,10 +751,159 @@ impl RunView {
         (!goes_on).then_some(last)
     }
 
+    /// Issue 1375: the session took the `finish` and was lost before the run ended: the session that follows works and takes messages.
+    fn session_follows_lost_finish(&self, last: &crate::input::InputOutcome) -> bool {
+        use harness_protocol::common::parse_utc_unix;
+        last.how == "finish"
+            && self.cancel.is_none()
+            && !self.makes_test_report()
+            && !self.run_ends()
+            && self.lost.last().is_some_and(|l| {
+                l.restart().is_some() && parse_utc_unix(&l.decided_at) >= parse_utc_unix(&last.ts)
+            })
+    }
+
+    /// Issue 1375: the question closed before the one repair session of the run, which takes messages like any session.
+    fn repair_follows(&self, last: &crate::input::InputOutcome) -> bool {
+        use harness_protocol::common::parse_utc_unix;
+        let Some(repair) = self.secret_repair.as_ref().filter(|r| !r.not_started) else {
+            return false;
+        };
+        // The end of the session before the repair; without it the service answers the message.
+        self.session_list
+            .iter()
+            .rev()
+            .find(|r| r.session < repair.session)
+            .and_then(|r| parse_utc_unix(r.ended_at.as_deref()?))
+            .is_none_or(|end| parse_utc_unix(&last.ts).is_some_and(|closed| closed <= end))
+    }
+
+    /// Issue 1375: why the run takes no message any more, in words that follow its name: the one refusal of `ham say --next` and of the
+    /// message box ([`Self::close_that_ended_the_run`]).
+    pub fn no_further_turn(&self) -> Option<String> {
+        self.close_that_ended_the_run().map(|last| {
+            format!(
+                "takes no further turn: its last question was {}",
+                last.phrase
+            )
+        })
+    }
+
+    /// Issue 1507: the run goes on with a session that makes only its test report ([`crate::session_end::events_say_test_report`]).
+    pub fn makes_test_report(&self) -> bool {
+        self.session_word.after(u32::MAX) == Some(Follows::Report) && !self.has_ended()
+    }
+
+    /// Issue 1375: the service said that the run ends and it has not ended yet: no session of it takes a message or an answer.
+    pub fn run_ends(&self) -> bool {
+        self.session_word.now() == Some(Follows::End) && !self.has_ended()
+    }
+
+    /// Issue 1375: the session is over and the service starts another one that goes on with the work: what waits, waits for that one.
+    /// A worker that names no session cannot be told from the one before it once it works.
+    pub fn between_sessions(&self) -> bool {
+        self.session_word.now() == Some(Follows::Session)
+            && !self.has_ended()
+            && (self.session_now.is_some() || !self.session_open)
+    }
+
+    /// Issue 1507: the start of the running session could not open the run to messages, and a next session, which opens it, can still start.
+    pub fn not_opened(&self) -> bool {
+        self.messages_closed
+            .is_some_and(|n| self.session_word.may_follow(n))
+    }
+
+    /// Issue 1375: the service announced session `next` after session `session` at `decided_at`, that session wrote no start and no word names
+    /// it, and it does not start any more: the run has ended, the service said that it ends, or the user's cancel is recorded.
+    fn never_started(&self, session: u32, next: u32, decided_at: &str) -> bool {
+        use harness_protocol::common::parse_utc_unix;
+        let started = match (self.session_now, self.session_started_unix) {
+            (Some(s), _) => s >= next,
+            (None, Some(at)) => parse_utc_unix(decided_at).is_none_or(|decided| at >= decided),
+            (None, None) => false,
+        };
+        // A cancel that found that session at work: it has not written its start yet.
+        let starting = !self.session_word.delivering()
+            && self.cancel.as_ref().is_some_and(|c| {
+                c.session_live && !c.delivering && c.session.is_some_and(|s| s >= next)
+            });
+        !started
+            && (self.has_ended() || !starting)
+            && self.session_list.iter().all(|r| r.session < next)
+            && (self.has_ended() || !self.session_word.may_follow(session))
+    }
+
+    /// Issue 1375: the service said that the run delivers what it has, and the run did not end without a delivery. Before that word nothing says
+    /// whether there is a copy to deliver.
+    fn delivers_its_copy(&self) -> bool {
+        self.session_word.delivering()
+            && self.aborted.is_none()
+            && !matches!(self.status, Some(GoalStatus::Blocked | GoalStatus::Cleared))
+    }
+
+    /// A lost session as it went: [`crate::lost_session::SessionLost::none_followed`] when the session it announced does not start.
+    pub fn lost_as_it_went(
+        &self,
+        lost: &crate::lost_session::SessionLost,
+    ) -> crate::lost_session::SessionLost {
+        // A cancel that came while the run delivered already is not why no session started.
+        let cancel = self.cancel.as_ref().filter(|c| !c.delivering);
+        let cancel = cancel.map(|c| c.requested_at.as_str());
+        match lost.restart() {
+            Some(next) if self.never_started(lost.session, next, &lost.decided_at) => {
+                lost.none_followed(cancel)
+            }
+            _ => lost.clone(),
+        }
+    }
+
+    /// [`Self::lost`] for a reader outside the crate: each as it went ([`Self::lost_as_it_went`]). One whose announced session does not start
+    /// says what the run delivers once the service said that it delivers: a saved copy or the files read back
+    /// ([`crate::lost_session::DELIVERS_COPY`] stands for both), because the lost session left no final files and no session followed it.
+    pub fn lost_list_as_it_went(&self) -> Vec<crate::lost_session::SessionLost> {
+        let told = |lost: &crate::lost_session::SessionLost| {
+            let mut l = self.lost_as_it_went(lost);
+            if lost.restart().is_some() && l.restart().is_none() && self.delivers_its_copy() {
+                l.delivers = Some(crate::lost_session::DELIVERS_COPY.to_string());
+            }
+            l
+        };
+        self.lost.iter().map(told).collect()
+    }
+
+    /// [`Self::lost_as_it_went`] for a session that handed over.
+    pub fn ended_as_it_went(
+        &self,
+        ended: &crate::session_end::SessionEnded,
+    ) -> crate::session_end::SessionEnded {
+        match ended.restart() {
+            Some(next) if self.never_started(ended.session, next, &ended.decided_at) => {
+                ended.none_followed()
+            }
+            _ => ended.clone(),
+        }
+    }
+
+    /// [`Self::session_list`] for a reader outside the crate: a row names no next session that never started ([`Self::lost_as_it_went`]).
+    pub fn session_list_as_it_went(&self) -> Vec<crate::session_end::SessionRow> {
+        let mut list = self.session_list.clone();
+        for row in &mut list {
+            let ended_at = row.ended_at.as_deref().unwrap_or_default();
+            if let Some(next) = row.next_session
+                && self.never_started(row.session, next, ended_at)
+            {
+                row.then = Some(crate::lost_session::THEN_END.to_string());
+                row.next_session = None;
+                row.from = None;
+            }
+        }
+        list
+    }
+
     /// The number of the session the service starts in place of the newest lost one, while that session has not written its
     /// start. `None` when it has, when the service starts none, and for a run that lost no session.
     fn awaiting_session(&self) -> Option<u32> {
-        let lost = self.lost.last()?;
+        let lost = self.lost_as_it_went(self.lost.last()?);
         let next = lost.restart()?;
         let decided = harness_protocol::common::parse_utc_unix(&lost.decided_at)?;
         let started = match (self.session_now, self.session_started_unix) {
@@ -791,8 +954,8 @@ impl RunView {
 
     /// The note of a run whose session said that it was asked to end ([`RunView::end_asked`]): when, what is true about the
     /// copies of the work (the last saved copy is from before that request, [`crate::saved_copy::before_end_request`], or a copy was
-    /// stored after it, [`crate::saved_copy::after_end_request`]), and whose question an open question is
-    /// ([`crate::input::asked_by_ending_session`], which promises a new session only where the service starts one). `None` for every
+    /// stored after it, [`crate::saved_copy::after_end_request`]), and whose question an open or answered question is
+    /// ([`crate::input::question_of_ending_session`], which promises a new session only where the service starts one). `None` for every
     /// other run and for a run that has ended.
     pub fn end_request_note(&self) -> Option<String> {
         if self.has_ended() {
@@ -823,12 +986,12 @@ impl RunView {
             note.push(' ');
             note.push_str(crate::saved_copy::READS_STORAGE_BACK);
         }
-        if self.input.waiting().is_some() {
+        // Issue 1375: also while the question has an answer the session has not used.
+        if let Some(whose) =
+            crate::input::question_of_ending_session(&self.input, self.cancel.is_some())
+        {
             note.push(' ');
-            note.push_str(&crate::input::asked_by_ending_session(
-                self.lost_in_a_row,
-                self.cancel.is_some(),
-            ));
+            note.push_str(&whose);
         }
         Some(note)
     }
@@ -923,6 +1086,8 @@ impl RunView {
             || self.phase == Some(GoalPhase::Delivering)
             || !self.session_open
             || self.input.waiting().is_some()
+            // A session writes no beat from its question until the question closes (issue 1375: also while the question has an answer).
+            || self.input.answered().is_some()
         {
             return None;
         }
@@ -1263,6 +1428,7 @@ impl RunState {
             engine_started_unix: None,
             lost: Vec::new(),
             session_list: Vec::new(),
+            messages_closed: None,
             heard_at: None,
             beat_s: None,
             reads_back: false,
@@ -1277,6 +1443,7 @@ impl RunState {
             cancel: None,
             secret_repair: None,
             delivery_problem: None,
+            session_word: SessionWord::default(),
         };
         let mut tools = ToolTracker::default();
         for e in self.events.values() {
@@ -1292,6 +1459,7 @@ impl RunState {
             .harness_prompts
             .saturating_add(built.sessions.saturating_sub(1));
         v.restarted = built.restarted;
+        v.session_word = SessionWord::of(self.events.values());
         v.goal_brake = crate::goal_card::from_events(self.events.values()).map(|mut card| {
             // Issue 1423: the card's next step follows the status the run ended in.
             card.run_status = v.status;
@@ -1637,12 +1805,16 @@ fn fold(v: &mut RunView, e: &Envelope, tools: &mut ToolTracker) {
                 v.lost_in_a_row = lost.lost_in_a_row;
                 // Issue 1368: the lost session's end in the list of sessions.
                 crate::session_end::note_lost(&mut v.session_list, &lost);
+                v.messages_closed = v.messages_closed.filter(|n| lost.session < *n);
                 v.lost.push(lost);
                 let excess = v.lost.len().saturating_sub(crate::lost_session::MAX_KEPT);
                 v.lost.drain(..excess);
             } else if let Some(ended) = crate::session_end::SessionEnded::parse(e) {
                 // Issue 1368: the service's word that a session ended without being lost. It changes no status and no label.
                 crate::session_end::note_ended(&mut v.session_list, &ended);
+                v.messages_closed = v.messages_closed.filter(|n| ended.session < *n);
+            } else if let Some(n) = crate::session_end::messages_closed_of(e) {
+                v.messages_closed = Some(n);
             } else if let Some(note) = crate::cancel_note::CancelNote::parse(e)
                 && v.cancel.is_none()
             {

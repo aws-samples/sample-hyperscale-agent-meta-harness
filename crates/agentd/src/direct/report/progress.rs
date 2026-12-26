@@ -59,6 +59,22 @@ impl Progress {
         ));
     }
 
+    /// The run's notices about little room before the first command (issue 1346), each a `notify` event with the reason `disk_low`.
+    pub fn little_room(&self, notices: &[String]) {
+        for detail in notices {
+            self.rec.record_urgent(
+                EventType::TurnProgress,
+                serde_json::json!({
+                    "turn": crate::direct::DIRECT_TURN,
+                    "kind": "notify",
+                    "reason": "disk_low",
+                    "outageMinutes": null,
+                    "detail": detail,
+                }),
+            );
+        }
+    }
+
     /// Command `step` of `of` starts with `limit` to run in; returns the whole seconds the command records as its limit.
     pub fn running(&self, step: usize, of: usize, command: &str, limit: Duration) -> u32 {
         let secs = limit_seconds(limit);
@@ -83,6 +99,15 @@ impl Progress {
         self.ended_cancelled(status, None, saved);
     }
 
+    /// The commands of this session are over and the report goes on in the next session of the run (issue 1339): `finished` of the `of`
+    /// commands have a result so far.
+    pub fn goes_on(&self, status: TestReportStatus, finished: usize, of: usize, saved: &Saved) {
+        self.post(&ReportProgress::ended(
+            status,
+            &goes_on_text(finished, of, saved),
+        ));
+    }
+
     /// [`Progress::ended`] for a report the user's cancel may have stopped (issue 1494): `stopped` says where, and then a report stored whole
     /// says that the cancel stopped it ([`ended_text_cancelled`]).
     pub fn ended_cancelled(
@@ -93,6 +118,20 @@ impl Progress {
     ) {
         let (status, text) = ended_text_cancelled(status, stopped, saved);
         self.post(&ReportProgress::ended(status, &text));
+    }
+}
+
+/// The text of [`Progress::goes_on`]; it fits the 160 characters of the client's notice line with every fixed reason of `store.rs`.
+pub fn goes_on_text(finished: usize, of: usize, saved: &Saved) -> String {
+    match saved {
+        Saved::Not { why } => {
+            format!(
+                "The test report so far could not be saved ({why}), so its results are not kept."
+            )
+        }
+        _ => format!(
+            "The test report goes on in the next session of this run: {finished} of {of} commands have a result so far."
+        ),
     }
 }
 
@@ -143,6 +182,28 @@ fn whole_text(status: TestReportStatus) -> &'static str {
         TestReportStatus::NoCommand => "No test command was found, so the report ran none.",
         TestReportStatus::NotRun | TestReportStatus::Off => {
             "The clean-checkout test report could not be made."
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::direct::report::store;
+
+    /// The words of a report that goes on fit the client's notice line with the longest numbers a report can have and the longest reason.
+    #[test]
+    fn i1339c_the_words_of_a_report_that_goes_on_fit_the_notice_line() {
+        let not = Saved::Not {
+            why: store::WHY_NOT_WRITTEN,
+        };
+        let short = Saved::WithoutOutputs {
+            pin: harness_protocol::output_pins::OutputPin::for_body(b"x", None),
+            why: store::WHY_OVER_BOUND,
+        };
+        for saved in [not, short] {
+            let text = goes_on_text(63, 64, &saved);
+            assert!(text.chars().count() <= 160, "{text}");
         }
     }
 }

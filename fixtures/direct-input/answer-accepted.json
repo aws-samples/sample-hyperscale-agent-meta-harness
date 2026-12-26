@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "eventId": "01M5A2R9X8B4NCD6Q3H7YT2VKM",
+  "runId": "01M4ZHFBV5SDX7J92E6YRH4QTW",
+  "seq": 0,
+  "ts": "2026-10-15T13:42:40Z",
+  "type": "run.waiting",
+  "authority": "harness",
+  "payload": {
+    "kind": "inline",
+    "value": {
+      "kind": "answer-accepted",
+      "requestId": "01M5A2R7K3C9XJ4D8E6FQ0WT1N",
+      "action": "continue_with_prompt",
+      "acceptedAt": "2026-10-15T13:42:40Z"
+    }
+  }
+}

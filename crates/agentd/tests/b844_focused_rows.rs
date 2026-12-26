@@ -453,7 +453,7 @@ fn b844_a_tree_with_no_command_names_the_logged_command_it_left_out() {
             assert!(why.chars().count() <= MAX_REPORT_REASON_CHARS, "{why}");
             assert!(
                 why.ends_with(
-                    "a` of the lifecycle log names a test file, a test or a filter and was left out"
+                    "a...` of the lifecycle log names a test file, a test or a filter and was left out"
                 ),
                 "{why}"
             );

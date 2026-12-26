@@ -39,48 +39,65 @@ use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
 
 /// The provider is down for a moment: the ladder retries it.
-const DOWN: &str = r#"{"message": "Internal error: Service unavailable", "data": {"errorName": "ServiceUnavailableException", "isRetryable": true, "statusCode": 503}}"#;
+pub(crate) const DOWN: &str = r#"{"message": "Internal error: Service unavailable", "data": {"errorName": "ServiceUnavailableException", "isRetryable": true, "statusCode": 503}}"#;
 /// The provider refuses the model: no try on this route can work.
-const REFUSED: &str = r#"{"message": "Internal error: You don't have access to the model with the specified model ID.", "data": {"errorName": "AccessDeniedException", "isRetryable": false, "statusCode": 403}}"#;
+pub(crate) const REFUSED: &str = r#"{"message": "Internal error: You don't have access to the model with the specified model ID.", "data": {"errorName": "AccessDeniedException", "isRetryable": false, "statusCode": 403}}"#;
 
 /// The task: it works long enough for a message to be claimed and its cancel written, hears no cancel, and ends in `error`. `more` are
 /// further members of the script.
-fn failing(error: &str, more: &str) -> String {
+pub(crate) fn failing(error: &str, more: &str) -> String {
     directive(&format!(
         r#"{{"work_ms": 3000, "ignore_cancel": true, "error": {error}{more}}}"#
     ))
 }
 
-struct Setup {
+pub(crate) struct Setup {
     prompt: String,
-    retries: u32,
-    pause: Duration,
-    window: Option<u32>,
-    failover: Vec<DirectModelSpec>,
+    pub(crate) retries: u32,
+    pub(crate) pause: Duration,
+    pub(crate) window: Option<u32>,
+    pub(crate) failover: Vec<DirectModelSpec>,
+    /// The first wait with every route down.
+    pub(crate) failover_wait: Duration,
     engine: &'static str,
     disk_low_mb: Option<u64>,
+    /// How long a prompt without a script works, in milliseconds; `None` is the engine's own default.
+    work_ms: Option<&'static str>,
 }
 
 impl Setup {
-    fn new(prompt: String) -> Self {
+    pub(crate) fn new(prompt: String) -> Self {
         Self {
             prompt,
             retries: 3,
             pause: Duration::from_millis(10),
             window: None,
             failover: Vec::new(),
+            failover_wait: Duration::from_millis(100),
             engine: Opts::default().engine,
             disk_low_mb: None,
+            work_ms: None,
         }
     }
 
-    async fn rig(self) -> Rig {
+    pub(crate) fn with_work_ms(mut self, ms: &'static str) -> Self {
+        self.work_ms = Some(ms);
+        self
+    }
+
+    pub(crate) async fn rig(self) -> Rig {
         let (retries, pause, disk_low_mb) = (self.retries, self.pause, self.disk_low_mb);
+        let failover_wait = self.failover_wait;
+        let work: Vec<_> = self
+            .work_ms
+            .map(|ms| ("FAKE_ACP_CLINE_WORK_MS", ms))
+            .into_iter()
+            .collect();
         Rig::with(
             Opts {
                 engine: self.engine,
                 prompt: self.prompt,
-                engine_env: env(&[]),
+                engine_env: env(&work),
                 edit_cfg: Some(Box::new(move |c: &mut Config| {
                     c.direct.provider_retries = retries;
                     c.direct.provider_retry_pause = pause;
@@ -88,7 +105,7 @@ impl Setup {
                     if let Some(mb) = disk_low_mb {
                         c.direct.disk_low_mb = mb;
                     }
-                    c.direct.failover_wait = Duration::from_millis(100);
+                    c.direct.failover_wait = failover_wait;
                     // A try that runs as long as this cap ends an outage: longer than any prompt here.
                     c.direct.failover_wait_cap = Duration::from_secs(60);
                     c.direct.failover_probe = false;
@@ -109,7 +126,7 @@ impl Setup {
 
 /// Hands `text` out as the `now` message `m1` while prompt `no` is open, and waits until the engine has read its cancel. The prompt is
 /// still open then: the engine hears no cancel, and its answer is the provider's error.
-async fn cut(r: &Rig, text: &str, no: usize) {
+pub(crate) async fn cut(r: &Rig, text: &str, no: usize) {
     until(
         "the prompt to be open",
         30,

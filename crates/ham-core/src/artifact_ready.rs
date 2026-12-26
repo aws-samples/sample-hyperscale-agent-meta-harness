@@ -4,7 +4,7 @@
 //! `run.waiting` event of the harness whose payload kind is [`KIND`]: the session whose work is delivered, the head, where it comes from
 //! (`final`, the bundle of the session's end, or `snapshot`, its last saved copy), the key of that bundle under the stage's bucket, and the
 //! bundle's digest and version when agentd's record of the bundle carries them. `run-session` builds the payload with [`ArtifactReady`] and
-//! the client reads it with [`ArtifactReady::parse`]. The kind is a constant of this crate alone (as `session_end::KIND` is): every reader of
+//! the client reads it with [`ArtifactReady::parse`]. The kind is a constant of this crate alone: every reader of
 //! `run.waiting` matches on its payload kind, so a client older than the payload accepts the event and shows nothing for it.
 //!
 //! It is a fact about a stored bundle, never a delivery: it changes no status and no label and shows no link, and the run's own checks can

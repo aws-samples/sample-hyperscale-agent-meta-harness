@@ -237,8 +237,13 @@ fn safe_word(v: Option<&Value>) -> Option<String> {
 }
 
 impl DigestProviderError {
-    /// The provider error of `err` when it is a JSON-RPC error; `None` for every other failure (a closed pipe, a protocol break).
+    /// The provider error of `err` when it is a JSON-RPC error, also one that answered the user's cancel (issue 1512); `None` for every other
+    /// failure (a closed pipe, a protocol break).
     pub fn of(err: &crate::acp::AcpError) -> Option<Self> {
+        let err = match err {
+            crate::acp::AcpError::CancelCameFirst { error: Some(e), .. } => e,
+            e => e,
+        };
         let crate::acp::AcpError::Rpc { code, data, .. } = err else {
             return None;
         };

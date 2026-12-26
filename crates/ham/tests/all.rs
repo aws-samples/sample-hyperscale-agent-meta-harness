@@ -937,8 +937,17 @@ mod i1490d_review_words;
 
 mod i1490d_default_paths;
 
+mod i1375_answer_repeats;
+mod i1375_answer_screen;
+mod i1375_answer_words;
+mod i1375_one_story;
 mod i1503_review_head_start;
 
 mod i1507_say_across_sessions;
 
 mod i1507_box_across_sessions;
+
+mod i1509_frame_writers;
+mod i1512_cancelled_run_readers;
+
+mod i1509_unseen_questions;

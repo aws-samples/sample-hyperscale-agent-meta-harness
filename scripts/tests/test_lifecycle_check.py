@@ -933,6 +933,354 @@ m_i1442_prose_between_spans = i1442_limited("`calc.py` and `tests/`, as git diff
 m_i1442_records_off = i1442_limited(edit=i1442_records_off)
 m_i1442_no_body = i1442_limited(edit=i1442_no_body)
 m_i1442_three_problems = i1442_limited(edit=i1442_three_problems)
+
+
+# Issue 1442, the open part (pack 1.35.0): the same path limit leaves the root AGENTS.md out too. The base may hold the starter the harness commits before a
+# run's first prompt; when the card names the head before that commit as its base, the starter commit is among the run's commits and is still not the run's.
+I1442_AGENTS_NOTE = "note: AGENTS.md left as it is, outside the goal card's path limit: "
+I1442_BOTH_NOTE = "note: AGENTS.md and README.md left as they are, outside the goal card's path limit: "
+I1442_NO_BUILD = "AGENTS.md does not give a build command and a test command"
+I1442_LISTS = " lists only calc.py, tests/ and .ham/ paths."
+I1442_SEED = "harness: DOX starter"
+I1442_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"
+
+
+# The forms of a limit, for the root AGENTS.md: those that leave it out, then those that take it in, list a part of the changes or cannot be read.
+I1442_DIFF = "3. `git diff --name-only abc HEAD"
+I1442_STAT = "3. `git diff --stat abc HEAD"
+# A whole card as a run writes it: a `--stat` limit that points at the scope, checks that read the docs, and words about blockers and turns.
+I1442_CARD = """SPECIFIC: On branch dev the parser is no weaker and asks for no file out of scope.
+MEASURABLE: Satisfied by outcome A or B. A: the report shows every check below passing. B: see TIME-BOUND.
+1. `python3 -m unittest discover -s tests` exits 0, or each failure also fails on the base, named with that run.
+2. `git diff --stat abc1234 HEAD -- schemas infra` prints nothing, and every test of the base passes unchanged.
+3. `make docs` exits 0.
+4. `git diff --stat abc1234 HEAD` lists no CHANGELOG.md or VERSION and only paths ACHIEVABLE allows.
+ACHIEVABLE: Base commit: abc1234. Work in the session's checkout. In scope: .ham/**, src/**, tests/**, docs/**, a/key.pin, b/table.json. Access: this checkout; no test reaches another host. Must not change: every verdict of the base, a check or gate, a path outside the scope.
+RELEVANT: Never weaken a check to finish sooner.
+TIME-BOUND: Estimate: 4 cycles. A blocker is a condition only the maintainers or the platform can clear; a failing check is none. Then print the report with each open check marked Not done and what would clear it.
+VERIFY: Run every check last, after the final edit. For each, print the command, its exit code and its last output line.
+"""
+I1442_LEFT_OUT = (
+    I1442_DIFF + "` lists only kit/ paths.", I1442_DIFF + "` -> kit/a.py", I1442_DIFF + " -- . ':!kit'` prints nothing.", I1442_DIFF + " -- ':(exclude)kit'` prints nothing.",
+    I1442_DIFF + " | grep -v '^kit/'` prints nothing.", I1442_DIFF + " | grep -Ev '^(kit|docs)/' | wc -l` prints 0.", I1442_DIFF + "` lists nothing outside kit/.",
+    I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: Scope is kit/. Must not change: CHANGELOG.md, docs. Nothing else changes.", "* " + I1442_DIFF + "` lists only kit/ and docs/*.md paths.",
+    "3. `git diff --name-only \"$BASE\" HEAD | grep -vE '^kit/'` prints nothing.", I1442_DIFF + "` lists none outside kit/.",
+    I1442_DIFF + "` lists files under src/ only.", I1442_DIFF + "` lists src/a.py and tests/test_a.py only.", I1442_DIFF + " | sort` lists only src/.",
+    "3. `git --no-pager diff --name-only abc1234 HEAD` lists only src/.", I1442_DIFF + " -- . ':^src'` prints nothing.", I1442_DIFF + "` lists only src/ paths.\r\n\r\nThe tests are elsewhere.\r\n",
+    I1442_DIFF + "` lists no CHANGELOG.md or VERSION and only paths ACHIEVABLE allows.\nACHIEVABLE: Work here. In scope: .ham/**, src/**, docs/**, a/b.pin. Must not change: a gate.",
+    I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: Work here. In scope: src/**, tests/**,\n   docs/**. Must not change: a gate.",
+    I1442_DIFF + "` lists only src/ paths.\nACHIEVABLE: Must not change: AGENTS.md, README.md. Nothing else changes.",
+    I1442_DIFF + "` lists only src/ paths.\nACHIEVABLE: Must not change: a gate,\n   AGENTS.md.",
+    # `--stat` with "only" or "none outside" is a limit as `--name-only` is; without them it is none and leaves the other limit alone.
+    I1442_STAT + "` lists only kit/ paths.", I1442_STAT + "` lists none outside kit/ and docs/.", I1442_STAT + " -- . ':!kit'` prints nothing.",
+    I1442_STAT + "` lists no CHANGELOG.md or VERSION and only paths ACHIEVABLE allows.\nACHIEVABLE: In scope: src/**, docs/**. Must not change: a gate.",
+    I1442_DIFF + "` lists only src/ paths.\n4. `git diff --stat abc HEAD` names the files.", I1442_STAT + "` lists only src/ paths.\n4. `git diff --stat abc HEAD -- schemas infra` prints nothing.",
+    # A diff that is no limit of the run leaves the one that is alone.
+    I1442_DIFF + "` lists only src/ paths.\n4. `git diff --name-only` lists only src/b.py.", I1442_DIFF + "` lists only src/ paths.\n4. `git -C ../other diff --name-only abc HEAD` lists only lib/a.py.", I1442_CARD,
+    "3. `git diff --name-only origin/main...HEAD` lists only src/ paths.", "3. `git diff --name-only ${BASE}..HEAD` lists only src/ paths.",
+    I1442_DIFF + "` lists only src/ paths.\n4. `git diff --name-only HEAD` lists only src/.", I1442_DIFF + "` lists only src/ paths.\n4. `git diff --stat HEAD~2 HEAD` shows the changes.",
+    I1442_DIFF + "` lists only src/ paths.\n4. `(cd ../other && git diff --name-only abc HEAD)` lists only lib/.", I1442_DIFF + "` returns only src/ paths.",
+    # Sentences that allow no root file.
+    I1442_DIFF + "` lists only src/ paths.\n4. `make docs` exits 0.\nVERIFY: Run it from the repository root, after the final edit.",
+    I1442_DIFF + "` lists only src/ paths.\nRELEVANT: The root docs do not change. Nothing else may change. No files outside src/ may change.", I1442_DIFF + "` lists only src/ paths.\nRELEVANT: The tests may change too. Fix the root cause.")
+I1442_LEFT_IN = (
+    "", I1442_DIFF + "`", I1442_DIFF + "` lists 2 paths.", I1442_DIFF + " -- schemas infra` prints nothing.", I1442_DIFF + " -- crates ':!crates/ham'` prints nothing.",
+    I1442_DIFF + " | grep '^schemas/'` prints nothing.", I1442_DIFF + "` lists no VERSION.txt.", I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: Ask.",
+    "3. `git diff --name-only HEAD~1 HEAD` lists only tests/.", "3. `git diff --cached --name-only` lists only tests/.", I1442_DIFF + " | grep -v '^A.'` prints nothing.",
+    I1442_DIFF + "` lists only kit/ and whatever else the fix needs.", I1442_DIFF + " kit/` lists only kit/a.py.", I1442_DIFF + " | grep -v kit` prints nothing.",
+    I1442_DIFF + "` lists not only kit/.", I1442_DIFF + "` lists only the files named in kit/scope.txt.", I1442_DIFF + " --diff-filter=A` lists only kit/.",
+    I1442_DIFF + "` lists only **AGENTS.md** and kit/.", I1442_DIFF + " | grep -v '^[^/]*\\.md$'` prints nothing.", I1442_DIFF + "` lists only `**`, kit/ too.",
+    I1442_DIFF + "` lists only paths outside infra/ and schemas/.", I1442_DIFF + "` lists only files not in docs/.",
+    I1442_DIFF + "` lists only files except infra/x.py.", I1442_DIFF + "` lists only allowed paths, excluding infra/.",
+    I1442_DIFF + "` lists no files except infra/ and *.md.", I1442_DIFF + "` lists only src/ and files at the top level.",
+    I1442_DIFF + "` lists only src/ and the DOX tree.", I1442_DIFF + "` lists only src/ and the agent instructions.",
+    I1442_DIFF + "` lists only src/, tests/ and new files.", I1442_DIFF + "` lists only the expected files, such as src/a.py.",
+    I1442_DIFF + "` lists only src/a.py, tests/ and so on.", I1442_DIFF + "` lists only src/ and `AGENTS`.",
+    I1442_DIFF + "` lists only . and src/.", I1442_DIFF + " | grep -v '^kit/'` prints no path under infra/.",
+    I1442_DIFF + " | grep -v '^kit/'` is not empty.", I1442_DIFF + " | grep -v '^kit/'` exits 0.",
+    I1442_DIFF + " -- ':!kit' | wc -l` prints 0 or 1.", I1442_DIFF + "` lists the changed files; only src/a.py may be larger than 300 lines.",
+    I1442_DIFF + "` does not list only src/.", I1442_DIFF + "` -> src/a.py and more",
+    I1442_DIFF + "` -> no docs/", I1442_DIFF + "` lists only src/ paths. Root files may change too.",
+    I1442_DIFF + "` lists only src/ paths.\nSPECIFIC: keep every **/AGENTS.md current.", I1442_DIFF + "` lists only src/, tests/ and *.md.\n4. `git diff --name-only abc1234 HEAD` lists only tests/.",
+    I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: Work anywhere except infra/.", I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: Scope: the parser. Do not touch infra/.",
+    I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: Scope: the whole repository. Must not change: infra/. Tests run with tests/run.sh.", I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: Work in src/. infra/ is out of scope, all root files are in scope.",
+    I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: Out of scope: infra/.", I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: In scope: src/. The docs may change too.",
+    "3. `test -n \"$(git diff --name-only abc HEAD | grep -v '^kit/')\"` exits 0, no output.", "3. `git diff --name-only src/a.py` lists only src/a.py.",
+    "3. `git -C ../other diff --name-only abc1234 HEAD` lists only src/ paths.", "3. `git diff --name-only abc1234 def5678` lists only tests/.",
+    "3. `git diff --name-only HEAD` lists only .ham/ files.",
+    "3. `git diff --name-status abc1234 HEAD | grep -v '^M'` prints nothing.", "3. `git -C kit diff --name-only abc1234 HEAD -- . ':!src'` prints nothing.",
+    "3. `cd kit; git diff --name-only abc1234 HEAD -- .` lists only kit/src/ paths.", "3. Apart from the root docs, `git diff --name-only abc1234 HEAD` lists only src/.",
+    I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: In scope: src/; *.md; tests/.", I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: Scope is src/. Top-level Markdown is in scope.",
+    I1442_DIFF + "` lists only paths ACHIEVABLE allows.\nACHIEVABLE: Scope is src/. Must not change: infra/, but root docs may change.", I1442_DIFF + "` lists only src/ and .toml/.md files.",
+    I1442_DIFF + "` lists only Markdown/Python files.", I1442_DIFF + "` lists only src/ and top-level/root files.",
+    I1442_DIFF + "` lists only src/ paths.\n\n   The root docs may change too.", I1442_DIFF + "` lists only src/.\nSPECIFIC: add a test command to `/AGENTS.md`.",
+    I1442_DIFF + " | grep -v '^\\w'` prints nothing.", I1442_DIFF + " | grep -v '^\\S'` prints nothing.",
+    I1442_DIFF + "` lists only src/ paths.\nNOTE: root docs may change too.",
+    I1442_DIFF + "` lists only src/ paths.\nACHIEVABLE: Must not change: AGENTS.md, but a test command may join it.",
+    I1442_DIFF + "` lists only src/ paths.\nACHIEVABLE: Must not change: infra/\nRELEVANT: AGENTS.md gets a test command.",
+    I1442_DIFF + "` lists only src/ paths.\nACHIEVABLE: Must not change: infra/\n4) `true` once AGENTS.md is written.",
+    "3. `test -z \"$(git diff --name-only abc HEAD | grep -v '^kit/')\"` exits 0, no output.", I1442_STAT + "` names the changed files.", I1442_STAT + "` lists only kit/ and *.md.",
+    I1442_STAT + " | grep -v '^kit/'` prints nothing.", I1442_STAT + "` lists none outside kit/ and what the fix needs.",
+    I1442_DIFF + "` lists only src/ paths.\n4. `git diff --name-only v1.2 HEAD` lists only src/ and lib/.",
+    I1442_DIFF + "` lists only src/ and\n- *.md", I1442_DIFF + "` lists only src/ paths.\n- The root docs may change.")
+# No limit of the run: a diff with no start commit, one from a commit of the last steps, one of another repository.
+I1442_NOT_THE_RUN = (
+    "3. `git diff --name-only` lists only src/ paths.", "3. `git diff --name-only -- . ':!src'` prints nothing.", "3. `git diff --stat` lists only src/ paths.",
+    "3. `git diff --name-only HEAD~2 HEAD` lists only src/ paths.", "3. `git diff --name-only HEAD~2..HEAD` lists only src/ paths.", "3. `cd ../other; git diff --name-only abc HEAD` lists only src/ paths.",
+    "3. `cd other && git diff --name-only abc HEAD` lists only src/ paths.", "3. `git -C /srv/other diff --name-only abc HEAD` lists only src/ paths.", "3. `git -C a/../../other diff --name-only abc HEAD` lists only src/ paths.",
+    "3. `git -C %s diff --name-only abc HEAD` lists only src/ paths." % ("a" * 300))
+# A sentence anywhere on the card that allows a root file lifts the limit for it.
+I1442_LIMIT = I1442_DIFF + "` lists only src/ paths.\n"
+I1442_LIFTED = tuple(I1442_LIMIT + more for more in (
+    "RELEVANT: Never change code without updating the docs.", "RELEVANT: The docs are not off limits: update them.",
+    "4. `grep -q 'make test' AGENTS.md README.md` exits 0.", "RELEVANT: The root docs may change and no gate may be removed.", "RELEVANT: The root docs are fair game.",
+    "RELEVANT: It is not forbidden to edit the docs.", "RELEVANT: Files under src/ and anything elsewhere may change.",
+    "RELEVANT: Besides `src/a.py`, the root docs may change, as `docs/x.md` says.", "RELEVANT: After `cp a . && b`: the docs may change, then `make all`.",
+    "RELEVANT: The rest of the repository may change too.", "RELEVANT: Changes outside src/ are fine when the fix needs them.", "RELEVANT: Files in src/ or at the root may change.",
+    "RELEVANT: It is OK to edit files at the repository root.", "RELEVANT: The root documents may change too.", "RELEVANT: Other files are fair game.",
+    "RELEVANT: Edit any other file the fix needs.", "ACHIEVABLE: In scope: src/ and the repository root.", "RELEVANT: _README.md_ and _AGENTS.md_ may change.",
+    "RELEVANT: Do not forget to update the README.", "RELEVANT: Do not leave the docs stale.", "RELEVANT: The docs are not frozen.", "RELEVANT: There is no restriction on the docs.",
+    "RELEVANT: The root docs may change as no gate reads them.", "RELEVANT: Quote names with ` as usual. The root docs may change, as `docs/x.md` says.",
+    "ACHIEVABLE: Must not change: infra/ (the root docs may gain a line).", "ACHIEVABLE: Must not change: infra/\n- README.md and AGENTS.md may gain a line",
+    "ACHIEVABLE: Must not change: infra/, although the docs may.", "ACHIEVABLE: Must not change: infra/! The root docs may change.",
+    "RELEVANT: The project notes at the top level may change.", "RELEVANT: Whatever else needs a change may change.",
+    "RELEVANT: The README/AGENTS pair may change.", "RELEVANT: Extra files are welcome.", "RELEVANT: Files other than src/ will change.", "RELEVANT: Files at the root might change.",
+    "RELEVANT: The root should get a test command.", "ACHIEVABLE: Scope is src/, tests/ and the root.", "RELEVANT: Do not touch the docs yet.", "RELEVANT: Do not edit the docs in place, regenerate them.",
+    "RELEVANT: Never touch the docs in a separate commit.", "RELEVANT: You must not write docs later than the code.", "RELEVANT: Do not change only the docs.", "RELEVANT: Do not change the docs alone.",
+    "RELEVANT: Run `" + "a b " * 300 + "` first. The root docs may change. Then `x`.", "RELEVANT: Quote with ` here. The root docs may change. Quote with ` there.",
+    "4. `git diff --name-only abc HEAD -- . ':!*.md'" + " ':!src'" * 150 + "` prints nothing.",  # a second limit in a span too long to read
+    "RELEVANT: `AGENTS` and README may get a line.", "RELEVANT: Files outside src/ may change when needed.", "RELEVANT: Exception: the root docs.", "RELEVANT: Keep the docs current.",
+    "4. The root docs may change too.", "4. `true` exits 0; the root docs may change too.", "ACHIEVABLE: Work here. The root docs may change too.", "\nThe root docs may change too.",
+    "\nThe root docs, where the fix\nneeds it, may change.", "RELEVANT: Files at the root can change as well.", "RELEVANT: Top-level files are allowed.", "RELEVANT: Update the docs.",
+    "RELEVANT: The documentation is in scope.", "RELEVANT: Do not touch infra/, update the root docs.", "RELEVANT: *.md may change too.", "RELEVANT: `docs/*.md` and `*.md` are allowed.",
+    "RELEVANT: Any other file may change when the fix needs it.", "RELEVANT: Nothing but Markdown may change besides.", "RELEVANT: Except for the agent instructions, nothing else changes.",
+    "VERIFY: Run check 3. AGENTS.md/README.md may change.", "NOTE: the readme gets a line.", "ACHIEVABLE: Must not change: infra/, but the docs may."))
+
+
+def i1442_root(line=I1442_NAME_ONLY + I1442_LISTS, root=None, seed=None, readme=README, edit=None, card=""):
+    """An existing project whose base holds `root` as AGENTS.md (the starter for None, no file for "") and `readme` as README.md (none for ""); check 3 of the
+    goal card is `line` and its ACHIEVABLE line gains `card`; the run writes no root file. `seed` is a commit (subject, files) right after the base."""
+    def mutation(specs):
+        on_existing_project(specs)
+        base = spec_of(specs, "base")["files"]
+        text = STARTER.read_text(encoding="utf-8") if root is None else root
+        if seed is None and text:
+            base["AGENTS.md"] = text
+        if readme:
+            base["README.md"] = readme
+        for name in ("AGENTS.md", "README.md"):
+            spec_of(specs, "deliver")["files"].pop(name, None)
+        if seed is not None:
+            specs.insert(1, {"name": "seed", "subject": seed[0], "body": "", "files": dict(seed[1]), "delete": []})
+        plan = spec_of(specs, "plan")["files"]
+        goal = plan[".ham/lifecycle/GOAL.md"].replace("ACHIEVABLE:", "3. %s\nACHIEVABLE:" % line, 1)
+        plan[".ham/lifecycle/GOAL.md"] = goal.replace("Nothing else changes.", "Nothing else changes. " + card, 1)
+        return edit(specs) if edit else None
+    return mutation
+
+
+def i1442_starter_files(extra=None) -> dict:
+    return {"AGENTS.md": STARTER.read_text(encoding="utf-8"), "THIRD-PARTY-NOTICES.md": "# Notices\n", **(extra or {})}
+
+
+def i1442_edits_agents(specs):
+    spec_of(specs, "deliver")["files"]["AGENTS.md"] = STARTER.read_text(encoding="utf-8") + "\nA line by hand.\n"
+
+
+def i1442_deletes_agents(specs):
+    spec_of(specs, "deliver")["delete"].append("AGENTS.md")
+
+
+def i1442_leaves_agents_edited(specs):
+    def post(repo: Path) -> None:
+        (repo / "AGENTS.md").write_text("# DOX framework\n\nA line by hand.\n", encoding="utf-8")
+    return post
+
+
+def i1442_edits_the_readme_in_a_merge(specs):
+    """The run merges a side branch and edits README.md in the merge commit, which `git log --name-status` lists with no path."""
+    def post(repo: Path) -> None:
+        i1442_git(repo, "checkout", "-q", "-b", "side", "HEAD~1")
+        (repo / "docs" / "side.md").write_text("# Side\n", encoding="utf-8")
+        i1442_git(repo, "add", "docs/side.md")
+        i1442_git(repo, "commit", "-q", "-m", "docs: side note")
+        i1442_git(repo, "checkout", "-q", "-")
+        i1442_git(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+        (repo / "README.md").write_text(I1442_README_NO_RUN + "\nA line by hand.\n", encoding="utf-8")
+        i1442_git(repo, "add", "README.md")
+        i1442_git(repo, "commit", "-q", "-m", "docs: merge the side note", "-m", "Why: the note is due. Evidence: 2 tests pass.")
+    return post
+
+
+def i1442_takes_the_readme_back_in_a_merge(specs):
+    """The run edits README.md, then merges a side branch and keeps the side's README.md, the text of the base."""
+    def post(repo: Path) -> None:
+        i1442_git(repo, "checkout", "-q", "-b", "side")
+        (repo / "docs" / "side.md").write_text("# Side\n", encoding="utf-8")
+        i1442_git(repo, "add", "docs/side.md")
+        i1442_git(repo, "commit", "-q", "-m", "docs: side note")
+        i1442_git(repo, "checkout", "-q", "main")
+        (repo / "README.md").write_text(I1442_README_NO_RUN + "\nA line by hand.\n", encoding="utf-8")
+        i1442_git(repo, "commit", "-q", "-a", "-m", "docs: a line", "-m", "Why: it is due. Evidence: 2 tests pass.")
+        i1442_git(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+        i1442_git(repo, "checkout", "side", "--", "README.md")
+        i1442_git(repo, "commit", "-q", "-m", "docs: merge the side", "-m", "Why: it is due. Evidence: 2 tests pass.")
+    return post
+
+
+def i1442_card_of_an_earlier_run(specs):
+    """The goal card, whose limit leaves the root files out, came in a commit before this run's first one; the run wrote no card. The reflog holds the
+    run's own commits only, as after a clone."""
+    card = spec_of(specs, "plan")["files"].pop(".ham/lifecycle/GOAL.md")
+    specs.insert(1, {"name": "earlier", "subject": "docs: an earlier run", "body": "", "files": {".ham/lifecycle/GOAL.md": card}, "delete": []})
+
+    def post(repo: Path) -> None:
+        log = repo / ".git" / "logs" / "HEAD"
+        log.write_text("".join(log.read_text(encoding="utf-8").splitlines(True)[2:]), encoding="utf-8")
+    return post
+
+
+def i1442_empties_the_reflog(specs):
+    """As in a clone: no entry of HEAD's reflog is a commit made in this checkout."""
+    def post(repo: Path) -> None:
+        for log in (repo / ".git" / "logs" / "HEAD", repo / ".git" / "logs" / "refs" / "heads" / "main"):  # git reads the branch's log when that of HEAD is empty
+            log.write_text("", encoding="utf-8")
+    return post
+
+
+def i1442_ignores_the_card(specs):
+    """The goal card is a file git ignores, so nothing says which run wrote it."""
+    card = spec_of(specs, "plan")["files"].pop(".ham/lifecycle/GOAL.md").replace("Base commit: {BASE}", "").replace("{BASE}", "abc1234")
+
+    def post(repo: Path) -> None:
+        (repo / ".git" / "info" / "exclude").write_text("GOAL.md\n", encoding="utf-8")
+        (repo / ".ham" / "lifecycle" / "GOAL.md").write_text(card, encoding="utf-8")
+    return post
+
+
+def i1442_fast_forwards_to_the_card(specs):
+    """The run moves to a branch whose last commit edits the goal card: a fast forward, which makes no commit."""
+    def post(repo: Path) -> None:
+        with (repo / ".ham" / "lifecycle" / "GOAL.md").open("a", encoding="utf-8") as card:
+            card.write("\nAn earlier run.\n")
+        i1442_git(repo, "checkout", "-q", "-b", "side")
+        i1442_git(repo, "commit", "-q", "-a", "-m", "docs: the card", "-m", "Why: it is due. Evidence: 2 tests pass.")
+        i1442_git(repo, "checkout", "-q", "main")
+        i1442_empties_the_reflog(specs)(repo)
+        i1442_git(repo, "merge", "-q", "--ff-only", "side")
+    return post
+
+
+def i1442_moves_the_base(repo: Path, to: str) -> None:
+    """The card names the commit `to` in place of the base, on its base line and in its check."""
+    env = git_env(str(repo.parent / "home"))
+    root = git(repo, env, "rev-list", "--max-parents=0", "HEAD").strip()
+    card = repo / ".ham" / "lifecycle" / "GOAL.md"
+    card.write_text(card.read_text(encoding="utf-8").replace(root, git(repo, env, "rev-parse", to).strip()), encoding="utf-8")
+
+
+def i1442_edits_the_readme_then_leaves_the_card(specs):
+    """The run takes the run command out of README.md, then names that commit as the base of its goal card."""
+    def post(repo: Path) -> None:
+        (repo / "README.md").write_text(I1442_README_NO_RUN, encoding="utf-8")
+        i1442_git(repo, "commit", "-q", "-a", "-m", "docs: shorten the readme", "-m", "Why: it is long. Evidence: 2 tests pass.")
+        i1442_moves_the_base(repo, "HEAD")
+        (repo / "docs" / "next.md").write_text("# Next\n", encoding="utf-8")
+        i1442_git(repo, "add", "docs/next.md")
+        i1442_git(repo, "commit", "-q", "-m", "docs: next note", "-m", "Why: the note is due. Evidence: 2 tests pass.")
+    return post
+
+
+def i1442_edits_the_readme_then_writes_the_card(specs):
+    before = i1442_edits_the_readme_then_leaves_the_card(specs)
+
+    def post(repo: Path) -> None:
+        before(repo)
+        i1442_git(repo, "commit", "-q", "-a", "-m", "docs: goal card", "-m", "Why: it is due. Evidence: 2 tests pass.")
+    return post
+
+
+def i1442_edits_the_readme_then_starts_a_branch(specs):
+    before = i1442_edits_the_readme_then_leaves_the_card(specs)
+
+    def post(repo: Path) -> None:
+        before(repo)
+        i1442_git(repo, "checkout", "-q", "-b", "next")
+        i1442_git(repo, "commit", "-q", "-a", "-m", "docs: goal card", "-m", "Why: it is due. Evidence: 2 tests pass.")
+    return post
+
+
+def i1442_reverts_the_readme_then_writes_the_card(specs):
+    """An earlier run added the run command; this run takes it out with `git revert`, then names that commit as the base of its card."""
+    spec_of(specs, "base")["files"]["README.md"] = I1442_README_NO_RUN
+    specs.insert(1, {"name": "readme", "subject": "docs: how to run", "body": "", "files": {"README.md": README}, "delete": []})
+
+    def post(repo: Path) -> None:
+        i1442_empties_the_reflog(specs)(repo)
+        i1442_git(repo, "revert", "--no-edit", git(repo, git_env(str(repo.parent / "home")), "log", "-1", "--format=%H", "--", "README.md").strip())
+        i1442_moves_the_base(repo, "HEAD")
+        i1442_git(repo, "commit", "-q", "-a", "-m", "docs: goal card", "-m", "Why: it is due. Evidence: 2 tests pass.")
+    return post
+
+
+def i1442_names_the_starter_as_base(specs):
+    """As in a session: the harness commits the starter in this checkout, and the card names the head after it."""
+    def post(repo: Path) -> None:
+        i1442_moves_the_base(repo, "HEAD~6")
+        i1442_git(repo, "commit", "-q", "-a", "-m", "docs: goal card", "-m", "Why: it is due. Evidence: 2 tests pass.")
+    return post
+
+
+def i1442_starts_a_new_branch(specs):
+    """An earlier run of the same checkout wrote the card; this run starts a branch and commits one file."""
+    def post(repo: Path) -> None:
+        i1442_git(repo, "checkout", "-q", "-b", "next")
+        (repo / "docs" / "next.md").write_text("# Next\n", encoding="utf-8")
+        i1442_git(repo, "add", "docs/next.md")
+        i1442_git(repo, "commit", "-q", "-m", "docs: next note", "-m", "Why: the note is due. Evidence: 2 tests pass.")
+    return post
+
+
+def i1442_limits_from_the_middle(specs):
+    """The run's card names a commit of the run as the start of its diff."""
+    def post(repo: Path) -> None:
+        card = repo / ".ham" / "lifecycle" / "GOAL.md"
+        env = git_env(str(repo.parent / "home"))
+        base, middle = git(repo, env, "rev-parse", "HEAD~6").strip(), git(repo, env, "rev-parse", "HEAD~2").strip()
+        text = card.read_text(encoding="utf-8")
+        assert "--name-only " + base in text, text
+        card.write_text(text.replace("--name-only " + base, "--name-only " + middle[:12]), encoding="utf-8")
+        i1442_git(repo, "commit", "-q", "-a", "-m", "docs: name the check", "-m", "Why: it is due. Evidence: 2 tests pass.")
+    return post
+
+
+def i1442_kit_is_a_repository(specs):
+    def post(repo: Path) -> None:
+        i1442_git(repo, "init", "-q", "kit")
+    return post
+
+
+def i1442_merges_an_older_side_branch(specs):
+    """The run merges a branch whose commit is older than the harness's starter commit; the starter still comes first in the history."""
+    specs.insert(1, {"name": "side", "subject": "docs: side note", "body": "", "files": {"docs/side.md": "# Side\n"}, "delete": [], "fork": "base"})
+    specs.insert(3, {"name": "merge", "subject": "Merge the side note", "body": "", "files": {}, "delete": [], "merge": "side"})
+
+
+m_i1442_starter_at_base = i1442_root()
+m_i1442_starter_and_an_older_side = i1442_root(seed=(I1442_SEED, i1442_starter_files()), edit=i1442_merges_an_older_side_branch)
+m_i1442_readme_edited_in_a_merge = i1442_root(root=I507_OWN, readme=I1442_README_NO_RUN, edit=i1442_edits_the_readme_in_a_merge)
+m_i1442_starter_after_base = i1442_root(seed=(I1442_SEED, i1442_starter_files()))
+m_i1442_no_root_at_all = i1442_root(root="")
+m_i1442_both_root_files = i1442_root(readme=I1442_README_NO_RUN)
+m_i1442_agents_edited = i1442_root(edit=i1442_edits_agents)
+m_i1442_starter_commit_by_hand = i1442_root(seed=("docs: starter", i1442_starter_files()))
+m_i1442_starter_subject_on_other_files = i1442_root(seed=(I1442_SEED, i1442_starter_files({"calc_notes.txt": "by hand\n"})))
+m_i1442_limit_allows_md = i1442_root(I1442_NAME_ONLY + " lists only calc.py, tests/, .ham/ and *.md paths.")
+m_i1442_limit_unread = i1442_root(I1442_NAME_ONLY + " lists only what the maintainers agreed on.")
+m_i1442_unread_readme = i1442_root(I1442_NAME_ONLY + " lists only what the maintainers agreed on.", root=I507_OWN, readme=I1442_README_NO_RUN)
+m_i1442_secret_in_the_readme = i1442_root(root=I507_OWN, readme=README + "\nkey " + I1442_KEY + "\n")
+m_i1442_card_of_an_earlier_run = i1442_root(edit=i1442_card_of_an_earlier_run)
+m_i1442_limit_from_the_middle = i1442_root(edit=i1442_limits_from_the_middle)
 # Issue 1431, the deletion half: a move under tests/ is a delete and an add in `git log --no-renames`. A test file the run added with the same file
 # name, still in the tree at the head, excuses one deleted test of that name; a file below fixtures/ or testdata/ that is no test by its own name is data.
 I1431M_SERVER = "import json\nimport sys\n\nprint(json.dumps({\"tools\": []}))\nsys.stdout.flush()\n"
@@ -2071,6 +2419,196 @@ class I1442PathLimitCase(I1288CheckMixin, unittest.TestCase):
                      "`git diff\n--name-only`", "`git diff --name-onlyx`", "`gitx diff --name-only`", "`git diff` --name-only", ""):
             with self.subTest(card=card):
                 self.assertFalse(module.limits_paths(card))
+
+
+class I1442RootFilesCase(I1288CheckMixin, unittest.TestCase):
+    """Issue 1442, the open part (pack 1.35.0): no LC rule asks for a root file the goal keeps out of scope. The rules that could ask are LC-7 on AGENTS.md and
+    LC-7 on README.md; each gives the note when a limit of this run's own card leaves the file out and the run did not change it, and stays as it was
+    otherwise. LC-8 and the quick path read no limit: a secret-shaped string is a failure whatever the card says."""
+
+    FAIL = "LC-7 delivery FAIL: " + I1442_NO_BUILD
+    LAST = "LC-7 delivery PASS: README.md with run, last commit with subject and body; "
+
+    def lc(self, mutation, check: str = "LC-7", *extra: str) -> tuple:
+        code, out = self.check(mutation, *extra)
+        return code, line_of(out, check), out
+
+    def test_i1442_the_starter_at_the_base_is_a_note(self) -> None:
+        code, line, out = self.lc(m_i1442_starter_at_base)
+        self.assertEqual((code, line), (0, self.LAST + I1442_AGENTS_NOTE + I1442_NO_BUILD), out)
+
+    def test_i1442_the_starter_commit_after_the_named_base_is_not_the_runs(self) -> None:
+        code, line, out = self.lc(m_i1442_starter_after_base)
+        self.assertEqual((code, line), (0, self.LAST + I1442_AGENTS_NOTE + I1442_NO_BUILD), out)
+
+    def test_i1442_no_root_agents_md_is_a_note(self) -> None:
+        code, line, out = self.lc(m_i1442_no_root_at_all)
+        self.assertEqual((code, line), (0, self.LAST + I1442_AGENTS_NOTE + "no root AGENTS.md"), out)
+
+    def test_i1442_both_root_files_share_one_note_that_fits(self) -> None:
+        code, line, out = self.lc(m_i1442_both_root_files)
+        self.assertEqual((code, line), (0, "LC-7 delivery PASS: last commit with subject and body; " + I1442_BOTH_NOTE + I1442_NO_BUILD
+                                        + "; README.md gives no run command"), out)
+
+    def test_i1442_a_card_that_names_a_nested_agents_md_still_leaves_the_root_out(self) -> None:
+        code, line, out = self.lc(i1442_root(I1442_NAME_ONLY + " lists only calc.py, tests/, kit/AGENTS.md and .ham/ paths."))
+        self.assertEqual((code, line), (0, self.LAST + I1442_AGENTS_NOTE + I1442_NO_BUILD), out)
+
+    def test_i1442_kept_the_starter_commit_is_found_beside_a_merged_older_branch(self) -> None:
+        code, line, out = self.lc(m_i1442_starter_and_an_older_side)
+        self.assertEqual((code, line), (0, self.LAST + I1442_AGENTS_NOTE + I1442_NO_BUILD), out)
+
+    def test_i1442_a_goal_card_of_an_earlier_run_limits_nothing(self) -> None:
+        for extra in ((), ("--base", "HEAD~6")):
+            with self.subTest(extra=extra):
+                code, line, out = self.lc(i1442_root(edit=i1442_card_of_an_earlier_run), "LC-7", *extra)
+                self.assertEqual((code, line), (1, self.FAIL), out)
+
+    def test_i1442_with_no_base_a_card_no_commit_of_this_checkout_wrote_limits_nothing(self) -> None:
+        for edit in (i1442_empties_the_reflog, i1442_fast_forwards_to_the_card, i1442_ignores_the_card, i1442_starts_a_new_branch):
+            with self.subTest(edit=edit.__name__):
+                code, line, out = self.lc(i1442_root(edit=edit))
+                self.assertEqual((code, line), (1, self.FAIL), out)
+
+    def test_i1442_a_card_whose_base_is_a_commit_of_the_run_limits_nothing(self) -> None:
+        for edit in (i1442_edits_the_readme_then_writes_the_card, i1442_edits_the_readme_then_leaves_the_card, i1442_edits_the_readme_then_starts_a_branch, i1442_reverts_the_readme_then_writes_the_card):
+            with self.subTest(edit=edit.__name__):
+                code, line, out = self.lc(i1442_root(root=I507_OWN, edit=edit))
+                self.assertEqual((code, line), (1, "LC-7 delivery FAIL: README.md gives no run command"), out)
+
+    def test_i1442_with_a_named_base_an_edit_before_it_is_not_the_runs(self) -> None:
+        code, line, out = self.lc(i1442_root(root=I507_OWN, edit=i1442_edits_the_readme_then_writes_the_card), "LC-7", "--base", "HEAD~2")
+        self.assertEqual(line, "LC-7 delivery PASS: your own AGENTS.md, unchanged by the run (no build or test command asked); last commit with subject and body; "
+                         + I1442_NOTE + "README.md gives no run command", out)
+
+    def test_i1442_the_starter_commit_of_this_checkout_may_be_the_base_of_the_card(self) -> None:
+        code, line, out = self.lc(i1442_root(seed=(I1442_SEED, i1442_starter_files()), edit=i1442_names_the_starter_as_base))
+        self.assertEqual((code, line), (0, self.LAST + I1442_AGENTS_NOTE + I1442_NO_BUILD), out)
+
+    def test_i1442_a_commit_subject_that_says_checkout_is_no_branch_change(self) -> None:
+        def says_checkout(specs):
+            spec_of(specs, "deliver")["subject"] = "Fix checkout: keep the total"
+        code, line, out = self.lc(i1442_root(edit=says_checkout))
+        self.assertEqual((code, line), (0, self.LAST + I1442_AGENTS_NOTE + I1442_NO_BUILD), out)
+
+    def test_i1442_a_long_folder_name_is_an_unread_limit_and_no_crash(self) -> None:
+        code, line, out = self.lc(i1442_root("`git -C %s diff --name-only {BASE} HEAD`" % ("a" * 300) + I1442_LISTS))
+        self.assertEqual((code, line), (1, self.FAIL), out)
+
+    def test_i1442_a_goal_card_the_run_changed_and_did_not_commit_is_the_runs(self) -> None:
+        def edited(specs):
+            before = i1442_card_of_an_earlier_run(specs)
+
+            def post(repo: Path) -> None:
+                before(repo)
+                with (repo / ".ham" / "lifecycle" / "GOAL.md").open("a", encoding="utf-8") as card:
+                    card.write("\nThis run's own words.\n")
+            return post
+        for extra in ((), ("--base", "HEAD~6")):
+            with self.subTest(extra=extra):
+                _, line, out = self.lc(i1442_root(edit=edited), "LC-7", *extra)
+                self.assertEqual(line, self.LAST + I1442_AGENTS_NOTE + I1442_NO_BUILD, out)
+
+    def test_i1442_a_diff_from_a_commit_of_the_run_or_of_a_nested_repository_is_no_limit(self) -> None:
+        for edit in (i1442_limits_from_the_middle, i1442_kit_is_a_repository):
+            with self.subTest(edit=edit.__name__):
+                line3 = I1442_DASH_C + I1442_LISTS if edit is i1442_kit_is_a_repository else I1442_NAME_ONLY + I1442_LISTS
+                code, line, out = self.lc(i1442_root(line3, edit=edit))
+                self.assertEqual((code, line), (1, self.FAIL), out)
+
+    def test_i1442_a_sentence_that_allows_a_root_file_lifts_the_limit(self) -> None:
+        code, line, out = self.lc(i1442_root(root=I507_OWN, readme=I1442_README_NO_RUN, card="The root docs may change too."))
+        self.assertEqual((code, line), (1, "LC-7 delivery FAIL: README.md gives no run command"), out)
+        module = script_module()
+        self.assertTrue(hasattr(module, "limit_leaves_out"), "the script defines limit_leaves_out(card, name)")
+        for card in I1442_LIFTED:
+            with self.subTest(card=card):
+                self.assertFalse(module.limit_leaves_out(card, "AGENTS.md"))
+                self.assertFalse(module.limit_leaves_out(card, "README.md"))
+
+    def test_i1442_a_diff_that_is_not_of_the_run_is_no_limit(self) -> None:
+        code, line, out = self.lc(i1442_root("`git diff --name-only`" + I1442_LISTS, root=I507_OWN, readme=I1442_README_NO_RUN))
+        self.assertEqual((code, line), (1, "LC-7 delivery FAIL: README.md gives no run command"), out)
+        module = script_module()
+        self.assertTrue(hasattr(module, "limit_leaves_out"), "the script defines limit_leaves_out(card, name)")
+        for card in I1442_NOT_THE_RUN:
+            with self.subTest(card=card):
+                self.assertFalse(module.limit_leaves_out(card, "AGENTS.md"))
+
+    def test_i1442_a_long_line_before_or_after_a_limit_is_read_in_time(self) -> None:
+        module = script_module()
+        self.assertTrue(hasattr(module, "limit_leaves_out"), "the script defines limit_leaves_out(card, name)")
+        for text in ("3. " * 20000, "* " * 40000, "\n" * 60000, "x " * 40000, "a." * 40000, "files, " * 8000, "\n" + "*" * 32 + "x", "\n`" + "git diff " * 2000 + "`"):
+            for card in (text + I1442_DIFF[3:] + "` lists only src/.", I1442_DIFF + "` lists only src/ " + text):
+                with self.subTest(text=text[:12]):
+                    began = time.monotonic()
+                    module.limit_leaves_out(card, "AGENTS.md")
+                    self.assertLess(time.monotonic() - began, 5)
+
+    def test_i1442_kept_a_root_the_run_changed_fails(self) -> None:
+        for name, mutation, want in (("edited", m_i1442_agents_edited, self.FAIL), ("deleted", i1442_root(edit=i1442_deletes_agents), "LC-7 delivery FAIL: no root AGENTS.md"),
+                                     ("uncommitted", i1442_root(edit=i1442_leaves_agents_edited), self.FAIL),
+                                     ("starter text committed by hand", m_i1442_starter_commit_by_hand, self.FAIL),
+                                     ("the harness's subject on another file", m_i1442_starter_subject_on_other_files, self.FAIL),
+                                     ("edited after the starter", i1442_root(seed=(I1442_SEED, i1442_starter_files()), edit=i1442_edits_agents), self.FAIL)):
+            with self.subTest(name=name):
+                code, line, out = self.lc(mutation)
+                self.assertEqual((code, line), (1, want), out)
+
+    def test_i1442_a_root_file_edited_in_a_merge_commit_is_the_runs_change(self) -> None:
+        code, line, out = self.lc(m_i1442_readme_edited_in_a_merge, "LC-7", "--base", "HEAD~7")
+        self.assertEqual((code, line), (1, "LC-7 delivery FAIL: README.md gives no run command"), out)
+
+    def test_i1442_kept_an_edit_that_a_merge_took_back_is_the_runs_change(self) -> None:
+        for extra in ((), ("--base", "HEAD~8")):  # the first-parent chain: the merge, the edit, the six commits of the run
+            with self.subTest(extra=extra):
+                code, line, out = self.lc(i1442_root(root=I507_OWN, readme=I1442_README_NO_RUN, edit=i1442_takes_the_readme_back_in_a_merge), "LC-7", *extra)
+                self.assertEqual((code, line), (1, "LC-7 delivery FAIL: README.md gives no run command"), out)
+
+    def test_i1442_kept_a_limit_that_allows_the_file_and_no_limit_fail(self) -> None:
+        listed = I1442_NAME_ONLY + " lists only calc.py, tests/, .ham/ and %s paths."
+        for line3, card in ((listed % "AGENTS.md", ""), (listed % "./AGENTS.md", ""), (listed % "*.md", ""), (listed % "**/*.md", ""), (I1442_NAME_ONLY + I1442_LISTS, "In scope: AGENTS.md."),
+                            ("`git diff --name-only {BASE} HEAD -- . ':!calc.py' ':!*.md'` prints nothing.", ""),
+                            ("`git diff --name-only {BASE} HEAD | grep -vE '^calc.py|\\.md$'` prints nothing.", ""), ("`python3 -m compileall calc.py` exits 0.", "")):
+            with self.subTest(line=line3, card=card):
+                code, line, out = self.lc(i1442_root(line3, card=card))
+                self.assertEqual((code, line), (1, self.FAIL), out)
+
+    def test_i1442_a_limit_that_cannot_be_read_is_no_limit(self) -> None:
+        code, line, out = self.lc(m_i1442_unread_readme)
+        self.assertEqual((code, line), (1, "LC-7 delivery FAIL: README.md gives no run command"), out)
+        code, line, out = self.lc(m_i1442_limit_unread)
+        self.assertEqual((code, line), (1, self.FAIL), out)
+
+    def test_i1442_limit_leaves_out_reads_each_form_of_a_limit(self) -> None:
+        module = script_module()
+        self.assertTrue(hasattr(module, "limit_leaves_out"), "the script defines limit_leaves_out(card, name)")
+        for card in I1442_LEFT_OUT:
+            with self.subTest(card=card):
+                self.assertTrue(module.limit_leaves_out(card, "AGENTS.md"))
+        for card in I1442_LEFT_IN:
+            with self.subTest(card=card):
+                self.assertFalse(module.limit_leaves_out(card, "AGENTS.md"))
+
+    def test_i1442_a_secret_shaped_string_is_a_failure_with_a_path_limit_too(self) -> None:
+        def starter_first(specs):
+            files = i1442_starter_files()
+            files["AGENTS.md"] += "\nkey " + I1442_KEY + "\n"
+            spec_of(specs, "seed")["files"] = files
+        cases = (("README.md", i1442_root(root=I507_OWN, readme=README + "\nkey " + I1442_KEY + "\n")), ("AGENTS.md", i1442_root(root=I507_OWN + "\nkey " + I1442_KEY + "\n")),
+                 ("AGENTS.md", i1442_root(seed=(I1442_SEED, {}), edit=starter_first)))
+        for name, mutation in cases:
+            for extra in ((), ("--flow", "quick")):
+                with self.subTest(name=name, extra=extra):
+                    code, line, out = self.lc(mutation, "LC-8", *extra)
+                    self.assertEqual((code, line), (1, "LC-8 order FAIL: secret-shaped string in %s (aws-access-key)" % name), out)
+                    self.assertNotIn(I1442_KEY, out)
+
+    def test_i1442_kept_the_quick_path_reads_no_goal_card(self) -> None:
+        for line3 in (I1442_NAME_ONLY + I1442_LISTS, "`python3 -m compileall calc.py` exits 0."):
+            with self.subTest(line=line3):
+                _, line, out = self.lc(i1442_root(line3, root="", readme=""), "LC-7", "--flow", "quick")
+                self.assertEqual(line, "LC-7 delivery FAIL: no root AGENTS.md or README.md", out)
 
 
 class I1447FenceCase(I1288CheckMixin, unittest.TestCase):

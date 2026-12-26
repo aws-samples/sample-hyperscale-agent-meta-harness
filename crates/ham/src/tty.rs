@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// The path of the process's controlling terminal.
-const TTY: &str = "/dev/tty";
+pub(crate) const TTY: &str = "/dev/tty";
 
 /// Sends the output of `cmd` that would not reach a terminal to the controlling terminal instead; returns whether it did.
 pub fn editor_stdio(cmd: &mut Command) -> bool {

@@ -64,6 +64,8 @@ const CONFIRM_DELAY_MS: u64 = 300;
 const CONTEXT_GUARD_MS: u64 = 300;
 
 pub(crate) const NOT_WAITING_TEXT: &str = engines::NOT_WAITING;
+/// Why a run whose list of messages is closed takes none.
+const ENDING_TEXT: &str = "the run is ending and takes no more messages; its work is delivered when the run ends, and a follow-up run can start from that result then";
 
 /// The largest count of runs that the sentences of a paused or stalled run's screen give as a number:
 /// three digits fit the title of the box at 80 columns.
@@ -287,24 +289,46 @@ impl App {
         ) {
             return Plan::Unavailable(self.engine_say(NOT_WAITING_TEXT));
         }
+        // Issue 1375: the refusal of `ham say --next`, also while a `finish` waits for its session.
+        if let Some(why) = self.no_further_turn() {
+            return Plan::Unavailable(why);
+        }
         if !self.caps.offers(engines::NEXT_CONTROL) || self.send.no_control {
             return Plan::Unavailable(self.engine_say(NOT_WAITING_TEXT));
         }
-        if self
+        if let Some(why) = self.takes_no_messages() {
+            return Plan::Unavailable(why.into());
+        }
+        Plan::Next
+    }
+
+    /// Issue 1375: why the run on screen takes no message any more although it goes on: its last session makes only the test report (issue
+    /// 1507), or its last question ended it (`RunView::no_further_turn`).
+    fn no_further_turn(&self) -> Option<String> {
+        let v = self.cached.as_ref()?;
+        if v.makes_test_report() {
+            return Some(ham_core::session_end::TEST_REPORT_WORDS.to_string());
+        }
+        v.no_further_turn().map(|why| format!("the run {why}"))
+    }
+
+    /// Why a run whose list of messages is closed takes none: the start of this session could not open the run (issue 1507) and the run goes
+    /// on, or the run is ending. The service's word that the run ends is enough for the second one, whatever list was read last (issue 1375).
+    fn takes_no_messages(&self) -> Option<&'static str> {
+        let v = self.cached.as_ref()?;
+        let closed = self
             .send
             .page
             .as_ref()
-            .is_some_and(|p| p.admission == harness_protocol::messages::Admission::Closed)
-        {
-            // Issue 1507: the run's last session makes only the test report.
-            if ham_core::session_end::makes_test_report(&v.session_list) {
-                return Plan::Unavailable(ham_core::session_end::TEST_REPORT_WORDS.into());
-            }
-            return Plan::Unavailable(
-                "the run is ending and takes no more messages; its work is delivered when the run ends, and a follow-up run can start from that result then".into(),
-            );
+            .is_some_and(|p| p.admission == harness_protocol::messages::Admission::Closed);
+        if v.run_ends() {
+            Some(ENDING_TEXT)
+        } else if closed && v.not_opened() {
+            // The list does not say since when the run is closed, so neither do the words (issue 1510).
+            Some(ham_core::session_end::CLOSED_NOW_WORDS)
+        } else {
+            closed.then_some(ENDING_TEXT)
         }
-        Plan::Next
     }
 
     /// How many messages are open now: those the last list showed and those still on their way.
@@ -342,6 +366,13 @@ impl App {
                     format!("Not available: run {word}; Esc, then R resumes {object}")
                 }
                 (None, true) => "Not available: the run has ended".to_string(),
+                (None, false) if self.no_further_turn().is_some() => {
+                    "Not available: the run takes no further turn".to_string()
+                }
+                // Issue 1375: such a run ends by itself; a cancel would label it as stopped by its user.
+                (None, false) if self.takes_no_messages() == Some(ENDING_TEXT) => {
+                    "Not available: the run is ending".to_string()
+                }
                 (None, false) => self.engine_say(engines::NOT_WAITING_TITLE),
             },
         };
@@ -467,6 +498,10 @@ impl App {
                 // A run that has ended has no turn to interrupt and nothing to cancel.
                 let why = if self.run_has_ended() {
                     "This run has ended: there is no turn to interrupt.".to_string()
+                } else if let Some(why) = self.no_further_turn() {
+                    format!("Nothing takes it: {why}.")
+                } else if let Some(why) = self.takes_no_messages() {
+                    format!("Nothing takes it: {why}.")
                 } else {
                     self.engine_say(NOT_WAITING_TEXT)
                 };
@@ -481,12 +516,57 @@ impl App {
             &self.engine_say(&format!(
                 "Interrupt {{engine}}?\nRun {run}\nThis stops what {{engine}} is doing now and sends:\n{text}\nA cancelled turn leaves no partial text in {{engine}}'s memory, so restate what your message refers to.\nEnter sends it now \u{b7} Esc cancels"
             )),
-        ));
+        ).asking());
         self.send.confirm = Some(Confirm::Now {
             text: text.to_string(),
             shown_ms: self.key_ms,
         });
+        self.asked();
         vec![]
+    }
+
+    /// Another question takes the panel: the preview of this file is withdrawn.
+    pub(crate) fn send_withdraw(&mut self) {
+        self.send.confirm = None;
+    }
+
+    /// A preview of this file waits for its second key.
+    pub(crate) fn send_asks(&self) -> bool {
+        self.send.confirm.is_some()
+    }
+
+    /// A key that would confirm a preview whose panel was replaced by another one, the result of a command that ran before (issue 1509): the
+    /// preview is shown again and the key confirms nothing. The follow-up asks again by itself (`follow_up_enter`).
+    pub(crate) fn covered_question_key(&mut self, key: &KeyEvent) -> bool {
+        let waits = self.tags_confirms()
+            || matches!(
+                self.send.confirm,
+                Some(Confirm::Now { .. } | Confirm::Held { .. } | Confirm::Retry { .. })
+            );
+        let retries = matches!(self.send.confirm, Some(Confirm::Retry { .. }))
+            && self.mode == Mode::Browse
+            && key.code == KeyCode::Char('r');
+        let confirms = key.code == KeyCode::Enter && key.modifiers.is_empty() || retries;
+        if !waits || !confirms || self.panel.as_ref().is_some_and(Panel::asks) {
+            return false;
+        }
+        self.panel = self.question_panel.clone();
+        self.asked();
+        true
+    }
+
+    /// The preview came on the screen at `now_ms`: its delay runs from here.
+    pub(crate) fn send_appeared(&mut self, now_ms: u64) {
+        match &mut self.send.confirm {
+            Some(
+                Confirm::Now { shown_ms, .. }
+                | Confirm::Held { shown_ms, .. }
+                | Confirm::FollowUp { shown_ms, .. }
+                | Confirm::FollowUpRunning { shown_ms, .. }
+                | Confirm::Retry { shown_ms },
+            ) => *shown_ms = now_ms,
+            None => {}
+        }
     }
 
     // ---- keys ------------------------------------------------------------------------------------------------------------------
@@ -720,12 +800,13 @@ impl App {
             ));
         }
         lines.push("Enter sends it as a new message \u{b7} Esc cancels".to_string());
-        self.panel = Some(Panel::info("Send this message again?", &lines.join("\n")));
+        self.panel = Some(Panel::info("Send this message again?", &lines.join("\n")).asking());
         self.send.confirm = Some(Confirm::Held {
             message: Box::new(m),
             epoch,
             shown_ms: self.key_ms,
         });
+        self.asked();
         vec![]
     }
 
@@ -1072,8 +1153,10 @@ impl App {
             .as_ref()
             .is_some_and(|p| p.messages.iter().filter(|m| is_confirmable(m)).count() > 1);
         let choice = self.chosen();
+        let between = self.cached.as_ref().is_some_and(|v| v.between_sessions());
         if let Some(p) = &self.send.page {
             for m in &p.messages {
+                let m = &*ham_core::messages::as_told(m, between);
                 let chosen = choice.as_deref() == Some(m.message_id.as_str());
                 let keep = match self.send.settled_seen.get(&m.message_id) {
                     _ if open_state(m) => true,
@@ -1087,7 +1170,19 @@ impl App {
                 let status = match (m.state, m.mode) {
                     // Issue 1507: between two sessions no turn is open that could end.
                     (MessageState::Pending, _) if ham_core::messages::waits_for_next_session(m) => {
-                        PendingStatus::Words("sending: waits for the run's next session".into())
+                        let wish = if ham_core::messages::wants_interrupt(m) {
+                            " (sent to interrupt)"
+                        } else {
+                            ""
+                        };
+                        PendingStatus::Words(format!(
+                            "sending: waits for the run's next session{wish}"
+                        ))
+                    }
+                    (MessageState::Pending, _) if ham_core::messages::wants_interrupt(m) => {
+                        PendingStatus::Words(
+                            self.engine_say("sending: waiting to interrupt {engine}"),
+                        )
                     }
                     // Issue 885: while the goal loop's follow-up rounds run no turn of the service is open: the message waits for the round.
                     (MessageState::Pending, MessageMode::Next)
@@ -1469,8 +1564,10 @@ impl App {
             return vec![];
         };
         self.send.engine_now = Some(hash);
-        if self.panel.is_some() && matches!(self.send.confirm, Some(Confirm::FollowUp { .. })) {
-            self.panel = Some(self.follow_up_panel());
+        if self.panel.as_ref().is_some_and(Panel::asks)
+            && matches!(self.send.confirm, Some(Confirm::FollowUp { .. }))
+        {
+            self.panel = Some(self.follow_up_panel().asking());
         }
         vec![]
     }
@@ -1534,11 +1631,12 @@ impl App {
     }
 
     fn show_follow_up_confirm(&mut self, checked: bool) {
-        self.panel = Some(self.follow_up_panel());
+        self.panel = Some(self.follow_up_panel().asking());
         self.send.confirm = Some(Confirm::FollowUp {
             shown_ms: self.key_ms,
             checked,
         });
+        self.asked();
     }
 
     // ---- the delivered head ---------------------------------------------------------------------------------------------------
@@ -1589,7 +1687,7 @@ impl App {
                         .as_ref()
                         .is_some_and(|p| p.title() == "Follow-up")
                 {
-                    self.panel = Some(self.follow_up_panel());
+                    self.panel = Some(self.follow_up_panel().asking());
                 }
             }
             Ok(_) => {
@@ -1686,6 +1784,10 @@ impl App {
             return vec![];
         }
         self.send.looking = false;
+        // The person asked for something else meanwhile: what they confirmed is not what the box holds now.
+        if self.send.confirm.is_none() && matches!(result, Ok(None)) {
+            return vec![];
+        }
         match result {
             Ok(None) => {
                 let text = self.chat_text().unwrap_or_default();
@@ -1711,11 +1813,13 @@ impl App {
                         ham_core::sanitize::sanitize_line(&existing),
                         word.replace('_', " ")
                     ),
-                ));
+                ).asking());
+                self.tags_withdraw();
                 self.send.confirm = Some(Confirm::FollowUpRunning {
                     existing,
                     shown_ms: self.key_ms,
                 });
+                self.asked();
                 vec![]
             }
             Err(why) => {
@@ -1725,11 +1829,13 @@ impl App {
                         "could not look for a follow-up that is already running ({}). Enter starts it anyway \u{b7} Esc keeps editing",
                         ham_core::sanitize::sanitize_line(&why)
                     ),
-                ));
+                ).asking());
+                self.tags_withdraw();
                 self.send.confirm = Some(Confirm::FollowUp {
                     shown_ms: self.key_ms,
                     checked: true,
                 });
+                self.asked();
                 vec![]
             }
         }
@@ -1786,8 +1892,8 @@ impl App {
                 if !self.calm || self.key_ms.saturating_sub(shown_ms) < CONFIRM_DELAY_MS {
                     return vec![];
                 }
-                if self.panel.is_none() {
-                    // The confirmation was dismissed: it is asked again, nothing starts.
+                if !self.panel.as_ref().is_some_and(Panel::asks) {
+                    // The confirmation was dismissed, or another panel took its place: it is asked again, nothing starts.
                     self.show_follow_up_confirm(checked);
                     return vec![];
                 }
@@ -1820,7 +1926,7 @@ impl App {
                 if !self.calm || self.key_ms.saturating_sub(shown_ms) < CONFIRM_DELAY_MS {
                     return vec![];
                 }
-                if self.panel.is_none() {
+                if !self.panel.as_ref().is_some_and(Panel::asks) {
                     // The offer was dismissed: the person has seen it, so the start is confirmed once more and then goes.
                     self.show_follow_up_confirm(true);
                     return vec![];
@@ -2039,20 +2145,24 @@ impl App {
             .as_ref()
             .map(|d| ham_core::run_index::target_text(&d.summary.target));
         let has_text = self.chat_text().is_some_and(|t| !t.trim().is_empty());
-        self.panel = Some(Panel::offer(
-            retry::CONFIRM_TITLE,
-            &retry::confirmation_for(
-                // The retry starts the blocked run's request again: the new run is on that run's engine.
-                Some(self.run_engine().id),
-                &run,
-                target.as_deref(),
-                has_text,
-                self.view().and_then(|v| v.saved).as_ref(),
-            ),
-        ));
+        self.panel = Some(
+            Panel::offer(
+                retry::CONFIRM_TITLE,
+                &retry::confirmation_for(
+                    // The retry starts the blocked run's request again: the new run is on that run's engine.
+                    Some(self.run_engine().id),
+                    &run,
+                    target.as_deref(),
+                    has_text,
+                    self.view().and_then(|v| v.saved).as_ref(),
+                ),
+            )
+            .asking(),
+        );
         self.send.confirm = Some(Confirm::Retry {
             shown_ms: self.key_ms,
         });
+        self.asked();
         vec![]
     }
 

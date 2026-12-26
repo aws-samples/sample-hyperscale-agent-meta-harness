@@ -6,6 +6,52 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.80] - 2026-12-25
+
+### Added
+
+- `ham say --status`, `ham watch`, `ham finish`, and the terminal app now show whether an answer is waiting, was taken, or reached no session. On an older stage, commands that send an answer still say that it is queued and not acknowledged, and the other views do not show where it is.
+
+- The test report now explains why a command has no result and flags failures caused by a nonzero exit code alone.
+
+### Changed
+
+- `ham say --now` sent between two sessions keeps its wish to interrupt. It goes into the next session's first prompt or, if that prompt has no room, interrupts it.
+
+- `ham say --status` also lists the answers you gave to the run's questions; with `--json` they are lines of another form. In `ham runs --json`, a question with an accepted answer appears as `answeredInput` instead of `needsInput`, and `ham watch --json` moves it from `input.open` to `input.history`. After an accepted `ham finish` the run takes no further message.
+
+- `run.max_interrupts` now applies per session rather than per run. Each session starts counting at 0, and the default is still 5.
+
+- `ham say`, `ham finish`, `ham try-model` and `ham new-session` now exit 0 once a session has taken the answer, even if it has not said what it does with it. An answer no session has taken yet still exits 1. When the service knows that no session can take an answer, it refuses it and says what to do next.
+
+- The test report now skips later commands only while the disk has no room, rather than after the first disk-space failure.
+
+- A completed tool call now restores the retries used after a model provider error, as the end of a turn already did. When a session's time ends between two retries, the next session counts the ones already used on your chosen model until work restores them.
+
+- The end-of-run self-check now fails for a root `README.md` that is missing or gives no run command, unless the goal's path limit leaves it out in one of the documented forms. Only the goal card this run wrote counts; for a second run on the same branch of one checkout, pass `--base` to the self-check script.
+
+### Fixed
+
+- A clean-checkout test report now resumes in a new session and keeps results from completed commands. Setup runs again, and the interrupted command restarts. If a test command writes to an external system, make it safe to run twice or leave it out.
+
+- The test report now names a full or nearly full disk beside the exit code and test counts of a command that failed on it.
+
+- An unreadable message record no longer blocks other messages or keeps a run from ending. The message status explains what happened, and the finished run names the message as not delivered or possibly not delivered.
+
+- A slow branch download holds up later messages for at most 45 seconds. After about 4 more minutes of waiting, the message goes out without the branch and says so.
+
+- A run now gets one final event even if two steps of its end overlap or one of them fails. A run that ends blocked or cleared while its delivery is being written no longer names a zip or pull request.
+
+- The `Tests` line now lists a failed command first even if another command timed out, and says how many other commands failed.
+
+- A run you cancel is now labelled as stopped by you even if the cancellation triggers a model provider error. The error remains visible in the details.
+
+- The terminal app no longer uses a key typed before a question appears to answer it. A second `q` or Ctrl-C quits only while the quit prompt is still the newest message.
+
+- On slow terminals, screen updates, copied text, notifications, and the bell no longer interfere with each other. You can keep typing during a large copy.
+
+- The end-of-run self-check now prints a note instead of failing for an unchanged root `AGENTS.md` outside the goal's path limit.
+
 ## [5.79] - 2026-12-23
 
 ### Added

@@ -24,7 +24,7 @@ fn parse(extra: Value) -> Result<StartDirectRunRequest, serde_json::Error> {
 
 #[test]
 fn b803_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.92.0");
+    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

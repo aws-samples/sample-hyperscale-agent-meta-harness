@@ -19,7 +19,7 @@
 use crate::compute::{self, Compute};
 use crate::error::RunSessionError;
 use crate::events;
-use crate::finalize::end_session;
+use crate::finalize::end_session_first;
 use crate::ops::Deps;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::prepare::{
@@ -141,7 +141,7 @@ where
 /// the reaper, which ends the session it finds. A reaper that looks before the Agent item is written finds nothing and finishes, and one that
 /// stops a session before the invoke has created it stops nothing; the aborted execution then runs no later state, so nobody would end a machine
 /// this attempt starts afterwards. The op therefore reads the run again after it wrote the Agent item and before it invokes, and once more when the
-/// invoke has returned (a first call to an Instances machine takes minutes), and ends what it started with `end_session`, the function the reaper
+/// invoke has returned (a first call to an Instances machine takes minutes), and ends what it started with `end_session_first`, the function the reaper
 /// calls. A failure of that end (tried twice) is the op's failure; when the reaper has not run yet it repeats the end until it works, and when it has
 /// run, only the session's own limits end the machine.
 async fn end_if_discarded<S, T, M, R, B, P>(deps: &Deps<S, T, M, R, B, P>, run_id: &str) -> Res<()>
@@ -158,7 +158,7 @@ where
         return Ok(());
     }
     // The end is tried twice at once: the reaper of the discard may have finished already, and an aborted execution retries nothing.
-    twice(|| end_session(deps, run_id)).await?;
+    twice(|| end_session_first(deps, run_id)).await?;
     Err(RunSessionError::Invalid(format!(
         "run {run_id} is no longer active; the session this attempt started was ended"
     )))
@@ -326,9 +326,9 @@ where
     // Issue 1507: the worker that holds the run's messages is read before the Agent item: while the item is at the session before, this
     // worker is not the one of the session that starts here.
     let worker = if n > 1 {
-        deps.store.message_worker(run_id).await?
+        deps.store.message_worker(run_id).await
     } else {
-        None
+        Ok(None)
     };
     let prior = deps.store.get_agent(run_id, DIRECT_AGENT_ID).await?;
     let compute = match prior.as_ref() {
@@ -574,6 +574,9 @@ where
             )
             .await?;
         }
+        if n > 1 && plan.report_only {
+            crate::messages::close_report_session(&deps.store, run_id).await;
+        }
         return Ok(StartAck {
             runtime_session_id: session,
             qualifier,
@@ -660,8 +663,8 @@ where
             .as_ref()
             .is_some_and(|a| a.session_generation == Some(n - 1))
         {
-            let (only, seen) = (plan.report_only, worker.as_deref());
-            crate::messages::before_session(deps, run_id, n, only, seen).await?;
+            let only = plan.report_only;
+            crate::messages::open_for_session(deps, run_id, n, only, worker).await?;
         }
         move_agent_to_slice(deps, run_id, n, &session, now_ms, prior).await?
     };
@@ -827,7 +830,7 @@ where
     // read above: a discard that landed after that read is not marked green, and the session it would leave running is ended here.
     twice(|| deps.store.mark_turn_invoked(run_id, DIRECT_AGENT_ID, n)).await?;
     if !twice(|| deps.store.set_active_run_phase(run_id, GoalPhase::Green)).await? {
-        twice(|| end_session(deps, run_id)).await?;
+        twice(|| end_session_first(deps, run_id)).await?;
         return Err(RunSessionError::Invalid(format!(
             "run {run_id} is no longer active; the session this attempt started was ended"
         )));
@@ -845,6 +848,9 @@ where
             )
         })
         .await?;
+    }
+    if n > 1 && plan.report_only {
+        crate::messages::close_report_session(&deps.store, run_id).await;
     }
     // A renewed session announces itself through agentd's own new-session event; the phase above says the run is working again.
     Ok(StartAck {

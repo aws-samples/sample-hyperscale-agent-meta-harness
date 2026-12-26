@@ -566,6 +566,9 @@ impl Store for &Fake {
         }
         self.ledger().close(run_id, reason).await
     }
+    async fn message_closed_at(&self, run_id: &str) -> Result<Option<String>, LedgerError> {
+        self.ledger().closed_at(run_id).await
+    }
 }
 
 impl Blobs for &Fake {
@@ -3169,4 +3172,106 @@ async fn i1507_a_message_between_two_sessions_is_stored_for_the_next_one() {
     // The retry of the same id is the same message, not a conflict.
     let (status, v) = call(&f, ME, "POST", &path, &now).await;
     assert_eq!(status, 200, "{v}");
+}
+
+/// The start of the running session could not reach the ledger, so admission is still closed although the run goes on: the refusal says so
+/// and when messages are taken again. A later session's end, or the run's, takes these words back.
+#[tokio::test]
+async fn i1507_a_refusal_while_the_ledger_was_not_reached_says_when_messages_are_taken_again() {
+    let at = "2026-12-23T10:00:00Z";
+    let shut = json!({"kind": "messages-closed", "session": 2, "decidedAt": at});
+    let over = |n: u32| json!({"kind": "session-ended", "session": n, "decidedAt": at, "reason": "run-time", "then": "end"});
+    for (events, says) in [
+        (vec![shut.clone()], true),
+        (vec![shut.clone(), over(2)], false),
+        (vec![over(1), shut], true),
+    ] {
+        let f = Fake::new();
+        for (n, v) in (1..).zip(events) {
+            f.events.lock().unwrap().push(session_word(n, v));
+        }
+        f.ledger().close(RUN, CloseReason::Finalize).await.unwrap();
+        let (status, v) = post_message(&f, 1, "m").await;
+        assert_eq!((status, code(&v)), (409, "run-sealed"), "{v}");
+        let words = v["message"].as_str().unwrap();
+        assert_eq!(words.contains("next session starts"), says, "{words}");
+        let ending = words.contains("the run is ending");
+        assert_eq!(ending, !says, "{words}");
+    }
+}
+
+/// The start of session 2 could not reach the ledger, which was open all the same, and session 2 then sealed the run at its own end. The
+/// service cannot tell this from a run that stayed closed, so the words promise no next session.
+#[tokio::test]
+async fn i1507_the_words_after_a_start_that_missed_the_ledger_promise_no_next_session() {
+    let f = Fake::new();
+    let shut =
+        json!({"kind": "messages-closed", "session": 2, "decidedAt": "2026-12-23T10:00:00Z"});
+    f.events.lock().unwrap().push(session_word(1, shut));
+    f.ledger().close(RUN, CloseReason::Finalize).await.unwrap();
+    let (_, v) = post_message(&f, 1, "m").await;
+    let words = v["message"].as_str().unwrap();
+    assert!(
+        words.contains("if the run's next session starts"),
+        "{words}"
+    );
+}
+
+/// Issue 1375: an accepted `finish` ends the run, whether or not a session has taken it, so no turn follows to take a message. Another answer
+/// ends nothing, and neither does a `finish` that was lost with its session while a new one follows.
+#[tokio::test]
+async fn i1375_a_message_behind_an_accepted_finish_is_refused() {
+    let at = "2026-12-23T10:00:00Z";
+    let accepted = |action: &str| json!({"kind": "answer-accepted", "requestId": REQ, "action": action, "acceptedAt": at});
+    let lost = json!({"kind": "session-lost", "session": 1, "decidedAt": at, "then": "restart", "nextSession": 2});
+    for (words, refused) in [
+        (vec![accepted("finish")], true),
+        (vec![accepted("continue_with_prompt")], false),
+        (vec![accepted("finish"), lost], false),
+    ] {
+        let f = Fake::new();
+        let mut asked = question(true);
+        if let Payload::Inline { value } = &mut asked.payload {
+            value["reportsTaken"] = json!(true);
+        }
+        f.events.lock().unwrap().push(asked);
+        for (n, v) in (1..).zip(words.clone()) {
+            f.events.lock().unwrap().push(session_word(n, v));
+        }
+        let (status, v) = post_message(&f, 1, "also handle b = 0").await;
+        if !refused {
+            assert_eq!(status, 202, "{words:?}: {v}");
+            continue;
+        }
+        assert_eq!((status, code(&v)), (409, "run-sealed"), "{v}");
+        let said = v["message"].as_str().unwrap();
+        assert!(said.contains("answered with finish"), "{said}");
+        assert!(f.ledger().list(RUN).await.unwrap().messages.is_empty());
+    }
+}
+
+/// The start of session 2 could not reach the ledger. Two states follow, and the ledger's own time tells them apart: the run was closed
+/// before that start and stayed so, or it was open all the same and session 2 closed it later. Each refusal is true of its state.
+#[tokio::test]
+async fn i1510_the_refusal_after_a_start_that_missed_the_ledger_is_true_of_a_run_that_was_open() {
+    // The ledger's clock stands at 2026-10-16T14:02:11Z when the run is closed.
+    for (missed_at, stayed_closed) in [
+        ("2026-10-16T14:05:00Z", true),
+        ("2026-10-16T14:00:00Z", false),
+    ] {
+        let f = Fake::new();
+        let shut = json!({"kind": "messages-closed", "session": 2, "decidedAt": missed_at});
+        f.events.lock().unwrap().push(session_word(1, shut));
+        f.ledger().close(RUN, CloseReason::Finalize).await.unwrap();
+        let (status, v) = post_message(&f, 1, "m").await;
+        assert_eq!((status, code(&v)), (409, "run-sealed"), "{v}");
+        let words = v["message"].as_str().unwrap();
+        let not_opened = words.contains("could not open the run to messages");
+        assert_eq!(not_opened, stayed_closed, "{missed_at}: {words}");
+        assert!(
+            words.contains("if the run's next session starts"),
+            "{words}"
+        );
+        assert!(!words.contains("the run is ending"), "{words}");
+    }
 }

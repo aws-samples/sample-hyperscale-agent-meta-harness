@@ -297,7 +297,8 @@ pub fn session_silent_since(
 
 /// Issue 1350: the summary's `progress` at the service's clock `now` (Unix seconds): the newest event of the run's session (`event_id`, `ts`)
 /// and its age in whole seconds, floored at 0, so a time in the future reads 0. Set only for a row that is `active`, is no probe, is not
-/// delivering and does not wait for the user's answer (`needsInput` of the row: its session waits, and the question is the record), and
+/// delivering and does not wait for the user's answer (`needsInput` of the row: its session waits, and the question is the record) or for its
+/// session to take one (issue 1375), and
 /// only for an event whose id is a ULID and whose `ts` is a UTC time; `None` otherwise. It is set also while [`session_silent_since`] is:
 /// the two are separate observations, and neither says the session is lost.
 pub fn progress_of(
@@ -305,11 +306,14 @@ pub fn progress_of(
     newest: Option<(&str, &str)>,
     now: i64,
 ) -> Option<Box<harness_protocol::api::v1::RunProgress>> {
+    use harness_protocol::direct_input::AnswerState;
     use harness_protocol::goal::GoalPhase;
     if row.status != GoalStatus::Active
         || row.is_probe()
         || row.phase == GoalPhase::Delivering
         || row.needs_input.is_some()
+        // Issue 1375: until a session takes the answer the newest event is the question, however long that waited.
+        || row.answered_input.as_ref().is_some_and(|a| a.state != AnswerState::Taken.as_str())
     {
         return None;
     }
@@ -329,13 +333,7 @@ pub fn progress_of(
 /// What the run list reads of one active run: the tail of its direct agent's events ([`input::active_tail`]), its Agent items and (issue
 /// 1335) its Turn items.
 type ActiveFacts = (
-    Result<
-        (
-            Option<harness_protocol::api::v1::NeedsInputBrief>,
-            Option<input::NewestEvent>,
-        ),
-        StoreError,
-    >,
+    Result<(input::Asked, Option<input::NewestEvent>), StoreError>,
     Result<Vec<harness_protocol::store::AgentItem>, StoreError>,
     Result<Vec<harness_protocol::store::TurnItem>, StoreError>,
 );
@@ -412,8 +410,9 @@ async fn enrich_active<S: Store>(
             }
             let tail_read = tail.is_ok();
             match tail {
-                Ok((brief, newest)) => {
-                    rows[i].summary.needs_input = brief.map(Box::new);
+                Ok((asked, newest)) => {
+                    rows[i].summary.needs_input = asked.open.map(Box::new);
+                    rows[i].summary.answered_input = asked.answered.map(Box::new);
                     // Issue 1350: the newest event of the session and its age, by the service's clock.
                     rows[i].summary.progress = progress_of(
                         &rows[i].summary,

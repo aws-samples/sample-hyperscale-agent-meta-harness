@@ -46,6 +46,7 @@ use super::runs_view;
 use super::settings;
 use super::{copy, export};
 use crate::clone::Cloned;
+use crate::commands::{RESEND_EVERY, Repeat, refused_for_good, repeat_of};
 use crate::output::CmdOutput;
 use crate::pull::{Pulled, local_name};
 use crate::watch::finished;
@@ -81,6 +82,7 @@ use harness_protocol::api::v1::{
 };
 use harness_protocol::common::parse_utc_unix;
 use harness_protocol::direct::InstructAction;
+use harness_protocol::direct_input::{AnswerState, CLOSED_SESSION_ENDED, CLOSED_SESSION_LOST};
 use harness_protocol::envelope::EventType;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -393,8 +395,12 @@ pub enum Msg {
     Artifacts(Result<Vec<ArtifactView>, String>),
     ArtifactPulled(Result<Pulled, String>),
     Cancelled(Result<RunControlResponse, String>),
-    /// The answer to [`Effect::Answer`]: queued by the server, or its plain refusal message.
-    Answered(Result<InputAccepted, String>),
+    /// The answer to [`Effect::Answer`]: queued by the server, or its plain refusal message, for the run and the question it was sent to.
+    Answered {
+        run_id: String,
+        request_id: String,
+        result: Result<InputAccepted, String>,
+    },
     /// The answer to [`Effect::RunCommand`]: the command's words and what it wrote, with its exit code and any bearer link.
     CommandDone {
         argv: Vec<String>,
@@ -589,6 +595,9 @@ const PASTE_IGNORED_BROWSING: &str = "paste ignored: press i or Enter to type, t
 
 /// The notice of a paste on a screen with no text box.
 const PASTE_IGNORED: &str = "paste ignored: this screen has no text box";
+
+/// What is said of a paste that came before the question was on the screen.
+const PASTE_EARLY: &str = "paste ignored: it came before this question was on the screen";
 
 /// The two sentences of a key that needs the whole list while the list held is a part: `R` on the Runs screen and `d` in the
 /// tag explorer. It chooses between them for the key and holds the rule of the one on the note line, which is known by its text.
@@ -830,8 +839,13 @@ pub enum CloneState {
     Failed(String),
 }
 
-/// How long an answer waits for the run's events to show that Cline took it, before the keys come back (the CLI resends at 12 s).
+/// How long an answer waits for the run's events to show that Cline took it, before the keys come back.
 const ACK_WAIT: Duration = Duration::from_secs(15);
+/// Issue 1375: the most wall-clock seconds between a read of the run and a repeat that goes by it. The app's own clock counts ticks, which a
+/// laptop that slept does not get.
+const FRESH_S: i64 = 3;
+/// Issue 1375: the pause between two reads that a due repeat asks for, while they fail.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
 
 /// The typing screen's state: what is being written, for which question and which action. It outlives Esc, so a text is not lost
 /// by looking at the card again; it goes when its question closes (and the user has left the screen).
@@ -856,7 +870,54 @@ pub struct Reply {
 #[derive(Clone, Debug)]
 struct Sent {
     request_id: String,
+    /// When it was sent last.
     at: Duration,
+    /// The answer, while it is this app's to send again ([`RESEND_EVERY`]).
+    answer: Option<InputAnswer>,
+    /// The repeat on its way is the only one ([`Repeat::Once`]): once the service has answered it, no other follows.
+    last: bool,
+}
+
+/// The answer to a question of a run that is not on screen now, kept until the person opens that run again: see `App::sent` and `App::sending`.
+#[derive(Clone, Debug, Default)]
+struct Held {
+    sent: Option<Sent>,
+    sending: Option<InputAnswer>,
+    /// The action of a first send that has no reply yet.
+    inflight: Option<InstructAction>,
+    /// Why the service refused it while another run was on screen: the notice of its own run.
+    refused: Option<String>,
+}
+
+impl Held {
+    /// The reply to the first send of the kept answer to `request_id`.
+    fn answered(&mut self, request_id: &str, result: Result<InputAccepted, String>, at: Duration) {
+        if self
+            .sending
+            .as_ref()
+            .is_none_or(|s| s.request_id != request_id)
+        {
+            return;
+        }
+        self.inflight = None;
+        match result {
+            Ok(_) => {
+                self.sent = Some(Sent {
+                    request_id: request_id.to_string(),
+                    at,
+                    answer: self.sending.take(),
+                    last: false,
+                });
+            }
+            Err(e) => {
+                // An answer whose reply was lost may be stored: it stays this app's to send again.
+                if refused_for_good(status_of(&e)) {
+                    self.sending = None;
+                }
+                self.refused = Some(e);
+            }
+        }
+    }
 }
 
 /// Which of `o` and `d` act on the focused run.
@@ -1137,8 +1198,10 @@ pub struct App {
     pub(crate) panel: Option<Panel>,
     /// The runs whose message box holds text that was pasted: every command in it shows a preview.
     tainted: HashSet<String>,
-    /// A preview was just armed: the event loop drops the key events it has queued.
+    /// A question was just asked ([`App::asked`]): no key read before its frame answers it.
     flush: bool,
+    /// The panel of the last question that stood in one: it is shown again when another panel took its place.
+    pub(crate) question_panel: Option<Panel>,
     /// The start of the app's clock for key times, and the milliseconds of the key being handled on it. A key that carries no instant
     /// is read at the real time: it is calm (the tests' `handle_key`), but it cannot confirm a preview before 300 ms have really passed.
     epoch: Instant,
@@ -1209,6 +1272,16 @@ pub struct App {
     inflight: Option<InstructAction>,
     /// The question the last poll showed, to see it close or be replaced.
     open_id: Option<String>,
+    /// Issue 1375: the answered question on screen that is not closed, and what was last said of where its answer is.
+    answer_said: Option<(String, String)>,
+    /// Issue 1375: the answer on its way to the service, kept for [`Sent::answer`], and the question of the repeat that is on its
+    /// way.
+    sending: Option<InputAnswer>,
+    resending: Option<String>,
+    /// The answers of the runs the person looked at before, by run id.
+    kept_answers: HashMap<String, Held>,
+    /// When a due repeat may ask for a read of the run again ([`LOOK_EVERY`]).
+    next_look_at: Duration,
     /// The questions whose bell has rung, on a run's screen or on the Runs list.
     rung: Rung,
     /// The wall clock in Unix seconds, set by the event loop; `None` (tests, before the first tick) shows no minutes left.
@@ -1217,6 +1290,8 @@ pub struct App {
     /// measures a session's silence up to it: while the client itself reads nothing (the laptop slept, the network or the sign-in is
     /// gone) the newest event it holds grows old, and that says nothing about the session.
     pub(crate) read_at: Option<i64>,
+    /// The app's clock at that read.
+    read_clock: Option<Duration>,
     /// When the link made by `o` stops working (RFC 3339); it replaces the expiry of the link the download used, which is older.
     pub(crate) link_expires: Option<String>,
     /// `HAMH_OPEN_COMMAND`: the program `o` runs with the link as its one argument; empty or unset means the platform's opener.
@@ -1363,6 +1438,7 @@ impl App {
             panel: None,
             tainted: HashSet::new(),
             flush: false,
+            question_panel: None,
             epoch: Instant::now(),
             key_ms: 0,
             config_rev: no_revision,
@@ -1403,9 +1479,15 @@ impl App {
             sent: None,
             inflight: None,
             open_id: None,
+            answer_said: None,
+            sending: None,
+            resending: None,
+            kept_answers: HashMap::new(),
+            next_look_at: Duration::ZERO,
             rung: Rung::default(),
             now: None,
             read_at: None,
+            read_clock: None,
             link_expires: None,
             open_command: None,
             time_text: ham_core::render::utc_clock,
@@ -1638,6 +1720,17 @@ impl App {
         }
     }
 
+    /// What [`App::say`] said last on this screen, as long as nothing took its place.
+    fn said(&self) -> Option<&str> {
+        match self.screen {
+            Screen::Runs => self.runs_notice.as_deref(),
+            Screen::Composer => self.composer.notice.as_deref(),
+            Screen::Reply => self.reply.as_ref()?.error.as_deref(),
+            Screen::Dashboard | Screen::Artifacts | Screen::Models => self.notice.as_deref(),
+            Screen::Settings => self.settings.said(),
+        }
+    }
+
     /// The focused run's message box.
     pub(crate) fn chat_box(&self) -> Option<&ChatBox> {
         self.drafts.get(self.focused_run()?)
@@ -1785,9 +1878,11 @@ impl App {
         };
         let changed = self.focused_run() != Some(run_id);
         if changed {
+            self.keep_answer();
             self.run = Some(RunState::new(run_id));
             // No read of this run has succeeded yet.
             self.read_at = None;
+            self.read_clock = None;
             self.download = DownloadState::None;
             self.tests = None;
             self.flow = None;
@@ -1811,9 +1906,13 @@ impl App {
             self.reply = None;
             self.model_cursor = 0;
             self.confirm_finish = false;
-            self.sent = None;
-            self.inflight = None;
+            let held = self.kept_answers.remove(run_id).unwrap_or_default();
+            self.sent = held.sent;
+            self.sending = held.sending;
+            self.inflight = held.inflight;
+            self.notice = held.refused;
             self.open_id = None;
+            self.answer_said = None;
             // A preview and a result belong to the run that was on screen; so do the chip and the popup.
             self.armed = None;
             self.panel = None;
@@ -1869,6 +1968,7 @@ impl App {
                 effects.push(Effect::RefreshRuns(Refresh::Timer));
             }
             effects.extend(self.openbox_tick());
+            effects.extend(self.resend_answer());
             return effects;
         }
         self.runs_ticks = 0;
@@ -1885,6 +1985,7 @@ impl App {
         effects.extend(self.run_name_tick());
         effects.extend(self.send_tick());
         effects.extend(self.openbox_tick());
+        effects.extend(self.resend_answer());
         effects
     }
 
@@ -2617,8 +2718,15 @@ impl App {
         let flushing = self.flush;
         let mut effects = self.held_key_followed_at(at);
         // The held key armed a preview: this key was read before that preview was drawn, so it is dropped as the queued keys
-        // are.
-        if self.flush && !flushing {
+        // are, unless it can only take the preview away. The question of `f` and the warning about unsent text are no previews:
+        // the loop holds the rule for them.
+        if self.flush
+            && !flushing
+            && !self.confirm_finish
+            && !self.quit_armed
+            && !super::inbox::only_withdraws(&key)
+        {
+            self.key_before_drawn(&key, at);
             return effects;
         }
         if self.burst.would_be_calm(at) && !self.only_moves_or_types(&key) {
@@ -2668,7 +2776,7 @@ impl App {
     /// or confirm. Every other key is held, so a new key that agrees or sends is held without being listed here. The plain keys that
     /// move are never read with the calm flag; a plain character, Backspace and Delete are text only while a text box has the keyboard
     /// and no question is up ([`App::typing_text`]).
-    fn only_moves_or_types(&self, key: &KeyEvent) -> bool {
+    pub(super) fn only_moves_or_types(&self, key: &KeyEvent) -> bool {
         let unmodified = key.modifiers.is_empty();
         match key.code {
             KeyCode::Up
@@ -2738,16 +2846,11 @@ impl App {
         // The first key takes the hint on selecting text away, and the sentence of the last click on the update notice.
         self.mouse_hint = None;
         self.update_said_ends();
-        // A quit warning holds for the next key only.
-        self.was_armed = std::mem::take(&mut self.quit_armed);
+        // A quit warning holds for the next key only, and only while it stands where it was said: another notice can have taken its place.
+        self.was_armed = std::mem::take(&mut self.quit_armed) && self.said() == Some(UNSENT_NOTICE);
         self.began_burst = began;
         self.calm = at.is_none_or(|t| self.burst.key(t)) && !began;
-        self.key_ms = u64::try_from(
-            at.unwrap_or_else(Instant::now)
-                .saturating_duration_since(self.epoch)
-                .as_millis(),
-        )
-        .unwrap_or(u64::MAX);
+        self.key_ms = self.ms_at(at.unwrap_or_else(Instant::now));
         // A preview lives on the run screen only.
         if self.screen != Screen::Dashboard {
             self.armed = None;
@@ -2794,11 +2897,12 @@ impl App {
 
     /// A paste event the terminal sent at `at` (bracketed paste): the event loop's entry. A held key is settled first, in the order
     /// the terminal sent them ([`App::held_key_followed_at`]); a paste read before a preview that the held key armed was drawn is
-    /// dropped, as the keys queued then are. With no key held this is [`App::handle_paste_at`].
+    /// kept or refused with a word ([`App::paste_before_drawn`]). With no key held this is [`App::handle_paste_at`].
     pub fn terminal_paste_at(&mut self, text: String, at: Instant) -> Vec<Effect> {
         let flushing = self.flush;
         let mut effects = self.held_key_followed_at(at);
         if self.flush && !flushing {
+            self.paste_before_drawn(&text, at);
             return effects;
         }
         effects.extend(self.handle_paste_at(text, at));
@@ -2995,6 +3099,7 @@ impl App {
         if self.has_unsent_text() && !self.was_armed {
             self.quit_armed = true;
             self.say(UNSENT_NOTICE);
+            self.asked();
             return vec![];
         }
         vec![Effect::Quit]
@@ -3475,13 +3580,15 @@ impl App {
     }
 
     fn runs_key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        // Another notice can have taken the row of the question of `R` since (issue 1509).
+        let shown = self.resume_ask_shows();
         self.runs_notice = None;
         self.runs_detail = None;
         if self.runs_editing {
             return self.runs_find_key(key);
         }
         if let Some(ask) = self.resume_ask.take() {
-            return self.resume_answer(ask, &key);
+            return self.resume_answer(ask, shown, &key);
         }
         let held = KeyModifiers::CONTROL | KeyModifiers::ALT;
         match key.code {
@@ -3557,6 +3664,7 @@ impl App {
                         plan,
                         shown_ms: self.key_ms,
                     });
+                    self.asked();
                 }
             }
         }
@@ -3565,11 +3673,19 @@ impl App {
 
     /// A key while the question of `R` waits. Enter or `R`, 300 ms or more after the question was shown, starts the follow-up runs (an earlier
     /// one is ignored and the question stays); Esc withdraws it; any other key withdraws it and is the screen's own.
-    fn resume_answer(&mut self, ask: ResumeAsk, key: &KeyEvent) -> Vec<Effect> {
+    /// `shown`: the question is still on its row; else a key that would confirm it asks it again.
+    fn resume_answer(&mut self, mut ask: ResumeAsk, shown: bool, key: &KeyEvent) -> Vec<Effect> {
         let chord = keys::chord(key);
         let confirms =
             chord.mods.is_empty() && matches!(chord.code, KeyCode::Enter | KeyCode::Char('R'));
         if confirms {
+            if !shown {
+                self.runs_notice = ham_core::resume::confirm_line(&ask.plan);
+                ask.shown_ms = self.key_ms;
+                self.resume_ask = Some(ask);
+                self.asked();
+                return vec![];
+            }
             if !self.calm
                 || self.key_ms.saturating_sub(ask.shown_ms) < ham_core::router::CONFIRM_DELAY_MS
             {
@@ -3785,8 +3901,8 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// Browse mode: the dashboard's hotkeys, read from the key table. The burst guard does not hold them back: the live drivers press
-    /// `f` twice in two writes, and a paste cannot act as hotkeys because a bracketed paste is text and the run screen's default mode
+    /// Browse mode: the dashboard's hotkeys, read from the key table. The burst guard does not hold them back: a second
+    /// `f` counts once its question is on the screen, and a paste cannot act as hotkeys because a bracketed paste is text and the run screen's default mode
     /// (the chat view's) is typing, in which no letter is a command.
     fn browse_key(&mut self, key: KeyEvent) -> Vec<Effect> {
         if let Some(effects) = self.search_key(&key) {
@@ -3799,7 +3915,9 @@ impl App {
         if let Some(effects) = self.panel_key(&key) {
             return effects;
         }
-        let finishing = std::mem::take(&mut self.confirm_finish);
+        // Another notice can have taken the row of the question since: it is then asked again (issue 1509).
+        let shown = self.finish_ask_shows();
+        let finishing = std::mem::take(&mut self.confirm_finish) && shown;
         let action = keys::lookup(Mode::Browse, &key);
         // A key other than the one that was asked for withdraws the question, and the notice that asked it goes too.
         if finishing && action != Some(Action::Finish) {
@@ -3895,6 +4013,7 @@ impl App {
         };
         let gesture = Gesture { key: 'R', line };
         self.armed = Armed::hotkey(&outcome, self.key_ms, (self.config_rev)(), gesture);
+        self.asked();
         vec![]
     }
 
@@ -3936,6 +4055,7 @@ impl App {
             line: format!("{ASK_CANCEL}{run}"),
         };
         self.armed = Armed::hotkey(&outcome, self.key_ms, (self.config_rev)(), gesture);
+        self.asked();
         vec![]
     }
 
@@ -4498,7 +4618,7 @@ impl App {
                 // The command lacks one argument: its preview has a slot to type it in. Keys queued behind the Enter that
                 // opened it are dropped, as for any preview.
                 self.armed = Some(Armed::ask(argv, missing, (self.config_rev)()));
-                self.flush = true;
+                self.asked();
                 vec![]
             }
             command @ RouteOutcome::Command { .. } => self.command_outcome(&command),
@@ -4533,7 +4653,7 @@ impl App {
         if preview.is_some() && !matches!(invocation.command, Command::Update { .. }) {
             self.armed = Armed::new(outcome, self.key_ms, (self.config_rev)());
             // Keys that were queued behind the Enter that armed the preview must not answer it.
-            self.flush = self.armed.is_some();
+            self.asked();
             return vec![];
         }
         self.execute(invocation, argv)
@@ -5010,9 +5130,147 @@ impl App {
         }
     }
 
-    /// Asks the event loop (once) to drop the key events it has queued: a preview was just armed.
+    /// A question a key can confirm was just put up. Every place that puts one up calls this: the event loop then takes no key for an answer
+    /// that was read before the frame of the question was on the screen.
+    pub(crate) fn asked(&mut self) {
+        if let Some(panel) = self.panel.as_ref().filter(|p| p.asks()) {
+            self.question_panel = Some(panel.clone());
+        }
+        self.flush = self.questions() != 0;
+    }
+
+    /// The questions that a key can confirm and that a frame drawn now would show, one bit for each kind. A question that waits on another
+    /// screen, or whose row or panel something else took, is not among them: no key reaches it, or the key asks it again. So a kind that was
+    /// not on the last frame is new to the person, also when the question itself is old ([`super::inbox::Seen`]).
+    pub(super) fn questions(&self) -> u16 {
+        let in_a_panel = self.panel.as_ref().is_some_and(Panel::asks);
+        let kinds = match self.screen {
+            // The tag explorer and the open-anything box take every key while they are open.
+            Screen::Runs if self.tags.open => [self.tags_asks(), false, false, false],
+            _ if self.find_typing_text() => [false; 4],
+            Screen::Runs => [self.resume_ask_shows(), false, false, false],
+            Screen::Composer => [
+                self.composer.sharing.is_some(),
+                self.composer.help.is_some(),
+                self.composer
+                    .help
+                    .as_ref()
+                    .is_some_and(|h| h.suggestion.is_some()),
+                false,
+            ],
+            Screen::Dashboard => [
+                self.armed.is_some(),
+                self.finish_ask_shows(),
+                self.send_asks() && in_a_panel,
+                self.tags_confirms() && in_a_panel,
+            ],
+            Screen::Settings => [self.settings.asks(), false, false, false],
+            Screen::Artifacts | Screen::Models | Screen::Reply => [false; 4],
+        };
+        // Each screen has bits of its own, and so has the explorer, which stands over the Runs list. The warning about unsent text can come
+        // on any screen.
+        let place = match self.screen {
+            Screen::Runs if self.tags.open => 0,
+            Screen::Runs => 1,
+            Screen::Settings => 2,
+            Screen::Composer => 3,
+            _ => 6,
+        };
+        let bits = (0..)
+            .zip(kinds)
+            .filter(|(_, up)| *up)
+            .fold(0, |bits, (n, _)| bits | 1 << (place + n));
+        bits | u16::from(self.quit_armed) << 15
+    }
+
+    /// The question of `f` waits and still stands on the row of the notices.
+    fn finish_ask_shows(&self) -> bool {
+        let asks = |n: &str| n.starts_with(ASK_FINISH);
+        self.confirm_finish && self.notice.as_deref().is_some_and(asks)
+    }
+
+    /// The question of `R` waits and still stands on the row of the notices.
+    fn resume_ask_shows(&self) -> bool {
+        self.resume_ask
+            .as_ref()
+            .and_then(|ask| ham_core::resume::confirm_line(&ask.plan))
+            .zip(self.runs_notice.as_deref())
+            .is_some_and(|(line, notice)| notice.starts_with(&line))
+    }
+
+    /// Tells the event loop (once) that a question was just asked: the keys it has queued were read before the question was drawn.
     pub fn take_flush(&mut self) -> bool {
         std::mem::take(&mut self.flush)
+    }
+
+    /// The question that was asked came on the screen at `at`: the time in which a key does not confirm it runs from here, not from the key
+    /// that asked it. The two are far apart when the frame waited for a slow terminal.
+    pub(super) fn question_drawn_at(&mut self, at: Instant) {
+        let now_ms = self.ms_at(at);
+        if let Some(armed) = &mut self.armed {
+            armed.appeared(now_ms);
+        }
+        if let Some(ask) = &mut self.resume_ask {
+            ask.shown_ms = now_ms;
+        }
+        self.send_appeared(now_ms);
+        self.tags_appeared(now_ms);
+        self.settings.appeared(now_ms);
+    }
+
+    /// `at` on the app's own clock.
+    fn ms_at(&self, at: Instant) -> u64 {
+        u64::try_from(at.saturating_duration_since(self.epoch).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// `key` was read at `at`, before the question was on the screen, and is dropped. A hotkey that was pressed again is not dropped without a
+    /// word.
+    pub(super) fn key_before_drawn(&mut self, key: &KeyEvent, at: Instant) {
+        let now_ms = self.ms_at(at);
+        if let (KeyCode::Char(c), Some(armed)) = (key.code, self.armed.as_mut())
+            && key.kind != KeyEventKind::Release
+        {
+            armed.pressed_before_drawn(c, now_ms);
+        }
+    }
+
+    /// A paste that was read before the question was on the screen: it answers nothing and the question stays. The slot of a preview and the
+    /// form behind the question of AWS data review keep it; everywhere else it is refused with a word, behind a question that stands on the
+    /// row of the notices. The keys right after it confirm nothing, as after any paste.
+    pub(super) fn paste_before_drawn(&mut self, text: &str, at: Instant) {
+        self.burst.paste(at);
+        // A paste takes the warning about unsent text away, as everywhere (`handle_paste`); with no other question up it is a paste like any.
+        self.quit_armed = false;
+        if self.questions() == 0 {
+            self.handle_paste(text.to_string());
+            return;
+        }
+        let clean = clean_paste(text);
+        let row = match self.screen {
+            Screen::Dashboard if self.armed.as_mut().is_some_and(|a| a.slot_paste(&clean)) => {
+                return;
+            }
+            Screen::Composer if self.composer.sharing.is_some() => {
+                self.composer_paste(&clean);
+                return;
+            }
+            Screen::Runs if self.tags.open => {
+                self.tags_say(PASTE_EARLY);
+                return;
+            }
+            Screen::Dashboard if self.finish_ask_shows() => &mut self.notice,
+            Screen::Runs if self.resume_ask_shows() => &mut self.runs_notice,
+            _ => {
+                self.say(PASTE_EARLY);
+                return;
+            }
+        };
+        if let Some(question) = row
+            && !question.contains(PASTE_EARLY)
+        {
+            question.push_str(" \u{b7} ");
+            question.push_str(PASTE_EARLY);
+        }
     }
 
     /// Sets the function that reads the revision of the config file; a preview freezes it and a command whose preview was made under
@@ -5299,15 +5557,14 @@ impl App {
         // The answer is a sent message: a pending row shows it, and the conversation holds it once the service has taken it.
         self.send_answer_started(&q.request_id, line);
         self.clear_chat();
-        vec![Effect::Answer {
-            run_id,
-            answer: InputAnswer {
-                request_id: q.request_id,
-                action: InstructAction::ContinueWithPrompt,
-                text: Some(line.to_string()),
-                model: None,
-            },
-        }]
+        let answer = InputAnswer {
+            request_id: q.request_id,
+            action: InstructAction::ContinueWithPrompt,
+            text: Some(line.to_string()),
+            model: None,
+        };
+        self.sending = Some(answer.clone());
+        vec![Effect::Answer { run_id, answer }]
     }
 
     /// The pastes of the focused run's draft, made on first use.
@@ -5592,6 +5849,7 @@ impl App {
                     seen: std::cell::Cell::new(seen),
                     ..ask
                 });
+                self.asked();
                 vec![]
             }
             HelpAnswer::Nothing => self.send_start(ask.start),
@@ -6066,6 +6324,7 @@ impl App {
             offset: 0,
             seen: std::cell::Cell::new(EndSeen::No),
         });
+        self.asked();
         vec![Effect::PromptHelp {
             id,
             prompt,
@@ -6323,6 +6582,7 @@ impl App {
                 self.composer.submitting = false;
                 self.composer.error = None;
                 self.composer.sharing = Some(*ask);
+                self.asked();
                 self.sharing_first = 0;
                 vec![]
             }
@@ -6347,6 +6607,7 @@ impl App {
                         self.dashboard_error = None;
                         self.link.on_ok(self.now_ms());
                         self.read_at = self.now;
+                        self.read_clock = Some(self.clock);
                         if let Some(state) = &mut self.run {
                             for (shard, page) in pages {
                                 if page.events.iter().all(|e| e.run_id == state.run_id()) {
@@ -6543,7 +6804,11 @@ impl App {
                 });
                 self.poll_effect()
             }
-            Msg::Answered(result) => self.answered(result),
+            Msg::Answered {
+                run_id,
+                request_id,
+                result,
+            } => self.answered(&run_id, &request_id, result),
             Msg::CommandDone { argv, out } => {
                 // A resume that started by the command (`/resume <id>`, `/resume --all`, `R` on a run's screen) takes the card of a resume of
                 // that run that did not start away, as one that started from the Runs screen does.
@@ -6907,6 +7172,11 @@ const ASK_FINISH: &str = "press f again to finish run ";
 /// The notice when nothing waits for the user.
 const NOT_WAITING: &str = "{engine} is not waiting for an answer from you.";
 
+/// The status in the words of [`crate::api::ApiError`] for an answer of the service (`HTTP 409: ...`); `None` for any other failure.
+fn status_of(e: &str) -> Option<u16> {
+    e.strip_prefix("HTTP ")?.get(..3)?.parse().ok()
+}
+
 /// Why `action` cannot be chosen for `q`, in one line; `None` when it can.
 pub(crate) fn refusal(q: &InputRequest, action: InstructAction) -> Option<String> {
     use InstructAction::{ContinueWithPrompt, TryModel};
@@ -6954,9 +7224,6 @@ fn outcome_words(how: &str, engine: &str) -> Option<String> {
         "deadline" => "the run reached its time limit",
         "superseded" => "the question was replaced by a newer one",
         "recovered" => "model routes answer again",
-        "session-lost" => {
-            "its session was lost: a new session asks again when it needs your answer"
-        }
         _ => return None,
     };
     Some(words.to_string())
@@ -6976,7 +7243,7 @@ impl App {
 
     /// True (with a notice) while an answer is on its way: the server has it, and the run's events do not show Cline took it yet.
     fn answer_pending(&mut self) -> bool {
-        if self.inflight.is_some() {
+        if self.inflight.is_some() || self.resending.is_some() {
             self.notice = Some("Your answer is being sent.".into());
             return true;
         }
@@ -7012,7 +7279,13 @@ impl App {
 
     fn prelude(&mut self, action: InstructAction) -> Option<InputRequest> {
         let Some(q) = self.question().cloned() else {
-            self.notice = Some(self.engine_say(NOT_WAITING));
+            // Issue 1375: a question that has an answer says where that is.
+            let answered = self
+                .cached
+                .as_ref()
+                .and_then(|v| v.input.answered())
+                .map(|a| format!("The last question was {}.", a.phrase));
+            self.notice = Some(answered.unwrap_or_else(|| self.engine_say(NOT_WAITING)));
             return None;
         };
         if let Some(why) = refusal(&q, action) {
@@ -7080,7 +7353,11 @@ impl App {
             now_ms: self.key_ms,
             calm: self.calm,
         };
+        let asked_before = self.settings.asks();
         let (effects, exit) = self.settings.key(key, &cx);
+        if self.settings.asks() && !asked_before {
+            self.asked();
+        }
         match exit {
             settings::Exit::Stay => effects,
             settings::Exit::Back => {
@@ -7260,6 +7537,7 @@ impl App {
             model: r.model.as_ref().map(|(id, _)| id.clone()),
         };
         self.inflight = Some(answer.action);
+        self.sending = Some(answer.clone());
         vec![Effect::Answer { run_id, answer }]
     }
 
@@ -7267,6 +7545,7 @@ impl App {
     fn ask_finish(&mut self) -> Vec<Effect> {
         if self.prelude(InstructAction::Finish).is_some() {
             self.confirm_finish = true;
+            self.asked();
             self.notice = self
                 .focused_run()
                 .map(|r| format!("{ASK_FINISH}{r} with what exists"));
@@ -7282,27 +7561,69 @@ impl App {
         let run_id = self.focused_run().unwrap_or_default().to_string();
         self.inflight = Some(InstructAction::Finish);
         self.notice = None;
-        vec![Effect::Answer {
-            run_id,
-            answer: InputAnswer {
-                request_id: q.request_id,
-                action: InstructAction::Finish,
-                text: None,
-                model: None,
-            },
-        }]
+        let answer = InputAnswer {
+            request_id: q.request_id,
+            action: InstructAction::Finish,
+            text: None,
+            model: None,
+        };
+        self.sending = Some(answer.clone());
+        vec![Effect::Answer { run_id, answer }]
     }
 
     /// The server's answer to [`Effect::Answer`]. A refusal keeps the typed text and shows the server's plain message; both outcomes
     /// ask for a poll at once, so the card shows what really happened.
-    fn answered(&mut self, result: Result<InputAccepted, String>) -> Vec<Effect> {
+    /// `run_id` and `request_id` name what was sent: another run, or another question, can be on screen by now.
+    fn answered(
+        &mut self,
+        run_id: &str,
+        request_id: &str,
+        result: Result<InputAccepted, String>,
+    ) -> Vec<Effect> {
+        // Issue 1375: the same answer sent once more is one answer: the run's events say what came of it.
+        if self.resending.take_if(|r| r == request_id).is_some() {
+            let away = self
+                .kept_answers
+                .values_mut()
+                .filter_map(|h| h.sent.as_mut());
+            let mut all = self.sent.as_mut().into_iter().chain(away);
+            if let Some(sent) = all.find(|s| s.request_id == request_id) {
+                let settled = match &result {
+                    Ok(_) => sent.last,
+                    Err(e) => refused_for_good(status_of(e)),
+                };
+                if settled {
+                    sent.answer = None;
+                }
+            }
+            return vec![];
+        }
+        // The answer of a run that is not on screen any more.
+        if self.focused_run() != Some(run_id) {
+            if let Some(held) = self.kept_answers.get_mut(run_id) {
+                held.answered(request_id, result, self.clock);
+            }
+            return vec![];
+        }
+        // A late reply to an earlier question, while the answer to a newer one is on its way or waits for its session.
+        let sending = self.sending.as_ref().map(|s| &s.request_id);
+        let newest = sending.or(self.sent.as_ref().map(|s| &s.request_id));
+        if newest.is_some_and(|id| id != request_id) {
+            return vec![];
+        }
         self.send_answer_done(&result);
         let inflight = self.inflight.take();
         match result {
             Ok(a) => {
+                // A reply that came after the run's events told of the answer: the answer is held for its repeats already.
+                let held = self.sent.take().filter(|s| s.request_id == a.request_id);
+                let held = held.and_then(|s| s.answer);
+                let sending = self.sending.take();
                 self.sent = Some(Sent {
+                    answer: sending.filter(|s| s.request_id == a.request_id).or(held),
                     request_id: a.request_id,
                     at: self.clock,
+                    last: false,
                 });
                 if let Some(r) = &mut self.reply {
                     r.sending = false;
@@ -7314,6 +7635,10 @@ impl App {
                 }
             }
             Err(e) => {
+                // An answer whose reply was lost may be stored: it stays this app's to send again.
+                if refused_for_good(status_of(&e)) {
+                    self.sending = None;
+                }
                 if let Some(r) = &mut self.reply {
                     r.sending = false;
                     r.error = Some(e.clone());
@@ -7335,6 +7660,7 @@ impl App {
             self.close_input(&prev);
         }
         self.open_id = open_id;
+        self.track_answer();
         let mut effects = vec![];
         let run = self.focused_run().unwrap_or_default().to_string();
         if let Some(o) = open
@@ -7359,29 +7685,155 @@ impl App {
         effects
     }
 
+    /// Issue 1375: a notice that says where an answer is follows the answer: to the session that took it, then to how the question closed. A
+    /// notice about anything else stays.
+    fn track_answer(&mut self) {
+        let now = self.cached.as_ref().and_then(|v| {
+            v.input
+                .answered()
+                .map(|h| (h.request_id.clone(), h.phrase.clone()))
+        });
+        if self.answer_said == now {
+            return;
+        }
+        let before = std::mem::replace(&mut self.answer_said, now.clone());
+        if let Some((request, said)) = before
+            && self.notice.as_ref().is_some_and(|n| n.contains(&said))
+        {
+            self.notice = match now {
+                Some((_, phrase)) => Some(phrase),
+                None => self.closed_words(&request),
+            };
+        }
+    }
+
+    /// Issue 1375: the answer this app sent, again, every [`RESEND_EVERY`] by the rule of `ham say` ([`Repeat`]): the question takes no key while its
+    /// answer waits, and only the same answer again makes the service queue one that never reached its session. The service tells the repeats
+    /// apart by the question's id, so they are one answer. On whichever screen the person is, a repeat goes out only from a view of the run
+    /// that was just read; a repeat that is due asks for that read first.
+    fn resend_answer(&mut self) -> Vec<Effect> {
+        if self.inflight.is_some() || self.resending.is_some() {
+            return vec![];
+        }
+        let Some((waits, how, repeat)) = self.cached.as_ref().and_then(|v| {
+            let h = v.input.answered()?;
+            let repeat = repeat_of(v, &h.request_id);
+            (repeat != Repeat::No).then(|| (h.request_id.clone(), h.how.clone(), repeat))
+        }) else {
+            return vec![];
+        };
+        let clock = self.clock;
+        // The reply to the first send was lost, and the events show that the service has the answer.
+        if let Some(answer) = self
+            .sending
+            .take_if(|s| s.request_id == waits && how == format!("answered:{}", s.action.as_str()))
+        {
+            self.sent = Some(Sent {
+                request_id: waits.clone(),
+                at: clock,
+                answer: Some(answer),
+                last: false,
+            });
+        }
+        let due = |s: &Sent| {
+            s.request_id == waits
+                && s.answer.is_some()
+                && clock.saturating_sub(s.at) >= RESEND_EVERY
+        };
+        if !self.sent.as_ref().is_some_and(due) {
+            return vec![];
+        }
+        if !self.just_read() {
+            if clock < self.next_look_at {
+                return vec![];
+            }
+            let look = self.poll_effect();
+            if !look.is_empty() {
+                self.next_look_at = clock + LOOK_EVERY;
+            }
+            return look;
+        }
+        let run_id = self.focused_run().map(str::to_string);
+        let (Some(run_id), Some(sent)) = (run_id, self.sent.as_mut()) else {
+            return vec![];
+        };
+        let Some(answer) = sent.answer.clone() else {
+            return vec![];
+        };
+        sent.at = clock;
+        sent.last = repeat == Repeat::Once;
+        self.resending = Some(answer.request_id.clone());
+        vec![Effect::Answer { run_id, answer }]
+    }
+
+    /// Keeps the answer of the run on screen for its repeats before another run takes the screen, or the same one is built again.
+    pub(super) fn keep_answer(&mut self) {
+        let sent = self.sent.take().filter(|s| s.answer.is_some());
+        let sending = self.sending.take();
+        let inflight = self.inflight.take().filter(|_| sending.is_some());
+        if let Some(run) = self.focused_run().map(str::to_string)
+            && (sent.is_some() || sending.is_some())
+        {
+            let held = Held {
+                sent,
+                sending,
+                inflight,
+                refused: None,
+            };
+            self.kept_answers.insert(run, held);
+        }
+    }
+
+    /// Whether the view of the run is the one of a read that succeeded within the last tick, by the app's clock and by the wall clock.
+    fn just_read(&self) -> bool {
+        let read = self.read_clock;
+        read.is_some_and(|at| self.clock.saturating_sub(at) <= TICK)
+            && self
+                .now
+                .zip(self.read_at)
+                .is_none_or(|(now, at)| now.saturating_sub(at) <= FRESH_S)
+    }
+
+    /// How the question `request` ended, or where its answer is while it is not closed; `None` for one the run's history does not hold.
+    fn closed_words(&self, request: &str) -> Option<String> {
+        let v = self.cached.as_ref()?;
+        let h = v
+            .input
+            .history
+            .iter()
+            .rev()
+            .find(|h| h.request_id == request)?;
+        // Issue 1375: a question that left the screen because it has an answer says where that is, in the words of the commands.
+        if !h.closed
+            && h.answer
+                .as_ref()
+                .is_some_and(|a| a.state != AnswerState::Answered)
+        {
+            return Some(h.phrase.clone());
+        }
+        // Issue 1375: so does a question whose session was lost, with what follows, and one that closed without using its answer.
+        let over = [CLOSED_SESSION_LOST, CLOSED_SESSION_ENDED].contains(&h.how.as_str());
+        if over || h.unused_answer {
+            return Some(h.phrase.clone());
+        }
+        // The words name the engine of the run.
+        outcome_words(&h.how, ham_core::engines::of_view(v).name)
+    }
+
     /// The question `prev` is no longer the open one: it was answered, expired, replaced or ended.
     fn close_input(&mut self, prev: &str) {
-        self.sent = None;
-        self.inflight = None;
-        self.confirm_finish = false;
-        let how = self.cached.as_ref().and_then(|v| {
-            v.input
-                .history
-                .iter()
-                .rev()
-                .find(|h| h.request_id == prev)
-                .map(|h| h.how.clone())
-        });
-        // The words name the engine of the run.
-        let engine = self
+        // Issue 1375: an answered question is not over: the answer is still this app's to send once more.
+        let answered = self
             .cached
             .as_ref()
-            .map_or_else(
-                ham_core::engines::default_engine,
-                ham_core::engines::of_view,
-            )
-            .name;
-        let words = how.as_deref().and_then(|h| outcome_words(h, engine));
+            .and_then(|v| v.input.answered())
+            .is_some_and(|h| h.request_id == prev);
+        if !answered {
+            self.sent = None;
+        }
+        self.inflight = None;
+        self.confirm_finish = false;
+        let words = self.closed_words(prev);
         if let Some(words) = &words {
             self.notice = Some(words.clone());
         }

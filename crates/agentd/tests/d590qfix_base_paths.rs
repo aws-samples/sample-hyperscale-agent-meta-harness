@@ -240,11 +240,43 @@ async fn d590qfix_a_command_out_of_disk_stops_the_leg_as_out_of_disk() {
             ("check.sh", FAILS),
         ],
     );
-    let (started, _log) = r.start(Duration::from_secs(60)).await;
+    let (started, _log) = crate::common::on_a_full_disk(r.start(Duration::from_secs(60))).await;
     assert!(matches!(started, Started::Running(_)), "{started:?}");
     let text = wait_ended(&r.md(), WAIT).await;
     assert!(text.starts_with("state: stopped: out of disk\n"), "{text}");
     assert!(named(&text).is_empty(), "{text}");
+}
+
+/// Issue 1346: tests that failed on a full disk are not listed as tests that already fail at the base.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1346d_failed_tests_of_the_base_on_a_full_disk_are_not_named_as_failing_there() {
+    let full = "echo 'No space left on device'\necho 'FAILED tests/test_a.py::test_x - OSError'\necho '1 failed, 2 passed in 0.01s'\nexit 1\n";
+    let r = repo_with(
+        "i1346d-base",
+        &[(".ham/test-command", "sh full.sh\n"), ("full.sh", full)],
+    );
+    let _started = crate::common::on_a_full_disk(r.start(Duration::from_secs(60))).await;
+    let text = wait_ended(&r.md(), WAIT).await;
+    assert!(text.starts_with("state: stopped: out of disk\n"), "{text}");
+    assert!(named(&text).is_empty(), "{text}");
+    assert!(
+        text.contains("failing: unknown: the disk was full"),
+        "{text}"
+    );
+}
+
+/// Issue 1346: the words of a full disk on a disk with room hide no test that already fails at the base.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1346d_failing_tests_of_the_base_that_only_print_the_words_are_named() {
+    let words = "echo 'No space left on device'\necho 'FAILED tests/test_a.py::test_x - OSError'\necho '1 failed, 2 passed in 0.01s'\nexit 1\n";
+    let r = repo_with(
+        "i1346d-base-words",
+        &[(".ham/test-command", "sh words.sh\n"), ("words.sh", words)],
+    );
+    let _started = r.start(Duration::from_secs(60)).await;
+    let text = wait_ended(&r.md(), WAIT).await;
+    assert!(text.starts_with("state: done\n"), "{text}");
+    assert_eq!(named(&text).len(), 1, "{text}");
 }
 
 /// New behaviour (the log cap): one piece of output larger than the tail replaces the whole tail; the copy keeps the head, one cut line

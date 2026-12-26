@@ -28,6 +28,7 @@ use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA
 use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::store::{GoalItem, RunItem, s3};
 use serde_json::json;
+use std::time::Duration;
 use worker_api::handler::Minter;
 
 /// The payload kind of the harness's `run.waiting` event on a run of a series whose next run could not be held: the series stopped.
@@ -181,7 +182,10 @@ where
                 "failure": {"Error": "HeldRunNotStarted", "Cause": reason},
                 "plan": {"result": {"outcome": "stopped_setup_failed", "detail": reason}},
             });
-            if let Err(b) = crate::finalize::mark_blocked_as(deps, &next, &state, true).await {
+            // Issue 1515: tried twice, since no hold looks at this run; a try goes on where the one before stopped.
+            let block = || crate::finalize::mark_blocked_as(deps, &next, &state, true);
+            let (min, max) = (Duration::from_millis(200), Duration::from_millis(400));
+            if let Err(b) = crate::tag_run::retry_once_after(min, max, block).await {
                 println!(
                     "{}",
                     json!({"warning": "series-block", "runId": next, "reason": b.to_string()})

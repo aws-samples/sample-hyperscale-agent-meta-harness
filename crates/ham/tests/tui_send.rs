@@ -1068,11 +1068,20 @@ fn asking() -> App {
 }
 
 fn accepted_answer() -> Msg {
-    Msg::Answered(Ok(InputAccepted {
+    replied(Ok(InputAccepted {
         run_id: RUN.into(),
         request_id: QUESTION.into(),
         state: "queued".into(),
     }))
+}
+
+/// The reply of the service to the answer to the open question.
+fn replied(result: Result<InputAccepted, String>) -> Msg {
+    Msg::Answered {
+        run_id: RUN.into(),
+        request_id: QUESTION.into(),
+        result,
+    }
 }
 
 /// A `turn.progress` event of the direct agent whose id sorts after the question's.
@@ -1170,7 +1179,7 @@ fn a_refused_answer_gives_the_text_back_and_leaves_no_row() {
     let mut clock = Clock::new();
     send(&mut app, &mut clock, ANSWER);
     let why = "this question was already answered with finish";
-    app.update(Msg::Answered(Err(why.into())));
+    app.update(replied(Err(why.into())));
     assert_eq!(
         app.chat_text().as_deref(),
         Some(ANSWER),

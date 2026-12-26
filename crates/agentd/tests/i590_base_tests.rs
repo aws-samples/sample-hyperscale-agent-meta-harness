@@ -453,7 +453,7 @@ fn i590_l_a_log_path_longer_than_a_report_line_is_shown_whole() {
     assert_eq!(shown_path(&odd), "/a?b/logs/1.log");
 }
 
-/// (k) The base leg never empties the engine's npm cache (`room::free_engine_cache` is the end report's, after the engine has ended): a file
+/// (k) The base leg never empties the engine's npm cache (`leftovers::free` is the end report's, after the engine has ended): a file
 /// of the engine's home cache is still there when the leg is done.
 #[tokio::test(flavor = "multi_thread")]
 async fn i590_k_the_base_leg_leaves_the_engines_npm_cache_alone() {

@@ -199,7 +199,7 @@ fn remove_at(parent: &impl AsFd, name: &OsStr, dev: u64, depth: u32) -> (u64, bo
 // ---- the folders the clean-checkout report frees (issue 1346) ----------------------------------------------------------------
 
 /// Removes the entry `rel` below the folder `root`, with everything in it, and returns the estimated bytes freed and whether the entry is gone
-/// (issue 1346: the npm cache the engine's session left in its home). `rel` is made of plain names only (no `.`, `..` or root); each folder on
+/// (issue 1346: the caches the engine's session left in its home). `rel` is made of plain names only (no `.`, `..` or root); each folder on
 /// the way is opened without following a link, relative to the one above it, so a link in place of one of them ends the removal there, and the
 /// last entry goes through [`remove_at`]: a link is removed as a link, its target stays, and nothing on another filesystem than `root` goes.
 /// Nothing is removed when `root` cannot be opened as a folder or `rel` names nothing.
@@ -235,7 +235,7 @@ pub fn remove_below(root: &Path, rel: &Path) -> (u64, bool) {
     remove_at(&parent, last, dev, 0)
 }
 
-/// Removes everything in the folder `dir` and keeps the folder (issue 1346: the npm cache of the report's commands after each command), and
+/// Removes everything in the folder `dir` and keeps the folder (issue 1346: the npm cache of the report's commands after each command, and the temp folder and the cargo target folder of the finished session), and
 /// returns the estimated bytes freed. `dir` is opened without following a link; each entry goes through [`remove_at`].
 pub fn empty_folder(dir: &Path) -> u64 {
     let Ok(fd) = openat(CWD, dir, dir_flags(), Mode::empty()) else {
@@ -249,6 +249,47 @@ pub fn empty_folder(dir: &Path) -> u64 {
         .into_iter()
         .map(|(child, _)| remove_at(&fd, &child, dev, 1).0)
         .fold(0u64, u64::saturating_add)
+}
+
+/// How deep [`make_folders_writable`] goes; each level holds two open handles.
+const MAX_WRITABLE_DEPTH: u32 = 200;
+
+/// Gives the owner every right on the folder `dir` and on each folder in it (issue 1346: a tool makes read-only folders in the report's work
+/// folder, as Go does in its module cache, and nothing in such a folder can be removed). Each folder is opened relative to the one above it and
+/// without following a link, and its mode is changed through that handle, so a name swapped in between changes nothing outside; folders of
+/// another filesystem are left.
+pub fn make_folders_writable(dir: &Path) {
+    let Ok(st) = statat(CWD, dir, AtFlags::SYMLINK_NOFOLLOW) else {
+        return;
+    };
+    writable_at(&CWD, dir.as_os_str(), n64(st.st_dev), 0);
+}
+
+fn writable_at(parent: &impl AsFd, name: &OsStr, dev: u64, depth: u32) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+    // A handle on the place alone needs no right on the folder.
+    let place = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let Ok(folder) = openat(parent, name, place, Mode::empty()) else {
+        return;
+    };
+    let Ok(st) = fstat(&folder) else { return };
+    if n64(st.st_dev) != dev || depth >= MAX_WRITABLE_DEPTH {
+        return;
+    }
+    let mode = st.st_mode & 0o7777;
+    if mode & 0o700 != 0o700 {
+        let handle = format!("/proc/self/fd/{}", folder.as_raw_fd());
+        let _ = std::fs::set_permissions(handle, std::fs::Permissions::from_mode(mode | 0o700));
+    }
+    let Some(open) = open_dir(&folder, OsStr::new(".")) else {
+        return;
+    };
+    for (child, kind) in list(&open) {
+        if is_dir_at(&open, &child, kind) {
+            writable_at(&open, &child, dev, depth + 1);
+        }
+    }
 }
 
 // ---- units -------------------------------------------------------------------------------------------------------------------

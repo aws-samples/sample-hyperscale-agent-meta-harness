@@ -839,19 +839,19 @@ async fn the_status_moves_the_run_item_the_goal_and_the_event_in_one_transaction
     let s = ddb(&r);
     let run = run_item();
     assert!(
-        s.set_run_status(&run, GoalStatus::Complete, &e)
+        s.set_run_status(&run, GoalStatus::Complete, std::slice::from_ref(&e))
             .await
             .unwrap()
     );
     assert!(
-        !s.set_run_status(&run, GoalStatus::Complete, &e)
+        !s.set_run_status(&run, GoalStatus::Complete, std::slice::from_ref(&e))
             .await
             .unwrap(),
         "a lost race"
     );
     for _ in 0..2 {
         assert_eq!(
-            s.set_run_status(&run, GoalStatus::Complete, &e)
+            s.set_run_status(&run, GoalStatus::Complete, std::slice::from_ref(&e))
                 .await
                 .unwrap_err()
                 .error_type(),
@@ -2215,21 +2215,39 @@ async fn b689_a_stop_stores_the_reason_and_the_resume_mode_on_the_run_item_with_
     let run = run_item();
     let reason = "no_progress: three sessions in a row changed nothing";
     assert!(
-        s.set_run_stop(&run, GoalStatus::Stalled, &e, reason, ResumeMode::FollowUp)
-            .await
-            .unwrap()
+        s.set_run_stop(
+            &run,
+            GoalStatus::Stalled,
+            std::slice::from_ref(&e),
+            reason,
+            ResumeMode::FollowUp
+        )
+        .await
+        .unwrap()
     );
     assert!(
-        !s.set_run_stop(&run, GoalStatus::Stalled, &e, reason, ResumeMode::FollowUp)
-            .await
-            .unwrap(),
+        !s.set_run_stop(
+            &run,
+            GoalStatus::Stalled,
+            std::slice::from_ref(&e),
+            reason,
+            ResumeMode::FollowUp
+        )
+        .await
+        .unwrap(),
         "a lost race"
     );
     assert_eq!(
-        s.set_run_stop(&run, GoalStatus::Paused, &e, reason, ResumeMode::FollowUp)
-            .await
-            .unwrap_err()
-            .error_type(),
+        s.set_run_stop(
+            &run,
+            GoalStatus::Paused,
+            std::slice::from_ref(&e),
+            reason,
+            ResumeMode::FollowUp
+        )
+        .await
+        .unwrap_err()
+        .error_type(),
         "RunSessionUnavailable"
     );
     let b = &bodies_of(&r, "TransactWriteItems")[0];

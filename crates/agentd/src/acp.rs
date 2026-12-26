@@ -56,6 +56,16 @@ pub enum AcpError {
         "the user's cancel was written to the open prompt and the engine answered that prompt while it was at work by itself: the run ended at once and no other answer was waited for"
     )]
     CancelAnsweredAtWork,
+    /// Issue 1512: the user's cancel was up when the prompt, or the setup before it, ended another way than `cancelled`: an error, a closed
+    /// pipe, a stop reason, the silence limit or the time limit. `answer` says which, and `stop_reason` is the engine's raw one when it gave
+    /// one. `error` is the error itself, whose structure the stop's digest keeps. The driver makes it, never the client
+    /// ([`crate::direct::classify::user_cancel_first`]); it reads as the user's stop.
+    #[error("the user's cancel came first; the run then ended: {answer}")]
+    CancelCameFirst {
+        answer: String,
+        stop_reason: Option<String>,
+        error: Option<Box<AcpError>>,
+    },
     /// A tool call was running and the engine sent no line at all for the tool-idle limit ([`Activity::set_tool_idle`]); agentd wrote
     /// `session/cancel` and gave the prompt up. The engine may be alive but it does not answer, so this reads as an engine that must be started again.
     #[error(
@@ -213,6 +223,8 @@ struct ActivityState {
     cancel_sent: bool,
     /// The cancel was a module's interrupt (the module seam), not the user's: `cancel_sent` is also true.
     interrupted: bool,
+    /// Issue 1512: the user's cancel was up when the client read the end of the current prompt ([`Activity::cancel_came_first`]).
+    cancel_first: bool,
     /// A person is deciding: the clock is stopped until [`Activity::release`].
     held: bool,
     /// The tool-idle limit: how long a running tool call may go with no line from the engine. `None` is no limit.
@@ -316,6 +328,7 @@ impl Activity {
                 prev_gap: Duration::ZERO,
                 cancel_sent: false,
                 interrupted: false,
+                cancel_first: false,
                 held: false,
                 tool_idle: None,
                 tool_stuck: None,
@@ -412,6 +425,7 @@ impl Activity {
         s.armed = true;
         s.cancel_sent = false;
         s.interrupted = false;
+        s.cancel_first = false;
         s.tool_stuck = None;
         s.last = Instant::now();
     }
@@ -489,6 +503,18 @@ impl Activity {
     /// [`reset_for_stage`](Self::reset_for_stage).
     pub fn interrupted(&self) -> bool {
         self.lock().interrupted
+    }
+
+    /// Issue 1512: the order of the user's cancel and the end of the current (or just ended) prompt, as the client recorded it: `true` when
+    /// the cancel was up at the moment the client read the engine's answer, or found the pipe closed or could not write to it. It does not
+    /// say that `session/cancel` was written for the user: a module's interrupt may have written the one cancel of the prompt before. A
+    /// cancel that comes later leaves it `false`. Cleared by the next prompt and by [`reset_for_stage`](Self::reset_for_stage).
+    pub fn cancel_came_first(&self) -> bool {
+        self.lock().cancel_first
+    }
+
+    fn prompt_end_read(&self, cancel_up: bool) {
+        self.lock().cancel_first = cancel_up;
     }
 
     /// Tracks tool calls from a `session/update` by id. A call that reached `in_progress` holds
@@ -614,6 +640,7 @@ impl Activity {
         s.tools.clear();
         s.cancel_sent = false;
         s.interrupted = false;
+        s.cancel_first = false;
         s.held = false;
         s.last_gap = Duration::ZERO;
         s.prev_gap = Duration::ZERO;
@@ -1024,12 +1051,38 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> AcpClient<R, W> 
         }
     }
 
+    /// Whether the user's cancel is up.
+    fn cancel_up(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|(up, _)| *up.borrow())
+    }
+
     /// Sends a request and serves engine messages until its response arrives.
     pub async fn request(
         &mut self,
         method: &str,
         params: Value,
         handler: &mut dyn AcpHandler,
+    ) -> Result<Value, AcpError> {
+        let mut up_at_line = None;
+        let answer = self
+            .request_until_answered(method, params, handler, &mut up_at_line)
+            .await;
+        if method == "session/prompt"
+            && let Some(a) = &self.activity
+        {
+            a.prompt_end_read(up_at_line.unwrap_or_else(|| self.cancel_up()));
+        }
+        answer
+    }
+
+    /// [`request`](Self::request). `up_at_line` is whether the user's cancel was up when the line that ended the request was read (issue
+    /// 1512); `None` when no line ended it (a write failed).
+    async fn request_until_answered(
+        &mut self,
+        method: &str,
+        params: Value,
+        handler: &mut dyn AcpHandler,
+        up_at_line: &mut Option<bool>,
     ) -> Result<Value, AcpError> {
         let id = self.next_id;
         self.next_id += 1;
@@ -1060,6 +1113,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> AcpClient<R, W> 
         let mut cancel = session.as_ref().and(self.cancel.clone());
         let mut deadline: Option<Instant> = None;
         loop {
+            *up_at_line = None;
             if let (Some((signal, grace)), None, Some(sid)) = (&cancel, deadline, &session)
                 && *signal.borrow()
             {
@@ -1121,9 +1175,12 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> AcpClient<R, W> 
                     interrupt_asked = true;
                     continue;
                 }
-                Wake::Line(r) => r
-                    .map_err(|e| AcpError::Io(e.to_string()))?
-                    .ok_or(AcpError::Closed)?,
+                Wake::Line(r) => {
+                    // Issue 1512: read with the line, before anything acts on it, so a cancel that follows the answer never counts as first.
+                    *up_at_line = Some(self.cancel_up());
+                    r.map_err(|e| AcpError::Io(e.to_string()))?
+                        .ok_or(AcpError::Closed)?
+                }
             };
             let msg = serde_json::from_str::<Value>(line.trim()).ok();
             // A line of an abandoned session is not activity of the current one.

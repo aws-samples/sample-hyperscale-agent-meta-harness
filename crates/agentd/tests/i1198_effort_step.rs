@@ -6,10 +6,11 @@
 #![allow(clippy::unwrap_used)]
 
 use agentd::acp::{AcpClient, Activity};
-use agentd::direct::classify::classify;
+use agentd::direct::classify::{classify, with_cancel_followed};
 use agentd::direct::collector::DirectCollector;
 use agentd::direct::driver::{DriverEnd, NoProbe, PromptPlan, run_direct_prompt};
 use agentd::direct::failover::{FailoverPlan, Route};
+use agentd::direct::hooks::{DirectHook, Hooks, Wire};
 use agentd::direct::retry::{RESUME_PROMPT, RetryPolicy};
 use agentd::events::EventRecorder;
 use harness_protocol::direct::DirectOutcome;
@@ -383,4 +384,51 @@ async fn i1198_a_session_without_an_effort_option_gets_the_move_of_issue_1151() 
     let run = drive(plan(SONNET, three(SONNET), retry()), stand).await;
     assert_eq!(sets(&run), [pair("model", OPUS)]);
     assert_eq!(kinds(&run), ["model"]);
+}
+
+/// Raises the user's cancel when the engine is asked for another reasoning level.
+struct CancelsAtTheStep(tokio::sync::watch::Sender<bool>);
+
+impl DirectHook for CancelsAtTheStep {
+    fn name(&self) -> &'static str {
+        "i1512-cancels-at-the-step"
+    }
+
+    fn on_wire(&self, wire: &Wire<'_>) {
+        if wire.msg["params"]["configId"] == "effort" {
+            self.0.send_replace(true);
+        }
+    }
+}
+
+/// Issue 1512: the user cancels while the engine is asked for the lower level, no prompt goes out, the stop is the user's, and it names the block.
+#[tokio::test(start_paused = true)]
+async fn i1512_a_cancel_while_the_level_is_switched_names_the_block() {
+    let stand = Stand {
+        model: SONNET,
+        effort: "xhigh",
+        effort_option: true,
+        blocks: TOP,
+    };
+    let (client, prompts, _) = engine(stand);
+    let (up, signal) = tokio::sync::watch::channel(false);
+    let hooks = Hooks::new(vec![Arc::new(CancelsAtTheStep(up))]);
+    let activity = Activity::new();
+    let mut client = client
+        .with_activity(activity.clone())
+        .with_cancel(signal.clone(), Duration::from_secs(10))
+        .with_tap(hooks.tap().unwrap());
+    let mut p = plan(SONNET, three(SONNET), retry());
+    p.cancel = Some(signal);
+    let mut collector =
+        DirectCollector::new(EventRecorder::new("run1", "direct")).with_hooks(hooks);
+    let end = run_direct_prompt(&mut client, &mut collector, &activity, &p, &NoProbe).await;
+    assert_eq!(prompts.lock().unwrap().len(), 1);
+    let c = with_cancel_followed(classify(&end.raw), end.cancel_followed.as_deref());
+    assert_eq!(c.outcome, DirectOutcome::StoppedByUser);
+    let d = c.detail.unwrap_or_default();
+    assert!(
+        d.starts_with("the user's cancel followed this failure") && d.contains("content filter"),
+        "{d}"
+    );
 }

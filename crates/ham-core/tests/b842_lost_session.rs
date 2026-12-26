@@ -377,6 +377,30 @@ fn b842_nothing_is_said_of_silence_when_the_events_cannot_show_it() {
             .silence()
             .is_none()
     );
+    // Issue 1375: a session writes no beat while its question is open, also when the question has an answer it has not acted on.
+    let golden = |name: &str| -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/direct-input")
+            .join(name);
+        let e: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        e["payload"]["value"].clone()
+    };
+    let mut asked = working_run();
+    asked.push(a(
+        7,
+        290,
+        EventType::TurnProgress,
+        golden("needs-input-engine-stop.json"),
+    ));
+    asked.push(h(
+        8,
+        291,
+        EventType::RunWaiting,
+        golden("answer-accepted.json"),
+    ));
+    let asked = state_of(asked).view_at(Some(late));
+    assert!(asked.input.answered().is_some(), "TRIGGER PRESENT");
+    assert!(asked.silence().is_none());
     // Before any session started.
     let before: Vec<Envelope> = working_run().into_iter().take(3).collect();
     assert!(state_of(before).view_at(Some(late)).silence().is_none());

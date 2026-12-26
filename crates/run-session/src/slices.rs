@@ -255,8 +255,8 @@ pub struct SlicePlan {
     pub report_only: bool,
     /// Review of issue 1339 (finding 2): the run's total leaves time for one more session after this slice's planned seconds
     /// ([`report_session_fits`]), so agentd owes a report its own time is too short for to a report session (`DirectSlice.reportSessionOk`).
-    /// Set for an engine slice and for the repair slice alike; `false` and off the record for the report session and in a record written
-    /// before the member existed.
+    /// Set for an engine slice, for the repair slice and for a report session alike: a report session that has time for another one after it
+    /// owes what it cannot end. `false` and off the record when no session fits, and in a record written before the member existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub report_session_ok: bool,
     pub planned_at_ms: u64,
@@ -351,6 +351,11 @@ pub struct SliceEnd {
     /// slice names it as `startFailure`, beside the pause as `pauseS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_failure: Option<String>,
+    /// Issue 1339: why no report session follows a slice that owes the clean-checkout test report, for the words of the delivery
+    /// (`crate::report_session::why_none`), or why this slice, a report session, was refused at its start. Absent when one
+    /// follows, when the slice owes none and when the user's cancel is the cause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_report_session: Option<crate::report_session::NoReportSession>,
 }
 
 /// What `next-slice` decided about the copy read back from a lost slice's storage. The decision is made once, with the end record.
@@ -879,7 +884,12 @@ where
         secret_findings_left_out: 0,
         report_only: false,
         // Review of issue 1339 (finding 2): with a slice after it, a report session fits after it too.
-        report_session_ok: report_session_fits(total, 0, timing.engine_s, cap),
+        // Never without a base commit (an empty repository): no session can follow the first one then.
+        report_session_ok: staged
+            .get("baseSha")
+            .and_then(Value::as_str)
+            .is_some_and(sha_ok)
+            && report_session_fits(total, 0, timing.engine_s, cap),
         planned_at_ms: deps.cfg.now_ms(),
     };
     write_once(&deps.blobs, &s3::slice_record_key(run_id, 1), plan).await
@@ -1094,10 +1104,11 @@ where
     let n = prev.slice.max(1);
     // 1. a decision is made once; its word to the run's events is written again, the same
     if let Some(end) = read_end(&deps.blobs, run_id, n).await? {
-        close_when_over(deps, run_id, &end).await?;
+        let closed = close_when_over(deps, run_id, &end).await;
         note_recovered(deps, run_id, &end).await;
         tell_lost(deps, run_id, &end).await;
         tell_ended(deps, run_id, &end).await;
+        closed?;
         return Ok(end.answer());
     }
     let now = deps.cfg.now_ms();
@@ -1130,9 +1141,16 @@ where
         && run.cancel_requested_at.is_none()
     {
         let failure = session.failure.as_ref();
+        // Issue 1339: why the start of a report session was refused, for the words of the delivery.
+        let mut no_report_session = None;
         let refused = match failure {
             Some(f) => {
                 let (request, _) = read_request(&deps.store, &deps.blobs, run_id).await?;
+                let by_the_image = older_worker_refused(deps, run_id, n, f, plan.as_ref()).await?;
+                if plan.as_ref().is_some_and(|p| p.report_only) {
+                    use crate::report_session::NoReportSession::{Image, Start};
+                    no_report_session = Some(if by_the_image.is_some() { Image } else { Start });
+                }
                 crate::compute::refused_start(
                     f.error.as_deref(),
                     &crate::ops::failure_reason(f),
@@ -1141,7 +1159,7 @@ where
                     deps.cfg.compute.policy,
                     staged,
                 )
-                .or(older_worker_refused(deps, run_id, n, f, plan.as_ref()).await?)
+                .or(by_the_image)
                 .or(invocation_refused(deps, run_id, n, f).await?)
                 .or(never_invoked_refusal(deps, run_id, n, f, plan.as_ref()).await?)
             }
@@ -1167,6 +1185,7 @@ where
                 pause_s: 0,
                 loop_end: None,
                 start_failure: None,
+                no_report_session,
             };
             let end = write_once(&deps.blobs, &end_key(run_id, n), end).await?;
             close_when_over(deps, run_id, &end).await?;
@@ -1422,7 +1441,8 @@ where
     let head = turn.as_ref().and_then(|t| t.last_commit_sha.clone());
     // Issue 1339: the engine ended the run and its session owed the clean-checkout test report (its own time was too short for it). The
     // run waits for the report: one more session of the run makes it, when the run allows one (`crate::report_session`). The report session
-    // is the last; what follows it delivers the engine session's work.
+    // is followed by no engine session: another report session when it could not end the report, else the delivery of the engine session's work.
+    let mut no_report_session = None;
     if kind == EndKind::Done
         && matches!(verdict, Verdict::Deliver { reason: None, .. })
         && crate::report_session::owed(turn.as_ref())
@@ -1435,25 +1455,31 @@ where
                 .map(str::to_string)
         });
         let image = deps.store.image_protocol_of_run(run_id).await?;
-        let planned = crate::report_session::plan(
-            &deps.blobs,
-            &crate::report_session::Ask {
-                run_id,
-                n,
-                run: &fresh,
-                plan: plan.as_ref(),
-                turn: turn.as_ref(),
-                turn_value: session.turn.as_ref(),
-                own: own.as_ref(),
-                base_sha,
-                timing,
-                image: image.as_deref(),
-                now_ms: now,
-            },
-        )
-        .await?;
-        if planned.is_some() {
+        let ask = crate::report_session::Ask {
+            run_id,
+            n,
+            run: &fresh,
+            plan: plan.as_ref(),
+            turn: turn.as_ref(),
+            turn_value: session.turn.as_ref(),
+            own: own.as_ref(),
+            base_sha,
+            timing,
+            image: image.as_deref(),
+            now_ms: now,
+        };
+        // A report session that owes the rest of its report is followed by another one while that gets the report further.
+        let follows = if plan.as_ref().is_some_and(|p| p.report_only) {
+            crate::report_session::go_on(&deps.store, &deps.blobs, &ask).await?
+        } else {
+            crate::report_session::plan(&deps.blobs, &ask)
+                .await?
+                .is_some()
+        };
+        if follows {
             verdict = Verdict::Next { lost: 0, empty: 0 };
+        } else {
+            no_report_session = crate::report_session::why_none(&ask);
         }
     }
     let end = match verdict {
@@ -1488,6 +1514,7 @@ where
                 && storage_full.is_none())
             .then(|| loop_end_word.to_string()),
             start_failure: None,
+            no_report_session,
         },
         Verdict::Next { lost, empty } => {
             // The commit every later slice is told as the run's base: the original base.
@@ -1505,7 +1532,11 @@ where
             // slice provably never worked on it: the work is still only in that copy, whether the slice is known to have restored it
             // or its start is not known. A slice that never worked on its read-back copy hands none on. `restore` below stays what
             // the rule gave before the read existed, so a reader that does not know the member starts from the saved copy.
+            // Issue 1339: a report session changes nothing, so the session that replaces a lost one starts from the same final bundle, which
+            // names the session whose report it goes on with; no copy of the lost one takes its place.
+            let lost_report = kind != EndKind::Done && plan.as_ref().is_some_and(|p| p.report_only);
             let next_recovery = match (&decision, &planned_recovery) {
+                _ if lost_report => None,
                 (Some(d), _) if d.used => {
                     // Issue 864: the version the bucket answered for the worker's PUT of the copy the decision names.
                     let version_id = read
@@ -1529,6 +1560,7 @@ where
             };
             // The next slice starts from the best head there is: what this slice left, else what it restored (a replay), else the base.
             let restore = match (own, restored) {
+                (_, Some(r)) if lost_report => r,
                 (Some(o), _) => o,
                 (None, Some(r)) => r,
                 (None, None) => Restore {
@@ -1570,6 +1602,7 @@ where
                     pause_s: 0,
                     loop_end: None,
                     start_failure: None,
+                    no_report_session: None,
                 }
             } else {
                 let timing = timing.ok_or_else(|| {
@@ -1589,7 +1622,7 @@ where
                     _ => (Vec::new(), 0, false, timing.engine_s),
                 };
                 // Issue 1339: the session that replaces a lost report session is the same report session: it makes only the report, it
-                // is the run's last, and it gets no more time than the report session was planned with.
+                // is followed by no engine session, and it gets no more time than the report session was planned with.
                 let report_only = plan.as_ref().is_some_and(|p| p.report_only);
                 let (repair_last, engine_s) = match &plan {
                     Some(p) if report_only => (true, engine_s.min(p.engine_s)),
@@ -1607,9 +1640,9 @@ where
                     secret_findings,
                     secret_findings_left_out,
                     report_only,
-                    // Review of issue 1339 (finding 2): the run has time for a report session after this one. The report session itself
-                    // (and the session that replaces it) owes no report to another.
-                    report_session_ok: !report_only
+                    // Review of issue 1339 (finding 2): the run has time for a report session after this one, which a report session that
+                    // cannot end its report needs too.
+                    report_session_ok: n + 1 < MAX_SLICES
                         && report_session_fits(total, elapsed_s, engine_s, cap),
                     planned_at_ms: now,
                 };
@@ -1635,15 +1668,18 @@ where
                     // Issue 1420: a pause after a start that never ran says why the start did not run.
                     start_failure: (pause_s > 0 && kind == EndKind::Lost)
                         .then(|| start_failure(session.failure.as_ref()).to_string()),
+                    no_report_session: None,
                 }
             }
         }
     };
     let end = write_once(&deps.blobs, &end_key(run_id, n), end).await?;
-    close_when_over(deps, run_id, &end).await?;
+    // A close that fails is the op's failure after the words about the session are written: they do not wait for the ledger.
+    let closed = close_when_over(deps, run_id, &end).await;
     note_recovered(deps, run_id, &end).await;
     tell_lost(deps, run_id, &end).await;
     tell_ended(deps, run_id, &end).await;
+    closed?;
     Ok(end.answer())
 }
 
@@ -2109,6 +2145,7 @@ mod d1368fixfix_tests {
             pause_s: 0,
             loop_end: None,
             start_failure: None,
+            no_report_session: None,
         }
     }
 

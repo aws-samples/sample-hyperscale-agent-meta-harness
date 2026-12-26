@@ -13,7 +13,8 @@ use harness_protocol::api::internal::{
 };
 use harness_protocol::direct::{InstructAction, InstructOrigin};
 use harness_protocol::direct_input::{
-    PROGRESS_INPUT_CLOSED, PROGRESS_INPUT_IGNORED, PROGRESS_INPUT_RECEIVED, PROGRESS_NEEDS_INPUT,
+    AnswerTaken, AnswerTakenPayload, PROGRESS_INPUT_CLOSED, PROGRESS_INPUT_IGNORED,
+    PROGRESS_INPUT_RECEIVED, PROGRESS_NEEDS_INPUT,
 };
 use harness_protocol::envelope::{
     Authority, Envelope, EventType, MAX_INLINE_PAYLOAD_BYTES, Payload, SCHEMA_VERSION,
@@ -831,6 +832,9 @@ impl TurnControls {
     /// Acts on what the internal API sent back. A `Cancel` raises the cancel signal FIRST. An `Instruct` goes to the instruction
     /// channel in order, marked `cancelled_in_batch` when the same batch held a `Cancel`; a full channel or a gone receiver drops
     /// it and the report counts it. Any other control is ignored (a direct run takes no steer and asks for no approval).
+    ///
+    /// Issue 1375: an answer the driver is handed is taken: the recorder of [`follow_reminted`](Self::follow_reminted) writes one event that
+    /// says so (`answerTaken`), before the driver can act on it. A dropped answer was not taken and writes nothing.
     pub fn deliver(&self, controls: &[PendingControl]) -> DeliverReport {
         // send_replace: a control can arrive before the turn subscribes, and `send` drops the
         // value when no receiver exists yet.
@@ -869,21 +873,30 @@ impl TurnControls {
             else {
                 continue;
             };
-            let request_id = self
-                .reminted
-                .get()
-                .and_then(|rec| rec.reminted_from(request_id))
-                .unwrap_or_else(|| request_id.clone());
+            let rec = self.reminted.get();
+            // The control names the id the question is stored under, which is the id every reader of the events knows.
+            let stored_id = request_id;
             let instruct = Instruct {
-                request_id,
+                request_id: rec
+                    .and_then(|rec| rec.reminted_from(stored_id))
+                    .unwrap_or_else(|| stored_id.clone()),
                 action: *action,
                 text: text.clone(),
                 model: model.clone(),
                 origin: *origin,
                 cancelled_in_batch: cancel,
             };
-            match self.instructions.try_send(instruct) {
-                Ok(()) => report.instructions += 1,
+            match self.instructions.try_reserve() {
+                Ok(place) => {
+                    if let Some(rec) = rec {
+                        rec.record_urgent(
+                            EventType::TurnProgress,
+                            answer_taken_event(stored_id, *action),
+                        );
+                    }
+                    place.send(instruct);
+                    report.instructions += 1;
+                }
                 Err(_) => report.dropped += 1,
             }
         }
@@ -897,6 +910,19 @@ impl TurnControls {
         }
         report
     }
+}
+
+/// Issue 1375: the event of an answer taken from the queue: the question's request id, which kind of answer it is and the time. Never its text.
+fn answer_taken_event(request_id: &str, action: InstructAction) -> Value {
+    serde_json::to_value(AnswerTakenPayload {
+        turn: harness_protocol::direct::DIRECT_TURN,
+        answer_taken: AnswerTaken {
+            request_id: request_id.to_string(),
+            action: action.as_str().to_string(),
+            taken_at: format_rfc3339(now_unix()),
+        },
+    })
+    .unwrap_or(Value::Null)
 }
 
 async fn flush(

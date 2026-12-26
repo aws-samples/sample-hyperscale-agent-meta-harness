@@ -217,6 +217,14 @@ mod i1339_repair_time;
 
 mod i1339b_report_session;
 
+mod i1339c_report_chain;
+
+mod i1339d_report_causes;
+
+mod i1339e_report_end;
+
+mod i1339f_no_result_after_the_sessions;
+
 mod d1339rfix_repair_report_session;
 
 mod d1339rfix_report_session_reason;
@@ -358,3 +366,11 @@ mod i1490d_series_model;
 mod i1503_review_head;
 
 mod i1507_messages_across_sessions;
+
+mod i1375_refused_next_session;
+mod i1510_unreadable_message;
+
+mod i1515_end_writes;
+
+mod i1512_cancelled_run_says_so;
+mod i1515_one_last_event;

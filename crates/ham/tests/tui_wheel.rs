@@ -46,6 +46,7 @@ fn summary(id: &str) -> RunSummary {
         engine: None,
         cancel_requested_at: None,
         needs_input: None,
+        answered_input: None,
         run_id: id.into(),
         status: GoalStatus::Active,
         phase: GoalPhase::Planning,

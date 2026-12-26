@@ -12,17 +12,21 @@ use crate::compute::Compute;
 use crate::error::RunSessionError;
 use crate::events;
 use crate::ops::{Deps, StatesFailure, failure_reason};
-use crate::plan_delivery::{PlannedDelivery, Snapshot, newest_snapshot, sha_ok, utc_words};
+use crate::plan_delivery::{
+    EvidenceFile, PlannedDelivery, Snapshot, newest_snapshot, sha_ok, utc_words,
+};
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::slices::EndReason;
 use dispatcher::endpoints::session_qualifier;
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{
-    DIRECT_AGENT_ID, DirectGoalStop, DirectOutcome, GOAL_NO_PROGRESS_RULES, HARNESS_STOP_PREFIX,
-    HeadSource, MAX_DIRECT_DETAIL_CHARS, head_chars, shown_path,
+    DIRECT_AGENT_ID, DirectGoalStop, DirectObservation, DirectOutcome, GOAL_NO_PROGRESS_RULES,
+    HARNESS_STOP_PREFIX, HeadSource, MAX_DIRECT_DETAIL_CHARS, head_chars, shown_path,
 };
+use harness_protocol::envelope::Envelope;
 use harness_protocol::goal::{GoalStatus, ResumeMode};
-use harness_protocol::orchestration::DeliveryReadyPayload;
+use harness_protocol::orchestration::{DeliveryReadyPayload, RunCompletedPayload};
+use harness_protocol::store::RunItem;
 use harness_protocol::target::RunTarget;
 use serde::Serialize;
 use serde_json::Value;
@@ -200,9 +204,10 @@ pub fn run_stop(plan: &PlannedDelivery, engine_name: &str) -> Option<RunStop> {
 /// Issue 1151: the provider's text of a run the model provider stopped, for the run list: the detail of the label, at most
 /// [`MAX_DIRECT_DETAIL_CHARS`] characters. `None` for every other end, so that the end's write of the search item takes off a text an
 /// earlier end of the run left there.
-fn provider_detail(stop: Option<&RunStop>, plan: &PlannedDelivery) -> Option<String> {
-    stop.filter(|s| s.reason.split_once(": ").map(|(code, _)| code) == Some("provider_error"))
-        .and(plan.detail.as_deref())
+fn provider_detail(reason: Option<&str>, detail: Option<&str>) -> Option<String> {
+    reason
+        .filter(|r| r.split_once(": ").map(|(code, _)| code) == Some("provider_error"))
+        .and(detail)
         .map(|d| head_chars(d.trim(), MAX_DIRECT_DETAIL_CHARS).to_string())
         .filter(|d| !d.is_empty())
 }
@@ -272,6 +277,35 @@ where
     // The run takes no more messages from here on, and what is open ends. Before the session stops, so none arrives while
     // it does; a message agentd holds in `dispatching` becomes `delivery-unknown`.
     deps.store.close_messages(run_id).await?;
+    end_closed_session(deps, run_id).await
+}
+
+/// Issue 1510: [`end_session`] for an op after which nothing else stops the session (`mark-blocked`, the clean-up of an ended execution, a
+/// start whose run is over): the session is stopped and its slot given back whatever the ledger answers. A close that failed is still the
+/// op's error, so the op is asked again and the retry closes. `finalize` keeps the order of [`end_session`]: its last failure goes to
+/// `mark-blocked`.
+pub(crate) async fn end_session_first<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+) -> Res<bool>
+where
+    S: Store,
+    R: Sessions,
+{
+    let closed = deps.store.close_messages(run_id).await;
+    let stopped = end_closed_session(deps, run_id).await?;
+    closed.map(|()| stopped)
+}
+
+/// [`end_session`] of a run whose messages are closed already.
+pub(crate) async fn end_closed_session<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+) -> Res<bool>
+where
+    S: Store,
+    R: Sessions,
+{
     let Some(agent) = deps.store.get_agent(run_id, DIRECT_AGENT_ID).await? else {
         // A run that took an Instances slot and failed before its Agent item was written still holds the slot (the claim comes first).
         deps.store.release_instances_slot(run_id).await?;
@@ -290,17 +324,18 @@ where
 }
 
 /// Records the end of a run on its search item: the outcome label and the time. The index is derived data, so a failure is one
-/// log line and never fails the end of a run.
+/// log line and never fails the end of a run; the answer says whether it was written.
 pub(crate) async fn touch_index<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run: &harness_protocol::store::RunItem,
     outcome: Option<&str>,
     provider_detail: Option<&str>,
     at_ms: u64,
-) where
+) -> bool
+where
     S: Store,
 {
-    touch_index_end(deps, run, outcome, provider_detail, None, at_ms).await;
+    touch_index_end(deps, run, outcome, provider_detail, None, at_ms).await
 }
 
 /// Issue 1235: [`touch_index`] for an end that knows its outcome: beside the label it records the outcome word (`outcomeCode`) and the
@@ -317,7 +352,8 @@ pub(crate) async fn touch_index_end<S, T, M, R, B, P>(
         Option<&crate::plan_delivery::EndedOn>,
     )>,
     at_ms: u64,
-) where
+) -> bool
+where
     S: Store,
 {
     let at = dispatcher::items::rfc3339(at_ms / 1000);
@@ -329,31 +365,33 @@ pub(crate) async fn touch_index_end<S, T, M, R, B, P>(
         ),
         None => (None, None, None),
     };
-    if let Err(e) = deps
+    let written = deps
         .store
         .touch_run_index_ended_on(run, outcome, &at, provider_detail, word, stop, ended_on)
-        .await
-    {
+        .await;
+    if let Err(e) = &written {
         println!(
             "{}",
             serde_json::json!({ "warning": "run-index", "runId": run.run_id, "reason": e.to_string() })
         );
     }
+    written.is_ok()
 }
 
 /// Issue 1157: the files a run was started with that `ham` uploaded (`runs/<run>/input/upload/`) leave the bucket at the run's end, unless
 /// its start asked to keep them (`keepUploads`, the start switch `--keep-uploads`). No session of the run starts after an end, and neither
 /// a retry nor a resume can bring the files to a new run. Each one is a delete: the bucket keeps versions, so the bytes go when its rule
 /// removes the earlier version (30 days). Like the index, this never fails the end of a run: a failure is one log line, and a stored
-/// request that cannot be read keeps the files.
+/// request that cannot be read keeps the files. The answer says whether there was no such failure (issue 1515).
 pub(crate) async fn remove_uploads<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run: &harness_protocol::store::RunItem,
-) where
+) -> bool
+where
     B: Blobs,
 {
     if !run.uploads.is_some_and(|n| n > 0) {
-        return;
+        return true;
     }
     let warn = |reason: String| {
         println!(
@@ -366,11 +404,12 @@ pub(crate) async fn remove_uploads<S, T, M, R, B, P>(
             .get(&harness_protocol::store::s3::request_key(&run.run_id))
             .await,
     );
+    let mut worked = why.is_none();
     if let Some(w) = why {
         warn(w);
     }
     if keep {
-        return;
+        return worked;
     }
     let prefix = harness_protocol::store::s3::upload_prefix(&run.run_id);
     let mut after: Option<String> = None;
@@ -379,19 +418,21 @@ pub(crate) async fn remove_uploads<S, T, M, R, B, P>(
             Ok(p) => p,
             Err(e) => {
                 warn(format!("the uploads cannot be listed: {e}"));
-                return;
+                return false;
             }
         };
         after = page.objects.last().map(|o| o.key.clone());
         for o in &page.objects {
             if let Err(e) = deps.blobs.delete(&o.key).await {
                 warn(format!("{} could not be deleted: {e}", o.key));
+                worked = false;
             }
         }
         if !page.truncated || after.is_none() {
             break;
         }
     }
+    worked
 }
 
 /// Issue 1157: whether a run's uploads stay at its end, from the read of its stored request (`request.json`): `true` when the request
@@ -1046,6 +1087,312 @@ fn completed_payload(
     }
 }
 
+/// The `run.completed` event of a run that ends in status `to`, with `named` as its observations. Issue 1235: it carries the goal loop's stop
+/// of the plan, beside the outcome, the label and the detail.
+fn completed_event(
+    input: &FinalizeInput<'_>,
+    to: GoalStatus,
+    engine: Engine,
+    named: Vec<harness_protocol::direct::DirectObservation>,
+) -> harness_protocol::envelope::Envelope {
+    events::run_completed_with_stop(
+        input.run_id,
+        input.plan.planned_at_ms,
+        to,
+        input.plan.outcome,
+        input.plan.label.clone(),
+        completed_detail(input, engine.display_name()),
+        named,
+        input.plan.goal_stop.clone(),
+    )
+}
+
+/// Tries of [`last_event`] against writers that change the Run item between its read and its write.
+const LAST_EVENT_ATTEMPTS: u32 = 8;
+
+/// Issue 1515: what [`last_event`] found or wrote.
+enum Last {
+    /// The run has its one last event. `ours`: this call wrote it.
+    Told {
+        end: Box<RunCompletedPayload>,
+        ours: bool,
+    },
+    /// Another op moved the run to another status first: nothing was written.
+    Moved(Box<RunItem>),
+}
+
+/// Issue 1515: the one writer of `run.completed`. The run gets `event` only while it is in `status` and has none. Two ops that overlap both read
+/// the Run item first and look for the event after it; the write holds the version that was read and raises it, so the second one is refused,
+/// reads again and finds the event of the first, or another status.
+async fn last_event<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    status: GoalStatus,
+    event: &Envelope,
+) -> Res<Last>
+where
+    S: Store,
+{
+    for _ in 0..LAST_EVENT_ATTEMPTS {
+        let run = run_item(deps, run_id).await?;
+        if run.status != status {
+            return Ok(Last::Moved(Box::new(run)));
+        }
+        if let Some(end) = deps.store.run_completed(run_id).await? {
+            return Ok(Last::Told {
+                end: Box::new(end),
+                ours: false,
+            });
+        }
+        if deps.store.put_last_event(&run, event).await?
+            && let Some(end) = completed_payload(event)
+        {
+            return Ok(Last::Told {
+                end: Box::new(end),
+                ours: true,
+            });
+        }
+    }
+    Err(RunSessionError::Conflict(format!(
+        "run {run_id} changed under {LAST_EVENT_ATTEMPTS} attempts to write its last event"
+    )))
+}
+
+async fn run_item<S, T, M, R, B, P>(deps: &Deps<S, T, M, R, B, P>, run_id: &str) -> Res<RunItem>
+where
+    S: Store,
+{
+    let run = deps.store.get_run(run_id).await?;
+    run.ok_or_else(|| RunSessionError::Invalid(format!("run {run_id} has no Run item")))
+}
+
+/// `runs/<run>/slices/run-end.json` (issue 1515): the steps behind the run's last event all worked. Written once, after the last of them; an op
+/// that finds the last event and no such record does them again.
+pub fn run_end_key(run_id: &str) -> String {
+    format!("runs/{run_id}/slices/run-end.json")
+}
+
+/// Issue 1515: whether the steps behind the last event still have to be done. A bucket that cannot answer says yes: a repeat changes nothing.
+pub(crate) async fn steps_owed<B: Blobs>(blobs: &B, run_id: &str) -> bool {
+    !blobs.exists(&run_end_key(run_id)).await.unwrap_or(false)
+}
+
+/// Writes the record of [`run_end_key`] when every step `worked`. A write that fails is one log line: the next op repeats the steps.
+pub(crate) async fn steps_done<B: Blobs>(blobs: &B, run_id: &str, worked: bool) {
+    if !worked {
+        return;
+    }
+    let body = serde_json::json!({"schemaVersion": 1, "runId": run_id}).to_string();
+    let key = run_end_key(run_id);
+    if let Err(e) = blobs.put_if_absent(&key, body.as_bytes()).await {
+        println!(
+            "{}",
+            serde_json::json!({"warning": "run-end-record", "runId": run_id, "reason": e.to_string()})
+        );
+    }
+}
+
+/// What the run list keeps of an end beside the members of its last event.
+struct Listed {
+    provider_detail: Option<String>,
+    ended_on: Option<crate::plan_delivery::EndedOn>,
+    at_ms: u64,
+}
+
+/// The steps behind the last event `end` that may come before the session is stopped (issue 1515): the runs that wait for this one, its entry in
+/// the run list and its uploaded files. None of them fails the op; the answer is whether all worked. Each is safe to repeat: a waiting run
+/// is started by one conditional write (`Store::launch_held`), the entry of the run list is set to the same values, and a deleted file is no
+/// longer listed.
+async fn steps_behind<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run: &RunItem,
+    end: &RunCompletedPayload,
+    listed: &Listed,
+) -> bool
+where
+    S: Store,
+    T: Tokens,
+    M: Minter,
+    R: Sessions,
+    B: Blobs,
+    P: PackageTokens,
+{
+    // Issue 1205: the runs held with `--after` this run start now, by the hold's own decision and write, not at their hold's next look. A
+    // waiter the wake did not start is left to its hold. A run that delivered nothing wakes nobody: the hold's look says why. Boxed: a wake can
+    // end a waiting run here.
+    let mut worked = true;
+    if end.status.is_some_and(GoalStatus::is_delivered) {
+        worked = Box::pin(crate::hold::wake_waiters(deps, run, Some(end))).await;
+    }
+    worked &= touch_index_end(
+        deps,
+        run,
+        end.label.as_deref(),
+        listed.provider_detail.as_deref(),
+        end.outcome
+            .map(|o| (o, end.goal_stop.as_ref(), listed.ended_on.as_ref())),
+        listed.at_ms,
+    )
+    .await;
+    worked & remove_uploads(deps, run).await
+}
+
+/// The last step behind the last event, once the session is stopped: the conversation can be searched; a repeat writes the same item. Then
+/// the record that all of them worked.
+async fn steps_after_the_stop<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    worked: bool,
+) where
+    S: Store,
+    B: Blobs,
+{
+    let indexed = crate::index::best_effort(deps, run_id).await;
+    steps_done(&deps.blobs, run_id, worked && indexed.outcome != "failed").await;
+}
+
+/// What an op that finds a run at its end knows of its delivery: the state of the machine, or what is stored.
+struct Known {
+    plan: Option<PlannedDelivery>,
+    validated: Value,
+    packaged: Value,
+    pr_link: Value,
+    pr_out: Value,
+    pr_failure: Option<StatesFailure>,
+    listed: Listed,
+}
+
+impl Known {
+    /// The state of the machine holds what `finalize` was given.
+    fn of_state(state: &Value, engine: Engine) -> Option<Self> {
+        let of = |name: &str| state.get(name).cloned().unwrap_or_default();
+        let result = |name: &str| of(name).get("result").cloned().unwrap_or_default();
+        let plan = serde_json::from_value::<PlannedDelivery>(result("plan")).ok()?;
+        let listed = listed_of(&plan, engine);
+        Some(Self {
+            validated: result("validated"),
+            packaged: result("packaged"),
+            pr_link: of("prLink"),
+            pr_out: of("prOut"),
+            pr_failure: serde_json::from_value(of("prFailure"))
+                .ok()
+                .filter(StatesFailure::is_set),
+            plan: Some(plan),
+            listed,
+        })
+    }
+
+    /// Issue 1515: without that state (the clean-up of an ended execution): the stored decision of `plan-delivery` and the Run item, which names
+    /// why the run has no pull request. `now_ms` dates an end of which nothing is stored. A bucket that cannot answer is an error: the op is
+    /// asked again, and an end without its outcome is not written for good.
+    async fn stored<B: Blobs>(blobs: &B, run: &RunItem, now_ms: u64) -> Res<Self> {
+        let key = harness_protocol::direct::s3::evidence_key(&run.run_id);
+        let bytes = blobs.get(&key).await?;
+        let file = bytes
+            .as_deref()
+            .and_then(|b| serde_json::from_slice::<EvidenceFile>(b).ok())
+            .filter(|e| e.run_id == run.run_id);
+        let plan = file.as_ref().map(EvidenceFile::known_plan);
+        let detail = plan.as_ref().and_then(|p| p.detail.as_deref());
+        Ok(Self {
+            validated: Value::Null,
+            packaged: Value::Null,
+            pr_link: Value::Null,
+            pr_out: Value::Null,
+            pr_failure: run.delivery_problem.as_ref().map(|p| StatesFailure {
+                error: None,
+                cause: Some(p.reason.clone()),
+            }),
+            listed: Listed {
+                provider_detail: provider_detail(run.status_reason.as_deref(), detail),
+                ended_on: plan.as_ref().and_then(|p| p.ended_on.clone()),
+                at_ms: bytes
+                    .as_deref()
+                    .and_then(planned_at_ms_of)
+                    .unwrap_or(now_ms),
+            },
+            plan,
+        })
+    }
+
+    /// The last event of `run` with `named` as observations; without a plan it says the status alone.
+    fn completed(&self, run: &RunItem, named: Vec<DirectObservation>) -> Envelope {
+        let Some(plan) = &self.plan else {
+            return events::run_completed_unknown(
+                &run.run_id,
+                self.listed.at_ms,
+                run.status,
+                named,
+            );
+        };
+        let input = FinalizeInput {
+            run_id: &run.run_id,
+            plan,
+            validated: &self.validated,
+            packaged: &self.packaged,
+            pr_link: &self.pr_link,
+            pr_out: &self.pr_out,
+            pr_failure: self.pr_failure.as_ref(),
+        };
+        completed_event(&input, run.status, Engine::or_default(run.engine), named)
+    }
+}
+
+fn listed_of(plan: &PlannedDelivery, engine: Engine) -> Listed {
+    let stop = run_stop(plan, engine.display_name());
+    let reason = stop.as_ref().map(|s| s.reason.as_str());
+    Listed {
+        provider_detail: provider_detail(reason, plan.detail.as_deref()),
+        ended_on: plan.ended_on.clone(),
+        at_ms: plan.planned_at_ms,
+    }
+}
+
+/// Issues 1510 and 1515: does what is left of the end of a run whose status is its end already (delivered, or blocked with its last event): for
+/// `mark-blocked`, with the `state` of the machine, and for the clean-up, without one. The session is stopped first, whatever the ledger answers.
+/// A run without its last event gets it, since a client and the runs that wait for this one wait for it; the steps behind it follow when no
+/// op did all of them. A close or a stop that failed fails the op at the end, so it is asked again. The event itself does not wait for the ledger:
+/// when the close or the read of the messages failed, it can lack the names of messages that no engine got, and it stays so, since it is written
+/// once; `ham say <runId> --status` lists them. Returns whether the run has an Agent item.
+pub(crate) async fn finish_end<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run: &RunItem,
+    state: &Value,
+    now_ms: u64,
+) -> Res<bool>
+where
+    S: Store,
+    T: Tokens,
+    M: Minter,
+    R: Sessions,
+    B: Blobs,
+    P: PackageTokens,
+{
+    let run_id = run.run_id.as_str();
+    let closed = deps.store.close_messages(run_id).await;
+    let stopped = end_closed_session(deps, run_id).await;
+    let known = match Known::of_state(state, Engine::or_default(run.engine)) {
+        Some(known) => known,
+        None => Known::stored(&deps.blobs, run, now_ms).await?,
+    };
+    let named = known.plan.as_ref().map(|p| p.observations.clone());
+    let named =
+        crate::messages::not_delivered(&deps.store, run_id, named.unwrap_or_default()).await;
+    let completed = known.completed(run, named);
+    // `Moved`: the user's cancel cleared a blocked run meanwhile, which is an end of its own.
+    if let Last::Told { end, ours } = last_event(deps, run_id, run.status, &completed).await?
+        && (ours || steps_owed(&deps.blobs, run_id).await)
+    {
+        let worked = steps_behind(deps, run, &end, &known.listed).await;
+        // Only a stopped session's conversation is complete; the op that stops it does this step.
+        if stopped.is_ok() {
+            steps_after_the_stop(deps, run_id, worked).await;
+        }
+    }
+    let stopped = stopped?;
+    closed.map(|()| stopped)
+}
+
 pub async fn finalize<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     input: &FinalizeInput<'_>,
@@ -1060,11 +1407,7 @@ where
 {
     let run_id = input.run_id;
     let plan = input.plan;
-    let mut run = deps
-        .store
-        .get_run(run_id)
-        .await?
-        .ok_or_else(|| RunSessionError::Invalid(format!("run {run_id} has no Run item")))?;
+    let mut run = run_item(deps, run_id).await?;
     // The engine of the run: the Run item's, Cline when the request named none.
     let engine = Engine::or_default(run.engine);
     let stop = run_stop(plan, engine.display_name());
@@ -1078,6 +1421,21 @@ where
     if run.status == GoalStatus::Cleared {
         end_session(deps, run_id).await?;
         return Ok(done(GoalStatus::Cleared));
+    }
+    let lost = |status: GoalStatus| {
+        let what = if to == GoalStatus::Complete {
+            "completed".to_string()
+        } else {
+            format!("moved to {}", status_word(to))
+        };
+        RunSessionError::Conflict(format!(
+            "run {run_id} is {} and could not be {what}",
+            status_word(status)
+        ))
+    };
+    // Issue 1515: `mark-blocked` ended the run while this op still worked. That end stands; the work is not announced under it.
+    if run.status == GoalStatus::Blocked {
+        return Err(lost(run.status));
     }
     let mut ready: DeliveryReadyPayload = serde_json::from_value(input.packaged.clone())
         .map_err(|e| RunSessionError::Invalid(format!("the packager's answer: {e}")))?;
@@ -1099,92 +1457,62 @@ where
         .or(ready.pr_url.clone());
     ready.pr_url.clone_from(&pr_url);
     let ms = plan.planned_at_ms;
-    if let Some(url) = &pr_url {
-        deps.store
-            .put_event(&events::delivery_pr(run_id, ms, url))
-            .await?;
-    }
-    deps.store
-        .put_event(&events::delivery_ready(run_id, ms, &ready))
-        .await?;
     // Written before the status moves, so a run already in the status it ends in has it from the attempt that moved it: a retry writes
     // nothing. `false`: the status moved between the read and the write (that attempt wrote the same value), which is no error.
     if let (Some(problem), true) = (&ready.delivery_problem, run.status != to) {
         deps.store.set_delivery_problem(&run, problem).await?;
     }
     if run.status != to {
-        let event = match &stop {
+        // Issue 1515: the pull request and the zip are told in the write that moves the status, so a run that `mark-blocked` or the clean-up
+        // ended meanwhile gets no word of a delivery. A run that is in the status it ends in has these events from that write.
+        let mut told: Vec<Envelope> = Vec::new();
+        if let Some(url) = &pr_url {
+            told.push(events::delivery_pr(run_id, ms, url));
+        }
+        told.push(events::delivery_ready(run_id, ms, &ready));
+        told.push(match &stop {
             Some(s) => events::goal_stopped(run_id, ms, s.status),
             None => events::goal_complete(run_id, ms),
-        };
+        });
         let moved = match &stop {
             Some(s) => {
                 deps.store
-                    .set_run_stop(&run, to, &event, &s.reason, s.mode)
+                    .set_run_stop(&run, to, &told, &s.reason, s.mode)
                     .await?
             }
-            None => deps.store.set_run_status(&run, to, &event).await?,
+            None => deps.store.set_run_status(&run, to, &told).await?,
         };
         if !moved {
             // Lost a race, or this is a retry that already moved it: only a run in the status it ends in is a success.
-            run =
-                deps.store.get_run(run_id).await?.ok_or_else(|| {
-                    RunSessionError::Invalid(format!("run {run_id} has no Run item"))
-                })?;
+            run = run_item(deps, run_id).await?;
             if run.status != to {
-                let what = if to == GoalStatus::Complete {
-                    "completed".to_string()
-                } else {
-                    format!("moved to {}", status_word(to))
-                };
-                return Err(RunSessionError::Conflict(format!(
-                    "run {run_id} is {} and could not be {what}",
-                    status_word(run.status)
-                )));
+                return Err(lost(run.status));
             }
         }
     }
-    // Issue 1235: the event carries the goal loop's stop of the plan, beside the outcome, the label and the detail.
-    let completed = events::run_completed_with_stop(
-        run_id,
-        ms,
-        to,
-        plan.outcome,
-        plan.label.clone(),
-        completed_detail(input, engine.display_name()),
-        plan.observations.clone(),
-        plan.goal_stop.clone(),
-    );
-    deps.store
-        // The label is the plan's. It is also the label of this event's own detail, because `completed_detail` puts a
-        // stop by the harness first, in front of a note about the test report, so the label rule reads the same reason from both.
-        .put_event(&completed)
-        .await?;
-    // Issue 1205: the runs held with `--after` this run start now, by the hold's own decision and write, not at their hold's next look.
-    // The run is in the status it ends in (moved above, or read back in it). Never an error: a waiter the wake did not start is left to
-    // its hold.
-    let delivered = harness_protocol::store::RunItem {
-        status: to,
-        ..run.clone()
+    // The run takes no more messages, before the session stops, and its last event names what no engine got (issue 1510). The
+    // event is written once and stands, so a close that fails fails the op before it: the next try, or `mark-blocked` after the last one,
+    // writes it with the names.
+    let (closed, named) =
+        crate::messages::close_and_name(&deps.store, run_id, plan.observations.clone()).await;
+    closed?;
+    let completed = completed_event(input, to, engine, named);
+    // The label is the plan's. It is also the label of this event's own detail, because `completed_detail` puts a stop by the
+    // harness first, in front of a note about the test report, so the label rule reads the same reason from both.
+    let end = match last_event(deps, run_id, to, &completed).await? {
+        Last::Told { end, .. } => end,
+        // The clean-up ended a paused or stalled run that had neither a last event nor a stored delivery decision.
+        Last::Moved(now) if now.status == GoalStatus::Cleared => {
+            end_closed_session(deps, run_id).await?;
+            return Ok(done(GoalStatus::Cleared));
+        }
+        Last::Moved(now) => return Err(lost(now.status)),
     };
-    crate::hold::wake_waiters(deps, &delivered, completed_payload(&completed).as_ref()).await;
-    touch_index_end(
-        deps,
-        &run,
-        Some(plan.label.as_str()),
-        provider_detail(stop.as_ref(), plan).as_deref(),
-        Some((
-            plan.outcome,
-            plan.goal_stop.as_ref(),
-            plan.ended_on.as_ref(),
-        )),
-        ms,
-    )
-    .await;
-    remove_uploads(deps, &run).await;
-    end_session(deps, run_id).await?;
+    // A `finalize` that is asked again repeats the steps whatever the record of them says.
+    let worked = steps_behind(deps, &run, &end, &listed_of(plan, engine)).await;
+    end_closed_session(deps, run_id).await?;
     // The run has its final status and its session is stopped: index its chat for search. Never an error.
-    crate::index::best_effort(deps, run_id).await;
+    steps_after_the_stop(deps, run_id, worked).await;
     Ok(done(to))
 }
 
@@ -1599,6 +1927,36 @@ async fn read_back_intact<B: Blobs>(
     Some(at == crate::plan_delivery::AtKey::Checked)
 }
 
+/// The answer of `mark-blocked` for a run that has another end: it is not turned into a blocked one by a late failure, and gets what is left of
+/// its own end. `paused` and `stalled` are ends that `finalize` writes for work it delivered, as `complete` is (issue 1510). `None`: the run has
+/// no such end.
+async fn ended_already<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run: &RunItem,
+    state: &Value,
+) -> Res<Option<Blocked>>
+where
+    S: Store,
+    T: Tokens,
+    M: Minter,
+    R: Sessions,
+    B: Blobs,
+    P: PackageTokens,
+{
+    if run.status.is_delivered() {
+        // Boxed: it wakes the runs that wait for this one, and a wake can end one of those here.
+        Box::pin(finish_end(deps, run, state, deps.cfg.now_ms())).await?;
+    } else if run.status == GoalStatus::Cleared {
+        end_session_first(deps, &run.run_id).await?;
+    } else {
+        return Ok(None);
+    }
+    Ok(Some(Blocked {
+        status: run.status,
+        reason: None,
+    }))
+}
+
 pub async fn mark_blocked<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run_id: &str,
@@ -1617,6 +1975,12 @@ where
 
 /// [`mark_blocked`]; with `keep_held_reason` a held run that never started keeps its reason on its item too (issue 1213: the run it
 /// waited for delivered without reporting done, which its condition alone does not say).
+///
+/// Issue 1515: the run is blocked by one write that holds only while it is in the status that was read, with both words of it (`goal.blocked` and
+/// `goal.status`). When another op ended the run meanwhile, that end stands and gets what is left of it ([`ended_already`]). The last event names
+/// the messages that no engine got as the ledger holds them after the close; when the ledger answers neither the close nor the read, the event
+/// is written without those names, because it is written once and nothing is left to come back for them. The steps behind it
+/// ([`steps_behind`], [`steps_after_the_stop`]) are done also when the event exists already and no op did all of them.
 pub(crate) async fn mark_blocked_as<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run_id: &str,
@@ -1631,29 +1995,9 @@ where
     B: Blobs,
     P: PackageTokens,
 {
-    let Some(mut run) = deps.store.get_run(run_id).await? else {
-        return Err(RunSessionError::Invalid(format!(
-            "run {run_id} has no Run item"
-        )));
-    };
-    match run.status {
-        // A run that finished or was discarded is not turned into a blocked one by a late failure.
-        GoalStatus::Complete => {
-            // Its own `finalize` may have failed at the stop; the session ends here either way.
-            end_session(deps, run_id).await?;
-            return Ok(Blocked {
-                status: run.status,
-                reason: None,
-            });
-        }
-        GoalStatus::Cleared => {
-            end_session(deps, run_id).await?;
-            return Ok(Blocked {
-                status: run.status,
-                reason: None,
-            });
-        }
-        _ => {}
+    let mut run = run_item(deps, run_id).await?;
+    if let Some(end) = ended_already(deps, &run, state).await? {
+        return Ok(end);
     }
     // Issue 1395 part two: the run machine ended a loop of Lambda throttles of `Prepare` by itself (`PlanningLeft`), at the deadline or
     // when the history had no room; no step failed, so the reason comes from the wait the state carries.
@@ -1713,35 +2057,24 @@ where
         .and_then(|p| p.get("detail"))
         .and_then(Value::as_str)
         .map(|d| head_chars(d, MAX_DIRECT_DETAIL_CHARS).to_string());
-    deps.store
-        .put_event(&events::goal_blocked(run_id, ms, &reason))
-        .await?;
     if run.status != GoalStatus::Blocked {
-        let event = events::goal_blocked_status(run_id, ms);
+        let words = [
+            events::goal_blocked(run_id, ms, &reason),
+            events::goal_blocked_status(run_id, ms),
+        ];
         // Issue 1107: the Run item keeps why the run is blocked, in the same write as the status, so the run listings can say it: the
         // reason of the event behind the code `blocked`, cut as the answer of this step is, and the resume mode `none` (the service
         // resumes no blocked run). A held run that never started keeps no reason (issue 1145): its condition stays on the item, and the
         // run list says from it that the run did not start and what it waited for. Issue 1213: a held run whose named run delivered
         // without reporting done keeps its reason as well, because "waited for run <id>" alone would not say why it never started.
-        let moved = if run.start_when.is_some() && !keep_held_reason {
-            deps.store
-                .set_run_status(&run, GoalStatus::Blocked, &event)
-                .await?
-        } else {
-            let stored = format!("blocked: {}", head_chars(&reason, BLOCKED_REASON_CHARS));
-            deps.store
-                .set_run_stop(&run, GoalStatus::Blocked, &event, &stored, ResumeMode::None)
-                .await?
-        };
-        if !moved {
-            run =
-                deps.store.get_run(run_id).await?.ok_or_else(|| {
-                    RunSessionError::Invalid(format!("run {run_id} has no Run item"))
-                })?;
-            if !matches!(
-                run.status,
-                GoalStatus::Blocked | GoalStatus::Complete | GoalStatus::Cleared
-            ) {
+        let stored = format!("blocked: {}", head_chars(&reason, BLOCKED_REASON_CHARS));
+        let stored = (run.start_when.is_none() || keep_held_reason).then_some(stored.as_str());
+        if !deps.store.block_run(&run, &words, stored).await? {
+            run = run_item(deps, run_id).await?;
+            if let Some(end) = ended_already(deps, &run, state).await? {
+                return Ok(end);
+            }
+            if run.status != GoalStatus::Blocked {
                 return Err(RunSessionError::Conflict(format!(
                     "run {run_id} is {} and could not be blocked",
                     status_word(run.status)
@@ -1749,30 +2082,41 @@ where
             }
         }
     }
-    // The label of the run list is the label of the card (`run_blocked` builds the same): a run the harness ended names its reason
-    // in both.
-    let label = outcome.map(|o| o.label_for_engine(engine, detail.as_deref()));
-    deps.store
-        .put_event(&events::run_blocked(run_id, ms, engine, outcome, detail))
-        .await?;
+    // Issue 1507: the end names the messages it rejects, so they are closed before its event is written. A close that fails keeps no event
+    // back and no session running: the end of the session below closes again, stops the session and fails the op.
+    let closed = deps.store.close_messages(run_id).await.is_ok();
+    let messages = crate::messages::not_delivered_blocked(&deps.store, run_id, plan).await;
+    // Its label is also the label of the run list: a run the harness ended names its reason in both.
+    let completed = events::run_blocked_naming(run_id, ms, engine, outcome, detail, messages);
+    let (end, ours) = match last_event(deps, run_id, GoalStatus::Blocked, &completed).await? {
+        Last::Told { end, ours } => (end, ours),
+        Last::Moved(now) => {
+            let end = ended_already(deps, &now, state).await?;
+            return end.ok_or_else(|| {
+                RunSessionError::Conflict(format!("run {run_id} changed after it was blocked"))
+            });
+        }
+    };
     // Issue 1235: the outcome word goes beside the label; a blocked run delivered nothing, so it names no stop (an earlier one is taken off).
     // Issue 1362: the model the run ended on, when the plan names it (a plan made before the member names none).
-    let ended_on: Option<crate::plan_delivery::EndedOn> = plan
-        .and_then(|p| p.get("endedOn"))
-        .and_then(|e| serde_json::from_value(e.clone()).ok());
-    touch_index_end(
-        deps,
-        &run,
-        label.as_deref(),
-        None,
-        outcome.map(|o| (o, None, ended_on.as_ref())),
-        ms,
-    )
-    .await;
-    remove_uploads(deps, &run).await;
-    end_session(deps, run_id).await?;
+    let listed = Listed {
+        provider_detail: None,
+        ended_on: plan
+            .and_then(|p| p.get("endedOn"))
+            .and_then(|e| serde_json::from_value(e.clone()).ok()),
+        at_ms: ms,
+    };
+    let owed = ours || steps_owed(&deps.blobs, run_id).await;
+    let worked = owed && steps_behind(deps, &run, &end, &listed).await;
+    if closed {
+        end_closed_session(deps, run_id).await?;
+    } else {
+        end_session_first(deps, run_id).await?;
+    }
     // A blocked run's conversation is searchable too; never an error.
-    crate::index::best_effort(deps, run_id).await;
+    if owed {
+        steps_after_the_stop(deps, run_id, worked).await;
+    }
     Ok(Blocked {
         status: GoalStatus::Blocked,
         reason: Some(head_chars(&reason, BLOCKED_REASON_CHARS).to_string()),

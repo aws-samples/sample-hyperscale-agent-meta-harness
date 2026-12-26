@@ -36,7 +36,6 @@ use harness_protocol::direct::{
     MAX_STATE_MESSAGE_BYTES, REPORT_SKIPPED_NO_TIME, TestReport, TestReportStatus,
     TestReportSummary, banned_claim_word, head_chars, message_preview, s3,
 };
-use harness_protocol::goal::GoalPhase;
 use harness_protocol::output_pins::OutputPins;
 use harness_protocol::research::ThirdPartyMode;
 use harness_protocol::runtime::TurnOutcome;
@@ -267,6 +266,36 @@ pub struct EvidenceFile {
     /// stored conversation and in a record written before the member; never in the plan's answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier_messages: Option<crate::earlier::EarlierMessages>,
+}
+
+impl EvidenceFile {
+    /// Issue 1515: the plan of the delivery as far as the stored decision holds it, for an end that is written without the machine's state. What
+    /// only that state held (the pull request, the packager's answer, the number of sessions, the goal loop's stop) is left out.
+    pub(crate) fn known_plan(&self) -> PlannedDelivery {
+        PlannedDelivery {
+            deliver: true,
+            reason: None,
+            outcome: self.outcome,
+            label: self.label.clone(),
+            detail: self.detail.clone(),
+            observations: observations_of(self.summary.as_ref(), &self.run_id),
+            head_sha: self.head_sha.clone(),
+            head_source: self.head_source,
+            validate: None,
+            push_pr: None,
+            package: None,
+            no_pr_reason: None,
+            report_note: None,
+            planned_at_ms: self.planned_at_ms,
+            slice: first_slice(),
+            end_reason: None,
+            sessions: None,
+            goal_stop: None,
+            rounds_clause: None,
+            no_end_record: false,
+            ended_on: ended_on_of(self.summary.as_ref()),
+        }
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -910,75 +939,62 @@ async fn test_report_summary<B: Blobs>(
     request: &StartDirectRunRequest,
     trust: &Trust,
     owed_skip: Option<TestReport>,
+    one: Res<Option<(TestReport, Option<String>)>>,
 ) -> (Option<TestReportSummary>, Option<String>) {
     if request.report_tests == Some(false) {
         return (Some(TestReportSummary::off()), None);
     }
-    // Issue 1339: a session that owed the report and stored none, and got no report session, is delivered with the report of today's
-    // skip, so the detail and the pull request say why the report is missing.
-    let skipped = || owed_skip.as_ref().and_then(|r| serde_json::to_vec(r).ok());
     let key = s3::test_report_key_t(run_id, slice);
-    let bytes = match trust {
-        Trust::Legacy => match blobs.get(&key).await {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => match skipped() {
-                Some(b) => b,
-                None => return (None, None),
+    let read_fault = |e: &RunSessionError| {
+        let note = report_fault(run_id, "read-report", e, NOTE_READ);
+        (None, Some(note))
+    };
+    // Issue 1339: a report that went on over sessions is made already; every other one is the object of the last session. A store that does
+    // not give one of its parts is said as any report that could not be read: half a report is not delivered. Each report is held once: the
+    // bytes of a stored one are dropped when it is parsed, and one that is made already is never written out to be parsed again.
+    let (made, made_in) = match one {
+        Ok(Some((r, note))) => (Some(r), note),
+        Ok(None) => (None, None),
+        Err(e) => return read_fault(&e),
+    };
+    let report = if made.is_some() {
+        made
+    } else {
+        let stored = match trust {
+            Trust::Legacy => match blobs.get(&key).await {
+                Ok(bytes) => bytes,
+                Err(e) => return read_fault(&e),
             },
-            Err(e) => {
-                return (
-                    None,
-                    Some(report_fault(run_id, "read-report", &e, NOTE_READ)),
-                );
-            }
-        },
-        // Issue 1339: no record of the report session's objects (it was lost): the engine session's owed report is said as skipped.
-        Trust::Unattested => match skipped() {
-            Some(b) => b,
-            None => return (None, None),
-        },
-        Trust::Pinned(p) => {
-            match pinned::read(
-                blobs,
-                &key,
-                p.test_report.as_ref(),
-                "test-report.json",
-                MAX_REPORT_BYTES,
-            )
-            .await
-            {
-                Ok(Read::Found(bytes)) => bytes,
-                Ok(Read::Absent) => match skipped() {
-                    Some(b) => b,
-                    None => return (None, None),
-                },
-                Ok(Read::Refused(_)) => return (None, Some(NOTE_UNMATCHED.to_string())),
-                Err(e) => {
-                    return (
-                        None,
-                        Some(report_fault(run_id, "read-report", &e, NOTE_READ)),
-                    );
+            // Issue 1339: no record of the report session's objects (it was lost): the engine session's owed report is said as skipped.
+            Trust::Unattested => None,
+            Trust::Pinned(p) => {
+                let pin = p.test_report.as_ref();
+                match pinned::read(blobs, &key, pin, "test-report.json", MAX_REPORT_BYTES).await {
+                    Ok(Read::Found(bytes)) => Some(bytes),
+                    Ok(Read::Absent) => None,
+                    Ok(Read::Refused(_)) => return (None, Some(NOTE_UNMATCHED.to_string())),
+                    Err(e) => return read_fault(&e),
                 }
             }
+        };
+        match stored {
+            Some(bytes) if bytes.len() <= MAX_REPORT_BYTES => serde_json::from_slice(&bytes).ok(),
+            Some(_) => None,
+            // A session that owed the report and stored none, and got no report session, is delivered with a report that says why, so the
+            // detail and the pull request say it too.
+            None => owed_skip,
         }
     };
-    if bytes.len() > MAX_REPORT_BYTES {
-        return (None, None);
-    }
-    let Ok(report) = serde_json::from_slice::<TestReport>(&bytes) else {
+    let Some(report) = report.filter(|r: &TestReport| r.validate(run_id, head_sha).is_ok()) else {
         return (None, None);
     };
-    if report.validate(run_id, head_sha).is_err() {
-        return (None, None);
-    }
     let mut report = report.bounded();
     // A report agentd skipped for lack of time before the session's deadline is said in the run's detail in agentd's own words; so is a
-    // report that a report session ended before it made (review of issue 1339, finding 5). `finalize` begins them with a capital letter
+    // report that a report session ended before it made (review of issue 1339, finding 5) and one that no report session could make. `finalize` begins them with a capital letter
     // when a sentence stands before them in the detail.
     let skipped = (report.status == TestReportStatus::NotRun
         && report.reason.as_deref().is_some_and(|r| {
-            r == REPORT_SKIPPED_NO_TIME
-                || r.starts_with(crate::report_session::REPORT_SESSION_ENDED)
+            r == REPORT_SKIPPED_NO_TIME || r.starts_with(crate::report_session::REPORT_NOT_MADE)
         }))
     .then(|| report.reason.clone().unwrap_or_default());
     let summary = report.summary();
@@ -999,7 +1015,7 @@ async fn test_report_summary<B: Blobs>(
         blobs.put_if_absent(&key, &body).await
     };
     match written {
-        Ok(_) => (Some(summary), skipped),
+        Ok(_) => (Some(summary), skipped.or(made_in)),
         Err(e) => (None, Some(report_fault(run_id, "save-copy", &e, NOTE_COPY))),
     }
 }
@@ -1309,17 +1325,19 @@ where
     // How far the end-of-run objects of the slice can be trusted. A run that requires version records reads only the versions agentd wrote.
     let trust = pinned::trust_of(&deps.store, run_id, turn.as_ref()).await?;
 
+    // Issue 1507: a session that handed over sealed nothing, and neither did one that could not restore the work. The run is delivered, so
+    // no session takes what waits: it is closed here when `next-slice` failed before it could. A failed session may have sealed nothing
+    // either. Issue 1510: a ledger that fails keeps no finished work back.
+    let failed = session.failure.as_ref().is_some_and(StatesFailure::is_set);
+    let several_sessions = slice > 1 || turn.as_ref().is_some_and(|t| t.handoff == Some(true));
+    if failed || several_sessions {
+        crate::messages::close_before_delivery(&deps.store, run_id).await;
+    }
     // A session whose state failed (a lost heartbeat, the time limit) may still be running Cline: stop it before its
     // bucket is read, so the head chosen below is the last one it will ever write and the validator reads the same
     // bundle (review S2). A stop that fails fails the op; the machine retries it.
-    if session.failure.as_ref().is_some_and(StatesFailure::is_set) {
-        crate::finalize::end_session(deps, run_id).await?;
-    }
-    // Issue 1507: a session that handed over sealed nothing, and neither did one that could not restore the work. The run is delivered, so
-    // no session takes what waits: it is closed here when `next-slice` failed before it could.
-    let several_sessions = slice > 1 || turn.as_ref().is_some_and(|t| t.handoff == Some(true));
-    if several_sessions {
-        deps.store.close_messages(run_id).await?;
+    if failed {
+        crate::finalize::end_closed_session(deps, run_id).await?;
     }
 
     // Issue 1206: a start refused for its machine before anything of the session was written (the stored request, the stage's policy
@@ -1458,6 +1476,7 @@ where
     // Review of issue 1339 (finding 5): the turn-complete of the report session, when the last session is one that ran (its Turn item
     // was invoked): a report it left none of is said with its end reason, not as a skip for time.
     let mut report_session_turn: Option<Option<TurnCompleteRequest>> = None;
+    let report_turn = turn.clone();
     let (slice, turn, trust) =
         match crate::report_session::delivered(&deps.blobs, run_id, slice).await? {
             Some(d) => {
@@ -1475,6 +1494,8 @@ where
             None => (slice, turn, trust),
         };
     let report_slice = last_slice;
+    // Issue 1339: the turn-complete of the last session, from which the one report of a report that went on is made.
+    let last_turn = report_turn;
 
     // The decision is made once and written once: a retry (or a second attempt that raced this one) returns the stored
     // head, outcome, label and time, whatever the session wrote to the bucket in between.
@@ -1909,22 +1930,13 @@ where
         sha256: bundle_pin.map(|p| p.sha256.clone()),
         version_id: bundle_pin.and_then(|p| p.version_id.clone()),
     };
-    deps.store
-        .put_event(&events::artifact_ready(
-            run_id,
-            planned_at_ms,
-            slice,
-            &ready,
-        ))
-        .await?;
-
-    // From here the machine delivers.
-    deps.store
-        .set_run_phase(run_id, GoalPhase::Delivering)
-        .await?;
-    deps.store
-        .put_event(&events::goal_delivering(run_id, planned_at_ms))
-        .await?;
+    // From here the machine delivers. Both words hold only while the run is active (issue 1515): a plan that comes after the run's end, because
+    // another op ended it meanwhile, tells nobody that the run is at work. The ops behind this one read the end.
+    let words = [
+        events::artifact_ready(run_id, planned_at_ms, slice, &ready),
+        events::goal_delivering(run_id, planned_at_ms),
+    ];
+    deps.store.set_delivering(run_id, &words).await?;
     let mut validate = json!({
         "runId": run_id, "headSha": head_sha, "allowedGlobs": ["**", "!.git/**"],
         "sourceBundleUri": s3::uri(bucket, &source_bundle),
@@ -2021,7 +2033,8 @@ where
         .map(|m| message_preview(&m, room_before, STATE_PREVIEW_NOTE));
     // The clean-checkout test report: a summary beside the label, never a part of it.
     // Issue 1339: the report is the report session's when one ran; a session that owed the report and got no report session (the user's
-    // cancel, the run's own time, an image that does not read the member) is delivered with today's sentence. `turn` is the engine
+    // cancel, the run's own time) is delivered with today's sentence, and one for another cause (an image that cannot make one, a bundle that did
+    // not match) with that cause. `turn` is the engine
     // session's turn-complete. Review finding 5: a report session that ran and left no report of its own (it refused its head, was lost,
     // or stored none) is delivered with a reason that names its end, never as a skip for time.
     // A report session the user's recorded cancel ended keeps today's sentence (it stays for the time and the cancel).
@@ -2029,7 +2042,34 @@ where
         Some(rt) if cancel_at.is_none() => {
             crate::report_session::not_made_report(run_id, &head_sha, turn.as_ref(), rt.as_ref())
         }
-        _ => crate::report_session::skipped_report(run_id, &head_sha, turn.as_ref()),
+        _ => {
+            // A report session that was planned and whose start was refused has its own cause.
+            let refused = if report_session_turn.is_none() && report_slice != slice {
+                crate::report_session::cause_of(&deps.blobs, run_id, report_slice).await?
+            } else {
+                None
+            };
+            let cause = match refused {
+                Some(cause) => Some(cause),
+                None => crate::report_session::cause_of(&deps.blobs, run_id, slice).await?,
+            };
+            crate::report_session::skipped_report(run_id, &head_sha, turn.as_ref(), cause)
+        }
+    };
+    // Only a report whose engine session owed it can have gone on; every other delivery reads the one object below, as before.
+    let one = if request.report_tests == Some(false) || !crate::report_session::owed(turn.as_ref())
+    {
+        Ok(None)
+    } else {
+        let chain = crate::report_session::Chain {
+            run_id,
+            head_sha: &head_sha,
+            engine: (slice, turn.as_ref()),
+            last: (report_slice, last_turn.as_ref()),
+            invoked: report_session_turn.is_some(),
+            cancelled: cancel_at.is_some(),
+        };
+        crate::report_session::one_report(&deps.store, &deps.blobs, &chain).await
     };
     let (test_report, report_note) = test_report_summary(
         &deps.blobs,
@@ -2039,6 +2079,7 @@ where
         &request,
         &report_trust,
         owed_skip,
+        one,
     )
     .await;
     ev.test_report = test_report;

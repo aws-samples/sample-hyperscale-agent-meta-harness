@@ -221,6 +221,12 @@ where
     }
     // Issue 1151: a block of the content filter belongs to the session whose history holds the blocked turn.
     inner.failover.blocked_models.clear();
+    // Issue 1512: a chain that waits for its next prompt goes on in the new session, unless it left a model for a block of the old one.
+    inner.failover.handed = inner
+        .failover
+        .handed
+        .take()
+        .filter(|h| h.ladder.blocked().is_empty());
     // Issue 1281: the model the user asked for stays the run's preferred model: the fresh session moves to it before its first prompt.
     if inner.failover.preferred.is_some() {
         inner.failover.final_model = Some(plan.model.clone());

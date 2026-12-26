@@ -20,7 +20,7 @@ use harness_protocol::goal::GoalStatus;
 use harness_protocol::orchestration::RunCompletedPayload;
 use harness_protocol::store::RunItem;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use worker_api::handler::Minter;
 
 /// The answer the machine stores at `$.hold`: `state` is `wait` (with `next`), `start` or `done` (with `reason` when the look blocked
@@ -394,6 +394,12 @@ where
         .get_run(run_id)
         .await?
         .ok_or_else(|| RunSessionError::Invalid(format!("run {run_id} has no Run item")))?;
+    // Issue 1515: a look or a wake that blocked the run and died before its last event, or before the steps behind it, left them to this look.
+    let now_s = i64::try_from(deps.cfg.now_ms() / 1_000).unwrap_or(i64::MAX);
+    if let Some(reason) = unfinished_block(deps, &held).await? {
+        crate::finalize::mark_blocked_as(deps, run_id, &never_started(&reason), false).await?;
+        return Ok(answer("done", rfc3339_of_unix(now_s), checks, Some(reason)));
+    }
     // The chain: the run the held run waits for and, while a run of it waits for another run, that run. It ends at the head, at a run that
     // is not found, or at a run it has read (no chain comes back: a run names only a run that exists when it is queued, and the condition
     // never changes). Only its first run can start or block the held run; the others only move the next look.
@@ -421,7 +427,6 @@ where
         }
         _ => None,
     };
-    let now_s = i64::try_from(deps.cfg.now_ms() / 1_000).unwrap_or(i64::MAX);
     let own = decide(&held, &chain, end.as_ref(), now_s, checks);
     let decision = gated(deps, &held, own, now_s, checks).await?;
     let keep = matches!(decision, Look::NotDone(_));
@@ -450,15 +455,43 @@ where
             ))
         }
         Look::Never(reason) | Look::NotDone(reason) => {
-            // The frozen label of a run that ended before its prompt: `<engine> did not start`, with the reason as its detail.
-            let state = json!({
-                "failure": {"Error": "HeldRunNotStarted", "Cause": reason},
-                "plan": {"result": {"outcome": "stopped_setup_failed", "detail": reason}},
-            });
+            let state = never_started(&reason);
             crate::finalize::mark_blocked_as(deps, run_id, &state, keep).await?;
             Ok(answer("done", rfc3339_of_unix(now_s), checks, Some(reason)))
         }
     }
+}
+
+/// The state of the machine that `mark-blocked` reads for a held run that never starts: the frozen label `<engine> did not start`, with the
+/// reason as its detail.
+fn never_started(reason: &str) -> Value {
+    json!({
+        "failure": {"Error": "HeldRunNotStarted", "Cause": reason},
+        "plan": {"result": {"outcome": "stopped_setup_failed", "detail": reason}},
+    })
+}
+
+/// Issue 1515: the reason `run` was blocked with while it waited, when its end is not whole: its last event is missing, or a step behind it.
+async fn unfinished_block<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run: &RunItem,
+) -> Res<Option<String>>
+where
+    S: Store,
+    B: Blobs,
+{
+    let run_id = run.run_id.as_str();
+    if run.status != GoalStatus::Blocked
+        || run.start_when.is_none()
+        || (deps.store.run_completed(run_id).await?.is_some()
+            && !crate::finalize::steps_owed(&deps.blobs, run_id).await)
+    {
+        return Ok(None);
+    }
+    let reason = deps.store.blocked_reason(run_id).await?;
+    Ok(Some(reason.unwrap_or_else(|| {
+        "did not start: the stage ended its wait".to_string()
+    })))
 }
 
 /// The hold machine of the stage whose run machine is `run_machine_arn`: the CDK app names both from the stage's prefix (`<prefix>-run`,
@@ -479,7 +512,8 @@ pub struct HoldEnded {
 }
 
 /// The backstop: a hold execution that ended FAILED, TIMED_OUT or ABORTED (the run-ended rule sends it) leaves a run that still waits
-/// blocked with the reason, so it never stays listed as waiting with nothing to start it. A run that is no longer `active` or no longer
+/// blocked with the reason, so it never stays listed as waiting with nothing to start it. A run that was blocked and has no whole end yet gets
+/// the rest of it (issue 1515). A run that is no longer `active` or no longer
 /// holds its condition (cancelled, or launched) is not touched.
 pub async fn hold_ended<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
@@ -500,18 +534,18 @@ where
     let Some(run) = deps.store.get_run(&end.run_id).await? else {
         return Ok(untouched);
     };
-    if run.status != GoalStatus::Active || run.start_when.is_none() {
+    let reason = if run.status == GoalStatus::Active && run.start_when.is_some() {
+        let word = serde_json::to_value(end.status)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        format!("did not start: the stage stopped holding it (its hold ended {word})")
+    } else if let Some(reason) = unfinished_block(deps, &run).await? {
+        reason
+    } else {
         return Ok(untouched);
-    }
-    let word = serde_json::to_value(end.status)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default();
-    let reason = format!("did not start: the stage stopped holding it (its hold ended {word})");
-    let state = json!({
-        "failure": {"Error": "HeldRunNotStarted", "Cause": reason},
-        "plan": {"result": {"outcome": "stopped_setup_failed", "detail": reason}},
-    });
+    };
+    let state = never_started(&reason);
     crate::finalize::mark_blocked(deps, &end.run_id, &state).await?;
     Ok(HoldEnded {
         run_id: end.run_id.clone(),
@@ -531,12 +565,14 @@ pub const WAKE_PAGE_LIMIT: i32 = 100;
 /// machine's execution named after it with the input `{"runId": <id>}` (the name and input of the hold machine's `Launch`, so either start
 /// meets the other's execution), and the same block for a run whose named run delivered with another outcome. A waiter that is not
 /// started here (an error, the deploy lock, a run past the query's bound) is left to its hold, whose looks do not change: every error is
-/// one log line and none reaches the caller. A repeat finds no waiter or fails the write, so it starts nothing twice.
+/// one log line and none reaches the caller, which hears only whether there was one (issue 1515). A repeat finds no waiter or fails the write, so
+/// it starts nothing twice.
 pub async fn wake_waiters<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     named: &RunItem,
     end: Option<&RunCompletedPayload>,
-) where
+) -> bool
+where
     S: Store,
     T: Tokens,
     M: Minter,
@@ -549,27 +585,30 @@ pub async fn wake_waiters<S, T, M, R, B, P>(
             "{}",
             json!({"warning": "hold-wake", "runId": named.run_id, "waiter": waiter, "reason": e.to_string()})
         );
+        false
     };
     // The named run as the table holds it now (a consistent read), as the hold's look reads it: a cancel recorded after `finalize` first
     // read it decides the waiter's fate here too.
     let named = match deps.store.get_run(&named.run_id).await {
         Ok(Some(now)) => now,
-        Ok(None) => return,
+        Ok(None) => return true,
         Err(e) => return warn(None, &e),
     };
     let named = &named;
     if !named.status.is_delivered() {
-        return;
+        return true;
     }
     let ids = match deps.store.waiting_for(named).await {
         Ok(ids) => ids,
         Err(e) => return warn(None, &e),
     };
+    let mut worked = true;
     for id in ids {
         if let Err(e) = wake_one(deps, &id, named, end).await {
-            warn(Some(&id), &e);
+            worked = warn(Some(&id), &e);
         }
     }
+    worked
 }
 
 /// Issue 1205: the wake's look at one waiter, as [`Store::get_run`] reads it (the index copy may be older).
@@ -614,10 +653,7 @@ where
             Ok(())
         }
         Look::Never(reason) | Look::NotDone(reason) => {
-            let state = json!({
-                "failure": {"Error": "HeldRunNotStarted", "Cause": reason},
-                "plan": {"result": {"outcome": "stopped_setup_failed", "detail": reason}},
-            });
+            let state = never_started(&reason);
             crate::finalize::mark_blocked_as(deps, run_id, &state, keep).await?;
             Ok(())
         }

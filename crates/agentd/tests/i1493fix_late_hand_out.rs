@@ -878,10 +878,8 @@ async fn i1493fix_the_job_logs_no_interrupt_it_did_not_make() {
     assert_eq!(*queued.lock().unwrap(), ["m1"], "TRIGGER PRESENT");
     let lines = r.lines();
     assert!(
-        lines
-            .iter()
-            .any(|l| l
-                .contains("message m1 cannot interrupt (the 0 interrupts of the run are spent)")),
+        lines.iter().any(|l| l
+            .contains("message m1 cannot interrupt (the 0 interrupts of the session are spent)")),
         "the decision is logged: {lines:#?}\n{resp:?}"
     );
     assert!(

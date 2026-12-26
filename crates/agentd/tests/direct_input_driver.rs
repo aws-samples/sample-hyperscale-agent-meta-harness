@@ -10,7 +10,7 @@
 use crate::common;
 
 use agentd::acp::{AcpClient, Activity, Watched};
-use agentd::direct::classify::classify;
+use agentd::direct::classify::{classify, with_cancel_followed};
 use agentd::direct::collector::DirectCollector;
 use agentd::direct::context::ContextDir;
 use agentd::direct::driver::{
@@ -79,6 +79,8 @@ struct Script {
     sessions: Vec<Vec<Vec<Step>>>,
     /// `session/set_config_option` answers with the model the engine is on, not the one asked for.
     refuse_model: bool,
+    /// The seconds `session/set_config_option` takes to answer.
+    setting_takes_s: u64,
     /// Every `session/new` starts on the launch model `model`, as the real engine does (issue 1281: the move of a fresh session back to
     /// the requested model); off, a new session keeps the model the process was switched to.
     new_session_on_launch_model: bool,
@@ -90,6 +92,7 @@ impl Script {
             model: MODEL,
             sessions,
             refuse_model: false,
+            setting_takes_s: 0,
             new_session_on_launch_model: false,
         }
     }
@@ -145,6 +148,7 @@ fn spawn_engine(script: Script) -> Proc {
                     .unwrap();
                 }
                 "session/set_config_option" => {
+                    tokio::time::sleep(Duration::from_secs(script.setting_takes_s)).await;
                     if !script.refuse_model {
                         model = msg["params"]["value"].as_str().unwrap().to_string();
                     }
@@ -1965,4 +1969,102 @@ async fn dnew_r45bcov_a_fresh_session_moves_back_to_the_model_the_user_asked_for
         "the fresh session started on the run's own model"
     );
     assert_eq!(end.final_model.as_deref(), Some(MODEL_C));
+}
+
+// ---- issue 1512: a stage that sent no prompt, and the digest of a cancel that came first ---------------------------------------------------
+
+/// The person chose a model, cancelled the run while the engine was asked for it, and the engine refused it. No prompt was sent, so the cancel
+/// came first.
+#[tokio::test(start_paused = true)]
+async fn i1512_a_cancel_before_the_engine_refuses_the_chosen_model_came_first() {
+    let mut script = Script::new(vec![vec![end_turn("I looked at the code.")]]);
+    script.refuse_model = true;
+    script.setting_takes_s = 20;
+    let mut s = i1151_setup(script);
+    // No automatic fresh session follows the refusal, so the stage's own end is the run's.
+    s.policy.max_auto_sessions = 0;
+    let mut live = start(s);
+    let q = live.needs_input(1).await;
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(&id, InstructAction::TryModel, None, Some(MODEL_B))
+        .await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    live.cancel.as_ref().unwrap().send_replace(true);
+    let (end, _, procs) = live.finish().await;
+    assert!(
+        methods(&procs[0]).contains(&"session/set_config_option".to_string()),
+        "TRIGGER PRESENT"
+    );
+    let c = with_cancel_followed(classify(&end.raw), end.cancel_followed.as_deref());
+    assert_eq!(c.outcome, DirectOutcome::StoppedByUser, "{c:?}");
+    let d = c.detail.unwrap_or_default();
+    assert!(
+        d.starts_with("the user's cancel came first") && d.contains("did not take model"),
+        "{d}"
+    );
+    assert_eq!(
+        end.cancel_followed, None,
+        "no failure came before the cancel"
+    );
+}
+
+/// The cancel came first and the engine answered with the provider's error: the digest of the stop keeps the error's structure.
+#[tokio::test(start_paused = true)]
+async fn i1512_the_digest_of_a_cancel_that_came_first_keeps_the_provider_error() {
+    let mut s = Setup::new(Script::new(vec![vec![vec![
+        Step::Sleep(8),
+        Step::ErrorWith(
+            -32603,
+            "Internal error: Service unavailable",
+            json!({"errorName": "ServiceUnavailableException", "statusCode": 503, "isRetryable": true}),
+        ),
+    ]]]));
+    let sink = Arc::new(Recorded::default());
+    s.audit = Some(sink.clone());
+    let live = start(s);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    live.cancel.as_ref().unwrap().send_replace(true);
+    let (end, _, _) = live.finish().await;
+    assert_eq!(classify(&end.raw).outcome, DirectOutcome::StoppedByUser);
+    let puts = sink.puts.lock().unwrap().clone();
+    let digest = digest_of(&puts, 1);
+    assert_eq!(digest["harness"]["outcome"], "stopped_by_user");
+    assert_eq!(
+        digest["providerError"]["errorName"],
+        "ServiceUnavailableException"
+    );
+    assert_eq!(digest["providerError"]["statusCode"], 503);
+    assert_eq!(digest["providerError"]["retryClass"], "transient");
+}
+
+/// The content filter blocked the model and the engine took no other. The person's next prompt moves the session off that model first, and the
+/// cancel comes while the engine is asked: the user's stop, and the detail names the block the run was working on.
+#[tokio::test(start_paused = true)]
+async fn i1512_a_cancel_while_the_session_leaves_a_blocked_model_names_the_block() {
+    let mut script = Script::new(vec![vec![i1151_filter()]]);
+    script.refuse_model = true;
+    script.setting_takes_s = 20;
+    let mut live = start(i1151_setup(script));
+    let q = live.needs_input(1).await;
+    let id = q["requestId"].as_str().unwrap().to_string();
+    live.answer(&id, InstructAction::ContinueWithPrompt, Some("go on"), None)
+        .await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    live.cancel.as_ref().unwrap().send_replace(true);
+    let (end, _, procs) = live.finish().await;
+    assert_eq!(
+        methods(&procs[0])
+            .iter()
+            .filter(|m| *m == "session/prompt")
+            .count(),
+        1,
+        "TRIGGER PRESENT: the second prompt was not sent"
+    );
+    let c = with_cancel_followed(classify(&end.raw), end.cancel_followed.as_deref());
+    assert_eq!(c.outcome, DirectOutcome::StoppedByUser, "{c:?}");
+    let d = c.detail.unwrap_or_default();
+    assert!(
+        d.starts_with("the user's cancel followed this failure") && d.contains("content filter"),
+        "{d}"
+    );
 }

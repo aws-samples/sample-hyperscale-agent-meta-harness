@@ -225,6 +225,10 @@ fn fail_detail(r: FailReason) -> String {
 /// Issue 1325: the run's sentence for a message the engine never reached: the `detail` of the outcome `not-read` and of the user notice.
 pub const NOT_READ_DETAIL: &str = "not read; the run ended before this message was reached";
 
+/// Issue 1507: the same at a session that hands the run over: the run goes on, and the next session is told the message as one whose
+/// delivery is not confirmed.
+pub const NOT_READ_IN_SESSION: &str = "not read; the session ended before this message was reached, and a session that follows is told it";
+
 /// The gateway's answer to a call for a resource it does not have: a JSON body whose `message` is exactly its one sentence. A body
 /// that only holds those words among others is something else.
 fn gateway_unknown_resource(body: &[u8]) -> bool {
@@ -348,43 +352,13 @@ impl HttpMessageStore {
             .map(|_| ())
             .map_err(Failure::error)
     }
-}
 
-impl MessageStore for HttpMessageStore {
-    fn report_epoch<'a>(
+    /// The claim without an id: what this agentd holds, else up to `limit` pending messages (1 when it names none).
+    fn held_by<'a>(
         &'a self,
         epoch: &'a str,
-        number: u32,
-    ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(async move {
-            let (run_id, agent_id, generation) = self.ids();
-            let req = wire::SessionReport {
-                run_id,
-                agent_id,
-                generation,
-                epoch: epoch.to_string(),
-                number,
-            };
-            let ack = self
-                .post::<_, wire::SessionAck>("/internal/message-session", &req)
-                .await
-                .map_err(Failure::error)?;
-            let mut e = self.epochs();
-            e.current = Some(epoch.to_string());
-            e.session_no = ack.epoch_no;
-            Ok(())
-        })
-    }
-
-    fn staged_branch(&self, id: &str) -> Option<harness_protocol::messages::StagedMessageBranch> {
-        self.epochs().staged.get(id).cloned()
-    }
-
-    fn fetch_stage(&self, id: &str) -> Option<harness_protocol::messages::MessageFetchStage> {
-        self.epochs().stages.get(id).cloned()
-    }
-
-    fn held<'a>(&'a self, epoch: &'a str) -> BoxFuture<'a, Result<Vec<Held>, StoreError>> {
+        limit: Option<u8>,
+    ) -> BoxFuture<'a, Result<Vec<Held>, StoreError>> {
         Box::pin(async move {
             let (run_id, agent_id, generation) = self.ids();
             let req = wire::ClaimRequest {
@@ -393,7 +367,7 @@ impl MessageStore for HttpMessageStore {
                 generation,
                 epoch: epoch.to_string(),
                 message_id: None,
-                limit: None,
+                limit,
             };
             let reply = self
                 .post::<_, wire::ClaimResponse>("/internal/message-claim", &req)
@@ -438,6 +412,53 @@ impl MessageStore for HttpMessageStore {
                 _ => Vec::new(),
             })
         })
+    }
+}
+
+impl MessageStore for HttpMessageStore {
+    fn report_epoch<'a>(
+        &'a self,
+        epoch: &'a str,
+        number: u32,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let (run_id, agent_id, generation) = self.ids();
+            let req = wire::SessionReport {
+                run_id,
+                agent_id,
+                generation,
+                epoch: epoch.to_string(),
+                number,
+            };
+            let ack = self
+                .post::<_, wire::SessionAck>("/internal/message-session", &req)
+                .await
+                .map_err(Failure::error)?;
+            let mut e = self.epochs();
+            e.current = Some(epoch.to_string());
+            e.session_no = ack.epoch_no;
+            Ok(())
+        })
+    }
+
+    fn staged_branch(&self, id: &str) -> Option<harness_protocol::messages::StagedMessageBranch> {
+        self.epochs().staged.get(id).cloned()
+    }
+
+    fn fetch_stage(&self, id: &str) -> Option<harness_protocol::messages::MessageFetchStage> {
+        self.epochs().stages.get(id).cloned()
+    }
+
+    fn held<'a>(&'a self, epoch: &'a str) -> BoxFuture<'a, Result<Vec<Held>, StoreError>> {
+        self.held_by(epoch, None)
+    }
+
+    fn held_up_to<'a>(
+        &'a self,
+        epoch: &'a str,
+        most: u8,
+    ) -> BoxFuture<'a, Result<Vec<Held>, StoreError>> {
+        self.held_by(epoch, Some(most))
     }
 
     fn claim<'a>(
@@ -559,6 +580,18 @@ impl MessageStore for HttpMessageStore {
                 id,
                 wire::MessageOutcome::NotRead {
                     detail: NOT_READ_DETAIL.to_string(),
+                },
+            )
+            .await
+        })
+    }
+
+    fn not_read_in_session<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.outcome(
+                id,
+                wire::MessageOutcome::NotRead {
+                    detail: NOT_READ_IN_SESSION.to_string(),
                 },
             )
             .await

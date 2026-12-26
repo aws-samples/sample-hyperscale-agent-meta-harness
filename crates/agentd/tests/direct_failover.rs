@@ -29,8 +29,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-const OPUS_US: &str = "us.anthropic.claude-opus-5-5";
-const OPUS_GLOBAL: &str = "global.anthropic.claude-opus-5-5";
+pub(crate) const OPUS_US: &str = "us.anthropic.claude-opus-5-5";
+pub(crate) const OPUS_GLOBAL: &str = "global.anthropic.claude-opus-5-5";
 const SONNET_GLOBAL: &str = "global.anthropic.claude-sonnet-5-5";
 const SOL_US: &str = "us.openai.gpt-6.1-sol";
 const TOP: &str = "/mnt/workspace/run1/direct/repo";
@@ -54,7 +54,7 @@ pub(crate) enum Step {
     Close,
 }
 
-fn say(text: &str) -> Step {
+pub(crate) fn say(text: &str) -> Step {
     Step::Update(
         json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
     )
@@ -104,7 +104,7 @@ pub(crate) enum Setting {
 
 pub(crate) struct Script {
     prompts: Vec<Vec<Step>>,
-    setting: Setting,
+    pub(crate) setting: Setting,
 }
 
 impl Script {
@@ -116,16 +116,16 @@ impl Script {
     }
 }
 
-type Client = AcpClient<tokio::io::DuplexStream, tokio::io::DuplexStream>;
+pub(crate) type Client = AcpClient<tokio::io::DuplexStream, tokio::io::DuplexStream>;
 /// `(method, params)` of every message the engine received, and `(prompt text, model the session was on)` of every prompt.
-type Wire = Arc<Mutex<Vec<(String, Value)>>>;
-type Prompts = Arc<Mutex<Vec<(String, String)>>>;
+pub(crate) type Wire = Arc<Mutex<Vec<(String, Value)>>>;
+pub(crate) type Prompts = Arc<Mutex<Vec<(String, String)>>>;
 
 fn frame(v: Value) -> String {
     format!("{v}\n")
 }
 
-fn engine(script: Script, first_model: &'static str) -> (Client, Wire, Prompts) {
+pub(crate) fn engine(script: Script, first_model: &'static str) -> (Client, Wire, Prompts) {
     let (client_w, engine_r) = tokio::io::duplex(1 << 16);
     let (mut out, client_r) = tokio::io::duplex(1 << 16);
     let wire: Wire = Arc::default();
@@ -277,7 +277,7 @@ pub(crate) async fn drive(
     drive_with(script, plan, controls, Hooks::none()).await
 }
 
-async fn drive_with(
+pub(crate) async fn drive_with(
     script: Script,
     plan: PromptPlan,
     controls: Option<Arc<TurnControls>>,
@@ -323,7 +323,7 @@ pub(crate) fn events_of(run: &Run, kind: &str) -> Vec<Value> {
         .collect()
 }
 
-fn models_by_prompt(run: &Run) -> Vec<String> {
+pub(crate) fn models_by_prompt(run: &Run) -> Vec<String> {
     run.prompts
         .lock()
         .unwrap()
@@ -332,7 +332,7 @@ fn models_by_prompt(run: &Run) -> Vec<String> {
         .collect()
 }
 
-fn texts(run: &Run) -> Vec<String> {
+pub(crate) fn texts(run: &Run) -> Vec<String> {
     run.prompts
         .lock()
         .unwrap()
@@ -341,7 +341,7 @@ fn texts(run: &Run) -> Vec<String> {
         .collect()
 }
 
-fn set_calls(run: &Run) -> Vec<String> {
+pub(crate) fn set_calls(run: &Run) -> Vec<String> {
     run.wire
         .lock()
         .unwrap()
@@ -854,7 +854,7 @@ fn the_card_says_where_the_run_ran_and_after_how_many_switches() {
 // ---- Cline's own stops are not provider failures -----------------------------------------------------------
 
 /// A completed tool call, as Cline reports it: the call, then its update.
-fn completed_call(id: &str, title: &str) -> Vec<Step> {
+pub(crate) fn completed_call(id: &str, title: &str) -> Vec<Step> {
     vec![
         Step::Update(
             json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "execute", "status": "pending"}),
@@ -877,7 +877,7 @@ fn failed_call(id: &str, title: &str) -> Vec<Step> {
 }
 
 /// Cline's loop guard from outside (run A12 of 2026-10-15): `n` completed calls with the same title, then `cancelled`.
-fn loop_guard_stop(n: usize) -> Vec<Step> {
+pub(crate) fn loop_guard_stop(n: usize) -> Vec<Step> {
     let mut v = vec![Step::Pause(30)];
     for i in 0..n {
         v.extend(completed_call(

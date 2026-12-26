@@ -545,19 +545,28 @@ pub fn off_line(why: &str) -> String {
 /// prompt the harness wrote into the session; `prompt` as it is otherwise. Taking the note clears it: one note stands for any
 /// number of ends.
 pub fn with_note<'a>(activity: &Activity, prompt: &'a str) -> Cow<'a, str> {
+    match next_note(activity) {
+        Some(note) => Cow::Owned(format!("{prompt}\n\n{note}")),
+        None => Cow::Borrowed(prompt),
+    }
+}
+
+/// The sentences of [`with_note`] alone, taken; `None` when the guard ended nothing since. The driver sends them behind the prompt on the wire
+/// only (issue 1511): a module knows its own prompt by the text it asked for.
+pub fn next_note(activity: &Activity) -> Option<String> {
     let ends = activity.take_memory_ends();
     // Issue 1356: one sentence for each process left to process 1 that the guard ended (each program and pid once, with its newest
     // end), after the note of the commands.
     let left = activity.take_left_ends();
     if ends == 0 && left.is_empty() {
-        return Cow::Borrowed(prompt);
+        return None;
     }
     let mut notes: Vec<&str> = Vec::with_capacity(left.len() + 1);
     if ends > 0 {
         notes.push(ENGINE_NOTE);
     }
     notes.extend(left.iter().map(String::as_str));
-    Cow::Owned(format!("{prompt}\n\n{}", notes.join(" ")))
+    Some(notes.join(" "))
 }
 
 /// Where the guard of a run says what it did: the run's events, the worker's log and the note for the engine's next prompt.

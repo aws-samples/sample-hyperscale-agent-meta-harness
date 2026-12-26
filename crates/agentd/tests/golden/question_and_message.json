@@ -164,12 +164,24 @@
         ],
         "reason": "no_changes",
         "recommended": null,
+        "reportsTaken": true,
         "requestId": "<ulid>",
         "stopOutcome": "stopped_no_changes",
         "text": "Needs your input: Cline ended without changing files (ham say, ham new-session or ham finish)",
         "title": "Cline ended without changing files",
         "turn": 1,
         "waitS": "<n>"
+      },
+      "type": "turn.progress"
+    },
+    {
+      "payload": {
+        "answerTaken": {
+          "action": "continue_with_prompt",
+          "requestId": "<ulid>",
+          "takenAt": "<time>"
+        },
+        "turn": 1
       },
       "type": "turn.progress"
     },
@@ -369,7 +381,7 @@
     },
     "versions": {
       "agentd": "0.1.0",
-      "protocol": "1.92.0"
+      "protocol": "1.93.0"
     }
   },
   "wire": [

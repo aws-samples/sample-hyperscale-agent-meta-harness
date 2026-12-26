@@ -72,7 +72,7 @@ fn with_chain(chain: Value) -> Result<DirectInvocationRequest, serde_json::Error
 
 #[test]
 fn i277v_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.92.0");
+    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

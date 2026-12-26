@@ -132,6 +132,12 @@ pub struct StageFacts {
     /// to another vendor's model, or the move switched off). The end sequence then names the command that goes on from the run's code on
     /// another model ([`crate::direct::classify::with_continue_hint`]).
     pub content_filter_stop: bool,
+    /// Issue 1512: the user's cancel ended the wait that followed a failed try (the ladder's wait, a question to the user, the turn end of a
+    /// hand-over): the words of that failure, for [`crate::direct::classify::with_cancel_followed`].
+    pub cancel_followed: Option<String>,
+    /// Issue 1512: the words of the last failure while its next try has not been sent; `None` once a prompt went out. A time limit that ends
+    /// such a stage says so ([`crate::direct::classify::with_waiting`]).
+    pub waiting: Option<String>,
 }
 
 /// What the harness knows about one stop the engine chose: the shape, the facts it was read from and how long the attempt ran. The

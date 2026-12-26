@@ -1,5 +1,5 @@
 //! Wave 2, rows C9, C30, C35 and C24: the `limits` member of the start request reaches the parts of agentd it moves, and a member left out
-//! keeps the stage's value. Interrupts, questions and fresh sessions are per-run counts; the research budgets move the three byte limits of the
+//! keeps the stage's value. The interrupts are counted by each session of a run (issue 1507), the questions and fresh sessions are per-run counts; the research budgets move the three byte limits of the
 //! research module; the wall time of a code search is a stage setting.
 #![allow(clippy::unwrap_used)]
 #![cfg(target_os = "linux")]

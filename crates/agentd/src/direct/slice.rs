@@ -9,12 +9,15 @@
 //! * **End.** A slice that is not the last and ends on its deadline says so in turn-complete (`handoff`, [`handoff`]); the work is committed, bundled and
 //!   uploaded by the end sequence every run has before that.
 
+use crate::direct::classify::waited_for_a_try;
 use crate::direct::context::{ContextDir, DIGEST_BUDGET_BYTES};
 use crate::direct::input::{DigestSources, StopWhy, digest_for, new_session_prompt_for};
+use crate::direct::retry::{cut_unanswered, stored_answer};
 use crate::direct::snapshot::GitSource;
 use crate::workspace::{Worktree, git_bytes_with_env, git_with_env};
 use harness_protocol::direct::{
-    DirectInvocationRequest, DirectOutcome, DirectSlice, MAX_NEEDS_INPUT_FILES, s3,
+    DirectAttempt, DirectAttemptKind, DirectAttemptResult, DirectInvocationRequest, DirectOutcome,
+    DirectSlice, DirectSummary, MAX_NEEDS_INPUT_FILES, s3,
 };
 use harness_protocol::runtime::RepoSource;
 use std::path::Path;
@@ -237,6 +240,75 @@ pub fn handoff(req: &DirectInvocationRequest, outcome: DirectOutcome) -> bool {
 /// [`handoff`] for a caller that holds [`session_can_follow`] and not the invocation (a module of the driver).
 pub fn hands_over(can_follow: bool, outcome: DirectOutcome) -> bool {
     can_follow && outcome == DirectOutcome::StoppedTimeout
+}
+
+/// Issue 1512: the resumes on `model`, the run's own model, that the failing tries at the end of `attempts` spent; `None` when those tries
+/// show none. A failed try with a wait is one resume. The walk goes back over failures, the engine's own stops and prompts that were cut before
+/// the model answered ([`cut_unanswered`]), and ends at a try the model answered ([`stored_answer`]; the failure that ended its work counts), at
+/// a silence, at a stage that ended without a resume left for the next prompt, and where the run came back to `model` from
+/// another one (its resumes began anew there).
+pub fn resumes_counted(attempts: &[DirectAttempt], model: &str) -> Option<u32> {
+    let mut spent = 0;
+    let mut later: Option<DirectAttemptKind> = None;
+    for a in attempts.iter().rev() {
+        if cut_unanswered(a) {
+            later = Some(a.kind);
+            continue;
+        }
+        let on_model = a.model_id.as_deref().is_none_or(|m| m == model);
+        let stage_over =
+            a.backoff_s.is_none() && later.is_some_and(|k| k != DirectAttemptKind::Resume);
+        if stage_over
+            || (spent > 0 && !on_model)
+            || a.result == DirectAttemptResult::Ok
+            || a.retry_class.as_deref() == Some("silence")
+        {
+            break;
+        }
+        if a.result == DirectAttemptResult::ProviderError && a.backoff_s.is_some() && on_model {
+            spent += 1;
+        }
+        if stored_answer(a) {
+            break;
+        }
+        later = Some(a.kind);
+    }
+    (spent > 0).then_some(spent)
+}
+
+/// Issue 1512: the chain of retries that the session right before this one left between two tries ([`waited_for_a_try`]), read from its
+/// summary in `file`, which the start of this session downloaded already. `None`: no such chain, no summary, or the summary of another
+/// session. `Some(None)`: there was one, and the summary shows nothing to count: it lists no tries for a session that made one, and after a
+/// wait with every route down (`failover.passes`) a stored wait can be that wait and no resume, and each pass gives the routes their resumes
+/// anew.
+///
+/// Only the resumes spent on the run's model go over. The session begins on the model the user chose, as every fresh session does
+/// (`crate::direct::fresh::start`), so the route the chain had moved to is not taken over; nor is the time an outage had lasted, whose
+/// notice belongs to the session before. The tool calls of a try are not stored, but its detail says whether the model answered in it. The resumes
+/// a session took over itself are not stored.
+pub fn chain_left(file: &Path, r: &Restored, model: &str) -> Option<Option<u32>> {
+    let s: DirectSummary = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    if s.turn + 1 != r.turn || !waited_for_a_try(s.outcome, s.detail.as_deref()) {
+        return None;
+    }
+    let passed = s.failover.is_some_and(|f| f.passes > 0);
+    Some(
+        (!passed)
+            .then(|| resumes_counted(&s.attempts, model))
+            .flatten(),
+    )
+}
+
+/// Issue 1512: the log line of [`chain_left`] for the chain of session `before`.
+pub fn chain_line(before: u32, left: Option<u32>) -> String {
+    match left {
+        Some(n) => format!(
+            "direct turn retries go on: session {before} ended between two tries, and the {n} resume(s) it spent on the run's model count for the first prompt"
+        ),
+        None => format!(
+            "direct turn retries start anew: session {before} ended between two tries, and its summary shows no resume to count"
+        ),
+    }
 }
 
 /// Issue 1148: what [`carry_into_tree`] did with the copy of an earlier session's end.

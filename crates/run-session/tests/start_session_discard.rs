@@ -4,7 +4,7 @@
 //! that this op starts afterwards has no one to end it: its credentials stay live and, on Instances, its machine and disk bill until the
 //! provider's own limits end them. The op therefore reads the run again after it wrote the Agent item and before it invokes, and once more
 //! after the invoke returned (the reaper may have stopped a session that did not exist yet): a run that is no longer active has its
-//! session ended by `end_session`, the same function the reaper calls, and the op returns `Invalid`.
+//! session ended by `end_session_first`, the same function the reaper calls, and the op returns `Invalid`.
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]

@@ -195,7 +195,7 @@ async fn judge<S: Store, B: Blobs, E: Execution>(
             409,
             "review-head-not-the-tip",
             &format!(
-                "{branch} in {repo} holds {tip}, not commit {commit}; run {run} delivered {delivered}, and a review reads the commit the run's own branch holds. Nothing was started: name {tip}, or push the commit to {branch} first"
+                "the newest commit of {branch} in {repo} is {tip}, not commit {commit}; run {run} delivered {delivered}, and a review reads the newest commit of the run's own branch. Nothing was started: name {tip}, or push the commit to {branch} first"
             ),
         ));
     }

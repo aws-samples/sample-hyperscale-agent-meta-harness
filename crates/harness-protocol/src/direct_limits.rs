@@ -39,8 +39,8 @@ pub const MAX_RESEARCH_FILE_BYTES: u64 = 64 * MIB;
 pub const MAX_RESEARCH_UNPACKED_BYTES: u64 = 1024 * MIB;
 pub const MAX_RESEARCH_RUN_BYTES: u64 = 2048 * MIB;
 
-/// `interrupts`: immediate (`now`) messages one run may make. Each cuts the engine's turn and ends the tool processes of the engine's user, so the
-/// count is a guard against an interrupt storm. Stage default `AGENTD_MESSAGES_INTERRUPTS`.
+/// `interrupts`: immediate (`now`) messages each session of a run may make; a session that follows another counts from 0. Each cuts the
+/// engine's turn and ends the tool processes of the engine's user, so the count is a guard against an interrupt storm. Stage default `AGENTD_MESSAGES_INTERRUPTS`.
 pub const LIMIT_INTERRUPTS: LimitRange = LimitRange {
     default: 5,
     min: 0,
@@ -84,7 +84,8 @@ pub const LIMIT_RESEARCH_RUN_BYTES: LimitRange = LimitRange {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunLimits {
-    /// Immediate (`now`) messages one run may make (0 to 1,000; the stage default is 5).
+    /// Immediate (`now`) messages each session of a run may make (0 to 1,000; the stage default is 5). A session that follows another
+    /// counts from 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupts: Option<u32>,
     /// Questions a stopped run may put to the user (0 to 1,000; the stage default is 3; 0 never asks).

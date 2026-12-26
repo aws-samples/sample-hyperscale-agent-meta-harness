@@ -1178,7 +1178,9 @@ pub async fn dispatch(
                 Err(code) => return code,
             };
             let follow = crate::watch::follow_of_watch(*no_download, *once, json, interactive());
-            follow_run(api, &run_id, follow, json, dir, cfg).await
+            // The follow carries the terminal app: boxed for the reason of the starts above. A session watch on a thread of 2 MiB overflowed its
+            // stack once the app grew the answers it keeps for their repeats (issue 1375).
+            Box::pin(follow_run(api, &run_id, follow, json, dir, cfg)).await
         }
         // Issue 1364: the run's events so far, then the `--once` line; nothing is followed or downloaded.
         Command::WatchEvents { run_id, tail } => {
@@ -1222,7 +1224,9 @@ pub async fn dispatch(
                 env: &env,
                 stdin: Some(&read_stdin),
             };
-            execute(&inv, &ctx, &Output::live()).await
+            // Every other command in one future, the largest here: boxed for the reason of the starts above. A thread of 2 MiB held the dispatch of a
+            // session watch with 12 KiB to spare before issue 1375 grew the reads around an answer.
+            Box::pin(execute(&inv, &ctx, &Output::live())).await
         }
     }
 }
@@ -2336,7 +2340,8 @@ async fn tui_dashboard(api: &CliApi, run_id: &str, dir: PathBuf, cfg: &Config) -
     first.extend(app.update_look_first());
     let modes = crate::tui::session::Modes::for_session(&env, cfg.mouse)
         .with_keyboard(ham_core::config::keyboard_enhancement_on(cfg));
-    match crate::tui::run(api.clone(), dir, app, first, modes).await {
+    // The terminal app is a large future: boxed, so the dispatch's own future does not carry it (a test polls the dispatch on a thread of 2 MiB).
+    match Box::pin(crate::tui::run(api.clone(), dir, app, first, modes)).await {
         Ok(view) => view.map_or_else(|| exit_code(None), |v| exit_of(&v)),
         Err(e) => fail(format!("terminal: {e}")),
     }
@@ -2551,7 +2556,7 @@ async fn tui_session(backend: Option<String>) -> i32 {
     first.extend(app.update_look_first());
     let modes = crate::tui::session::Modes::for_session(&env, cfg.mouse)
         .with_keyboard(ham_core::config::keyboard_enhancement_on(&cfg));
-    match crate::tui::run(api, downloads(&cfg), app, first, modes).await {
+    match Box::pin(crate::tui::run(api, downloads(&cfg), app, first, modes)).await {
         Ok(_) => 0,
         Err(e) => fail(format!("terminal: {e}")),
     }
@@ -3728,6 +3733,17 @@ pub fn run_json(r: &ham_core::run_index::RunRow) -> serde_json::Value {
     {
         question_json(brief);
     }
+    // Issue 1375: the answer to the last question and where it is, as the service sent it, its words cleaned the same way.
+    if let Some(brief) = v
+        .get_mut("answeredInput")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for value in brief.values_mut() {
+            if let Some(text) = value.as_str() {
+                *value = json!(sanitize_line(text));
+            }
+        }
+    }
     // Row R43: the series a run belongs to, beside the summary's `schedule` and `scheduledFrom`: the first run's id, which is the run's own
     // for the first run of a series. A queue finds every run of one series by it.
     if let (Some(series), Some(obj)) = (ham_core::series::series_id(&r.summary), v.as_object_mut())
@@ -3953,6 +3969,10 @@ pub fn runs_line_carried(
     if let Some(n) = &r.needs_input {
         line.push_str("  needs input: ");
         line.push_str(&sanitize_line(&n.title));
+    }
+    if let Some(a) = &r.answered_input {
+        line.push_str("  last question: ");
+        line.push_str(&ham_core::input::brief_phrase(a));
     }
     if r.is_probe() {
         line.push_str("  probe");

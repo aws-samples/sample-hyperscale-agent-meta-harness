@@ -37,11 +37,11 @@ const REVIEW_START: &str = "Review this delivery as the maintainer";
 
 /// What a world is made of: the request's hold (`None`: no `checkWaitS`), the task's directive, the stage's review round and the
 /// messages module's settings.
-struct Rig {
-    hold_s: Option<u32>,
-    task: &'static str,
-    review: bool,
-    settings: Settings,
+pub struct Rig {
+    pub hold_s: Option<u32>,
+    pub task: &'static str,
+    pub review: bool,
+    pub settings: Settings,
 }
 
 impl Default for Rig {
@@ -55,7 +55,7 @@ impl Default for Rig {
     }
 }
 
-async fn world(rig: Rig) -> World {
+pub async fn world(rig: Rig) -> World {
     let mut extra = json!({});
     if let Some(s) = rig.hold_s {
         extra["checkWaitS"] = json!(s);
@@ -96,13 +96,13 @@ fn takens(w: &World) -> Vec<String> {
         .collect()
 }
 
-fn check(head: &str, outcome: &str) -> harness_protocol::messages::CheckResult {
+pub fn check(head: &str, outcome: &str) -> harness_protocol::messages::CheckResult {
     serde_json::from_value(json!({"roundId": "R-21", "headSha": head, "outcome": outcome,
         "failingTests": ["tests/test_calc.py::test_mod"], "uncoveredLines": ["calc.py:3"], "logRefs": ["private-log-21"]}))
     .unwrap()
 }
 
-fn message(id: &str, text: &str, epoch: String) -> Message {
+pub fn message(id: &str, text: &str, epoch: String) -> Message {
     Message {
         id: id.into(),
         text: text.into(),
@@ -113,7 +113,7 @@ fn message(id: &str, text: &str, epoch: String) -> Message {
 }
 
 /// Waits for the `n`-th hold and returns its head.
-async fn nth_head(w: &World, n: usize) -> String {
+pub async fn nth_head(w: &World, n: usize) -> String {
     w.until(&format!("hold {n}"), 120, |w| {
         progress(w, "check-wait").len() >= n
     })

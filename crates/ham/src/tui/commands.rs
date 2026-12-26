@@ -74,6 +74,8 @@ pub struct Panel {
     /// The line of an offer that names its keys (`Enter starts it · Esc cancels`): the last row of the panel whatever the scroll, so the
     /// key that starts a billable run is in view on a screen too short for the whole offer. `lines` holds the rest.
     keys: Option<String>,
+    /// A key can confirm what the panel says ([`Panel::asking`]).
+    asks: bool,
     /// The rows and the total at the last draw, for the scroll keys: the rows that scroll, without the line of the keys.
     rows: Cell<usize>,
     total: Cell<usize>,
@@ -95,9 +97,20 @@ impl Panel {
             scroll: 0,
             wrap,
             keys: None,
+            asks: false,
             rows: Cell::new(0),
             total: Cell::new(0),
         }
+    }
+
+    /// This panel as a question that a key can confirm (issue 1509). Another panel that takes its place takes the question off the screen.
+    pub fn asking(mut self) -> Self {
+        self.asks = true;
+        self
+    }
+
+    pub fn asks(&self) -> bool {
+        self.asks
     }
 
     /// A command that was sent and has not answered.
@@ -485,14 +498,28 @@ pub struct Gesture {
 }
 
 /// The line a hotkey preview adds when its key came again before the preview was [`CONFIRM_DELAY_MS`] old: the press is ignored on
-/// purpose (a key held down must not confirm), and the person is told so instead of finding the press gone.
-fn too_soon_line(key: char) -> String {
+/// purpose (a key held down must not confirm), and the person is told so instead of finding the press gone. When the preview came on the screen
+/// late (issue 1509) the first press can be long ago, and the line names what the delay counts from.
+fn too_soon_line(key: char, early: Early) -> String {
     let tenths = CONFIRM_DELAY_MS / 100;
-    format!(
-        "too soon: a second {key} within {}.{} s of the first is ignored; press {key} again",
-        tenths / 10,
-        tenths % 10
-    )
+    let delay = format!("{}.{} s", tenths / 10, tenths % 10);
+    match early {
+        Early::AfterTheFirst => {
+            format!(
+                "too soon: a second {key} within {delay} of the first is ignored; press {key} again"
+            )
+        }
+        Early::AfterTheFrame => format!(
+            "too soon: a second {key} counts once this question has been on the screen for {delay}; press {key} again"
+        ),
+    }
+}
+
+/// What the second press of a hotkey came too soon after.
+#[derive(Clone, Copy, Debug)]
+enum Early {
+    AfterTheFirst,
+    AfterTheFrame,
 }
 
 /// A preview waiting for its second key, or for the argument it lacks.
@@ -501,8 +528,10 @@ pub struct Armed {
     what: What,
     /// The revision of the config file the preview was made under.
     rev: u64,
+    /// When the key that made the preview was read, on the app's clock.
+    opened_ms: u64,
     /// A hotkey's second press came before the preview was [`CONFIRM_DELAY_MS`] old and was ignored: the preview says so.
-    early: bool,
+    early: Option<Early>,
 }
 
 impl Armed {
@@ -514,7 +543,8 @@ impl Armed {
                 gesture: None,
             },
             rev,
-            early: false,
+            opened_ms: shown_ms,
+            early: None,
         })
     }
 
@@ -532,7 +562,8 @@ impl Armed {
                 gesture: Some(gesture),
             },
             rev,
-            early: false,
+            opened_ms: shown_ms,
+            early: None,
         })
     }
 
@@ -541,7 +572,8 @@ impl Armed {
         Self {
             what: What::Ask(Box::new(Ask::new(argv, missing))),
             rev,
-            early: false,
+            opened_ms: 0,
+            early: None,
         }
     }
 
@@ -565,6 +597,30 @@ impl Armed {
             What::Confirm { gesture, .. } => gesture.as_ref().map(|g| g.key),
             What::Ask(_) => None,
         }
+    }
+
+    /// The preview came on the screen at `now_ms`: its 300 ms run from here.
+    pub fn appeared(&mut self, now_ms: u64) {
+        if let What::Confirm { confirmation, .. } = &mut self.what {
+            confirmation.appeared(now_ms);
+        }
+    }
+
+    /// The hotkey `key` came again at `now_ms`, before its preview was on the screen: the press is ignored and the preview says so, as it does for
+    /// a press that comes too soon after it.
+    pub fn pressed_before_drawn(&mut self, key: char, now_ms: u64) {
+        if self.gesture_key() == Some(key) {
+            self.too_soon(now_ms);
+        }
+    }
+
+    fn too_soon(&mut self, now_ms: u64) {
+        let since_the_first = now_ms.saturating_sub(self.opened_ms);
+        self.early = Some(if since_the_first < CONFIRM_DELAY_MS {
+            Early::AfterTheFirst
+        } else {
+            Early::AfterTheFrame
+        });
     }
 
     /// What must be typed before Enter, if anything.
@@ -601,7 +657,7 @@ impl Armed {
         };
         // The preview of a hotkey says that its second press came too soon; the preview of a typed line is as it was.
         if hotkey && step == ConfirmStep::Waiting(ham_core::router::Wait::TooSoon) {
-            self.early = true;
+            self.too_soon(now_ms);
         }
         step
     }
@@ -665,8 +721,8 @@ impl Armed {
                             &format!("{} · Esc withdraws it", sanitize_line(&g.line)),
                             width,
                         ));
-                        if self.early {
-                            lines.extend(wrap_text(&too_soon_line(g.key), width));
+                        if let Some(early) = self.early {
+                            lines.extend(wrap_text(&too_soon_line(g.key, early), width));
                         }
                     }
                     (None, None) => lines.push("Press Enter to run it · Esc cancels".to_string()),

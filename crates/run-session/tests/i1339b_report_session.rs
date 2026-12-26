@@ -138,6 +138,10 @@ fn ran() -> TestReport {
     }
 }
 
+/// What the run says when its image cannot make a report session.
+const BY_THE_IMAGE: &str =
+    "test report not made: the worker image of the run cannot make a report session";
+
 #[tokio::test]
 async fn i1339b_a_session_that_owes_the_report_with_run_time_left_plans_one_report_session_and_a_repeat_the_same()
  {
@@ -230,7 +234,7 @@ async fn i1339b_a_cancelled_run_or_one_past_its_own_deadline_plans_no_report_ses
 }
 
 #[tokio::test]
-async fn i1339b_a_run_whose_image_does_not_read_the_member_keeps_todays_skip() {
+async fn i1339b_a_run_whose_image_does_not_read_the_member_names_the_image() {
     let mem = run_aged(27_900);
     mem.pin_run("v7", "7");
     mem.image_protocol("7", "1.89.0");
@@ -248,7 +252,7 @@ async fn i1339b_a_run_whose_image_does_not_read_the_member_keeps_todays_skip() {
             .is_none()
     );
     let p = plan_delivery(&mem, turn(1, true), 1).await;
-    assert_eq!(p["reportNote"], json!(REPORT_SKIPPED_NO_TIME), "{p}");
+    assert_eq!(p["reportNote"], json!(BY_THE_IMAGE), "{p}");
 }
 
 #[tokio::test]
@@ -350,10 +354,9 @@ async fn i1339b_a_report_session_that_stored_no_report_delivers_todays_sentence_
 
 /// Review of issue 1339: a report session whose start the run's image refuses (the stage's `live` moved to an image that predates
 /// `reportOnly` between the plan and the start) is no lost session. Another report session would be refused the same way, so the loop starts
-/// none, and the run is delivered with the engine session's label and today's skip sentence.
+/// none, and the run is delivered with the engine session's label and names the image.
 #[tokio::test]
-async fn i1339b_a_report_session_an_older_image_refuses_is_no_lost_session_and_delivers_todays_sentence()
- {
+async fn i1339b_a_report_session_an_older_image_refuses_is_no_lost_session_and_names_the_image() {
     let mem = run_aged(27_900);
     next_slice(&mem, turn(1, true), 1).await;
     assert!(
@@ -391,7 +394,7 @@ async fn i1339b_a_report_session_an_older_image_refuses_is_no_lost_session_and_d
     let p = plan_delivery(&mem, refused, 2).await;
     assert_eq!(p["deliver"], json!(true), "{p}");
     assert_eq!(p["label"], json!("Cline reported done"), "{p}");
-    assert_eq!(p["reportNote"], json!(REPORT_SKIPPED_NO_TIME), "{p}");
+    assert_eq!(p["reportNote"], json!(BY_THE_IMAGE), "{p}");
     assert_eq!(
         p["sessions"],
         json!(1),

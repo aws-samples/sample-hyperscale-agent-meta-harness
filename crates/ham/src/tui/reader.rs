@@ -20,8 +20,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 /// How long the reader waits for an event before it looks at the pause flag.
 const POLL: Duration = Duration::from_millis(40);
-/// The longest `suspend_for` waits for the reader to park.
-const PARK_WAIT: Duration = Duration::from_secs(2);
+/// The longest `suspend_for` waits for the reader to park, and the end of the session for a copy that has begun (`turn.rs`).
+pub(super) const PARK_WAIT: Duration = Duration::from_secs(2);
 
 /// A child needs the terminal: the reader parks until this is false again.
 static PAUSE: AtomicBool = AtomicBool::new(false);

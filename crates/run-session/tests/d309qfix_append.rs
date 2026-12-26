@@ -89,7 +89,7 @@ async fn d309qfix_a_status_move_whose_own_action_conflicts_while_the_head_failed
     });
     let e = events::goal_complete(RUN, MS);
     let r = store(&fake)
-        .set_run_status(&run, GoalStatus::Complete, &e)
+        .set_run_status(&run, GoalStatus::Complete, std::slice::from_ref(&e))
         .await;
     assert!(r.is_err(), "a conflict is retried, not a lost race: {r:?}");
 }
@@ -116,7 +116,7 @@ async fn d309qfix_a_status_move_whose_own_condition_failed_is_still_a_lost_race(
     let e = events::goal_complete(RUN, MS);
     assert!(
         !store(&fake)
-            .set_run_status(&run, GoalStatus::Complete, &e)
+            .set_run_status(&run, GoalStatus::Complete, std::slice::from_ref(&e))
             .await
             .unwrap(),
         "the writer's own condition failed: the race is lost, as before"

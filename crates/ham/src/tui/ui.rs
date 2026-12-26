@@ -626,9 +626,7 @@ impl App {
             (None, true) => String::new(),
             (None, false) if filter.is_narrowed() => {
                 let mut note = filter.summary(visible.len(), self.runs.len());
-                if let Some(n) = selected_run.and_then(|r| r.needs_input.as_ref()) {
-                    note.push_str(&format!(" · needs input: {}", s(&n.title)));
-                }
+                note.push_str(&question_note(selected_run));
                 note.push_str(&runs_note_session(session_words.as_deref(), selected_run));
                 note + &tags_part + &link_part + &hidden + &detail_part
             }
@@ -977,7 +975,8 @@ impl App {
         }
         let submit_text = match (c.submitting, focus(Field::Submit)) {
             _ if asking => "  Asking the helper for a clearer prompt ...".to_string(),
-            _ if panel.is_some() => String::new(),
+            // The panel stands on the message's rows too: what is said meanwhile is said here.
+            _ if panel.is_some() => c.notice.as_deref().map(s).unwrap_or_default(),
             (true, _) => "  submitting…".to_string(),
             (false, true) => "▶ [ Submit ]  (Enter)".to_string(),
             (false, false) => "  [ Submit ]  (Ctrl-S)".to_string(),
@@ -1210,7 +1209,8 @@ impl App {
         f.render_widget(Paragraph::new(summary_text), summary);
         let submit_text = match (c.submitting, focus(Field::Submit)) {
             _ if asking => "  Asking the helper for a clearer prompt ...".to_string(),
-            _ if panel.is_some() => String::new(),
+            // The panel stands on the message's rows too: what is said meanwhile is said here.
+            _ if panel.is_some() => c.notice.as_deref().map(s).unwrap_or_default(),
             (true, _) => "  submitting…".to_string(),
             (false, true) => "▶ [ Submit ]  (Enter)".to_string(),
             (false, false) => "  [ Submit ]  (Ctrl-S)".to_string(),
@@ -1970,6 +1970,16 @@ impl App {
                 lines: lines.iter().map(line_text).collect(),
                 folded: false,
                 alert: q.blocking,
+            });
+        }
+        // Issue 1375: where the answer to the last question is until the question closes, and how it closed when it did not use the answer.
+        if let Some(note) = v.input.answer_note() {
+            cards.push(Card {
+                id: "answer".into(),
+                title: "your answer".into(),
+                lines: wrap(&format!("The last question was {note}."), width),
+                folded: false,
+                alert: false,
             });
         }
         super::goal_brake::push_card(&mut cards, v, width);
@@ -2929,6 +2939,21 @@ fn runs_note_session(
     note
 }
 
+/// The part of the note line about the selected run's last question: what it asks while it is open, and once it has an answer where that is
+/// (issue 1375), in the words of `ham runs`.
+fn question_note(run: Option<&harness_protocol::api::v1::RunSummary>) -> String {
+    let Some(r) = run else {
+        return String::new();
+    };
+    if let Some(n) = &r.needs_input {
+        format!(" · needs input: {}", s(&n.title))
+    } else if let Some(a) = &r.answered_input {
+        format!(" · last question: {}", ham_core::input::brief_phrase(a))
+    } else {
+        String::new()
+    }
+}
+
 /// The Runs screen's note line: the count, how many runs wait for an answer, what the selected one waits for, and what the service
 /// says about its session.
 fn runs_note(
@@ -2947,9 +2972,7 @@ fn runs_note(
     if resumable > 0 {
         note.push_str(&format!(" · {resumable} to resume (R)"));
     }
-    if let Some(n) = runs.get(selected).and_then(|r| r.needs_input.as_ref()) {
-        note.push_str(&format!(" · needs input: {}", s(&n.title)));
-    }
+    note.push_str(&question_note(runs.get(selected)));
     note.push_str(&runs_note_session(session, runs.get(selected)));
     // Why the selected run stopped, in the service's own words and the session it ended in.
     if let Some(r) = runs.get(selected)
@@ -3147,12 +3170,12 @@ fn header_lines(
     if let Some(r) = &v.result {
         // The whole label: a harness stop names its reason in it, and the card wraps the line.
         lines.push(Line::from(format!("Outcome {}", s(&r.label))));
-        // The facts the harness read at the end of the run, one line each directly under the label; the warning marker for a
-        // red last log entry.
-        for o in &v.observations {
-            let mark = if o.warns() { "! " } else { "" };
-            lines.push(Line::from(format!("  {mark}{}", s(&o.text))));
-        }
+    }
+    // The facts the harness read at the end of the run, one line each directly under the label; the warning marker for a
+    // red last log entry. Issue 1507: a run whose delivery plan failed has no label, and its end still names messages.
+    for o in &v.observations {
+        let mark = if o.warns() { "! " } else { "" };
+        lines.push(Line::from(format!("  {mark}{}", s(&o.text))));
     }
     lines.push(Line::from(format!("PR     {}", pr_words(v, zip_only))));
     if let Some(saved) = saved {

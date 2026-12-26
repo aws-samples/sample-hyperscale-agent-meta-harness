@@ -11,18 +11,22 @@ use crate::message_routes::mint_message_id;
 use crate::output::Output;
 use ham_core::exit::ERROR;
 use ham_core::input::{
-    InputRequest, check_text_for, ignored_phrase, outcome_phrase, resolve_offered,
+    InputRequest, REACHED_NO_SESSION, WAITING_FOR_SESSION, check_text_for, ignored_phrase,
+    no_session_planned, outcome_phrase, resolve_offered, way_on_ended,
 };
+use ham_core::lost_session::{DELIVERS_NOTHING, THEN_END};
 use ham_core::models;
 use ham_core::render::model_name;
 use ham_core::sanitize::sanitize_line;
 use ham_core::saved_copy::{ClearedCopy, cleared_work};
+use ham_core::session_end::{TEST_REPORT_ANSWER, TEST_REPORT_WORDS};
 use ham_core::state::{RunState, RunView};
 use harness_protocol::api::v1::{InputAccepted, InputAnswer};
 use harness_protocol::direct::{
     DIRECT_AGENT_ID, InstructAction, PROGRESS_INPUT_CLOSED, PROGRESS_INPUT_IGNORED,
     PROGRESS_INPUT_RECEIVED,
 };
+use harness_protocol::direct_input::{AnswerState, CLOSED_SESSION_ENDED, CLOSED_SESSION_LOST};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::messages::MessageMode;
@@ -384,9 +388,10 @@ pub async fn cmd_pr<P: ControlPlane>(api: &Api<P>, run_id: &str, json: bool, out
 
 /// How long a command waits for Cline's acknowledgement of an answer.
 pub const ACK_WAIT: Duration = Duration::from_secs(20);
-/// When the command sends the same answer once more if no acknowledgement has come (the control path is at-least-once; the request id
-/// makes a repeat one answer).
-pub const RESEND_AFTER: Duration = Duration::from_secs(12);
+/// Issue 1375: how often `ham say` and the terminal app send an answer again while the run's events show it accepted and not taken (the control
+/// path is at-least-once; the request id makes a repeat one answer). The service queues an answer again when it was handed out 12 s ago or
+/// more, and a worker fetches it some seconds after it was accepted, so a repeat after 12 s comes too early. One repeat can still come too early.
+pub const RESEND_EVERY: Duration = Duration::from_secs(15);
 /// The pause between reads of the acknowledgement.
 pub const ACK_POLL: Duration = Duration::from_secs(1);
 
@@ -434,7 +439,7 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             ack_wait: ACK_WAIT,
-            resend_after: RESEND_AFTER,
+            resend_after: RESEND_EVERY,
             poll: ACK_POLL,
         }
     }
@@ -488,8 +493,20 @@ pub enum Ack {
     Ignored { why: String },
     /// `input-closed` before any `input-received`: the question ended without taking the answer.
     Closed { how: String },
-    /// Nothing came within [`ACK_WAIT`].
+    /// Nothing came within [`ACK_WAIT`], and the run's events do not say where the answer is (an earlier stage or worker).
     Unacknowledged,
+    /// Issue 1375: nothing acknowledged it within [`ACK_WAIT`], and the run's events say where it is: waiting for the session to take it, taken
+    /// by the session, or the run ended before a session took it.
+    At(AnswerState),
+    /// Issue 1375: the run's events hold no new acknowledgement and say that the question is over: how it closed, what follows a lost session,
+    /// and the words of every reader. `used`: the answer was used (the same answer sent again). `taken`: the session had it.
+    Over {
+        how: String,
+        then: Option<String>,
+        phrase: String,
+        used: bool,
+        taken: bool,
+    },
     /// `--no-wait`.
     NotWaited,
 }
@@ -532,14 +549,45 @@ fn action_name(a: InstructAction) -> &'static str {
     }
 }
 
-/// The sentence for a run that waits for nobody: what became of its last question, if it had one.
+/// The sentence for a run that waits for nobody: what became of its last question, if it had one. Issue 1375: when no session can take an
+/// answer any more (the run has ended, its session was lost and the run ends with it, or it makes only its test report) the sentence names
+/// the way on.
 fn not_waiting(v: &RunView) -> String {
     let id = sanitize_line(&v.run_id);
     match v.input.history.last() {
-        Some(last) => format!(
-            "run {id} is not waiting for you. Its last question was {}.",
-            last.phrase
-        ),
+        last if v.makes_test_report() => {
+            let last = last.filter(|h| h.closed).map_or_else(String::new, |h| {
+                format!(" Its last question was {}.", h.phrase)
+            });
+            format!("run {id} is not waiting for you: {TEST_REPORT_ANSWER}.{last}")
+        }
+        // The run ends also when the question's own session was followed by another one (then its words do not say so).
+        Some(last)
+            if !v.has_ended()
+                && (last.then.as_deref() == Some(THEN_END)
+                    || (session_over(&last.how) && v.run_ends())) =>
+        {
+            let nothing = v
+                .lost
+                .last()
+                .is_some_and(|l| l.delivers.as_deref() == Some(DELIVERS_NOTHING));
+            format!(
+                "run {id} is not waiting for you: {}. Its last question was {}.",
+                no_session_planned(&id, v.cancel.is_some(), nothing),
+                last.phrase
+            )
+        }
+        Some(last) => {
+            let way = v
+                .status
+                .filter(|s| *s != GoalStatus::Active)
+                .map(|s| format!(" {}.", way_on_ended(&id, s)))
+                .unwrap_or_default();
+            format!(
+                "run {id} is not waiting for you. Its last question was {}.{way}",
+                last.phrase
+            )
+        }
         None => format!(
             "run {id} is not waiting for you. {} has not asked it a question.",
             ham_core::engines::of_view(v).name
@@ -616,17 +664,90 @@ fn find_ack(events: &[Envelope], request_id: &str) -> Option<Ack> {
     ignored.or(closed)
 }
 
-/// Reads the direct agent's shard after `after` until Cline acknowledges `answer`, sending it once more at `resend_after`.
+/// Issue 1375: where the answer to `request_id` is, when the run's events say it; `None` for a stage or a worker that does not.
+fn answer_state(state: &RunState, request_id: &str) -> Option<Ack> {
+    let view = state.view_at(Some(now_unix()));
+    let answered = view
+        .input
+        .history
+        .iter()
+        .rev()
+        .find(|h| h.request_id == request_id)?;
+    let at = answered.answer.as_ref()?.state;
+    // Once the run is over, an answer that no session took reads as one that reached no session.
+    let over = session_over(&answered.how) && view.has_ended();
+    let reached_none = at == AnswerState::NotTaken && (answered.how == "ended" || over);
+    let used =
+        answered.closed && (answered.how == "finish" || answered.how.starts_with("answered:"));
+    if used || (answered.unused_answer && !reached_none) {
+        return Some(Ack::Over {
+            used,
+            taken: at == AnswerState::Taken
+                && ["ended", CLOSED_SESSION_ENDED].contains(&answered.how.as_str()),
+            how: answered.how.clone(),
+            then: answered.then.clone(),
+            phrase: answered.phrase.clone(),
+        });
+    }
+    (at != AnswerState::Answered).then_some(Ack::At(at))
+}
+
+/// Whether the question closed because its session is over.
+fn session_over(how: &str) -> bool {
+    [CLOSED_SESSION_LOST, CLOSED_SESSION_ENDED].contains(&how)
+}
+
+/// Issue 1375: whether an answer that waits is sent again, by the run's events: each time while they show it accepted and not taken, once
+/// ([`Repeat::Once`]) when nothing will say that a session took it (an earlier stage or worker), and not at all once a session has it or its
+/// question closed. The one rule of `ham say` and of the terminal app; on a stage that writes no word of an accepted answer the question stays
+/// open, where the app gives its keys back and only `ham say` sends the answer once more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Repeat {
+    Again,
+    Once,
+    No,
+}
+
+/// [`Repeat`] for the answer to `request_id` in this view.
+pub(crate) fn repeat_of(view: &RunView, request_id: &str) -> Repeat {
+    if let Some(h) = view.input.answered().filter(|h| h.request_id == request_id) {
+        return match h.answer.as_ref().map(|a| a.state) {
+            Some(AnswerState::Waiting) => Repeat::Again,
+            Some(AnswerState::Answered) => Repeat::Once,
+            _ => Repeat::No,
+        };
+    }
+    // A stage that writes no word of an accepted answer leaves the question open.
+    let open = view.input.waiting();
+    if open.is_some_and(|q| q.request_id == request_id) {
+        Repeat::Once
+    } else {
+        Repeat::No
+    }
+}
+
+/// Whether the service refused an answer, so that sending it again changes nothing. A throttle does not, and neither does a 401 or a 403:
+/// it is about who calls (the gateway's refusal of the sign-in, or a request without a caller) and not about the answer, which works once the
+/// person has signed in again. Every other failure leaves open whether
+/// the answer was stored.
+pub(crate) fn refused_for_good(status: Option<u16>) -> bool {
+    status.is_some_and(|s| (400..500).contains(&s) && ![401, 403, 429].contains(&s))
+}
+
+/// Reads the direct agent's shard after `after` until Cline acknowledges `answer`, sending it again every `resend_after` by the rule of
+/// [`Repeat`]: the run is read before each repeat, and nothing is sent from a read that failed.
 async fn wait_for_ack<P: ControlPlane>(
     api: &Api<P>,
     run_id: &str,
     answer: &InputAnswer,
     after: &str,
     timing: &Timing,
+    state: &mut RunState,
 ) -> Ack {
     let shard = event_shard(Authority::Agent, Some(DIRECT_AGENT_ID));
     let started = Instant::now();
-    let mut resent = false;
+    let mut sent_at = started;
+    let mut settled = false;
     loop {
         // A failed read is tried again until the bound; the answer is already queued.
         if let Ok(page) = api.events(run_id, shard, Some(after)).await
@@ -638,10 +759,18 @@ async fn wait_for_ack<P: ControlPlane>(
         if elapsed >= timing.ack_wait {
             return Ack::Unacknowledged;
         }
-        if !resent && elapsed >= timing.resend_after {
-            resent = true;
-            // The same answer again is one answer (the request id is the nonce); a refusal here changes nothing the reads will not show.
-            let _ = api.answer_input(run_id, answer).await;
+        if !settled && sent_at.elapsed() >= timing.resend_after && api.poll(state).await.is_ok() {
+            let repeat = repeat_of(&state.view_at(Some(now_unix())), &answer.request_id);
+            if repeat == Repeat::No {
+                settled = true;
+            } else {
+                sent_at = Instant::now();
+                // The same answer again is one answer (the request id is the nonce); a refusal here changes nothing the reads will not show.
+                settled = match api.answer_input(run_id, answer).await {
+                    Ok(_) => repeat == Repeat::Once,
+                    Err(e) => refused_for_good(e.status()),
+                };
+            }
         }
         tokio::time::sleep(timing.poll.min(timing.ack_wait.saturating_sub(elapsed))).await;
     }
@@ -669,10 +798,23 @@ pub async fn answer<P: ControlPlane>(
             .map_err(AnswerError::Refused)?;
     }
     let open = view.input.waiting();
+    // Issue 1375: the same kind of answer to a question whose answer no session is known to have goes to the service again: the same answer is one
+    // answer, which the service queues again when the session lost it, and another one is refused with the words of the state.
+    let again = || {
+        view.input
+            .answered()
+            .filter(|h| h.how == format!("answered:{}", action_word(action)))
+            .filter(|h| {
+                h.answer
+                    .as_ref()
+                    .is_some_and(|a| a.state != AnswerState::Taken)
+            })
+            .map(|h| h.request_id.clone())
+    };
     let request_id = match (&opts.request_id, open) {
         (Some(id), _) => id.clone(),
         (None, Some(q)) => q.request_id.clone(),
-        (None, None) => return Err(AnswerError::NotWaiting(not_waiting(&view))),
+        (None, None) => again().ok_or_else(|| AnswerError::NotWaiting(not_waiting(&view)))?,
     };
     let question = open.filter(|q| q.request_id == request_id);
     if let Some(q) = question
@@ -680,9 +822,16 @@ pub async fn answer<P: ControlPlane>(
     {
         return Err(AnswerError::Refused(not_offered(q, action)));
     }
-    let model = match (want, question) {
-        (Want::TryModel { model, .. }, Some(q)) => Some(
-            resolve_offered(model, &q.models)
+    // The routes of the question, also of one that has an answer already: a repeated switch must name the route the first one named.
+    let offered = question.map(|q| &q.models).or_else(|| {
+        view.input
+            .answered()
+            .filter(|h| h.request_id == request_id)
+            .map(|h| &h.models)
+    });
+    let model = match (want, offered) {
+        (Want::TryModel { model, .. }, Some(models)) => Some(
+            resolve_offered(model, models)
                 .map_err(AnswerError::Refused)?
                 .id
                 .clone(),
@@ -720,7 +869,14 @@ pub async fn answer<P: ControlPlane>(
     let ack = if opts.no_wait {
         Ack::NotWaited
     } else {
-        wait_for_ack(api, run_id, &answer, &after, &opts.timing).await
+        match wait_for_ack(api, run_id, &answer, &after, &opts.timing, &mut state).await {
+            Ack::Unacknowledged => {
+                // Issue 1375: where the answer is, by the run's own events. A read that fails leaves the words of before.
+                let _ = api.poll(&mut state).await;
+                answer_state(&state, &request_id).unwrap_or(Ack::Unacknowledged)
+            }
+            ack => ack,
+        }
     };
     Ok(Answered {
         engine: ham_core::engines::of_view(&view).id.to_string(),
@@ -784,6 +940,33 @@ pub fn answered_text(a: &Answered) -> (String, i32) {
             ),
             ERROR,
         ),
+        // A session that took the answer uses it at its next step; the other two are no success.
+        Ack::At(at) => (
+            format!(
+                "{} was {}; run: ham watch {}",
+                action_name(a.action),
+                match at {
+                    AnswerState::Taken => format!(
+                        "queued and the session took it; {who} has not said yet what it does with it"
+                    ),
+                    AnswerState::NotTaken =>
+                        format!("queued, and the run ended: {REACHED_NO_SESSION}"),
+                    AnswerState::Waiting | AnswerState::Answered =>
+                        format!("queued: {WAITING_FOR_SESSION}"),
+                },
+                a.run_id
+            ),
+            if *at == AnswerState::Taken { 0 } else { ERROR },
+        ),
+        Ack::Over {
+            phrase,
+            used,
+            taken,
+            ..
+        } => (
+            format!("The question was {phrase}; run: ham watch {}", a.run_id),
+            if *used || *taken { 0 } else { ERROR },
+        ),
         Ack::Unacknowledged => (
             format!(
                 "queued, not acknowledged yet: the run may have ended; run: ham watch {}",
@@ -800,7 +983,18 @@ pub fn answered_json(a: &Answered) -> serde_json::Value {
         Ack::Received { text_bytes } => ("received", json!({"textBytes": text_bytes})),
         Ack::Ignored { why } => ("ignored", json!({"why": why})),
         Ack::Closed { how } => ("closed", json!({"how": how})),
+        Ack::Over {
+            how, then, used, ..
+        } => (
+            if *used { "received" } else { "closed" },
+            match then {
+                Some(then) => json!({"how": how, "then": then}),
+                None => json!({"how": how}),
+            },
+        ),
         Ack::Unacknowledged => ("unacknowledged", json!({})),
+        // The word a script knows stays, and `answer` says where the answer is.
+        Ack::At(at) => ("unacknowledged", json!({"answer": at})),
         Ack::NotWaited => ("queued", json!({})),
     };
     let mut v = json!({"runId": a.run_id, "requestId": a.request_id, "action": action_word(a.action),
@@ -825,7 +1019,8 @@ pub async fn cmd_answer<P: ControlPlane>(
     json: bool,
     out: &Output,
 ) -> i32 {
-    write_answered(answer(api, run_id, want, opts).await, json, out)
+    // The answer and its wait are a large future: boxed so the future of the command does not carry it.
+    write_answered(Box::pin(answer(api, run_id, want, opts)).await, json, out)
 }
 
 /// Writes the result of [`answer`]: the plain sentence (stdout on success, stderr with `ham: ` otherwise) or one JSON line.
@@ -868,10 +1063,11 @@ pub async fn cmd_say<P: ControlPlane>(
     out: &Output,
 ) -> i32 {
     if let Some(mode) = send {
-        return say_message(api, run_id, text, mode, opts, json, out).await;
+        return Box::pin(say_message(api, run_id, text, mode, opts, json, out)).await;
     }
     let want = Want::Say(text.to_string());
-    let result = match answer(api, run_id, &want, opts).await {
+    // Boxed as in [`cmd_answer`].
+    let result = match Box::pin(answer(api, run_id, &want, opts)).await {
         Err(AnswerError::NotWaiting(s)) => Err(AnswerError::NotWaiting(
             match message_hint(api, run_id).await {
                 Some(hint) => format!("{s} {hint}"),
@@ -893,7 +1089,15 @@ async fn message_hint<P: ControlPlane>(api: &Api<P>, run_id: &str) -> Option<&'s
     let view = state.view_at(Some(now_unix()));
     if view.status.is_some_and(|s| s != GoalStatus::Active)
         || view.input.waiting().is_some()
+        // Issue 1375: the question has an answer the session has not acted on.
+        || view.input.answered().is_some()
         || view.close_that_ended_the_run().is_some()
+        // The run's last session makes only the test report: the service refuses a message then.
+        || view.makes_test_report()
+        // Issue 1375: so does it once the run ends or its cancel is recorded, and while the start of the session could not open the run (1507).
+        || view.run_ends()
+        || view.cancel_recorded().is_some()
+        || view.messages_closed.is_some()
     {
         return None;
     }
@@ -958,13 +1162,15 @@ async fn say_message<P: ControlPlane>(
             },
         );
     }
-    if let Some(last) = view.close_that_ended_the_run() {
+    if let Some(why) = view.no_further_turn() {
+        // The words of the message route and of the box while the run makes its test report.
         return fail(
             out,
-            format!(
-                "run {id} takes no further turn: its last question was {}; the message was not sent",
-                last.phrase
-            ),
+            if view.makes_test_report() {
+                format!("{TEST_REPORT_WORDS}; the message was not sent")
+            } else {
+                format!("run {id} {why}; the message was not sent")
+            },
         );
     }
     if let Err(e) = check_text_for(Some(engine.id), text) {
@@ -1025,7 +1231,7 @@ async fn say_message<P: ControlPlane>(
     };
     match api.send_message(run_id, &request).await {
         Ok(sent) => {
-            let m = &sent.message;
+            let m = &*ham_core::messages::as_told(&sent.message, view.between_sessions());
             if json {
                 let mut line = json!({"runId": run_id, "messageId": m.message_id, "mode": m.mode.word(),
                     "state": m.state, "outcome": sent.outcome});
@@ -1135,19 +1341,28 @@ pub async fn cmd_message_status<P: ControlPlane>(
     };
     // The run's engine names the words; a run whose events cannot be read names the default engine.
     let mut state = RunState::new(run_id);
-    let (engine, started) = match api.poll(&mut state).await {
+    let mut unread = None;
+    let (engine, started, between, answers) = match api.poll(&mut state).await {
         Ok(_) => {
             let view = state.view_at(Some(now_unix()));
             (
                 ham_core::engines::of_view(&view).id,
                 view.engine_started_unix.is_some(),
+                view.between_sessions(),
+                view.input.history,
             )
         }
-        Err(_) => (ham_core::engines::default_engine().id, true),
+        Err(e) => {
+            unread = Some(e);
+            (ham_core::engines::default_engine().id, true, false, vec![])
+        }
     };
+    // Issue 1375: an answer to a question of the run is something the user said to it too: each one with where it is and, once its question
+    // closed, how, in the words of every reader.
+    let answers: Vec<_> = answers.iter().filter(|h| h.answer.is_some()).collect();
     // Issue 1257: a run the stage holds says of its waiting messages that they go out with its first prompt.
     let held = !started && held_run(api, run_id).await;
-    if page.messages.is_empty() {
+    if page.messages.is_empty() && answers.is_empty() && unread.is_none() {
         if json {
             out.out_line(json!({"runId": run_id, "messages": []}));
         } else {
@@ -1156,6 +1371,7 @@ pub async fn cmd_message_status<P: ControlPlane>(
         return 0;
     }
     for m in &page.messages {
+        let m = &*ham_core::messages::as_told(m, between);
         let words = if held {
             ham_core::messages::held_status_line(Some(engine), m, page.epoch_no)
         } else if ham_core::messages::record_note(m).is_some() {
@@ -1190,6 +1406,31 @@ pub async fn cmd_message_status<P: ControlPlane>(
                 sanitize_line(&m.message_id)
             ));
         }
+    }
+    for h in answers {
+        let words = &h.phrase;
+        if json {
+            let mut line = json!({"runId": run_id, "requestId": h.request_id, "n": h.n, "answer": h.answer, "status": words});
+            if h.closed
+                && let Some(o) = line.as_object_mut()
+            {
+                o.insert("how".into(), json!(h.how));
+                if let Some(then) = &h.then {
+                    o.insert("then".into(), json!(then));
+                }
+            }
+            out.out_line(line);
+        } else {
+            out.out_line(format!("question {} of run {id} was {words}", h.n));
+        }
+    }
+    // The answers are told by the run's events: without them the command cannot say that there is none.
+    if let Some(e) = unread {
+        return fail_call(
+            out,
+            &e,
+            format!("reading the answers you gave to the questions of run {id}: {e}"),
+        );
     }
     0
 }

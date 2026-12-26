@@ -14,6 +14,6 @@ pub mod table;
 pub use error::{LedgerError, Refusal};
 pub use ledger::{
     Admitted, Clock, CloseReason, Closed, Ledger, ManualClock, NextSession, Now, SystemClock,
-    rfc3339,
+    UNREADABLE_DETAIL, rfc3339,
 };
 pub use table::{Cond, Item, Table, TableError, WriteOp};

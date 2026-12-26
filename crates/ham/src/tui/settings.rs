@@ -613,6 +613,18 @@ impl SettingsState {
         matches!(self.mode, Mode::Text(_))
     }
 
+    /// A write waits for its second Enter.
+    pub(crate) fn asks(&self) -> bool {
+        matches!(self.mode, Mode::Confirm(_))
+    }
+
+    /// Its preview came on the screen at `now_ms`: its delay runs from here.
+    pub(crate) fn appeared(&mut self, now_ms: u64) {
+        if let Mode::Confirm(p) = &mut self.mode {
+            p.conf.appeared(now_ms);
+        }
+    }
+
     /// The screen opens: it remembers where to go back to and asks for the file.
     pub fn open(&mut self, back: Screen, models: &'static Models) {
         *self = SettingsState {
@@ -638,6 +650,11 @@ impl SettingsState {
     /// A line for the notice row.
     pub fn say(&mut self, text: &str) {
         self.notice = Some(sanitize_line(text));
+    }
+
+    /// The line [`SettingsState::say`] left on the notice row.
+    pub(crate) fn said(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     fn snap(&self) -> Option<&Snapshot> {

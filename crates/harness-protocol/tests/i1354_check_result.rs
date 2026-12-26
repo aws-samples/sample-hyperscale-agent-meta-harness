@@ -140,7 +140,7 @@ fn i1354_the_1_89_0_row_does_not_read_check_wait_s_and_the_1_90_0_row_does() {
     let newer = row_of("1.90.0").expect("TRIGGER: the table has a row of 1.90.0");
     assert!(unread_request(&stored, newer).is_empty());
     assert!(unread_invocation(&body, newer).is_empty());
-    assert_eq!(this_build().protocol, "1.92.0");
+    assert_eq!(this_build().protocol, "1.93.0");
     // A request without the member starts on a 1.89.0 image as on the base.
     let plain = json!({"prompt": "p", "target": {"mode": "s3-only"}, "model": MODEL});
     assert!(unread_request(&plain, older).is_empty());

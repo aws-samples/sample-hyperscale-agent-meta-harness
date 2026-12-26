@@ -45,3 +45,16 @@ fn i1339b_the_report_sessions_end_reads_as_the_report_and_the_engine_sessions_en
         engine.card_row()
     );
 }
+
+/// Issue 1339: a report session that another one follows made a part of the report, and the row says so.
+#[test]
+fn i1339c_a_report_session_that_another_follows_made_a_part_of_the_report() {
+    let e = ended(2, REASON_TEST_REPORT, Some(3));
+    assert!(
+        e.card_row().contains(
+            "it made a part of the clean-checkout test report; session 3 started from its final copy"
+        ),
+        "{}",
+        e.card_row()
+    );
+}

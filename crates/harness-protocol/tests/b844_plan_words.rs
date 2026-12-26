@@ -721,12 +721,12 @@ fn b844_a_command_is_counted_with_the_install_that_stopped_it() {
     .summary();
     assert_eq!(
         s.sentence(),
-        "Setup `npm ci` exited 1 in a clean checkout, so `npm test` did not run."
+        "Setup `npm ci` exited 1 in a clean checkout, so `npm test` did not run. `docker compose run tests` has no result: the session has no container runtime; 0 of 2 test commands had ended."
     );
     assert_eq!(
         s.details.len(),
-        2,
-        "each command keeps its line: {:?}",
+        5,
+        "each command keeps its line; the install, the command without a result and the count stand behind them: {:?}",
         s.details
     );
 }

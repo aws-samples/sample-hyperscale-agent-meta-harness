@@ -83,7 +83,7 @@ fn i1296_the_sentence_of_a_stopped_report_shows_the_finished_commands_result_bes
     let sentence = first_failed_then_stopped(OWN, 300).summary().sentence();
     assert!(
         sentence.starts_with(
-            "`cargo nextest run -p delivery --test all` timed out after 300 s; the commands that finished are listed in the report."
+            "`cargo nextest run -p agentd --test all --no-fail-fast` failed in a clean checkout. `cargo nextest run -p delivery --test all` timed out after 300 s; the commands that finished are listed in the report."
         ),
         "{sentence}"
     );

@@ -216,6 +216,9 @@
   - It never opens a cancel, or a run whose Run item is not `active` or names `cancelRequestedAt`. The same transaction holds that condition.
   - It settles from the message items, as a finalize does.
   - Between two sessions `admit` stores a `now` message as `next`.
+  - A message sent as `now` keeps that wish in `detail` (`INTERRUPT_WISH`) from `next_session` or `admit` on, also after a release.
+  - A claim makes it `now` again and clears the detail. A claim without an id does so for every waiting message and takes those first.
+  - A message that ends or is delivered loses that detail. On a delivered message a detail means not read.
 
 - Seal:
   - `normal` and `limit-reached` wait for agentd's dispatching messages.
@@ -250,6 +253,23 @@
   - Close keeps the first reason the run closed for.
   - It writes nothing when nothing is open.
   - The current incarnation's terminal seal does the same on closed runs.
+
+- A stored message item that cannot be read (issue 1510; tests `tests/i1510_unreadable_item.rs`):
+  - It costs its own message only.
+  - `close`, `seal`, `claim`, `report_session`, `next_session` and `list` go on with the other messages.
+  - Each operation logs the item once by its key (`message-item-unreadable`), never its content. `list` logs nothing.
+  - An error text names the key and leaves out the parser's words, which can quote the content.
+  - `list` shows the message as `failed` with `UNREADABLE_DETAIL`, or with the end its stored state names.
+  - A claim that names it answers `not-pending` with the state `failed`.
+  - `next_session` skips it while the run is open. It opens no seal over one; nothing waits then, and the session starts all the same.
+  - An item that names a worker was taken: it reads `dispatching`, then `delivery-unknown`, never `failed`.
+  - `get_message` stays strict.
+  - `delivered`, the history of a later session, leaves it out and logs it (issue 1515; tests `tests/i1515_settle_unreadable.rs`).
+  - `outcome` settles it (issue 1515; `settle_unreadable`): it writes the state by attribute and takes the message off the open list.
+  - The legible parts keep the fence: another worker's claim or another attempt gets `stale-attempt`; the steps count the claims when the number is not legible.
+  - One that left the open list and has no legible state is answered `delivery-unknown` without a write.
+  - A `released` one ends `failed`, or `rejected` on a closed run. `fetch-staged` is answered without a write.
+  - `closed_at` tells when the run was closed; control-api compares it with the start that missed the ledger.
 
 - Keys:
   - Message items use `RUN#<runId>` / `MSG#<messageId>`.

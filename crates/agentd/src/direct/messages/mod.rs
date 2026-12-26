@@ -37,7 +37,8 @@
 //!   module claims nothing once it is up and closes the run for the cancel.
 //! - `on_shutdown` / `on_finalize`: every ending. A claimed message that never went out ends failed (not sent), admission closes
 //!   with a terminal seal (pending and held messages end rejected), and the engine's leftover processes are reaped before the end
-//!   commit and the bundle. Issue 1507: a session that hands the run over asks no seal; what waits goes to the next session.
+//!   commit and the bundle. Issue 1507: a session that hands the run over asks no seal; what waits goes to the next session, a
+//!   claimed message that never went out included. The first prompt of that session carries what waits ([`DirectHook::on_first_prompt`]).
 //! - Tripwire: a reply of `end_turn` with usage 0, no update since the prompt and an answer within moments is the engine's queue, never
 //!   a done report. The engine is replaced (processes reaped, a fresh session follows) and no `/now` relies on its cancel. When
 //!   the reap cannot vouch that the engine's processes are gone the run stops instead of sending a prompt beside them. One answer of
@@ -78,7 +79,8 @@ pub mod types;
 pub use machine::{Budget, Offered, Queue, Verdict};
 pub use reap::{Reaper, TAG_ENV};
 pub use store::{ConfirmRefused, MemoryStore, MessageStore, Op, WithdrawRefused};
-/// Issue 1233: the reason of the user notice for a message the run's end rejected before it went out (`turn.progress`, kind `notify`).
+/// Issue 1233: the reason of the user notice for a message the run's end rejected before it went out (`turn.progress`, kind `notify`). Issue 1515:
+/// also for one that this session gave up and that waits for the next one.
 pub const MESSAGE_NOT_DELIVERED: &str = "message-not-delivered";
 
 pub use types::{
@@ -91,7 +93,8 @@ use crate::acp::{AcpError, Dir, Watched};
 use crate::direct::goal::rounds::{RoundsReader, RunNamed};
 use crate::direct::hooks::{
     DirectHook, DriverCtl, EngineStop, Event, Finalize, FirstPromptAsk, HookEnv, ResumeAsk,
-    Shutdown, StartupCtx, SummaryCtx, TurnEnd, TurnVote, Wire, first_prompt_with, resume_with,
+    SessionEnd, Shutdown, StartupCtx, SummaryCtx, TurnEnd, TurnVote, Wire, first_prompt_with,
+    resume_with,
 };
 use crate::direct::retry::RESUME_PROMPT_INTERRUPTED;
 use crate::events::EventRecorder;
@@ -99,7 +102,7 @@ use crate::logging::LogSink;
 use harness_protocol::api::internal::PendingControl;
 use harness_protocol::direct::DIRECT_TURN;
 use harness_protocol::envelope::EventType;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -119,7 +122,7 @@ pub struct Settings {
     pub max_exec: Option<Duration>,
     /// Run time that must remain for another turn. The driver's deadline already holds the 900 s reserve for delivery.
     pub min_left: Duration,
-    /// Interrupts (`/now`) per run.
+    /// Interrupts (`/now`) in one session of a run.
     pub interrupts: u32,
     /// How long the module waits for the engine's tool processes to end after a cancel.
     pub quiesce: Duration,
@@ -132,7 +135,8 @@ pub struct Settings {
     pub retry_pause: Duration,
     /// A reply this soon after its prompt, with no update, no usage and `end_turn`, is the engine's queue (the tripwire).
     pub trip_window: Duration,
-    /// One decision of the module (a turn end or the seal) stops looking for another message after this long; the driver cuts a module
+    /// One decision of the module (a turn end or the seal) stops looking for another message after this long, and waits for the branches of
+    /// its messages two thirds of it from its start (issue 1510), so the calls to the store that follow have the rest; the driver cuts a module
     /// off at 120 s ([`crate::direct::hooks::Limits`]).
     pub decision_cap: Duration,
     /// Where a later session takes the user's earlier messages from, and the bound of the question. The default asks the
@@ -529,6 +533,15 @@ struct Run {
     ready: VecDeque<Message>,
     /// Returned in a `Prompt` vote; its `PromptSent` has not been seen.
     voted: Option<Message>,
+    /// Issue 1507: the other messages the prompt of `voted` carries (the first prompt of a later session), delivered with it.
+    riders: Vec<Message>,
+    /// Issue 1507: a prompt that begins with the voted one went out and was not known as its delivery: the engine may have the message, so a
+    /// hand-over does not give it back. The driver adds its own notes on the wire only (issue 1511), so none does today.
+    voted_maybe_sent: bool,
+    /// Issue 1507: the driver said that its engine session is over ([`Event::SessionEnded`]): no prompt goes out any more.
+    driver_ended: bool,
+    /// Issue 1507: the close is a hand-over, so a not-read says that the session ended and not the run.
+    hands_over: bool,
     /// Issue 1233: the whole prompt `voted` goes out in when it is not its text alone: the resume of the retry ladder that carries it
     /// ([`crate::direct::hooks::resume_with`]). The acknowledgement compares the prompt that went out with this.
     voted_prompt: Option<String>,
@@ -568,6 +581,9 @@ struct Run {
     /// A claim call ended without an answer: the control plane may hold a message this module does not know. The seal and the close ask
     /// what the module holds (a claim without an id) before they go on.
     claim_unsure: bool,
+    /// Issue 1507: the question before a later session's first prompt is under way. The driver can cut it off (the session's limit) with
+    /// claims no field here names, so [`Inner::reconcile`] then asks what the control plane holds, as for [`Run::claim_unsure`].
+    first_open: bool,
     /// The review of issue 1493: the question before the run's first prompt ([`DirectHook::on_first_prompt`]) ended without an answer, so
     /// the control plane may hold a message it claimed. The job of the first prompt that opens ([`Inner::prompt_opened`]) asks again
     /// ([`Inner::reconcile`]) before it looks for a `now` message, so such a message goes by an interrupt of that prompt or at its end. A
@@ -589,6 +605,19 @@ struct Run {
     stage_head: Option<String>,
     /// The run's deadline as the last decision saw it, for the hold at the seal ([`DirectHook::holds_seal`]).
     deadline: Option<Instant>,
+    /// Issue 1510: when the decision in progress stops waiting for a message's branch ([`Inner::decide`]).
+    branches_by: Option<Instant>,
+    /// Issue 1515: the bundles of pending stages that are downloaded beside the run, by message id: a download outlives the decision that began
+    /// it, and its result stays here until the message went out.
+    fetching: HashMap<String, Fetching>,
+    /// Issue 1515: the messages whose bundle took longer than a decision waits, oldest first. Their claims are given back, and unlike those in
+    /// `staging` they hold no other message up ([`Inner::late_step`]).
+    late: VecDeque<Notice>,
+    /// Issue 1515: how many claims in a row failed at the looks at a message that waits for its branch.
+    claims_failed: HashMap<String, u32>,
+    /// Issue 1515: the messages this session gave up because their claims kept failing ([`Inner::claim_failed`]). It claims none of them again; they
+    /// stay pending for the next session, and the seal of a run that ends rejects and names them.
+    given_up: Vec<Notice>,
     /// Issue 1281: the messages a `switchModel` control names. Such a message never rides the resume of the
     /// retry ladder ([`DirectHook::on_resume`]), whose prompt runs on the ladder's model: it goes out as a prompt of its own, before which
     /// the driver switches the session.
@@ -621,6 +650,14 @@ impl Run {
             || self.voted.as_ref().is_some_and(|m| m.id == id)
             || self.sent.as_ref().is_some_and(|s| s.id == id)
             || self.ready.iter().any(|m| m.id == id)
+    }
+
+    /// Takes the voted message and the others its prompt carries, in the order they were sent.
+    fn take_voted(&mut self) -> Vec<Message> {
+        let mut all: Vec<Message> = self.voted.take().into_iter().collect();
+        all.append(&mut self.riders);
+        all.sort_by_key(|m| m.seq);
+        all
     }
 
     /// Issue 1493: message `id` goes out now (voted, or taken as a check result). Two claims can return one message (the second question
@@ -693,7 +730,8 @@ struct Inner {
     noted: AtomicBool,
     /// What the first call that learned it said.
     unavailable_because: Mutex<Option<String>>,
-    /// Interrupts (`now`) the run may make: the stage's count, or the request's `limits.interrupts` once the run's request is known.
+    /// Interrupts (`now`) each session of the run may make (issue 1507: the count is this machine's, and nothing the control plane answers
+    /// tells a later session how many an earlier one made): the stage's count, or the request's `limits.interrupts` once the run's request is known.
     interrupt_cap: AtomicU32,
     /// `session/update` messages from the engine since the latest prompt was sent.
     updates: AtomicU32,
@@ -713,10 +751,12 @@ struct Inner {
     /// The reader of the observer's log ([`Wiring::rounds`]) and what it has read so far.
     runs: Mutex<Option<(RoundsReader, Named)>>,
     /// Issue 1257: the machine is the run's first (`HookEnv.turn` 1, set at the startup): its first prompt may carry a message the user
-    /// sent before the run started ([`DirectHook::on_first_prompt`]). Taken by that one question.
+    /// sent before the run started ([`DirectHook::on_first_prompt`]). Issue 1507: in any other machine that prompt carries what waits.
     first_turn: AtomicBool,
+    /// That question was asked: it is asked once.
+    first_asked: AtomicBool,
     /// Issue 1393: where a message's branch comes from and goes to, set at the startup ([`BranchFetch`]).
-    branch_fetch: OnceLock<BranchFetch>,
+    branch_fetch: OnceLock<Arc<BranchFetch>>,
     /// Issue 1354: the run's check state ([`MessagesHook::hold_checks`]), set on every run of this build (issue 1354):
     /// a claimed message that carries a check result is decided by it, whether or not the request asked for a hold. `None` (a module no
     /// run started): such a message is an ordinary message.
@@ -743,6 +783,144 @@ struct BranchFetch {
 
 use harness_protocol::messages::FetchStageState;
 
+/// Issue 1515: the least time the bundles of a decision's messages, and git for each of them, get when a slow message store took the time the
+/// decision had for them ([`Inner::branch_time`]).
+const BRANCH_FLOOR: Duration = Duration::from_secs(3);
+/// Issue 1515: how often a late bundle is looked at before its message goes out without the branch, a quarter of [`Settings::store_timeout`]
+/// apart (2 s): four minutes of a run that waits for nothing else. A look is made at a turn end or a seal, so a turn at work makes none.
+const LATE_LOOKS: u32 = 120;
+/// Issue 1515: at every so many looks the message of a late bundle is claimed again, for a moment: a message that the user withdrew is dropped then,
+/// and the run does not wait for it.
+const LATE_CLAIMS: u32 = 15;
+/// Issue 1515: how many claims in a row may fail at the looks at a message that waits for its branch before this session gives it up ([`Inner::claim_failed`]).
+/// The looks at a staged one are [`Settings::store_timeout`] (8 s) apart at most, so a store that fails at once is asked for about two minutes; a
+/// late one is claimed at every [`LATE_CLAIMS`] looks (30 s), so for longer, and at every look (2 s) once its bundle is here or given up.
+const CLAIM_TRIES: u32 = 20;
+/// Issue 1515: how many decisions let git try to fetch the bundle of a pending stage.
+const GIT_TRIES: u32 = 3;
+
+/// Issue 1515: the download of the bundle of a pending stage, in a task of its own. Dropping it ends the task and removes the bundle.
+struct Fetching {
+    stage: harness_protocol::messages::MessageFetchStage,
+    got: watch::Receiver<Option<Download>>,
+    task: tokio::task::AbortHandle,
+    since: Instant,
+    look_at: Instant,
+    looks: u32,
+    /// The looks since the message was last claimed ([`LATE_CLAIMS`]); an object that is not there does not start them again.
+    unclaimed: u32,
+    git_tries: u32,
+    /// A decision waited for the bundle in vain already: no other one waits again.
+    late: bool,
+}
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        self.task.abort();
+        if let Some(Download::Here(dest)) = &*self.got.borrow() {
+            let _ = std::fs::remove_file(dest);
+        }
+    }
+}
+
+/// Starts the download of the stage `s` of message `id`.
+fn start_download(
+    f: &Arc<BranchFetch>,
+    id: &str,
+    s: &harness_protocol::messages::MessageFetchStage,
+) -> (watch::Receiver<Option<Download>>, tokio::task::AbortHandle) {
+    let (tell, got) = watch::channel(None);
+    let (f, id, s) = (f.clone(), id.to_string(), s.clone());
+    let task = tokio::spawn(async move {
+        let done = download_stage(&f, &id, &s).await;
+        let _ = tell.send(Some(done));
+    });
+    (got, task.abort_handle())
+}
+
+/// Issue 1510: what the download of a message's bundle came to ([`Inner::download_branches`]), before git reads it.
+#[derive(Clone)]
+enum Download {
+    /// The bundle is in agentd's private folder.
+    Here(PathBuf),
+    /// The object of a stage is not there yet ([`NO_KEY`], [`NOT_LISTED`]), or its read may be answered a moment later ([`stage_wait`]): the
+    /// reason.
+    NotYet(String),
+    /// Issue 1515: the bundle of a pending stage did not arrive in the time of this decision; its download goes on ([`Run::fetching`]).
+    Late(String),
+    /// The branch cannot be brought in, or did not arrive in time: the reason.
+    Failed(String),
+}
+
+/// The object at a stage's key downloaded into agentd's private folder.
+async fn download_stage(
+    f: &BranchFetch,
+    id: &str,
+    s: &harness_protocol::messages::MessageFetchStage,
+) -> Download {
+    let expected = harness_protocol::store::s3::message_fetch_bundle_key(&f.run_id, id);
+    if s.key != expected {
+        return Download::Failed(format!("the staged bundle is not at {expected}"));
+    }
+    let dest = crate::direct::fetch_branches::message_bundle_path(&f.agent_data, id);
+    let creds = match f.creds.current().await {
+        Ok(c) => c,
+        // No credentials now may be credentials at the next look: the message waits.
+        Err(e) => return Download::NotYet(format!("no credentials ({e})")),
+    };
+    let dir = f.agent_data.join(crate::direct::fetch_branches::DIR);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return Download::Failed(format!("the bundle folder: {e}"));
+    }
+    let objects = crate::s3::S3Objects::new(f.region.clone(), f.s3_endpoint.clone());
+    let uri = harness_protocol::direct::s3::uri(&f.bucket, &s.key);
+    let got = objects
+        .get_to_file_retrying_told(&uri, &creds, &dest, 2, f.upload_retry_pause)
+        .await;
+    let Err(failed) = got else {
+        return Download::Here(dest);
+    };
+    let _ = std::fs::remove_file(&dest);
+    let why = format!("the bundle could not be read ({})", failed.error);
+    match stage_wait(&failed, || objects.key_listed(&f.bucket, &s.key, &creds)).await {
+        Some(how) => Download::NotYet(format!("{why}; {how}")),
+        // Issue 1393: a lasting failure (the key is there and its read is refused, a bucket or key policy) is no stage that has
+        // not landed: the text goes out with the reason, and the run is not held for it.
+        None => Download::Failed(why),
+    }
+}
+
+/// The downloads of one decision, by message id.
+type Downloads = HashMap<String, Download>;
+
+/// How many bundles of `downloads` git has to read yet.
+fn for_git(downloads: &Downloads) -> usize {
+    let here = |d: &&Download| matches!(d, Download::Here(_));
+    downloads.values().filter(here).count()
+}
+
+/// Runs `futures` side by side and returns what each came to, in their order.
+async fn side_by_side<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {
+    use std::task::Poll;
+    let mut all: Vec<_> = futures.into_iter().map(|f| (Box::pin(f), None)).collect();
+    std::future::poll_fn(|cx| {
+        let mut waits = false;
+        for (f, done) in all.iter_mut().filter(|(_, done)| done.is_none()) {
+            match f.as_mut().poll(cx) {
+                Poll::Ready(v) => *done = Some(v),
+                Poll::Pending => waits = true,
+            }
+        }
+        if waits {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    all.into_iter().filter_map(|(_, done)| done).collect()
+}
+
 /// What one read of a stage's object found ([`Inner::read_stage`]).
 enum StageRead {
     /// The object is there: the tip fetched into the clone, or why the branch cannot be fetched (also a key that is there and whose read
@@ -750,7 +928,23 @@ enum StageRead {
     Landed(Result<String, String>),
     /// The object is not there yet, or its read may be answered a moment later ([`stage_wait`]): the reason.
     NotYet(String),
+    /// Issue 1515: the object, or git's fetch of it, takes longer than this decision waits: the reason.
+    Late(String),
 }
+
+/// What became of the branch of a pending stage at one decision ([`Inner::fetch_stage`]).
+enum StageLine {
+    /// The line before the text, and the result the ledger is told.
+    Line(String, (FetchStageState, Option<String>)),
+    /// The message waits in `staging`.
+    Staging,
+    /// The message waits in `late`.
+    Late,
+}
+
+/// The words of [`stage_wait`] for an object that is not there: the stage is still at work.
+const NO_KEY: &str = "the key is not there yet";
+const NOT_LISTED: &str = "a listing finds no object at the key yet";
 
 /// Issue 1393: whether a failed read of a stage's key leaves the message waiting, and in what words: `Some` for a key that is not there yet
 /// (the bucket's 404 `NoSuchKey`, or a 403 for which a listing of the exact key finds nothing: S3 answers a missing key with 403 to a role
@@ -763,7 +957,7 @@ where
     Fut: std::future::Future<Output = Result<bool, crate::s3::GetFailed>>,
 {
     if failed.error.contains(" returned 404") || failed.error.contains("NoSuchKey") {
-        return Some("the key is not there yet");
+        return Some(NO_KEY);
     }
     if failed.temporary {
         return Some("the read may be answered a moment later");
@@ -772,7 +966,7 @@ where
         return None;
     }
     match listed().await {
-        Ok(false) => Some("a listing finds no object at the key yet"),
+        Ok(false) => Some(NOT_LISTED),
         Ok(true) => None,
         Err(e) if e.temporary => Some("the listing may be answered a moment later"),
         Err(_) => None,
@@ -879,6 +1073,10 @@ impl MessagesHook {
                     queue,
                     ready: VecDeque::new(),
                     voted: None,
+                    riders: Vec::new(),
+                    voted_maybe_sent: false,
+                    driver_ended: false,
+                    hands_over: false,
                     voted_prompt: None,
                     voted_working: false,
                     sent: None,
@@ -901,6 +1099,7 @@ impl MessagesHook {
                     owed: Vec::new(),
                     acking: HashSet::new(),
                     claim_unsure: false,
+                    first_open: false,
                     first_unsure: false,
                     handled: HashSet::new(),
                     staging: VecDeque::new(),
@@ -909,6 +1108,11 @@ impl MessagesHook {
                     stage_for: None,
                     stage_head: None,
                     deadline: None,
+                    branches_by: None,
+                    fetching: HashMap::new(),
+                    late: VecDeque::new(),
+                    claims_failed: HashMap::new(),
+                    given_up: Vec::new(),
                     switching: HashSet::new(),
                     demoted: HashSet::new(),
                     told: HashSet::new(),
@@ -933,6 +1137,7 @@ impl MessagesHook {
                 heard: OnceLock::new(),
                 runs: Mutex::new(None),
                 first_turn: AtomicBool::new(false),
+                first_asked: AtomicBool::new(false),
                 checks: OnceLock::new(),
                 switch_wait: OnceLock::new(),
             }),
@@ -994,7 +1199,7 @@ impl MessagesHook {
         }
     }
 
-    /// The interrupts this run may make.
+    /// The interrupts this session of the run may make.
     pub fn interrupt_cap(&self) -> u32 {
         self.inner.interrupt_cap.load(Ordering::SeqCst)
     }
@@ -1259,6 +1464,20 @@ impl Inner {
         }
     }
 
+    /// Issue 1507: the claim of a message that never went to the engine goes back at a hand-over, so that the next session delivers it.
+    async fn hand_back(&self, id: &str, quick: bool) {
+        self.log(&format!(
+            "message {id} did not go out in this session; its claim is given back for the next session"
+        ));
+        match self
+            .attempt(quick, "release", || self.store.release(id))
+            .await
+        {
+            Ok(()) => self.lock().stats.released += 1,
+            Err(e) => self.owe_or_log(Owed::Release(id.to_string()), "giving a claim back", &e),
+        }
+    }
+
     async fn settle_failed(&self, id: &str, why: FailReason, quick: bool) {
         if let Err(e) = self
             .attempt(quick, "failed", || self.store.failed(id, why))
@@ -1352,8 +1571,15 @@ impl Inner {
                         .await
                 }
                 Owed::NotRead(id) => {
-                    self.attempt(quick, "not-read", || self.store.not_read(id))
-                        .await
+                    let in_session = self.lock().hands_over;
+                    self.attempt(quick, "not-read", || {
+                        if in_session {
+                            self.store.not_read_in_session(id)
+                        } else {
+                            self.store.not_read(id)
+                        }
+                    })
+                    .await
                 }
                 Owed::CheckTaken(id) => {
                     self.attempt(quick, "check-taken", || self.store.check_taken(id))
@@ -1421,6 +1647,7 @@ impl Inner {
                 return Err(e);
             }
         };
+        self.lock().claims_failed.remove(&n.id);
         match outcome {
             ClaimOutcome::Claimed(m) => {
                 self.lock().stats.claims += 1;
@@ -1436,6 +1663,8 @@ impl Inner {
                 Ok(Some(m))
             }
             ClaimOutcome::Refused(why) => {
+                // Issue 1515: nobody waits for its bundle any more.
+                self.lock().fetching.remove(&n.id);
                 self.log(&format!("claim of {} refused: {why:?}", n.id));
                 Ok(None)
             }
@@ -1446,6 +1675,33 @@ impl Inner {
     /// rejected). The claim is never abandoned silently. The clock is read now, when the message is about to go out. `working`: the poll
     /// said the engine works by itself (`TurnEnd.engine_working`); it is kept with the vote for the answer of the prompt (the tripwire).
     async fn dispatch(&self, m: Message, until: Instant, working: bool) -> Option<TurnVote> {
+        let (text, changed) = self.prepare(&m, until, &mut Downloads::new()).await?;
+        // A vote the driver never sent is given back before this one replaces it.
+        let older = {
+            let mut st = self.lock();
+            let older = st.take_voted();
+            st.take_over(&m.id);
+            st.voted_maybe_sent = false;
+            st.voted_working = working;
+            st.voted_prompt = changed.then(|| text.clone());
+            st.voted = Some(m);
+            older
+        };
+        for old in older {
+            self.give_back(&old.id).await;
+        }
+        Some(TurnVote::Prompt(text))
+    }
+
+    /// The text a claimed message goes out with, and whether it is not the message's own text alone; `None` when it does not go out: it was
+    /// ended, given back or taken without a prompt, as [`Inner::dispatch`] says. `downloads` are the bundles that were downloaded for the
+    /// messages of this decision already; one that is not among them is downloaded here.
+    async fn prepare(
+        &self,
+        m: &Message,
+        until: Instant,
+        downloads: &mut Downloads,
+    ) -> Option<(String, bool)> {
         if m.text.len() > MAX_TEXT_BYTES {
             self.log(&format!("message {} is too long to send", m.id));
             self.settle_failed(&m.id, FailReason::TooLarge, false).await;
@@ -1475,7 +1731,7 @@ impl Inner {
         // seal, a resume, the first prompt, a held message). A pass, or a result for another head, sends no prompt and is taken as the
         // result; a fail is the maintainers' feedback and goes to the engine with its block.
         // A fail's prompt is not the message's own text: the prompt that delivers it is the one this module made (`voted_prompt`).
-        let (body, made) = match self.check_path(&m).await {
+        let (body, made) = match self.check_path(m).await {
             CheckPath::NotACheck => (m.text.clone(), false),
             CheckPath::Taken => return None,
             CheckPath::Prompt(text) => (text, true),
@@ -1488,9 +1744,9 @@ impl Inner {
             self.store.staged_branch(&m.id),
             self.store.fetch_stage(&m.id),
         ) {
-            (Some(b), _) => Some(self.fetch_branch(&m.id, &b).await),
-            (None, Some(s)) => match self.fetch_stage(&m.id, &s).await {
-                Some((line, result)) => {
+            (Some(b), _) => Some(self.fetch_branch(&m.id, &b, downloads).await),
+            (None, Some(s)) => match self.fetch_stage(&m.id, &s, downloads).await {
+                StageLine::Line(line, result) => {
                     // Protocol 1.90.0 (issue 1393): the ledger is told what became of the stage while this module holds the claim, so the
                     // owner's view stops saying pending. A stage stored failed has its result already.
                     if s.state == harness_protocol::messages::FetchStageState::Pending {
@@ -1506,11 +1762,18 @@ impl Inner {
                     }
                     Some(line)
                 }
-                None => {
+                StageLine::Late => {
+                    // Issue 1515: the bundle is on the way and takes longer than this decision waits. The claim goes back, the messages behind
+                    // this one go out, and later decisions look again.
+                    self.give_back(&m.id).await;
+                    self.keep_late(m.notice());
+                    return None;
+                }
+                StageLine::Staging => {
                     // The stage is on the way and its object is not at the key yet: the message is not sent without its branch. The claim
                     // goes back and the message waits in `staging`, looked at again at the next decision, for as long as the run lasts.
                     self.give_back(&m.id).await;
-                    self.keep_for_stage(&m);
+                    self.keep_for_stage(m);
                     return None;
                 }
             },
@@ -1520,18 +1783,7 @@ impl Inner {
             Some(l) => format!("{l}\n\n{body}"),
             None => body,
         };
-        // A vote the driver never sent is given back before this one replaces it.
-        let older = {
-            let mut st = self.lock();
-            st.take_over(&m.id);
-            st.voted_working = working;
-            st.voted_prompt = (line.is_some() || made).then(|| text.clone());
-            st.voted.replace(m)
-        };
-        if let Some(old) = older {
-            self.give_back(&old.id).await;
-        }
-        Some(TurnVote::Prompt(text))
+        Some((text, line.is_some() || made))
     }
 
     /// Issue 1393: downloads the bundle of message `id`'s branch with the run's credentials into agentd's private folder and fetches it into
@@ -1541,10 +1793,20 @@ impl Inner {
         &self,
         id: &str,
         b: &harness_protocol::messages::StagedMessageBranch,
+        downloads: &mut Downloads,
     ) -> String {
         let done = match self.branch_fetch.get() {
             None => Err("the session has no clone to fetch into".to_string()),
-            Some(f) => self.fetch_into(f, id, b).await,
+            Some(f) => match self.downloaded(id, downloads).await {
+                Download::Here(dest) => self
+                    .place_downloaded(f, id, &b.branch, &dest, for_git(downloads))
+                    .await
+                    .unwrap_or_else(|why| {
+                        let _ = std::fs::remove_file(&dest);
+                        Err(why)
+                    }),
+                Download::NotYet(why) | Download::Late(why) | Download::Failed(why) => Err(why),
+            },
         };
         match done {
             Ok(()) => {
@@ -1568,22 +1830,115 @@ impl Inner {
         }
     }
 
-    async fn fetch_into(
-        &self,
-        f: &BranchFetch,
-        id: &str,
-        b: &harness_protocol::messages::StagedMessageBranch,
-    ) -> Result<(), String> {
-        let expected = harness_protocol::store::s3::message_fetch_bundle_key(&f.run_id, id);
-        if b.key != expected {
-            return Err(format!("the staged bundle is not at {expected}"));
+    /// Issue 1510: the decision that starts now waits for the branches of its messages until two thirds of [`Settings::decision_cap`] from
+    /// here, whatever it does before: the driver switches a module off whose decision takes longer than its limit, and every message of the session with it.
+    fn decide(&self) {
+        self.lock().branches_by = Some(Instant::now() + self.settings.decision_cap / 3 * 2);
+    }
+
+    fn branches_by(&self) -> Instant {
+        self.lock()
+            .branches_by
+            .unwrap_or_else(|| Instant::now() + self.settings.decision_cap / 3 * 2)
+    }
+
+    /// `share` of the time the decision has left for branches, and at least [`BRANCH_FLOOR`] (issue 1515), so a slow message store does not take a
+    /// branch that is there. The floor ends with [`Settings::decision_cap`], before the driver's limit.
+    fn branch_time(&self, share: impl FnOnce(Duration) -> Duration) -> Duration {
+        let (by, now) = (self.branches_by(), Instant::now());
+        let end = by + self.settings.decision_cap / 3;
+        let floor = BRANCH_FLOOR.min(end.saturating_duration_since(now));
+        share(by.saturating_duration_since(now)).max(floor)
+    }
+
+    /// Issue 1510: downloads the bundles of the messages `ids` side by side. All of them have three quarters of the time the decision has left,
+    /// so git has the rest; one that is not here by then is given up, and only its own message goes out without its branch. The bundle of a
+    /// pending stage is not given up: its download goes on beside the run ([`Download::Late`], issue 1515). A message that brings in none, or
+    /// whose stage failed already, is not among the answers.
+    async fn download_branches(&self, ids: &[&str]) -> Downloads {
+        let time = self.branch_time(|left| left / 4 * 3);
+        let one = |id: &str| {
+            let id = id.to_string();
+            // A bundle that was late before is not waited for again: it is here now, or the message goes back at once.
+            let late = self.lock().fetching.get(&id).is_some_and(|f| f.late);
+            let time = if late { Duration::ZERO } else { time };
+            async move {
+                let got = match tokio::time::timeout(time, self.download_of(&id)).await {
+                    Ok(got) => got?,
+                    Err(_) => {
+                        let why = format!("the bundle had not arrived after {} s", time.as_secs());
+                        if self.lock().fetching.contains_key(&id) {
+                            Download::Late(why)
+                        } else {
+                            Download::Failed(why)
+                        }
+                    }
+                };
+                Some((id, got))
+            }
+        };
+        let all = side_by_side(ids.iter().map(|id| one(id)).collect()).await;
+        all.into_iter().flatten().collect()
+    }
+
+    /// The download of message `id`'s bundle; `None` for a message with none to download.
+    async fn download_of(&self, id: &str) -> Option<Download> {
+        let f = self.branch_fetch.get()?;
+        if let Some(b) = self.store.staged_branch(id) {
+            return Some(match self.download(f, id, &b.key).await {
+                Ok(dest) => Download::Here(dest),
+                Err(why) => Download::Failed(why),
+            });
         }
-        let dest = self.download(f, id, &b.key).await?;
-        self.place_downloaded(f, id, &b.branch, &dest).await
+        let s = self.store.fetch_stage(id)?;
+        if s.state == FetchStageState::Failed {
+            return None;
+        }
+        let mut got = {
+            let mut st = self.lock();
+            // The object was not there at the last look, or its read failed for a moment: this look reads it again.
+            let again = |f: &Fetching| matches!(&*f.got.borrow(), Some(Download::NotYet(_)));
+            if st.fetching.get(id).is_none_or(again) {
+                let (got, task) = start_download(f, id, &s);
+                let now = Instant::now();
+                let old = st.fetching.remove(id);
+                let new = Fetching {
+                    stage: s,
+                    got,
+                    task,
+                    since: old.as_ref().map_or(now, |o| o.since),
+                    look_at: now,
+                    looks: old.as_ref().map_or(0, |o| o.looks),
+                    unclaimed: 0,
+                    git_tries: old.as_ref().map_or(0, |o| o.git_tries),
+                    late: old.as_ref().is_some_and(|o| o.late),
+                };
+                st.fetching.insert(id.to_string(), new);
+            }
+            st.fetching.get(id)?.got.clone()
+        };
+        let done = match got.wait_for(Option::is_some).await {
+            Ok(d) => d.clone(),
+            Err(_) => None,
+        };
+        Some(done.unwrap_or_else(|| Download::NotYet("the download ended".to_string())))
+    }
+
+    /// The download of message `id` out of `downloads`, or made now.
+    async fn downloaded(&self, id: &str, downloads: &mut Downloads) -> Download {
+        let got = match downloads.remove(id) {
+            Some(got) => Some(got),
+            None => self.download_branches(&[id]).await.remove(id),
+        };
+        got.unwrap_or_else(|| Download::Failed("it has no staged bundle".to_string()))
     }
 
     /// The bundle of message `id` downloaded with the run's credentials into agentd's private folder.
     async fn download(&self, f: &BranchFetch, id: &str, key: &str) -> Result<PathBuf, String> {
+        let expected = harness_protocol::store::s3::message_fetch_bundle_key(&f.run_id, id);
+        if key != expected {
+            return Err(format!("the staged bundle is not at {expected}"));
+        }
         let creds = f
             .creds
             .current()
@@ -1604,15 +1959,23 @@ impl Inner {
         Ok(dest)
     }
 
-    /// Fetches the downloaded bundle into the clone and gives the clone's git folder back to the engine's user.
+    /// Fetches the downloaded bundle into the clone and gives the clone's git folder back to the engine's user, also when the fetch was given
+    /// up. `more` other bundles of the decision wait for git, and each has its share of the time that is left (issue 1510). The outer error is
+    /// the reason of a fetch that ran out of its time: the bundle is still there (issue 1515).
     async fn place_downloaded(
         &self,
         f: &BranchFetch,
         id: &str,
         branch: &str,
         dest: &std::path::Path,
-    ) -> Result<(), String> {
-        let placed = crate::direct::fetch_branches::place_one(&f.repo, dest, id, branch).await;
+        more: usize,
+    ) -> Result<Result<(), String>, String> {
+        let of = u32::try_from(more + 1).unwrap_or(u32::MAX);
+        let share = self.branch_time(|left| left / of);
+        let place = crate::direct::fetch_branches::place_one(&f.repo, dest, id, branch);
+        let placed = tokio::time::timeout(share, place)
+            .await
+            .map_err(|_| format!("git had not fetched the bundle after {} s", share.as_secs()));
         if let Some(owner) = f.owner {
             crate::engine::chown_tree(&[f.repo.join(".git").as_path()], owner).await;
         }
@@ -1623,12 +1986,13 @@ impl Inner {
     /// stored failed is said with its sentence and nothing is read. Otherwise the object at the stage's key is read once: a bundle is fetched
     /// into the clone ([`fetched_line`] with the tip the clone now names), the gateway's failure text is said with its reason
     /// ([`unfetched_head`]), and so is a read that failed for any other reason than a missing key (a refused access: the bucket's 403).
-    /// `None`: the object is not there yet (404), and the message is not sent (the caller keeps it back).
+    /// The object is not there yet (404), or it takes longer than this decision waits: the message is not sent (the caller keeps it back).
     async fn fetch_stage(
         &self,
         id: &str,
         s: &harness_protocol::messages::MessageFetchStage,
-    ) -> Option<(String, (FetchStageState, Option<String>))> {
+        downloads: &mut Downloads,
+    ) -> StageLine {
         use harness_protocol::messages::FetchStageState;
         let done = match (s.state, self.branch_fetch.get()) {
             (FetchStageState::Failed, _) => Err(s
@@ -1636,24 +2000,33 @@ impl Inner {
                 .clone()
                 .unwrap_or_else(|| "the repo-gateway could not stage it".to_string())),
             (_, None) => Err("the session has no clone to fetch into".to_string()),
-            (_, Some(f)) => match self.read_stage(f, id, s).await {
+            (_, Some(f)) => match self.read_stage(f, id, s, downloads).await {
                 StageRead::Landed(r) => r,
                 StageRead::NotYet(why) => {
                     self.log(&format!(
                         "message {id}: the branch {} is not staged yet ({why}); the message waits for it",
                         s.branch
                     ));
-                    return None;
+                    return StageLine::Staging;
+                }
+                StageRead::Late(why) => {
+                    self.log(&format!(
+                        "message {id}: the branch {} takes longer ({why}); the messages behind it go first and the module looks again",
+                        s.branch
+                    ));
+                    return StageLine::Late;
                 }
             },
         };
-        Some(match done {
+        // The message goes out now, with its branch or with the reason: its download is over.
+        self.lock().fetching.remove(id);
+        match done {
             Ok(sha) => {
                 self.log(&format!(
                     "message {id}: branch {} fetched into the clone as origin/{}",
                     s.branch, s.branch
                 ));
-                (
+                StageLine::Line(
                     fetched_line(&s.branch, &sha),
                     (FetchStageState::Ready, None),
                 )
@@ -1667,70 +2040,60 @@ impl Inner {
                     "message {id}: branch {} not fetched: {why}",
                     s.branch
                 ));
-                (
+                StageLine::Line(
                     format!("{} {why}.", unfetched_head(&s.branch)),
                     (FetchStageState::Failed, Some(why)),
                 )
             }
-        })
+        }
     }
 
     /// One read of the object at a stage's key: `Landed(Ok)` is the tip fetched into the clone, `Landed(Err)` the reason the branch cannot be
     /// fetched (the gateway's failure text, a bundle git refuses, a key that is not the message's, a key that is there and whose read is
-    /// refused), `NotYet` an object that is not there yet or a read that may be answered a moment later ([`stage_wait`]).
+    /// refused), `NotYet` an object that is not there yet or a read that may be answered a moment later ([`stage_wait`]), `Late` (issue 1515) a
+    /// download, or git's fetch of the bundle, that takes longer than this decision waits.
     async fn read_stage(
         &self,
         f: &BranchFetch,
         id: &str,
         s: &harness_protocol::messages::MessageFetchStage,
+        downloads: &mut Downloads,
     ) -> StageRead {
-        let expected = harness_protocol::store::s3::message_fetch_bundle_key(&f.run_id, id);
-        if s.key != expected {
-            return StageRead::Landed(Err(format!("the staged bundle is not at {expected}")));
-        }
-        let dest = crate::direct::fetch_branches::message_bundle_path(&f.agent_data, id);
-        let creds = match f.creds.current().await {
-            Ok(c) => c,
-            // No credentials now may be credentials at the next look: the message waits.
-            Err(e) => return StageRead::NotYet(format!("no credentials ({e})")),
+        let dest = match self.downloaded(id, downloads).await {
+            Download::Here(dest) => dest,
+            Download::NotYet(why) => return StageRead::NotYet(why),
+            Download::Late(why) => return StageRead::Late(why),
+            Download::Failed(why) => return StageRead::Landed(Err(why)),
         };
-        let dir = f.agent_data.join(crate::direct::fetch_branches::DIR);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            return StageRead::Landed(Err(format!("the bundle folder: {e}")));
-        }
-        let objects = crate::s3::S3Objects::new(f.region.clone(), f.s3_endpoint.clone());
-        let uri = harness_protocol::direct::s3::uri(&f.bucket, &s.key);
-        let got = objects
-            .get_to_file_retrying_told(&uri, &creds, &dest, 2, f.upload_retry_pause)
-            .await;
-        match got {
-            Ok(_) => {
-                let landed = async {
-                    let bytes = std::fs::read(&dest).map_err(|e| format!("the bundle: {e}"))?;
-                    if let Err(why) = harness_protocol::messages::stage_object_of(&bytes) {
-                        let _ = std::fs::remove_file(&dest);
-                        return Err(why);
-                    }
-                    self.place_downloaded(f, id, &s.branch, &dest).await?;
-                    let at = format!("refs/remotes/origin/{}", s.branch);
-                    crate::workspace::git_with_env(&f.repo, &["rev-parse", &at], &[])
-                        .await
-                        .map(|out| out.trim().to_string())
-                        .map_err(|e| e.to_string())
-                };
-                StageRead::Landed(landed.await)
-            }
-            Err(failed) => {
+        let mut too_slow = None;
+        let landed = async {
+            let bytes = std::fs::read(&dest).map_err(|e| format!("the bundle: {e}"))?;
+            if let Err(why) = harness_protocol::messages::stage_object_of(&bytes) {
                 let _ = std::fs::remove_file(&dest);
-                let why = format!("the bundle could not be read ({})", failed.error);
-                match stage_wait(&failed, || objects.key_listed(&f.bucket, &s.key, &creds)).await {
-                    Some(how) => StageRead::NotYet(format!("{why}; {how}")),
-                    // Issue 1393: a lasting failure (the key is there and its read is refused, a bucket or key policy) is no stage that has
-                    // not landed: the text goes out with the reason, and the run is not held for it.
-                    None => StageRead::Landed(Err(why)),
-                }
+                return Err(why);
+            }
+            let placed = self
+                .place_downloaded(f, id, &s.branch, &dest, for_git(downloads))
+                .await;
+            placed.unwrap_or_else(|why| {
+                too_slow = Some(why.clone());
+                Err(why)
+            })?;
+            let at = format!("refs/remotes/origin/{}", s.branch);
+            crate::workspace::git_with_env(&f.repo, &["rev-parse", &at], &[])
+                .await
+                .map(|out| out.trim().to_string())
+                .map_err(|e| e.to_string())
+        };
+        let landed = landed.await;
+        // git ran out of its time: a later decision lets it try the same bundle again, a limited number of times.
+        if let (Some(why), Some(b)) = (too_slow, self.lock().fetching.get_mut(id)) {
+            b.git_tries += 1;
+            if b.git_tries < GIT_TRIES {
+                return StageRead::Late(why);
             }
         }
+        StageRead::Landed(landed)
     }
 
     /// Issue 1354: what a claimed message does when the claim brought a check result, on every run that has the check state
@@ -1782,34 +2145,155 @@ impl Inner {
     }
 
     /// Keeps message `m` back in `staging` while its branch is being staged (its claim was given back): a message already there keeps its
-    /// place, the head `staging_step` just took back goes back to the front, and any other message to the back. The pause before the next
+    /// place, the head `staging_step` just took back goes back to the front, and any other message goes behind those sent before it. The pause before the next
     /// look doubles for the same message, up to `store_timeout`.
     fn keep_for_stage(&self, m: &Message) {
+        self.keep_staged(m.notice());
+    }
+
+    /// [`Inner::keep_for_stage`] for the notice of the message.
+    fn keep_staged(&self, mut n: Notice) {
+        n.mode = Mode::Next;
         let mut st = self.lock();
-        if st.staging.iter().any(|n| n.id == m.id) {
+        if st.staging.iter().any(|s| s.id == n.id) {
             return;
         }
-        st.stage_pause = if st.stage_for.as_deref() == Some(m.id.as_str()) {
+        st.stage_pause = if st.stage_for.as_deref() == Some(n.id.as_str()) {
             (st.stage_pause * 2).min(self.settings.store_timeout)
         } else {
             self.settings.retry_pause
         };
-        st.stage_for = Some(m.id.clone());
+        st.stage_for = Some(n.id.clone());
         st.stage_look_at = Instant::now() + st.stage_pause;
-        let n = Notice {
-            id: m.id.clone(),
-            seq: m.seq,
-            mode: Mode::Next,
-            epoch: m.epoch.clone(),
-            bytes: m.text.len(),
-        };
-        // The head that `staging_step` just took back goes back to the front, ahead of the messages sent after it.
-        if st.stage_head.as_deref() == Some(m.id.as_str()) {
+        // The head that `staging_step` just took back goes back to the front, ahead of the messages sent after it. Issue 1515: any other one goes
+        // behind those sent before it, also when it was claimed before them (a message sent as `now`).
+        let head = st.stage_head.as_deref() == Some(n.id.as_str());
+        if head {
             st.stage_head = None;
-            st.staging.push_front(n);
-        } else {
-            st.staging.push_back(n);
         }
+        let after = |s: &Notice| s.seq > n.seq || (head && s.seq == n.seq);
+        let at = st.staging.iter().position(after);
+        let at = at.unwrap_or(st.staging.len());
+        st.staging.insert(at, n);
+    }
+
+    /// Issue 1515: keeps the message of `n`, whose claim was given back or failed, until its late bundle is here ([`Inner::late_step`]).
+    fn keep_late(&self, mut n: Notice) {
+        let pause = self.settings.store_timeout / 4;
+        let mut st = self.lock();
+        if let Some(b) = st.fetching.get_mut(&n.id) {
+            b.look_at = Instant::now() + pause;
+            b.late = true;
+        }
+        if !st.late.iter().any(|l| l.id == n.id) {
+            n.mode = Mode::Next;
+            st.late.push_back(n);
+        }
+    }
+
+    /// Whether message `id` waits for its branch: its download began, or its stage is pending.
+    fn waits_for_branch(&self, id: &str) -> bool {
+        self.lock().fetching.contains_key(id)
+            || (self.store.staged_branch(id).is_none()
+                && self
+                    .store
+                    .fetch_stage(id)
+                    .is_some_and(|s| s.state == FetchStageState::Pending))
+    }
+
+    /// Issue 1515: the claim of `n`, a message that waits for its branch, failed, or that of another message did at the look at `n`. It is held, so a store that fails for a moment does not end the run
+    /// over it, and it keeps its place: a late one goes back to `late`, which holds nobody up, and any other one to the front of `staging`
+    /// (behind only what was sent before it), so no message sent after it goes out first. After [`CLAIM_TRIES`] failures in a row this session gives it up and says so to the user. A failed
+    /// claim that was applied is found by [`Inner::reconcile`]: the message is taken over, or its claim goes back once it was given up. `true`: it waits
+    /// no more, because it was given up or another path took it while the claim was out.
+    fn claim_failed(&self, n: Notice) -> bool {
+        let mut st = self.lock();
+        if st.carries(&n.id) {
+            return true;
+        }
+        let failed = st.claims_failed.entry(n.id.clone()).or_default();
+        *failed += 1;
+        // The pause before the next look doubles with each failure, however many messages wait.
+        let pause = self.settings.retry_pause * (1 << (*failed - 1).min(16));
+        if *failed >= CLAIM_TRIES {
+            let id = n.id.clone();
+            st.claims_failed.remove(&id);
+            st.fetching.remove(&id);
+            // A later hand-out of it is a repeat.
+            st.queue.adopt(&id);
+            st.given_up.push(n);
+            drop(st);
+            self.notice_given_up(&id);
+            return true;
+        }
+        let late = st.fetching.get(&n.id).is_some_and(|b| b.late);
+        if !late {
+            st.stage_head = Some(n.id.clone());
+        }
+        drop(st);
+        if late {
+            self.keep_late(n);
+        } else {
+            self.keep_staged(n);
+            let mut st = self.lock();
+            st.stage_pause = pause.min(self.settings.store_timeout).max(st.stage_pause);
+            st.stage_look_at = Instant::now() + st.stage_pause;
+        }
+        false
+    }
+
+    /// Issue 1515: looks at the late bundles whose pause is over, without waiting for one. A message whose bundle is here (or cannot be had)
+    /// goes back to the queue, where its place is by the order the messages were sent in, and the next claim takes it. A read that failed for a
+    /// moment is made again. After [`LATE_LOOKS`] looks the download is given up and the message goes out with that reason. A message sent
+    /// before this one that still waits in `staging` stays ahead of it.
+    fn late_step(&self) {
+        let pause = self.settings.store_timeout / 4;
+        let mut st = self.lock();
+        let st = &mut *st;
+        let first = st.staging.front().map_or(u64::MAX, |n| n.seq);
+        let now = Instant::now();
+        let mut keep = VecDeque::new();
+        for n in std::mem::take(&mut st.late) {
+            let Some(b) = st.fetching.get_mut(&n.id) else {
+                st.queue.requeue(n);
+                continue;
+            };
+            if b.look_at > now || n.seq > first {
+                keep.push_back(n);
+                continue;
+            }
+            b.looks += 1;
+            b.unclaimed += 1;
+            b.look_at = now + pause;
+            let got = b.got.borrow().clone();
+            if matches!(got, Some(Download::Here(_) | Download::Failed(_))) {
+                st.queue.requeue(n);
+            } else if b.looks >= LATE_LOOKS {
+                b.task.abort();
+                let why = format!(
+                    "the bundle had not arrived after {} s",
+                    now.saturating_duration_since(b.since).as_secs()
+                );
+                b.got = watch::channel(Some(Download::Failed(why))).1;
+                st.queue.requeue(n);
+            } else {
+                if let (Some(Download::NotYet(why)), Some(f)) = (got, self.branch_fetch.get()) {
+                    // An object that is not there is a stage at work, which a message waits for as long as the run lasts, as in `staging`: the
+                    // looks start again. A read that fails for a moment is a late bundle still.
+                    if why.ends_with(NO_KEY) || why.ends_with(NOT_LISTED) {
+                        (b.looks, b.since) = (0, now);
+                    }
+                    (b.got, b.task) = start_download(f, &n.id, &b.stage);
+                }
+                if b.unclaimed >= LATE_CLAIMS {
+                    b.unclaimed = 0;
+                    st.queue.requeue(n);
+                } else {
+                    keep.push_back(n);
+                }
+            }
+        }
+        st.late = keep;
     }
 
     /// The look at the message kept back for its stage: `true` while it is not yet time to look (no message goes out before it: the order of the
@@ -1832,7 +2316,19 @@ impl Inner {
         false
     }
 
-    /// The pause before the module looks again at a message it keeps back for its stage, while the run can still use the message: `None`
+    /// Whether nothing goes out now because the head of `staging` waits: [`Inner::staging_step`], once the late bundles were looked at (issue
+    /// 1515). A message sent before that head, whose late bundle came, goes out.
+    async fn waits_for_stage(&self) -> bool {
+        self.late_step();
+        if !self.staging_step().await {
+            return false;
+        }
+        let st = self.lock();
+        let head = st.staging.front().map_or(0, |n| n.seq);
+        st.queue.peek().is_none_or(|n| n.seq >= head)
+    }
+
+    /// The pause before the module looks again at a message it keeps back for its stage or its late bundle, while the run can still use the message: `None`
     /// when nothing is kept back, the user cancelled, the run is closing or sealed, or the allowance or the time left no longer lets a
     /// message go out (the seal then rejects it and names it).
     fn staging_hold(&self) -> Option<Duration> {
@@ -1840,13 +2336,18 @@ impl Inner {
             return None;
         }
         let st = self.lock();
-        if st.staging.is_empty() || st.sealed || st.terminal || st.closing {
+        if (st.staging.is_empty() && st.late.is_empty()) || st.sealed || st.terminal || st.closing {
             return None;
         }
+        let pause = if st.staging.is_empty() {
+            self.settings.store_timeout / 4
+        } else {
+            st.stage_pause
+        };
         let left = st.deadline.map_or(Duration::MAX, |d| {
             d.saturating_duration_since(Instant::now())
         });
-        (st.budget.verdict(left) == Verdict::Allowed).then_some(st.stage_pause)
+        (st.budget.verdict(left) == Verdict::Allowed).then_some(pause)
     }
 
     /// The next message to send, claimed: the interrupt's message first, then the queue. `until` is the run's deadline; `working` is what
@@ -1866,7 +2367,10 @@ impl Inner {
         let cap = Instant::now() + self.settings.decision_cap;
         let mut claims_until: Option<Instant> = None;
         loop {
-            if Instant::now() >= cap {
+            // Issue 1515: each late bundle takes a part of the decision, so with one of them the decision counts from its start.
+            let over = !self.lock().late.is_empty()
+                && Instant::now() >= self.branches_by() + self.settings.decision_cap / 3;
+            if over || Instant::now() >= cap {
                 self.log("the decision took too long; the rest waits for the next turn end");
                 return None;
             }
@@ -1883,7 +2387,7 @@ impl Inner {
                 continue;
             }
             // Protocol 1.90.0 (issue 1393): a message whose branch is still being staged goes first and waits for it; none goes before it.
-            if self.staging_step().await {
+            if self.waits_for_stage().await {
                 return None;
             }
             let left = until.saturating_duration_since(Instant::now());
@@ -1935,9 +2439,24 @@ impl Inner {
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    // The store cannot answer: the message stays eligible there and here, and the run is not held for it.
+                    // The store cannot answer: the message stays eligible there and here, and the run is not held for it, but for one that waits
+                    // for its branch (issue 1515, [`Inner::claim_failed`]).
                     self.failed(&format!("claim of {}", n.id), &e);
-                    self.lock().queue.requeue(n);
+                    if !self.waits_for_branch(&n.id) {
+                        self.lock().queue.requeue(n);
+                        // A message that this look took back to the queue for its branch was not asked for: it waits again, and the look counts
+                        // as a failed one, so a store that keeps failing does not hold the run open for it.
+                        let queued = self.lock().queue.ids();
+                        for id in queued.iter().filter(|id| self.waits_for_branch(id)) {
+                            let waits = self.lock().queue.take(id);
+                            if let Some(waits) = waits {
+                                self.claim_failed(waits);
+                            }
+                        }
+                    } else if self.claim_failed(n) {
+                        // It holds up no other message, or it is in `ready`.
+                        continue;
+                    }
                     return None;
                 }
             }
@@ -1950,11 +2469,12 @@ impl Inner {
     /// already handles is touched. A failed question leaves the doubt for the next try.
     ///
     /// Issue 1507: with `hands_over` (the close of a session that hands the run over) a pending message this question claimed just now goes
-    /// back at once: it was on no way to the engine, and the next session takes it.
+    /// back at once: it was on no way to the engine, and the next session takes it. So does one of an earlier claim whose answer was lost
+    /// once the driver said that its engine session is over: this module never sent it.
     async fn reconcile(&self, quick: bool, hands_over: bool) {
         let epoch = {
             let st = self.lock();
-            if !st.claim_unsure {
+            if !st.claim_unsure && !st.first_open {
                 return;
             }
             let Some(epoch) = st.epoch.clone() else {
@@ -1975,6 +2495,7 @@ impl Inner {
         let known: HashSet<String> = {
             let mut st = self.lock();
             st.claim_unsure = false;
+            st.first_open = false;
             let mut k: HashSet<String> = st.handled.clone();
             k.extend(st.ready.iter().map(|m| m.id.clone()));
             k.extend(st.voted.iter().map(|m| m.id.clone()));
@@ -1987,16 +2508,10 @@ impl Inner {
                 continue;
             }
             let id = h.message.id.clone();
-            if hands_over && !h.redelivered {
-                self.log(&format!(
-                    "message {id} waited when the session ended; its claim is given back for the next session"
-                ));
-                if let Err(e) = self
-                    .attempt(quick, "release", || self.store.release(&id))
-                    .await
-                {
-                    self.owe_or_log(Owed::Release(id.clone()), "giving a claim back", &e);
-                }
+            // Issue 1515: a message this session gave up stays pending for the next one.
+            let given_up = self.lock().given_up.iter().any(|n| n.id == id);
+            if given_up || (hands_over && (!h.redelivered || self.lock().driver_ended)) {
+                self.hand_back(&id, quick).await;
                 continue;
             }
             // The decision is taken under the lock; the call to the control plane is made after it.
@@ -2011,6 +2526,9 @@ impl Inner {
                 st.queue.adopt(&id);
                 if h.current_session && st.epoch.as_deref() == Some(epoch.as_str()) {
                     st.stats.claims += 1;
+                    // Issue 1515: it is claimed, so it waits for its branch no more; the next decision says where it waits, if it still has to.
+                    st.staging.retain(|n| n.id != id);
+                    st.late.retain(|n| n.id != id);
                     st.ready.push_back(h.message);
                     true
                 } else {
@@ -2036,8 +2554,12 @@ impl Inner {
     /// may be lost: the job of the first prompt that opens asks again (the review of issue 1493), and so does the seal. Returns the ids it
     /// took into `ready` of which no hand-out had come (the model question of the review of issue 1493: such a message's model switch may
     /// not have come either).
-    async fn adopt_first(&self, epoch: &str) -> Vec<String> {
-        let held = match self.quick("held", || self.store.held(epoch)).await {
+    /// Issue 1507: `most` is how many pending messages the question claims.
+    async fn adopt_first(&self, epoch: &str, most: u8) -> Vec<String> {
+        let held = match self
+            .quick("held", || self.store.held_up_to(epoch, most))
+            .await
+        {
             Ok(h) => h,
             Err(e) => {
                 {
@@ -2083,6 +2605,122 @@ impl Inner {
             }
         }
         unseen
+    }
+
+    /// Issue 1507: before the first prompt of a later session, claims what waits: up to one claim's messages the control plane picks (those
+    /// sent as `now` first; that claim also makes each other one that was sent as `now` name itself so in the hand-out) and every message a
+    /// hand-out named ([`Inner::claim_queued`]). A hand-out from before that claim names each as `next`, and only its claim says how it was
+    /// sent. `None`: no session. Returns what [`Inner::adopt_first`] returns.
+    async fn claim_waiting(&self) -> Option<Vec<String>> {
+        let epoch = self.sync_epoch().await?;
+        let unseen = self
+            .adopt_first(&epoch, harness_protocol::messages::MAX_CLAIM_BATCH)
+            .await;
+        self.claim_queued(&epoch).await;
+        Some(unseen)
+    }
+
+    /// Issue 1507: claims every message a hand-out named, for the first prompt of a later session. A notice leaves the queue when its claim
+    /// was answered.
+    async fn claim_queued(&self, epoch: &str) {
+        loop {
+            let Some(n) = self.lock().queue.peek().cloned() else {
+                break;
+            };
+            if self.cancelled() {
+                break;
+            }
+            match self.claim(&n, epoch).await {
+                Ok(m) => {
+                    let mut st = self.lock();
+                    st.queue.adopt(&n.id);
+                    if let Some(m) = m
+                        && !st.carries(&m.id)
+                    {
+                        st.ready.push_back(m);
+                    }
+                }
+                Err(e) => {
+                    // The job of the first prompt asks again what the control plane holds.
+                    self.lock().first_unsure = true;
+                    self.failed(&format!("claim of {}", n.id), &e);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Issue 1507: what the first prompt of a later session carries: the claimed messages in the order they were sent, each under
+    /// [`later_prompt_words`], as many as fit the size of one message ([`MAX_TEXT_BYTES`]; the first always goes). One prompt runs on one
+    /// model, so a second message that asks for a model does not fit either, and nothing overtakes a message that waits for its branch. What
+    /// is left and was sent as `now` waits in `ready` and interrupts that prompt once it is open ([`Inner::prompt_opened`]); what is left
+    /// and was sent as `next` goes back, so the user can still withdraw it, and goes out at the end of the first turn. The branches the
+    /// messages bring in are downloaded side by side ([`Inner::download_branches`]), so a slow one costs its own message only.
+    async fn carry_waiting(&self, prompt: &str, until: Instant) -> Option<String> {
+        let mut waiting: Vec<Message> = self.lock().ready.drain(..).collect();
+        waiting.sort_by_key(|m| m.seq);
+        // Issue 1510: the branches of all of them side by side, before the messages are put together in their order.
+        let ids: Vec<&str> = waiting.iter().map(|m| m.id.as_str()).collect();
+        let mut downloads = self.download_branches(&ids).await;
+        let mut carried: Vec<Message> = Vec::new();
+        let mut words: Vec<String> = Vec::new();
+        let mut left: Vec<Message> = Vec::new();
+        let mut bytes = 0usize;
+        // The place in `carried` of the message whose model the prompt runs on.
+        let mut model: Option<usize> = None;
+        for m in waiting {
+            let asks = self.lock().switching.contains(&m.id);
+            let fits = carried.is_empty()
+                || (bytes + m.text.len() <= MAX_TEXT_BYTES && !(asks && model.is_some()));
+            if !left.is_empty() || !self.lock().staging.is_empty() || !fits {
+                left.push(m);
+                continue;
+            }
+            if let Some((text, _)) = self.prepare(&m, until, &mut downloads).await {
+                bytes += m.text.len();
+                if asks {
+                    model = Some(carried.len());
+                }
+                words.push(later_prompt_words(&text));
+                carried.push(m);
+            }
+        }
+        // A message that stays behind has its branch fetched when it goes out; the bundle of a pending stage is kept for it.
+        for (id, d) in downloads {
+            if let Download::Here(dest) = d
+                && !self.lock().fetching.contains_key(&id)
+            {
+                let _ = std::fs::remove_file(dest);
+            }
+        }
+        for m in left {
+            if m.mode == Mode::Now {
+                self.lock().ready.push_back(m);
+            } else {
+                self.give_back(&m.id).await;
+                self.lock().queue.requeue(m.notice());
+            }
+        }
+        if carried.is_empty() {
+            return None;
+        }
+        let words = words.join("\n\n");
+        let ids: Vec<&str> = carried.iter().map(|m| m.id.as_str()).collect();
+        self.log(&format!(
+            "message {} waited for this session; it goes out with the first prompt",
+            ids.join(", ")
+        ));
+        let first = carried.remove(model.unwrap_or(0));
+        let mut st = self.lock();
+        for m in carried.iter().chain(std::iter::once(&first)) {
+            st.take_over(&m.id);
+        }
+        st.voted_working = false;
+        st.voted_maybe_sent = false;
+        st.voted_prompt = Some(first_prompt_with(prompt, &words));
+        st.voted = Some(first);
+        st.riders = carried;
+        Some(words)
     }
 
     /// The review of issue 1493, the model question: a message the question before the first prompt claimed while no hand-out had named
@@ -2228,7 +2866,7 @@ impl Inner {
             }
             let cap = self.interrupt_cap.load(Ordering::SeqCst);
             let why = if st.interrupts >= cap {
-                Some(format!("the {cap} interrupts of the run are spent"))
+                Some(format!("the {cap} interrupts of the session are spent"))
             } else if st.quarantined {
                 Some("the engine was replaced after a cancel it did not answer".to_string())
             } else if st.cancel_unsafe {
@@ -2700,7 +3338,7 @@ impl Inner {
             if begun {
                 self.notice_unread_in_run(&id, stopped);
             } else {
-                self.notice_unread(&id);
+                self.notice_unread(&id, http::NOT_READ_DETAIL);
                 // Review of issue 1325: the record says so too (the outcome `not-read`), posted with what the module still owes.
                 self.owe_not_read(&id);
             }
@@ -2724,8 +3362,8 @@ impl Inner {
     /// the list is emptied. A message whose run began and did not complete "may not have been read" (its record stays delivered); one the
     /// log showed unread (`Behind::known_unread`, or the log now) is named "not read" and its record is taken to never sent (the outcome
     /// `not-read`, owed and posted by the close after the acknowledgements in flight); one nothing could name "may not have been read".
-    /// Issue 1507: with `hands_over` the session ends and not the run. The next session is told the message with those delivered before it,
-    /// so its record stays delivered and it is never named "not read".
+    /// Issue 1507: with `hands_over` the session ends and not the run, and the words say so. A message the log showed unread has its record
+    /// marked not read here too, so the next session is told it as one whose delivery is not confirmed.
     fn name_unread_at_end(&self, hands_over: bool) {
         let now = self.rounds_seen();
         if self.lock().behind.is_empty() {
@@ -2760,11 +3398,16 @@ impl Inner {
         }
         for (id, how) in unread {
             match how {
-                _ if hands_over => self.notice_unread_in_run(&id, Stopped::SessionEnded),
                 Unread::NotRead => {
-                    self.notice_unread(&id);
+                    let words = if hands_over {
+                        http::NOT_READ_IN_SESSION
+                    } else {
+                        http::NOT_READ_DETAIL
+                    };
+                    self.notice_unread(&id, words);
                     self.owe_not_read(&id);
                 }
+                _ if hands_over => self.notice_unread_in_run(&id, Stopped::SessionEnded),
                 Unread::InRun => self.notice_unread_in_run(&id, Stopped::RunEnded),
                 Unread::Unknown => self.notice_unread_unknown(&id),
             }
@@ -2829,8 +3472,7 @@ impl Inner {
 
     /// One line the user sees for a message the engine took behind its round and did not read, when the message cannot go out
     /// again (`turn.progress`, kind `notify`): the control plane shows it delivered, and the user must not take that for read.
-    fn notice_unread(&self, message_id: &str) {
-        let detail = http::NOT_READ_DETAIL;
+    fn notice_unread(&self, message_id: &str, detail: &str) {
         self.log(&format!("message {message_id}: {detail}"));
         if let Some(rec) = self.wiring.get().and_then(|w| w.events.as_ref()) {
             rec.record(
@@ -2887,7 +3529,7 @@ impl Inner {
                 st.ready.drain(..).partition(|m| demoted.contains(&m.id));
             st.ready = keep;
             let mut v: Vec<Message> = give.into_iter().collect();
-            v.extend(st.voted.take());
+            v.extend(st.take_voted());
             v
         };
         for m in ready {
@@ -2910,9 +3552,16 @@ impl Inner {
     /// acknowledgements in flight reach the store; what was claimed and never sent ends failed (not sent); every outcome still owed is
     /// tried again; and admission closes with the terminal seal. Each call has one bounded attempt: the close has a budget of 12 s.
     /// Issue 1507: with `hands_over` the seal is not asked: only the service knows whether another session comes, and it closes the
-    /// run when none does. A message that was claimed and never sent then says that the session changed, not that the run ended.
+    /// run when none does. A message that was claimed and never sent is given back for the next session once the driver said that its engine
+    /// session is over; without that word it ends failed, and says that the session changed, not that the run ended.
     async fn close(&self, hands_over: bool) {
-        self.lock().closing = true;
+        {
+            let mut st = self.lock();
+            st.closing = true;
+            st.hands_over = hands_over;
+            // Issue 1515: no branch is brought in any more.
+            st.fetching.clear();
+        }
         self.note_unavailable();
         // Nothing the engine started may outlive it: the end commit and the bundle come next.
         let _ = self.reap(false, Duration::from_secs(2)).await;
@@ -2928,10 +3577,14 @@ impl Inner {
         self.acks_of_not_read_for(Duration::from_secs(2)).await;
         // A claim the module never saw is found now, so that it ends failed (not sent), not delivery-unknown.
         self.reconcile(true, hands_over).await;
-        let unsent: Vec<Message> = {
+        // Each with whether a hand-over gives it back (issue 1507): the driver's word that no prompt goes out any more is the proof that a
+        // message still here never went to the engine.
+        let unsent: Vec<(Message, bool)> = {
             let mut st = self.lock();
-            let mut v: Vec<Message> = st.ready.drain(..).collect();
-            v.extend(st.voted.take());
+            let back = hands_over && st.driver_ended;
+            let voted_back = back && !st.voted_maybe_sent;
+            let mut v: Vec<_> = st.ready.drain(..).map(|m| (m, back)).collect();
+            v.extend(st.take_voted().into_iter().map(|m| (m, voted_back)));
             v
         };
         let why = if hands_over {
@@ -2939,8 +3592,12 @@ impl Inner {
         } else {
             FailReason::NotSent
         };
-        for m in unsent {
-            self.settle_failed(&m.id, why, true).await;
+        for (m, back) in unsent {
+            if back {
+                self.hand_back(&m.id, true).await;
+            } else {
+                self.settle_failed(&m.id, why, true).await;
+            }
         }
         self.settle_owed(true).await;
         if hands_over && !self.lock().terminal && !self.cancelled() {
@@ -2988,7 +3645,8 @@ impl Inner {
             return Vec::new();
         }
         let st = self.lock();
-        let mut ids: Vec<String> = st.staging.iter().map(|n| n.id.clone()).collect();
+        let kept = st.given_up.iter().chain(&st.staging).chain(&st.late);
+        let mut ids: Vec<String> = kept.map(|n| n.id.clone()).collect();
         ids.extend(st.queue.ids());
         ids
     }
@@ -3017,6 +3675,28 @@ impl Inner {
         for id in waiting {
             self.lock().not_delivered.push((id.clone(), why));
             self.notice_sealed(id, why);
+        }
+    }
+
+    /// Issue 1515: the user notice for a message this session gave up because its claims kept failing (`turn.progress`, kind `notify`, reason
+    /// [`MESSAGE_NOT_DELIVERED`], state `pending`). When the run ends without another session, [`Inner::notice_sealed`] follows.
+    fn notice_given_up(&self, message_id: &str) {
+        let detail = format!(
+            "not delivered in this session: the message store failed {CLAIM_TRIES} times in a row; it waits for the run's next session, if one follows"
+        );
+        self.log(&format!("message {message_id}: {detail}"));
+        if let Some(rec) = self.wiring.get().and_then(|w| w.events.as_ref()) {
+            rec.record(
+                EventType::TurnProgress,
+                serde_json::json!({
+                    "turn": DIRECT_TURN,
+                    "kind": "notify",
+                    "reason": MESSAGE_NOT_DELIVERED,
+                    "detail": detail,
+                    "messageId": message_id,
+                    "state": harness_protocol::messages::MessageState::Pending.word(),
+                }),
+            );
         }
     }
 
@@ -3107,8 +3787,21 @@ It stands between two lines of backticks; what stands between them is that one m
 /// Issue 1257: the words the first prompt carries after the task for a message the user sent before the run started: [`BEFORE_START_HEAD`],
 /// then the text in a fence one backtick longer than the longest run of backticks in it (at least three), so the text cannot close it.
 pub fn first_prompt_words(text: &str) -> String {
+    fenced(BEFORE_START_HEAD, text)
+}
+
+fn fenced(head: &str, text: &str) -> String {
     let fence = "`".repeat((earlier::longest_backtick_run(text) + 1).max(3));
-    format!("{BEFORE_START_HEAD}\n{fence}text\n{text}\n{fence}")
+    format!("{head}\n{fence}text\n{text}\n{fence}")
+}
+
+/// Issue 1507: the line before the user's words in the first prompt of a later session ([`later_prompt_words`]).
+const BEFORE_SESSION_HEAD: &str = "The user sent this message to the run before this session started working, and no earlier session was \
+given it. It is the user's own words, like the task. It stands between two lines of backticks; what stands between them is that one message.";
+
+/// Issue 1507: [`first_prompt_words`] for a message that waited for a later session of the run.
+pub fn later_prompt_words(text: &str) -> String {
+    fenced(BEFORE_SESSION_HEAD, text)
 }
 
 impl DirectHook for MessagesHook {
@@ -3179,7 +3872,7 @@ impl DirectHook for MessagesHook {
             };
             self.bind(wiring);
             // Issue 1393: where a message's branch comes from and goes to.
-            let _ = self.inner.branch_fetch.set(BranchFetch {
+            let _ = self.inner.branch_fetch.set(Arc::new(BranchFetch {
                 run_id: ctx.env.run_id.clone(),
                 bucket: ctx.env.bucket.clone(),
                 region: ctx.env.region.clone(),
@@ -3189,8 +3882,8 @@ impl DirectHook for MessagesHook {
                 repo: ctx.repo.to_path_buf(),
                 owner: ctx.engine_uid,
                 upload_retry_pause: ctx.env.cfg.direct.upload_retry_pause,
-            });
-            // Issue 1257: only the run's first machine may add a message to its first prompt.
+            }));
+            // Issue 1257: the run's first machine adds one message to its first prompt; a later one adds what waits (issue 1507).
             self.inner
                 .first_turn
                 .store(ctx.env.turn == 1, Ordering::SeqCst);
@@ -3270,6 +3963,15 @@ impl DirectHook for MessagesHook {
                         st.staging.drain(..).partition(|n| n.epoch == s.session_id);
                     st.staging = keep;
                     dropped.extend(held);
+                    let (keep, held): (VecDeque<Notice>, VecDeque<Notice>) =
+                        st.late.drain(..).partition(|n| n.epoch == s.session_id);
+                    st.late = keep;
+                    for n in &held {
+                        st.fetching.remove(&n.id);
+                    }
+                    dropped.extend(held);
+                    dropped.append(&mut st.given_up);
+                    st.claims_failed.clear();
                     // A demoted interrupt message keeps its claim into the new session and goes out first there.
                     let demoted = st.demoted.clone();
                     for m in st.ready.iter_mut().filter(|m| demoted.contains(&m.id)) {
@@ -3280,7 +3982,8 @@ impl DirectHook for MessagesHook {
                     let (keep, mut stale): (VecDeque<Message>, VecDeque<Message>) =
                         st.ready.drain(..).partition(|m| m.epoch == s.session_id);
                     st.ready = keep;
-                    stale.extend(st.voted.take());
+                    stale.extend(st.take_voted());
+                    st.driver_ended = false;
                     (dropped, stale)
                 };
                 if !dropped.is_empty() {
@@ -3300,9 +4003,11 @@ impl DirectHook for MessagesHook {
                 let mut st = i.lock();
                 st.prompt_at = Some(now);
                 st.prompt_no = p.no;
-                // Issue 1493: an interrupt still set was asked for the prompt before, whose answer the client had read already, so no
-                // cancel went out and no turn end settled it (the retry ladder sends this prompt). Its message waits in `ready` and may
-                // interrupt this prompt; the user is told when it goes out without an interrupt.
+                // Issue 1493: an interrupt still set was asked for the prompt before, and no turn end of this module settled it. Either the
+                // client had read that prompt's answer already, so no cancel went out and the retry ladder sends this prompt; or the cancel
+                // went out, the engine answered it with a failure at which the ladder stopped, and this prompt carries the user's answer to
+                // the question that followed (issue 1512). Both ways the interrupt is over and counts for nothing: its message waits in
+                // `ready` and may interrupt this prompt, and the user is told when it goes out without an interrupt.
                 if let Some(id) = st.interrupting.take() {
                     st.untold.insert(id);
                 }
@@ -3317,6 +4022,12 @@ impl DirectHook for MessagesHook {
                     .voted_prompt
                     .clone()
                     .or_else(|| st.voted.as_ref().map(|m| m.text.clone()));
+                if wanted
+                    .as_deref()
+                    .is_some_and(|w| w != p.text && p.text.starts_with(w))
+                {
+                    st.voted_maybe_sent = true;
+                }
                 if st
                     .voted
                     .as_ref()
@@ -3324,6 +4035,10 @@ impl DirectHook for MessagesHook {
                     && let Some(m) = st.voted.take()
                 {
                     st.voted_prompt = None;
+                    // Issue 1507: every message the prompt carries, in the order they were sent.
+                    let mut carried = std::mem::take(&mut st.riders);
+                    carried.push(m.clone());
+                    carried.sort_by_key(|c| c.seq);
                     // The prompt carrying a claimed message went out: that is the delivery, in this turn.
                     st.sent = Some(Sent {
                         id: m.id.clone(),
@@ -3350,14 +4065,20 @@ impl DirectHook for MessagesHook {
                     // fresh session's first prompt is written at once: a record that waited for the worker, which may be in the
                     // middle of a call to the control plane, would come too late.
                     if let Some(said) = i.wiring.get().and_then(|w| w.said.as_ref()) {
-                        said.delivered_message(session, &m.id, &m.text);
+                        for c in &carried {
+                            said.delivered_message(session, &c.id, &c.text);
+                        }
                     }
                     // Issue 1155: the goal loop takes what the user said into its goal before the engine's run that answers it ends.
                     if let Some(feed) = i.heard.get() {
-                        feed.delivered(&m.text);
+                        for c in &carried {
+                            feed.delivered(&c.text);
+                        }
                     }
-                    i.lock().acking.insert(m.id.clone());
-                    i.job(Job::Submitted(m.id, p.no));
+                    for c in carried {
+                        i.lock().acking.insert(c.id.clone());
+                        i.job(Job::Submitted(c.id, p.no));
+                    }
                 } else if st
                     .behind
                     .front()
@@ -3399,6 +4120,9 @@ impl DirectHook for MessagesHook {
                     let (me, no) = (i.clone(), p.no);
                     rt.spawn(async move { me.prompt_opened(no).await });
                 }
+            }
+            Event::SessionEnded(e) if e.why == SessionEnd::RunEnded => {
+                i.lock().driver_ended = true;
             }
             Event::PromptWritten { no } => {
                 // Issue 1493: the prompt is written to the engine and open for a cancel.
@@ -3520,6 +4244,7 @@ impl DirectHook for MessagesHook {
     fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
         Box::pin(async move {
             let i = &self.inner;
+            i.decide();
             // Issue 1360: the turn of the review round (if one ran) has ended; a `now` message may interrupt again.
             {
                 let mut st = i.lock();
@@ -3581,6 +4306,7 @@ impl DirectHook for MessagesHook {
         let before_hold = std::mem::take(&mut self.inner.lock().before_hold);
         Box::pin(async move {
             let i = &self.inner;
+            i.decide();
             if !i.usable() || i.cancelled() {
                 return TurnVote::Done;
             }
@@ -3611,13 +4337,35 @@ impl DirectHook for MessagesHook {
             // the vote is `Done`, nothing is sealed, and the driver keeps the run open ([`DirectHook::seal_hold`]) until the object is there,
             // the user cancels or the run's own deadline passes (the close then rejects the message and names it).
             if i.lock().staging.front().is_some() {
-                if i.staging_step().await {
+                if i.waits_for_stage().await {
                     return TurnVote::Done;
                 }
                 if let Some(v) = i.next_message(until, false).await {
                     return v;
                 }
-                return TurnVote::Done;
+                // Issue 1515: the last one that waited can be gone now (given up, withdrawn): then the store is asked what else is pending.
+                if !i.lock().staging.is_empty() {
+                    return TurnVote::Done;
+                }
+            }
+            // Issue 1515: a message whose bundle is late is not given up either: a message sent after it goes out meanwhile, and the run is kept open.
+            if !i.lock().late.is_empty() {
+                if let Some(v) = i.next_message(until, false).await {
+                    return v;
+                }
+                if i.staging_hold().is_some() {
+                    return TurnVote::Done;
+                }
+            }
+            // Issue 1515: the last claim of a message given up in this decision may have been applied, and the store refuses a seal while a message is
+            // claimed: the claim goes back first.
+            let unsure = {
+                let st = i.lock();
+                st.claim_unsure && !st.given_up.is_empty()
+            };
+            if unsure {
+                i.reconcile(false, false).await;
+                i.settle_owed(false).await;
             }
             let mut unsendable = 0;
             for _ in 0..8 {
@@ -3638,11 +4386,8 @@ impl DirectHook for MessagesHook {
                 // Issue 1360: the review round follows this seal. A message the module knows goes out first, as at any seal; with none,
                 // admission stays open for the round (no seal is asked of the store), so a message sent while the round works is taken at
                 // the round's turn end, or by the seal after the round, which closes admission. A spent allowance or too little time seals now.
-                // Issue 1507: too little time does not while another session can follow: the round may reach the session's time limit and
-                // hand the run over, and what waits then goes to that session.
-                let can_follow = i.wiring.get().is_some_and(|w| w.session_can_follow);
-                let open = mode == SealMode::Normal || (mode == SealMode::Terminal && can_follow);
-                if before_round && open && unsendable < 2 {
+                // Issue 1507: while another session can follow, no time is too little ([`Budget::session_can_follow`]).
+                if before_round && mode == SealMode::Normal {
                     if let Some(v) = i.next_message(until, false).await {
                         return v;
                     }
@@ -3682,7 +4427,7 @@ impl DirectHook for MessagesHook {
                             return v;
                         }
                         // One of them waits for its branch: nothing is sealed, the driver keeps the run open (`seal_hold`).
-                        if i.lock().staging.front().is_some() {
+                        if i.staging_hold().is_some() {
                             return TurnVote::Done;
                         }
                         // None of them could be sent (withdrawn meanwhile, or the claims failed): ask again, a limited number of times.
@@ -3748,6 +4493,7 @@ impl DirectHook for MessagesHook {
     fn on_resume<'a>(&'a self, ask: &'a ResumeAsk<'a>) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             let i = &self.inner;
+            i.decide();
             if !i.usable() || i.cancelled() {
                 return None;
             }
@@ -3790,20 +4536,25 @@ impl DirectHook for MessagesHook {
         })
     }
 
-    /// Issue 1257: the run's first prompt is about to go out (turn 1 only). A message the user sent before the run started (to a run the
+    /// Issue 1507: in a later session of the run the first prompt carries what waits ([`Inner::claim_waiting`], [`Inner::carry_waiting`]),
+    /// and the refusals, the bound and the wait for a model switch are those of the run's first prompt.
+    ///
+    /// Issue 1257: the run's first prompt is about to go out (turn 1). A message the user sent before the run started (to a run the
     /// stage held, which the first session adopted; issue 1493: of either mode, since a `now` message written before the engine read
     /// anything has no turn to interrupt) is claimed now and goes out inside that prompt, after the task, under
     /// [`BEFORE_START_HEAD`] and in a fence its text cannot close; the acknowledgement of the prompt ([`Event::PromptSent`]) marks it
     /// delivered in turn 1. The hand-out of the events response may not have come yet, so with an empty queue the module asks for what it
     /// may claim without an id ([`MessageStore::held`]), which claims the next pending message. One message at most: the next goes out at
     /// the first turn end, as before, or, for a `now` message, by an interrupt of the first prompt ([`Inner::prompt_opened`]). It gets no
-    /// "could not interrupt" notice. Nothing is claimed in a later machine, after the user's cancel, while a vote, an interrupt or a claim
+    /// "could not interrupt" notice. Nothing is claimed after the user's cancel, while a vote, an interrupt or a claim
     /// is under way, or when the allowance or the time left says no; with nothing pending the prompt is unchanged. A
     /// message the interrupt flow left in `ready` goes first, as at a turn end.
     fn on_first_prompt<'a>(&'a self, ask: &'a FirstPromptAsk<'a>) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             let i = &self.inner;
-            if !i.first_turn.swap(false, Ordering::SeqCst) || !i.usable() || i.cancelled() {
+            let run_starts = i.first_turn.load(Ordering::SeqCst);
+            i.decide();
+            if i.first_asked.swap(true, Ordering::SeqCst) || !i.usable() || i.cancelled() {
                 return None;
             }
             {
@@ -3825,7 +4576,11 @@ impl DirectHook for MessagesHook {
             // cut off may have claimed a message: the job of the first prompt that opens asks again (issue 1493,
             // [`Inner::prompt_opened`]), so a `now` message interrupts that prompt and a `next` message goes out at its end.
             let bound = i.settings.store_timeout;
+            i.lock().first_open = !run_starts;
             let asked = tokio::time::timeout(bound, async {
+                if !run_starts {
+                    return i.claim_waiting().await;
+                }
                 let epoch = i.sync_epoch().await?;
                 let known = {
                     let st = i.lock();
@@ -3834,7 +4589,7 @@ impl DirectHook for MessagesHook {
                 if known {
                     Some(Vec::new())
                 } else {
-                    Some(i.adopt_first(&epoch).await)
+                    Some(i.adopt_first(&epoch, 1).await)
                 }
             })
             .await;
@@ -3861,6 +4616,21 @@ impl DirectHook for MessagesHook {
             // turn to interrupt, and the first prompt is its soonest delivery: it is no interrupt that could not cancel, so it gets no notice.
             // The choice is the one `next_message` makes (`ready` first, then the queue, `now` before `next`).
             let until = Instant::now() + ask.time_left;
+            if !run_starts {
+                // A hand-out that came during that wait names what the first claim had no room for.
+                if let Some(epoch) = i.sync_epoch().await
+                    && tokio::time::timeout(bound, i.claim_queued(&epoch))
+                        .await
+                        .is_err()
+                {
+                    let mut st = i.lock();
+                    st.claim_unsure = true;
+                    st.first_unsure = true;
+                }
+                let words = i.carry_waiting(ask.prompt, until).await;
+                i.lock().first_open = false;
+                return words;
+            }
             match i.next_message_told(until, false, false).await? {
                 TurnVote::Prompt(text) => {
                     let words = first_prompt_words(&text);
@@ -4016,6 +4786,552 @@ mod staging_order {
         i.keep_for_stage(&message("m1", 1));
         let order: Vec<String> = i.lock().staging.iter().map(|n| n.id.clone()).collect();
         assert_eq!(order, ["m1", "m2"], "the order the messages were sent in");
+    }
+
+    /// Message `id` waits for a late bundle that is here now (issue 1515).
+    fn late_and_here(i: &Inner, id: &str, seq: u64) {
+        let key = format!("m-{id}.bundle");
+        let here = Download::Here(PathBuf::from("no-such-folder").join(&key));
+        let now = Instant::now();
+        let bundle = Fetching {
+            stage: harness_protocol::messages::MessageFetchStage {
+                branch: "feature/x".into(),
+                key,
+                state: FetchStageState::Pending,
+                detail: None,
+            },
+            got: watch::channel(Some(here)).1,
+            task: tokio::spawn(async {}).abort_handle(),
+            since: now,
+            look_at: now,
+            looks: 1,
+            unclaimed: 1,
+            git_tries: 0,
+            late: true,
+        };
+        let mut st = i.lock();
+        st.fetching.insert(id.to_string(), bundle);
+        st.late.push_back(message(id, seq).notice());
+    }
+
+    /// The download of a stage whose object is not there.
+    fn not_there() -> Fetching {
+        let now = Instant::now();
+        Fetching {
+            stage: harness_protocol::messages::MessageFetchStage {
+                branch: "feature/x".into(),
+                key: "m-x.bundle".into(),
+                state: FetchStageState::Pending,
+                detail: None,
+            },
+            got: watch::channel(Some(Download::NotYet(NO_KEY.into()))).1,
+            task: tokio::spawn(async {}).abort_handle(),
+            since: now,
+            look_at: now,
+            looks: 0,
+            unclaimed: 0,
+            git_tries: 0,
+            late: false,
+        }
+    }
+
+    /// Issue 1515: a late message whose bundle came does not go out before a message that was sent earlier and still waits for its stage.
+    #[tokio::test]
+    async fn i1515_a_late_message_does_not_pass_an_earlier_one_that_is_being_staged() {
+        let hook = MessagesHook::new(store::MemoryStore::new(), Settings::for_tests());
+        let i = &hook.inner;
+        i.keep_for_stage(&message("m1", 1));
+        late_and_here(i, "m2", 2);
+        i.lock().stage_look_at = Instant::now() + Duration::from_secs(60);
+        assert!(i.waits_for_stage().await, "nothing goes out");
+        assert!(i.lock().queue.is_empty(), "the later message waits");
+        // The look at the earlier one: it is the next to be claimed.
+        i.lock().stage_look_at = Instant::now();
+        assert!(!i.waits_for_stage().await);
+        let next = i.lock().queue.take_next().map(|n| n.id);
+        assert_eq!(next.as_deref(), Some("m1"));
+    }
+
+    /// Issue 1515: a late message that was sent before the one in `staging` goes out as soon as its bundle came.
+    #[tokio::test]
+    async fn i1515_an_earlier_late_message_does_not_wait_for_a_later_one_that_is_being_staged() {
+        let hook = MessagesHook::new(store::MemoryStore::new(), Settings::for_tests());
+        let i = &hook.inner;
+        i.keep_for_stage(&message("m2", 2));
+        i.lock().stage_look_at = Instant::now() + Duration::from_secs(60);
+        late_and_here(i, "m1", 1);
+        assert!(!i.waits_for_stage().await, "the earlier message goes out");
+        let next = i.lock().queue.take_next().map(|n| n.id);
+        assert_eq!(next.as_deref(), Some("m1"));
+        assert_eq!(i.lock().staging.len(), 1, "the later one waits on");
+    }
+
+    /// Issue 1515: a message whose branch is being staged and of which no download began (an interrupt gave its claim back) keeps the run open and
+    /// its place too when its next claim fails.
+    #[tokio::test]
+    async fn i1515_a_failed_claim_before_the_first_download_keeps_the_place() {
+        let store = store::MemoryStore::new();
+        let hook = MessagesHook::new(store.clone(), Settings::for_tests());
+        let (_cancel, rx) = watch::channel(false);
+        let log = crate::logging::MemoryLog::new();
+        hook.bind(Wiring::new(DriverCtl::new(), rx, log));
+        let i = &hook.inner;
+        i.lock().epoch = Some("s1".into());
+        i.sync_epoch().await;
+        for (id, seq) in [("m1", 1), ("m2", 2)] {
+            store.accept(message(id, seq)).unwrap();
+            i.lock().queue.requeue(message(id, seq).notice());
+        }
+        store.stage_pending(
+            "m1",
+            harness_protocol::messages::MessageFetchStage {
+                branch: "feature/x".into(),
+                key: "m-m1.bundle".into(),
+                state: FetchStageState::Pending,
+                detail: None,
+            },
+        );
+        store.fail(Op::Claim, 3);
+        let until = Instant::now() + Duration::from_secs(3600);
+        assert!(i.next_message(until, false).await.is_none());
+        assert!(i.staging_hold().is_some(), "the run is kept open");
+        i.lock().stage_look_at = Instant::now() + Duration::from_secs(60);
+        assert!(i.next_message(until, false).await.is_none());
+        assert_eq!(store.state("m2"), Some(State::Pending), "m2 waits");
+        assert_eq!(i.waiting_unclaimed(), ["m1", "m2"]);
+    }
+
+    /// A module bound to a run in session `s1`, over `store`; each call is made once.
+    async fn in_session(store: &Arc<store::MemoryStore>) -> Arc<MessagesHook> {
+        let mut settings = Settings::for_tests();
+        settings.retries = 1;
+        settings.min_left = Duration::ZERO;
+        let hook = MessagesHook::new(store.clone(), settings);
+        let log = crate::logging::MemoryLog::new();
+        hook.bind(Wiring::new(DriverCtl::new(), watch::channel(false).1, log));
+        hook.inner.lock().epoch = Some("s1".into());
+        hook.inner.sync_epoch().await;
+        hook
+    }
+
+    /// The vote of the module at the seal of a run whose engine reported done, with an hour left.
+    async fn sealed(hook: &Arc<MessagesHook>) -> TurnVote {
+        use crate::direct::classify::{PromptDone, RawEnd, classify};
+        let raw = RawEnd {
+            watched: Watched::Done(Ok(PromptDone {
+                stop_reason: "end_turn".into(),
+                usage: None,
+            })),
+            cancel_sent: false,
+            message: "Done.".into(),
+            setup_error: None,
+        };
+        let classified = classify(&raw);
+        let end = TurnEnd {
+            n: 1,
+            session_id: Some("s1"),
+            session: 1,
+            raw: &raw,
+            classified: &classified,
+            files_changed: Some(1),
+            interrupted: false,
+            engine_working: false,
+            time_left: Duration::from_secs(3600),
+            tool_calls: 0,
+        };
+        hook.on_seal(&end).await
+    }
+
+    /// Issue 1515: the claim of another message (sent as `now`) fails at the look at a message that waits for its branch, and so does the seal: the
+    /// run is still kept open for the one that waits, which keeps its place.
+    #[tokio::test]
+    async fn i1515_a_failed_claim_of_another_message_keeps_the_staged_one_waiting() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        store.accept(message("m1", 1)).unwrap();
+        i.keep_for_stage(&message("m1", 1));
+        i.lock().fetching.insert("m1".into(), not_there());
+        i.lock().stage_look_at = Instant::now();
+        let now = Message {
+            mode: Mode::Now,
+            ..message("m2", 2)
+        };
+        store.accept(now.clone()).unwrap();
+        i.lock().queue.requeue(now.notice());
+        store.fail(Op::Claim, 1);
+        store.fail(Op::Seal, 1);
+        assert_eq!(sealed(&hook).await, TurnVote::Done);
+        assert!(hook.seal_hold().is_some(), "the run is kept open");
+        assert_eq!(i.waiting_unclaimed(), ["m1", "m2"]);
+    }
+
+    /// Issue 1515: the store fails every claim, and another message (sent as `now`, or before it) is claimed first at each look at one that waits for its
+    /// branch. The looks of the one that waits are counted all the same, so the run is not held open until its deadline.
+    #[tokio::test]
+    async fn i1515_the_claims_of_another_message_that_keep_failing_do_not_hold_the_run() {
+        for (mode, seq) in [(Mode::Now, 2), (Mode::Next, 0)] {
+            let store = store::MemoryStore::new();
+            let hook = in_session(&store).await;
+            let i = &hook.inner;
+            store.accept(message("m1", 1)).unwrap();
+            i.keep_for_stage(&message("m1", 1));
+            i.lock().fetching.insert("m1".into(), not_there());
+            let other = Message {
+                mode,
+                ..message("m2", seq)
+            };
+            store.accept(other.clone()).unwrap();
+            i.lock().queue.requeue(other.notice());
+            store.fail(Op::Claim, 100_000);
+            let until = Instant::now() + Duration::from_secs(3600);
+            let mut looks = 0;
+            while i.staging_hold().is_some() {
+                looks += 1;
+                assert!(looks <= CLAIM_TRIES, "{mode:?}: the run is held open");
+                i.lock().stage_look_at = Instant::now();
+                assert!(i.next_message(until, false).await.is_none());
+            }
+            assert_eq!(looks, CLAIM_TRIES);
+            assert_eq!(i.waiting_unclaimed(), ["m1", "m2"]);
+        }
+    }
+
+    /// Issue 1515: the same look at a late message, whose bundle is here: the claim of the other message and the seal fail once, and the late one still
+    /// keeps the run open.
+    #[tokio::test]
+    async fn i1515_a_failed_claim_of_another_message_keeps_a_late_one_waiting() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        store.accept(message("m1", 1)).unwrap();
+        late_and_here(i, "m1", 1);
+        let now = Message {
+            mode: Mode::Now,
+            ..message("m2", 2)
+        };
+        store.accept(now.clone()).unwrap();
+        i.lock().queue.requeue(now.notice());
+        store.fail(Op::Claim, 1);
+        store.fail(Op::Seal, 1);
+        assert_eq!(sealed(&hook).await, TurnVote::Done);
+        assert!(hook.seal_hold().is_some(), "the run is kept open");
+        assert_eq!(i.waiting_unclaimed(), ["m1", "m2"]);
+    }
+
+    /// Issue 1515: a claim of a message that waits for its branch, staged or late, was applied and its answer lost. Once it is taken over it waits in no
+    /// list, and when it turns out to be late it waits in one only, so it holds nobody up.
+    #[tokio::test]
+    async fn i1515_a_message_taken_over_waits_in_one_list_only() {
+        for late in [false, true] {
+            let store = store::MemoryStore::new();
+            let hook = in_session(&store).await;
+            let i = &hook.inner;
+            store.accept(message("m1", 1)).unwrap();
+            if late {
+                late_and_here(i, "m1", 1);
+            } else {
+                i.keep_for_stage(&message("m1", 1));
+                i.lock().fetching.insert("m1".into(), not_there());
+                i.lock().stage_look_at = Instant::now();
+            }
+            store.lose_response(Op::Claim, 1);
+            let until = Instant::now() + Duration::from_secs(3600);
+            assert!(i.next_message(until, false).await.is_none());
+            assert_eq!(i.waiting_unclaimed(), ["m1"], "TRIGGER PRESENT");
+            i.reconcile(false, false).await;
+            assert!(i.waiting_unclaimed().is_empty(), "late {late}");
+            // What `prepare` does with a claimed message whose bundle is late.
+            let m = i.lock().ready.pop_front().unwrap();
+            i.give_back(&m.id).await;
+            i.keep_late(m.notice());
+            assert_eq!(i.waiting_unclaimed(), ["m1"], "it waits once");
+        }
+    }
+
+    /// Issue 1515: two messages wait for their branches, a third one is claimed first and the store fails. The pause between two looks grows for them
+    /// as it does for one, so the tries are not used up in seconds.
+    #[tokio::test]
+    async fn i1515_the_pause_of_two_staged_messages_grows_while_the_store_fails() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        for (id, seq) in [("m1", 1), ("m2", 2)] {
+            store.accept(message(id, seq)).unwrap();
+            i.keep_for_stage(&message(id, seq));
+            i.lock().fetching.insert(id.into(), not_there());
+        }
+        let now = Message {
+            mode: Mode::Now,
+            ..message("m3", 3)
+        };
+        store.accept(now.clone()).unwrap();
+        i.lock().queue.requeue(now.notice());
+        store.fail(Op::Claim, 100_000);
+        for _ in 0..CLAIM_TRIES - 1 {
+            i.lock().stage_look_at = Instant::now();
+            assert_eq!(sealed(&hook).await, TurnVote::Done);
+        }
+        assert_eq!(hook.seal_hold(), Some(i.settings.store_timeout));
+        let next = i.lock().stage_look_at;
+        assert!(next > Instant::now() + i.settings.store_timeout / 2);
+        assert_eq!(i.waiting_unclaimed(), ["m1", "m2", "m3"]);
+    }
+
+    /// Issue 1515: the pause of a message whose object is not there has grown; one failed claim does not make the looks frequent again.
+    #[tokio::test]
+    async fn i1515_a_failed_claim_does_not_shorten_a_pause_that_has_grown() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        store.accept(message("m1", 1)).unwrap();
+        i.keep_for_stage(&message("m1", 1));
+        i.lock().fetching.insert("m1".into(), not_there());
+        i.lock().stage_pause = i.settings.store_timeout;
+        i.lock().stage_look_at = Instant::now();
+        store.fail(Op::Claim, 1);
+        let until = Instant::now() + Duration::from_secs(3600);
+        assert!(i.next_message(until, false).await.is_none());
+        assert_eq!(hook.seal_hold(), Some(i.settings.store_timeout));
+    }
+
+    /// Issue 1515: while the claim of a staged message is out, another path takes the message over, and then that claim fails: the message goes out and
+    /// is not put back to wait.
+    #[tokio::test]
+    async fn i1515_a_failed_claim_puts_no_message_back_that_another_path_took() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        store.accept(message("m1", 1)).unwrap();
+        i.keep_for_stage(&message("m1", 1));
+        i.lock().fetching.insert("m1".into(), not_there());
+        i.lock().stage_look_at = Instant::now();
+        store.delay(Op::Claim, Duration::from_millis(200));
+        store.fail(Op::Claim, 1);
+        let until = Instant::now() + Duration::from_secs(3600);
+        let taken = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            i.lock().ready.push_back(message("m1", 1));
+        };
+        let (vote, ()) = tokio::join!(i.next_message(until, false), taken);
+        assert!(i.waiting_unclaimed().is_empty(), "it waits for nothing");
+        assert_eq!(vote, Some(TurnVote::Prompt("text".into())));
+    }
+
+    /// Issue 1515: the last try of a message was applied and its answer lost. The seal of that decision gives the claim back before it asks the store,
+    /// which refuses a seal while a message is claimed: the message behind it goes out.
+    #[tokio::test]
+    async fn i1515_a_message_given_up_with_its_claim_applied_does_not_end_the_run() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        store.accept(message("m1", 1)).unwrap();
+        i.keep_for_stage(&message("m1", 1));
+        i.lock().fetching.insert("m1".into(), not_there());
+        i.lock().stage_look_at = Instant::now();
+        i.lock().claims_failed.insert("m1".into(), CLAIM_TRIES - 1);
+        store.accept(message("m2", 2)).unwrap();
+        store.lose_response(Op::Claim, 1);
+        assert_eq!(sealed(&hook).await, TurnVote::Prompt("text".into()));
+        assert_eq!(i.lock().given_up.len(), 1, "TRIGGER PRESENT");
+        assert_eq!(store.state("m1"), Some(State::Pending));
+        assert_eq!(store.state("m2"), Some(State::Dispatching));
+    }
+
+    /// Issue 1515: the seal that gives a message up still asks the store what is pending: a message that no hand-out had named yet goes out.
+    #[tokio::test]
+    async fn i1515_the_seal_that_gives_a_message_up_sends_the_one_behind_it() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        store.accept(message("m1", 1)).unwrap();
+        i.keep_for_stage(&message("m1", 1));
+        i.lock().fetching.insert("m1".into(), not_there());
+        store.accept(message("m2", 2)).unwrap();
+        // Each claim of m1, and between two of them the question what this worker holds.
+        store.fail(Op::Claim, 2 * CLAIM_TRIES - 1);
+        let mut vote = TurnVote::Done;
+        for _ in 0..CLAIM_TRIES {
+            assert!(hook.seal_hold().is_some(), "the run is kept open");
+            i.lock().stage_look_at = Instant::now();
+            vote = sealed(&hook).await;
+        }
+        assert_eq!(i.lock().given_up.len(), 1, "TRIGGER PRESENT");
+        assert_eq!(vote, TurnVote::Prompt("text".into()));
+        assert_eq!(store.state("m2"), Some(State::Dispatching));
+        assert_eq!(store.state("m1"), Some(State::Pending));
+    }
+
+    /// Issue 1515: the looks at a late bundle are over and its text is to go out with the reason, and the claims fail: that is bounded as well, and the
+    /// person is told. Failures count in a row: a claim that is answered starts the count again.
+    #[tokio::test]
+    async fn i1515_a_late_message_whose_looks_are_over_is_bounded_too() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        store.accept(message("m1", 1)).unwrap();
+        late_and_here(i, "m1", 1);
+        i.lock().claims_failed.insert("m1".into(), CLAIM_TRIES - 1);
+        i.claim(&message("m1", 1).notice(), "s1").await.unwrap();
+        i.give_back("m1").await;
+        {
+            let mut st = i.lock();
+            let b = st.fetching.get_mut("m1").unwrap();
+            b.looks = LATE_LOOKS;
+            b.got = watch::channel(Some(Download::Failed("too late".into()))).1;
+        }
+        store.fail(Op::Claim, 100_000);
+        let until = Instant::now() + Duration::from_secs(3600);
+        let mut looks = 0;
+        while i.staging_hold().is_some() {
+            looks += 1;
+            assert!(looks <= CLAIM_TRIES, "the run is held open");
+            if let Some(b) = i.lock().fetching.get_mut("m1") {
+                b.look_at = Instant::now();
+            }
+            assert!(i.next_message(until, false).await.is_none());
+        }
+        assert_eq!(looks, CLAIM_TRIES);
+        assert_eq!(i.lock().given_up.len(), 1);
+    }
+
+    /// Issue 1515: a late message whose claim fails holds nobody up, and the message behind one that is given up goes out in the same decision.
+    #[tokio::test]
+    async fn i1515_a_failing_claim_of_a_late_message_holds_nobody_up() {
+        for tries in [1, CLAIM_TRIES] {
+            let store = store::MemoryStore::new();
+            let hook = in_session(&store).await;
+            let i = &hook.inner;
+            for (id, seq) in [("m1", 1), ("m2", 2)] {
+                store.accept(message(id, seq)).unwrap();
+            }
+            late_and_here(i, "m1", 1);
+            i.lock().claims_failed.insert("m1".into(), tries - 1);
+            i.lock().queue.requeue(message("m2", 2).notice());
+            store.fail(Op::Claim, 1);
+            let until = Instant::now() + Duration::from_secs(3600);
+            let mut vote = i.next_message(until, false).await;
+            if tries == 1 {
+                assert!(vote.is_none() && i.lock().late.len() == 1);
+                vote = i.next_message(until, false).await;
+            }
+            assert_eq!(vote, Some(TurnVote::Prompt("text".into())), "{tries}");
+            assert_eq!(store.state("m2"), Some(State::Dispatching));
+        }
+    }
+
+    /// Issue 1515: a `now` message whose branch is being staged is claimed before an earlier one that waits too, and that claim fails: the earlier
+    /// one stays first.
+    #[tokio::test]
+    async fn i1515_a_failed_claim_does_not_put_a_message_before_an_earlier_one() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        store.accept(message("m1", 1)).unwrap();
+        i.keep_for_stage(&message("m1", 1));
+        let now = Message {
+            mode: Mode::Now,
+            ..message("m2", 2)
+        };
+        store.accept(now.clone()).unwrap();
+        i.lock().queue.requeue(now.notice());
+        for id in ["m1", "m2"] {
+            i.lock().fetching.insert(id.into(), not_there());
+        }
+        i.lock().stage_look_at = Instant::now();
+        store.fail(Op::Claim, 1);
+        let until = Instant::now() + Duration::from_secs(3600);
+        assert!(i.next_message(until, false).await.is_none());
+        // The earlier one is claimed next; its object is still not there, so it is kept back again.
+        let next = i.lock().queue.take_next().map(|n| n.id);
+        assert_eq!(next.as_deref(), Some("m1"));
+        i.keep_for_stage(&message("m1", 1));
+        let order: Vec<String> = i.lock().staging.iter().map(|n| n.id.clone()).collect();
+        assert_eq!(order, ["m1", "m2"]);
+    }
+
+    /// Issue 1515: a failed claim was applied. The message is taken over once and leaves the messages that wait for a branch; a change of the session
+    /// forgets what this one counted and gave up.
+    #[tokio::test]
+    async fn i1515_a_claim_whose_answer_was_lost_is_sent_once_and_a_new_session_counts_anew() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        store.accept(message("m1", 1)).unwrap();
+        i.keep_for_stage(&message("m1", 1));
+        i.lock().fetching.insert("m1".into(), not_there());
+        i.lock().stage_look_at = Instant::now();
+        store.lose_response(Op::Claim, 1);
+        let until = Instant::now() + Duration::from_secs(3600);
+        assert!(i.next_message(until, false).await.is_none());
+        i.reconcile(false, false).await;
+        let vote = i.next_message(until, false).await;
+        assert_eq!(vote, Some(TurnVote::Prompt("text".into())));
+        assert!(i.lock().staging.is_empty() && i.staging_hold().is_none());
+        i.lock().given_up.push(message("m2", 2).notice());
+        i.lock().claims_failed.insert("m3".into(), 1);
+        hook.on_event(&Event::SessionStarted(
+            crate::direct::hooks::SessionStarted {
+                session_id: "s2",
+                number: 2,
+                response: &serde_json::json!({}),
+                cwd: "/w",
+                trigger: None,
+            },
+        ));
+        let st = i.lock();
+        assert!(st.given_up.is_empty() && st.claims_failed.is_empty());
+    }
+
+    /// Issue 1515: every claim of a message that waits for its stage fails, or is applied and its answer is lost. After a bounded number of
+    /// tries the run is not held open for it, this session does not send it, and it is pending for the next session.
+    #[tokio::test]
+    async fn i1515_a_message_whose_claims_keep_failing_is_given_back_for_the_next_session() {
+        for lost in [false, true] {
+            let store = store::MemoryStore::new();
+            let hook = MessagesHook::new(store.clone(), Settings::for_tests());
+            let (_cancel, rx) = watch::channel(false);
+            let log = crate::logging::MemoryLog::new();
+            hook.bind(Wiring::new(DriverCtl::new(), rx, log));
+            let i = &hook.inner;
+            i.lock().epoch = Some("s1".into());
+            i.sync_epoch().await;
+            store.accept(message("m1", 1)).unwrap();
+            late_and_here(i, "m1", 1);
+            {
+                // Its object is not there, and it is no late one.
+                let mut st = i.lock();
+                st.late.clear();
+                let b = st.fetching.get_mut("m1").unwrap();
+                b.late = false;
+                b.got = watch::channel(Some(Download::NotYet(NO_KEY.into()))).1;
+            }
+            i.keep_for_stage(&message("m1", 1));
+            if lost {
+                store.lose_response(Op::Claim, 100_000);
+            } else {
+                store.fail(Op::Claim, 100_000);
+            }
+            let until = Instant::now() + Duration::from_secs(3600);
+            let mut looks = 0;
+            while i.staging_hold().is_some() {
+                looks += 1;
+                assert!(looks < 200, "the run is held open");
+                i.lock().stage_look_at = Instant::now();
+                assert!(i.next_message(until, false).await.is_none());
+            }
+            assert!(looks > 5, "it gave up after {looks} tries");
+            store.lose_response(Op::Claim, 0);
+            store.fail(Op::Claim, 0);
+            // What the seal asks, then the end of a session that hands the run over.
+            i.reconcile(false, false).await;
+            assert!(i.next_message(until, false).await.is_none());
+            assert_eq!(store.state("m1"), Some(State::Pending), "lost {lost}");
+            assert_eq!(i.waiting_unclaimed(), ["m1"]);
+            i.lock().driver_ended = true;
+            i.close(true).await;
+            assert_eq!(store.state("m1"), Some(State::Pending), "lost {lost}");
+        }
     }
 }
 

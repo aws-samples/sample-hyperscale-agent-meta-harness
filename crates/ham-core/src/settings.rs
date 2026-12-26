@@ -1717,7 +1717,7 @@ pub static ROWS: [Row; 86] = [
                 unit: "interrupts",
             },
             "Interrupts",
-            "How many immediate (/now) messages one run may make. Each cuts the turn that is running and ends the tool processes it started, so the count guards against an interrupt storm. After the last one, a /now message waits for the turn to end and goes out next. 0 allows none.",
+            "How many immediate (/now) messages each session of a run may make; a session that follows another counts from 0. Each cuts the turn that is running and ends the tool processes it started, so the count guards against an interrupt storm. After the last one, a /now message waits for the turn to end and goes out next. 0 allows none.",
         )
     },
     Row {

@@ -14,7 +14,12 @@ use harness_protocol::direct::{
     DIRECT_AGENT_ID, InstructAction, MAX_INPUT_TEXT_BYTES, NeedsInputEvidence, NeedsInputModel,
     NeedsInputPayload, PROGRESS_NEEDS_INPUT, fold_input,
 };
+use harness_protocol::direct_input::{
+    AnswerState, CLOSED_SESSION_ENDED, CLOSED_SESSION_LOST, ClosedRequest, FoldAnswer, THEN_END,
+    THEN_RESTART,
+};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
+use harness_protocol::goal::GoalStatus;
 use std::collections::HashMap;
 
 /// Lines and columns of Cline's last words on the card. 64 columns plus the label "Last words: " fill the 76 columns of the card.
@@ -167,8 +172,23 @@ const REASONS: [(&str, ReasonWords); 14] = [
 /// of the run's events (`RunView::lost_in_a_row`), changes nothing in the sentence; callers still pass it. `cancelled` is whether
 /// the user's cancel is recorded for the run (`RunView::cancel`): the service starts no further session then, so nobody asks again.
 pub fn asked_by_ending_session(_lost_in_a_row: u32, cancelled: bool) -> String {
+    of_ending_session("The open question", cancelled)
+}
+
+/// [`asked_by_ending_session`] for the last question of `input`: also for one that has an answer and is not closed (issue 1375), because an
+/// answer the session has not used is lost with it. `None` when no question is open or answered.
+pub fn question_of_ending_session(input: &InputView, cancelled: bool) -> Option<String> {
+    if input.waiting().is_some() {
+        Some(asked_by_ending_session(0, cancelled))
+    } else {
+        input.answered()?;
+        Some(of_ending_session("The question you answered", cancelled))
+    }
+}
+
+fn of_ending_session(question: &str, cancelled: bool) -> String {
     let head =
-        "The open question was asked by that session: once it has ended, no answer reaches it.";
+        format!("{question} was asked by that session: once it has ended, no answer reaches it.");
     if cancelled {
         format!("{head} You stopped the run, so no new session starts and nobody asks again.")
     } else {
@@ -221,18 +241,31 @@ pub struct InputOutcome {
     pub request_id: String,
     pub n: u32,
     pub reason: String,
-    /// `answered:<action>`, `expired`, `cancelled`, `deadline`, `finish`, `superseded`, `recovered` or `ended`.
+    /// `answered:<action>`, `expired`, `cancelled`, `deadline`, `finish`, `superseded`, `recovered`, `ended`, `session-lost` or `session-ended`.
     pub how: String,
     pub ts: String,
-    /// [`outcome_phrase`] of `how`.
+    /// Issue 1375, for `session-lost` and `session-ended` while the run goes on: `restart` when a new session can ask again, `end` when none does.
+    /// `None` once the run is over, and for a question that a later session followed while the run delivers.
+    pub then: Option<String>,
+    /// What every reader says of the question (issue 1375): [`closed_phrase`] for a closed one, [`phrase_of`] for one that is not.
     pub phrase: String,
+    /// Issue 1375: the answer the question had and where it is ([`fold_input`] decides it); `None` for a question without one and for a log
+    /// of a service and a worker that say nothing about it.
+    pub answer: Option<FoldAnswer>,
+    /// Issue 1375: the question closed without its answer being used, by a log that says so; `phrase` tells it.
+    pub unused_answer: bool,
+    /// Issue 1375: false for the question that has an answer and is not closed yet, the last entry then.
+    pub closed: bool,
+    /// The routes the answered question that is not closed offered, so the same model switch sent again names the same route; empty for a
+    /// closed one.
+    pub models: Vec<NeedsInputModel>,
 }
 
 /// The question the run waits on and the last few that ended.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InputView {
     pub open: Option<InputRequest>,
-    /// Oldest first, at most the last 8.
+    /// Oldest first, at most the last 8 closed ones, and after them the answered one that is not closed (issue 1375).
     pub history: Vec<InputOutcome>,
 }
 
@@ -244,6 +277,21 @@ impl InputView {
 
     pub fn is_empty(&self) -> bool {
         self.open.is_none() && self.history.is_empty()
+    }
+
+    /// Issue 1375: the question that has an answer and is not closed yet.
+    pub fn answered(&self) -> Option<&InputOutcome> {
+        self.history.last().filter(|h| !h.closed)
+    }
+
+    /// Issue 1375: what the run's line and screen say of the last answer while it matters: where it is until the question closes, and how the
+    /// question closed when it did so without using the answer.
+    pub fn answer_note(&self) -> Option<&str> {
+        if self.open.is_some() {
+            return None;
+        }
+        let last = self.history.last()?;
+        (!last.closed || last.unused_answer).then_some(last.phrase.as_str())
     }
 }
 
@@ -362,18 +410,58 @@ pub fn build_for<'a>(
         r.n = number(&o.request_id, r.n);
         r
     });
-    let history = fold
+    let clean = |a: &FoldAnswer| FoldAnswer {
+        action: sanitize_line(&a.action),
+        at: sanitize_line(&a.at),
+        state: a.state,
+        ignored: a.ignored.as_deref().map(sanitize_line),
+    };
+    let mut history: Vec<InputOutcome> = fold
         .closed
         .iter()
-        .map(|c| InputOutcome {
-            request_id: sanitize_line(&c.request_id),
-            n: number(&c.request_id, c.n),
-            reason: sanitize_line(&c.reason),
-            how: sanitize_line(&c.how),
-            ts: sanitize_line(&c.ts),
-            phrase: outcome_phrase(&sanitize_line(&c.how)),
+        .map(|c| {
+            let how = sanitize_line(&c.how);
+            let answer = c.answer.as_ref().map(clean);
+            let phrase = closed_phrase(&ClosedRequest {
+                how: how.clone(),
+                answer: answer.clone(),
+                ..c.clone()
+            });
+            InputOutcome {
+                request_id: sanitize_line(&c.request_id),
+                n: number(&c.request_id, c.n),
+                reason: sanitize_line(&c.reason),
+                how,
+                ts: sanitize_line(&c.ts),
+                then: c.then.clone(),
+                phrase,
+                unused_answer: !c.used_its_answer()
+                    && answer.as_ref().is_some_and(|a| {
+                        a.state != AnswerState::Answered || c.how == CLOSED_SESSION_LOST
+                    }),
+                answer,
+                closed: true,
+                models: Vec::new(),
+            }
         })
         .collect();
+    // Issue 1375: an answer is in the history from the moment the service accepted it.
+    history.extend(fold.answered.as_ref().map(|q| {
+        let a = clean(&q.answer);
+        InputOutcome {
+            request_id: sanitize_line(&q.request_id),
+            n: number(&q.request_id, q.payload.n),
+            reason: sanitize_line(&q.payload.reason),
+            how: format!("answered:{}", a.action),
+            ts: a.at.clone(),
+            then: None,
+            phrase: phrase_of(&a),
+            answer: Some(a),
+            unused_answer: false,
+            closed: false,
+            models: q.payload.models.clone(),
+        }
+    }));
     let restarted = fold.last_session.as_ref().map(|s| RestartNote {
         session: s.session,
         trigger: sanitize_line(&s.trigger),
@@ -625,12 +713,167 @@ pub fn outcome_phrase(how: &str) -> String {
         "superseded" => "replaced by a newer question",
         "recovered" => "closed when a model route answered again",
         "ended" => "closed when the run ended",
+        CLOSED_SESSION_ENDED => "closed when its session ended",
         "session-lost" => {
             "closed when its session was lost; a new session asks again when it needs your answer"
         }
         other => return format!("closed ({other})"),
     }
     .to_string()
+}
+
+/// Issue 1375: what every surface says of an accepted answer no session has taken yet, and of one no session took by the end of the run.
+pub const WAITING_FOR_SESSION: &str = "waiting for the session to take it";
+pub const REACHED_NO_SESSION: &str = "your answer reached no session";
+
+/// Issue 1375: where an answer is, in words that read after "Its last question was": how it was answered and what [`AnswerState`] says. An
+/// answer whose worker does not report the taking has the words it always had.
+pub fn answer_phrase(action: &str, state: AnswerState, ignored: Option<&str>) -> String {
+    let answered = outcome_phrase(&format!("answered:{action}"));
+    let place = match state {
+        AnswerState::Waiting => format!(", {WAITING_FOR_SESSION}"),
+        AnswerState::Taken => "; the session took it".to_string(),
+        AnswerState::Answered => String::new(),
+        AnswerState::NotTaken => format!("; {REACHED_NO_SESSION}"),
+    };
+    match ignored {
+        Some(why) if state == AnswerState::Taken => format!(
+            "{answered}{place} and did not use it: {}",
+            ignored_phrase(why)
+        ),
+        Some(why) => format!(
+            "{answered}; the session did not use it: {}",
+            ignored_phrase(why)
+        ),
+        None => format!("{answered}{place}"),
+    }
+}
+
+/// Issue 1375: the words of a closed question, from how it closed, what follows a lost session and the answer it had: the one function every
+/// reader's words come from ([`InputOutcome::phrase`]), so no reader says that an answer waits, or was taken, when nothing can use it.
+pub fn closed_phrase(c: &ClosedRequest) -> String {
+    if c.how == CLOSED_SESSION_LOST {
+        let (mut words, again) = match &c.answer {
+            Some(a) => (
+                format!(
+                    "{}; its session was lost before it used your answer",
+                    outcome_phrase(&format!("answered:{}", a.action))
+                ),
+                "; a new session asks again when it needs one",
+            ),
+            None => (
+                "closed when its session was lost".to_string(),
+                "; a new session asks again when it needs your answer",
+            ),
+        };
+        let not_taken = |a: &FoldAnswer| a.state == AnswerState::NotTaken;
+        match c.then.as_deref() {
+            Some(THEN_RESTART) => words.push_str(again),
+            Some(THEN_END) => words.push_str("; the run ends"),
+            // The run is over, or it delivers what a later session left.
+            _ if c.answer.as_ref().is_some_and(not_taken) => {
+                words.push_str(&format!("; {REACHED_NO_SESSION}"));
+            }
+            _ => {}
+        }
+        return words;
+    }
+    if c.how == CLOSED_SESSION_ENDED {
+        return ended_phrase(c);
+    }
+    let phrase = outcome_phrase(&c.how);
+    let Some(a) = c.answer.as_ref().filter(|_| !c.used_its_answer()) else {
+        return phrase;
+    };
+    match (a.state, a.ignored.as_deref()) {
+        (AnswerState::Answered, _) => phrase,
+        (_, Some(why)) => format!(
+            "{phrase}; your answer was not used: {}",
+            ignored_phrase(why)
+        ),
+        (AnswerState::NotTaken, None) if c.how == "ended" => {
+            format!("{phrase}; {REACHED_NO_SESSION}")
+        }
+        // The end of the run closed the question: that the session took the answer is all the log says.
+        (AnswerState::Taken, None) if c.how == "ended" => {
+            format!("{phrase}; the session took your answer")
+        }
+        _ => format!("{phrase}; your answer was not used"),
+    }
+}
+
+/// Issue 1375: the words of a question whose session ended and wrote no close of it: what became of the answer, then what follows.
+fn ended_phrase(c: &ClosedRequest) -> String {
+    let mut words = outcome_phrase(&c.how);
+    let ignored = c.answer.as_ref().and_then(|a| a.ignored.as_deref());
+    match (c.answer.as_ref().map(|a| a.state), ignored) {
+        (Some(_), Some(why)) => words.push_str(&format!(
+            "; your answer was not used: {}",
+            ignored_phrase(why)
+        )),
+        (Some(AnswerState::Taken), None) => words.push_str("; the session took your answer"),
+        // The run is over, or it delivers what a later session left.
+        (Some(AnswerState::NotTaken), None) if c.then.is_none() => {
+            words.push_str(&format!("; {REACHED_NO_SESSION}"));
+        }
+        (Some(AnswerState::NotTaken | AnswerState::Waiting), None) => {
+            words.push_str("; your answer was not used");
+        }
+        // A worker of an earlier release: its silence says nothing.
+        (Some(AnswerState::Answered) | None, _) => {}
+    }
+    match c.then.as_deref() {
+        Some(THEN_RESTART) if c.answer.is_some() => {
+            words.push_str("; a new session asks again when it needs one");
+        }
+        Some(THEN_RESTART) => {
+            words.push_str("; a new session asks again when it needs your answer");
+        }
+        Some(THEN_END) => words.push_str("; the run ends"),
+        _ => {}
+    }
+    words
+}
+
+/// [`answer_phrase`] of an answer of a [`FoldAnswer`].
+pub fn phrase_of(a: &FoldAnswer) -> String {
+    answer_phrase(&a.action, a.state, a.ignored.as_deref())
+}
+
+/// [`answer_phrase`] of the run list's `answeredInput`; a state this client does not know leaves the words of the answer alone.
+pub fn brief_phrase(b: &harness_protocol::api::v1::AnsweredInputBrief) -> String {
+    let state = AnswerState::from_wire(&b.state).unwrap_or(AnswerState::Answered);
+    answer_phrase(&sanitize_line(&b.action), state, None)
+}
+
+/// Issue 1375: the way on for a run whose status says that it is over: a run that delivered is continued, any other keeps its saved copy.
+pub fn way_on_ended(run_id: &str, status: GoalStatus) -> String {
+    if status.is_delivered() {
+        format!("ham continue {run_id} '<text>' starts a new run from what it delivered")
+    } else {
+        format!(
+            "ham pull {run_id} --snapshot downloads the last copy of its work, when it saved one"
+        )
+    }
+}
+
+/// Issue 1375: the refusal of an answer to a run whose session is gone while no new one is planned, with the way on. Such a run ends by
+/// itself, so no cancel is advised: one would label it as stopped by its user and switch off the repair of a found secret.
+/// `delivers_nothing`: the service said that the run saved no copy of its work.
+pub fn no_session_planned(run_id: &str, cancelled: bool, delivers_nothing: bool) -> String {
+    let head = "the session that asked is gone and no new one is planned, so no session can take your answer";
+    let ends = if cancelled {
+        "Your cancel is recorded and the run ends"
+    } else {
+        "The run ends by itself"
+    };
+    if delivers_nothing {
+        format!("{head}. {ends}; it saved no copy of its work, so it delivers nothing")
+    } else {
+        format!(
+            "{head}. {ends} and delivers its saved copy when it has one; after that, ham continue {run_id} '<text>' goes on from it"
+        )
+    }
 }
 
 /// Why Cline did not take an answer (`input-ignored`'s `why`), in plain words.

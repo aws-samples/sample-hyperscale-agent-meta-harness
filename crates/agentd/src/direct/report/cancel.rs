@@ -13,13 +13,15 @@
 //! `timed_out`), the protocol's sentence names that command first and then the cancel, with the count of every test command (issue 1500); it
 //! reads the cancel from this reason.
 
-use harness_protocol::direct::{CANCEL_STOPPED_REPORT, NOT_RUN_PREFIX};
+use harness_protocol::direct::{
+    CANCEL_STOPPED_REPORT, NOT_RUN_PREFIX, STOPPED_BY_CANCEL_REASON, TestReportStatus,
+};
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::watch;
 
 /// The reason of the command that ran when the cancel came: it is listed as not run, with nothing that reads as a result.
-pub const STOPPED_BY_CANCEL: &str = "stopped by ham cancel";
+pub const STOPPED_BY_CANCEL: &str = STOPPED_BY_CANCEL_REASON;
 /// The reason of each command behind it, which never started.
 pub const NOT_STARTED_CANCELLED: &str = "not started: the run was cancelled";
 /// The reason of a report the cancel stopped before a command had finished: a `not_run` report without steps.
@@ -41,6 +43,21 @@ pub struct Stopped {
 }
 
 impl Stopped {
+    /// `finished` of the `of` commands, as a pair.
+    pub fn with((finished, of): (usize, usize)) -> Self {
+        Self { finished, of }
+    }
+
+    /// The status the last event names for a report of `status` that the cancel stopped here: a session that ran no command still leaves the
+    /// results of the sessions before it to the run's report (issue 1339).
+    pub fn status(self, status: TestReportStatus) -> TestReportStatus {
+        if status == TestReportStatus::NotRun && self.finished > 0 {
+            TestReportStatus::Ran
+        } else {
+            status
+        }
+    }
+
     /// The report's `reason` when at least one command had finished: `NOT RUN: ham cancel stopped the report: N of M commands had finished`.
     pub fn reason(self) -> String {
         format!(

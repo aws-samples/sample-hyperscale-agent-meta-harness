@@ -869,3 +869,19 @@ async fn record_numbers_that_skip_between_two_chunks_make_the_body_partial_unles
         assert_eq!(coverage, want, "{name}");
     }
 }
+
+/// Issue 1510: `mark-blocked` finishes the end of a delivered run whose `finalize` failed, so its conversation can be searched too. Asked
+/// again, it repeats nothing of that end.
+#[tokio::test]
+async fn i1510_a_delivered_run_that_mark_blocked_finishes_is_indexed_once() {
+    let mem = with_transcript("good").await;
+    let p = plan(&mem).await;
+    mem.set_run_status_raw(GoalStatus::Complete);
+    let state = json!({"plan": {"result": p}, "failure": {"Error": "RunSessionUnavailable", "Cause": "throttled"}});
+    let ask = json!({"op": "mark-blocked", "runId": RUN, "state": state});
+    for _ in 0..2 {
+        call(&mem, ask.clone()).await.unwrap();
+        assert_eq!(writes(&mem).len(), 1);
+        assert_eq!(mem.index_touches().len(), 1);
+    }
+}

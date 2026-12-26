@@ -1447,6 +1447,64 @@ async fn b1034_a_nudge_after_an_end_of_the_memory_guard_carries_the_note() {
     assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
 }
 
+/// A module that keeps the text of each prompt the driver told it of.
+#[derive(Default)]
+struct Told(Mutex<Vec<String>>);
+
+impl agentd::direct::hooks::DirectHook for Told {
+    fn name(&self) -> &'static str {
+        "told"
+    }
+    fn on_event(&self, event: &agentd::direct::hooks::Event<'_>) {
+        if let agentd::direct::hooks::Event::PromptSent(p) = event {
+            self.0.lock().unwrap().push(p.text.to_string());
+        }
+    }
+}
+
+/// Issue 1511: the memory guard's sentence goes to the engine with the prompt, and the modules are told the prompt as it was asked for, by
+/// which the message module knows that the user's message went out.
+#[tokio::test(start_paused = true)]
+async fn i1511_the_modules_see_the_prompt_as_asked_and_the_engine_reads_the_memory_note() {
+    use agentd::direct::hooks::{DirectHook, Hooks};
+    let script = Script {
+        prompts: vec![reply("Made a start."), reply("DONE. Everything passes.")],
+        ..Script::default()
+    };
+    let mut p = plan(1000, 900);
+    p.nudge = nudge(3);
+    let activity = Activity::new();
+    activity.note_memory_end();
+    let probe = NotesAnEnd {
+        activity: activity.clone(),
+        at: 2,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let (client, received) = engine(script);
+    let mut client = client.with_activity(activity.clone());
+    let told = Arc::new(Told::default());
+    let mut collector = DirectCollector::new(EventRecorder::new("run1", "direct"))
+        .with_hooks(Hooks::new(vec![told.clone() as Arc<dyn DirectHook>]));
+    run_direct_prompt(&mut client, &mut collector, &activity, &p, &probe).await;
+    let nudged = "Re-read my request. Reply DONE if it is all done.";
+    assert_eq!(*told.0.lock().unwrap(), [PROMPT, nudged]);
+    let note = agentd::direct::memory_words::ENGINE_NOTE;
+    let sent = [PROMPT, nudged].map(|t| format!("{t}\n\n{note}"));
+    assert_eq!(prompts(&received), sent);
+}
+
+/// Issue 1511: a note that no prompt took (the switch of the model before the prompt failed) goes out with the next prompt, before the note
+/// that came meanwhile, and only once.
+#[test]
+fn i1511_a_memory_note_that_no_prompt_took_is_not_lost() {
+    let mut c = DirectCollector::new(EventRecorder::new("run1", "direct"));
+    c.note_next_prompt(Some("One.".into()));
+    c.note_next_prompt(None);
+    c.note_next_prompt(Some("Two.".into()));
+    assert_eq!(c.take_next_note().as_deref(), Some("One. Two."));
+    assert_eq!(c.take_next_note(), None);
+}
+
 // ---- issue 1130: what the run says about the engine's own idle limit ------------------------------------------------------------------
 
 /// The provider-retry progress events of a run, in order.

@@ -221,3 +221,18 @@ fn the_brake_card_of_the_round_rule_says_why_in_plain_words() {
     assert!(!text.contains("no words for"), "{text}");
     assert!(text.contains(&format!("ham continue {RUN}")), "{text}");
 }
+
+/// Issue 1507: a run whose delivery plan failed ends blocked with no outcome and no label: the messages its end names are shown all the same.
+#[test]
+fn i1507_a_run_with_no_label_shows_the_messages_its_end_names() {
+    let said = "Message 01M5A2R7K3C9XJ4D8E6F000001 was not delivered";
+    let named = json!([{"kind": "message_not_delivered", "text": said}]);
+    let end = json!({"status": "blocked", "observations": named});
+    let app = on_screen(vec![env(10, EventType::RunCompleted, None, end)]);
+    let text = screen(&app, 120, 40);
+    assert!(
+        !text.contains("Outcome "),
+        "TRIGGER PRESENT: no label:\n{text}"
+    );
+    assert!(flat(&text).contains(said), "{text}");
+}

@@ -58,7 +58,7 @@ fn request_json() -> Value {
 fn this_change_is_in_the_protocol_line_of_1_42_0() {
     // The report card came in with 1.41.0; the stall limits of the goal loop (1.42.0) follow it on the same line, so the test names the
     // version the crate has now. A bump changes this literal like the one of every other wire test.
-    assert_eq!(PROTOCOL_VERSION, "1.92.0");
+    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 // ---- the request member -----------------------------------------------------------------------------------------------------
@@ -181,7 +181,7 @@ fn the_stopped_command_is_named_even_when_an_earlier_command_failed() {
     assert_eq!(
         s.sentence(),
         // Review of issue 1296, finding 3: the finished command that failed is named with its exit code, so the stop hides no red result.
-        "`make slow` timed out after 300 s; the commands that finished are listed in the report. Commands that finished: `make unit` exited 1; counts not read."
+        "`make unit` failed in a clean checkout. `make slow` timed out after 300 s; the commands that finished are listed in the report. Commands that finished: `make unit` exited 1; counts not read."
     );
 }
 

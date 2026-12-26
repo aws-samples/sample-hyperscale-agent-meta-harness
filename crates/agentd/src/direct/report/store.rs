@@ -19,7 +19,7 @@
 
 use crate::direct::TEST_REPORT_OBJECT;
 use crate::direct::classify::{
-    not_replaced_text, scrub_detail, upload_conflict_payload, upload_conflict_text,
+    not_replaced_text, upload_conflict_payload, upload_conflict_text, upload_detail,
 };
 use crate::direct::end_files::SummaryFile;
 use crate::direct::hooks::{CatchUnwind, HookEnv};
@@ -103,8 +103,10 @@ pub fn encode(report: TestReport) -> Result<(TestReport, Vec<u8>), &'static str>
     }
 }
 
-/// `report` with every `outputTail` emptied and `outputTruncated` set on each step that had output. The status, the reason, the steps with
-/// their exit codes, counts and limits, and the cut flags already set stay; no tail is copied.
+/// `report` with every `outputTail` emptied but for two things agentd wrote itself: the mark of a report that goes on in another session
+/// ([`super::part::mark_of`], issue 1339) and what its lines say of a full disk (`run::disk_head`, issue 1346). `outputTruncated` is set on
+/// each step that had output. The status, the reason, the steps with their exit codes, counts and limits, and the cut flags already set stay;
+/// no tail is copied.
 pub fn without_outputs(report: &TestReport) -> TestReport {
     let steps = report
         .steps
@@ -119,7 +121,12 @@ pub fn without_outputs(report: &TestReport) -> TestReport {
             limit_s: s.limit_s,
             counts: s.counts,
             counts_from: s.counts_from.clone(),
-            output_tail: String::new(),
+            // What says where the command's result is, or that it has none yet (issue 1339), and what says that the disk was full (issue
+            // 1346) is no output and stays. A step carries one of the two at most.
+            output_tail: match super::part::mark_of(s) {
+                mark if mark.is_empty() => super::run::disk_head(s),
+                mark => mark,
+            },
             output_truncated: s.output_truncated || !s.output_tail.is_empty(),
             logged: s.logged,
         })
@@ -292,7 +299,7 @@ async fn creds_of(env: &HookEnv) -> Result<ProcessCredentials, &'static str> {
     env.creds.current().await.map_err(|e| {
         env.log.line(&format!(
             "direct report not uploaded: no credentials ({})",
-            scrub_detail(&e.to_string())
+            upload_detail(&e.to_string())
         ));
         WHY_NO_CREDENTIALS
     })
@@ -401,8 +408,10 @@ pub async fn store(env: &HookEnv, report: TestReport, head: &str, ends: Option<I
         },
         Ok((PutNew::Exists, _)) => taken(env, &t, &creds, &whole, Kind::Whole).await,
         Err(e) => {
-            env.log
-                .line(&format!("direct report not uploaded: {}", scrub_detail(&e)));
+            env.log.line(&format!(
+                "direct report not uploaded: {}",
+                upload_detail(&e)
+            ));
             shorter(env, short, head, fallback(WHY_REFUSED, spent, Some(&whole))).await
         }
     }
@@ -492,7 +501,7 @@ async fn shorter(env: &HookEnv, short: TestReport, head: &str, fb: Fallback<'_>)
             Err(e) => {
                 env.log.line(&format!(
                     "direct report not uploaded: the object at the key could not be told from agentd's own: {}",
-                    scrub_detail(&e)
+                    upload_detail(&e)
                 ));
                 not(WHY_NO_RECORD)
             }
@@ -500,7 +509,7 @@ async fn shorter(env: &HookEnv, short: TestReport, head: &str, fb: Fallback<'_>)
         Err(e) => {
             env.log.line(&format!(
                 "direct report not uploaded without the commands' output: {}",
-                scrub_detail(&e)
+                upload_detail(&e)
             ));
             not(WHY_REFUSED)
         }

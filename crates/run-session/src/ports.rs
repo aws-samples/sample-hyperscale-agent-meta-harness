@@ -31,6 +31,9 @@ pub trait Store: Send + Sync {
         &self,
         run_id: &str,
     ) -> impl Future<Output = Res<Option<harness_protocol::orchestration::RunCompletedPayload>>> + Send;
+    /// Issue 1515: the reason of the newest `goal.blocked` the harness wrote for the run; `None` without one. An op that finishes the block of a
+    /// run another op began says the same reason.
+    fn blocked_reason(&self, run_id: &str) -> impl Future<Output = Res<Option<String>>> + Send;
     fn get_agent(
         &self,
         run_id: &str,
@@ -142,8 +145,12 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = Res<()>> + Send {
         async { Ok(()) }
     }
-    /// Issue 1507: the messages of the run that a seal or the close rejected as `run-sealed`, in the order they were admitted.
-    fn sealed_messages(&self, _run_id: &str) -> impl Future<Output = Res<Vec<String>>> + Send {
+    /// Issues 1507 and 1510: what the end of the run says of each message no engine got ([`crate::messages::undelivered`]): those a seal or
+    /// the close rejected as `run-sealed`, and those whose stored record cannot be read, in the order they were admitted.
+    fn sealed_messages(
+        &self,
+        _run_id: &str,
+    ) -> impl Future<Output = Res<Vec<harness_protocol::direct::DirectObservation>>> + Send {
         async { Ok(Vec::new()) }
     }
     fn get_turn(
@@ -225,13 +232,13 @@ pub trait Store: Send + Sync {
     /// `cleared` and leaves the reason): `statusReason` is removed only while it still starts with `throttled: `, so a reason another
     /// writer put there stays; no version moves. `false` when the item holds no such reason.
     fn drop_wait_reason(&self, run_id: &str) -> impl Future<Output = Res<bool>> + Send;
-    /// Moves the Run item and the root Goal from `run.status` to `to` and publishes `event`, together; `false` when
-    /// the run no longer shows `run.status` or the event id exists.
+    /// Moves the Run item and the root Goal from `run.status` to `to` and publishes `events`, in one write (issue 1515: the events of the
+    /// delivery and `goal.status`, the last of them); `false` when the run no longer shows `run.status`: nothing is written.
     fn set_run_status(
         &self,
         run: &RunItem,
         to: GoalStatus,
-        event: &Envelope,
+        events: &[Envelope],
     ) -> impl Future<Output = Res<bool>> + Send;
     /// Issue 1145: the one write that launches a held run: the Run item's start condition comes off, and its version moves, only while the
     /// run is `active` and holds one; `false` when it no longer does (a cancel came first). A cancel competes with this write.
@@ -290,15 +297,38 @@ pub trait Store: Send + Sync {
         async { Ok(Vec::new()) }
     }
     /// [`Store::set_run_status`] for a run that stopped delivered, (issue 1107) for a run that is blocked, and (issue 1324) for a
-    /// `complete` run whose goal loop the harness ended under `unfinished-claim`: the same move and the same event, and the Run item also
+    /// `complete` run whose goal loop the harness ended under `unfinished-claim`: the same move and the same events, and the Run item also
     /// gets the plain reason (`code: sentence`) and the resume mode, in the same write.
     fn set_run_stop(
         &self,
         run: &RunItem,
         to: GoalStatus,
-        event: &Envelope,
+        events: &[Envelope],
         reason: &str,
         mode: harness_protocol::goal::ResumeMode,
+    ) -> impl Future<Output = Res<bool>> + Send;
+    /// Issue 1515: moves the run to `blocked` with `events` (the reason and the status) in one write, so a run that ended otherwise meanwhile
+    /// gets no word of a blocked one. With `reason` the Run item also gets it, with the resume mode `none`, as [`Store::set_run_stop`] writes
+    /// them. `false` when the run is no longer in the status it was read in: nothing is written.
+    fn block_run(
+        &self,
+        run: &RunItem,
+        events: &[Envelope],
+        reason: Option<&str>,
+    ) -> impl Future<Output = Res<bool>> + Send;
+    /// Issue 1515: writes the last event of a run in one transaction with an update of the Run item that holds only while the item has the status and the version of `run`, and raises the version. The caller read `run`,
+    /// then found no `run.completed`; so of two callers one writes, and the other one reads again. `false`: the item changed, nothing is written.
+    fn put_last_event(
+        &self,
+        run: &RunItem,
+        event: &Envelope,
+    ) -> impl Future<Output = Res<bool>> + Send;
+    /// Issue 1515: sets the phase `delivering` with `events` in one write, only while the run is `active` (no version change). `false` when it
+    /// is not: a run that is over is not told to be at work.
+    fn set_delivering(
+        &self,
+        run_id: &str,
+        events: &[Envelope],
     ) -> impl Future<Output = Res<bool>> + Send;
     /// Writes one event item; the same id again is the same item.
     fn put_event(&self, event: &Envelope) -> impl Future<Output = Res<()>> + Send;

@@ -60,7 +60,7 @@ pub(crate) type AtReport = Box<dyn Fn(&Report<'_>, &Arc<TurnControls>) + Send + 
 /// A module in front of the report: it keeps the run's controls at startup and may act at the report step.
 pub(crate) struct Cue {
     controls: Controls,
-    at_report: Option<AtReport>,
+    pub(crate) at_report: Option<AtReport>,
 }
 
 impl DirectHook for Cue {

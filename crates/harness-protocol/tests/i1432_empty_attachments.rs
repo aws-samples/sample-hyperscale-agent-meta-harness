@@ -206,8 +206,8 @@ fn i1432_an_older_row_does_not_read_an_empty_attachment_or_upload() {
 
 #[test]
 fn i1432_the_row_of_1_91_0_and_the_one_of_this_build_read_an_empty_item() {
-    // 1.92.0 (issue 1490) followed 1.91.0; the image of this build is the newest and reads the item too.
-    assert_eq!(this_build().protocol, "1.92.0");
+    // 1.92.0 (issue 1490) and 1.93.0 (issue 1375) followed 1.91.0; the image of this build is the newest and reads the item too.
+    assert_eq!(this_build().protocol, "1.93.0");
     let both = stored(json!([empty_item()]), empty_upload());
     for row in [row_of("1.91.0").unwrap(), this_build()] {
         assert_eq!(unread_request(&both, row), Vec::<String>::new());

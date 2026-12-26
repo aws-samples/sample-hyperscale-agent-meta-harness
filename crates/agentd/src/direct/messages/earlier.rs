@@ -63,7 +63,7 @@
 
 use crate::BoxFuture;
 use crate::creds::CredStore;
-use crate::direct::classify::scrub_detail;
+use crate::direct::classify::{scrub_detail, upload_detail};
 use crate::direct::context::{CONTEXT_DIR, ContextDir};
 use crate::direct::hooks::HookEnv;
 use crate::direct::messages::store::MessageStore;
@@ -1287,7 +1287,7 @@ async fn store(
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => log.line(&format!(
                     "direct turn earlier messages: the record was not stored: {}",
-                    scrub_detail(&e)
+                    upload_detail(&e)
                 )),
                 Err(_) => log.line(&format!(
                     "direct turn earlier messages: the record was not stored within {} s",

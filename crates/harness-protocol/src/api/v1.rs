@@ -45,7 +45,8 @@ pub struct StartDirectRunRequest {
     pub base_ref: Option<String>,
     /// Protocol 1.89.0 (issue 1365): the commit the tip of `baseRef` must be when the run starts, from `ham ... --base <branch>@<commit>`:
     /// 40 lowercase hex characters ([`crate::direct::required_base_sha_ok`]). control-api answers 400 `invalid-base` for another form and
-    /// for the member without `baseRef`, beside a target other than an existing repository, beside `continueFrom` or beside `schedule`, and
+    /// for the member without `baseRef`, beside a target other than an existing repository, beside `continueFrom` or beside `schedule`, except in
+    /// a review of a later commit, which sends both (issue 1503: the `s3-only` target, `baseRef` `harness/<runId>` of the run it reviews), and
     /// stores it on the Run item. The repo-gateway compares the tip it fetched with it before it writes the run's base bundle and refuses a
     /// tip that differs, so the run is blocked before any session starts and the engine makes no model call (the utility model may already
     /// have named the run); the stage runs when the run starts, so a held run is checked then. Absent (the default, and what every older client sends) starts from the tip as it is and is left out of the stored request, so a
@@ -159,9 +160,9 @@ pub struct StartDirectRunRequest {
     /// is the one check: [`crate::direct::MIN_MAX_RUN_S`] to [`crate::direct::MAX_MAX_RUN_S`]; control-api answers 400 outside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_run_s: Option<u32>,
-    /// per-run values for limits of the worker that were stage settings only: the interrupts, questions and fresh
-    /// sessions a run may have and the research material budgets. Absent (the default, and what every client without a setting sends) keeps the
-    /// stage's values and is left out of the stored request. [`crate::direct::check_limits`] is the one check; control-api answers 400
+    /// per-run values for limits of the worker that were stage settings only: the interrupts each session may
+    /// make, the questions and fresh sessions a run may have and the research material budgets. Absent (the default, and what every client
+    /// without a setting sends) keeps the stage's values and is left out of the stored request. [`crate::direct::check_limits`] is the one check; control-api answers 400
     /// `invalid-limits` outside the ranges and agentd checks again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::direct::RunLimits>,
@@ -559,6 +560,10 @@ pub struct RunSummary {
     // Boxed (wire-identical) like `aborted`, so every summary, and the `ham` TUI message that carries one, grows by a pointer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_input: Option<Box<NeedsInputBrief>>,
+    /// Protocol 1.93.0 (issue 1375): set on an `active` direct run whose last question has an answer and is not closed: where that answer is.
+    /// Such a run carries no `needsInput`. control-api fills it from the read that fills `needsInput`; absent from a service that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_input: Option<Box<AnsweredInputBrief>>,
     /// Protocol 1.38.0: the id of the run this follow-up run continues from (`ham continue`), the run whose delivered head it started
     /// on. Absent for an ordinary run and for every run that was stored before the member existed. It is the id alone: the request's
     /// `continueFrom` object (with the head control-api resolved) stays in the stored start request. `RunDetail` carries it in its `summary`.
@@ -738,6 +743,19 @@ pub struct NeedsInputBrief {
     pub expires_at: Option<String>,
 }
 
+/// The one-line form of an answered question in the run list (protocol 1.93.0, issue 1375). Never the answer's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredInputBrief {
+    pub request_id: String,
+    /// Which kind of answer it is: `continue_with_prompt`, `new_session_with_prompt`, `try_model` or `finish`.
+    pub action: String,
+    /// When the service accepted it (RFC 3339 UTC).
+    pub accepted_at: String,
+    /// `waiting` until a session takes it, `taken` once one did, or `answered` for a question of a worker that does not report the taking.
+    pub state: String,
+}
+
 /// `POST /v1/runs/{runId}/input`: the user's answer to a question of a direct run (owner only). The request id is
 /// the nonce: the same answer again is idempotent, another answer to the same request is 409 `already-answered`. Rules by action:
 /// `continue_with_prompt` needs `text`; `new_session_with_prompt` takes `text` optionally; `try_model` needs `model` and takes `text`
@@ -756,7 +774,9 @@ pub struct InputAnswer {
 }
 
 /// The reply to [`InputAnswer`]: 202 `queued` or `re-queued`, 200 `already-queued`. Queued means the answer is in the run's control queue,
-/// not that Cline has taken it: the `input-received` event says so.
+/// not that a session has taken it: the worker's event with `answerTaken` says so, and `input-received` what the session does with it. An answer
+/// the service knows no session can take is refused with 409 `run-finished` or `no-live-session`, and one to a question that is closed with 410
+/// `request-expired` (issue 1375).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InputAccepted {

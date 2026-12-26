@@ -190,3 +190,20 @@ fn the_round_no_progress_brake_has_plain_words_for_both_of_its_settings() {
         }
     }
 }
+
+/// Issue 1507: a run whose delivery plan failed ends blocked with no outcome and no label. The messages its end names are on the card all
+/// the same.
+#[test]
+fn i1507_the_final_card_of_a_run_with_no_label_prints_its_observations() {
+    let said = "Message 01M5A2R7K3C9XJ4D8E6F000001 was not delivered";
+    let named = json!([{"kind": "message_not_delivered", "text": said}]);
+    let v = view(vec![ev(
+        1,
+        "run.completed",
+        None,
+        json!({"status": "blocked", "observations": named}),
+    )]);
+    assert!(v.result.is_none(), "TRIGGER PRESENT: no label");
+    let text = final_card(&v, &FinalCard::default());
+    assert!(text.contains(&format!("Observed  {said}")), "{text}");
+}

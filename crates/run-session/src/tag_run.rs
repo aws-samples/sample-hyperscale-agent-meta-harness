@@ -302,7 +302,7 @@ fn millis(d: Duration) -> u64 {
 }
 
 /// A pause between `min` and `max`, spread by the clock's nanoseconds.
-fn jitter(min: Duration, max: Duration) -> Duration {
+pub(crate) fn jitter(min: Duration, max: Duration) -> Duration {
     let span = millis(max.saturating_sub(min));
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

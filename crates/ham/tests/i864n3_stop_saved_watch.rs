@@ -444,3 +444,53 @@ fn d864n3fix_a_saved_line_follows_a_kept_notice_after_a_later_session() {
         "a watch started in the later session prints no kept sentence: {started_later:?}"
     );
 }
+
+/// Issue 1375: the session is asked to end while an accepted answer waits for it. The note and line mode go on saying that no answer reaches
+/// a session that has ended, whether the work was kept or a copy could not be saved, and what the run does then.
+#[test]
+fn i1375_the_note_of_an_ending_session_stays_while_an_answer_waits() {
+    const Q: &str = "01J9ZZZZZZ0000000000000004";
+    let failed = a(
+        6,
+        300,
+        EventType::TurnProgress,
+        json!({"turn": 1, "kind": "notify", "reason": "copy_not_saved", "outageMinutes": null,
+               "detail": "The session was asked to end, and a copy of the work could not be saved."}),
+    );
+    for request in [kept(6, 300, 299), failed] {
+        let mut events = begun();
+        events.push(a(
+            4,
+            220,
+            EventType::TurnProgress,
+            json!({"turn": 1, "kind": "needs-input", "requestId": Q, "n": 1, "reason": "engine_stop", "title": "t", "blocking": true,
+                   "options": ["continue_with_prompt", "finish"], "canContinue": true, "waitS": 1800, "expiresAt": at(2_020),
+                   "reportsTaken": true}),
+        ));
+        events.push(h(
+            5,
+            240,
+            EventType::RunWaiting,
+            json!({"kind": "answer-accepted", "requestId": Q, "action": "continue_with_prompt", "acceptedAt": at(240)}),
+        ));
+        events.push(request);
+        let v = view_of(events);
+        assert!(
+            v.input.answered().is_some(),
+            "TRIGGER PRESENT: the answer waits"
+        );
+        let note = v.end_request_note().unwrap();
+        let lines = LineMemo::new().lines(&v, 0).join("\n");
+        for said in [note, lines] {
+            assert!(
+                said.contains("once it has ended, no answer reaches it"),
+                "{said}"
+            );
+            assert!(
+                said.contains("a new session starts and asks again"),
+                "{said}"
+            );
+            assert!(!said.contains("The open question"), "{said}");
+        }
+    }
+}

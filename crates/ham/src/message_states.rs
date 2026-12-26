@@ -9,7 +9,7 @@
 
 use crate::api::{Api, Retry};
 use crate::http::ControlPlane;
-use ham_core::messages::{EndNote, MessagesPage, shown_json, shown_line};
+use ham_core::messages::{EndNote, MessagesPage, as_told, shown_json, shown_line};
 use ham_core::sanitize::sanitize_line;
 use ham_core::state::RunView;
 use serde_json::Value;
@@ -55,6 +55,7 @@ fn note_of<'a>(notes: &'a HashMap<String, (String, bool)>, id: &str) -> Option<E
 /// One line for each message, in the control plane's order: `message <id> <words>`.
 pub fn lines(engine: &str, page: &MessagesPage, view: Option<&RunView>) -> Vec<String> {
     let notes = view.map(not_reached).unwrap_or_default();
+    let between = view.is_some_and(RunView::between_sessions);
     page.messages
         .iter()
         .map(|m| {
@@ -63,7 +64,7 @@ pub fn lines(engine: &str, page: &MessagesPage, view: Option<&RunView>) -> Vec<S
                 sanitize_line(&m.message_id),
                 shown_line(
                     Some(engine),
-                    m,
+                    &as_told(m, between),
                     page.epoch_no,
                     note_of(&notes, &m.message_id)
                 )
@@ -87,13 +88,14 @@ pub fn json(engine: &str, page: &MessagesPage, view: Option<&RunView>) -> Option
         return None;
     }
     let notes = view.map(not_reached).unwrap_or_default();
+    let between = view.is_some_and(RunView::between_sessions);
     Some(Value::Array(
         page.messages
             .iter()
             .map(|m| {
                 shown_json(
                     Some(engine),
-                    m,
+                    &as_told(m, between),
                     page.epoch_no,
                     note_of(&notes, &m.message_id),
                 )

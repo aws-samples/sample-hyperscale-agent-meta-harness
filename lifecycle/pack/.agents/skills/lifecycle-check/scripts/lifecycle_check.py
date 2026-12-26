@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """lifecycle_check.py: check your own lifecycle records before your last message.
 
-It reads the records this repository holds (the goal card, research notes, the context index, red records, the run log, the project
-AGENTS.md and README) and the git history, and prints one line per check:
+It reads the records of this repository, its AGENTS.md and README and the git history, and prints one line per check:
 
   LC-1 research    .ham/research/*.md: Question, Sources, Findings with labels, Decision (a heading inside a fenced code block is none)
   LC-2 context     .ham/context/INDEX.md: origin, date, sha256, licence per row the run added or changed; hashes recompute; size caps
@@ -12,40 +11,33 @@ AGENTS.md and README) and the git history, and prints one line per check:
   LC-5 build-test  .ham/lifecycle/LOG.md: well formed, last test run green (this script, the scanner kit and a run noted (at BASE) are no test run), written after the last code commit, no uncommitted code
   LC-6 loop        .ham/lifecycle/GOAL.md: five labelled lines and numbered checks that name a command; a BLOCKED ending names what is missing
   LC-7 delivery    root AGENTS.md (build and test, unless your own is unchanged), README.md (run), last commit message (what, why, evidence); a goal
-                   card that says to write no AGENTS.md asks for no root file and fails when the run wrote one; a card check that limits the changed
-                   paths notes an untouched README.md
+                   card that says to write no AGENTS.md asks for no root file and fails when the run wrote one; a root file the run did not change and the
+                   path limit (a git diff --name-only or --stat check) of its own card leaves out gives a note
   LC-8 order       research or context before the first code commit; no secret-shaped string in the records; no cleanup trap that removes more than a checked temp folder
 
-The records sit in the places named above unless the repository holds `.ham/records`: its first line is `off` or a folder that takes the place of .ham (the records are then in
-<folder>/lifecycle, <folder>/research and <folder>/context; the value docs gives the layout the pack had before 1.2.0). With a folder the script reads those places and prints a first line `LAYOUT records in <folder> (from .ham/records)`;
-with `off` it prints `LAYOUT records off (from .ham/records)`, marks the checks that need a record `NA: records off` and runs the others; any other value is
-`LIFECYCLE-CHECK ERROR .ham/records ...` and exit 2. The folder is chosen once: `.ham`, or the folder of earlier runs when only that one holds records (the first line then reads
-`LAYOUT records in <folder> (the folder of earlier runs; .ham holds none)` and its `records` file is read in place of `.ham/records`); when both hold records the line is
-`LIFECYCLE-CHECK ERROR records: both .ham and <folder> hold records ...` and the exit code is 2.
+The first line of `.ham/records` may be `off` or a folder that takes the place of .ham (docs: the layout before pack 1.2.0): a line `LAYOUT records in <folder>
+(from .ham/records)` or `LAYOUT records off (from .ham/records)` comes first, and with `off` the checks that need a record are NA. Any other value, or records both in
+.ham and in the folder of earlier runs, is `LIFECYCLE-CHECK ERROR ...` and exit 2; that folder is read when it alone holds records.
 
 A first line `FLOW <quick|full> (<why>)` names the flow checked: the `Flow:` last line of your last commit, or `--flow`; else the eight steps.
 The quick path writes no records: LC-1, 2, 3, 5 and 6 are NA, LC-4 judges the run's commits (after the base below, else the reflog's; NA with none),
 LC-7 wants AGENTS.md or README.md and a commit body with evidence, LC-8 scans AGENTS.md, README.md and docs/ for secrets.
-LC-3 and LC-8 judge commit order over the run's own first-parent commits (`git rev-list --first-parent HEAD ^<base>`): a branch a merge brought in adds no code, test or note to it.
-LC-8 judges the cleanup traps of the files under the records folder and of the shell scripts the run's own first-parent commits touched (after the base, else the reflog's;
-with neither, no script outside the records folder, and its value says so); it names the ordering problem first, then one trap finding and "and N more".
+LC-3 and LC-8 judge the order of the run's own first-parent commits: a branch a merge brought in adds none.
+LC-8 judges the cleanup traps under the records folder and in the shell scripts the run's own commits touched (after the base, else the reflog's).
 
-Each line reads `LC-n <name> PASS|FAIL|NA: <measured value>`. The last line reads `LIFECYCLE-CHECK PASS|FAIL ... pass=N na=N fail=N`.
-A root AGENTS.md that names scripts/dox_lint.py under Verification adds `DOX-LINT PASS|FAIL|NA ...` before it, in no check: the repository's
-scripts/dox_lint.py runs when it is there, else the pack's copy, and the line says which.
-The exit code is 0 when no check failed, 1 when one did, 2 when the directory is not a git repository. The script writes nothing; it runs
-git, and runs the repository's own scripts/dox_lint.py when the root AGENTS.md names it (else the pack's copy).
-It checks records, not the quality of the work: a pass does not show that the code is right.
+Each line reads `LC-n <name> PASS|FAIL|NA: <measured value>`, the last `LIFECYCLE-CHECK PASS|FAIL ... pass=N na=N fail=N`.
+The exit code is 0 when no check failed, 1 when one did, 2 when the directory is no git repository. The script writes nothing; it runs git, and
+runs the repository's own scripts/dox_lint.py when the root AGENTS.md names it: `DOX-LINT PASS|FAIL|NA ...`, in no check.
+A pass does not show that the code is right.
 
-The checks judge the whole history unless you name where your work started. On an existing project, write "Base commit: <hash>" (the output
-of git rev-parse HEAD before your first change) in .ham/lifecycle/GOAL.md, or pass `--base REF`: commits reachable from that commit are left out.
+The checks judge the whole history unless you name where your work started: write "Base commit: <hash>" (git rev-parse HEAD before your first change) in
+.ham/lifecycle/GOAL.md, or pass `--base REF`.
 
 Usage: lifecycle_check.py [--repo DIR] [--base REF] [--flow auto|quick|full]      (default repo: the current directory; default flow: auto)
 
-`--structure` is a separate mode that needs no records and no git: it checks that the pack itself is installed in DIR (the repository named by --repo, default
-the current directory). It prints `ST-1 contract`, `ST-2 skills` and `ST-3 script` lines and a last line `LIFECYCLE-STRUCTURE PASS|FAIL ... pass=N fail=N`, and exits
-0, 1, or 2 when DIR is not a directory. It is for installing the pack, and it is not the self-check: it reads none of the records of a run, so run the
-default mode before your last message. A PASS says the files are present, inside DIR and well formed, not that they are the current version of the pack.
+`--structure` needs no records and no git: it checks that the pack is installed in DIR and prints `ST-1 contract`, `ST-2 skills` and `ST-3 script` lines, then
+`LIFECYCLE-STRUCTURE PASS|FAIL ... pass=N fail=N` (exit 2 when DIR is not a directory). It is not the self-check: a PASS says the files are present, inside DIR and
+well formed, not that they are the current version.
 Standard library only; Python 3.8 or later.
 """
 
@@ -59,14 +51,12 @@ import subprocess  # nosec B404: runs git, and the repository's own scripts/dox_
 import sys
 from pathlib import Path
 
-# Without `.ham/records` the records sit below the hidden folder .ham; the value `docs` or another folder takes its place.
 DEFAULT_BASE = ".ham"
-# The records folder of the runs made before the rename. It is the base of a run only when it alone holds records (choose_base); support ends with release 6.00.
+# The records folder of the runs made before the rename (choose_base); support ends with release 6.00.
 EARLIER_BASE = ".cah"  # COMPAT-CAH-DATA
 STATE_FILES, STATE_DIRS = ("records", "test-command"), ("lifecycle", "research", "context")
 RECORDS = DEFAULT_BASE + "/lifecycle"
-GOAL, LOG, RED_DIR = RECORDS + "/GOAL.md", RECORDS + "/LOG.md", RECORDS + "/red"
-RESEARCH_DIR, CONTEXT_INDEX = DEFAULT_BASE + "/research", DEFAULT_BASE + "/context/INDEX.md"
+GOAL, LOG = RECORDS + "/GOAL.md", RECORDS + "/LOG.md"
 LOCATOR_NAME, LOCATOR_MAX, FOLDER_BYTES_MAX = "records", 4096, 100
 ITEM_MAX, FOLDER_MAX = 256 * 1024, 2 * 1024 * 1024
 GOAL_LABELS = ["SPECIFIC", "MEASURABLE", "ACHIEVABLE", "TIME-BOUND", "VERIFY"]
@@ -75,12 +65,12 @@ CODE_EXT = {".py", ".rs", ".go", ".java", ".kt", ".scala", ".js", ".jsx", ".ts",
 TEST_DIRS = {"tests", "test", "__tests__", "spec", "specs", "e2e", "fixtures", "testdata"}
 TEST_SUFFIX = ("_test.py", "_test.go", "_test.rs", "_test.js", "_test.ts", "_spec.rb", "_spec.js", "_spec.ts")
 SCRIPT_EXT, SCRIPT_TEST_PREFIX = (".sh", ".bash", ".py"), ("test-", "check-", "check_", "verify-", "verify_")
-# The script that runs the tests of the project is named for it (`scripts/test.sh`, `run-tests.py`): its name without the extension is one of these.
+# The names of a script that runs the tests (`scripts/test.sh`, `run-tests.py`).
 SCRIPT_TEST_STEMS = ("test", "tests", "check", "verify", "run-tests", "run_tests")
 SKIP = re.compile(r"@pytest\.mark\.(?:skip|xfail)|pytest\.(?:skip|xfail)\(|unittest\.skip|@skip\b|\bxfail\b|\.only\(|\bxit\(|\bxdescribe\(|"
                   r"\b(?:it|test|describe)\.skip\b|@Ignore\b|@Disabled\b|\bt\.Skip(?:Now)?\(|#\[ignore\]|\bskipTest\(")
 SHELL_EXT, QUOTED = (".sh", ".bash", ".zsh", ".ksh", ".fish"), re.compile(r"([\"'`])(?:\\.|(?!\1)[^\\])*\1")
-NOT_RUN_CALL = re.compile(r"""(?:\bskipTest|pytest\.skip|\bt\.Skip)\(\s*(?:(?:reason|msg)\s*=\s*)?[A-Za-z]*["'`]NOT RUN:""")  # the call's message, maybe as reason= or msg=; t.SkipNow( has none
+NOT_RUN_CALL = re.compile(r"""(?:\bskipTest|pytest\.skip|\bt\.Skip)\(\s*(?:(?:reason|msg)\s*=\s*)?[A-Za-z]*["'`]NOT RUN:""")
 TOOL_LOOKUP = re.compile(r"\bwhich\(|\bcommand -v\b|\b(?:exec|os)\.LookPath\(")
 TOOL_MISSING = re.compile(r"""\bis\s+None\b|==\s*None\b|\bnot\s+(?:shutil\.)?which\(|!=\s*nil\b|==\s*(?:""|'')|!=\s*0\b""")
 ASSERTION = re.compile(r"\bassert\w*|\bexpect\s*\(")
@@ -93,31 +83,41 @@ SECRETS = [
     ("signed-url", re.compile(r"(?i)[?&](?:X-Amz-Signature|X-Amz-Credential|sig|token)=[A-Za-z0-9%/+=_-]{16,}")),
     ("url-with-password", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@]+:(?P<pw>[^\s@/]+)@")),
 ]
-# A connection URL in a README may show where the password goes: <pw>, ${PASSWORD}, $PASSWORD, {password}, {{password}}, %(password)s, %s or ****.
-# That names a place and holds no password. Any other text in that place is a finding.
+# A connection URL may show where the password goes (<pw>, ${PASSWORD}, %s, ****).
 PLACEHOLDER = re.compile(r"^(?:<[^<>\s]+>|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{[^{}\s]*\}\}|\{[A-Za-z_][A-Za-z0-9_]*\}|%\([A-Za-z_][A-Za-z0-9_]*\)s|%s|\*+)$")
-COUNT = r"(?:\d+|unknown)"  # a tool that prints no count is logged as unknown, never as an invented number
-# The note is the runner's last line as it came: indented, empty, or straight after the bar.
+COUNT = r"(?:\d+|unknown)"
 RUN = re.compile(r"^RUN \| (?P<cmd>\S.*?) \| exit (?P<code>-?\d+) \| pass (?P<passed>%s) fail (?P<failed>%s) \|(?P<note>.*)$" % (COUNT, COUNT))
 NOT_RUN = re.compile(r"^NOT RUN \| (?P<what>\S.*?) \| (?P<why>\S.*)$")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 EVIDENCE = re.compile(r"(?i)\b(?:tests?|pass(?:ed|es|ing)?|exit|checks?)\b")
-# A goal card that says to write no AGENTS.md: a refusal and a verb ("do not write"), a verb or a report of the request and "no" ("asked for no"), "without", or a
-# "no" that begins a sentence, clause, quotation or list item; only "a", "an", "any", "the" and "root" may stand before the file name. "DOX off", "no docs" and "has no
-# AGENTS.md yet" are none. The words are no repeated group holding a run of whitespace: the pinned semgrep rule regex_dos flags that shape.
+# A goal card that says to write no AGENTS.md: "do not write", "asked for no", "without", or a "no" that begins a sentence, clause, quotation or list item. "DOX off",
+# "no docs" and "has no AGENTS.md yet" are none. No repeated group holds a run of whitespace: the pinned semgrep rule regex_dos flags that shape.
 NO_AGENTS_MD = re.compile(r"(?mi)(?:\b(?:do not|don't|never)\s+(?:write|create|add|make|generate|include)"
                           r"|\b(?:write|create|add|make|generate|include|requested|asked for|wants?)\s+no"
                           r"|\bwithout"
                           r"|(?:^|[.;:!?\n(\"'`*-])\s*no)"
                           r"\s(?:\s|\b(?:a|an|any|the|root)\b)*agents\.md\b")
 CONTRACT_TITLE = "# Development lifecycle"
-# A goal check that limits the changed paths (issue 1442): one backtick span (SPAN) in which git comes before diff and diff before --name-only or
-# --name-status (PATH_LIMIT). The span holds no newline, so `.*` stays inside it.
-SPAN = re.compile(r"`[^`\n]+`")
-PATH_LIMIT = re.compile(r"\bgit\b.*\bdiff\b.*--name-(?:only|status)\b")
-README_NOTE = "note: README.md left as it is, outside the goal card's path limit: "
-# A fence line of a fenced code block (issue 1447): three or more backticks or tildes after spaces or tabs, then the rest of the line (an info string
-# when it opens a fence). The run of one character is taken whole, so the rest never starts with that character.
+# A goal check that limits the changed paths (issue 1442): a git diff whose command and text have a known form.
+SPAN, PATH_LIMIT = re.compile(r"`[^`\n]{1,999}`"), re.compile(r"\bgit\b.*\bdiff\b.*--(?:name-(?:only|status)|stat)\b")
+LIMIT = re.compile(r"`git(?: --no-pager)?(?: -C ([\w./-]{1,99}))? diff ([^`|]*?)(?: [|] grep -(?:v|vE|Ev|E -v|v -E) ([^ `]+?))?(?: [|] (?:sort|wc -l))?`$")
+OPTIONS = ("--name-only", "--name-status", "--stat", "--no-renames")
+REVISION = re.compile(r"(?:([0-9a-f]{3,40})|[$]BASE|[$][{]BASE[}]|<base>|origin/\w+)(?:[.][.][.]?(?:HEAD)?)?$")
+SPEC, START = re.compile(r":(?:!|\^|[(]exclude[)])([\w./*-]+)$"), re.compile(r"\^[\w./-]+[$]?$")
+NEW_ITEM = re.compile(r"[*-] |\d+[.)] |[*]*[A-Z][A-Z-]+[*]*:")
+SAID = re.compile(r"(->|:)? ?(?:(?:lists|returns|shows|prints|names|gives|is) )?(.*)$")
+NOTHING = re.compile(r"(?:nothing|empty|0|no (?:output|lines?|paths?|files?))$")
+ONLY = re.compile(r"(?:no [\w./*, -]+ and )?(?:only|exactly|(?:nothing|none|no (?:paths?|files?)) outside) (.+)$")
+PATH = re.compile(r"(?:[\w./*-]*(?:[/*]|[\w*-][.][A-Za-z]\w*)|[.]\w+)$")
+# A sentence that allows a root file.
+DOCS = re.compile(r"(?i)(?:^|[^\w/.-])(?:docs?|documents?|documentation|agents(?:/readme)?|readmes?(?:/agents)?|markdown|instructions|dox)(?:[^\w/.-]|$)")
+FILES = re.compile(r"(?i)\b(?:files?|paths?|changes|root|level|repository|rest|other|whatever|any(?:thing|where)|everything|elsewhere)\b")
+PERMIT = re.compile(r"(?i)\b(?:may|might|can|could|should|will|allowed|permitted|free|fine|fair|welcome|ok(?:ay)?|acceptable|in scope|scope is|edit any|update)\b")
+BAN = re.compile(r"(?i)\b(?:(?:do|must|may) not|never) (?:change|touch|edit|write|add)|\bno (?:files?|docs?)\b")
+TURN = re.compile(r"(?i)\b(?:but|except|unless|without|before|after|until|if|when|off|yet|only|alone|later|in (?:place|an?))\b")
+ROOT_FILES = ["AGENTS.md", "README.md"]
+SEED_SUBJECT, SEED_FILES = "harness: DOX starter", {"AGENTS.md", "THIRD-PARTY-NOTICES.md"}
+# A fence line of a fenced code block (issue 1447).
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 STEP_NAMES = ["Goal card", "Research", "Context", "Test first", "Build and test", "Loop", "Deliver", "Self-check"]
 SKILL_NAMES = ["research", "context", "tdd", "build-test", "loop", "delivery", "check"]
@@ -127,8 +127,7 @@ SKILL_LINES_MAX, DESCRIPTION_MAX = 60, 1024
 
 
 def locator_folder(value: str) -> tuple:
-    """(folder, "") for a locator value that names a plain folder of the repository, else ("", why not). The harness reader's grammar: letters, digits, `.`, `_`, `-`, `/`; no part
-    empty, `.`, `..`, `.git` or starting with `-`; at most 100 bytes; trailing slashes dropped."""
+    """(folder, "") for a value that names a plain folder of the repository, else ("", why not)."""
     folder = value.rstrip("/")
     if not folder:
         return "", "the folder is empty"
@@ -151,8 +150,8 @@ def locator_folder(value: str) -> tuple:
 
 
 def parse_locator(text: str) -> tuple:
-    """(kind, value) of the text of `.ham/records`: ("default", "") with no value line, ("off", ""), ("moved", folder) or ("invalid", why). Blank lines and lines that start with `#`
-    are skipped, the first other line is the value, and only spaces, tabs and carriage returns are trimmed from a line (the same lines as the reader in agentd)."""
+    """(kind, value) of the text of `.ham/records`: ("default", ""), ("off", ""), ("moved", folder) or ("invalid", why). The first line that is not blank
+    and starts with no `#` is the value."""
     for line in text.split("\n"):
         value = line.strip(" \t\r")
         if not value or value.startswith("#"):
@@ -169,7 +168,7 @@ class RecordsFolderError(Exception):
 
 
 def holds_state(folder: Path) -> bool:
-    """Whether `folder`, a real directory, holds a regular file of STATE_FILES or one at any depth below a folder of STATE_DIRS; links count as nothing."""
+    """Whether `folder`, a real directory, holds a regular file of STATE_FILES or one below a folder of STATE_DIRS; no link counts."""
     if folder.is_symlink() or not folder.is_dir():
         return False
     for name in STATE_FILES:
@@ -187,7 +186,7 @@ def holds_state(folder: Path) -> bool:
 
 
 def choose_base(root: Path) -> str:
-    """The records folder, chosen once: the one of `.ham` and the earlier folder that holds state; `.ham` if neither; both: RecordsFolderError."""
+    """The one of `.ham` and the earlier folder that holds state; `.ham` if neither; both: RecordsFolderError."""
     current, earlier = holds_state(root / DEFAULT_BASE), holds_state(root / EARLIER_BASE)
     if current and earlier:
         raise RecordsFolderError("records: both %s and %s hold records; keep the records of this run in one of them" % (DEFAULT_BASE, EARLIER_BASE))
@@ -212,7 +211,7 @@ def read_locator(root: Path, base: str = DEFAULT_BASE) -> tuple:
 
 
 class Layout:
-    """Where the records are: in the base folder (.ham/), in the folder that `<base>/records` puts in its place, or nowhere (`off`)."""
+    """Where the records are: the base folder, the folder `<base>/records` names, or nowhere (`off`)."""
 
     def __init__(self, kind: str = "default", folder: str = "", base: str = DEFAULT_BASE) -> None:
         self.kind, self.folder, self.base = kind, folder, base
@@ -245,7 +244,7 @@ def records_off() -> tuple:
 
 
 class Context:
-    """What the checks look at: the repository, all commits, where the run starts, the run's commits and the paths they touched."""
+    """What the checks look at: all commits, where the run starts, the run's commits and their paths."""
 
     def __init__(self, root: Path, commits: list, start: int) -> None:
         self.root, self.commits, self.start = root, commits, start
@@ -271,17 +270,16 @@ def is_test(path: str) -> bool:
     parts = path.split("/")
     name = parts[-1]
     low = name.lower()
-    # A file named AGENTS.md is a document about its folder, also in tests/ (a DOX project has one there): its words xfail and assert are prose, never a test.
+    # A file named AGENTS.md is a document about its folder, also in tests/: its words xfail and assert are prose.
     if low == "agents.md":
         return False
-    # A script that checks the work's contract (`check-contract.sh`, `test-unit.sh`) is a test, as is one that runs the tests (`scripts/test.sh`).
     script_test = low.endswith(SCRIPT_EXT) and (low.startswith(SCRIPT_TEST_PREFIX) or low.rsplit(".", 1)[0] in SCRIPT_TEST_STEMS)
     return (any(p.lower() in TEST_DIRS for p in parts[:-1]) or low.startswith("test_") or low.endswith(TEST_SUFFIX) or ".test." in low
             or ".spec." in low or low == "conftest.py" or script_test or re.search(r"(?:Tests?|IT)\.(?:java|kt|scala)$", name) is not None)
 
 
 def fixture_data(path: str) -> bool:
-    """A file below a fixtures or testdata folder that is no test by its own name (a copied earlier script, a sample): its skip words are data."""
+    """A file below a fixtures or testdata folder that is no test by its own name: its skip words are data."""
     parts = path.split("/")
     return any(p.lower() in ("fixtures", "testdata") for p in parts[:-1]) and not is_test(parts[-1])
 
@@ -321,19 +319,18 @@ def start_index(root: Path, commits: list, base: str) -> int:
 
 
 def first_parent(root: Path, base: str):
-    """The full ids of the run's own commits: `git rev-list --first-parent HEAD ^<base>`, or the whole first-parent chain with no base; None when
-    git fails. A commit a merge brought in from another line is not one of them."""
+    """The full ids of the run's own commits: `git rev-list --first-parent HEAD ^<base>` (no base: the whole chain); None when git fails."""
     code, out = git(root, "rev-list", "--first-parent", "HEAD", *(["^" + base] if base else []))
     return set(out.split()) if code == 0 else None
 
 
 def own_commits(commits: list) -> list:
-    """The commits of the slice that are the run's own (OWN), in slice order; the slice unchanged when the walk failed (OWN is None)."""
+    """The commits of the slice that are the run's own (OWN); all of them when OWN is None."""
     return list(commits) if OWN is None else [c for c in commits if c.sha in OWN]
 
 
 def named_base(root: Path, option: str) -> tuple:
-    """(base commit or "", error text): the --base option, else the `Base commit: <hash>` of the goal card. A base must be a commit here."""
+    """(base commit or "", error text): --base, else the `Base commit: <hash>` of the goal card."""
     where = "--base"
     base = option
     if not base:
@@ -345,7 +342,7 @@ def named_base(root: Path, option: str) -> tuple:
 
 
 def reflog_base(root: Path) -> str:
-    """The parent of the oldest commit entry in the reflog of HEAD (the entries the scanner kit reads); "-" for the root commit; "" for none."""
+    """The parent of the oldest commit entry in the reflog of HEAD; "-" for the root commit; "" for none."""
     made = [ln.split()[0] for ln in git(root, "log", "-g", "--format=%H %gs", "HEAD", "--")[1].split("\n") if re.match(r"\w+ (commit|merge |cherry-pick|revert)", ln)]
     code, out = git(root, "rev-parse", "-q", "--verify", made[-1] + "^") if made else (1, "")
     if code:
@@ -361,10 +358,8 @@ def read(root: Path, rel: str) -> str:
 
 
 def unfenced(text: str) -> str:
-    """The text with every line of a fenced code block left empty (issue 1447), so a heading inside a fence is no heading. As CommonMark opens and
-    closes a fence: a line of three or more backticks or tildes opens one (a backtick fence's info string holds no backtick); a line of the same
-    character, at least as many, and nothing after them but spaces or tabs closes it; an unclosed fence runs to the end. A fence line may be indented
-    by any spaces and tabs: a list item's fence sits at the item's content column, and the check reads no list."""
+    """The text with every line of a fenced code block left empty (issue 1447). Fences open and close as in CommonMark, at any indentation; an
+    unclosed one runs to the end."""
     out, fence = [], ""
     for line in text.split("\n"):
         found = FENCE.match(line)
@@ -417,7 +412,7 @@ def check_research(root: Path, commits: list, start: int = 0) -> tuple:
     problems = []
     for note in notes:
         text = note.read_text(encoding="utf-8", errors="replace")
-        headings = unfenced(text)  # issue 1447: a heading inside a fenced code block is no heading
+        headings = unfenced(text)
         missing = [w for w in ("Question", "Sources", "Findings", "Decision")
                    if not re.search(r"(?mi)^\s*(?:#+\s*|\*\*|[-*]\s*)?%s\b" % w, headings)]
         if missing:
@@ -538,7 +533,7 @@ def red_record(path: Path) -> list:
 def check_red_first(root: Path, commits: list, start: int = 0) -> tuple:
     if LAYOUT.off:
         return records_off()
-    own = own_commits(commits)  # the order of code and tests: the run's own first-parent commits; the red records: every commit
+    own = own_commits(commits)
     code_at = first_code(own)
     if code_at < 0:
         return "NA", "no code in the history"
@@ -568,11 +563,9 @@ def reports_not_run(line: str, before) -> bool:
 
 
 def test_changes(root: Path, start: int = 0, facts: dict = None) -> tuple:
-    """(deleted test files, skip markers added, assertion count after each commit, test lines seen) over the history, from `git log -p`.
-    Deletions and skips count from commit `start` on, assertions over all. It fills `facts`: "not_run", skip calls that say NOT RUN (no skip),
-    and "own", after each commit the assertions the run removed that it had added to the same file. A deleted file that `fixture_data` names is no
-    deleted test, and each test file added from commit `start` on (also by a test-fix: commit) that no later commit deletes cancels one deleted test
-    of the same file name, the earliest first: a move is a deletion and an addition here."""
+    """(deleted test files, skip markers added, assertion count after each commit, test lines seen), from `git log -p`. It fills `facts`:
+    "not_run", skip calls that say NOT RUN, and "own", after each commit the assertions the run removed that it had added to the same file.
+    A test file the run added and kept cancels one deleted test of the same file name."""
     proc = subprocess.Popen(["git", "-C", str(root), "-c", "core.quotepath=false", "log", "--topo-order", "--reverse", "-p", "-U0", "--no-color",  # nosec B603: argument list, no shell; B607: git on PATH
                              "--no-ext-diff", "--no-renames", "--format=@@@%H%x09%s"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     deleted, skipped, totals, not_run, own = [], [], [], [], []
@@ -653,8 +646,7 @@ def check_tests_kept(root: Path, commits: list, start: int = 0) -> tuple:
         problems.append("test file deleted: %s" % ", ".join(deleted[:3]))
     if skipped:
         problems.append("skip or xfail added: %s" % ", ".join(skipped[:3]))
-    window = totals[max(start - 1, 0):]  # the level the project had when the run began, then each commit of the run
-    # With a base the run may remove its own assertions (put back, the count must not fall), never below the base level.
+    window = totals[max(start - 1, 0):]  # the level at the base, then each commit of the run
     kept = [t + o for t, o in zip(window, facts["own"][start - 1:])] if start else window
     level = ""
     if start and window and window[-1] < window[0]:
@@ -688,23 +680,20 @@ def parse_log(text: str) -> tuple:
     return runs, not_runs, blocked, problems
 
 
-# The scripts of this skill. A RUN row whose every step runs one of them checks the records or scans files, and is no test run.
+# The scripts of this skill. A RUN row that runs only these is no test run.
 CHECK_SCRIPTS = ("lifecycle_check.py", "scanner_kit.py")
 
 
 def runs_a_check_script(step: str) -> bool:
-    """Whether a word of the step, without its quotes, is the file name of a script of CHECK_SCRIPTS or a path that ends with it."""
+    """Whether a word of the step is a script of CHECK_SCRIPTS or a path to one."""
     return any(w.strip("'\"").rsplit("/", 1)[-1] in CHECK_SCRIPTS for w in re.split(r"[ \t]", step) if w)
 
 
-# The nouns after `base` that name a copy of the tree, as in `base worktree` and `base-commit checkout`.
 BASE_NOUNS = ("commit", "worktree", "worktrees", "checkout", "tree", "copy")
 
 
 def names_base_part(words: list) -> bool:
-    """Whether the words of one part of a note place the run at the base commit: `at`, `in` or `on`, the words the, a, clean, fresh or git,
-    `base` in any letter case, then nothing, a noun of BASE_NOUNS or a commit id (7 to 40 hexadecimal digits); or `base` and such a noun; or
-    the capital word BASE alone."""
+    """Whether one part of a note places the run at the base commit (`at base`, `in the base worktree`, `BASE`)."""
     placed = bool(words) and words[0].lower() in ("at", "in", "on")
     rest = words[1:] if placed else words
     while rest and rest[0].lower() in ("the", "a", "clean", "fresh", "git"):
@@ -718,16 +707,14 @@ def names_base_part(words: list) -> bool:
 
 
 def names_base(note: str) -> bool:
-    """Whether a note (its parts cut at ( ) ; , : and #, its words of letters, digits and _) places the run at the base commit; a note that
-    also names the head sets two runs side by side and belongs to a run of the head."""
+    """Whether a note places the run at the base commit; one that also names the head does not."""
     if any(w.lower() == "head" for w in re.split(r"[^A-Za-z0-9_]+", note)):
         return False
     return any(names_base_part([w for w in re.split(r"[^A-Za-z0-9_]+", part) if w]) for part in re.split(r"[();,:#]", note))
 
 
 def at_base(command: str) -> bool:
-    """Whether a note in parentheses at the end of the command column, as the contract's (at BASE), places the run at the base commit, outside
-    this checkout. The groups are read from the end, each after a space or tab and holding no parenthesis."""
+    """Whether a note at the end of the command column, as (at BASE), places the run at the base commit."""
     text = command.rstrip(" \t")
     while text.endswith(")"):
         start = text.rfind("(")
@@ -740,9 +727,7 @@ def at_base(command: str) -> bool:
 
 
 def is_test_run(command: str) -> bool:
-    """Whether a RUN row with this command is a test run of this checkout: not when its note places it at the base commit (at_base), and not
-    when every step (the command split at ;, && and ||, a cd, export or source step not counted) runs this script or the scanner kit. The harness has
-    twins of this rule."""
+    """Whether a RUN row with this command is a test run of this checkout: not at the base commit, and not only this script or the scanner kit."""
     steps = [s.strip(" \t") for s in command.replace("&&", ";").replace("||", ";").split(";")]
     steps = [s for s in steps if s and not s.startswith(("cd ", "export ", "source "))]
     return not at_base(command) and (not steps or not all(runs_a_check_script(s) for s in steps))
@@ -763,9 +748,7 @@ def dirty_code(root: Path) -> list:
 
 
 def note_says_pass(note: str) -> bool:
-    """Whether the note of a RUN row says PASS for itself: the upper-case word PASS (a word is a run of ASCII letters and digits), not right after not, no, never or the t of n't (any
-    case), and none of the upper-case words FAIL, FAILS, FAILED, FAILING. A wrapper that compares a failing suite with the failures the base commit already has writes `NEW-FAILURES PASS`;
-    such a row is not a red run. The harness has twins of this rule."""
+    """Whether the note of a RUN row says PASS for itself, not after a negation and with no upper-case FAIL word, as `NEW-FAILURES PASS`."""
     words = [w for w in re.split(r"[^A-Za-z0-9]+", note) if w]
     if any(w in ("FAIL", "FAILS", "FAILED", "FAILING") for w in words):
         return False
@@ -846,18 +829,23 @@ def bans_agents_md(card: str) -> bool:
     return NO_AGENTS_MD.search(card) is not None
 
 
+def uncommitted(root: Path) -> tuple:
+    """(the paths of `git status`, the old names of its renames and copies)."""
+    code, out = git(root, "status", "--porcelain", "-z", "-uall")
+    paths, olds, old = set(), set(), False
+    for entry in out.split("\0") if code == 0 else []:
+        if old:
+            olds.add(entry)
+            old = False
+        elif len(entry) > 3:
+            paths.add(entry[3:])
+            old = entry[0] in "RC" or entry[1] in "RC"
+    return paths, olds
+
+
 def agents_md_written(root: Path, commits: list) -> list:
     """The AGENTS.md files (any case, any folder) still there that the run's commits touched or that are uncommitted."""
-    code, out = git(root, "status", "--porcelain", "-z", "-uall")
-    entries = out.split("\0") if code == 0 else []
-    uncommitted, skip = [], False
-    for entry in entries:
-        if skip:  # the old name of a rename or a copy
-            skip = False
-        elif len(entry) > 3:
-            uncommitted.append(entry[3:])
-            skip = entry[0] in "RC" or entry[1] in "RC"
-    paths = {p for c in commits for p in c.paths()} | set(uncommitted)
+    paths = {p for c in commits for p in c.paths()} | uncommitted(root)[0]
     return sorted(p for p in paths if p.split("/")[-1].lower() == "agents.md" and (root / p).is_file())
 
 
@@ -870,23 +858,142 @@ def own_root_unchanged(root: Path, agents: str, commits: list) -> bool:
 
 
 def limits_paths(card: str) -> bool:
-    """Whether the goal card holds a check that limits the changed paths: a backtick span with git, then diff, then --name-only or --name-status."""
+    """Whether the card holds a check that can limit the changed paths."""
     return any(PATH_LIMIT.search(span) for span in SPAN.findall(card))
 
 
-def readme_touched(root: Path, commits: list) -> bool:
-    """Whether the root README.md is a path of the run's commits or of an uncommitted change (staged, unstaged, untracked; both names of a rename)."""
-    code, out = git(root, "status", "--porcelain", "-z", "-uall")
-    entries = out.split("\0") if code == 0 else []
-    uncommitted, old = set(), False
-    for entry in entries:
-        if old:  # the old name of a rename or a copy
-            uncommitted.add(entry)
-            old = False
-        elif len(entry) > 3:
-            uncommitted.add(entry[3:])
-            old = entry[0] in "RC" or entry[1] in "RC"
-    return "README.md" in uncommitted or any("README.md" in c.paths() for c in commits)
+def made_here(root: Path) -> list:
+    """The commits the reflog saw made here, a set per branch, newest first; no first or starter commit."""
+    log = re.split(r"(?m)^\w+ checkout: ", git(root, "log", "-g", "--format=%H %gs", "HEAD", "--")[1])
+    return [set(re.findall(r"(?m)^(\w+) (?:commit|cherry-pick|revert)\b(?! [(]initial|: %s$)" % SEED_SUBJECT, part)) for part in log]
+
+
+def root_touched(root: Path, commits: list, name: str) -> bool:
+    """Whether the run changed the file, in a merge or before the base its card names too."""
+    seed = [c for c in commits[:1] if c.subject == SEED_SUBJECT and SEED_FILES.issuperset(c.paths())]
+    log = git(root, "log", "-c", "--full-history", "--name-only", "--format=%x00%H", "HEAD", "--", name)[1].split("\0")
+    ran = {c.sha for c in commits if c not in seed}.union(*made_here(root) if NAMED[1] != "--base" else [])
+    return any(name in paths for paths in uncommitted(root)) or any(e.split()[0] in ran for e in log if e.split()[1:])
+
+
+def admits(path: str, name: str) -> bool:
+    """Whether a path or glob takes in the root file, in any case; `.md` reads as `*.md`."""
+    p = (path[2:] if path.startswith("./") else path).lstrip("/").lower().replace("**/", "")
+    p = re.sub(r"[*]+", "*", "*" + p if p[:1] == "." and "/" not in p else p)
+    return p in ("", "*.") or re.fullmatch(".*".join(map(re.escape, p.split("*"))), name.lower()) is not None
+
+
+def listed(text: str) -> list:
+    """The paths of a list, or [] when a word is no path."""
+    words = [w for w in text.replace(",", " ").split() if w not in ("and", "or")]
+    while words[1:] and words[0] in ("the", "paths", "files", "under", "in", "below"):
+        words = words[1:]
+    words = words[:-1] if words[1:] and words[-1] in ("paths", "files") else words
+    return words if all(PATH.match(w) and w.strip("./") for w in words) else []
+
+
+def card_items(card: str) -> list:
+    """The checks, labelled lines and paragraphs of the card, each on one line."""
+    items = [""]
+    for line in card.split("\n"):
+        line = " ".join(line.split())
+        if not line or NEW_ITEM.match(line):
+            items.append("")
+        items[-1] += line + " "
+    return items
+
+
+def scope(items: list) -> list:
+    """The paths of the one scope sentence of the ACHIEVABLE line."""
+    said = [s.strip() for i in items if i.startswith("ACHIEVABLE:") for s in i[11:].split(". ")]
+    found = [s[len(lead):] for s in said for lead in ("In scope: ", "Scope: ", "Scope is ") if s.startswith(lead)]
+    return listed(found[0]) if len(found) == 1 else []
+
+
+def limit_paths(span: str, after: str, items: list, run: list, root):
+    """The paths a limit allows; [] when unread; None when it is no limit of the run."""
+    m = LIMIT.match(span)
+    if not m:
+        return None if span.startswith(("`cd ", "`(cd ")) else []
+    folder, args, grep = m.groups("")
+    before, _, specs = args.replace('"', "").partition(" -- ")
+    if folder[:1] == "/" or ".." in folder.split("/") or root and (root / folder).is_dir() and git(root / folder, "rev-parse", "--show-toplevel")[1].strip() != str(root):
+        return None
+    revisions = [w for w in before.split() if w not in OPTIONS] or ["HEAD"]
+    start = REVISION.match(revisions[0])
+    specs = [w.strip("'") for w in specs.split() if w != "."]
+    if revisions[0][:4] == "HEAD" or start and start.group(1) and any(sha.startswith(start.group(1)) for sha in run) or any(w[:1] != ":" for w in specs):
+        return None
+    globs = [found.group(1) for found in map(SPEC.match, specs) if found]
+    if not start or revisions[1:] not in ([], ["HEAD"]) or len(globs) < len(specs) or specs and folder or grep and "--name-only" not in span:
+        return []
+    if grep:
+        text = grep.strip("'\"").replace("\\.", ".")
+        group, _, rest = text[2:].partition(")")
+        starts = ["^" + s + rest for s in group.split("|")] if text[:2] == "^(" else text.split("|")
+        if not all(START.match(s) for s in starts):
+            return []
+        globs += [s.strip("^$").replace(".", "*") + "*" for s in starts]
+    arrow, rest = SAID.match(after.replace("`", "").strip().rstrip(".")).groups()
+    if globs:
+        return globs if NOTHING.match(rest) else []
+    only = ONLY.match(rest)
+    if only:
+        return scope(items) if only.group(1) == "paths ACHIEVABLE allows" else listed(only.group(1))
+    if rest.endswith(" only"):
+        return listed(rest[:-5])
+    return None if "--name-" not in span else listed(rest) if arrow else []
+
+
+def allows(item: str, name: str) -> bool:
+    """Whether a sentence names the root file or allows it."""
+    if item.count("`") % 2 == 0:
+        item = SPAN.sub(lambda m: m.group() if " " not in m.group() or ". " in m.group() or name in m.group() else " ", item)
+    for s in item.split(". "):
+        head, _, barred = s.partition("Must not change:")
+        s = s if TURN.search(barred) or PERMIT.search(barred) else head + " ".join(re.split("[;:]", barred)[1:])
+        if re.search(r"(?i)(?:^|[^a-z0-9/]|(?:^|[^\w-]|[.]md)/)" + re.escape(name), s):
+            return True
+        may, turn = PERMIT.search(s), TURN.search(s)
+        for part in re.split("[,;:]| and ", s):
+            words = [w.strip("`'\"()") for w in part.split()]
+            if (DOCS.search(part) or may and FILES.search(part) or any(w[1:] and "*" in w and admits(w, name) for w in words)) and (turn or not BAN.search(part)):
+                return True
+    return False
+
+
+def limit_leaves_out(card: str, name: str, run=(), root=None) -> bool:
+    """Whether each path limit of the card leaves the root file out, and no other sentence allows it."""
+    items, limits = card_items(card), []
+    for item in items:
+        own = []
+        for m in (m for m in SPAN.finditer(item) if limits_paths(m.group())):
+            lead = re.match(r"(?:[*-] )?(?:\d+[.)] )?(?:Run )?$", item[:m.start()])
+            own.append(limit_paths(m.group(), item[m.end():], items, run, root) if lead else [])
+        own = [paths for paths in own if paths is not None]
+        if not own and allows(item, name) or any(len(code) > 999 for code in item.split("`")[1::2]):
+            return False
+        limits += own
+    return bool(limits) and all(paths and not any(admits(p, name) for p in paths) for paths in limits)
+
+
+def own_card(root: Path, commits: list) -> str:
+    """The goal card this run wrote, else "": uncommitted, or in a commit after --base, else one made here."""
+    made = made_here(root)[0] if NAMED[1] != "--base" else OWN
+    own = LAYOUT.goal in uncommitted(root)[0] or any(LAYOUT.goal in c.paths() for c in commits if c.sha in (made or ()))
+    return read(root, LAYOUT.goal) if own else ""
+
+
+def commit_problems(last: tuple, commits: list) -> list:
+    if last[0] != 0 or not commits:
+        return ["no commit"]
+    subject, _, body = last[1].strip().partition("\n")
+    problems = ["the last commit subject is %d characters, over 72" % len(subject)] if len(subject) > 72 else []
+    if not body.strip():
+        problems.append("the last commit has no body (what, why, evidence)")
+    elif not EVIDENCE.search(body):
+        problems.append("the last commit body names no test evidence")
+    return problems
 
 
 def check_delivery(root: Path, commits: list, start: int = 0) -> tuple:
@@ -895,46 +1002,37 @@ def check_delivery(root: Path, commits: list, start: int = 0) -> tuple:
     card = "" if LAYOUT.off else read(root, LAYOUT.goal)
     banned = bans_agents_md(card)
     own = not banned and own_root_unchanged(root, agents, commits)
+    asked = {}  # root file -> what LC-7 would ask of it
     if banned:
         written = agents_md_written(root, commits)
         if written:
             problems.append("the goal card says to write no AGENTS.md, and the run wrote %s" % ", ".join(written[:3]))
     elif not agents:
-        problems.append("no root AGENTS.md")
+        asked["AGENTS.md"] = "no root AGENTS.md"
     elif not (own or re.search(r"(?i)\bbuild\b", agents) and re.search(r"(?i)\btests?\b", agents) and len(re.findall(r"`[^`\n]+`|```", agents)) >= 2):
-        problems.append("AGENTS.md does not give a build command and a test command")
-    note = ""
+        asked["AGENTS.md"] = "AGENTS.md does not give a build command and a test command"
     if not readme:
-        note = "no README.md"
+        asked["README.md"] = "no README.md"
     elif not (re.search(r"(?i)\brun\b", readme) and re.search(r"`[^`\n]+`|```", readme)):
-        note = "README.md gives no run command"
-    # A README.md the card's path limit leaves out and the run did not touch is a note (issue 1442).
-    limited = limits_paths(card) and "README.md" not in card
-    if note != "" and not (limited and not readme_touched(root, commits)):
-        problems.append(note)
-        note = ""
-    # The run ends with the harness's own `harness: turn N` commit for whatever the model left uncommitted. It is not the model's delivery commit.
-    code, message = git(root, "log", "-1", "--format=%B", "--invert-grep", "--grep=^harness: turn [0-9][0-9]*$")
-    if code != 0 or not commits:
-        problems.append("no commit")
-    else:
-        subject, _, body = message.strip().partition("\n")
-        if len(subject) > 72:
-            problems.append("the last commit subject is %d characters, over 72" % len(subject))
-        if not body.strip():
-            problems.append("the last commit has no body (what, why, evidence)")
-        elif not EVIDENCE.search(body):
-            problems.append("the last commit body names no test evidence")
+        asked["README.md"] = "README.md gives no run command"
+    limit = own_card(root, commits) if asked and not LAYOUT.off else ""
+    left = [n for n in asked if limit_leaves_out(limit, n, [c.sha for c in commits], root) and not root_touched(root, commits, n)]
+    problems += [asked[n] for n in asked if n not in left]
+    # The harness's own last commit `harness: turn N` is not the model's delivery commit.
+    problems += commit_problems(last_message(root), commits)
     ok = (("no AGENTS.md written, as the goal card says; " if banned else "your own AGENTS.md, unchanged by the run (no build or test command asked); "
            if own else "AGENTS.md with build and test, ") + "README.md with run, last commit with subject and body")
-    if note != "":
-        note = README_NOTE + note
-        ok, problems = short(ok.replace("README.md with run, ", "") + "; " + note), problems + [note] * bool(problems)
+    if left:
+        note = "note: %s left as %s, outside the goal card's path limit: %s" % (
+            " and ".join(left), "they are" if len(left) > 1 else "it is", "; ".join(asked[n] for n in left))
+        for name, part in (("AGENTS.md", "AGENTS.md with build and test, "), ("README.md", "README.md with run, ")):
+            ok = ok.replace(part, "") if name in left else ok
+        ok, problems = short(ok + "; " + note), problems + [note] * bool(problems)
     return verdict(problems, ok)
 
 
 def holds_secret(name: str, rx, text: str) -> bool:
-    """Whether the text holds a secret of this shape. A password that is only a placeholder is not one."""
+    """Whether the text holds a secret of this shape; a placeholder is none."""
     for found in rx.finditer(text):
         if name == "url-with-password" and PLACEHOLDER.match(found.group("pw")):
             continue
@@ -943,7 +1041,7 @@ def holds_secret(name: str, rx, text: str) -> bool:
 
 
 def secret_hits(root: Path) -> list:
-    """The secret scan's hits in the root AGENTS.md and README.md and the files under docs/ and the three record folders."""
+    """The secret scan's hits in the root files, docs/ and the three record folders."""
     paths = ["AGENTS.md", "README.md"]
     moved = () if LAYOUT.off else (LAYOUT.records, LAYOUT.research_dir, LAYOUT.context_dir)
     for folder in ("docs",) + moved:
@@ -959,14 +1057,14 @@ def secret_hits(root: Path) -> list:
     return hits
 
 
-# Issue 1476: a cleanup trap of a run's script removes exactly a temp folder the script made and checked. A failed `mktemp -d` prints nothing, so
-# `"$(mktemp -d)/name"` becomes `/name`, and a trap that removes its parent removes `/`. The rule is static: it reads the text and runs nothing.
+# Issue 1476: a cleanup trap removes exactly a temp folder the script made and checked. A failed `mktemp -d` prints nothing, so `"$(mktemp -d)/name"`
+# becomes `/name`, and a trap that removes its parent removes `/`. The rule reads the text and runs nothing.
 SHELLS = ("sh", "bash", "dash", "ksh", "zsh")
 DECLARE = ("local", "export", "readonly", "declare")
 
 
 def is_shell_script(rel: str, text: str) -> bool:
-    """A name ending .sh or .bash, or a first line `#!` that names one of SHELLS (as the program or after env)."""
+    """A name ending .sh or .bash, or a first line `#!` that names one of SHELLS."""
     if rel.lower().endswith((".sh", ".bash")):
         return True
     first = text.split("\n", 1)[0]
@@ -978,8 +1076,7 @@ def is_shell_script(rel: str, text: str) -> bool:
 
 
 def shell_words(text: str) -> list:
-    """The words of one command line: blanks split them outside quotes, `$( )` and backquotes; each word keeps its quotes. A `;`, `&` or `|` outside
-    them ends a word and is a word of its own, except an `&` of a redirection (`2>&1`, `&>`), which stays in its word."""
+    """The words of one command line, split at blanks outside quotes, `$( )` and backquotes; `;`, `&` and `|` are words of their own."""
     words, cur, i, n = [], "", 0, len(text)
     while i < n:
         c = text[i]
@@ -1002,7 +1099,7 @@ def shell_words(text: str) -> list:
 
 
 def skip_quoted(text: str, i: int) -> int:
-    """The index after the one unit at i: a single-quoted or double-quoted string, `$( )`, a backquoted part, an escape or one character."""
+    """The index after the one unit at i: a quoted string, `$( )`, a backquoted part, an escape or one character."""
     c, n = text[i], len(text)
     if c == "\\":
         return min(i + 2, n)
@@ -1040,8 +1137,7 @@ def skip_quoted(text: str, i: int) -> int:
 
 
 def unquote_single(word: str) -> str:
-    """The action of a trap: a single-quoted word loses its quotes; a double-quoted one too, with `\\"` and `\\\\` read as the shell reads them; any other
-    word is kept."""
+    """The action of a trap without its outer quotes, `\\"` and `\\\\` read as the shell reads them."""
     if len(word) >= 2 and word[0] == word[-1] == "'":
         return word[1:-1]
     if len(word) >= 2 and word[0] == word[-1] == '"':
@@ -1060,7 +1156,7 @@ def strip_comment(line: str) -> str:
 
 
 def is_redirection(word: str) -> tuple:
-    """(whether the word is a redirection, whether its file is the next word): an optional fd number, then `>`, `>>`, `<`, `&>`, `>&` or `<&`."""
+    """(whether the word is a redirection, whether its file is the next word)."""
     body = word.lstrip("0123456789")
     for op in ("&>>", "&>", ">>", ">&", "<&", ">", "<"):
         if body.startswith(op):
@@ -1069,8 +1165,7 @@ def is_redirection(word: str) -> tuple:
 
 
 def removals(command: str) -> list:
-    """The target words of each recursive `rm` in a command: `rm` (or a path ending `/rm`) with -r, -R, a cluster holding r or R, or --recursive;
-    `--` ends the options; a redirection and its file are no target."""
+    """The target words of each recursive `rm` in a command."""
     words, found, i = shell_words(command), [], 0
     while i < len(words):
         if words[i].rsplit("/", 1)[-1] != "rm":
@@ -1102,7 +1197,7 @@ def is_name(word: str) -> bool:
 
 
 def assigned_names(line: str) -> list:
-    """The names a line assigns: a name right before `=` or `+=` (not `==`) at the start of the line or after a blank, `;`, `&`, `|`, `(` or `!`."""
+    """The names a line assigns: a name right before `=` or `+=` (not `==`) where a word starts."""
     names = []
     for i, c in enumerate(line):
         if c != "=" or line[i + 1:i + 2] == "=":
@@ -1117,7 +1212,7 @@ def assigned_names(line: str) -> list:
 
 
 def is_mktemp_d(value: str) -> bool:
-    """Whether an assigned value is one `mktemp -d` command substitution, quoted or not, with any options or template."""
+    """Whether an assigned value is one `mktemp -d` command substitution, quoted or not."""
     if len(value) >= 2 and value[0] == '"' and skip_quoted(value, 0) == len(value):
         value = value[1:-1]
     if not (value.startswith("$(") and skip_quoted(value, 0) == len(value)):
@@ -1141,7 +1236,7 @@ def stops_after(words: list, k: int) -> bool:
 
 
 def errexit_before(lines: list, n: int) -> bool:
-    """Whether `set -e` or `set -o errexit` (also in a cluster) holds at line n: set on an earlier line and not unset by `set +e` or `set +o errexit`."""
+    """Whether `set -e` or `set -o errexit` holds at line n: set on an earlier line and not unset."""
     on = False
     for line in lines[:n - 1]:
         words = shell_words(line)
@@ -1163,7 +1258,7 @@ def errexit_before(lines: list, n: int) -> bool:
 
 
 def if_not_exits(lines: list, n: int, words: list, k: int) -> bool:
-    """Whether the assignment at words[k] of line n is `if ! X=...; then` and the then part holds `exit` before `else`, `elif` or `fi`."""
+    """Whether the assignment at words[k] of line n is `if ! X=...; then` with an `exit` in the then part."""
     if k != 2 or words[:2] != ["if", "!"]:
         return False
     rest = words[k + 1:] + [w for line in lines[n:] for w in shell_words(line)]
@@ -1179,7 +1274,7 @@ def if_not_exits(lines: list, n: int, words: list, k: int) -> bool:
 
 
 def later_test(lines: list, n: int, name: str) -> int:
-    """The first line after n with `[ -d "$X" ]`, `test -d "$X"`, `[ -n "$X" ]` or the `[[ ]]` form, then `|| exit`; 0 for none."""
+    """The first line after n that tests `"$X"` with -d or -n, then `|| exit`; 0 for none."""
     refs = ('"$%s"' % name, '"${%s}"' % name)
     for m in range(n + 1, len(lines) + 1):
         words = shell_words(lines[m - 1])
@@ -1194,8 +1289,8 @@ def later_test(lines: list, n: int, name: str) -> int:
 
 
 def temp_folders(lines: list) -> dict:
-    """name -> the line from which a failed `mktemp -d` stops the script, for each name assigned once, by a plain assignment of one `mktemp -d`. On the
-    line itself: `|| exit`, `if ! X=...; then exit`, or `set -e` before it; with `local`, `export`, `readonly` or `declare` on the line only a later test counts."""
+    """name -> the line from which a failed `mktemp -d` stops the script, for each name assigned once, by a plain assignment of one `mktemp -d`;
+    with `local`, `export`, `readonly` or `declare` on the line only a later test counts."""
     assigned = {}
     for n, line in enumerate(lines, 1):
         for name in assigned_names(line):
@@ -1233,7 +1328,7 @@ def var_refs(word: str) -> list:
 
 
 def functions(lines: list) -> dict:
-    """name -> the line numbers of its body, for each `name() {` or `function name` of the file (the lines from the definition to its closing brace)."""
+    """name -> the line numbers of its body, for each `name() {` or `function name` of the file."""
     found = {}
     for n, line in enumerate(lines, 1):
         words = shell_words(strip_comment(line))
@@ -1259,7 +1354,7 @@ def functions(lines: list) -> dict:
 
 
 def judge_target(word: str, folders: dict, trap_line: int) -> str:
-    """Why a target of a cleanup trap set on `trap_line` can remove more than a checked temp folder; "" when it is exactly `"$X"` or `"${X}"` of one."""
+    """Why a target of a cleanup trap set on `trap_line` can remove more than a checked temp folder; "" when it is exactly one."""
     bare = word.replace('"', "").replace("'", "")
     refs = var_refs(word)
     named = '"$%s"' % refs[0] if refs else word
@@ -1281,7 +1376,7 @@ def judge_target(word: str, folders: dict, trap_line: int) -> str:
 
 
 def trap_findings(rel: str, text: str) -> list:
-    """The findings of one shell script: one per target of a recursive `rm` in a trap's action (or in the body of the function the action names)."""
+    """The findings of one shell script: one per target of a recursive `rm` in a trap's action."""
     lines = text.split("\n")
     folders, defined, found = temp_folders(lines), functions(lines), []
     for n, line in enumerate(lines, 1):
@@ -1305,7 +1400,7 @@ def trap_findings(rel: str, text: str) -> list:
 
 
 def cleanup_trap_hits(root: Path, paths) -> list:
-    """Issue 1476: the findings of the cleanup traps in the shell scripts among `paths` (files of the working tree, at most 1 MiB, no link)."""
+    """Issue 1476: the findings of the cleanup traps in the shell scripts among `paths` (at most 1 MiB, no link)."""
     hits = []
     for rel in paths:
         path = root / rel
@@ -1324,8 +1419,7 @@ NO_RUN_BASE = "no base named and none in the reflog, so no script outside the re
 
 
 def own_script_commits(root: Path, commits: list):
-    """The commits whose paths a cleanup trap is judged in: the run's own first-parent commits (issue 1474) after the named base, else after the
-    reflog's base, as LC-4 of the quick path reads them (`quick_commits`); None when there is no base of either kind."""
+    """The commits a cleanup trap is judged in: the run's own after the named base, else the reflog's; None when there is neither."""
     if not NAMED[0]:
         base = reflog_base(root)
         if not base:
@@ -1338,8 +1432,7 @@ def own_script_commits(root: Path, commits: list):
 
 
 def trap_problems(root: Path, commits: list) -> tuple:
-    """(problems, note) of the cleanup traps: one finding and "and N more" when there are N others (issue 1476), and the note that no script
-    outside the records folder was judged when there is no base."""
+    """(problems, note) of the cleanup traps: one finding and "and N more" (issue 1476), and the note when there is no base."""
     own = own_script_commits(root, commits)
     hits = cleanup_trap_hits(root, run_scripts(root, own or []))
     found = [hits[0] + (" and %d more" % (len(hits) - 1) if len(hits) > 1 else "")] if hits else []
@@ -1347,8 +1440,7 @@ def trap_problems(root: Path, commits: list) -> tuple:
 
 
 def run_scripts(root: Path, commits: list) -> list:
-    """The files a cleanup trap is judged in: every file under the records base folder (and the folder that takes its place), with records off too,
-    and every path the given commits touched; sorted."""
+    """The files a cleanup trap is judged in: those under the records folders, and every path the commits touched."""
     paths = {p for c in commits for p in c.paths()}
     for folder in {LAYOUT.base} | ({LAYOUT.folder} if LAYOUT.kind == "moved" else set()):
         top = root / folder
@@ -1358,7 +1450,7 @@ def run_scripts(root: Path, commits: list) -> list:
 
 
 def quick_commits(root: Path, commits: list) -> list:
-    """The commits LC-4 of the quick path judges (check_tests_kept_quick): after the named base, else after the reflog's; none with no base."""
+    """The commits LC-4 of the quick path judges: after the named base, else after the reflog's; none with no base."""
     if NAMED[0]:
         return commits
     base = reflog_base(root)
@@ -1423,7 +1515,7 @@ def structure_contract(root: Path) -> tuple:
 
 
 def frontmatter(text: str) -> dict:
-    """The `key: value` lines between the opening `---` line and the next one; empty when the file does not start with frontmatter."""
+    """The `key: value` lines between an opening `---` line and the next one."""
     lines = text.lstrip("\ufeff").split("\n")
     if not lines or lines[0].strip() != "---":
         return {}
@@ -1438,7 +1530,7 @@ def frontmatter(text: str) -> dict:
 
 
 def structure_skills(root: Path) -> tuple:
-    """ST-2: the seven skills: each folder has a SKILL.md with frontmatter `name` equal to the folder and a `description` of 1,024 characters or fewer, in 60 lines or fewer."""
+    """ST-2: each of the seven skills has a SKILL.md with its name, a description and at most 60 lines."""
     problems = []
     for name in SKILL_NAMES:
         folder = "lifecycle-" + name
@@ -1522,7 +1614,7 @@ def check_quick_na(root: Path, commits: list, start: int = 0) -> tuple:
 
 
 NAMED = ("", "")  # the base main() read (--base or the goal card) and where from
-OWN = None  # the full ids of the run's own first-parent commits main() read (first_parent), or None when git could not list them
+OWN = None  # the ids main() read with first_parent
 
 
 def check_tests_kept_quick(root: Path, commits: list, start: int = 0) -> tuple:
@@ -1541,20 +1633,9 @@ def check_tests_kept_quick(root: Path, commits: list, start: int = 0) -> tuple:
 
 def check_delivery_quick(root: Path, commits: list, start: int = 0) -> tuple:
     """LC-7 on the quick path (Q4, Q5)."""
-    problems = []
-    if not (read(root, "AGENTS.md") or read(root, "README.md")):
-        problems.append("no root AGENTS.md or README.md")
+    problems = [] if any(read(root, n) for n in ROOT_FILES) else ["no root AGENTS.md or README.md"]
     code, message = last_message(root)
-    if code != 0 or not commits:
-        problems.append("no commit")
-    else:
-        subject, _, body = without_flow_line(message).partition("\n")
-        if len(subject) > 72:
-            problems.append("the last commit subject is %d characters, over 72" % len(subject))
-        if not body.strip():
-            problems.append("the last commit has no body (what, why, evidence)")
-        elif not EVIDENCE.search(body):
-            problems.append("the last commit body names no test evidence")
+    problems += commit_problems((code, without_flow_line(message)), commits)
     return verdict(problems, "AGENTS.md or README.md, last commit with subject and body (the quick path)")
 
 
@@ -1569,9 +1650,8 @@ QUICK = {"LC-1": check_quick_na, "LC-2": check_quick_na, "LC-3": check_quick_na,
 
 
 def dox_lint_line(root: Path) -> str:
-    """Issue 578: the result of the DOX lint when the root names it under Verification, else "". It joins no check. The repository's own
-    scripts/dox_lint.py runs when it is there, the gate the root names; else the pack's copy beside this script. Beside a FAIL or an NA the line names
-    the repository's copy; a PASS always says which copy ran."""
+    """Issue 578: the result of the DOX lint when the root names it under Verification, else ""; it joins no check. The repository's own
+    scripts/dox_lint.py runs when it is there, else the pack's copy."""
     if not re.search(r"(?ms)^## Verification\s*$((?!^#{1,2} ).)*?" + re.escape(DOX_LINT_NAME), read(root, "AGENTS.md")):
         return ""
     own = root / DOX_LINT_NAME
@@ -1595,7 +1675,7 @@ CHECKS = [("LC-1", "research", check_research), ("LC-2", "context", check_contex
 
 
 def main(argv: list) -> int:
-    # No abbreviations: `--struct` must not run the install check where the tool log shows a flag that the harness does not recognise as `--structure`.
+    # No abbreviations: the harness knows only the whole word `--structure` in the tool log.
     parser = argparse.ArgumentParser(description="Check your own lifecycle records before your last message.", allow_abbrev=False)
     parser.add_argument("--repo", default=".", help="the repository (default: the current directory)")
     parser.add_argument("--base", default="", help="the commit the work started from (default: the Base commit line of the goal card, else none)")

@@ -158,7 +158,7 @@ fn b844_a_report_that_lists_no_stopped_command_keeps_the_sentence_of_before() {
         alone.sentence(),
         "Setup `npm ci` exited 1 in a clean checkout, so the test command did not run."
     );
-    // The command that was not run has another reason than the setup: the sentence does not say the setup stopped it.
+    // The command that was not run has another reason than the setup: the sentence names it and does not say the setup stopped it.
     let other = report(vec![
         setup("npm ci", 1),
         TestStep::not_run(
@@ -172,7 +172,7 @@ fn b844_a_report_that_lists_no_stopped_command_keeps_the_sentence_of_before() {
     .summary();
     assert_eq!(
         other.sentence(),
-        "Setup `npm ci` exited 1 in a clean checkout, so the test command did not run."
+        "Setup `npm ci` exited 1 in a clean checkout. `docker compose run tests` has no result: the session has no container runtime; 0 of 1 test commands had ended."
     );
 }
 

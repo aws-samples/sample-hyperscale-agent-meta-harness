@@ -325,6 +325,49 @@ impl DynamoStore {
 }
 
 impl DynamoStore {
+    /// The payload of the newest event of `kind` that the harness wrote for the run; one that cannot be read is passed over.
+    async fn newest_payload<T: DeserializeOwned>(
+        &self,
+        run_id: &str,
+        kind: EventType,
+    ) -> Res<Option<T>> {
+        // Issue 1213: harness events are on shard 0 and sort by their ULID; the events of a run's end are among the last, so the newest come first.
+        let mut start: Option<HashMap<String, AttributeValue>> = None;
+        loop {
+            let page = self
+                .client
+                .query()
+                .table_name(&self.table)
+                .key_condition_expression("PK = :pk AND SK >= :floor")
+                .expression_attribute_values(":pk", s(keys::event_pk(run_id, 0)))
+                .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
+                .consistent_read(true)
+                .scan_index_forward(false)
+                .limit(50)
+                .set_exclusive_start_key(start.take())
+                .send()
+                .await
+                .map_err(|e| unavailable(sdk_context(&e)))?;
+            for item in page.items.unwrap_or_default() {
+                let Ok(e) = serde_dynamo::from_item::<_, EventItem>(item) else {
+                    continue;
+                };
+                if e.envelope.event_type != kind {
+                    continue;
+                }
+                if let Payload::Inline { value } = e.envelope.payload
+                    && let Ok(payload) = serde_json::from_value::<T>(value)
+                {
+                    return Ok(Some(payload));
+                }
+            }
+            match page.last_evaluated_key {
+                Some(key) => start = Some(key),
+                None => return Ok(None),
+            }
+        }
+    }
+
     /// The one update behind `touch_run_index`, `touch_run_index_end` and `touch_run_index_ended_on` (issue 1362): `ended_on` is `None`
     /// for a caller that names neither `endedOnModelId` nor `modelSwitches`, `Some(None)` to take them off, `Some(Some(..))` to set them.
     #[allow(clippy::too_many_arguments)]
@@ -504,41 +547,13 @@ impl Store for DynamoStore {
     }
 
     async fn run_completed(&self, run_id: &str) -> Res<Option<RunCompletedPayload>> {
-        // Issue 1213: harness events are on shard 0 and sort by their ULID; `run.completed` is among the last, so the newest come first.
-        let mut start: Option<HashMap<String, AttributeValue>> = None;
-        loop {
-            let page = self
-                .client
-                .query()
-                .table_name(&self.table)
-                .key_condition_expression("PK = :pk AND SK >= :floor")
-                .expression_attribute_values(":pk", s(keys::event_pk(run_id, 0)))
-                .expression_attribute_values(":floor", s(keys::EVENT_SK_FLOOR))
-                .consistent_read(true)
-                .scan_index_forward(false)
-                .limit(50)
-                .set_exclusive_start_key(start.take())
-                .send()
-                .await
-                .map_err(|e| unavailable(sdk_context(&e)))?;
-            for item in page.items.unwrap_or_default() {
-                let Ok(e) = serde_dynamo::from_item::<_, EventItem>(item) else {
-                    continue;
-                };
-                if e.envelope.event_type != EventType::RunCompleted {
-                    continue;
-                }
-                if let Payload::Inline { value } = e.envelope.payload
-                    && let Ok(payload) = serde_json::from_value::<RunCompletedPayload>(value)
-                {
-                    return Ok(Some(payload));
-                }
-            }
-            match page.last_evaluated_key {
-                Some(key) => start = Some(key),
-                None => return Ok(None),
-            }
-        }
+        self.newest_payload(run_id, EventType::RunCompleted).await
+    }
+
+    async fn blocked_reason(&self, run_id: &str) -> Res<Option<String>> {
+        let told: Option<harness_protocol::orchestration::GoalBlockedPayload> =
+            self.newest_payload(run_id, EventType::GoalBlocked).await?;
+        Ok(told.map(|p| p.reason))
     }
 
     async fn get_agent(&self, run_id: &str, agent_id: &str) -> Res<Option<AgentItem>> {
@@ -791,11 +806,14 @@ impl Store for DynamoStore {
         }
     }
 
-    async fn sealed_messages(&self, run_id: &str) -> Res<Vec<String>> {
+    async fn sealed_messages(
+        &self,
+        run_id: &str,
+    ) -> Res<Vec<harness_protocol::direct::DirectObservation>> {
         Ledger::new(DynamoTable::new(self.client.clone(), self.table.clone()))
             .list(run_id)
             .await
-            .map(|page| crate::messages::sealed_ids(&page))
+            .map(|page| crate::messages::undelivered(&page))
             .map_err(|e| unavailable(e.to_string()))
     }
 
@@ -1110,8 +1128,13 @@ impl Store for DynamoStore {
         }
     }
 
-    async fn set_run_status(&self, run: &RunItem, to: GoalStatus, event: &Envelope) -> Res<bool> {
-        self.move_run_status(run, to, event, None).await
+    async fn set_run_status(
+        &self,
+        run: &RunItem,
+        to: GoalStatus,
+        events: &[Envelope],
+    ) -> Res<bool> {
+        self.move_run_status(run, to, events, None).await
     }
 
     async fn mark_update_wait(&self, run: &RunItem, since: &str) -> Res<bool> {
@@ -1262,12 +1285,56 @@ impl Store for DynamoStore {
         &self,
         run: &RunItem,
         to: GoalStatus,
-        event: &Envelope,
+        events: &[Envelope],
         reason: &str,
         mode: harness_protocol::goal::ResumeMode,
     ) -> Res<bool> {
-        self.move_run_status(run, to, event, Some((reason, mode)))
+        self.move_run_status(run, to, events, Some((reason, mode)))
             .await
+    }
+
+    async fn block_run(
+        &self,
+        run: &RunItem,
+        events: &[Envelope],
+        reason: Option<&str>,
+    ) -> Res<bool> {
+        let stop = reason.map(|r| (r, harness_protocol::goal::ResumeMode::None));
+        self.move_run_status(run, GoalStatus::Blocked, events, stop)
+            .await
+    }
+
+    async fn put_last_event(&self, run: &RunItem, event: &Envelope) -> Res<bool> {
+        let still = Update::builder()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(&run.run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("SET #v = #v + :one")
+            .condition_expression("#status = :status AND #v = :v")
+            .expression_attribute_names("#status", "status")
+            .expression_attribute_names("#v", "version")
+            .expression_attribute_values(":status", status_word(run.status))
+            .expression_attribute_values(":v", AttributeValue::N(run.version.to_string()))
+            .expression_attribute_values(":one", AttributeValue::N("1".into()))
+            .build()
+            .map_err(|e| unavailable(context(e)))?;
+        self.append_with(still, std::slice::from_ref(event)).await
+    }
+
+    async fn set_delivering(&self, run_id: &str, events: &[Envelope]) -> Res<bool> {
+        let phase = Update::builder()
+            .table_name(&self.table)
+            .key("PK", s(keys::run_pk(run_id)))
+            .key("SK", s(keys::META))
+            .update_expression("SET #phase = :p")
+            .condition_expression("#status = :active")
+            .expression_attribute_names("#phase", "phase")
+            .expression_attribute_names("#status", "status")
+            .expression_attribute_values(":p", phase_word(GoalPhase::Delivering))
+            .expression_attribute_values(":active", status_word(GoalStatus::Active))
+            .build()
+            .map_err(|e| unavailable(context(e)))?;
+        self.append_with(phase, events).await
     }
 
     async fn put_event(&self, event: &Envelope) -> Res<()> {
@@ -1854,13 +1921,14 @@ pub struct KmsTokens {
     pub key_id: String,
 }
 impl DynamoStore {
-    /// The one write of `set_run_status` and `set_run_stop`: the Run item and the root Goal move to `to` and the event is written, together. A
-    /// stop also stores the plain reason and the resume mode on the Run item.
+    /// The one write of `set_run_status`, `set_run_stop` and `block_run`: the Run item and the root Goal move to `to` and the events are written,
+    /// together. A stop also stores the plain reason and the resume mode on the Run item. The callers give at most three events, and an
+    /// item is at most 400 KB, so two updates, the head, three events and their pointers fit one transaction (100 actions, 4 MB).
     async fn move_run_status(
         &self,
         run: &RunItem,
         to: GoalStatus,
-        event: &Envelope,
+        events: &[Envelope],
         stop: Option<(&str, harness_protocol::goal::ResumeMode)>,
     ) -> Res<bool> {
         // Each item's version moves too, so a control-api write from an older read conflicts.
@@ -1898,16 +1966,20 @@ impl DynamoStore {
         };
         let meta = update(keys::META.into(), "#status = :from", true, true)?;
         let goal = update(keys::goal_sk(None), "attribute_exists(PK)", false, false)?;
-        // Issue 309: the event goes through the shard's append point, the head update in the same transaction; a failed status
-        // condition commits neither the head nor the event.
+        // Issue 309: the events go through the shard's append point, the head update in the same transaction; a failed status
+        // condition commits neither the head nor an event.
         let own = vec![
             TransactWriteItem::builder().update(meta).build(),
             TransactWriteItem::builder().update(goal).build(),
         ];
-        Ok(self
-            .append_harness(own, std::slice::from_ref(event))
-            .await?
-            == Appended::Committed)
+        Ok(self.append_harness(own, events).await? == Appended::Committed)
+    }
+
+    /// `events` through the shard's append point with one update of the caller's in the same transaction (issue 1515): `false` when the
+    /// condition of that update failed, and then nothing is written.
+    async fn append_with(&self, own: Update, events: &[Envelope]) -> Res<bool> {
+        let own = vec![TransactWriteItem::builder().update(own).build()];
+        Ok(self.append_harness(own, events).await? == Appended::Committed)
     }
 }
 

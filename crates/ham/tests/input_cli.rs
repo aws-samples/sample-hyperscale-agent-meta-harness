@@ -65,6 +65,8 @@ fn ack(n: u32, request: u32, kind: &str, extra: Value) -> Value {
 struct Script {
     events: Mutex<Vec<Value>>,
     posts: Mutex<Vec<Value>>,
+    /// When each POST came.
+    posted_at: Mutex<Vec<tokio::time::Instant>>,
     replies: Mutex<VecDeque<(u16, Value)>>,
     after_post: Mutex<BTreeMap<usize, Vec<Value>>>,
     reads_after_last_post: Mutex<usize>,
@@ -115,6 +117,10 @@ impl ControlPlane for Script {
             drop(drops);
             let mut posts = self.posts.lock().unwrap();
             posts.push(serde_json::from_slice(&body).unwrap());
+            self.posted_at
+                .lock()
+                .unwrap()
+                .push(tokio::time::Instant::now());
             let n = posts.len();
             *self.reads_after_last_post.lock().unwrap() = 0;
             let next = self.replies.lock().unwrap().pop_front();
@@ -1066,4 +1072,256 @@ async fn an_action_missing_from_the_options_is_refused_even_when_the_session_is_
         .await
         .unwrap_err();
     assert!(e.to_string().ends_with("It offers: nothing"), "{e}");
+}
+
+// ---- issue 1375: where an answer is ----------------------------------------------------------------------------------------------
+
+fn harness(n: u32, value: Value) -> Value {
+    json!({"schemaVersion": 1, "eventId": id(n), "runId": RUN, "seq": n, "ts": "2026-10-15T13:41:07Z",
+           "type": "run.waiting", "authority": "harness", "payload": {"kind": "inline", "value": value}})
+}
+
+fn accepted(n: u32, request: u32, action: &str) -> Value {
+    harness(
+        n,
+        json!({"kind": "answer-accepted", "requestId": id(request), "action": action, "acceptedAt": "2026-10-15T13:42:00Z"}),
+    )
+}
+
+/// A repeated model switch names the route the first one named, the one the question offers: the service queues a lost answer again only for
+/// the same answer.
+#[tokio::test]
+async fn i1375_a_repeated_model_switch_is_the_same_answer() {
+    let offered = json!({"reportsTaken": true, "models": [
+        {"id": "global.anthropic.claude-opus-5-5", "name": "Claude Opus 5.5", "contextTokens": 1000000}]});
+    let want = Want::TryModel {
+        model: "opus".into(),
+        text: None,
+    };
+    let first = Script::with(vec![needs_input(10, offered.clone())]);
+    answer(&api(&first), RUN, &want, &opts()).await.unwrap();
+    let again = Script::with(vec![
+        needs_input(10, offered),
+        accepted(11, 10, "try_model"),
+    ]);
+    answer(&api(&again), RUN, &want, &opts()).await.unwrap();
+    assert_eq!(
+        first.posts()[0]["model"],
+        "global.anthropic.claude-opus-5-5"
+    );
+    assert_eq!(again.posts()[0], first.posts()[0]);
+}
+
+/// The session took the answer and has not said what it does with it when the wait ends: that is no failure, and the words say it.
+#[tokio::test]
+async fn i1375_an_answer_the_session_took_is_no_failure() {
+    let plane = Script::with(vec![needs_input(10, json!({"reportsTaken": true}))]);
+    plane.ack_after_post(
+        1,
+        vec![
+            accepted(11, 10, "continue_with_prompt"),
+            progress(
+                12,
+                json!({"turn": 1, "answerTaken": {"requestId": id(10), "action": "continue_with_prompt", "takenAt": "2026-10-15T13:42:02Z"}}),
+            ),
+        ],
+    );
+    let a = answer(&api(&plane), RUN, &say("Poll the log."), &opts())
+        .await
+        .unwrap();
+    let (words, code) = answered_text(&a);
+    assert!(words.contains("the session took it"), "{words}");
+    assert_eq!(code, 0, "{words}");
+    assert_eq!(answered_json(&a)["answer"], "taken");
+}
+
+/// The service said that the session that asked is lost and that the run ends with it: the client names the way on and sends nothing.
+#[tokio::test]
+async fn i1375_a_lost_question_of_a_run_that_ends_names_the_way_on() {
+    let lost = |then: &str| {
+        harness(
+            11,
+            json!({"kind": "session-lost", "session": 1, "decidedAt": "2026-10-15T13:52:00Z", "cause": "no-heartbeat",
+                   "silenceS": 600, "lostInARow": 1, "then": then, "nextSession": if then == "end" { Value::Null } else { json!(2) }}),
+        )
+    };
+    for (then, names) in [("end", true), ("restart", false)] {
+        let plane = Script::with(vec![needs_input(10, json!({})), lost(then)]);
+        let e = answer(&api(&plane), RUN, &say("hi"), &opts())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e.contains("no new one is planned"), names, "{then}: {e}");
+        assert_eq!(e.contains("ends by itself"), names, "{then}: {e}");
+        // The run delivers its saved copy without help, so no cancel is advised.
+        assert!(!e.contains("ham cancel"), "{then}: {e}");
+        assert!(plane.posts().is_empty(), "{then}");
+    }
+}
+
+/// The session is lost while the command waits for its acknowledgement: the command says that, and not that the answer waits or was taken.
+#[tokio::test]
+async fn i1375_a_session_lost_while_the_command_waits_is_told() {
+    for took in [false, true] {
+        let plane = Script::with(vec![needs_input(10, json!({"reportsTaken": true}))]);
+        let mut after = vec![accepted(11, 10, "continue_with_prompt")];
+        if took {
+            after.push(progress(
+                12,
+                json!({"turn": 1, "answerTaken": {"requestId": id(10), "action": "continue_with_prompt", "takenAt": "2026-10-15T13:42:02Z"}}),
+            ));
+        }
+        after.push(harness(
+            13,
+            json!({"kind": "session-lost", "session": 1, "decidedAt": "2026-10-15T13:52:00Z", "cause": "no-heartbeat",
+                   "silenceS": 600, "lostInARow": 1, "then": "restart", "nextSession": 2}),
+        ));
+        plane.ack_after_post(1, after);
+        let a = answer(&api(&plane), RUN, &say("Poll the log."), &opts())
+            .await
+            .unwrap();
+        let (words, code) = answered_text(&a);
+        assert!(
+            words.contains("its session was lost before it used your answer"),
+            "{took}: {words}"
+        );
+        assert!(
+            !words.contains("waiting for the session"),
+            "{took}: {words}"
+        );
+        assert_eq!(code, 1, "{took}: {words}");
+        let j = answered_json(&a);
+        assert_eq!(j["result"], "closed", "{took}: {j}");
+        assert_eq!(j["how"], "session-lost", "{took}: {j}");
+    }
+}
+
+/// A newer question replaced this one while the command waited: the run goes on, and the command does not say that it ended.
+#[tokio::test]
+async fn i1375_a_question_replaced_while_the_command_waits_does_not_end_the_run() {
+    let plane = Script::with(vec![needs_input(10, json!({"reportsTaken": true}))]);
+    plane.ack_after_post(
+        1,
+        vec![
+            accepted(11, 10, "continue_with_prompt"),
+            needs_input(13, json!({"reportsTaken": true})),
+        ],
+    );
+    let a = answer(&api(&plane), RUN, &say("Poll the log."), &opts())
+        .await
+        .unwrap();
+    let (words, code) = answered_text(&a);
+    assert!(!words.contains("the run ended"), "{words}");
+    assert!(words.contains("replaced by a newer question"), "{words}");
+    assert_eq!(code, 1, "{words}");
+    let j = answered_json(&a);
+    assert_eq!(
+        (j["result"].as_str(), j["how"].as_str()),
+        (Some("closed"), Some("superseded")),
+        "{j}"
+    );
+    assert!(j.get("then").is_none(), "only a lost session has it: {j}");
+}
+
+/// The run ended while the command waited and no session took the answer: the command says that the run ended, and the JSON where the answer is.
+#[tokio::test]
+async fn i1375_a_run_that_ends_while_the_command_waits_is_told() {
+    let plane = Script::with(vec![needs_input(10, json!({"reportsTaken": true}))]);
+    let mut end = harness(13, json!({"status": "complete"}));
+    end["type"] = json!("run.completed");
+    plane.ack_after_post(1, vec![accepted(11, 10, "continue_with_prompt"), end]);
+    let a = answer(&api(&plane), RUN, &say("Poll the log."), &opts())
+        .await
+        .unwrap();
+    let (words, code) = answered_text(&a);
+    assert!(
+        words.contains("the run ended: your answer reached no session"),
+        "{words}"
+    );
+    assert_eq!(code, 1, "{words}");
+    assert_eq!(answered_json(&a)["answer"], "not-taken");
+}
+
+/// The same answer again, after the question closed because it was used, or after the run ended with it: the command says how the question
+/// closed, in the words of `ham say --status`, and not that nothing is known yet.
+#[tokio::test]
+async fn i1375_a_repeat_of_a_used_answer_says_how_its_question_closed() {
+    let taken = progress(
+        12,
+        json!({"turn": 1, "answerTaken": {"requestId": id(10), "action": "finish", "takenAt": "2026-10-15T13:42:02Z"}}),
+    );
+    let finished = progress(
+        13,
+        json!({"turn": 1, "kind": "input-closed", "requestId": id(10), "how": "finish", "waitedS": 60}),
+    );
+    let mut end = harness(14, json!({"status": "complete"}));
+    end["type"] = json!("run.completed");
+    for (last, words, result) in [
+        (vec![finished], "answered with finish", "received"),
+        (
+            vec![end],
+            "closed when the run ended; the session took your answer",
+            "closed",
+        ),
+    ] {
+        let mut events = vec![
+            needs_input(10, json!({"reportsTaken": true})),
+            accepted(11, 10, "finish"),
+            taken.clone(),
+        ];
+        events.extend(last);
+        let plane = Script::with(events);
+        plane.reply(
+            200,
+            json!({"runId": RUN, "requestId": id(10), "state": "already-queued"}),
+        );
+        let again = AnswerOptions {
+            request_id: Some(id(10)),
+            ..opts()
+        };
+        let a = answer(&api(&plane), RUN, &Want::Finish, &again)
+            .await
+            .unwrap();
+        let (said, code) = answered_text(&a);
+        assert!(said.contains(words), "{said}");
+        assert!(!said.contains("has not said"), "{said}");
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(answered_json(&a)["result"], result, "{said}");
+    }
+}
+
+/// The service's word that it accepted the answer to question 10.
+fn answer_accepted(n: u32) -> Value {
+    harness(
+        n,
+        json!({"kind": "answer-accepted", "requestId": id(10), "action": "continue_with_prompt", "acceptedAt": "2026-10-15T13:42:00Z"}),
+    )
+}
+
+/// `ham say` with the waits of the product, on a clock that stands still while nothing sleeps: the seconds from the first send to each repeat.
+async fn repeats(plane: &Arc<Script>) -> Vec<u64> {
+    let opts = AnswerOptions::default();
+    answer(&api(plane), RUN, &say("hi"), &opts).await.unwrap();
+    let at = plane.posted_at.lock().unwrap().clone();
+    at[1..].iter().map(|t| (*t - at[0]).as_secs()).collect()
+}
+
+/// The service queues an answer again 12 s after it was handed out, which is some time after it was accepted: `ham say` repeats by the rule of
+/// the app, 15 s after the send, for a worker that reports the taking and once for one that does not.
+#[tokio::test(start_paused = true)]
+async fn i1375_ham_say_repeats_when_the_app_does() {
+    for reports in [true, false] {
+        let plane = Script::with(vec![needs_input(10, json!({"reportsTaken": reports}))]);
+        plane.ack_after_post(1, vec![answer_accepted(11)]);
+        assert_eq!(repeats(&plane).await, [15], "reports {reports}");
+    }
+}
+
+/// The session took the answer and has not said yet what it does with it: `ham say` reads that before it repeats, and sends nothing.
+#[tokio::test(start_paused = true)]
+async fn i1375_ham_say_repeats_no_answer_the_session_took() {
+    let plane = Script::with(vec![needs_input(10, json!({"reportsTaken": true}))]);
+    let taken = json!({"turn": 1, "answerTaken": {"requestId": id(10), "action": "continue_with_prompt", "takenAt": "2026-10-15T13:42:02Z"}});
+    plane.ack_after_post(1, vec![answer_accepted(11), progress(12, taken)]);
+    assert_eq!(repeats(&plane).await, Vec::<u64>::new());
 }

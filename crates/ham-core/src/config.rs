@@ -362,7 +362,7 @@ pub struct RunTable {
     /// used up. Unset leaves the stage's own limit (24 hours); the request carries it as `maxRunS`, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_run_hours: Option<u32>,
-    /// Immediate (`/now`) messages one run may make; unset leaves the stage's count (5).
+    /// Immediate (`/now`) messages each session of a run may make; unset leaves the stage's count (5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_interrupts: Option<u32>,
     /// Questions one run may put to the user; 0 never asks; unset leaves the stage's count (3).

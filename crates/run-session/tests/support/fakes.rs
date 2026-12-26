@@ -242,6 +242,8 @@ pub struct Inner {
     pub image_protocols: Mutex<BTreeMap<String, String>>,
     /// Issue 1247: the Run item's image protocol (the attribute `imageProtocol`), as `pin_runtime` and `set_image_protocol` write it.
     pub run_image_protocol: Mutex<Option<String>>,
+    /// Issue 1515: each call of the end of a run waits for one more poll before it does anything ([`Mem::step_calls`]).
+    pub stepped: Mutex<bool>,
 }
 
 /// One call of kind `recover` as the fake AgentCore received it: its body and its target (runtime ARN, qualifier, session id).
@@ -915,6 +917,11 @@ impl Mem {
             .push_back(Some(e));
     }
 
+    /// The faults still queued for `call` are over.
+    pub fn clear_failures(&self, call: &str) {
+        self.0.failures.lock().unwrap().remove(call);
+    }
+
     /// Lets the next call of `call` through (a later `fail` then hits the call after it).
     pub fn pass(&self, call: &str) {
         self.0
@@ -924,6 +931,51 @@ impl Mem {
             .entry(call.to_string())
             .or_default()
             .push_back(None);
+    }
+
+    /// Issue 1515: from now on each call that an op of the end of a run makes is one step: the op is suspended in front of it, so a test
+    /// can stop the op there for good, or let another op run at that moment.
+    pub fn step_calls(&self) {
+        *self.0.stepped.lock().unwrap() = true;
+    }
+
+    /// Events that commit with another write, as the append point of the real store takes them: one that is stored already stands.
+    fn append(&self, events: &[Envelope]) {
+        let mut stored = self.0.events.lock().unwrap();
+        for e in events {
+            stored
+                .entry(e.event_id.clone())
+                .or_insert_with(|| e.clone());
+            let write = (e.event_id.clone(), e.event_type.as_str().to_string());
+            self.0.event_writes.lock().unwrap().push(write);
+        }
+    }
+
+    /// The adapter's status move: the Run item, the Goal and the events in one transaction.
+    fn move_status(&self, run: &RunItem, to: GoalStatus, events: &[Envelope]) -> bool {
+        let mut runs = self.0.runs.lock().unwrap();
+        let stored = runs.get_mut(&run.run_id).unwrap();
+        if let Some(other) = self.0.race_status.lock().unwrap().take() {
+            stored.status = other;
+        }
+        let known = |e: &Envelope| self.0.events.lock().unwrap().contains_key(&e.event_id);
+        if stored.status != run.status || events.last().is_some_and(known) {
+            return false;
+        }
+        stored.status = to;
+        stored.version += 1;
+        let mut goals = self.0.goals.lock().unwrap();
+        let g = goals.get_mut(&run.run_id).unwrap();
+        g.status = to;
+        g.version += 1;
+        self.append(events);
+        true
+    }
+
+    async fn step(&self) {
+        if *self.0.stepped.lock().unwrap() {
+            tokio::task::yield_now().await;
+        }
     }
 
     fn failing(&self, call: &str) -> Res<()> {
@@ -1325,6 +1377,13 @@ impl Mem {
             .collect()
     }
 
+    /// The payloads of the stored events of one type, in the order of their ids.
+    pub fn events_of(&self, t: harness_protocol::envelope::EventType) -> Vec<Value> {
+        let mut events = self.events();
+        events.retain(|(name, _)| name == t.as_str());
+        events.into_iter().map(|(_, v)| v).collect()
+    }
+
     pub fn event_types(&self) -> Vec<String> {
         self.events().into_iter().map(|(t, _)| t).collect()
     }
@@ -1558,6 +1617,7 @@ impl Mem {
 
 impl Store for Mem {
     async fn get_run(&self, run_id: &str) -> Res<Option<RunItem>> {
+        self.step().await;
         self.0.calls.lock().unwrap().push("get_run".into());
         let mut runs = self.0.runs.lock().unwrap();
         // Issue 1420: a cancel recorded by this time of the clock is in the item this read returns.
@@ -1600,6 +1660,7 @@ impl Store for Mem {
         Ok(seen)
     }
     async fn get_root_goal(&self, run_id: &str) -> Res<Option<GoalItem>> {
+        self.step().await;
         self.0.calls.lock().unwrap().push("get_root_goal".into());
         Ok(self.0.goals.lock().unwrap().get(run_id).cloned())
     }
@@ -1634,6 +1695,7 @@ impl Store for Mem {
         &self,
         run_id: &str,
     ) -> Res<Option<harness_protocol::orchestration::RunCompletedPayload>> {
+        self.step().await;
         self.failing("run_completed")?;
         let events = self.0.events.lock().unwrap();
         Ok(events
@@ -1645,7 +1707,20 @@ impl Store for Mem {
                 Payload::ClaimCheck { .. } => None,
             }))
     }
+    async fn blocked_reason(&self, run_id: &str) -> Res<Option<String>> {
+        self.step().await;
+        let events = self.0.events.lock().unwrap();
+        let told = events
+            .values()
+            .rev()
+            .find(|e| e.run_id == run_id && e.event_type == EventType::GoalBlocked);
+        Ok(told.and_then(|e| match &e.payload {
+            Payload::Inline { value } => value["reason"].as_str().map(str::to_string),
+            Payload::ClaimCheck { .. } => None,
+        }))
+    }
     async fn get_agent(&self, _run_id: &str, agent_id: &str) -> Res<Option<AgentItem>> {
+        self.step().await;
         Ok(self.0.agents.lock().unwrap().get(agent_id).cloned())
     }
     async fn put_agent(&self, agent: &AgentItem) -> Res<()> {
@@ -1761,6 +1836,7 @@ impl Store for Mem {
         Ok(())
     }
     async fn close_messages(&self, run_id: &str) -> Res<()> {
+        self.step().await;
         self.failing("close_messages")?;
         let stops = self.0.stops.lock().unwrap().len();
         self.0
@@ -1802,10 +1878,14 @@ impl Store for Mem {
         self.0.rearmed.lock().unwrap().push(message_id.to_string());
         Ok(())
     }
-    async fn sealed_messages(&self, run_id: &str) -> Res<Vec<String>> {
+    async fn sealed_messages(
+        &self,
+        run_id: &str,
+    ) -> Res<Vec<harness_protocol::direct::DirectObservation>> {
+        self.step().await;
         self.failing("sealed_messages")?;
         let page = self.ledger().list(run_id).await;
-        page.map(|p| run_session::messages::sealed_ids(&p))
+        page.map(|p| run_session::messages::undelivered(&p))
             .map_err(|e| RunSessionError::Unavailable(e.to_string()))
     }
     async fn claim_instances_slot(&self, run_id: &str, max: u32) -> Res<bool> {
@@ -1824,6 +1904,7 @@ impl Store for Mem {
         Ok(false)
     }
     async fn release_instances_slot(&self, run_id: &str) -> Res<()> {
+        self.step().await;
         self.failing("release_instances_slot")?;
         self.0
             .slot_calls
@@ -1835,6 +1916,7 @@ impl Store for Mem {
         Ok(())
     }
     async fn end_agent(&self, _run_id: &str, agent_id: &str) -> Res<()> {
+        self.step().await;
         self.failing("end_agent")?;
         self.0.ending.lock().unwrap().push("end_agent".into());
         if let Some(a) = self.0.agents.lock().unwrap().get_mut(agent_id) {
@@ -1847,6 +1929,7 @@ impl Store for Mem {
         Ok(())
     }
     async fn get_turn(&self, _run_id: &str, agent_id: &str, n: u32) -> Res<Option<TurnItem>> {
+        self.step().await;
         Ok(self
             .0
             .turns
@@ -1924,11 +2007,13 @@ impl Store for Mem {
         })
     }
     async fn set_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<()> {
+        self.step().await;
         self.failing("set_run_phase")?;
         self.0.runs.lock().unwrap().get_mut(run_id).unwrap().phase = phase;
         Ok(())
     }
     async fn set_active_run_phase(&self, run_id: &str, phase: GoalPhase) -> Res<bool> {
+        self.step().await;
         self.failing("set_run_phase")?;
         let mut runs = self.0.runs.lock().unwrap();
         let run = runs.get_mut(run_id).unwrap();
@@ -1949,6 +2034,7 @@ impl Store for Mem {
         Ok(true)
     }
     async fn drop_wait_reason(&self, run_id: &str) -> Res<bool> {
+        self.step().await;
         self.failing("drop_wait_reason")?;
         let mut runs = self.0.runs.lock().unwrap();
         let run = runs.get_mut(run_id).unwrap();
@@ -1976,6 +2062,7 @@ impl Store for Mem {
         Ok(true)
     }
     async fn launch_held(&self, run: &RunItem) -> Res<bool> {
+        self.step().await;
         self.failing("launch_held")?;
         let mut runs = self.0.runs.lock().unwrap();
         let stored = runs.get_mut(&run.run_id).unwrap();
@@ -2023,6 +2110,7 @@ impl Store for Mem {
     /// Issue 1205: GSI1's rules (hash `ownerPrincipalArn`, range `createdAt` from the named run's on) and the adapter's filter (`status`
     /// active, `startWhen.afterRun` the named run).
     async fn waiting_for(&self, named: &RunItem) -> Res<Vec<String>> {
+        self.step().await;
         self.0.wake_calls.lock().unwrap().push("waiting_for".into());
         self.failing("waiting_for")?;
         let runs = self.0.runs.lock().unwrap();
@@ -2044,6 +2132,7 @@ impl Store for Mem {
         run: &RunItem,
         problem: &harness_protocol::delivery_problem::DeliveryProblem,
     ) -> Res<bool> {
+        self.step().await;
         self.failing("set_delivery_problem")?;
         let mut runs = self.0.runs.lock().unwrap();
         let stored = runs.get_mut(&run.run_id).unwrap();
@@ -2059,45 +2148,77 @@ impl Store for Mem {
             .push((problem.clone(), written));
         Ok(written)
     }
-    async fn set_run_status(&self, run: &RunItem, to: GoalStatus, event: &Envelope) -> Res<bool> {
+    async fn set_run_status(
+        &self,
+        run: &RunItem,
+        to: GoalStatus,
+        events: &[Envelope],
+    ) -> Res<bool> {
+        self.step().await;
         self.failing("set_run_status")?;
-        let mut runs = self.0.runs.lock().unwrap();
-        let stored = runs.get_mut(&run.run_id).unwrap();
-        if let Some(other) = self.0.race_status.lock().unwrap().take() {
-            stored.status = other;
+        // Issue 1515: the events of the delivery commit with the move; a test still counts and fails each of them as `put_event`.
+        for _ in 1..events.len() {
+            self.failing("put_event")?;
         }
-        let mut events = self.0.events.lock().unwrap();
-        if stored.status != run.status || events.contains_key(&event.event_id) {
-            return Ok(false);
-        }
-        stored.status = to;
-        stored.version += 1;
-        let mut goals = self.0.goals.lock().unwrap();
-        let g = goals.get_mut(&run.run_id).unwrap();
-        g.status = to;
-        g.version += 1;
-        events.insert(event.event_id.clone(), event.clone());
-        self.0.event_writes.lock().unwrap().push((
-            event.event_id.clone(),
-            event.event_type.as_str().to_string(),
-        ));
-        Ok(true)
+        Ok(self.move_status(run, to, events))
     }
     async fn set_run_stop(
         &self,
         run: &RunItem,
         to: GoalStatus,
-        event: &Envelope,
+        events: &[Envelope],
         reason: &str,
         mode: harness_protocol::goal::ResumeMode,
     ) -> Res<bool> {
-        if !self.set_run_status(run, to, event).await? {
+        if !self.set_run_status(run, to, events).await? {
             return Ok(false);
         }
         let mut runs = self.0.runs.lock().unwrap();
         let stored = runs.get_mut(&run.run_id).unwrap();
         stored.status_reason = Some(reason.to_string());
         stored.resume_mode = Some(mode);
+        Ok(true)
+    }
+    async fn block_run(
+        &self,
+        run: &RunItem,
+        events: &[Envelope],
+        reason: Option<&str>,
+    ) -> Res<bool> {
+        self.step().await;
+        self.failing("set_run_status")?;
+        if !self.move_status(run, GoalStatus::Blocked, events) {
+            return Ok(false);
+        }
+        if let Some(r) = reason {
+            let mut runs = self.0.runs.lock().unwrap();
+            let stored = runs.get_mut(&run.run_id).unwrap();
+            stored.status_reason = Some(r.to_string());
+            stored.resume_mode = Some(harness_protocol::goal::ResumeMode::None);
+        }
+        Ok(true)
+    }
+    /// Issue 1515: the adapter's one transaction. A test fails it as `put_event`: it is the write of the last event.
+    async fn put_last_event(&self, run: &RunItem, event: &Envelope) -> Res<bool> {
+        self.step().await;
+        self.failing("put_event")?;
+        let mut runs = self.0.runs.lock().unwrap();
+        let stored = runs.get_mut(&run.run_id).unwrap();
+        if stored.status != run.status || stored.version != run.version {
+            return Ok(false);
+        }
+        stored.version += 1;
+        self.append(std::slice::from_ref(event));
+        Ok(true)
+    }
+    async fn set_delivering(&self, run_id: &str, events: &[Envelope]) -> Res<bool> {
+        if !self
+            .set_active_run_phase(run_id, GoalPhase::Delivering)
+            .await?
+        {
+            return Ok(false);
+        }
+        self.append(events);
         Ok(true)
     }
     async fn put_research_policy(&self, item: &harness_protocol::research::PolicyItem) -> Res<()> {
@@ -2109,12 +2230,15 @@ impl Store for Mem {
         Ok(())
     }
     async fn put_event(&self, event: &Envelope) -> Res<()> {
+        self.step().await;
         self.failing("put_event")?;
+        // As the append point of the real store: an event id that is stored already is a duplicate, and the first one stands.
         self.0
             .events
             .lock()
             .unwrap()
-            .insert(event.event_id.clone(), event.clone());
+            .entry(event.event_id.clone())
+            .or_insert_with(|| event.clone());
         self.0.event_writes.lock().unwrap().push((
             event.event_id.clone(),
             event.event_type.as_str().to_string(),
@@ -2129,6 +2253,7 @@ impl Store for Mem {
         last_activity: &str,
         provider_detail: Option<&str>,
     ) -> Res<()> {
+        self.step().await;
         self.touch_run_index_end(run, outcome, last_activity, provider_detail, None, None)
             .await
     }
@@ -2163,6 +2288,7 @@ impl Store for Mem {
         goal_stop: Option<&harness_protocol::direct::DirectGoalStop>,
         ended_on: Option<(&str, u32)>,
     ) -> Res<()> {
+        self.step().await;
         self.index_end(
             run,
             outcome,
@@ -2505,6 +2631,7 @@ impl Store for Mem {
         goal: Option<&GoalItem>,
         events: &[Envelope],
     ) -> Res<bool> {
+        self.step().await;
         self.failing("abort_run")?;
         {
             let mut races = self.0.abort_races.lock().unwrap();
@@ -2542,16 +2669,19 @@ impl Store for Mem {
     }
 
     async fn transcript_supported(&self, _run_id: &str) -> Res<bool> {
+        self.step().await;
         self.failing("transcript_supported")?;
         Ok(*self.0.transcript_supported.lock().unwrap())
     }
 
     async fn user_answers(&self, _run_id: &str) -> Res<Vec<String>> {
+        self.step().await;
         self.failing("user_answers")?;
         Ok(self.0.answers.lock().unwrap().clone())
     }
 
     async fn put_search_body(&self, w: &run_session::ports::SearchWrite<'_>) -> Res<()> {
+        self.step().await;
         self.failing("put_search_body")?;
         self.0.search_writes.lock().unwrap().push(SearchRecord {
             pk: w.pk.into(),
@@ -2620,6 +2750,7 @@ impl Sessions for Mem {
     /// Issue 1205: the start of the run machine's execution `name` with `input`; a repeat of a name succeeds, as the adapter reads
     /// ExecutionAlreadyExists. Only the stage's own run machine may be started.
     async fn start_run(&self, machine_arn: &str, name: &str, input: &Value) -> Res<()> {
+        self.step().await;
         self.0.wake_calls.lock().unwrap().push("start_run".into());
         self.failing("start_run")?;
         assert_eq!(machine_arn, MACHINE, "only the stage's run machine");
@@ -2752,6 +2883,7 @@ impl Sessions for Mem {
         .unwrap())
     }
     async fn stop(&self, _arn: &str, qualifier: &str, session: &str) -> Res<bool> {
+        self.step().await;
         self.0.recovery_calls.lock().unwrap().push("stop".into());
         let hangs = *self.0.stop_hangs.lock().unwrap();
         if hangs {
@@ -2784,6 +2916,7 @@ impl Sessions for Mem {
 
 impl Blobs for Mem {
     async fn delete(&self, key: &str) -> Res<()> {
+        self.step().await;
         self.failing("delete")?;
         self.0.current_versions.lock().unwrap().remove(key);
         self.0.blobs.lock().unwrap().remove(key);
@@ -2791,6 +2924,7 @@ impl Blobs for Mem {
     }
 
     async fn get(&self, key: &str) -> Res<Option<Vec<u8>>> {
+        self.step().await;
         if self.0.deny_read.lock().unwrap().contains(key) {
             return Err(RunSessionError::Unavailable(
                 "AccessDenied: the role may not read that key".into(),
@@ -2799,6 +2933,8 @@ impl Blobs for Mem {
         Ok(self.blob(key))
     }
     async fn exists(&self, key: &str) -> Res<bool> {
+        self.step().await;
+        self.failing("exists")?;
         Ok(self.0.blobs.lock().unwrap().contains_key(key))
     }
     async fn put(&self, key: &str, body: &[u8]) -> Res<()> {
@@ -2813,6 +2949,7 @@ impl Blobs for Mem {
     }
 
     async fn put_if_absent(&self, key: &str, body: &[u8]) -> Res<bool> {
+        self.step().await;
         self.failing("put_if_absent")?;
         let mut b = self.0.blobs.lock().unwrap();
         {
@@ -2835,6 +2972,7 @@ impl Blobs for Mem {
         start_after: Option<&str>,
         max_keys: usize,
     ) -> Res<run_session::ports::ObjectPage> {
+        self.step().await;
         self.0.lists.lock().unwrap().push((
             prefix.into(),
             start_after.map(str::to_string),
@@ -2889,6 +3027,10 @@ impl Blobs for Mem {
             .lock()
             .unwrap()
             .push((key.to_string(), version_id.map(str::to_string)));
+        // S3 refuses a role without the grant a read of a version as it refuses one of the current object.
+        if self.0.deny_read.lock().unwrap().contains(key) {
+            return Err(RunSessionError::Unavailable(format!("AccessDenied: {key}")));
+        }
         let body = match version_id {
             Some(v) => self
                 .0

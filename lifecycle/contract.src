@@ -39,7 +39,7 @@ The eight steps. Follow them in order; return to step 2 or 3 when a new unknown 
 skill and check (LC-n). Without skills, follow them as written.
 %% full auto
 
-Records. A first prompt line naming the records folder replaces .ham below. Read .ham/records first if present (lifecycle-loop): `off` writes none; a folder replaces .ham in the paths below. The records are the harness's own: a goal check that limits the changed paths leaves them out, and a README.md outside its limit stays as it is.
+Records. A first prompt line naming the records folder replaces .ham below. Read .ham/records first if present (lifecycle-loop): `off` writes none; a folder replaces .ham in the paths below. The records are the harness's own: a goal check that limits the changed paths leaves them out, and a root file outside its limit stays as it is.
 
 Decisions. When the work meets a choice only the user can make (product, scope, a trade-off between the user's goals, an access or account only
 the user has), write .ham/decisions/<slug>.md as soon as you see it coming: Question:, Options:, Pick:, Needed by: (the UTC time the work

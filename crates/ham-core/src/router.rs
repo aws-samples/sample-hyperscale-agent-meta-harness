@@ -1104,6 +1104,11 @@ impl Confirmation {
         }
     }
 
+    /// The preview came on the screen at `now_ms`, later than the key that made it: its time runs from here.
+    pub fn appeared(&mut self, now_ms: u64) {
+        self.shown_at_ms = now_ms;
+    }
+
     pub fn argv(&self) -> &[String] {
         &self.argv
     }

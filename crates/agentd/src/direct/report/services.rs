@@ -252,8 +252,9 @@ fn image_name(image: &str) -> &str {
     base.split(['@', ':']).next().unwrap_or(base)
 }
 
+/// The start of a name of the repository's Compose file; a value in it is hidden before the cut (issue 1346).
 fn cut(s: &str) -> String {
-    s.chars().take(MAX_NAME_CHARS).collect()
+    redact(s).chars().take(MAX_NAME_CHARS).collect()
 }
 
 /// The services of the repository's Compose file that name an image and get no service step, in the order of the file: an image
@@ -282,7 +283,7 @@ pub fn without_stand_in(root: &Path) -> Vec<NoStandIn> {
                     ),
                     None => format!(
                         "the worker image has no local server for {}",
-                        cut(image_name(&image))
+                        cut(image_name(&redact(&image)))
                     ),
                 };
             NoStandIn {
@@ -304,8 +305,8 @@ pub fn no_stand_in_lines(services: &[NoStandIn]) -> Vec<String> {
         .map(|s| {
             format!(
                 "{NO_STAND_IN_PREFIX}compose service {} ({} in {}) was not started: {}; the Compose container does not run",
-                redact(&cut(&s.service)),
-                redact(&cut(&s.image)),
+                cut(&s.service),
+                cut(&s.image),
                 s.file,
                 redact(&s.why)
             )
@@ -552,7 +553,8 @@ pub struct Started {
 /// The sentence at the head of the output of a service step: which Compose service the local server stands in for, and what the report did.
 pub fn stand_in_sentence(d: &Declared, started: bool, why: Option<&str>) -> String {
     let k = d.kind;
-    let who = format!("compose service {} ({} in {})", d.service, d.image, d.file);
+    let (service, image) = (redact(&d.service), redact(&d.image));
+    let who = format!("compose service {service} ({image} in {})", d.file);
     if started {
         format!(
             "{who} has a local {} server in its place, on 127.0.0.1:{} with {}; the Compose container did not run",
@@ -658,7 +660,7 @@ pub(crate) async fn start_until(
         if cancel.is_up() {
             break;
         }
-        let left = budget.saturating_sub(started.elapsed());
+        let left = budget.saturating_sub(super::spent(started));
         let command = format!("{SERVICE_COMMAND_PREFIX}{}", d.kind.name());
         let planned = PlannedStep {
             role: TestStepRole::Setup,

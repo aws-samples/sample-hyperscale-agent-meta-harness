@@ -210,7 +210,7 @@ pub const MESSAGE_NOT_INTERRUPTED: &str = "message-not-interrupted";
 pub const MESSAGE_NOT_READ: &str = "message-not-read";
 /// Issue 1233: the reason of the worker's notice that the run ended before a message of the user went out, with the state and the reason
 /// the control plane stored (`agentd::direct::messages`: "not delivered: the run ended before this message went out (rejected,
-/// run-sealed)").
+/// run-sealed)"). Issue 1515: also that a session gave a message up, which waits for the next one (state `pending`).
 pub const MESSAGE_NOT_DELIVERED: &str = "message-not-delivered";
 /// The most notices about the user's messages the run view keeps ([`message_reason`]): the newest ones.
 pub const MAX_MESSAGE_NOTICES: usize = 32;

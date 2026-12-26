@@ -209,6 +209,10 @@ mod i1336_base_ref_rule;
 
 mod i1339b_report_session_wire;
 
+mod i1339f_no_result_is_named;
+
+mod i1514_no_failure_is_hidden;
+
 mod d1339rfix_report_session_ok_wire;
 
 mod i1335_live_usage_wire;
@@ -246,6 +250,8 @@ mod i1475_bootstrap_line;
 mod i1479_fetch_branch_bound;
 
 mod i1489_review_round_sentence;
+
+mod i1346f_full_disk_words;
 
 mod i1500_stop_after_failure;
 
@@ -374,3 +380,6 @@ mod wire_run_continue_from;
 mod wire_transcript;
 
 mod i1490d_default_with_review;
+
+mod i1375_answer_state;
+mod i1375_run_ends_word;

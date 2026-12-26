@@ -17,14 +17,16 @@ use crate::checked_write::{FileCalls, Host};
 use crate::direct::report::cancel::{Cancel, STOPPED_BY_CANCEL};
 use crate::direct::report::command::{self, Parsed, Shorthand, UNREADABLE};
 use crate::direct::report::parse::{OutputScan, last_bytes};
+use crate::direct::report::part::{AGAIN_PREFIX, NEW_CHECKOUT_PREFIX};
 use crate::direct::report::plan::{PlannedStep, first_words, pytest_words, uses_container_tools};
+use crate::direct::report::volumes::{DiskState, Place, Watched};
 use crate::engine::{LaunchSpec, command_argv, resolve_program};
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
     IN_PLACE_PREFIX, LEFT_OUT_PREFIX, LoggedRun, MAX_PLAN_LINE_COMMAND_CHARS, NEEDS_PREFIX,
     NO_STAND_IN_PREFIX, NOT_AS_WRITTEN, NOT_RUN_MARK, NOT_RUN_PREFIX, PLAN_NOTE_COMMAND,
-    PLAN_NOTE_PREFIX, RAN_IN_PREFIX, STAND_IN_PREFIX, TestCommandSource, TestCounts, TestStep,
-    TestStepRole, plan_note_line, skipped_for_setup_reason,
+    PLAN_NOTE_PREFIX, RAN_IN_PREFIX, STAND_IN_PREFIX, TestCommandSource, TestStep, TestStepRole,
+    plan_note_line, skipped_for_setup_reason,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -111,8 +113,17 @@ impl RunEnv {
 pub const NO_RUNTIME: &str = "the session has no container runtime";
 /// Why a step is marked not run when the session started a runtime and the command still found none to talk to.
 pub const RUNTIME_DOWN: &str = "the session's container runtime did not answer";
-/// The start of the reason of a step that failed and printed the system's words for a full disk; the line follows after `: `.
+/// The start of the reason of a step that failed while a volume was full; the figures follow in brackets, then the output's
+/// own line about it after `: `.
 pub const OUT_OF_DISK: &str = harness_protocol::direct::OUT_OF_DISK_REASON;
+/// The same for a volume that was below its mark and still had room: the disk may not be the cause, so the exit code stands in front of the
+/// figures (issue 1346).
+pub const SHORT_OF_DISK: &str = harness_protocol::direct::SHORT_OF_DISK_REASON;
+/// The same for a command whose own words alone say so, with its exit code too: no volume it writes to was below its mark (issue 1346).
+pub const MAY_BE_OUT_OF_DISK: &str = harness_protocol::direct::MAY_BE_OUT_OF_DISK_REASON;
+/// The start of the name a `NEEDS:` line gives a full disk (issue 1346): a test command whose runner reported failed tests keeps its exit code
+/// and its counts, and the summary's sentence and details print the name beside them.
+pub use harness_protocol::direct::ROOM_NEED;
 /// The reason of a step that was not started because an earlier one filled the disk: on a volume that is still full its result would say nothing.
 pub const SKIPPED_FOR_DISK: &str = harness_protocol::direct::SKIPPED_FOR_DISK_REASON;
 
@@ -310,7 +321,8 @@ async fn git_out_until(
     };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let first: String = err.trim().chars().take(200).collect();
+        // Hidden before the cut: behind it, a part of a value would match no form (issue 1346).
+        let first: String = redact(err.trim()).chars().take(200).collect();
         return Err(format!("git {what}: {first}"));
     }
     Ok(Some(out.stdout))
@@ -497,7 +509,7 @@ fn program_missing_here<'a>(
 /// exited 4 (not at its limit) and said it found no file or directory for a word, that word is one of the command's own path words
 /// ([`pytest_words`]), and nothing of that name (the part before `::`) is in the clean checkout, which agentd looks at itself. The output only
 /// names the word: a repository that prints the line for a path it has stays a failure. The word is cut to 60 characters, with a backtick of its
-/// own as an apostrophe.
+/// own as an apostrophe; a value in it is hidden before the cut.
 fn not_as_written_here(
     command: &str,
     cwd: &Path,
@@ -512,26 +524,225 @@ fn not_as_written_here(
     let path = word.split("::").next().unwrap_or(word);
     let named = pytest_words(command)?.iter().any(|w| w == word);
     (named && !path.is_empty() && !cwd.join(path).exists()).then(|| {
-        word.chars()
+        redact(word)
+            .chars()
             .take(60)
             .map(|c| if c == '`' { '\'' } else { c })
             .collect()
     })
 }
 
-/// The line that explains a failed step as a full disk: the step ended with a code other than 0 (not at its limit), the output said the disk is full,
-/// and the runner did not report failing tests of its own (counts that show a failure leave the step red; counts of tests that passed before the
-/// disk filled go with the step, they measure an incomplete run). The repository's output can print the words; the line is shown with the step, so
-/// a reader sees what was said, and a step that exited 0 is never changed.
-fn disk_full_here(
-    exit_code: Option<i32>,
-    timed_out: bool,
-    counts: Option<TestCounts>,
+/// The volumes a command writes to (issue 1346), each with its words: the report's own first, then the checkout, the commands' temp folder and
+/// the shared scratch folders. [`Watched::start`] keeps each volume once.
+fn places(env: &RunEnv, cwd: &Path) -> Vec<Place> {
+    let place = |name: &str, path: PathBuf, shared| Place {
+        name: name.to_string(),
+        path,
+        shared,
+    };
+    let mut out = vec![
+        place("the report's volume", env.work.clone(), false),
+        place("the checkout's volume", cwd.to_path_buf(), false),
+        place("the temp folder's volume", env.step_tmp(), false),
+    ];
+    let shared = crate::sandbox::SHARED_TMP.iter();
+    out.extend(shared.map(|dir| place(&format!("the volume of {dir}"), PathBuf::from(dir), true)));
+    out
+}
+
+/// Writes on `step`, a command that failed, how the disk stood (issue 1346; `disk` from [`Watched::failed`], `line` the output's own line about a
+/// full disk, `room` the line with the folders). A test command whose runner reported failed tests stays a command that ran, with its exit code
+/// and its counts, and gets a `NEEDS:` line that names the volume, the bytes and the inodes. Any other failed command is not run, with the same
+/// figures in its reason, because what it did is no result of the repository; its exit code and the runner's counts stay on the step.
+fn note_disk(
+    step: &mut TestStep,
+    disk: &DiskState,
     line: Option<&str>,
-) -> Option<&str> {
-    let line = line?;
-    (!timed_out && exit_code.is_some_and(|c| c != 0) && counts.is_none_or(|c| c.failed == 0))
-        .then_some(line)
+    room: Option<&str>,
+    cap: usize,
+) {
+    if step.role == TestStepRole::Test && step.counts.is_some_and(|c| c.failed > 0) {
+        let how = match disk.low {
+            Some(low) if low.empty => format!("it was full {}", low.when),
+            Some(low) => format!("it was short of room {}", low.when),
+            None => "it may have been full, by the command's words alone".to_string(),
+        };
+        let before = disk.before.map_or_else(
+            || "the volume could not be read before it".to_string(),
+            |b| {
+                let inodes = match b.inodes {
+                    0 => String::new(),
+                    _ => format!(" and {} inodes", b.free_inodes),
+                };
+                format!("before it {} MiB{inodes} were free", b.free >> 20)
+            },
+        );
+        let need = format!("{ROOM_NEED} ({how}, with {}): {before}", disk.words());
+        // The `DISK:` line goes in first, within what the `NEEDS:` line in front of it leaves.
+        if let Some(room) = room {
+            let used = NEEDS_PREFIX.len() + need.len() + 1;
+            set_disk_line(step, room, cap.saturating_sub(used));
+        }
+        set_needs(step, &[need], cap);
+    } else {
+        // On a volume that still had room, a short one or one of them all, the failure may be the repository's own (a compile error), so the
+        // reason has the exit code.
+        let code = step
+            .exit_code
+            .map_or_else(String::new, |c| format!("exit {c}; "));
+        let (what, code) = match disk.low {
+            Some(low) if low.empty => (OUT_OF_DISK, ""),
+            Some(_) => (SHORT_OF_DISK, code.as_str()),
+            None => (MAY_BE_OUT_OF_DISK, code.as_str()),
+        };
+        let line = line.map_or_else(String::new, |l| format!(": {}", redact(l)));
+        let counts = step.counts;
+        mark_not_run(step, &format!("{what} ({code}{}){line}", disk.words()), cap);
+        step.counts = counts;
+        if let Some(room) = room {
+            set_disk_line(step, room, cap);
+        }
+    }
+}
+
+/// Puts one `NEEDS:` line for each of `needs` (`<name>: <why>`) at the head of the output of `step`, in place of the ones that are there.
+pub fn set_needs(step: &mut TestStep, needs: &[String], cap: usize) {
+    let lines: Vec<String> = needs.iter().map(|n| format!("{NEEDS_PREFIX}{n}")).collect();
+    crate::direct::report::services::put_head_line(step, NEEDS_PREFIX, &lines.join("\n"), cap);
+}
+
+/// `tail` without the lines about a full disk in the form of agentd's own that the command printed where the summary reads them (issue 1346):
+/// among the lines at its head that start like a plan note or a need. Every other line stays as it is.
+fn without_made_up_disk(tail: &str) -> String {
+    let heads = tail
+        .lines()
+        .take_while(|l| l.starts_with(PLAN_NOTE_PREFIX) || l.starts_with(NEEDS_PREFIX))
+        .count();
+    let made_up = |l: &str| {
+        l.strip_prefix(NEEDS_PREFIX)
+            .is_some_and(|n| n.starts_with(ROOM_NEED))
+    };
+    let (head, rest) = split_lines(tail, heads);
+    let kept: String = head.split_inclusive('\n').filter(|l| !made_up(l)).collect();
+    format!("{kept}{rest}")
+}
+
+/// The `NEEDS:` lines of `step` as [`set_needs`] takes them.
+pub fn needs_of(step: &TestStep) -> Vec<String> {
+    step.needs()
+        .iter()
+        .map(|(name, why)| format!("{name}: {why}"))
+        .collect()
+}
+
+/// What the `NEEDS:` line or the reason of `step` says of a full disk (issue 1346): `it was full ..., with <figures>` or `it ran out, with
+/// <figures>`. `None` for a step that names none.
+pub fn disk_words(step: &TestStep) -> Option<String> {
+    if step.is_not_run() {
+        let reason = step.not_run_reason()?;
+        let (how, rest) = [
+            (OUT_OF_DISK, "it ran out"),
+            (SHORT_OF_DISK, "it ran short"),
+            (MAY_BE_OUT_OF_DISK, "it may have run out"),
+        ]
+        .into_iter()
+        .find_map(|(start, how)| Some((how, reason.strip_prefix(start)?)))?;
+        let (figures, _) = rest.strip_prefix(" (")?.split_once(')')?;
+        // The exit code in front of them is no figure of the volume; the step's own line has it.
+        let figures = figures
+            .strip_prefix("exit ")
+            .and_then(|f| f.split_once("; "))
+            .map_or(figures, |(_, f)| f);
+        return Some(format!("{how}, with {figures}"));
+    }
+    step.needs().iter().find_map(|(name, _)| {
+        let words = name.strip_prefix(ROOM_NEED)?.strip_prefix(" (")?;
+        Some(words.strip_suffix(')')?.to_string())
+    })
+}
+
+/// The lines of agentd's own on `step` that the summary reads a full disk from (issue 1346): the reason of a step that is not run for it, or its
+/// `NEEDS:` lines about it. Empty for any other step.
+pub fn disk_head(step: &TestStep) -> String {
+    if names_disk(step) {
+        return step.output_tail.lines().next().unwrap_or("").to_string();
+    }
+    let needs: Vec<String> = needs_of(step)
+        .into_iter()
+        .filter(|n| n.starts_with(ROOM_NEED))
+        .map(|n| format!("{NEEDS_PREFIX}{n}"))
+        .collect();
+    needs.join("\n")
+}
+
+/// Makes the summary's sentence name a full disk that a command behind or in front of the first failure met (issue 1346). The sentence speaks of
+/// the first command that failed: when that is a test command that names no full disk itself, it gets a `NEEDS:` line that names the other command
+/// and its figures. No result is changed: a command that ran and failed on a full disk stays one that ran, with its exit code and its counts, also
+/// behind a failed setup and in a report that ran out of time, where the summary gives it a sentence of its own.
+pub fn tell_full_disks(done: &mut [TestStep], cap: usize) {
+    let Some(first) = done
+        .iter()
+        .position(|s| !s.is_not_run() && (s.timed_out || s.exit_code != Some(0)))
+    else {
+        return;
+    };
+    let (earlier, rest) = done.split_at_mut(first);
+    let Some((first, later)) = rest.split_first_mut() else {
+        return;
+    };
+    if first.role != TestStepRole::Test || first.timed_out || disk_words(first).is_some() {
+        return;
+    }
+    let sides = [("earlier", &*earlier), ("later", &*later)];
+    let Some((side, other, words)) = sides.iter().find_map(|(side, steps)| {
+        let mut named = steps.iter();
+        named.find_map(|s| disk_words(s).map(|w| (side, s, w)))
+    }) else {
+        return;
+    };
+    // Issue 1500: the sentence says that a full disk stopped the report when a command was skipped for it; the command that is not run for it
+    // has the figures in its own reason.
+    let skipped = |s: &TestStep| s.is_not_run() && s.not_run_reason() == Some(SKIPPED_FOR_DISK);
+    if other.is_not_run() && later.iter().any(skipped) {
+        return;
+    }
+    let command = other.command.as_str();
+    let command = harness_protocol::direct::command_in_a_need(command);
+    let mut needs = needs_of(first);
+    needs.push(format!(
+        "{ROOM_NEED} for the {side} command `{command}` ({words}): its own line says more"
+    ));
+    set_needs(first, &needs, cap);
+}
+
+/// Puts `line`, what the report says of its room before the first command (issue 1346), behind every head line agentd wrote on the first step
+/// and in front of the command's output, which gives way from its front within `cap` bytes.
+pub fn set_room_line(step: &mut TestStep, line: &str, cap: usize) {
+    let tail = std::mem::take(&mut step.output_tail);
+    let (at, own_disk) = {
+        let read = TestStep {
+            output_tail: tail.clone(),
+            ..step.clone()
+        };
+        let heads = usize::from(read.is_not_run() && tail.starts_with(NOT_RUN_PREFIX));
+        let more = tail
+            .lines()
+            .skip(heads)
+            .take_while(|l| is_head_line(l) || l.starts_with(RAN_IN_PREFIX))
+            .count();
+        let (_, block) = runtime_block_span(&read);
+        (heads + more + block, disk_line_index(&read))
+    };
+    let (head, rest) = split_lines(&tail, own_disk.map_or(at, |i| i + 1));
+    let mut head = head.to_string();
+    if !head.is_empty() && !head.ends_with('\n') {
+        head.push('\n');
+    }
+    head.push_str(line);
+    head.push('\n');
+    let (kept, cut) = last_bytes(rest, cap.saturating_sub(head.len()));
+    step.output_tail = format!("{head}{kept}");
+    step.output_truncated |= cut;
 }
 
 /// The room of the report's volume when a command may have run out of disk (issue 1346): `statvfs` of the work folder and a bounded walk of each
@@ -552,11 +763,12 @@ async fn measure_room(env: &RunEnv, cwd: &Path) -> crate::direct::report::room::
         }
     }
     let work = env.work.clone();
+    let probe = crate::direct::report::volumes::rule().probe;
     let unread = crate::direct::report::room::Room {
         volume: None,
         folders: Vec::new(),
     };
-    tokio::task::spawn_blocking(move || measure(&work, &folders, ROOM_WALK))
+    tokio::task::spawn_blocking(move || measure(probe.as_ref(), &work, &folders, ROOM_WALK))
         .await
         .unwrap_or(unread)
 }
@@ -592,38 +804,75 @@ pub fn keeping_disk_line(
     };
     let original = std::mem::take(&mut step.output_tail);
     let parts: Vec<&str> = original.split('\n').collect();
-    let head = format!("{}\n", parts[..at].join("\n"));
+    let head: String = parts[..at].iter().map(|l| format!("{l}\n")).collect();
     let line = parts[at];
     let rest = parts[at + 1..].join("\n");
     step.output_tail = head;
     write(step, cap.saturating_sub(line.len() + 1));
     let written = std::mem::take(&mut step.output_tail);
-    let written = written.strip_suffix('\n').unwrap_or(&written);
+    let written = match written.strip_suffix('\n').unwrap_or(&written) {
+        "" => String::new(),
+        text => format!("{text}\n"),
+    };
     // A `DISK:` line that ends the output has no newline behind it; it gets none.
     if parts.len() == at + 1 {
-        step.output_tail = format!("{written}\n{line}");
+        step.output_tail = format!("{written}{line}");
         return;
     }
-    let used = written.len() + 1 + line.len() + 1;
+    let used = written.len() + line.len() + 1;
     let (kept, cut) = last_bytes(&rest, cap.saturating_sub(used));
-    step.output_tail = format!("{written}\n{line}\n{kept}");
+    step.output_tail = format!("{written}{line}\n{kept}");
     step.output_truncated |= cut;
 }
 
 /// Where agentd's `DISK:` line is among the lines of the output of `step` (split at each newline): behind the `NOT RUN:` line and agentd's
 /// other head lines of a step that ran out of disk. `None` for any other step and for a step with no such line there.
 fn disk_line_index(step: &TestStep) -> Option<usize> {
-    if !ran_out_of_disk(step) {
+    let named = |l: &str| {
+        l.strip_prefix(NEEDS_PREFIX)
+            .is_some_and(|n| n.starts_with(ROOM_NEED))
+    };
+    if !names_disk(step)
+        && !step.timed_out
+        && !step
+            .output_tail
+            .lines()
+            .take_while(|l| is_head_line(l))
+            .any(named)
+    {
         return None;
     }
-    let mut lines = step.output_tail.split('\n').enumerate().skip(1);
+    let mut lines = step
+        .output_tail
+        .split('\n')
+        .enumerate()
+        .skip(usize::from(step.is_not_run()));
     lines
         .find(|(_, l)| !(is_head_line(l) || l.starts_with(RAN_IN_PREFIX)))
         .filter(|(_, l)| l.starts_with(crate::direct::report::room::DISK_PREFIX))
         .map(|(i, _)| i)
 }
 
-/// Whether `step` is the one that ran out of disk ([`OUT_OF_DISK`]): the later steps are skipped.
+/// Whether `step` is not run and its reason names the disk ([`OUT_OF_DISK`], [`SHORT_OF_DISK`], [`MAY_BE_OUT_OF_DISK`]).
+fn names_disk(step: &TestStep) -> bool {
+    let starts = [OUT_OF_DISK, SHORT_OF_DISK, MAY_BE_OUT_OF_DISK];
+    step.is_not_run()
+        && step
+            .not_run_reason()
+            .is_some_and(|r| starts.iter().any(|start| r.starts_with(start)))
+}
+
+/// Whether the tests of `step` failed while a volume was full ([`note_disk`]), not on one that was only short of room (issue 1346).
+pub fn failed_on_a_full_disk(step: &TestStep) -> bool {
+    !step.is_not_run() && disk_words(step).is_some_and(|w| w.starts_with("it was full"))
+}
+
+/// Whether the tests of `step` failed while a volume was full or below its mark, not by the command's words alone (issue 1346).
+pub fn failed_without_room(step: &TestStep) -> bool {
+    !step.is_not_run() && disk_words(step).is_some_and(|w| w.starts_with("it was "))
+}
+
+/// Whether `step` is not run because a volume was full ([`OUT_OF_DISK`]).
 pub fn ran_out_of_disk(step: &TestStep) -> bool {
     step.is_not_run()
         && step
@@ -805,12 +1054,86 @@ fn split_lines(s: &str, n: usize) -> (&str, &str) {
     s.split_at(end)
 }
 
-/// Whether `line` is one that agentd writes at the head of a step's output, after the reason: the plan note, a `NEEDS:` line, a stand-in sentence.
+/// Whether `line` is one that agentd writes at the head of a step's output, after the reason: the plan note, a `NEEDS:` line, a stand-in sentence,
+/// and the lines of a report that goes on in a later session ([`AGAIN_PREFIX`], [`NEW_CHECKOUT_PREFIX`], issue 1339).
 fn is_head_line(line: &str) -> bool {
     line.starts_with(PLAN_NOTE_PREFIX)
         || line.starts_with(NEEDS_PREFIX)
         || line.starts_with(STAND_IN_PREFIX)
         || line.starts_with(NO_STAND_IN_PREFIX)
+        || line.starts_with(AGAIN_PREFIX)
+        || line.starts_with(NEW_CHECKOUT_PREFIX)
+}
+
+/// Puts `line`, which starts with `prefix` ([`AGAIN_PREFIX`] or [`NEW_CHECKOUT_PREFIX`], issue 1339), behind the `NOT RUN:` line, the plan
+/// lines and the `NEEDS:` lines of `step`: a reader of the needs ends at the first line of another form. The runtime block, the `DISK:` line
+/// and the output follow; the output gives way from its front within `cap` bytes. A line of that form that the command printed at that place
+/// is removed first.
+pub fn set_session_line(step: &mut TestStep, prefix: &str, line: &str, cap: usize) {
+    keeping_disk_line(step, cap, |step, cap| {
+        let tail = std::mem::take(&mut step.output_tail);
+        let own = usize::from(step.is_not_run() && tail.starts_with(NOT_RUN_PREFIX));
+        let more = tail.lines().skip(own);
+        let more =
+            more.take_while(|l| l.starts_with(PLAN_NOTE_PREFIX) || l.starts_with(NEEDS_PREFIX));
+        let (head, rest) = split_lines(&tail, own + more.count());
+        let made_up = rest.lines().take_while(|l| l.starts_with(prefix)).count();
+        let (_, rest) = split_lines(rest, made_up);
+        let mut head = head.to_string();
+        if !head.is_empty() && !head.ends_with('\n') {
+            head.push('\n');
+        }
+        // What agentd wrote behind this place stays whole too.
+        let behind = rest
+            .lines()
+            .take_while(|l| is_head_line(l) || l.starts_with(RUNTIME_PREFIX))
+            .count();
+        let (kept, output) = split_lines(rest, behind);
+        head.push_str(&format!("{line}\n{kept}"));
+        let (output, cut) = last_bytes(output, cap.saturating_sub(head.len()));
+        step.output_tail = format!("{head}{output}");
+        step.output_truncated |= cut;
+    });
+}
+
+/// Adds `words` to the line of `step` that says it ran again in a later session ([`AGAIN_PREFIX`], issue 1339), or writes that line, behind every
+/// other line of agentd on a step whose report is finished: the readers of those lines end at the first line of another form. The output gives
+/// way from its front within `cap` bytes.
+pub fn add_to_again_line(step: &mut TestStep, words: &str, cap: usize) {
+    let tail = std::mem::take(&mut step.output_tail);
+    let heads = tail
+        .lines()
+        .take_while(|l| {
+            [
+                PLAN_NOTE_PREFIX,
+                NEEDS_PREFIX,
+                STAND_IN_PREFIX,
+                NO_STAND_IN_PREFIX,
+                RAN_IN_PREFIX,
+            ]
+            .iter()
+            .any(|p| l.starts_with(p))
+        })
+        .count();
+    let (head, rest) = split_lines(&tail, heads);
+    let mut head = head.to_string();
+    if !head.is_empty() && !head.ends_with('\n') {
+        head.push('\n');
+    }
+    let rest = match rest.strip_prefix(AGAIN_PREFIX) {
+        Some(said) => {
+            let (said, rest) = said.split_once('\n').unwrap_or((said, ""));
+            head.push_str(&format!("{AGAIN_PREFIX}{said}; {words}\n"));
+            rest
+        }
+        None => {
+            head.push_str(&format!("{AGAIN_PREFIX}{words}\n"));
+            rest
+        }
+    };
+    let (output, cut) = last_bytes(rest, cap.saturating_sub(head.len()));
+    step.output_tail = format!("{head}{output}");
+    step.output_truncated |= cut;
 }
 
 /// Writes `line` ([`harness_protocol::direct::ran_in_line`], issue 1294) at the head of the output of `step`, the first step of a report: behind the
@@ -916,7 +1239,7 @@ pub async fn runtime_socket_state(engine_env: &BTreeMap<String, String>) -> Opti
         Ok(Err(e)) => socket_error_words(&e),
     };
     let line = format!("socket {path}: {what}");
-    Some(first_chars(&line, RUNTIME_SOCKET_LINE_BYTES))
+    Some(first_chars(&redact(&line), RUNTIME_SOCKET_LINE_BYTES))
 }
 
 /// How a failed connect to the runtime's socket reads in the runtime block.
@@ -1146,7 +1469,9 @@ pub async fn shell_check(
     }
     let text = String::from_utf8_lossy(&stderr);
     match text.lines().map(str::trim).find(|l| !l.is_empty()) {
-        Some(first) if matches!(code, Some(1 | 2)) => Err(first.chars().take(200).collect()),
+        Some(first) if matches!(code, Some(1 | 2)) => {
+            Err(redact(first).chars().take(200).collect())
+        }
         _ => Err(match code {
             Some(c) => format!("the shell syntax check gave no answer (exit {c})"),
             None => "the shell syntax check gave no answer".to_string(),
@@ -1208,7 +1533,8 @@ async fn read_command(env: &RunEnv, text: &str, cwd: &Path) -> Result<Launch, St
 pub fn setup_stops_the_run(step: &TestStep) -> bool {
     step.role == TestStepRole::Setup
         && if step.is_not_run() {
-            step.not_run_reason() == Some(UNREADABLE) || could_not_start(step)
+            // A setup on a full disk failed too (issue 1346): what it did not install is missing whatever filled the disk.
+            step.not_run_reason() == Some(UNREADABLE) || could_not_start(step) || names_disk(step)
         } else {
             step.timed_out || step.exit_code != Some(0)
         }
@@ -1497,6 +1823,8 @@ pub struct BuildScan {
     pub at_allowance: bool,
     /// The whole stream showed build lines and no line of a test that began.
     pub only_building: bool,
+    /// Issue 1346: the command failed on a full disk, and a volume is still full behind it.
+    pub disk_still_full: bool,
     /// The command's process was started (review of issue 1494: after a cancel the report stops its servers only when a start of one began).
     pub started: bool,
 }
@@ -1651,15 +1979,22 @@ async fn run_step_files(
         Some(w) => w.wrap(argv, &spec.path),
         None => argv,
     };
+    // Issue 1346: the volumes the command writes to are read before it starts, and then until it has ended.
+    let volumes = cancel
+        .or(Watched::start(
+            crate::direct::report::volumes::rule(),
+            places(env, cwd),
+        ))
+        .await;
     // Review of issue 1494: the cancel is looked at once more right before the start, after the shell read the command and the folders were
     // made: a cancel that came in the meantime starts nothing.
-    if cancel.is_up() {
+    let (false, Some(mut volumes)) = (cancel.is_up(), volumes) else {
         return (
             stopped_by_cancel(step, &result.command),
             Vec::new(),
             BuildScan::default(),
         );
-    }
+    };
     let mut child = match Command::new(&argv[0])
         .args(&argv[1..])
         .env_clear()
@@ -1719,12 +2054,14 @@ async fn run_step_files(
                 if n == 0 { out = None } else {
                     if let Some(w) = &watch { w.output(&buf_o[..n]); }
                     scan.feed(&buf_o[..n]);
+                    if scan.names_full_disk() { volumes.named(); }
                 }
             }
             n = read_some(&mut err, &mut buf_e), if err.is_some() => {
                 if n == 0 { err = None } else {
                     if let Some(w) = &watch { w.output(&buf_e[..n]); }
                     scan.feed(&buf_e[..n]);
+                    if scan.names_full_disk() { volumes.named(); }
                 }
             }
             st = child.wait(), if status.is_none() => {
@@ -1802,17 +2139,33 @@ async fn run_step_files(
         });
     }
     let only_building = scan.only_building();
-    let scanned = scan.finish(&step.command);
+    // Hidden before the cut and before agentd's lines take their room (issue 1339): a value that lies across either would leave a part of itself.
+    let secrets = crate::direct::report::services::secrets(&env.engine_env);
+    let scanned = scan.finish_hiding(&step.command, &secrets);
+    // Issue 1346: a command that failed has its volumes read when it ended. The cancel ends the wait.
+    let failed = timed_out || result.exit_code.is_some_and(|c| c != 0);
+    if failed {
+        let _ = cancel.or(volumes.ended()).await;
+    }
     // Issue 1346: a command that may have run out of disk has the room measured before its npm cache is emptied, so the line names what filled it.
     // Issue 1494: a cancel ends the wait for the measure of the room (a blocking thread that starts no process); the command's result stands,
     // without the room's line. Review of issue 1494: the npm cache of a command that finished is emptied whenever the cancel comes, with the
     // bounded wait of a command the cancel stopped ([`empty_npm_cache_until`]).
-    let room = if scanned.out_of_disk.is_some() {
+    let room = if scanned.out_of_disk.is_some() || (failed && volumes.short()) {
         cancel.or(measure_room(env, cwd)).await
     } else {
         None
     };
     empty_npm_cache_until(env, cancel).await;
+    let disk = if failed {
+        cancel
+            .or(volumes.failed(scanned.out_of_disk.is_some()))
+            .await
+            .flatten()
+    } else {
+        None
+    };
+    let room = room.map(|r| crate::direct::report::room::disk_line(&r));
     // Review of issue 1484: the launcher of a stage (setpriv, agentd sandbox-exec) started, and the program it could not start failed inside it.
     // Its own code and line, for exactly this program and in an output that was not cut, make the step one that was never started.
     if !timed_out
@@ -1833,6 +2186,7 @@ async fn run_step_files(
     let refused_ports = scanned.refused_ports.clone();
     let runtime_lines = scanned.runtime_lines.clone();
     result.output_tail = redact(&scanned.tail);
+    result.output_tail = without_made_up_disk(&result.output_tail);
     result.output_truncated = scanned.truncated;
     if let Some((runner, counts)) = scanned.counts {
         result.counts = Some(counts);
@@ -1864,27 +2218,16 @@ async fn run_step_files(
             &format!("{program} is not installed here"),
             tail_bytes,
         );
-    } else if let Some(line) = disk_full_here(
-        result.exit_code,
-        timed_out,
-        result.counts,
-        out_of_disk.as_deref(),
-    ) {
-        // The session's volume is full (a whole-workspace debug build of a big repository can fill it): a fact about the session and no test
-        // result, so the step says so with the line that names it, and the card does not say that a test exited 101.
-        mark_not_run(
+    } else if let Some(disk) = disk.as_ref().filter(|_| !timed_out) {
+        // A volume was full when the command failed, or the command's own words say so: a fact about the session, so the step says it with the
+        // figures and the card does not show a plain failure.
+        note_disk(
             &mut result,
-            &format!("{OUT_OF_DISK}: {}", redact(line)),
+            disk,
+            out_of_disk.as_deref(),
+            room.as_deref(),
             tail_bytes,
         );
-        // The room of the volume and the folders of the run that hold it, after the reason; the head lines written later keep it (issue 1346).
-        if let Some(room) = &room {
-            set_disk_line(
-                &mut result,
-                &crate::direct::report::room::disk_line(room),
-                tail_bytes,
-            );
-        }
     } else if let Some(word) = not_as_written_here(
         &step.command,
         cwd,
@@ -1902,12 +2245,20 @@ async fn run_step_files(
             tail_bytes,
         );
     }
+    // A command stopped at its limit keeps that reading; the line with the volume and the folders says that the disk was full (issue 1346).
+    if timed_out
+        && disk.as_ref().is_some_and(|d| d.low.is_some())
+        && let Some(room) = &room
+    {
+        set_disk_line(&mut result, room, tail_bytes);
+    }
     (
         result,
         refused_ports,
         BuildScan {
             at_allowance: stopped_building,
             only_building,
+            disk_still_full: !timed_out && disk.is_some_and(|d| d.still_empty),
             started: true,
         },
     )

@@ -44,3 +44,7 @@ mod review2;
 mod table;
 
 mod i1507_next_session;
+
+mod i1510_unreadable_item;
+
+mod i1515_settle_unreadable;

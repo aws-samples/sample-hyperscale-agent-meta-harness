@@ -190,7 +190,7 @@ fn i1500_a_passed_setup_and_a_command_that_could_not_be_read_are_no_ended_test_c
     );
     assert_eq!(
         sentence(&r),
-        "1 of 3 test commands failed in a clean checkout. `make a` exited 1; the runner reported 0 passed, 1 failed for it. ham cancel stopped the report after 1 of 3 test commands had ended."
+        "1 of 3 test commands failed in a clean checkout. `make a` exited 1; the runner reported 0 passed, 1 failed for it. ham cancel stopped the report after 1 of 3 test commands had ended. `echo \"x` has no result: could not read the command."
     );
 }
 
@@ -476,12 +476,15 @@ fn i1500_an_install_that_stopped_commands_after_a_failed_test_is_named() {
     // The count is the plan's, also with a command left out for a reason of its own.
     assert_eq!(
         sentence(&report(TestReportStatus::Ran, None, steps())),
-        format!("{}; 2 of 5 test commands had ended.", lead(5))
+        format!(
+            "{}; 2 of 5 test commands had ended. `./mvnw verify` has no result: the session has no container runtime.",
+            lead(5)
+        )
     );
     assert_eq!(
         sentence(&cancelled(steps(), &["make c"])),
         format!(
-            "{}. ham cancel stopped the report after 2 of 6 test commands had ended.",
+            "{}. ham cancel stopped the report after 2 of 6 test commands had ended. `./mvnw verify` has no result: the session has no container runtime.",
             lead(6)
         )
     );
@@ -566,7 +569,7 @@ fn i1500_long_commands_leave_the_words_of_the_stop_whole() {
     assert!(r.summary().details.iter().all(|l| l.chars().count() <= 300));
 }
 
-/// Guards, green before the change too: records that do not list the commands they left unrun, or that nothing stopped, keep their words.
+/// A record that does not list the commands it left unrun keeps its words. One that nothing stopped names a command left out for itself (issue 1514).
 #[test]
 fn i1500_a_record_that_cannot_tell_and_a_command_left_out_for_itself_keep_their_words() {
     let unlisted = report(
@@ -592,7 +595,7 @@ fn i1500_a_record_that_cannot_tell_and_a_command_left_out_for_itself_keep_their_
     );
     assert_eq!(
         sentence(&itself),
-        "`make a` exited 1 in a clean checkout; the runner reported 0 passed, 1 failed."
+        "1 of 2 test commands failed in a clean checkout. `make a` exited 1; the runner reported 0 passed, 1 failed for it. `./mvnw verify` has no result: the session has no container runtime; 1 of 2 test commands had ended."
     );
 }
 
@@ -721,7 +724,7 @@ fn i1500_an_own_limit_stop_then_the_deadline_counts_every_command() {
     );
     assert_eq!(
         sentence(&r),
-        "`make slow` timed out after 300 s; the commands that finished are listed in the report. The run's deadline came before every command ran: `make c` and 1 more did not run. A longer run with `ham config set run.max_run_hours <hours>` gives them time to start. 2 of 4 test commands had ended. Commands that finished: `make b` exited 1 with 0 passed, 1 failed of 1."
+        "`make b` failed in a clean checkout. `make slow` timed out after 300 s; the commands that finished are listed in the report. The run's deadline came before every command ran: `make c` and 1 more did not run. A longer run with `ham config set run.max_run_hours <hours>` gives them time to start. 2 of 4 test commands had ended. Commands that finished: `make b` exited 1 with 0 passed, 1 failed of 1."
     );
 }
 
@@ -785,7 +788,7 @@ fn i1500_no_command_is_said_to_have_run_when_some_did_not() {
     );
     assert_eq!(
         sentence(&r),
-        "Setup `npm ci` exited 1 in a clean checkout; for the test commands that ran, the runner reported 1 passed, 0 failed. A full disk stopped the report after 1 of 4 test commands had ended."
+        "Setup `npm ci` exited 1 in a clean checkout; for the test commands that ran, the runner reported 1 passed, 0 failed. A full disk stopped the report after 1 of 4 test commands had ended. `./mvnw verify` has no result: the session has no container runtime."
     );
 }
 
@@ -806,7 +809,7 @@ fn i1500_an_older_record_with_a_command_left_out_for_itself_gets_no_count() {
     );
     assert_eq!(
         sentence(&r),
-        "The report's time ran out before every command ran; the commands that finished are listed in the report. Commands that finished: `make a` exited 1 with 0 passed, 1 failed of 1; `make b` ended with exit 0 and 1 of 1 passed."
+        "The report's time ran out before every command ran; the commands that finished are listed in the report. `./mvnw verify` has no result: the session has no container runtime. Commands that finished: `make a` exited 1 with 0 passed, 1 failed of 1; `make b` ended with exit 0 and 1 of 1 passed."
     );
 }
 
@@ -826,7 +829,7 @@ fn i1500_the_command_a_time_stopped_is_not_counted_as_ended() {
     );
 }
 
-/// A time ended the report with its last command, so the plan's count is not known: the failure is still named.
+/// A time ended the report with its last command: the failure is still named, and the count stands behind a command that could not run (issue 1514).
 #[test]
 fn i1500_a_failure_stays_named_when_the_count_of_the_plan_is_not_known() {
     let stopped = "`make slow` was stopped after 300 s, when the run's deadline came; the commands that finished are listed in the report.";
@@ -855,7 +858,9 @@ fn i1500_a_failure_stays_named_when_the_count_of_the_plan_is_not_known() {
     );
     assert_eq!(
         sentence(&r),
-        format!("Setup `npm ci` failed in a clean checkout. {stopped}")
+        format!(
+            "Setup `npm ci` failed in a clean checkout. {stopped} `./mvnw verify` has no result: the session has no container runtime; 0 of 2 test commands had ended."
+        )
     );
     let mut steps = vec![no_runtime()];
     steps.extend((0..4).map(|n| {

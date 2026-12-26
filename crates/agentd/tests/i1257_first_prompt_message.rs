@@ -2,7 +2,7 @@
 //! turn, so the coding agent started on the task without the correction. The run's first prompt now carries the message that is pending
 //! when it goes out: after the task, under a line that says the user sent it before the run started, in a fence its text cannot close. Its
 //! acknowledgement makes it delivered in turn 1. A second message goes out at the first turn end, as before; with no message the first
-//! prompt is byte for byte what it was; the first prompt of a later machine claims nothing new.
+//! prompt is byte for byte what it was. Issue 1507: the first prompt of a later machine carries what waits too.
 //!
 //! The fake engine of `direct_messages_world` (`FAKE_ACP_CLINE=1`) and the real message module on its server model. A message written
 //! before the first session has no session (`epoch` empty); the server's first session report gives it to that session, as the message
@@ -18,7 +18,7 @@ use crate::direct_support;
 use agentd::direct::messages::earlier;
 use agentd::direct::messages::{MemoryStore, Message, Mode, State};
 use direct_messages_world::*;
-use direct_support::{BUCKET, Direct, Opts, RUN};
+use direct_support::{BUCKET, CfgEdit, Direct, Opts, RUN};
 use harness_protocol::direct::{
     DirectOutcome, DirectSlice, s3 as keys, validate_direct_invocation,
 };
@@ -47,7 +47,7 @@ fn before_the_session(store: &Arc<MemoryStore>, id: &str, text: &str) {
         .unwrap();
 }
 
-fn task() -> String {
+pub(crate) fn task() -> String {
     directive(r#"{"work_ms": 100}"#)
 }
 
@@ -121,12 +121,17 @@ async fn first_slice() -> (Vec<u8>, String, String) {
     (bundle, head, base)
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn i1257_the_first_prompt_of_a_later_machine_claims_nothing_new() {
+/// The machine of turn 2 of the run whose first slice ended, with `prompt` as the run's task.
+async fn second_machine(prompt: String) -> Direct {
+    second_machine_with(prompt, cfg()).await
+}
+
+pub(crate) async fn second_machine_with(prompt: String, edit_cfg: Option<CfgEdit>) -> Direct {
     let (bundle, head, base) = first_slice().await;
     let mut d2 = Direct::start(Opts {
+        prompt,
         engine_env: env(&[]),
-        edit_cfg: cfg(),
+        edit_cfg,
         timeout_s: 120,
         ..Opts::default()
     })
@@ -149,6 +154,12 @@ async fn i1257_the_first_prompt_of_a_later_machine_claims_nothing_new() {
         report_session_ok: false,
     });
     validate_direct_invocation(&d2.req).unwrap();
+    d2
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1507_the_first_prompt_of_a_later_machine_carries_a_message_that_waits() {
+    let d2 = second_machine(task()).await;
     let store = MemoryStore::new();
     // A message that is pending when this machine's first prompt goes out.
     before_the_session(&store, "m1", SECOND);
@@ -157,9 +168,102 @@ async fn i1257_the_first_prompt_of_a_later_machine_claims_nothing_new() {
     w.pump();
     run.await.unwrap();
     let got = w.d.prompts_received();
-    assert_eq!(got.len(), 2, "{got:#?}");
-    assert!(!got[0].contains(SECOND), "{}", got[0]);
-    assert!(!got[0].contains(HEAD), "{}", got[0]);
-    assert_eq!(got[1], SECOND);
+    assert_eq!(got.len(), 1, "{got:#?}");
+    assert!(got[0].contains(SECOND), "{}", got[0]);
+    assert!(got[0].contains("before this session started"), "{}", got[0]);
+    assert!(!got[0].contains(HEAD), "the run started long ago");
+    assert_eq!(w.store.state("m1"), Some(State::Delivered { turn: 1 }));
+    // The message joins the record of the run, for a session that follows this one.
+    let kept = earlier::read_local(&w.d.agent_data());
+    assert!(kept.messages.iter().any(|m| m.text == SECOND), "{kept:?}");
+}
+
+/// Two messages too long for one prompt: the first prompt carries the first, and the second, sent as `now`, interrupts that prompt once it
+/// is open, although the task works for 20 seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1507_a_now_message_the_later_first_prompt_cannot_carry_interrupts_it() {
+    let d2 = second_machine(directive(r#"{"work_ms": 20000}"#)).await;
+    let store = MemoryStore::new();
+    let (first, stop) = ("a".repeat(200 * 1024), "b".repeat(200 * 1024));
+    for (id, text, mode, seq) in [("m1", &first, Mode::Next, 1), ("m2", &stop, Mode::Now, 2)] {
+        store
+            .accept(Message {
+                id: id.into(),
+                text: text.clone(),
+                mode,
+                epoch: String::new(),
+                seq,
+            })
+            .unwrap();
+    }
+    let w = World::around(d2, store, quick(), &pid_dir());
+    let run = w.run();
+    w.pump();
+    run.await.unwrap();
+    w.assert_serial();
+    let got = w.d.prompts_received();
+    assert!(got[0].contains(&first), "the first prompt carries m1");
+    assert!(!got[0].contains(&stop), "and not m2");
+    assert!(got[1] == stop, "m2 is the next prompt");
+    assert_eq!(got.len(), 2);
+    assert_eq!(w.hook.stats().interrupts, 1);
+    assert_eq!(w.store.state("m2"), Some(State::Delivered { turn: 2 }));
+}
+
+/// The start of the module tells it that a session can follow: with less than the 300 s a message turn needs left, the message goes out all
+/// the same and is not refused. It fails when that wiring is removed from the module's `on_startup`.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1507_the_start_of_the_module_says_that_a_session_can_follow() {
+    let mut d = Direct::start(Opts {
+        prompt: directive(r#"{"work_ms": 1500}"#),
+        engine_env: env(&[]),
+        edit_cfg: cfg(),
+        timeout_s: 120,
+        ..Opts::default()
+    })
+    .await;
+    d.req.slice = Some(serde_json::from_value(serde_json::json!({"last": false})).unwrap());
+    // The product's 300 s, which the test settings of the other cases set to nothing.
+    let settings = agentd::direct::messages::Settings::for_tests();
+    let w = World::around(d, MemoryStore::new(), settings, &pid_dir());
+    let run = w.run();
+    w.pump();
+    w.until("the first prompt is open", 60, |w| {
+        w.log().contains("prompt-open")
+    })
+    .await;
+    w.send("m1", SECOND, Mode::Next).await;
+    run.await.unwrap();
     assert_eq!(w.store.state("m1"), Some(State::Delivered { turn: 2 }));
+}
+
+/// More messages wait than one claim takes, and their hand-out comes while the module waits for the model switch of those it claimed: the
+/// first prompt carries all of them, in the order sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1507_the_first_prompt_of_a_later_machine_carries_more_than_one_claim_takes() {
+    let slow: CfgEdit = Box::new(|c| {
+        c.direct.events_every = std::time::Duration::from_millis(1_000);
+    });
+    let d2 = second_machine_with(task(), Some(slow)).await;
+    let store = MemoryStore::new();
+    let texts: Vec<String> = (1..=5).map(|n| format!("waiting words {n}.")).collect();
+    for (n, text) in (1..).zip(&texts) {
+        store
+            .accept(Message {
+                id: format!("m{n}"),
+                text: text.clone(),
+                mode: Mode::Next,
+                epoch: String::new(),
+                seq: n,
+            })
+            .unwrap();
+    }
+    let w = World::around(d2, store, quick(), &pid_dir());
+    let run = w.run();
+    w.pump();
+    run.await.unwrap();
+    let got = w.d.prompts_received();
+    assert_eq!(got.len(), 1, "{got:#?}");
+    let at: Vec<Option<usize>> = texts.iter().map(|t| got[0].find(t)).collect();
+    assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{at:?}");
 }

@@ -291,11 +291,20 @@ fn waiting() -> App {
 }
 
 fn accepted() -> Msg {
-    Msg::Answered(Ok(InputAccepted {
+    replied(Ok(InputAccepted {
         run_id: RUN.into(),
         request_id: REQ.into(),
         state: "queued".into(),
     }))
+}
+
+/// The reply of the service to the answer to the open question.
+fn replied(result: Result<InputAccepted, String>) -> Msg {
+    Msg::Answered {
+        run_id: RUN.into(),
+        request_id: REQ.into(),
+        result,
+    }
 }
 
 fn answer(action: InstructAction, text: Option<&str>, model: Option<&str>) -> Effect {
@@ -755,7 +764,7 @@ fn a_refusal_from_the_server_shows_its_plain_message_and_keeps_the_text() {
     type_text(&mut app, "too late?");
     app.handle_key(ctrl_s());
     let msg = "this question was already answered with finish";
-    let effects = app.update(Msg::Answered(Err(msg.into())));
+    let effects = app.update(replied(Err(msg.into())));
     assert!(
         effects.iter().any(|e| matches!(e, Effect::Poll { .. })),
         "a refusal is followed by a poll that shows the real state: {effects:?}"
@@ -771,7 +780,7 @@ fn a_refusal_from_the_server_shows_its_plain_message_and_keeps_the_text() {
     ch(&mut app, 'f');
     ch(&mut app, 'f');
     let gone = "the answer window closed at 2026-10-15T14:11:07Z";
-    app.update(Msg::Answered(Err(gone.into())));
+    app.update(replied(Err(gone.into())));
     assert!(squashed(&screen_text(&app, 100, 30)).contains(gone));
 }
 
@@ -1132,7 +1141,11 @@ async fn the_answer_effect_posts_to_the_control_plane_and_a_stale_answer_comes_b
             model: None,
         },
     };
-    let Some(Msg::Answered(Ok(accepted))) = perform(&a, &dir, answer(&q, "go on")).await else {
+    let Some(Msg::Answered {
+        result: Ok(accepted),
+        ..
+    }) = perform(&a, &dir, answer(&q, "go on")).await
+    else {
         panic!("the answer was not queued");
     };
     assert_eq!(
@@ -1142,7 +1155,9 @@ async fn the_answer_effect_posts_to_the_control_plane_and_a_stale_answer_comes_b
     let queued = fake.mem.controls_of(&run);
     assert_eq!(queued.len(), 1, "{queued:?}");
     // The fake agentd took it: the question is closed, so a second answer to it is refused in the server's words.
-    let Some(Msg::Answered(Err(why))) = perform(&a, &dir, answer(&q, "another message")).await
+    let Some(Msg::Answered {
+        result: Err(why), ..
+    }) = perform(&a, &dir, answer(&q, "another message")).await
     else {
         panic!("a stale answer must be refused");
     };

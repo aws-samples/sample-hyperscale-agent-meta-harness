@@ -12,7 +12,7 @@
 //! report runs stops it within seconds ([`cancel`], issue 1494): the command that runs is stopped with its process group, no command or service starts,
 //! the services it started are stopped, the commands that had finished are stored, and the report is never owed. A session whose own time is too short
 //! for the report and whose run has time for a report session after it (`slice.reportSessionOk`) owes the report to one more session of
-//! the run (issue 1339) and stores none.
+//! the run (issue 1339) and stores none. A report that has begun stores what it has and owes only the rest ([`part`]).
 //!
 //! Hooks it uses: `on_startup` (keeps what the steps need: the test user, the package-source variables, the engine's home) and
 //! `on_report` (does the work: the driver calls it once the head is committed, bundled and uploaded and `summary.json` is in the bucket,
@@ -38,13 +38,16 @@
 pub mod base;
 pub mod cancel;
 pub mod command;
+pub mod leftovers;
 pub mod parse;
+pub mod part;
 pub mod plan;
 pub mod progress;
 pub mod room;
 pub mod run;
 pub mod services;
 pub mod store;
+pub mod volumes;
 
 use crate::BoxFuture;
 use crate::direct::classify::scrub_detail;
@@ -56,15 +59,17 @@ use cancel::{BEFORE_A_COMMAND, Cancel, NOT_STARTED_CANCELLED, STOPPED_BY_CANCEL,
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
     DEADLINE_BETWEEN_REASON, DEADLINE_NOT_STARTED, DEADLINE_REASON, DEFAULT_REPORT_STEP_S,
-    DEFAULT_REPORT_TAIL_BYTES, DirectOutcome, MAX_REPORT_STEP_S, MAX_REPORT_TAIL_BYTES,
-    NEEDS_PREFIX, NO_TIME_FOR_CHOICE, OWN_LIMIT_REASON, PLAN_NOTE_COMMAND, REPORT_SKIPPED_NO_TIME,
-    REST_OF_TIME_REASON, STAGE_TIME_BETWEEN_REASON, STAGE_TIME_NOT_STARTED, STOPPED_CHOICE,
-    TestCommandSource, TestReport, TestReportStatus, TestStep, TestStepRole, announces_tests,
-    check_test_command, in_place_line, left_out_line_of, ran_in_line, report_step_s_ok,
+    DEFAULT_REPORT_TAIL_BYTES, DIRECT_AGENT_ID, DirectOutcome, MAX_REPORT_STEP_S,
+    MAX_REPORT_TAIL_BYTES, NEEDS_PREFIX, NO_TIME_FOR_CHOICE, OWN_LIMIT_REASON, PLAN_NOTE_COMMAND,
+    REPORT_SKIPPED_NO_TIME, REST_OF_TIME_REASON, STAGE_TIME_BETWEEN_REASON, STAGE_TIME_NOT_STARTED,
+    STOPPED_CHOICE, TestCommandSource, TestReport, TestReportStatus, TestStep, TestStepRole,
+    announces_tests, check_test_command, in_place_line, left_out_line_of, ran_in_line,
+    report_step_s_ok,
 };
+use part::{Earlier, GoesOn};
 use plan::{Install, NotAgain, Plan, PlanNotes, PlannedStep};
 use progress::Progress;
-use run::{RunEnv, SKIPPED_FOR_DISK, ran_out_of_disk};
+use run::{RunEnv, SKIPPED_FOR_DISK};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -91,6 +96,22 @@ pub fn report_budget(settings: &Settings, time_left: Duration) -> Option<Duratio
         Some(own) => own.min(remaining),
         None => remaining,
     })
+}
+
+/// How much of a report's time is spent, given when it started.
+pub type ReportClock = Arc<dyn Fn(Instant) -> Duration + Send + Sync>;
+
+tokio::task_local! {
+    /// The clock of the report whose task this is; unset, the machine's ([`spent`]). A test sets it, so that the time runs out at a moment of the
+    /// test and not of the host (issue 1514); the limit of a command is counted by the machine's clock in any case.
+    pub static REPORT_CLOCK: ReportClock;
+}
+
+/// The time spent since `started`.
+fn spent(started: Instant) -> Duration {
+    REPORT_CLOCK
+        .try_with(|clock| clock(started))
+        .unwrap_or_else(|_| started.elapsed())
 }
 
 /// What ended the time of a report's commands (issue 1296): the overall time a stage turned on, or the run's deadline.
@@ -261,6 +282,9 @@ struct Startup {
     /// The stage's settings with the step limit of the request applied ([`Settings::with_step_s`]).
     settings: Settings,
     engine_uid: Option<(u32, u32)>,
+    /// The container runtime's long-lived processes (`StartupCtx::runtime_pids`), each with its start time: a pid that another process holds by
+    /// the time of the report is none of them.
+    runtime_pids: Vec<(u32, u64)>,
     /// The engine's Landlock sandbox; the report's steps run in one of their own folder ([`Sandbox::rebased`]).
     sandbox: Option<crate::sandbox::Sandbox>,
     engine_env: BTreeMap<String, String>,
@@ -300,6 +324,8 @@ pub struct ReportHook {
     settings: Settings,
     /// Issue 590: the stage's `AGENTD_BASE_TESTS` (`DirectConfig::base_tests`): the base leg may run.
     base_tests: bool,
+    /// Issue 1346: who reads the figures of the volumes the report writes to; the machine's own unless a test gives others.
+    volumes: Arc<dyn volumes::VolumeProbe>,
     /// How long `on_startup` waits for the base leg's plan: [`base::PLAN_WAIT`], or half the shared startup limit when that is less
     /// ([`DirectHook::startup_limit`]), so a slow checkout of the base never makes the run fail to start.
     base_wait: Mutex<Duration>,
@@ -315,6 +341,7 @@ impl ReportHook {
         Self {
             settings,
             base_tests: false,
+            volumes: Arc::new(volumes::Statvfs),
             base_wait: Mutex::new(base::PLAN_WAIT),
             base: Mutex::new(BaseState::default()),
             startup: Mutex::new(None),
@@ -326,6 +353,14 @@ impl ReportHook {
     #[must_use]
     pub fn with_base_tests(mut self, on: bool) -> Self {
         self.base_tests = on;
+        self
+    }
+
+    /// Issue 1346: the module with `probe` in place of the machine's figures of its volumes (test hook: no test fills a disk).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_volumes(mut self, probe: Arc<dyn volumes::VolumeProbe>) -> Self {
+        self.volumes = probe;
         self
     }
 
@@ -428,6 +463,11 @@ impl DirectHook for ReportHook {
             report_tests,
             settings,
             engine_uid: ctx.engine_uid,
+            runtime_pids: ctx
+                .runtime_pids
+                .iter()
+                .filter_map(|pid| Some((*pid, base::start_of(*pid)?)))
+                .collect(),
             sandbox: ctx.sandbox.clone(),
             engine_env: ctx
                 .engine_env
@@ -445,6 +485,10 @@ impl DirectHook for ReportHook {
             *slot = Some(kept);
         }
         let log = ctx.env.log.clone();
+        let rule = volumes::DiskRule {
+            probe: self.volumes.clone(),
+            low_mb: ctx.env.cfg.direct.disk_low_mb,
+        };
         Box::pin(async move {
             // A leg of an earlier session of this machine is stopped before a new one starts.
             self.stop_base().await;
@@ -453,7 +497,8 @@ impl DirectHook for ReportHook {
             }
             if let Some(input) = leg_input {
                 let (dir, base_commit) = (input.dir.clone(), input.base.clone());
-                let started = base::BaseLeg::start(input, self.plan_wait(), log).await;
+                let leg = base::BaseLeg::start(input, self.plan_wait(), log);
+                let started = volumes::DISK_RULE.scope(rule, leg).await;
                 if let Ok(mut b) = self.base.lock() {
                     match started {
                         base::Started::Running(leg) => {
@@ -523,7 +568,16 @@ impl DirectHook for ReportHook {
                     Some(BEFORE_A_COMMAND.to_string()),
                 );
                 stopped.started_at = Some(format_rfc3339(now_unix()));
-                env.log.line(&Stopped { finished: 0, of: 0 }.log_line());
+                // Issue 1339: a report session counts the results the sessions before it kept; run-session delivers them.
+                let earlier = match env.report_session.and_then(|s| s.from) {
+                    Some(from) => cancel
+                        .within(part::fetch(env, from, r.head_sha))
+                        .await
+                        .unwrap_or_default(),
+                    None => Earlier::None,
+                };
+                let stop = Stopped::with(earlier.kept());
+                env.log.line(&stop.log_line());
                 let up = store::store(env, stopped, r.head_sha, ends).await;
                 if let Some(pin) = up.saved.pin() {
                     r.stored(pin.clone());
@@ -532,8 +586,8 @@ impl DirectHook for ReportHook {
                     r.upload_conflict(object);
                 }
                 progress.ended_cancelled(
-                    TestReportStatus::NotRun,
-                    Some(Stopped { finished: 0, of: 0 }),
+                    stop.status(TestReportStatus::NotRun),
+                    Some(stop),
                     &up.saved,
                 );
                 return;
@@ -577,23 +631,50 @@ impl DirectHook for ReportHook {
             };
             let progress = Progress::new(env.rec.clone());
             progress.checkout();
+            // Issue 1339: what the end of this session's time leaves without a result is owed to a report session, and a report session goes on
+            // where the sessions before it stopped.
+            let session = env.report_session;
+            let goes_on = GoesOn::of(env.turn, session, r.more_run_time);
+            let earlier = match session.and_then(|s| s.from) {
+                Some(from) => cancel
+                    .within(part::fetch(env, from, r.head_sha))
+                    .await
+                    .unwrap_or_default(),
+                None => Earlier::None,
+            };
             // Issue 1494: where the user's cancel stopped the report, when it did.
             let stopped = std::sync::OnceLock::new();
             // Issue 1488: a panic while the report is made becomes a `not_run` report that is stored and said like any other.
+            // Issue 1346: the report's volumes are read with the stage's low mark.
+            let rule = volumes::DiskRule {
+                probe: self.volumes.clone(),
+                low_mb: env.cfg.direct.disk_low_mb,
+            };
+            // The folders the report makes; they go once it is stored.
+            let mut folders = Folders {
+                dirs: Vec::new(),
+                log: env.log.clone(),
+            };
             let report = store::caught(
-                make_report(
-                    &steps_settings,
-                    &kept,
-                    &env.run_id,
-                    r.head_sha,
-                    r.bundle,
-                    &env.agent_data,
-                    &env.cfg.engine_path,
-                    &progress,
-                    TimeEnd::of(&kept.settings, r.time_left),
-                    &env.cfg.data_root,
-                    &cancel,
-                    &stopped,
+                volumes::DISK_RULE.scope(
+                    rule,
+                    make_report(
+                        &steps_settings,
+                        &kept,
+                        &env.run_id,
+                        r.head_sha,
+                        r.bundle,
+                        &env.agent_data,
+                        &env.cfg,
+                        &progress,
+                        TimeEnd::of(&kept.settings, r.time_left),
+                        goes_on,
+                        earlier,
+                        env.log.as_ref(),
+                        &mut folders,
+                        &cancel,
+                        &stopped,
+                    ),
                 ),
                 &env.run_id,
                 r.head_sha,
@@ -605,6 +686,17 @@ impl DirectHook for ReportHook {
                 env.log.line(&stop.log_line());
             }
             let status = report.status;
+            // Issue 1339: commands wait for the next session. A report the cancel stopped has none (`make_report`); a cancel that comes later
+            // than that is recorded with the run, and run-session then starts no session and says it.
+            let (waiting, of) = part::waiting(&report);
+            let owes = r.more_run_time && waiting > 0 && stopped.is_none();
+            if owes {
+                env.log.line(&format!(
+                    "direct report owed: {waiting} of {of} commands have no result yet; one more session of the run goes on with the report of {}",
+                    r.head_sha
+                ));
+                r.owe();
+            }
             let up = store::store(env, report, r.head_sha, ends).await;
             if let Some(pin) = up.saved.pin() {
                 r.stored(pin.clone());
@@ -613,7 +705,15 @@ impl DirectHook for ReportHook {
                 r.upload_conflict(object);
             }
             // Issue 1488: said after the store, so the words name what the store holds.
-            progress.ended_cancelled(status, stopped, &up.saved);
+            if owes {
+                progress.goes_on(status, of - waiting, of, &up.saved);
+            } else {
+                let status = stopped.map_or(status, |stop| stop.status(status));
+                progress.ended_cancelled(status, stopped, &up.saved);
+            }
+            // Issue 1346: the report is stored and said; only now its folders go, within what is left of the driver's time for this call.
+            let left = ends.map_or(TIDY_WAIT, |at| at.saturating_duration_since(Instant::now()));
+            folders.remove(TIDY_WAIT.min(left), &cancel).await;
         })
     }
 }
@@ -627,8 +727,9 @@ pub const SHORT_TMP_MAX: usize = 48;
 /// there (an existing folder, a file or a link is never reused or followed), with mode 0700, and given to the test user. `None` when no base has
 /// room or none can be written: the commands then use `tmp` in the report's work folder, as before.
 ///
-/// The bases are agentd's data folder first, which a stage keeps short (`/var/lib/agentd`) and which is no shared scratch folder, so a test that
-/// puts its own run folders in `TMPDIR` finds `/tmp` writable as in a session; then `/tmp`, for a data folder too deep for a socket.
+/// The bases are agentd's data folder, which a stage keeps short (`/var/lib/agentd`) and which is no shared scratch folder, so a test that puts
+/// its own run folders in `TMPDIR` finds `/tmp` writable as in a session, and `/tmp`, for a data folder too deep for a socket. The end report
+/// puts `/tmp` first when it is on another volume with more room (issue 1346, [`volumes::roomiest`]); the base leg keeps this order.
 pub fn make_scratch(bases: &[&Path], owner: Option<(u32, u32)>) -> Option<PathBuf> {
     use std::os::unix::fs::DirBuilderExt as _;
     for base in bases {
@@ -680,23 +781,55 @@ pub fn steps_sandbox(
     }
 }
 
-/// The short temp folder of one report ([`make_scratch`]), removed when it is dropped: at the end of the report, and also when the driver cuts the
-/// report off and drops its future, so no folder of a report is left in a shared folder (issue 1294).
-struct ScratchGuard(Option<PathBuf>);
+/// How long the end of a report waits for the removal of its folders, once the report is stored: a removal that takes longer goes on in its
+/// thread (the end of the session has [`DEADLINE_MARGIN`] for everything it does), and what is left of it then is removed by the next report of the run ([`leftovers::left_report_folders`]).
+const TIDY_WAIT: Duration = Duration::from_secs(30);
 
-impl ScratchGuard {
-    /// Removes the folder now and waits for it ([`remove_folder`]). Nothing reads the folder after the last command and the stop of the servers.
-    async fn remove(&mut self, cancel: &Cancel) {
-        if let Some(dir) = self.0.take() {
-            remove_folder(dir, cancel).await;
+/// The folders that go when one report ends: a folder that a crash left on the workspace volume ([`leftovers::left_report_folders`]), and those it made, the commands' short temp folder ([`make_scratch`], issue 1294), and the work folder when it
+/// is on the workspace volume, which can outlive the session (issue 1346); in agentd's data folder it stays until the session ends. They go after
+/// the report is stored ([`Folders::remove`]), so a removal that takes long never costs the report. When the driver cuts the report off and
+/// drops its future, a thread of its own removes them, so no folder of a report is left in a shared folder.
+struct Folders {
+    dirs: Vec<PathBuf>,
+    log: Arc<dyn crate::logging::LogSink>,
+}
+
+impl Folders {
+    /// Removes the folders and waits for it, at most `wait`, and once the run's cancel is up at most as long as [`Cancel::within`] says. The log says
+    /// what stays, also when nobody waits any more. Nothing reads the folders after the last command, the stop of the servers and the store.
+    async fn remove(mut self, wait: Duration, cancel: &Cancel) {
+        let dirs = std::mem::take(&mut self.dirs);
+        if dirs.is_empty() {
+            return;
+        }
+        let log = self.log.clone();
+        let removal = tokio::task::spawn_blocking(move || remove_folders(&dirs, log.as_ref()));
+        if !matches!(
+            tokio::time::timeout(wait, cancel.within(removal)).await,
+            Ok(Some(_))
+        ) {
+            self.log
+                .line("direct report room: the report's folders are still being removed");
         }
     }
 }
 
-impl Drop for ScratchGuard {
+impl Drop for Folders {
     fn drop(&mut self) {
-        if let Some(dir) = self.0.take() {
-            let _ = std::fs::remove_dir_all(dir);
+        let (dirs, log) = (std::mem::take(&mut self.dirs), self.log.clone());
+        if !dirs.is_empty() {
+            let _ = std::thread::Builder::new()
+                .name("report-work-tidy".into())
+                .spawn(move || remove_folders(&dirs, log.as_ref()));
+        }
+    }
+}
+
+/// Removes each of `dirs`; the log says what stays.
+fn remove_folders(dirs: &[PathBuf], log: &dyn crate::logging::LogSink) {
+    for dir in dirs {
+        if let Err(stays) = leftovers::remove_report_folder(dir) {
+            log.line(&stays);
         }
     }
 }
@@ -704,7 +837,7 @@ impl Drop for ScratchGuard {
 /// Removes `dir` on a blocking thread and waits for the removal; once the run's cancel is up at most as long as [`Cancel::within`] says (issue
 /// 1494), and the removal goes on in its thread. What it leaves is left to the end of the session.
 async fn remove_folder(dir: PathBuf, cancel: &Cancel) {
-    let removal = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir));
+    let removal = tokio::task::spawn_blocking(move || leftovers::remove_report_folder(&dir));
     let _ = cancel.within(removal).await;
 }
 
@@ -769,7 +902,7 @@ pub async fn chown_until_with(program: &Path, dir: &Path, owner: (u32, u32), can
 /// it is ended at once: the report's git calls (the checkout and the two reads of the run's log base) are ended with their process group and
 /// every helper they started (review of issue 1494, `run::checkout_until`), and so is the change of the checkout's owner ([`chown_until`]).
 /// The last look before the commands is right after the plan was read; a cancel seen until then removes the report's folder. The wait for
-/// the removal of the engine's npm cache ends (a blocking thread that starts no process and only removes); the services are started by
+/// the removal of what the finished session left ends (a blocking thread that starts no process and only removes); the services are started by
 /// [`services::start_until`] and the steps by [`run_steps_from`], which stop the command that runs; the servers are stopped when a start
 /// began ([`services::stop_after_cancel`]). The waits for a removal have a bound ([`remove_folder`]). Where the cancel stopped the report goes to
 /// `stopped`, and the report says it ([`Stopped::reason`]).
@@ -781,10 +914,13 @@ async fn make_report(
     head: &str,
     bundle: &Path,
     agent_data: &Path,
-    path: &[PathBuf],
+    cfg: &crate::config::Config,
     progress: &Progress,
     end: TimeEnd,
-    data_root: &Path,
+    mut goes_on: GoesOn,
+    earlier: Earlier,
+    log: &dyn crate::logging::LogSink,
+    folders: &mut Folders,
     cancel: &Cancel,
     stopped: &std::sync::OnceLock<Stopped>,
 ) -> TestReport {
@@ -795,14 +931,17 @@ async fn make_report(
             run_id,
             head,
             TestReportStatus::NotRun,
-            Some(scrub_detail(&why)),
+            // Hidden before that cut too (issue 1346).
+            Some(scrub_detail(&redact(&why))),
         );
         r.started_at = Some(started_at.clone());
         r
     };
-    // Issue 1494: the report the cancel stopped before the plan was read: no command had finished, and none was known.
+    // Issue 1494: the report the cancel stopped before the plan was read: no command had finished here, and none was known. A report session
+    // counts what the sessions before it kept (issue 1339).
+    let kept_before = Stopped::with(earlier.kept());
     let before_the_plan = || {
-        let _ = stopped.set(Stopped { finished: 0, of: 0 });
+        let _ = stopped.set(kept_before);
         let mut r = not_run(BEFORE_A_COMMAND.to_string());
         r.duration_ms = elapsed_ms(started);
         r
@@ -810,10 +949,79 @@ async fn make_report(
     if cancel.is_up() {
         return before_the_plan();
     }
-    let work = agent_data.join(format!("report-{}", crate::time::new_ulid()));
+    // Issue 1346: what belongs to the finished session and nothing can need any more goes before the checkout is made, so the report has its
+    // room ([`leftovers`] says what and why). Issue 1494: the cancel ends the wait for the removal, which goes on in its thread and starts no
+    // process.
+    {
+        let (agent_data, home) = (agent_data.to_path_buf(), kept.engine_home.clone());
+        let vars = kept.engine_env.clone();
+        let engine = leftovers::EngineProcesses {
+            uid: kept.engine_uid.map(|(uid, _)| uid),
+            known: kept
+                .runtime_pids
+                .iter()
+                .filter(|(pid, start)| base::start_of(*pid) == Some(*start))
+                .map(|(pid, _)| *pid)
+                .collect(),
+        };
+        let rule = volumes::rule();
+        let freeing = tokio::task::spawn_blocking(move || {
+            leftovers::free(&agent_data, &home, &vars, &engine, &rule)
+        });
+        if let Some(Ok(freed)) = cancel.or(freeing).await {
+            log.line(&freed.line());
+        }
+    }
+    // Issue 1346: the report's folders go to the roomier of the places that are allowed for them: agentd's data folder of the run, and the run's
+    // own folder on the workspace volume (beside the work tree, never in it) where that volume has a real figure. The session storage of a
+    // microVM holds 1 GiB and shows no use to `statvfs`: it has a workspace limit and is no place for them, and neither is a network file system.
+    let rule = volumes::rule();
+    let run_folder = cfg.workspace_root.join(run_id);
+    let mut bases: Vec<&Path> = vec![agent_data];
+    if cfg.direct.workspace_limit_mb == 0 && run_folder.is_dir() {
+        // A report that a crash ended left its folder there, on a volume that can outlive the session. It goes with this report's own, after the
+        // store: a removal that takes long never takes the time of the report.
+        for dir in leftovers::left_report_folders(&run_folder) {
+            log.line(&format!(
+                "direct report room: an earlier report left {}; it goes when this report is stored",
+                dir.display()
+            ));
+            folders.dirs.push(dir);
+        }
+        bases.push(&run_folder);
+    }
+    let base = volumes::roomiest(&rule, &bases)[0];
+    let work = base.join(format!(
+        "{}{}",
+        leftovers::REPORT_FOLDER,
+        crate::time::new_ulid()
+    ));
+    // The workspace volume can outlive the session, so what the report made there goes when it ends; in the data folder it stays as before.
+    if base != agent_data {
+        folders.dirs.push(work.clone());
+    }
     let checkout_dir = work.join("checkout");
+    // Issue 1346: the room at `work` and at the commands' temp folder `tmp`, in words when one of the volumes is below its mark.
+    let look_for_room = |work: &Path, tmp: &Path| {
+        let (rule, agent_data) = (rule.clone(), agent_data.to_path_buf());
+        let (work, tmp) = (work.to_path_buf(), tmp.to_path_buf());
+        let tree = run_folder.join(DIRECT_AGENT_ID);
+        let look = move || leftovers::little_room(&rule, &agent_data, &work, &tmp, &tree);
+        async move {
+            let looked = cancel.or(tokio::task::spawn_blocking(look)).await;
+            looked.and_then(Result::ok).flatten()
+        }
+    };
+    // The reason of a report that could not be begun names the figures when there is little room.
+    let without_room = |why: String, at: PathBuf| async move {
+        match look_for_room(&at, &at).await {
+            Some(l) => format!("{why}; {}", l.words),
+            None => why,
+        }
+    };
     if let Err(e) = std::fs::create_dir_all(&work) {
-        return not_run(format!("the report directory could not be made: {e}"));
+        let why = format!("the report directory could not be made: {e}");
+        return not_run(without_room(why, base.to_path_buf()).await);
     }
     // Review of issue 1494: a cancel before the plan was read leaves no folder of the report. Each git call has ended with every helper it
     // started when it answers (`run::checkout_until`), so nothing writes in the folder while it goes. The wait has a bound: nothing reads the
@@ -825,7 +1033,10 @@ async fn make_report(
     match run::checkout_until(bundle, head, &checkout_dir, cancel).await {
         Ok(Some(())) => {}
         Ok(None) => return gone_before_the_plan(work).await,
-        Err(e) => return not_run(format!("the clean checkout failed: {e}")),
+        Err(e) => {
+            let why = format!("the clean checkout failed: {e}");
+            return not_run(without_room(why, work.clone()).await);
+        }
     }
     if let Some(owner) = kept.engine_uid {
         // The test user owns the checkout it runs in; the report directory itself stays root's.
@@ -866,21 +1077,14 @@ async fn make_report(
             return r;
         }
     };
-    // Issue 1346: the npm cache the engine's session left in its home goes before the first command, so the report's own installs have its room
-    // on the root volume. The engine has ended and its work is committed, bundled, uploaded and copied; nothing after the report reads it.
-    // Issue 1494: the cancel ends the wait for the removal, which goes on in its thread and starts no process.
-    cancel
-        .or(room::free_engine_cache(
-            &kept.engine_home,
-            kept.engine_env.get("npm_config_cache").map(String::as_str),
-        ))
-        .await;
     // Issue 1294: the commands get a short temp folder of their own, so a socket a test makes in `TMPDIR` fits `sun_path`.
+    // Issue 1346: the roomier of its two places first.
+    let shared = Path::new(crate::sandbox::SHARED_TMP[0]);
     let scratch = make_scratch(
-        &[data_root, Path::new(crate::sandbox::SHARED_TMP[0])],
+        &volumes::roomiest(&rule, &[cfg.data_root.as_path(), shared]),
         kept.engine_uid,
     );
-    let mut scratch_guard = ScratchGuard(scratch.clone());
+    folders.dirs.extend(scratch.clone());
     let mut env = RunEnv {
         work: work.clone(),
         run_as: kept.engine_uid,
@@ -888,18 +1092,36 @@ async fn make_report(
             .sandbox
             .as_ref()
             .map(|s| steps_sandbox(s, &work, scratch.as_deref())),
-        path: path.to_vec(),
+        path: cfg.engine_path.clone(),
         engine_env: kept.engine_env.clone(),
         engine_home: Some(kept.engine_home.clone()),
         cargo_config: kept.cargo_config.clone(),
         tmp: scratch.clone(),
     };
+    // Issue 1346: a volume that is still below its mark is said before the first command, with its largest folders; the commands run anyway.
+    let little = look_for_room(&work, &env.step_tmp()).await;
+    if let Some(l) = &little {
+        log.line(&format!("direct report room: {}", l.line));
+        progress.little_room(&l.notices);
+    }
     // The services the repository declares and the report has a local server for are started before the steps and stopped after the last one,
     // whatever the steps did.
     let declared = services::declared(&checkout_dir);
     // One service step for each declared service stands in front of the plan within the same step bound: the plan of a test command file
     // makes room for them and counts the commands that gives way (second review of issue 1278).
     plan::leave_room(&mut steps, &mut notes, declared.len());
+    // Issue 1339: what the sessions before this one have a result for is not started again; a part that is not used is said on the
+    // first step.
+    goes_on.after(&steps, earlier);
+    // No time is left, so no command starts here and no server is needed.
+    let left = settings
+        .overall()
+        .map(|own| own.saturating_sub(spent(started)));
+    let declared = if goes_on.leaves_to_the_next(left, end) {
+        Vec::new()
+    } else {
+        declared
+    };
     let mut service_steps: Vec<TestStep> = Vec::new();
     let mut live: Vec<services::Live> = Vec::new();
     let mut began = false;
@@ -932,6 +1154,7 @@ async fn make_report(
         &checkout_dir,
         settings,
         end,
+        &goes_on,
         started,
         progress,
         &live,
@@ -948,8 +1171,13 @@ async fn make_report(
             services::stop_until(&env, &checkout_dir, cancel).await;
         }
     }
-    // The last command and the servers have ended: the commands' temp folder goes.
-    scratch_guard.remove(cancel).await;
+    // Issue 1339: a cancel that came after the last command of this session: what was left for the next session never starts.
+    if cancel.is_up() {
+        for s in done.iter_mut().filter(|s| part::is_owed(s)) {
+            part::never_ran_cancelled(s);
+        }
+    }
+    let unstarted = services::without_stand_in(&checkout_dir);
     // Issue 1494: the cancel stopped the planned commands. With none finished the report holds no step; else it keeps the commands that had
     // finished with their results and says where the cancel stopped it, and is finished below as any report. Review of issue 1494: a finished
     // command stopped at its own limit keeps the report `timed_out` (as without the cancel), and only the commands before the cut that ran
@@ -978,7 +1206,6 @@ async fn make_report(
     }
     // The services of the Compose file the report started no server for are listed on the first step, whatever it is. A line of
     // that form the command printed there is removed, also when there is none to write.
-    let unstarted = services::without_stand_in(&checkout_dir);
     let did_not_pass = done
         .iter()
         .any(|s| !s.is_not_run() && (s.timed_out || s.exit_code != Some(0)));
@@ -997,6 +1224,9 @@ async fn make_report(
             )
         });
         run::set_ran_in_line(first, line.as_deref(), settings.tail);
+        if let Some(l) = &little {
+            run::set_room_line(first, &l.line, settings.tail);
+        }
         services::scrub(first, &secrets);
     }
     TestReport {
@@ -1042,6 +1272,13 @@ pub fn note_needs(
     if lines.is_empty() {
         return;
     }
+    // What the step says of a full disk stays behind the services (issue 1346).
+    let disk = run::needs_of(step).into_iter();
+    let disk = disk.filter(|n| n.starts_with(run::ROOM_NEED));
+    let lines: Vec<String> = lines
+        .into_iter()
+        .chain(disk.map(|n| format!("{NEEDS_PREFIX}{n}")))
+        .collect();
     // Written one after the other at the head, the last first: each insert goes in front of the earlier lines of its kind.
     services::put_head_line(step, NEEDS_PREFIX, &lines.join("\n"), tail);
 }
@@ -1115,7 +1352,7 @@ pub async fn run_steps(
     secrets: &[String],
 ) -> (Vec<TestStep>, TestReportStatus, Option<String>) {
     let all = steps.len();
-    run_steps_from(
+    let (mut done, status, reason) = run_steps_from(
         env,
         steps,
         all,
@@ -1123,13 +1360,16 @@ pub async fn run_steps(
         cwd,
         settings,
         TimeEnd::StageTime,
+        &GoesOn::default(),
         started,
         progress,
         live,
         secrets,
         &Cancel::never(),
     )
-    .await
+    .await;
+    run::tell_full_disks(&mut done, settings.tail);
+    (done, status, reason)
 }
 
 /// [`run_steps`] for a plan whose steps from the place `chosen_from` on are ones the report added behind the model's own commands, in
@@ -1152,6 +1392,7 @@ async fn run_steps_from(
     cwd: &Path,
     settings: &Settings,
     end: TimeEnd,
+    goes_on: &GoesOn,
     started: Instant,
     progress: &Progress,
     live: &[services::Live],
@@ -1164,34 +1405,67 @@ async fn run_steps_from(
     // The installs of the report that failed, with the reason each gives the steps that need it.
     let mut failed_installs: Vec<(Install, String)> = Vec::new();
     let mut own_limit_stop = false;
+    // Issue 1339: a test command without a result has started in this session.
+    let mut test_started = false;
+    // And how long the setup steps that ran here took.
+    let mut setup_ms = 0u64;
+    // And one has run here: it was not listed as not run.
+    let mut test_ran = false;
+    let not_run = |later: &PlannedStep, why: &str| {
+        TestStep::not_run(
+            later.role,
+            later.source,
+            &redact(&later.command),
+            why,
+            later.logged,
+        )
+    };
+    // A command the end of the time keeps from starting: the next session of the run runs it (issue 1339), or it is listed as not run with that
+    // time (review of issue 1296, issue 1500), and one the report added (from `chosen_from` on) with [`NO_TIME_FOR_CHOICE`].
+    let out_of_time = |at: usize, later: &PlannedStep| {
+        let why = if goes_on.owes_for(end) {
+            part::OWED
+        } else if at >= chosen_from {
+            NO_TIME_FOR_CHOICE
+        } else {
+            end.not_started_reason()
+        };
+        not_run(later, why)
+    };
     for (i, planned) in steps.iter().enumerate() {
         // Issue 1494: the user's cancel is up; this step and every one behind it never start.
         if cancel.is_up() {
-            done.extend(not_started_cancelled(&steps[i..]));
+            done.extend(goes_on.rest(i, &steps[i..], |_, later| {
+                not_run(later, NOT_STARTED_CANCELLED)
+            }));
             return (done, TestReportStatus::Ran, None);
+        }
+        // Issue 1339: an earlier session of the run has the result of this step.
+        if let Some(session) = goes_on.settled(i) {
+            done.push(goes_on.settled_step(i, planned, session));
+            continue;
         }
         let chosen = i >= chosen_from;
         // Issue 1296: with no overall time (`Settings::overall`) the commands share none; what is left is `None`, and each command has its own limit.
         let left = settings
             .overall()
-            .map(|own| own.saturating_sub(started.elapsed()));
+            .map(|own| own.saturating_sub(spent(started)));
+        // Issue 1339: the session's time is over and the run has time for another session: neither this command nor one behind it starts here.
+        if goes_on.leaves_to_the_next(left, end) {
+            done.extend(goes_on.rest(i, &steps[i..], |_, later| not_run(later, part::OWED)));
+            break;
+        }
         if left.is_some_and(|l| l.is_zero()) {
             if chosen {
                 // Every step from here on is the report's own addition: none is started.
-                done.extend(steps[i..].iter().map(|later| {
-                    TestStep::not_run(
-                        later.role,
-                        later.source,
-                        &redact(&later.command),
-                        NO_TIME_FOR_CHOICE,
-                        later.logged,
-                    )
+                done.extend(goes_on.rest(i, &steps[i..], |_, later| {
+                    not_run(later, NO_TIME_FOR_CHOICE)
                 }));
                 break;
             }
             // The commands from here on never start: each is listed as not run with the time that kept it from starting (review of issue
             // 1296), so the report names every command of the file; one the report added behind them keeps its own reason.
-            done.extend(not_started_for_time(steps, i, chosen_from, end));
+            done.extend(goes_on.rest(i, &steps[i..], out_of_time));
             return (
                 done,
                 TestReportStatus::TimedOut,
@@ -1247,6 +1521,9 @@ async fn run_steps_from(
         let rest_of_time = left.is_some_and(|l| l < settings.step);
         // The screen hears which command starts and with how long to run; the report records the same limit on the command.
         let limit_s = progress.running(i + 1, steps.len(), &planned.command, limit);
+        // Issue 1339: no session can give this command more than this one does.
+        let has_a_whole_session = goes_on.whole && end == TimeEnd::Deadline && !test_started;
+        test_started |= planned.role == TestStepRole::Test;
         // Issue 683: a test command the report guessed may build for the allowance only (the step limit still bounds it).
         let allowance = settings.guess_build.filter(|_| guessed_cargo(planned));
         let (mut step, refused, building) =
@@ -1254,7 +1531,9 @@ async fn run_steps_from(
         // Issue 1494: the user's cancel stopped the command while it ran: it is listed as it is, and no step behind it starts.
         if step.is_not_run() && step.not_run_reason() == Some(STOPPED_BY_CANCEL) && cancel.is_up() {
             done.push(step);
-            done.extend(not_started_cancelled(&steps[i + 1..]));
+            done.extend(goes_on.rest(i + 1, &steps[i + 1..], |_, later| {
+                not_run(later, NOT_STARTED_CANCELLED)
+            }));
             return (done, TestReportStatus::Ran, None);
         }
         let stopped_building = building.at_allowance;
@@ -1263,7 +1542,30 @@ async fn run_steps_from(
             Some(a) if stopped_building => u32::try_from(a.as_secs()).unwrap_or(limit_s).max(1),
             _ => limit_s,
         };
+        // Issue 1339: the session's end stopped the command, and it is owed or had a whole session. Its output is cut before agentd's lines go in
+        // front of it, so no line is cut away, neither here nor when the report is cut to its size.
+        let session_end = step.timed_out
+            && rest_of_time
+            && !building.at_allowance
+            && (goes_on.owes_for(end) || has_a_whole_session);
+        if session_end {
+            // Hidden first: a value that lies across the cut would leave a part of itself, which no later look finds.
+            services::scrub(&mut step, secrets);
+            part::cut_output(&mut step);
+        }
         run::set_plan_note(&mut step, members, settings.tail);
+        let failed =
+            !session_end && !step.is_not_run() && (step.timed_out || step.exit_code != Some(0));
+        // The first test command that ran here, not one that could not run in this session.
+        if planned.role == TestStepRole::Test && !step.is_not_run() && !test_ran {
+            test_ran = true;
+            if let Some(line) = goes_on.new_checkout_line(i, failed) {
+                run::set_session_line(&mut step, part::NEW_CHECKOUT_PREFIX, &line, settings.tail);
+            }
+        }
+        if let Some(line) = goes_on.again_line(i) {
+            run::set_session_line(&mut step, part::AGAIN_PREFIX, &line, settings.tail);
+        }
         services::scrub(&mut step, secrets);
         note_needs(
             &mut step,
@@ -1276,11 +1578,43 @@ async fn run_steps_from(
         if !step.is_not_run() {
             step.limit_s = Some(limit_s);
         }
-        let timed_out = step.timed_out;
+        // The setup steps in front of this step.
+        let setup_s = setup_ms / 1000;
+        if planned.role == TestStepRole::Setup {
+            setup_ms = setup_ms.saturating_add(step.duration_ms);
+        }
+        let mut timed_out = step.timed_out;
         // A setup that was not run (a missing service) did not fail; one whose command could not be read or whose process could not be started
         // (issue 1484) stops the steps like a failed one.
         let failed_setup = run::setup_stops_the_run(&step).then(|| run::skipped_for_setup(&step));
-        let disk_full = ran_out_of_disk(&step);
+        // Issue 1346: only a disk that is still full behind the command keeps the later ones from starting.
+        let disk_full = building.disk_still_full;
+        // Issue 1339: the session ended under a command that had a whole session. That is the command's result: another session would stop
+        // it the same way.
+        if timed_out && rest_of_time && has_a_whole_session && !building.at_allowance {
+            timed_out = false;
+            step.timed_out = false;
+            let own = progress::limit_seconds(settings.step);
+            // The setup steps are the cause, not the command's length alone, when they had more of the session than the command or more than the whole
+            // session lacks of the command's limit: without them it would have had its limit, or all but less than they took (issue 1514).
+            let (given, whole) = (u64::from(limit_s), setup_s + u64::from(limit_s));
+            let lacks = u64::from(own).saturating_sub(whole);
+            let why = if setup_s > given || setup_s > lacks {
+                part::setup_used_the_session(setup_s, limit_s, own)
+            } else {
+                part::longer_than_a_session(limit_s, own)
+            };
+            run::mark_not_run(&mut step, &why, settings.tail);
+        }
+        // Issue 1339: the session ended under a command that had less than a whole session and the run has time for another one: it has no
+        // result, and it is the first command of the next report session. No time is left, so the commands behind it are owed too.
+        if timed_out && rest_of_time && goes_on.owes_for(end) && !building.at_allowance {
+            step.timed_out = false;
+            run::mark_not_run(&mut step, &part::cut_reason(limit_s), settings.tail);
+            done.push(step);
+            done.extend(goes_on.rest(i + 1, &steps[i + 1..], out_of_time));
+            break;
+        }
         done.push(step);
         if timed_out && chosen {
             // The command was the report's own choice and the model's commands have run: it is listed as not run with the reason, and an
@@ -1309,7 +1643,7 @@ async fn run_steps_from(
         if timed_out && rest_of_time && !building.at_allowance {
             // The time ran out under this command, so no command behind it can run either (issue 1296): each is listed as not run, as when the
             // time runs out between two commands, so the report counts every command of the plan (issue 1500).
-            done.extend(not_started_for_time(steps, i + 1, chosen_from, end));
+            done.extend(goes_on.rest(i + 1, &steps[i + 1..], out_of_time));
             return (
                 done,
                 TestReportStatus::TimedOut,
@@ -1335,14 +1669,8 @@ async fn run_steps_from(
         own_limit_stop |= timed_out;
         if disk_full {
             // The volume is still full, so what the later commands would print says nothing about the repository: each is listed as not run.
-            done.extend(steps[i + 1..].iter().map(|later| {
-                TestStep::not_run(
-                    later.role,
-                    later.source,
-                    &redact(&later.command),
-                    SKIPPED_FOR_DISK,
-                    later.logged,
-                )
+            done.extend(goes_on.rest(i + 1, &steps[i + 1..], |_, later| {
+                not_run(later, SKIPPED_FOR_DISK)
             }));
             break;
         }
@@ -1354,15 +1682,7 @@ async fn run_steps_from(
             }
             // The tests need what the setup did not give them, so none is started: a test that failed for want of an install is no result of
             // the repository's tests.
-            done.extend(steps[i + 1..].iter().map(|later| {
-                TestStep::not_run(
-                    later.role,
-                    later.source,
-                    &redact(&later.command),
-                    &why,
-                    later.logged,
-                )
-            }));
+            done.extend(goes_on.rest(i + 1, &steps[i + 1..], |_, later| not_run(later, &why)));
             break;
         }
     }
@@ -1376,55 +1696,17 @@ async fn run_steps_from(
     (done, TestReportStatus::Ran, None)
 }
 
-/// The steps from the place `from` on as the end of the report's time leaves them (review of issue 1296, issue 1500): each is listed as not run
-/// with the time that kept it from starting, and one the report added (from `chosen_from` on) with [`NO_TIME_FOR_CHOICE`].
-fn not_started_for_time(
-    steps: &[PlannedStep],
-    from: usize,
-    chosen_from: usize,
-    end: TimeEnd,
-) -> impl Iterator<Item = TestStep> + '_ {
-    steps.iter().enumerate().skip(from).map(move |(i, later)| {
-        let why = if i >= chosen_from {
-            NO_TIME_FOR_CHOICE
-        } else {
-            end.not_started_reason()
-        };
-        TestStep::not_run(
-            later.role,
-            later.source,
-            &redact(&later.command),
-            why,
-            later.logged,
-        )
-    })
-}
-
-/// The steps of `rest` as the user's cancel leaves them (issue 1494): each is listed as not run with [`NOT_STARTED_CANCELLED`].
-fn not_started_cancelled(rest: &[PlannedStep]) -> impl Iterator<Item = TestStep> + '_ {
-    rest.iter().map(|later| {
-        TestStep::not_run(
-            later.role,
-            later.source,
-            &redact(&later.command),
-            NOT_STARTED_CANCELLED,
-            later.logged,
-        )
-    })
-}
-
-/// Where the user's cancel cut the results `done` of the planned steps (issue 1494): how many steps had finished before the first step it
-/// stopped or kept from starting, counting only the steps that ran (review of issue 1494: a step listed as not run, a command that could not
-/// be read or a session without a container runtime, finished nothing); `None` when every step had ended by itself.
+/// How many of the planned steps `done` have a result when the user's cancel stopped one of them or kept one from starting (issue 1494),
+/// counting only the steps that ran (review of issue 1494: a step listed as not run, a command that could not be read or a session without a
+/// container runtime, finished nothing) and those an earlier session of the run finished, wherever they stand (issue 1339: a setup step that
+/// runs again stands in front of them). `None` when every step had ended by itself.
 pub fn cancel_cut(done: &[TestStep]) -> Option<usize> {
-    let cut = done.iter().position(|s| {
-        s.is_not_run()
-            && matches!(
-                s.not_run_reason(),
-                Some(STOPPED_BY_CANCEL | NOT_STARTED_CANCELLED)
-            )
-    })?;
-    Some(done[..cut].iter().filter(|s| !s.is_not_run()).count())
+    done.iter()
+        .any(|s| {
+            (s.is_not_run() && s.not_run_reason() == Some(STOPPED_BY_CANCEL))
+                || part::kept_from_running_by_the_cancel(s)
+        })
+        .then(|| done.iter().filter(|s| part::has_result(s)).count())
 }
 
 /// [`run_steps`] for the steps of a plan, with what the plan says of the commands of the lifecycle log it left out written on the steps
@@ -1449,6 +1731,7 @@ pub async fn run_planned(
         cwd,
         settings,
         TimeEnd::StageTime,
+        &GoesOn::default(),
         started,
         progress,
         live,
@@ -1459,15 +1742,17 @@ pub async fn run_planned(
 }
 
 /// [`run_planned`] that says what bounds the time of `settings` ([`TimeEnd`], issue 1296): the report of a run bounds it by the run's deadline
-/// unless a stage turned on an overall time that is shorter. `cancel` is the run's cancel (issue 1494, [`run_steps_from`]).
+/// unless a stage turned on an overall time that is shorter. `goes_on` says how the steps stand to the other sessions of the run (issue 1339) and
+/// `cancel` is the run's cancel (issue 1494, [`run_steps_from`]). Public for run-session's test, which merges what this makes.
 #[allow(clippy::too_many_arguments)]
-async fn run_planned_until(
+pub async fn run_planned_until(
     env: &RunEnv,
     steps: &[PlannedStep],
     notes: &PlanNotes,
     cwd: &Path,
     settings: &Settings,
     end: TimeEnd,
+    goes_on: &GoesOn,
     started: Instant,
     progress: &Progress,
     live: &[services::Live],
@@ -1484,6 +1769,7 @@ async fn run_planned_until(
         cwd,
         settings,
         end,
+        goes_on,
         started,
         progress,
         live,
@@ -1491,6 +1777,7 @@ async fn run_planned_until(
         cancel,
     )
     .await;
+    run::tell_full_disks(&mut done, settings.tail);
     note_left_out(&mut done, notes, settings.tail);
     // The lines quote commands of the log: what is hidden in a step's output is hidden in them.
     for step in &mut done {

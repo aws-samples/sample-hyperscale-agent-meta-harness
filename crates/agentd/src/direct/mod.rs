@@ -80,7 +80,7 @@ use crate::creds::RefreshContext;
 use crate::creds_socket::{Callers, serve_credentials_for};
 use crate::direct::classify::{
     Classified, RawEnd, TreeFacts, classify, not_replaced_text, refine, scrub_detail,
-    upload_conflict_payload, upload_conflict_text,
+    upload_conflict_payload, upload_conflict_text, upload_detail,
 };
 use crate::direct::collector::DirectCollector;
 use crate::direct::context::ContextDir;
@@ -773,6 +773,12 @@ struct State {
     off_list: Option<String>,
     /// Issue 1397: the last stop was a content filter with no model left to move to ([`classify::with_continue_hint`]).
     content_filter_stop: bool,
+    /// Issue 1512: the user's cancel came after a failure ([`classify::with_cancel_followed`]).
+    cancel_followed: Option<String>,
+    /// Issue 1512: the time limit came between two tries ([`classify::with_waiting`]).
+    waiting: Option<String>,
+    /// Issue 1512: the resumes on the run's model that the session before spent on a chain it left between two tries.
+    resumes_used: u32,
     /// What the review round did, or why it did not run.
     review: Option<harness_protocol::direct::DirectReview>,
     /// The engine's last message of the turn before the review round, when the run did not fall back to that turn (protocol 1.69.0).
@@ -1517,6 +1523,13 @@ async fn start_and_prompt(
     {
         st.wt = None;
         return Err(e);
+    }
+    // Issue 1512: the session before ended between two tries of its prompt: this session's first prompt goes on with what its summary lists.
+    if let Some(r) = &restored
+        && let Some(left) = slice::chain_left(&agent_data.join(CARRY_SUMMARY), r, &req.model.id)
+    {
+        st.resumes_used = left.unwrap_or(0);
+        app.log.line(&slice::chain_line(r.turn - 1, left));
     }
     // 4a'. Issue 1193: the branches of the run's own repository that the request names, which the repo-gateway staged under the run's own
     // input, fetched into the clone as `refs/remotes/origin/<branch>`; then the clone's `origin` is sealed, so a fetch in the session says
@@ -2470,6 +2483,7 @@ async fn start_and_prompt(
                 .with_log(app.log.clone())
                 .with_lower_effort(lower_effort)
                 .with_model_idle_limit(model_idle)
+                .with_resumes_used(st.resumes_used)
                 // Issue 1428: each disk stop stores its machine report through the run's audit sink (`disk-stop-<n>.txt`).
                 .with_audit(audit.clone());
                 let retry = match &disk_check {
@@ -2621,6 +2635,8 @@ async fn start_and_prompt(
         st.disk_full = end.disk_full;
         st.off_list = end.off_list;
         st.content_filter_stop = end.content_filter_stop;
+        st.cancel_followed = end.cancel_followed;
+        st.waiting = end.waiting;
         st.review = end.review;
         st.message_before_review = end.message_before_review;
         Ok(end.raw)
@@ -2893,7 +2909,7 @@ impl AuditSink for S3Audit {
             if let Err(e) = &done {
                 self.log.line(&format!(
                     "direct turn audit copy {file} not uploaded: {}",
-                    scrub_detail(e)
+                    upload_detail(e)
                 ));
             }
             done
@@ -3680,6 +3696,9 @@ pub const CARRIED: &str = "direct turn carried from the copy of an earlier sessi
 /// Issue 1148: the start of the setup error of a later session that could not put those files back.
 pub const CARRY_FAILED: &str = "carry: ";
 
+/// The file the summary of the earlier session is read into ([`carry_left_out`]); [`slice::chain_left`] reads it too.
+const CARRY_SUMMARY: &str = "carry-summary.json";
+
 /// Issue 1148, root invariant 9: the files an earlier session's end commit left out (untracked files the secret scan flags, and, issue 1456,
 /// untracked files that match `.hamignore` at the run's base) are in that session's copy of the end only. A later session that restored that session's final bundle (`turns/<k>/bundle`) puts them back into
 /// its work tree, untracked, after the restore check and before the engine starts or a copy of this session is saved
@@ -3712,7 +3731,7 @@ async fn carry_left_out(
     else {
         return Ok(());
     };
-    let summary_file = agent_data.join("carry-summary.json");
+    let summary_file = agent_data.join(CARRY_SUMMARY);
     let summary_uri = s3::uri(bucket, &s3::summary_key_t(run, k));
     match start_read(
         app,
@@ -4546,7 +4565,7 @@ impl Copies {
     fn count_failed(&self, what: &str, e: &str) {
         note_failed(&self.stats, e);
         self.log
-            .line(&format!("direct turn {what} failed: {}", scrub_detail(e)));
+            .line(&format!("direct turn {what} failed: {}", upload_detail(e)));
         // Issue 1129: a copy that failed for want of room has the disk of the copies looked at; nothing waits for the look.
         if copy_named_no_space(e)
             && let Some(watch) = &self.storage
@@ -4980,7 +4999,7 @@ impl Copies {
         match &said {
             None => self.log.line(&format!(
                 "direct turn final copy stored at the second try; the first said: {}",
-                scrub_detail(first)
+                upload_detail(first)
             )),
             Some(_) => self.end_copy_not_saved(),
         }
@@ -5122,7 +5141,7 @@ impl Copies {
             Err(e) => {
                 self.count_failed("final copy", &e);
                 self.end_line(note, false);
-                Some(format!("final copy: {}", scrub_detail(&e)))
+                Some(format!("final copy: {}", upload_detail(&e)))
             }
         }
     }
@@ -5564,7 +5583,7 @@ impl<'a> EndCreds<'a> {
                 Ok(_) => format!("{END_CREDS_ASKED_AGAIN} {what}: answered"),
                 Err(e) => format!(
                     "{END_CREDS_ASKED_AGAIN} {what}: {}",
-                    scrub_detail(&e.to_string())
+                    upload_detail(&e.to_string())
                 ),
             });
         }
@@ -6444,6 +6463,9 @@ async fn finish(
         let base = classified.detail.take().unwrap_or_default();
         classified.detail = Some(scrub_detail(&format!("{base}; {note}")));
     }
+    // Issue 1512: a cancel that came after a failure is named beside it, and so is a time limit that came between two tries.
+    classified = classify::with_cancel_followed(classified, st.cancel_followed.as_deref());
+    classified = classify::with_waiting(classified, st.waiting.as_deref());
     // A module of the seam ended the run: the row is "stopped" with its words, whatever the last prompt said.
     if let Some(detail) = &st.hook_stop {
         classified = classify::stopped_by_module(detail);
@@ -6732,13 +6754,13 @@ async fn finish(
                             Err(e) => {
                                 app.log.line(&format!(
                                     "direct turn bundle not replaced: {}",
-                                    scrub_detail(&e)
+                                    upload_detail(&e)
                                 ));
                                 upload_error = Some(not_replaced_upload(BUNDLE_OBJECT, &e));
                             }
                         }
                     }
-                    Err(e) => upload_error = Some(format!("upload: {}", scrub_detail(&e))),
+                    Err(e) => upload_error = Some(format!("upload: {}", upload_detail(&e))),
                 }
             }
             Err(e) => errors.push(format!("bundle: {e}")),
@@ -6791,7 +6813,7 @@ async fn finish(
     if st.copies.is_none()
         && let Some(e) = &st.copies_error
     {
-        errors.push(format!("final copy: {}", scrub_detail(e)));
+        errors.push(format!("final copy: {}", upload_detail(e)));
     }
 
     // Row 16: the engine's end_turn with a message is "reported done" only when the delivered tree differs from the base.
@@ -7055,7 +7077,7 @@ async fn finish(
                         Err(e) => {
                             app.log.line(&format!(
                                 "direct turn summary not replaced: {}",
-                                scrub_detail(&e)
+                                upload_detail(&e)
                             ));
                             let not_replaced = not_replaced_upload(SUMMARY_OBJECT, &e);
                             upload_error = Some(match upload_error.take() {
@@ -7071,9 +7093,9 @@ async fn finish(
                 Err(e) => {
                     app.log.line(&format!(
                         "direct turn summary not uploaded: {}",
-                        scrub_detail(&e)
+                        upload_detail(&e)
                     ));
-                    upload_error.get_or_insert_with(|| format!("upload: {}", scrub_detail(&e)));
+                    upload_error.get_or_insert_with(|| format!("upload: {}", upload_detail(&e)));
                 }
             }
         }
@@ -7094,7 +7116,7 @@ async fn finish(
 
     // The record of the report object agentd stores in the step below, if it stores one.
     let mut report_pin: Option<OutputPin> = None;
-    // Issue 1339: the report module stored no report because the session's own time was too short and a report session fits after it.
+    // Issue 1339: the report module left the report, or the rest of it, to a report session: the session's own time ended first.
     let mut report_owed = false;
 
     // The modules' report step: the head is delivered (committed, bundled, uploaded) and `summary.json` is in the bucket, so the

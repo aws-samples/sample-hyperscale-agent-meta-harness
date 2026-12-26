@@ -14,6 +14,8 @@
 //!   suit it.
 //! * The next route is the next one in the request's order that this pass has not used. The preferred route is tried once more per pass
 //!   (a return trial: one submission, no resumes) when it failed at least the dwell ago; the pass then goes on where it was.
+//! * Issue 1512: an answer of the model ([`crate::direct::retry::model_answered`]) gives the route its resumes back ([`Ladder::answered`]). The
+//!   resumes after the engine's idle timeout stay counted while the run has another route.
 //! * A switch takes effect only between two prompts (the engine applies `session/set_config_option` to the next prompt, not the one in
 //!   flight), so every switch and every return happens at a failure.
 //! * When every usable route has been used in a pass, [`Next::AllDown`] says how long to wait; the loop then probes the routes and
@@ -578,6 +580,9 @@ pub struct Ladder {
     cur: usize,
     /// Resumes sent on `cur` since the engine moved to it.
     retries_used: u32,
+    /// Issue 1512: those of them that followed the engine's own idle timeout. Work of the model does not give them back while there is another
+    /// route ([`Ladder::answered`]).
+    idle_used: u32,
     /// No submission has failed on `cur` since the engine moved to it.
     fresh: bool,
     /// `cur` is the preferred route again after a fallback: one submission, no resumes.
@@ -722,6 +727,7 @@ impl Ladder {
             policy,
             cur: 0,
             retries_used: 0,
+            idle_used: 0,
             fresh: false,
             return_trial: false,
             as_fallback: false,
@@ -764,6 +770,7 @@ impl Ladder {
             return before;
         }
         before.retries_used = 0;
+        before.idle_used = 0;
         before.fresh = false;
         before.awaiting_first = false;
         before.as_fallback = false;
@@ -774,6 +781,26 @@ impl Ladder {
         }
         before.leave_out_after(cur);
         before
+    }
+
+    /// Issue 1512: `n` resumes on the current route were spent by the chain of an earlier session that this ladder goes on with.
+    pub fn count_resumes(&mut self, n: u32) {
+        self.retries_used = self.retries_used.saturating_add(n);
+    }
+
+    /// Issue 1512: the model answered on the current route ([`crate::direct::retry::model_answered`]), so the outage is over: the route has all
+    /// its resumes again, whoever spent them (an earlier session too), the wait schedule starts over, and the preferred route may have a return
+    /// trial again after its dwell. A route the pass used stays used until the next pass, a route that is out stays out, and the bounds on
+    /// fruitless prompts and switches keep their own rule ([`Ladder::attempt_ended`]). The resumes after the engine's own idle timeout stay
+    /// counted: a route that works and then stops answering again is left for the next one (issue 1139), and the run goes on there. A run with
+    /// one route has no such count.
+    pub fn answered(&mut self) {
+        self.retries_used = 0;
+        self.wait_k = 0;
+        self.fresh = false;
+        self.return_trial = false;
+        self.as_fallback = false;
+        self.pref_reentered = false;
     }
 
     /// Issue 135: the words of the routes this ladder left out for a Region-bound vendor since the last call, for the detail of the next
@@ -1066,8 +1093,15 @@ impl Ladder {
                 allowed
             };
         self.last_allowed = allowed;
-        if self.retries_used < allowed {
+        let idle = is_idle_timeout(err);
+        let used = if idle {
+            self.retries_used.max(self.idle_used)
+        } else {
+            self.retries_used
+        };
+        if used < allowed {
             self.retries_used += 1;
+            self.idle_used += u32::from(idle);
             return Next::Retry {
                 wait: self.policy.preferred.pause_before(self.retries_used, err),
             };
@@ -1264,6 +1298,7 @@ impl Ladder {
         self.cur = to;
         self.slots[to].visited = true;
         self.retries_used = 0;
+        self.idle_used = 0;
         self.fresh = true;
         self.awaiting_first = true;
         self.return_trial = returning;
@@ -1309,6 +1344,7 @@ impl Ladder {
         self.slots[start].visited = true;
         self.pref_reentered = false;
         self.retries_used = 0;
+        self.idle_used = 0;
         self.return_trial = false;
         self.as_fallback = false;
         if start == self.cur {
@@ -1587,7 +1623,8 @@ impl FailoverPlan {
     }
 }
 
-/// Issue 1493: a user's message interrupted the prompt and the engine answered with a provider failure in place of `cancelled`. The loop took its
+/// Issue 1493: a user's message interrupted the prompt and the engine answered with a provider failure in place of `cancelled` (issue 1512: or with
+/// `cancelled` before the model answered, which ends no chain). The loop took its
 /// ordinary step after the failure and ends where it would send its resume: the next prompt, the message's, stands in the place
 /// of that resume and goes on with this chain, so no budget is refilled.
 #[derive(Debug)]
@@ -1596,6 +1633,8 @@ pub struct HandedOver {
     /// The resumes sent for a stop the engine chose itself.
     pub engine_stops: u32,
     pub outage: Outage,
+    /// Issue 1512: the words of the chain's latest failure; `None` when no try of it has failed yet.
+    pub failure: Option<String>,
 }
 
 /// An outage in one retry chain: how long the run has waited with every route down, across passes that failed again at once, whether it
@@ -1636,10 +1675,15 @@ pub struct FailoverRecord {
     pub preferred: Option<String>,
     /// Issue 1281: a model to move the session to before the next prompt without a new request: the preferred model after a fresh session.
     pub reapply: Option<String>,
+    /// Issue 1512: the number of the latest failed or stopped try in which the model had answered, for the next session's count
+    /// ([`crate::direct::retry::note_answer`]).
+    pub answered_in: Option<u32>,
     /// What the stage in progress learned; the caller starts a stage with [`FailoverRecord::begin_stage`].
     pub stage: StageFacts,
-    /// Issue 1493: the retry chain of a prompt that a module interrupted and the provider failed ([`HandedOver`]). The driver drops it
-    /// when the modules send no prompt.
+    /// Issue 1493: the retry chain of a prompt that a module interrupted and the provider failed ([`HandedOver`]). Issue 1512: also of one
+    /// whose interrupt the engine acknowledged with `cancelled` before the model answered. The next prompt of the session goes on with it,
+    /// whichever it is; a session that ends before that prompt leaves the next one what its summary lists
+    /// ([`crate::direct::slice::resumes_counted`]).
     pub handed: Option<HandedOver>,
     /// Which early warnings of the session's disks are on: one notice per crossing, for the whole run.
     pub disk: crate::direct::disk::DiskWatch,

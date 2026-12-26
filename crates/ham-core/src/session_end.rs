@@ -3,9 +3,9 @@
 //! A run is a list of sessions, one microVM session each. When the service decides how a session ended it writes one `run.waiting` event
 //! of the harness: kind `session-lost` for a lost session ([`crate::lost_session`]) and kind [`KIND`] for every other end: a hand-over
 //! at the session time limit, the engine's own stop, the run's total time, no progress, the user's cancel. `run-session` builds the payload
-//! with [`SessionEnded`] and the client reads it with [`SessionEnded::parse`]. The kind is a constant of this crate alone (as
-//! `secret_repair::KIND` is): every reader of `run.waiting` matches on its payload kind, so a client older than the payload accepts the
-//! event and shows nothing for it, and the correction path's fold (`harness_protocol::direct_input::fold_input`) counts no lost session.
+//! with [`SessionEnded`] and the client reads it with [`SessionEnded::parse`]. Every reader of `run.waiting` matches on its payload kind, so a client older than the payload accepts the
+//! event and shows nothing for it. The correction path's fold (`harness_protocol::direct_input::fold_input`) counts no lost session for it and
+//! reads from it only what follows (`SessionWord`, issue 1375).
 //!
 //! [`SessionRow`] is one session of the list `RunView::session_list` keeps: its number and start from its worker's `turn.started`, its end
 //! from the service's word. [`SessionEnded::sentence`] is the line `ham watch` prints and the conversation tells at a hand-over, and
@@ -15,16 +15,17 @@ use crate::lost_session::{FROM_COPY, FROM_RECOVERED, FROM_START, SessionLost, TH
 use crate::sanitize::sanitize_line;
 use crate::saved_copy::utc_minute;
 use harness_protocol::common::is_utc_timestamp;
+use harness_protocol::direct_input::{Follows, SessionWord};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The `kind` of the payload of the `run.waiting` event that tells a session end that is no loss.
-pub const KIND: &str = "session-ended";
+pub const KIND: &str = harness_protocol::direct_input::SESSION_ENDED_KIND;
 /// `reason`: the session reached the session time limit and handed over to the next one (`limitS` names the limit).
 pub const REASON_TIME_LIMIT: &str = "time-limit";
 /// `reason`: the engine ended the run itself.
-pub const REASON_ENGINE_STOP: &str = "engine-stop";
+pub const REASON_ENGINE_STOP: &str = harness_protocol::direct_input::ENDED_BY_ENGINE;
 /// `reason`: the run used the total time it was given.
 pub const REASON_RUN_TIME: &str = "run-time";
 /// `reason`: sessions in a row ran to their deadline and changed nothing.
@@ -115,6 +116,16 @@ impl SessionEnded {
         self.reason == REASON_TIME_LIMIT && self.restart().is_some()
     }
 
+    /// Issue 1375: this end when the session it announced never started: the run ended with this one.
+    pub(crate) fn none_followed(&self) -> Self {
+        Self {
+            then: harness_protocol::direct_input::THEN_END.to_string(),
+            next_session: None,
+            from: None,
+            ..self.clone()
+        }
+    }
+
     /// The time the session ended, as the event names it, else the time of the decision.
     fn end_time(&self) -> &str {
         self.ended_at.as_deref().unwrap_or(&self.decided_at)
@@ -185,6 +196,10 @@ fn reason_words(e: &SessionEnded) -> String {
         (REASON_CANCEL, _) => "you had stopped the run".to_string(),
         (REASON_RESTORE_FAILED, _) => "it could not restore the work".to_string(),
         (REASON_SESSION_LOST, _) => "no next session could start".to_string(),
+        // Issue 1339: a report session that another session follows left the rest of the report to it.
+        (REASON_TEST_REPORT, _) if e.restart().is_some() => {
+            "it made a part of the clean-checkout test report".to_string()
+        }
         (REASON_TEST_REPORT, _) => "it made the clean-checkout test report".to_string(),
         (other, _) => other.to_string(),
     }
@@ -276,31 +291,79 @@ impl SessionRow {
 /// message box.
 pub const TEST_REPORT_WORDS: &str = "the run is making its test report, so no turn follows to take a message; its work is delivered when the run ends, and a follow-up run can start from that result then";
 
-/// Issue 1507: the run is in its report session (issue 1339), as its list of sessions tells it: the engine ended the run and one more session
-/// followed for the report. A report session that was lost is followed by another one. A repair session is announced with an end of its
-/// own (`then: end`), so it is none.
-pub fn makes_test_report(list: &[SessionRow]) -> bool {
-    list.iter()
-        .rev()
-        .find(|r| {
-            r.has_ended() && !(r.reason.as_deref() == Some(REASON_LOST) && r.next_session.is_some())
-        })
-        .is_some_and(|r| {
-            r.reason.as_deref() == Some(REASON_ENGINE_STOP) && r.next_session.is_some()
-        })
+/// Issue 1507: the `kind` of the service's `run.waiting` event that says the start of a session could not reach the message ledger
+/// (`session`): admission stays as it was, open or closed, and the start of the run's next session opens it.
+pub const MESSAGES_CLOSED_KIND: &str = "messages-closed";
+
+/// Issue 1507: why a run that goes on takes no message after such a start, when it was closed before the start and stayed so: the refusal of
+/// the message route.
+pub const NOT_OPENED_WORDS: &str = "the service could not open the run to messages when this session started, so it takes none now; if the run's next session starts, it takes them again";
+
+/// Issue 1510: the refusal when the run was open at such a start and was closed later, by the session that works on it.
+pub const CLOSED_LATER_WORDS: &str = "the run was closed to messages after this session had started, so it takes none now; if the run's next session starts, it takes them again";
+
+/// Issue 1510: the words after such a start for a reader that knows the run is closed and not since when: the line of the message box.
+pub const CLOSED_NOW_WORDS: &str =
+    "the run is closed to messages now; if the run's next session starts, it takes them again";
+
+/// The refusal of a run that is closed to messages after a start that could not reach the ledger at `missed_at`, from the time the ledger
+/// says it was closed. Both are RFC 3339 UTC times to the second, which sort as text.
+pub fn closed_words(missed_at: &str, closed_at: Option<&str>) -> &'static str {
+    match closed_at {
+        Some(at) if at > missed_at => CLOSED_LATER_WORDS,
+        Some(at) if at < missed_at => NOT_OPENED_WORDS,
+        // Within the same second either may have come first.
+        _ => CLOSED_NOW_WORDS,
+    }
 }
 
-/// [`makes_test_report`] from the service's own events, oldest first.
-pub fn events_say_test_report(events: &[Envelope]) -> bool {
-    let mut list = Vec::new();
+/// The session of a [`MESSAGES_CLOSED_KIND`] event.
+pub fn messages_closed_of(e: &Envelope) -> Option<u32> {
+    if e.event_type != EventType::RunWaiting || e.authority != Authority::Harness {
+        return None;
+    }
+    let Payload::Inline { value } = &e.payload else {
+        return None;
+    };
+    if value.get("kind").and_then(Value::as_str) != Some(MESSAGES_CLOSED_KIND) {
+        return None;
+    }
+    u32::try_from(value.get("session")?.as_u64()?).ok()
+}
+
+/// When the start of the running session could not reach the message ledger (`decidedAt` of its event), from the service's own events, oldest
+/// first; `None` when it did. The word holds until that session, or a later one, has ended, and while a next session can start
+/// ([`SessionWord::may_follow`]): the words name one.
+pub fn missed_the_ledger_at(events: &[Envelope]) -> Option<String> {
+    let mut closed = None;
     for e in events {
-        if let Some(lost) = SessionLost::parse(e) {
-            note_lost(&mut list, &lost);
-        } else if let Some(ended) = SessionEnded::parse(e) {
-            note_ended(&mut list, &ended);
+        if let Some(n) = messages_closed_of(e) {
+            let at = match &e.payload {
+                Payload::Inline { value } => value.get("decidedAt").and_then(Value::as_str),
+                Payload::ClaimCheck { .. } => None,
+            };
+            closed = Some((n, at.unwrap_or_default().to_string()));
+        } else {
+            let ended = SessionLost::parse(e)
+                .map(|l| l.session)
+                .or_else(|| SessionEnded::parse(e).map(|s| s.session));
+            closed = closed.filter(|(n, _)| ended.is_none_or(|over| over < *n));
         }
     }
-    makes_test_report(&list)
+    closed
+        .filter(|(n, _)| SessionWord::of(events).may_follow(*n))
+        .map(|(_, at)| at)
+}
+
+/// Issue 1375: the same for an answer: the refusal of the input route and of the commands that answer.
+pub const TEST_REPORT_ANSWER: &str = "the run is making its test report, so no turn follows to take an answer; its work is delivered when the run ends, and a follow-up run can start from that result then";
+
+/// Issue 1507: the run is in its report session (issue 1339), as the service's own events tell it: the engine ended the run and one more
+/// session followed for the report. A report session that was lost is followed by another one, one that the service could not start makes no
+/// report, and a repair session is announced with an end of its own (`then: end`), so it is none. [`SessionWord`] is the one rule, for the
+/// refusal of a message and of an answer and for the client's view (issue 1375).
+pub fn events_say_test_report<'a>(events: impl IntoIterator<Item = &'a Envelope>) -> bool {
+    SessionWord::of(events).after(u32::MAX) == Some(Follows::Report)
 }
 
 /// The row of session `n` in `list`, made where the list has none; the list stays in session order and keeps the newest [`MAX_KEPT`].

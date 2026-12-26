@@ -120,7 +120,7 @@ async fn i309_a_status_move_puts_its_event_with_the_head_and_a_failed_condition_
     let e = events::goal_complete(RUN, MS);
     assert!(
         store(&fake)
-            .set_run_status(&run_item(4), GoalStatus::Complete, &e)
+            .set_run_status(&run_item(4), GoalStatus::Complete, std::slice::from_ref(&e))
             .await
             .unwrap()
     );
@@ -131,7 +131,7 @@ async fn i309_a_status_move_puts_its_event_with_the_head_and_a_failed_condition_
     let e2 = events::goal_status(RUN, MS + 5, 2, GoalStatus::Paused, GoalPhase::Green);
     assert!(
         !store(&fake)
-            .set_run_status(&run_item(4), GoalStatus::Paused, &e2)
+            .set_run_status(&run_item(4), GoalStatus::Paused, std::slice::from_ref(&e2))
             .await
             .unwrap(),
         "a lost race"
@@ -187,7 +187,7 @@ async fn i309_two_writers_race_and_the_status_write_plans_again_with_seq_consecu
     let e = events::goal_complete(RUN, MS);
     assert!(
         store(&fake)
-            .set_run_status(&run_item(4), GoalStatus::Complete, &e)
+            .set_run_status(&run_item(4), GoalStatus::Complete, std::slice::from_ref(&e))
             .await
             .unwrap()
     );

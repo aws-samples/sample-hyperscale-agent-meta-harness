@@ -150,11 +150,10 @@ pub fn s3_error(op: &str, uri: &str, status: u16, body: &[u8]) -> String {
     let base = format!("s3 {op} {uri} returned {status}");
     match xml_field(&text, "Code") {
         Some(code) => {
-            let message: String = xml_field(&text, "Message")
-                .unwrap_or_default()
-                .chars()
-                .take(300)
-                .collect();
+            // Hidden before the cut (issue 1514): a part of a value matches no form.
+            let message =
+                harness_core::refusal::redact(xml_field(&text, "Message").unwrap_or_default());
+            let message: String = message.chars().take(300).collect();
             format!("{base} {code}: {message}")
         }
         None => base,

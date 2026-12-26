@@ -169,7 +169,7 @@ fn b834_another_reason_not_to_run_keeps_its_sentence_and_comes_first() {
     .summary();
     assert_eq!(
         s.sentence(),
-        "NOT RUN: `docker compose run tests` (the session has no container runtime)."
+        "NOT RUN: `docker compose run tests` (the session has no container runtime), and 1 more."
     );
 }
 
@@ -186,6 +186,6 @@ fn b834_a_real_failure_still_leads() {
     assert_eq!(s.failed_command.as_deref(), Some("pytest -q"));
     assert_eq!(
         s.sentence(),
-        "`pytest -q` exited 1 in a clean checkout; the runner reported 5 passed, 1 failed."
+        "1 of 2 test commands failed in a clean checkout. `pytest -q` exited 1; the runner reported 5 passed, 1 failed for it. `pytest -q tests/x` has no result: could not run as written: the clean checkout has no file or directory `tests/x`; 1 of 2 test commands had ended."
     );
 }

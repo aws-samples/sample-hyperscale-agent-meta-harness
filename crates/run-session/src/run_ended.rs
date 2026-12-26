@@ -1,8 +1,9 @@
 //! `run-ended`: the EventBridge rule `hamh-direct-run-ended` sends every Step Functions
 //! status change of the `hamh-direct-run` machine that ends ABORTED, FAILED or TIMED_OUT. An operator's discard, an
 //! uncaught error and the machine's timeout take one path: the run is cleared with the execution's end
-//! (`RunItem.aborted`, `run.aborted`), and its session is stopped. It delivers nothing. Repeating it is harmless: a
-//! run that is already `complete` or `cleared` is not touched, and stopping a stopped session is a success.
+//! (`RunItem.aborted`, `run.aborted`), and its session is stopped. It delivers nothing. A run that has its end already keeps it and
+//! gets what is left of it (issue 1515): a delivered run (`complete`, `paused` or `stalled`) without its last event gets that event from what is
+//! stored, a blocked run with one stays blocked with its reason, and the steps behind the last event are done when no op did all of them. Repeating it is harmless.
 
 use crate::error::RunSessionError;
 use crate::events;
@@ -108,7 +109,7 @@ pub struct Reaped {
     pub status: ExecutionEnd,
     /// The run has a Run item (a run control-api never created has nothing to reap).
     pub found: bool,
-    /// This reap moved the run to `cleared` (false when it was already `complete` or `cleared`).
+    /// This reap moved the run to `cleared` (false when it was already delivered or `cleared`).
     pub cleared: bool,
     pub session_stopped: bool,
 }
@@ -152,15 +153,33 @@ where
     {
         deps.store.drop_wait_reason(run_id).await?;
     }
+    // Whether the steps behind `run.aborted` worked; `None`: they are not owed.
+    let mut steps = None;
     let mut settled = false;
     for _ in 0..CONFLICT_ATTEMPTS {
         let Some(mut run) = deps.store.get_run(run_id).await? else {
             return Ok(out);
         };
         out.found = true;
-        if run.status.is_terminal() {
+        if run.status == GoalStatus::Cleared {
+            // An earlier clean-up that died behind its write left the steps to this one. A run that control-api cleared never had them.
+            if run.aborted.is_some() && crate::finalize::steps_owed(&deps.blobs, run_id).await {
+                steps = Some(cleared_steps(deps, &run, ms).await);
+            }
             settled = true;
             break;
+        }
+        // A run whose work was delivered (`paused` and `stalled` too) keeps its end (issue 1510) and gets its last event when it has none, and a
+        // blocked run with its last event keeps its end too (issue 1515). Any other run is cleared: nobody is left to end it, and a client
+        // follows it until it reads an end. The Run item was read before the event was looked for, and the clearing holds its version, so a
+        // last event that comes in between refuses the clearing.
+        if run.status == GoalStatus::Complete
+            || ((run.status.is_delivered() || run.status == GoalStatus::Blocked)
+                && deps.store.run_completed(run_id).await?.is_some())
+            || (run.status.is_delivered() && decided(&deps.blobs, run_id).await)
+        {
+            out.session_stopped = crate::finalize::finish_end(deps, &run, &Value::Null, ms).await?;
+            return Ok(out);
         }
         let goal = deps.store.get_root_goal(run_id).await?.map(|mut g| {
             g.status = GoalStatus::Cleared;
@@ -173,8 +192,7 @@ where
         run.aborted = Some(Box::new(why.clone()));
         let events = abort_events(run_id, phase, &why, ms);
         if deps.store.abort_run(&run, goal.as_ref(), &events).await? {
-            crate::finalize::touch_index(deps, &run, None, None, ms).await;
-            crate::finalize::remove_uploads(deps, &run).await;
+            steps = Some(cleared_steps(deps, &run, ms).await);
             out.cleared = true;
             settled = true;
             break;
@@ -185,7 +203,31 @@ where
             "run {run_id} changed under {CONFLICT_ATTEMPTS} attempts to clear it"
         )));
     }
-    // The machine is gone: nothing else will stop the session (a failure here fails the invocation and EventBridge retries).
-    out.session_stopped = crate::finalize::end_session(deps, run_id).await?;
+    // The machine is gone: nothing else will stop the session (a failure here fails the invocation, which is asked again). It is stopped
+    // whatever the message ledger answers (issue 1510).
+    out.session_stopped = crate::finalize::end_session_first(deps, run_id).await?;
+    crate::finalize::steps_done(&deps.blobs, run_id, steps == Some(true)).await;
     Ok(out)
+}
+
+/// Issue 1515: whether the delivery decision of the run is stored. `plan-delivery` stores it before `finalize` can move the run, so each run
+/// that `finalize` ended has it; a `paused` or `stalled` run without one delivered nothing that is known. A bucket that cannot answer says yes:
+/// the read of the decision then fails the op, which is asked again.
+async fn decided<B: Blobs>(blobs: &B, run_id: &str) -> bool {
+    let key = harness_protocol::direct::s3::evidence_key(run_id);
+    blobs.exists(&key).await.unwrap_or(true)
+}
+
+/// The steps behind `run.aborted`: the run list and the uploaded files. Each is safe to repeat; the answer is whether both worked.
+async fn cleared_steps<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run: &harness_protocol::store::RunItem,
+    ms: u64,
+) -> bool
+where
+    S: Store,
+    B: Blobs,
+{
+    let listed = crate::finalize::touch_index(deps, run, None, None, ms).await;
+    listed & crate::finalize::remove_uploads(deps, run).await
 }

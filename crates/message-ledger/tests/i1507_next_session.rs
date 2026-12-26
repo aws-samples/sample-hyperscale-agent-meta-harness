@@ -5,7 +5,8 @@
 use crate::support;
 
 use harness_protocol::messages::{
-    Admission, ClaimResponse, MessageMode, MessageState, RejectReason, SealMode, SealResponse,
+    Admission, ClaimResponse, MessageMode, MessageOutcome, MessageState, RejectReason, SealMode,
+    SealResponse,
 };
 use harness_protocol::store::keys;
 use message_ledger::{CloseReason, NextSession, Refusal};
@@ -224,4 +225,133 @@ async fn i1507_a_list_that_lost_track_of_a_message_does_not_stop_the_next_sessio
         .await
         .unwrap();
     assert_eq!(r.ledger.notices(RUN).await.unwrap().len(), 1);
+}
+
+/// A message sent as `now` keeps that wish over a hand-over: its record says so while it waits, and the claim of the next worker answers
+/// `now`, for one that waited before the end, one sent in the gap and one a worker claimed and gave back. The record of the delivered
+/// message carries no such sentence, which would read as a message that was never read.
+#[tokio::test]
+async fn i1507_a_message_sent_as_now_keeps_its_wish_until_the_next_worker_claims_it() {
+    let mut wrong = Vec::new();
+    for when in ["before", "gap", "given back"] {
+        let r = active().await;
+        let now = send_now(1, "wrong branch, stop");
+        if when != "gap" {
+            r.ledger.admit(RUN, OWNER, &now).await.unwrap();
+        }
+        if when == "given back" {
+            let c = r.ledger.claim(RUN, &gen_(1), "s1", None, 1, false).await;
+            assert!(matches!(c, Ok(ClaimResponse::Claimed { .. })));
+            let back = MessageOutcome::Released;
+            r.ledger
+                .outcome(RUN, &gen_(1), "s1", &mid(1), 1, &back)
+                .await
+                .unwrap();
+        }
+        next(&r).await;
+        if when == "gap" {
+            r.ledger.admit(RUN, OWNER, &now).await.unwrap();
+        }
+        let v = r.view(1).await;
+        assert_eq!(
+            (v.mode, v.state),
+            (MessageMode::Next, MessageState::Pending)
+        );
+        let says = v
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.starts_with("sent to interrupt"));
+        r.ledger
+            .report_session(RUN, &gen_(2), "s2", 1)
+            .await
+            .unwrap();
+        let c = r.ledger.claim(RUN, &gen_(2), "s2", None, 3, false).await;
+        let Ok(ClaimResponse::Claimed { messages, .. }) = c else {
+            panic!("{c:?}")
+        };
+        if !says || messages[0].mode != MessageMode::Now {
+            wrong.push((when, v.detail, messages[0].mode));
+            continue;
+        }
+        let sent = MessageOutcome::Submitted { turn: 1 };
+        let attempt = messages[0].attempt;
+        r.ledger
+            .outcome(RUN, &gen_(2), "s2", &mid(1), attempt, &sent)
+            .await
+            .unwrap();
+        assert_eq!(r.view(1).await.detail, None);
+        let told = r.ledger.delivered(RUN).await.unwrap();
+        assert_eq!((told.messages.len(), told.unconfirmed.len()), (1, 0));
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// More messages wait than one claim takes: those sent as `now` are among the ones it takes, and one it leaves is handed out as `now`, so
+/// the worker interrupts for it.
+#[tokio::test]
+async fn i1507_the_first_claim_of_a_session_takes_what_was_sent_as_now_first() {
+    let r = active().await;
+    for n in 1..=3 {
+        r.admit(n, "next").await;
+    }
+    for n in 4..=7 {
+        r.ledger
+            .admit(RUN, OWNER, &send_now(n, "now"))
+            .await
+            .unwrap();
+    }
+    next(&r).await;
+    r.ledger
+        .report_session(RUN, &gen_(2), "s2", 1)
+        .await
+        .unwrap();
+    let c = r.ledger.claim(RUN, &gen_(2), "s2", None, 3, false).await;
+    let Ok(ClaimResponse::Claimed { messages, .. }) = c else {
+        panic!("{c:?}")
+    };
+    let ids: Vec<&str> = messages.iter().map(|m| m.message_id.as_str()).collect();
+    assert_eq!(ids, [mid(4), mid(5), mid(6)]);
+    let left = r.ledger.notices(RUN).await.unwrap();
+    let left: Vec<_> = left.into_iter().map(|n| (n.message_id, n.mode)).collect();
+    let next_mode = MessageMode::Next;
+    assert_eq!(
+        left,
+        [
+            (mid(7), MessageMode::Now),
+            (mid(1), next_mode),
+            (mid(2), next_mode),
+            (mid(3), next_mode)
+        ]
+    );
+}
+
+/// Session 1 was lost before its worker reported itself, so the run has had no session: the messages that waited keep their wish all the same,
+/// also the one the first claim leaves.
+#[tokio::test]
+async fn i1507_the_wish_holds_when_the_session_before_never_reported_itself() {
+    let r = rig();
+    put_run(&r, "active", false);
+    r.admit(1, "next").await;
+    for n in 2..=5 {
+        r.ledger
+            .admit(RUN, OWNER, &send_now(n, "now"))
+            .await
+            .unwrap();
+    }
+    next(&r).await;
+    r.ledger
+        .report_session(RUN, &gen_(2), "s2", 1)
+        .await
+        .unwrap();
+    let c = r.ledger.claim(RUN, &gen_(2), "s2", None, 3, false).await;
+    let Ok(ClaimResponse::Claimed { messages, .. }) = c else {
+        panic!("{c:?}")
+    };
+    let ids: Vec<&str> = messages.iter().map(|m| m.message_id.as_str()).collect();
+    assert_eq!(ids, [mid(2), mid(3), mid(4)]);
+    let left = r.ledger.notices(RUN).await.unwrap();
+    assert_eq!(
+        (left[0].message_id.clone(), left[0].mode),
+        (mid(5), MessageMode::Now)
+    );
 }

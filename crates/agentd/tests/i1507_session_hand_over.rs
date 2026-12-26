@@ -5,6 +5,8 @@
 #![cfg(target_os = "linux")]
 
 #[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
 use crate::direct_messages_world;
 #[allow(unused_imports)]
 use crate::direct_support;
@@ -12,8 +14,8 @@ use crate::direct_support;
 use agentd::acp::Watched;
 use agentd::direct::classify::{Classified, PromptDone, RawEnd, classify, stopped_by_module};
 use agentd::direct::hooks::{
-    DirectHook, Event, Finalize, HookEnv, PromptReplied, PromptSent, SessionStarted, Shutdown,
-    TurnEnd, TurnVote,
+    DirectHook, Event, Finalize, FirstPromptAsk, HookEnv, PromptReplied, PromptSent, SessionEnd,
+    SessionEnded, SessionStarted, Shutdown, TurnEnd, TurnVote,
 };
 use agentd::direct::messages::{
     FailReason, MemoryStore, Message, MessagesHook, Mode, Op, RejectReason, Settings, State, Wiring,
@@ -25,6 +27,7 @@ use direct_support::{Direct, Opts, RUN};
 use harness_protocol::api::internal::TurnCompleteRequest;
 use harness_protocol::direct::DirectSlice;
 use serde_json::json;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -62,6 +65,11 @@ struct Rig {
 
 impl Rig {
     async fn new(member: Option<DirectSlice>) -> Rig {
+        Self::with_rounds(member, None).await
+    }
+
+    /// [`Rig::new`] with the observer's log of the engine's own runs.
+    async fn with_rounds(member: Option<DirectSlice>, rounds: Option<PathBuf>) -> Rig {
         let mut d = Direct::start(Opts::default()).await;
         d.req.slice = member;
         let rec = EventRecorder::new(RUN, "direct");
@@ -70,11 +78,11 @@ impl Rig {
         let store = MemoryStore::new();
         let hook = MessagesHook::new(store.clone(), Settings::for_tests());
         let (cancel, rx) = watch::channel(false);
-        hook.bind(
-            Wiring::new(env.ctl.clone(), rx, MemoryLog::new())
-                .with_events(rec)
-                .with_session_can_follow(env.session_can_follow),
-        );
+        let mut wiring = Wiring::new(env.ctl.clone(), rx, MemoryLog::new())
+            .with_events(rec)
+            .with_session_can_follow(env.session_can_follow);
+        wiring.rounds = rounds;
+        hook.bind(wiring);
         hook.on_event(&Event::SessionStarted(SessionStarted {
             session_id: "s1",
             number: 1,
@@ -111,6 +119,15 @@ impl Rig {
             classified,
         };
         self.hook.on_shutdown(&end).await;
+    }
+
+    /// The driver's word that its engine session is over: no prompt goes out after it.
+    fn driver_ended(&self) {
+        self.hook.on_event(&Event::SessionEnded(SessionEnded {
+            session_id: "s1",
+            number: 1,
+            why: SessionEnd::RunEnded,
+        }));
     }
 
     async fn finalize(&self, classified: &Classified) {
@@ -378,4 +395,118 @@ async fn i1507_the_close_of_a_hand_over_tries_a_failed_give_back_again() {
     r.shutdown(&timed_out()).await;
     assert_eq!(r.store.state("m1"), Some(State::Pending));
     assert!(r.store.admission_open());
+}
+
+/// The engine took the message behind its own round, and the observer's log, which can be read, names no run that carried it: the engine
+/// provably did not read it. At a hand-over its record says so, so the next session is told it as unconfirmed, and the user reads that the
+/// session ended, not the run.
+#[tokio::test]
+async fn i1507_a_message_the_engine_provably_did_not_read_is_recorded_so_at_a_hand_over() {
+    let rounds = common::scratch("i1507-rounds").join("rounds.jsonl");
+    std::fs::write(
+        &rounds,
+        "{\"ev\":\"start\",\"n\":1,\"t\":1790000000000,\"runId\":\"run-1\"}\n",
+    )
+    .unwrap();
+    let r = Rig::with_rounds(slice(false), Some(rounds)).await;
+    r.waits("m1");
+    let raw = done_raw();
+    let classified = classify(&raw);
+    let end = TurnEnd {
+        n: 1,
+        session_id: Some("s1"),
+        session: 1,
+        raw: &raw,
+        classified: &classified,
+        files_changed: Some(1),
+        interrupted: false,
+        engine_working: true,
+        time_left: Duration::from_secs(10_000),
+        tool_calls: 2,
+    };
+    assert!(matches!(
+        r.hook.on_turn_end(&end).await,
+        TurnVote::Prompt(_)
+    ));
+    r.hook.on_event(&Event::PromptSent(PromptSent {
+        no: 2,
+        session_id: "s1",
+        text: "text of m1",
+        origin: None,
+    }));
+    r.hook.on_event(&Event::PromptReplied(PromptReplied {
+        no: 2,
+        session_id: "s1",
+        stop_reason: Some("end_turn"),
+        usage: None,
+        error: None,
+    }));
+    r.shutdown(&timed_out()).await;
+    assert_eq!(r.store.state("m1"), Some(State::Delivered { turn: 2 }));
+    assert!(r.store.not_read("m1"), "{:?}", r.store.calls());
+    let told = r.notices();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("not read; the session ended"), "{told:?}");
+    assert!(!told[0].contains("may not"), "{told:?}");
+}
+
+/// The driver said that its session is over, so what the module still holds never went to the engine. At a hand-over it goes back, whether
+/// it was voted or its claim's answer was lost; at the end of a run it ends failed as before.
+#[tokio::test]
+async fn i1507_a_claimed_message_that_never_went_out_is_given_back_at_a_hand_over() {
+    for lost_answer in [false, true] {
+        for (member, state) in [
+            (slice(false), State::Pending),
+            (slice(true), State::Failed(FailReason::NotSent)),
+        ] {
+            let r = Rig::new(member).await;
+            r.waits("m1");
+            if lost_answer {
+                r.store
+                    .lose_response(Op::Claim, Settings::for_tests().retries);
+            }
+            let vote = ask(&r, 10_000, false).await;
+            assert_eq!(vote == TurnVote::Done, lost_answer);
+            assert_eq!(r.store.state("m1"), Some(State::Dispatching));
+            r.driver_ended();
+            r.shutdown(&timed_out()).await;
+            assert_eq!(
+                r.store.state("m1"),
+                Some(state),
+                "answer lost {lost_answer}"
+            );
+        }
+    }
+}
+
+/// The question before a later session's first prompt is cut off (the session's limit) after it claimed what waits: the module still knows
+/// that it may hold messages, and the hand-over gives them back.
+#[tokio::test]
+async fn i1507_a_first_prompt_that_is_cut_off_leaves_no_claimed_message_behind() {
+    let r = Rig::new(slice(false)).await;
+    for (seq, id) in [(1, "m1"), (2, "m2")] {
+        r.store
+            .accept(Message {
+                id: id.into(),
+                text: "a".repeat(200 * 1024),
+                mode: Mode::Next,
+                epoch: "s1".into(),
+                seq,
+            })
+            .unwrap();
+    }
+    r.store.delay(Op::Release, Duration::from_millis(1_500));
+    let ask = FirstPromptAsk {
+        prompt: "the task",
+        time_left: Duration::from_secs(10_000),
+    };
+    let asked = tokio::time::timeout(Duration::from_millis(300), r.hook.on_first_prompt(&ask));
+    assert!(asked.await.is_err(), "TRIGGER PRESENT: it was cut off");
+    assert_eq!(r.store.state("m1"), Some(State::Dispatching));
+    r.store.delay(Op::Release, Duration::ZERO);
+    r.driver_ended();
+    r.shutdown(&timed_out()).await;
+    for id in ["m1", "m2"] {
+        assert_eq!(r.store.state(id), Some(State::Pending), "{id}");
+    }
 }

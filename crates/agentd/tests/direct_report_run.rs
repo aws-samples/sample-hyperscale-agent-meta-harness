@@ -851,13 +851,19 @@ async fn a_step_that_dies_for_want_of_disk_is_not_run_and_shows_the_line_that_sa
     let cwd = work.join("checkout");
     std::fs::create_dir_all(&cwd).unwrap();
     std::fs::write(cwd.join("disk.txt"), format!("{DISK_LINE}\n")).unwrap();
-    let s = run_in(&env, &work, "cat disk.txt 1>&2; exit 101").await;
+    let s = common::on_a_full_disk(run_in(&env, &work, "cat disk.txt 1>&2; exit 101")).await;
     assert!(not_run(&s), "{s:?}");
     assert_eq!(s.exit_code, Some(101), "the attempt's own code stays");
     assert_eq!(s.counts, None);
     assert_eq!(
         s.not_run_reason(),
-        Some("ran out of disk: couldn't create a temp dir: No space left on device (os error 28)")
+        Some(
+            format!(
+                "{}couldn't create a temp dir: No space left on device (os error 28)",
+                common::FULL_DISK
+            )
+            .as_str()
+        )
     );
     // What the attempt printed stays beside the reason.
     assert!(s.output_tail.contains("at path"), "{}", s.output_tail);
@@ -910,18 +916,39 @@ async fn the_words_of_a_full_disk_change_nothing_for_a_step_that_passes_times_ou
 }
 
 #[tokio::test]
-async fn a_run_out_of_disk_after_passing_tests_is_not_run_and_drops_the_partial_counts() {
+async fn a_run_out_of_disk_after_passing_tests_is_not_run_and_keeps_the_runners_counts() {
     let work = common::scratch("report-disk-partial");
     let env = env_for(&work);
-    let s = run_in(
+    let s = common::on_a_full_disk(run_in(
         &env,
         &work,
         "echo '3 passed in 0.01s'; echo 'write failed: No space left on device' 1>&2; exit 2",
-    )
+    ))
     .await;
     assert!(not_run(&s), "{s:?}");
     assert_eq!(s.exit_code, Some(2));
-    assert_eq!(s.counts, None, "an incomplete run measures nothing");
+    // Issue 1346: the counts stay on the step as the runner gave them; the step is not run, so no summary reads them as a result.
+    assert_eq!(
+        s.counts,
+        Some(TestCounts {
+            passed: 3,
+            failed: 0,
+            skipped: 0
+        })
+    );
+    let report = harness_protocol::direct::TestReport {
+        schema_version: 1,
+        run_id: "R1".into(),
+        head_sha: "a".repeat(40),
+        status: harness_protocol::direct::TestReportStatus::Ran,
+        reason: None,
+        started_at: None,
+        duration_ms: 1,
+        steps: vec![s],
+        summary: None,
+    };
+    let summary = report.summary();
+    assert_eq!((summary.counts, summary.claim()), (None, None));
 }
 
 // ---- the line that says the command was chosen from the manifest ----------------------------------------------------------------

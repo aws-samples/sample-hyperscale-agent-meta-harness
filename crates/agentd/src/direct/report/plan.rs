@@ -2787,12 +2787,17 @@ fn with_left_out(why: String, rows: &[LoggedRow]) -> String {
     let Some(last) = focused.last() else {
         return why;
     };
-    let command: String = last
-        .command
-        .chars()
-        .take(MAX_PLAN_LINE_COMMAND_CHARS)
-        .map(|c| if c == '`' { '\'' } else { c })
-        .collect();
+    // A value in it is hidden before the cut (issue 1346), and the line marks the cut (issue 1514).
+    let whole = harness_core::refusal::redact(&last.command).replace('`', "'");
+    let command = if whole.chars().count() > MAX_PLAN_LINE_COMMAND_CHARS {
+        let start: String = whole
+            .chars()
+            .take(MAX_PLAN_LINE_COMMAND_CHARS - 3)
+            .collect();
+        format!("{start}...")
+    } else {
+        whole
+    };
     match focused.len() - 1 {
         0 => format!(
             "{why}; `{command}` of the lifecycle log names a test file, a test or a filter and was left out"

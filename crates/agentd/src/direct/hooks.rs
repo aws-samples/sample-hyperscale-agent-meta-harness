@@ -21,7 +21,7 @@
 //! | [`DirectHook::on_seal`] | everything else says the run is over: the one atomic last question | the next prompt |
 //! | [`DirectHook::on_seal_before_round`] | the same question when the review round follows it unless a module ends the run there (issue 1360); the default is `on_seal` | the next prompt |
 //! | [`DirectHook::on_resume`] | the retry ladder is about to send its resume sentence, the next prompt of a retry chain (issue 1233) | words sent after the sentence in the same prompt |
-//! | [`DirectHook::on_first_prompt`] | the run's first prompt is about to go out, in turn 1 only (issue 1257) | words sent after the prompt in the same prompt |
+//! | [`DirectHook::on_first_prompt`] | the first prompt of a session of the run is about to go out (issues 1257 and 1507) | words sent after the prompt in the same prompt |
 //! | [`DirectHook::first_prompt_note`] | the first prompt of a machine is about to go out, after [`DirectHook::on_first_prompt`] | nothing; a harness note every live module adds after the prompt on the wire |
 //! | [`DirectHook::round_open`] | the user's cancel is up and no vote came back (no module was asked for one, or the cancel came up while the modules were asked and no work wait was heard), at the first stop of a run or of a fresh session or, at a later stop, beside a hold that was not the engine at work, about a prompt that the engine answered by itself and that no cancel was written to; the question carries the count of prompts the driver has begun in the engine process that runs now, started from the highest run of [`DirectHook::highest_run`] when a fresh session kept the process (issue 1035) | nothing; a `true` makes the stop the user's |
 //! | [`DirectHook::before_decision_question`] | the driver is about to record a question with the reason word `decision` (issue 1338) | nothing; a module posts its events now |
@@ -113,6 +113,8 @@ pub struct HookEnv {
     /// The turn of the invocation, which is the slice of the run (1 for a run of one session). From 2 on the work tree was restored from
     /// an earlier slice, not seeded from the run's base.
     pub turn: u32,
+    /// Issue 1339: the invocation is a report session of the run (`slice.reportOnly`), with the session whose report it goes on with.
+    pub report_session: Option<crate::direct::report::part::ReportSession>,
     /// The engine profile named in the request. It is data: no module branches on a product name.
     pub engine: String,
     pub region: String,
@@ -318,6 +320,7 @@ impl HookEnv {
             run_id: req.run_id.clone(),
             agent_id: harness_protocol::direct::DIRECT_AGENT_ID.to_string(),
             turn: req.turn,
+            report_session: crate::direct::report::part::ReportSession::of(req),
             engine: req.engine.clone(),
             region: req.region.clone(),
             bucket: s3::split_uri(&req.request.uri)
@@ -827,7 +830,7 @@ pub fn resume_with(resume: &str, words: &str) -> String {
     format!("{resume}\n\n{words}")
 }
 
-/// Issue 1257: the run's first prompt is about to go out (turn 1, the first session of the run): the user's task, byte for byte. A module
+/// Issue 1257: the first prompt of a session of the run is about to go out: in turn 1 the user's task, byte for byte. A module
 /// may hand the driver words to send after it in the same prompt ([`DirectHook::on_first_prompt`]).
 #[derive(Debug)]
 pub struct FirstPromptAsk<'a> {
@@ -898,7 +901,7 @@ pub struct Report<'a> {
 pub struct ReportOutcome {
     pub conflict: Option<&'static str>,
     pub pin: Option<harness_protocol::output_pins::OutputPin>,
-    /// Issue 1339: a module stored no report because the session had too little of its own time left and a report session fits after it; the
+    /// Issue 1339: a module left its report, or the rest of it, because the session's own time ended first and a report session fits after it; the
     /// driver says so in turn-complete (`reportOwed`).
     pub owed: bool,
 }
@@ -910,7 +913,7 @@ impl Report<'_> {
         let _ = self.pin.set(pin);
     }
 
-    /// Issue 1339: the module stored no report because `time_left` is too short for it and a report session fits after it
+    /// Issue 1339: the module left its report, or the rest of it, because `time_left` ended first and a report session fits after it
     /// ([`Report::more_run_time`]); the service makes the report in one more session of the run.
     pub(crate) fn owe(&self) {
         let _ = self.owed.set(());
@@ -1045,8 +1048,8 @@ pub trait DirectHook: Send + Sync {
         ready(None)
     }
 
-    /// Issue 1257: the run's first prompt is about to go out: words to send after it in the same prompt ([`first_prompt_with`]), or
-    /// `None`. Asked once per run, only in turn 1, before the first prompt of its first session. Only the first module that answers is
+    /// Issue 1257: the first prompt of this session is about to go out: words to send after it in the same prompt ([`first_prompt_with`]), or
+    /// `None`. Asked once in each session of the run (issue 1507), before its first prompt. Only the first module that answers is
     /// heard; past [`Limits::decision`] the module is switched off and counts as `None`.
     fn on_first_prompt<'a>(
         &'a self,
@@ -1736,7 +1739,7 @@ impl Hooks {
         resume.to_string()
     }
 
-    /// Issue 1257: the run's first prompt: `prompt` itself, or [`first_prompt_with`] the words of the first module that answers
+    /// Issue 1257: the session's first prompt: `prompt` itself, or [`first_prompt_with`] the words of the first module that answers
     /// [`DirectHook::on_first_prompt`]. With no module it awaits nothing. Issue 590: then every live module's
     /// [`DirectHook::first_prompt_note`] is asked, in module order, and the notes are kept for the wire ([`Hooks::first_prompt_notes`]).
     pub async fn first_prompt(&self, prompt: &str, time_left: Duration) -> String {

@@ -1,23 +1,21 @@
 //! Room on the disk for the clean-checkout report (issue 1346).
 //!
 //! The report's checkout, its commands' `HOME` and npm cache, their short `TMPDIR` (under agentd's data folder, or `/tmp` for a data folder too
-//! deep for a socket), the engine's home and the engine's temp folder are all on the session's root volume (`crate::direct::disk`), a few GiB
+//! deep for a socket), the engine's home and the engine's temp folder are on the session's root volume (`crate::direct::disk`; [`super::volumes::roomiest`] says when the report's go elsewhere), a few GiB
 //! free at the start. A report whose commands install JavaScript packages filled it: the engine's own installs had left their npm cache in its
 //! home and the report's installs filled a second one. This module holds what the report does about it:
 //!
-//! * [`free_engine_cache`]: before the report's first command (and its service steps) the npm cache of the engine's session goes: `<engine home>/.npm`, and the folder
-//!   the engine's `npm_config_cache` names when it lies below the engine's home. The engine has ended and its work is committed, bundled,
-//!   uploaded and copied (invariant 9) before the report step, and nothing after the report reads the engine's home. Nothing else of the home
-//!   goes (its git identity, its settings, the Maven settings the steps copy), and nothing of the engine's temp folder, which the session's
-//!   container runtime may still use. The removal never follows a link ([`crate::direct::prune::remove_below`]).
+//! * [`super::leftovers`]: before the report's checkout, what belongs to the finished session and nothing can need any more goes: the
+//!   session's temp folder and the caches the harness placed. [`engine_caches`] names the npm cache among them.
 //! * [`NPM_CACHE_DIR`]: the commands' own npm cache in the report's work folder. `run::step_env` names it in `npm_config_cache` after the
 //!   engine's variables, and `run` empties it after every command ([`crate::direct::prune::empty_folder`]), so the report keeps only what the
 //!   installs put in the checkout. pnpm's store and pip's cache are left as they are.
-//! * [`Room`] and [`disk_line`]: a command that ran out of disk gets the line `DISK: ...` among agentd's head lines after its `NOT RUN:` line: the free space and the size
+//! * [`Room`] and [`disk_line`]: a command that ran out of disk gets the line `DISK: ...` behind agentd's other head lines: the free space, the size and the inodes
 //!   of the volume that holds the report's work folder (`statvfs`) and the space each folder of the run on that volume holds, each measured by a
 //!   walk bounded by an entry count and a time ([`crate::direct::disk::used_bytes`]); a walk cut short reads `at least`.
 
 use crate::direct::disk::{WalkBudget, used_bytes};
+use crate::direct::report::volumes::{Volume, VolumeProbe};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -63,39 +61,24 @@ pub fn engine_caches(home: &Path, named: Option<&str>) -> Vec<PathBuf> {
     out
 }
 
-/// Removes the npm cache of the engine's session from its home ([`engine_caches`]) and returns the estimated bytes freed. The work runs on a
-/// blocking thread.
-pub async fn free_engine_cache(home: &Path, named: Option<&str>) -> u64 {
-    let home = home.to_path_buf();
-    let named = named.map(str::to_string);
-    tokio::task::spawn_blocking(move || {
-        engine_caches(&home, named.as_deref())
-            .iter()
-            .map(|rel| crate::direct::prune::remove_below(&home, rel).0)
-            .fold(0u64, u64::saturating_add)
-    })
-    .await
-    .unwrap_or(0)
-}
-
 /// What [`measure`] read: the volume of the report's work folder and the folders of the run on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Room {
-    /// Free MiB an unprivileged writer can use, and the size in MiB, of the volume; `None` when `statvfs` gave no answer.
-    pub volume: Option<(u64, u64)>,
+    /// The figures of the volume; `None` when they could not be read.
+    pub volume: Option<Volume>,
     /// Each folder on the same volume that could be read: its name in the line, the MiB it holds, and whether its walk was cut short.
     pub folders: Vec<(&'static str, u64, bool)>,
 }
 
 /// Reads [`Room`] for the report's work folder `work` and the named `folders`. A folder that is missing, is a link, cannot be read or is on
 /// another volume than `work` is left out.
-pub fn measure(work: &Path, folders: &[(&'static str, PathBuf)], budget: WalkBudget) -> Room {
-    let volume = rustix::fs::statvfs(work).ok().map(|s| {
-        (
-            s.f_bavail.saturating_mul(s.f_frsize) >> 20,
-            s.f_blocks.saturating_mul(s.f_frsize) >> 20,
-        )
-    });
+pub fn measure(
+    probe: &dyn VolumeProbe,
+    work: &Path,
+    folders: &[(&'static str, PathBuf)],
+    budget: WalkBudget,
+) -> Room {
+    let volume = probe.read(work);
     let device = std::fs::metadata(work).ok().map(|m| m.dev());
     let folders = folders
         .iter()
@@ -109,12 +92,20 @@ pub fn measure(work: &Path, folders: &[(&'static str, PathBuf)], budget: WalkBud
     Room { volume, folders }
 }
 
-/// The line of a command that ran out of disk: `DISK: <free> MiB free of <size> MiB on the report's volume; the checkout <n> MiB, ...`, one
+/// The line of a command that ran out of disk: `DISK: <free> MiB free of <size> MiB and <n> of <n> inodes free on the report's volume; the checkout <n> MiB, ...`, one
 /// `<name> <n> MiB` (or `<name> at least <n> MiB` for a walk cut short) for each folder that was measured.
 pub fn disk_line(room: &Room) -> String {
     let mut line = match room.volume {
-        Some((free, size)) => {
-            format!("{DISK_PREFIX}{free} MiB free of {size} MiB on the report's volume")
+        Some(v) => {
+            let inodes = match v.inodes {
+                0 => String::new(),
+                all => format!(" and {} of {all} inodes free", v.free_inodes),
+            };
+            format!(
+                "{DISK_PREFIX}{} MiB free of {} MiB{inodes} on the report's volume",
+                v.free >> 20,
+                v.size >> 20
+            )
         }
         None => format!("{DISK_PREFIX}the free space of the report's volume could not be read"),
     };

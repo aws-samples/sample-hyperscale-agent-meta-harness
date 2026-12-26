@@ -26,7 +26,7 @@ pub struct PromptDone {
 #[derive(Debug)]
 pub struct RawEnd {
     pub watched: Watched<Result<PromptDone, AcpError>>,
-    /// agentd wrote `session/cancel` for the prompt (`Activity::cancel_sent`).
+    /// agentd wrote `session/cancel` for the prompt (`Activity::cancel_sent`), or the user's cancel was up when it ended (issue 1512).
     pub cancel_sent: bool,
     /// The final message, control characters removed ([`clean_message`]).
     pub message: String,
@@ -145,12 +145,150 @@ pub fn scrub_detail(text: &str) -> String {
     head_chars(out.trim(), MAX_DIRECT_DETAIL_CHARS).to_string()
 }
 
+/// What agentd says of an upload that failed (issue 1514): the store's own words can hold any value, so every form of a secret is hidden before
+/// [`scrub_detail`] cuts the text; a cut in front of the hiding leaves a part of a value that no form matches.
+pub fn upload_detail(text: &str) -> String {
+    scrub_detail(&harness_core::refusal::redact(text))
+}
+
 /// The raw ACP stop reason, for a prompt the engine answered.
 pub fn stop_reason(raw: &RawEnd) -> Option<String> {
     match &raw.watched {
         Watched::Done(Ok(done)) => Some(done.stop_reason.clone()),
+        Watched::Done(Err(AcpError::CancelCameFirst { stop_reason, .. })) => stop_reason.clone(),
         _ => None,
     }
+}
+
+/// Issue 1512: whether the prompt ended in a failure (an error, a closed pipe, a silence), not in an answer, a time limit, a failed setup or
+/// one of the ends that are the user's cancel already.
+pub fn ended_in_failure(raw: &RawEnd) -> bool {
+    raw.setup_error.is_none()
+        && match &raw.watched {
+            Watched::Stalled { .. } => true,
+            Watched::Done(Err(e)) => !matches!(
+                e,
+                AcpError::CancelIgnored
+                    | AcpError::CancelWithNoPromptOpen
+                    | AcpError::CancelAnsweredAtWork
+                    | AcpError::CancelCameFirst { .. }
+                    | AcpError::ModelMismatch { .. }
+            ),
+            _ => false,
+        }
+}
+
+/// Issue 1512: the user's cancel was up when the prompt ended ([`crate::acp::Activity::cancel_came_first`]), so the cancel is the cause of the
+/// end, whatever the engine answered: the end becomes [`AcpError::CancelCameFirst`] with the engine's answer in its words. Only the order
+/// decides, never the text of an error. A turn the engine ended itself with a message keeps its end (its work was done), as does an end that
+/// is the user's cancel already. A setup that the engine failed after the cancel reads the same way.
+pub fn user_cancel_first(raw: &mut RawEnd) {
+    let mut error = None;
+    let (answer, stop_reason) = match &raw.watched {
+        _ if raw.setup_error.is_some() => (raw.setup_error.take().unwrap_or_default(), None),
+        Watched::Done(Ok(d)) if d.stop_reason == "cancelled" => {
+            raw.cancel_sent = true;
+            return;
+        }
+        Watched::Done(Ok(d)) if d.stop_reason == "end_turn" => {
+            if !raw.message.trim().is_empty() {
+                return;
+            }
+            (
+                "stop reason \"end_turn\" without a message".to_string(),
+                Some(d.stop_reason.clone()),
+            )
+        }
+        Watched::Done(Ok(d)) => (
+            format!("stop reason {:?}", d.stop_reason),
+            Some(d.stop_reason.clone()),
+        ),
+        Watched::TimedOut => ("the run reached its time limit".to_string(), None),
+        Watched::Stalled { silent } => {
+            (format!("no engine output for {} s", silent.as_secs()), None)
+        }
+        Watched::Done(Err(e)) if ended_in_failure(raw) => {
+            error = Some(Box::new(e.clone()));
+            (e.to_string(), None)
+        }
+        Watched::Done(Err(_)) => return,
+    };
+    raw.watched = Watched::Done(Err(AcpError::CancelCameFirst {
+        answer,
+        stop_reason,
+        error,
+    }));
+    raw.cancel_sent = true;
+}
+
+/// Issue 1512: `detail`, then `note` (it begins in lower case and has no full stop), cut so that the note stays whole. Issue 906: a sentence end
+/// is never followed by a semicolon, so the note is a sentence of its own there.
+pub fn with_note(detail: &str, note: &str) -> String {
+    if !detail.ends_with(['.', '!', '?']) {
+        return crate::direct::failover::detail_with_note(detail, note);
+    }
+    let (first, rest) = note.split_at(note.chars().next().map_or(0, char::len_utf8));
+    let note = format!("{}{rest}.", first.to_uppercase());
+    let room = MAX_DIRECT_DETAIL_CHARS.saturating_sub(note.chars().count() + 1);
+    format!("{} {note}", head_chars(detail, room).trim_end())
+}
+
+/// Issue 1512: the failure `words`, or the engine's own stop, came first and the user's cancel followed. An end that is the user's stop (the
+/// cancel ended the wait for another try) names the failure it followed; an end that is the failure's keeps its own words, with what the
+/// try's own detail says after them (the engine's idle limit), and says that the cancel followed. `None` passes everything through. Pure.
+pub fn with_cancel_followed(classified: Classified, words: Option<&str>) -> Classified {
+    let Some(words) = words else {
+        return classified;
+    };
+    let own = classified
+        .detail
+        .as_deref()
+        .map(|d| if words.starts_with(d) { words } else { d });
+    let what = match classified.outcome {
+        DirectOutcome::StoppedProviderError
+        | DirectOutcome::StoppedEngineDied
+        | DirectOutcome::StoppedSetupFailed
+        | DirectOutcome::StoppedSilence
+        | DirectOutcome::StoppedOther
+        | DirectOutcome::StoppedByUser => "failure",
+        _ => "stop",
+    };
+    let detail = match own {
+        _ if classified.outcome == DirectOutcome::StoppedByUser => {
+            format!("the user's cancel followed this {what}: {words}")
+        }
+        own => with_note(
+            own.unwrap_or_default(),
+            &format!("the user's cancel followed this {what}"),
+        ),
+    };
+    Classified {
+        detail: Some(scrub_detail(&detail)),
+        ..classified
+    }
+}
+
+/// Issue 1512: how the detail of a run says that its time limit came between two tries. A later session of the run reads it back
+/// ([`waited_for_a_try`]).
+const WAITED_FOR_A_TRY: &str =
+    "the time limit came before the next try was sent; the try before it failed:";
+
+/// Issue 1512: the time limit ended the stage while the next try after the failure `words` had not been sent. Every other end passes through.
+/// Pure.
+pub fn with_waiting(classified: Classified, words: Option<&str>) -> Classified {
+    match words {
+        Some(words) if classified.outcome == DirectOutcome::StoppedTimeout => Classified {
+            detail: Some(scrub_detail(&format!("{WAITED_FOR_A_TRY} {words}"))),
+            ..classified
+        },
+        _ => classified,
+    }
+}
+
+/// Issue 1512: whether a session ended on its time limit between two tries of the prompt, from the detail [`with_waiting`] made. The sentences
+/// of the summary can stand before it, so it is looked for anywhere; no other text joins the detail of a time limit.
+pub fn waited_for_a_try(outcome: DirectOutcome, detail: Option<&str>) -> bool {
+    outcome == DirectOutcome::StoppedTimeout && detail.is_some_and(|d| d.contains(WAITED_FOR_A_TRY))
 }
 
 fn classified(
@@ -441,7 +579,7 @@ pub fn upload_conflict(object: &str) -> Classified {
 pub fn not_replaced_text(why: &str) -> String {
     format!(
         "agentd's own object could not be written over it: {}",
-        scrub_detail(why)
+        upload_detail(why)
     )
 }
 
@@ -471,11 +609,13 @@ pub fn classify(raw: &RawEnd) -> Classified {
             classified(O::StoppedSetupFailed, T::Failed, Some(e.to_string()), None)
         }
         // Row 9: the user's cancel the harness wrote, and the prompt it was written to never answered within the grace; or the driver
-        // ended the run for that cancel itself where nothing waited for an answer (issue 1026). The detail says which.
+        // ended the run for that cancel itself where nothing waited for an answer (issue 1026); or the prompt ended another way after the
+        // user's cancel (issue 1512). The detail says which.
         Watched::Done(Err(
             e @ (AcpError::CancelIgnored
             | AcpError::CancelWithNoPromptOpen
-            | AcpError::CancelAnsweredAtWork),
+            | AcpError::CancelAnsweredAtWork
+            | AcpError::CancelCameFirst { .. }),
         )) => classified(O::StoppedByUser, T::Cancelled, Some(e.to_string()), None),
         // Row 10: a JSON-RPC error answering the prompt, after the engine's own retries, or the stop with which an engine says that the
         // provider's content filter blocked the response (issue 1151, `AcpError::EngineBlocked`).

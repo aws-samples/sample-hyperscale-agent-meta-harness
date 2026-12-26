@@ -327,6 +327,30 @@ pub fn run_completed_with_stop(
     )
 }
 
+/// Issue 1515: the last event of a run in `status` of whose delivery nothing is stored that can be read: it names no outcome.
+pub fn run_completed_unknown(
+    run_id: &str,
+    base_ms: u64,
+    status: GoalStatus,
+    observations: Vec<harness_protocol::direct::DirectObservation>,
+) -> Envelope {
+    harness_event(
+        run_id,
+        base_ms + offset::RUN_COMPLETED,
+        1,
+        EventType::RunCompleted,
+        None,
+        &RunCompletedPayload {
+            status: Some(status),
+            outcome: None,
+            label: None,
+            detail: None,
+            observations,
+            goal_stop: None,
+        },
+    )
+}
+
 /// B1.
 pub fn goal_blocked(run_id: &str, base_ms: u64, reason: &str) -> Envelope {
     harness_event(
@@ -354,6 +378,24 @@ pub fn goal_blocked_status(run_id: &str, base_ms: u64) -> Envelope {
     )
 }
 
+/// Issue 1507: the service's word that the start of session `session` could not reach the message ledger, so admission stays as it was until
+/// the next session starts (`run.waiting`, harness authority). It changes no status; a client that does not know the kind shows nothing.
+pub fn messages_closed(run_id: &str, at_ms: u64, session: u32) -> Envelope {
+    harness_event(
+        run_id,
+        at_ms,
+        // Apart from the word about a lost session (the session's own number) and the one about an older worker (one past the last).
+        harness_protocol::direct::MAX_SLICES + 1 + session,
+        EventType::RunWaiting,
+        None,
+        &serde_json::json!({
+            "kind": ham_core::session_end::MESSAGES_CLOSED_KIND,
+            "session": session,
+            "decidedAt": rfc3339(at_ms / 1000),
+        }),
+    )
+}
+
 /// B3.
 pub fn run_blocked(
     run_id: &str,
@@ -361,6 +403,18 @@ pub fn run_blocked(
     engine: Engine,
     outcome: Option<DirectOutcome>,
     detail: Option<String>,
+) -> Envelope {
+    run_blocked_naming(run_id, base_ms, engine, outcome, detail, Vec::new())
+}
+
+/// Issue 1507: [`run_blocked`] with the messages of the user that the run's end rejected.
+pub fn run_blocked_naming(
+    run_id: &str,
+    base_ms: u64,
+    engine: Engine,
+    outcome: Option<DirectOutcome>,
+    detail: Option<String>,
+    observations: Vec<harness_protocol::direct::DirectObservation>,
 ) -> Envelope {
     let label = outcome.map(|o| o.label_for_engine(engine, detail.as_deref()));
     harness_event(
@@ -374,7 +428,7 @@ pub fn run_blocked(
             outcome,
             label,
             detail,
-            observations: Vec::new(),
+            observations,
             goal_stop: None,
         },
     )

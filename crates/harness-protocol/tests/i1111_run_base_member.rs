@@ -37,10 +37,10 @@ fn block(extra: Value) -> Value {
 
 #[test]
 fn i1111_the_protocol_is_1_92_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.92.0");
+    assert_eq!(PROTOCOL_VERSION, "1.93.0");
     let d = docs();
-    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.92.0");
-    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.92.0");
+    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.93.0");
+    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.93.0");
 }
 
 #[test]

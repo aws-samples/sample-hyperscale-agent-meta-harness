@@ -198,6 +198,26 @@ pub fn waits_for_next_session(m: &MessageView) -> bool {
     m.state == MessageState::Pending && m.epoch.is_none() && m.epoch_no > 0
 }
 
+/// Issue 1375: `m` as it is told. Once the session has ended and the next one has not started (`between`, `RunView::between_sessions`) a
+/// waiting message waits for that next one, also while the control plane still holds it for the session before.
+pub fn as_told(m: &MessageView, between: bool) -> std::borrow::Cow<'_, MessageView> {
+    if !between || m.state != MessageState::Pending {
+        return std::borrow::Cow::Borrowed(m);
+    }
+    std::borrow::Cow::Owned(MessageView {
+        epoch: None,
+        epoch_no: m.epoch_no.max(1),
+        ..m.clone()
+    })
+}
+
+/// Issue 1507: whether `m` waits as a `next` message and was sent as `now`: the service keeps that wish in its `detail`
+/// (`message_ledger::ledger::INTERRUPT_WISH`) until a session takes it.
+pub fn wants_interrupt(m: &MessageView) -> bool {
+    let wish = |d: &str| d.starts_with("sent to interrupt");
+    m.state == MessageState::Pending && m.detail.as_deref().is_some_and(wish)
+}
+
 /// Issue 1257: [`status_line_for`] for a run the stage holds (an active run with a start condition: `--after`, `--start-at` or the
 /// stage's update). A pending `next` message that no session has taken goes out with the run's first prompt, and the words say so
 /// ([`FIRST_PROMPT_WORDS`]); every other message keeps the words of [`status_line_for`]. The caller knows the run is held from the run's
@@ -219,10 +239,15 @@ pub fn status_line(m: &MessageView, current_epoch_no: u32) -> String {
 pub fn status_line_for(engine: Option<&str>, m: &MessageView, current_epoch_no: u32) -> String {
     let say = |t: &str| crate::engines::say_for(engine, t);
     match m.state {
-        MessageState::Pending if waits_for_next_session(m) => {
-            "waiting for the run's next session".into()
+        MessageState::Pending if waits_for_next_session(m) => match &m.detail {
+            Some(wish) if wants_interrupt(m) => {
+                format!("waiting for the run's next session; {}", display_line(wish))
+            }
+            _ => "waiting for the run's next session".into(),
+        },
+        MessageState::Pending if m.mode == MessageMode::Now || wants_interrupt(m) => {
+            say("waiting to interrupt {engine}")
         }
-        MessageState::Pending if m.mode == MessageMode::Now => say("waiting to interrupt {engine}"),
         MessageState::Pending => say("waiting for {engine} to finish its turn"),
         MessageState::Held => format!(
             "held: written to session {}, now session {}; confirm to send it to the new session",
@@ -294,6 +319,7 @@ pub fn status_line_during_retry_for(
         Some((attempt, of))
             if m.state == MessageState::Pending
                 && m.mode == MessageMode::Next
+                && !wants_interrupt(m)
                 && !waits_for_next_session(m) =>
         {
             if asks_model {
@@ -553,6 +579,17 @@ pub fn explain_refusal_for(
         // Issue 1507: the service says that the run makes its test report.
         "run-sealed" if message == crate::session_end::TEST_REPORT_WORDS => {
             definitive(crate::session_end::TEST_REPORT_WORDS)
+        }
+        // Issues 1507 and 1510: or why the run is closed to messages after a start that could not reach the message ledger.
+        "run-sealed"
+            if [
+                crate::session_end::NOT_OPENED_WORDS,
+                crate::session_end::CLOSED_LATER_WORDS,
+                crate::session_end::CLOSED_NOW_WORDS,
+            ]
+            .contains(&message) =>
+        {
+            definitive(message)
         }
         "run-sealed" => definitive(
             "the run is ending and takes no more messages; its work is delivered when the run ends, and a follow-up run can start from that result then",

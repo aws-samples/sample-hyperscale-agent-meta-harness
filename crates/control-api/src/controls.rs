@@ -29,7 +29,9 @@ use harness_protocol::api::internal::PendingControl;
 use harness_protocol::api::v1::{CancelRecorded, InputAccepted, InputAnswer, RunControlResponse};
 use harness_protocol::common::{Engine, parse_utc_unix};
 use harness_protocol::direct::{DIRECT_AGENT_ID, SESSION_LOST_AFTER_S};
-use harness_protocol::direct_input::{CANCEL_RECORDED_KIND, InstructOrigin};
+use harness_protocol::direct_input::{
+    AnswerState, CANCEL_RECORDED_KIND, Follows, InstructOrigin, SessionWord,
+};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
 use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::orchestration::GoalStatusPayload;
@@ -458,11 +460,30 @@ fn accepted(run_id: &str, a: &InputAnswer, state: &str, status: u16) -> Reply {
     )
 }
 
-/// What a repeat of an answer earns once a control for the request exists: another answer is a 409 that names the winner, the
-/// same answer is `already-queued`, and the same answer agentd took at least [`input::REARM_AFTER_S`] ago without acknowledging
+/// [`input::story_of`] the stored answer. A failed read is no knowledge: the question has its answer, and that is all the refusal says then.
+async fn story<S: Store, B: Blobs, E: Execution>(
+    existing: &ControlItem,
+    asked: &Envelope,
+    run_id: &str,
+    deps: &Deps<S, B, E>,
+) -> Option<(AnswerState, Option<String>)> {
+    let (shard, after) = (input::direct_shard(), Some(existing.control_id.as_str()));
+    let mut events = deps
+        .store
+        .events(run_id, shard, after, input::ACK_SCAN_EVENTS)
+        .await
+        .ok()?;
+    // The service's word that the session was lost is on its own shard.
+    events.extend(input::harness_tail(&deps.store, run_id).await.ok()?);
+    input::story_of(asked, existing, &events)
+}
+
+/// What a repeat of an answer earns once a control for the request exists: another answer is a 409 that names the winner and, while no session
+/// has taken it, says that it waits (issue 1375); the same answer is `already-queued`, and the same answer agentd took at least [`input::REARM_AFTER_S`] ago without acknowledging
 /// it is queued again (`re-queued`).
 async fn resolve<S: Store, B: Blobs, E: Execution>(
     existing: ControlItem,
+    asked: &Envelope,
     answer: &InputAnswer,
     run_id: &str,
     now: i64,
@@ -471,10 +492,28 @@ async fn resolve<S: Store, B: Blobs, E: Execution>(
     if !input::same_answer(&existing.control, answer) {
         let won = input::stored_action(&existing.control)
             .map_or_else(|| "another answer".to_string(), input::word);
+        let story = story(&existing, asked, run_id, deps).await;
+        if let Some((_, Some(words))) = story {
+            return error(
+                409,
+                "already-answered",
+                &format!(
+                    "this question was {words}; a question takes one answer, so this one was not sent"
+                ),
+            );
+        }
+        let waits = story.is_some_and(|(state, _)| state == AnswerState::Waiting);
         return error(
             409,
             "already-answered",
-            &format!("this question was already answered with {won}"),
+            &if waits {
+                format!(
+                    "this question has an answer ({won}), {}; a question takes one answer, so this one was not sent",
+                    ham_core::input::WAITING_FOR_SESSION
+                )
+            } else {
+                format!("this question was already answered with {won}")
+            },
         );
     }
     let queued = || accepted(run_id, answer, "already-queued", 200);
@@ -512,10 +551,10 @@ async fn resolve<S: Store, B: Blobs, E: Execution>(
     }
 }
 
-/// `POST /v1/runs/{runId}/input` (`answerInput`): the user's answer to the question a stuck Cline raised. One `Instruct` control
-/// is queued for the direct agent; its id is the request id, so a question takes one answer and the same answer again is harmless.
-/// A control that already exists for the request decides before the clock does, so a resend after the window still reads as what
-/// it is.
+/// `POST /v1/runs/{runId}/input` (`answerInput`): the user's answer to the question a stuck Cline raised. One `Instruct` control is queued for the direct agent; its id is the request id, so a question
+/// takes one answer and the same answer again is harmless. An answer no session can take is refused, unless it repeats the one a session took ([`repeats_a_taken_one`]). A control that already exists for
+/// the request decides before the clock does, so a resend after the window still reads as what it is. An accepted answer is one write of the control and the service's word that it accepted it
+/// ([`Store::put_answer`]).
 pub(crate) async fn answer_input<S: Store, B: Blobs, E: Execution>(
     req: &V1Request,
     run_id: &str,
@@ -558,39 +597,182 @@ async fn answer_run<S: Store, B: Blobs, E: Execution>(
     run: &RunItem,
     deps: &Deps<S, B, E>,
 ) -> Reply {
+    match queue_answer(answer, run, deps).await {
+        Ok(reply) => reply,
+        // Issue 1375: the same answer again, after a session took it, is that one answer, whatever became of the run since.
+        Err(refusal) => match repeats_a_taken_one(answer, &run.run_id, deps).await {
+            Ok(true) => accepted(&run.run_id, answer, "already-queued", 200),
+            Ok(false) => refusal,
+            Err(e) => unavailable(&e, "retry"),
+        },
+    }
+}
+
+/// Whether `answer` is the stored answer to its question and a session took it. A read that fails is an error only while the other one leaves
+/// that open: no word that a session took an answer decides it, whatever is stored.
+async fn repeats_a_taken_one<S: Store, B: Blobs, E: Execution>(
+    answer: &InputAnswer,
+    run_id: &str,
+    deps: &Deps<S, B, E>,
+) -> Result<bool, StoreError> {
+    let id = answer.request_id.as_str();
+    let stored = deps.store.get_control(run_id, DIRECT_AGENT_ID, id).await;
+    if let Ok(c) = &stored
+        && !c
+            .as_ref()
+            .is_some_and(|c| input::same_answer(&c.control, answer))
+    {
+        return Ok(false);
+    }
+    let shard = input::direct_shard();
+    let events = deps
+        .store
+        .events(run_id, shard, Some(id), input::ACK_SCAN_EVENTS)
+        .await?;
+    if !input::took(&events, id) {
+        return Ok(false);
+    }
+    stored.map(|_| true)
+}
+
+/// The refusal of an answer to a question that is closed, in the words every reader shows (issue 1375).
+fn question_closed(words: &str) -> Reply {
+    error(
+        410,
+        "request-expired",
+        &format!("this question was {words}; this answer was not sent"),
+    )
+}
+
+/// Issue 1375: whether an earlier session than the one the Agent item is bound to asked the question. Its time says so, unless the bound session
+/// wrote its start before the question: the worker's clock can be behind the service's.
+async fn asked_earlier<S: Store, B: Blobs, E: Execution>(
+    asked: &Envelope,
+    agent: &AgentItem,
+    deps: &Deps<S, B, E>,
+) -> Result<bool, StoreError> {
+    if !input::before_session(asked, agent) {
+        return Ok(false);
+    }
+    let (shard, limit) = (input::direct_shard(), input::START_SCAN_EVENTS);
+    let id = Some(asked.event_id.as_str());
+    let before = deps.store.events_before(&asked.run_id, shard, id, limit);
+    Ok(!input::started_in(&before.await?, agent))
+}
+
+/// Issue 1375: the words of the question `asked` when it is closed ([`input::closed_question`]), and the answer it has when that one decides the
+/// reply ([`resolve`]): another answer, or this one after the session that works closed the question. The question of an earlier session
+/// (`older`, [`asked_earlier`]) is closed also when a read fails here: this route queues no answer for a session that did not ask.
+async fn closed<S: Store, B: Blobs, E: Execution>(
+    asked: &Envelope,
+    agent: &AgentItem,
+    older: bool,
+    answer: &InputAnswer,
+    harness: &[Envelope],
+    deps: &Deps<S, B, E>,
+) -> Result<Option<(Option<Box<ControlItem>>, String)>, StoreError> {
+    let (run_id, id) = (asked.run_id.as_str(), asked.event_id.as_str());
+    let shard = input::direct_shard();
+    let events = match deps
+        .store
+        .events(run_id, shard, Some(id), input::ACK_SCAN_EVENTS)
+        .await
+    {
+        Ok(e) => e,
+        Err(_) if older => vec![],
+        Err(e) => return Err(e),
+    };
+    if input::closed_question(asked, agent, older, &events, harness, None).is_none() {
+        return Ok(None);
+    }
+    let stored = deps.store.get_control(run_id, DIRECT_AGENT_ID, id).await;
+    // The refusal stands without the stored answer.
+    let stored = stored.ok().flatten();
+    let closed = input::closed_question(asked, agent, older, &events, harness, stored.as_ref());
+    Ok(closed.map(|c| {
+        let decides = |s: &ControlItem| {
+            !input::same_answer(&s.control, answer)
+                || (!c.earlier && input::acknowledged(&events, id))
+        };
+        (stored.filter(decides).map(Box::new), c.words)
+    }))
+}
+
+/// The reply to an answer, or the refusal of one that no session of the run can take (issue 1375).
+async fn queue_answer<S: Store, B: Blobs, E: Execution>(
+    answer: &InputAnswer,
+    run: &RunItem,
+    deps: &Deps<S, B, E>,
+) -> Result<Reply, Reply> {
     let run_id = run.run_id.as_str();
     // The model of a `try_model` answer must be one of the run's own engine.
     if let Some(model) = &answer.model
         && let Err(reply) = input::check_model_for(Engine::or_default(run.engine), model)
     {
-        return reply;
+        return Ok(reply);
     }
-    if run.status.is_delivered() || run.status == GoalStatus::Cleared {
-        return error(
+    // Issue 1375: every status but `active` is a run that has ended: no session of it can take an answer.
+    if run.status != GoalStatus::Active {
+        return Err(error(
             409,
             "run-finished",
             &format!(
-                "run {run_id} is {}; it is not waiting for you",
-                word(run.status)
+                "run {run_id} is {}; it is not waiting for you, and no session can take an answer. {}",
+                word(run.status),
+                ham_core::input::way_on_ended(run_id, run.status)
             ),
-        );
+        ));
     }
-    match deps.store.list_agents(run_id).await {
-        Ok(agents)
-            if agents
-                .iter()
-                .any(|a| a.agent_id == DIRECT_AGENT_ID && live(a)) => {}
-        Ok(_) => {
-            return error(
-                409,
-                "no-live-session",
-                &format!(
-                    "the run has no live {} session to answer",
-                    crate::handler::engine_name_of(run)
-                ),
-            );
-        }
-        Err(e) => return unavailable(&e, "retry"),
+    let engine = crate::handler::engine_name_of(run);
+    let gone = |why: &str| Err(error(409, "no-live-session", why));
+    if run.phase == GoalPhase::Delivering {
+        return gone(&format!(
+            "run {run_id} is delivering what it has, so it has no live {engine} session to answer. When it has ended, ham continue {run_id} '<text>' goes on from what it delivered"
+        ));
+    }
+    let agents = match deps.store.list_agents(run_id).await {
+        Ok(a) => a,
+        Err(e) => return Ok(unavailable(&e, "retry")),
+    };
+    // No Agent item: no session of the run ever started, so none asked.
+    let Some(agent) = agents.iter().find(|a| a.agent_id == DIRECT_AGENT_ID) else {
+        return gone(&format!("the run has no live {engine} session to answer"));
+    };
+    // Issue 1375: a failed read is no knowledge: the answer is accepted and the state of the question tells the rest.
+    let (harness, mut logs) = match input::harness_tail(&deps.store, run_id).await {
+        Ok(e) => (e, vec![]),
+        Err(e) => (
+            vec![],
+            vec![format!(
+                "answer of run {run_id}: session words not read: {e}"
+            )],
+        ),
+    };
+    let now = input::unix_now();
+    let word = SessionWord::of(&harness);
+    let follows = input::what_follows(run, agent, &word, now);
+    let no_taker = input::no_taker(run, follows, &word);
+    if !live(agent) {
+        let cancelled = run.cancel_requested_at.is_some();
+        return gone(&if let Some(why) = no_taker {
+            why
+        } else if fenced(agent) {
+            // The service took this session off the run; what follows it is not decided yet.
+            format!(
+                "the {engine} session that asked is being ended, so it cannot take an answer. If the run goes on, its new session asks again when it needs yours; ham watch {run_id} shows it"
+            )
+        } else if follows == Some(Follows::Session) {
+            format!(
+                "the {engine} session that asked has ended, so it cannot take an answer. The run goes on, and its new session asks again when it needs yours; ham watch {run_id} shows it"
+            )
+        } else if cancelled {
+            ham_core::input::no_session_planned(run_id, cancelled, false)
+        } else {
+            // Nothing the service stores says that this run ends or that a session of it starts.
+            format!(
+                "the run has no live {engine} session to answer, and the service has not said what follows; ham watch {run_id} shows it. Only when the run does not end by itself, ham cancel {run_id} ends it with its saved copy, then ham continue {run_id} '<text>' goes on from it"
+            )
+        });
     }
     let event = match deps
         .store
@@ -598,30 +780,59 @@ async fn answer_run<S: Store, B: Blobs, E: Execution>(
         .await
     {
         Ok(e) => e,
-        Err(e) => return unavailable(&e, "retry"),
+        // What was read before decides the refusal: the question changes nothing about it.
+        Err(_) if let Some(why) = &no_taker => return gone(why),
+        Err(e) => return Ok(unavailable(&e, "retry")),
     };
     let question = match input::admit(run_id, event.as_ref()) {
         Ok(q) => q,
-        Err(reply) => return reply,
+        Err(reply) => return Ok(reply),
     };
-    let now = input::unix_now();
+    let Some(asked) = event else {
+        return Ok(unavailable(
+            &StoreError::Unavailable("the question was read and is gone".into()),
+            "retry",
+        ));
+    };
+    // Before the window: a stored answer that no session can take any more is not queued, whenever it is sent again.
+    if let Some(why) = no_taker {
+        return gone(&why);
+    }
+    // Issue 1375: a later session works and does not know this question, or the worker closed it. Which session asked must be known before
+    // anything is stored; any other failed read is no knowledge.
+    let older = match asked_earlier(&asked, agent, deps).await {
+        Ok(older) => older,
+        Err(e) => return Err(unavailable(&e, "retry")),
+    };
+    match closed(&asked, agent, older, answer, &harness, deps).await {
+        Ok(None) => {}
+        Ok(Some((None, words))) => return Err(question_closed(&words)),
+        Ok(Some((Some(existing), _))) => {
+            return Ok(resolve(*existing, &asked, answer, run_id, now, deps).await);
+        }
+        Err(e) => logs.push(format!(
+            "answer of run {run_id}: whether its question is closed was not read: {e}"
+        )),
+    }
     if input::expired(&question, now) {
-        return match deps
-            .store
-            .get_control(run_id, DIRECT_AGENT_ID, &answer.request_id)
-            .await
-        {
-            Ok(Some(existing)) => resolve(existing, answer, run_id, now, deps).await,
-            Ok(None) => error(
-                410,
-                "request-expired",
-                &format!(
-                    "the answer window closed at {}",
-                    question.expires_at.as_deref().unwrap_or("an earlier time")
+        return Ok(
+            match deps
+                .store
+                .get_control(run_id, DIRECT_AGENT_ID, &answer.request_id)
+                .await
+            {
+                Ok(Some(existing)) => resolve(existing, &asked, answer, run_id, now, deps).await,
+                Ok(None) => error(
+                    410,
+                    "request-expired",
+                    &format!(
+                        "the answer window closed at {}",
+                        question.expires_at.as_deref().unwrap_or("an earlier time")
+                    ),
                 ),
-            ),
-            Err(e) => unavailable(&e, "retry"),
-        };
+                Err(e) => unavailable(&e, "retry"),
+            },
+        );
     }
     let control = ControlItem {
         run_id: run_id.to_string(),
@@ -637,14 +848,18 @@ async fn answer_run<S: Store, B: Blobs, E: Execution>(
         created_at: now_rfc3339(),
         delivered_at: None,
     };
-    match deps.store.put_control(&control).await {
+    let (resp, more) = match deps
+        .store
+        .put_answer(&control, &input::accepted_event(&control))
+        .await
+    {
         Ok(()) => accepted(run_id, answer, "queued", 202),
         Err(StoreError::Conflict) => match deps
             .store
             .get_control(run_id, DIRECT_AGENT_ID, &answer.request_id)
             .await
         {
-            Ok(Some(existing)) => resolve(existing, answer, run_id, now, deps).await,
+            Ok(Some(existing)) => resolve(existing, &asked, answer, run_id, now, deps).await,
             Ok(None) => unavailable(
                 &StoreError::Unavailable("the control conflicted but reads as absent".into()),
                 "retry",
@@ -652,5 +867,7 @@ async fn answer_run<S: Store, B: Blobs, E: Execution>(
             Err(e) => unavailable(&e, "retry"),
         },
         Err(e) => unavailable(&e, "retry"),
-    }
+    };
+    logs.extend(more);
+    Ok((resp, logs))
 }

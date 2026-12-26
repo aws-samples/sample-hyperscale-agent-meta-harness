@@ -25,6 +25,7 @@ use harness_protocol::store::{Key, Keyed, keys};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
@@ -140,6 +141,24 @@ pub struct Closed {
     /// The control item listed other messages as open than the message items say were open, and the close settled them from the items
     /// (only a finalize does that).
     pub repaired: bool,
+}
+
+/// Issue 1507: the `detail` of a message sent as `now` that waits between two sessions as a `next` one, where the user reads it. The first
+/// claim of the next session makes it `now` again ([`Ledger::claim`]). `ham_core::messages::wants_interrupt` reads its first words.
+pub const INTERRUPT_WISH: &str = "sent to interrupt: it goes out in the first prompt of the run's next session, or interrupts that prompt";
+
+/// Issue 1507: the `detail` of a message sent as `now` whose claim the worker gave back: it goes on as a `next` one in this session, and a
+/// start of a later session makes it [`INTERRUPT_WISH`].
+const INTERRUPT_GIVEN_BACK: &str =
+    "given back after it was sent to interrupt; it goes out after the turn";
+
+/// Whether `m` was sent as `now`, also while it waits as a `next` message.
+fn sent_as_now(m: &MessageItem) -> bool {
+    m.mode == MessageMode::Now || is_wish(m.detail.as_deref())
+}
+
+fn is_wish(detail: Option<&str>) -> bool {
+    matches!(detail, Some(INTERRUPT_WISH | INTERRUPT_GIVEN_BACK))
 }
 
 /// Issue 1507: what the start of a later session of a run did ([`Ledger::next_session`]).
@@ -266,8 +285,289 @@ fn to_item<K: Serialize + Keyed>(k: &K) -> Result<Item, LedgerError> {
     Ok(m)
 }
 
+/// The error names the item by its key. serde's own words can quote the value they refuse, which is the user's text or the engine's (issue
+/// 1510), so they are left out.
 fn from_item<K: DeserializeOwned>(i: Item) -> Result<K, LedgerError> {
-    serde_json::from_value(Value::Object(i)).map_err(corrupt)
+    let part = |a: &str| i.get(a).and_then(Value::as_str).unwrap_or_default();
+    let key = format!("{}/{}", part(PK), part(SK));
+    serde_json::from_value(Value::Object(i))
+        .map_err(|_| corrupt(format!("{key} is not of the form this build reads")))
+}
+
+/// Issue 1510: the `detail` of a message whose stored item cannot be read, in the list the user reads ([`Ledger::list`]).
+pub const UNREADABLE_DETAIL: &str = "the stored record of this message cannot be read";
+
+/// Issue 1510: one stored message item as a reader finds it. A bad one costs its own message and no other.
+enum Stored {
+    Good(Box<MessageItem>),
+    /// The item is not of the form this build reads: its attributes as the table holds them.
+    Bad(Item),
+}
+
+fn stored(i: Item) -> Stored {
+    match serde_json::from_value(Value::Object(i.clone())) {
+        Ok(m) => Stored::Good(Box::new(m)),
+        Err(_) => Stored::Bad(i),
+    }
+}
+
+/// The id of the message a stored item belongs to, from its key, which no writer changes.
+fn id_of(i: &Item) -> String {
+    let sk = i.get(SK).and_then(Value::as_str).unwrap_or_default();
+    sk.strip_prefix(keys::MESSAGE_PREFIX)
+        .unwrap_or(sk)
+        .to_string()
+}
+
+/// Issue 1510: the bad items one operation met: each is one log line with its key and never its content, however often the operation reads
+/// it.
+struct Skipped<'a> {
+    run_id: &'a str,
+    op: &'static str,
+    ids: HashSet<String>,
+}
+
+impl<'a> Skipped<'a> {
+    fn by(op: &'static str, run_id: &'a str) -> Self {
+        Self {
+            run_id,
+            op,
+            ids: HashSet::new(),
+        }
+    }
+
+    fn note(&mut self, message_id: &str) {
+        if self.ids.insert(message_id.to_string()) {
+            let key = format!(
+                "{}/{}",
+                keys::run_pk(self.run_id),
+                keys::message_sk(message_id)
+            );
+            println!(
+                "{}",
+                json!({"warning": "message-item-unreadable", "op": self.op, "key": key})
+            );
+        }
+    }
+}
+
+/// The owner's view of a message whose item cannot be read: what is legible of it, and an end. It is `failed` with [`UNREADABLE_DETAIL`],
+/// because nothing can send it; one a worker took stays `dispatching` while that worker holds the open run and is `delivery-unknown` after it.
+/// Without a state that can be read, the worker the item names says that it was taken. An end the stored state names stands. `before` is the
+/// `seq` of the item before it, for one whose own cannot be read.
+fn unreadable_view(i: &Item, ctl: &MessageCtlItem, before: u32) -> MessageView {
+    let id = id_of(i);
+    let text = |a: &str| i.get(a).and_then(Value::as_str).map(str::to_string);
+    let number = |a: &str| i.get(a).and_then(Value::as_u64)?.try_into().ok();
+    let state = i
+        .get("state")
+        .and_then(|v| serde_json::from_value::<MessageState>(v.clone()).ok());
+    let holder = text("claimedBy");
+    // Without a legible state, a worker named on the item had taken the message.
+    let state = state.unwrap_or(if holder.is_some() {
+        MessageState::Dispatching
+    } else {
+        MessageState::Failed
+    });
+    let held_now = ctl.admission == Admission::Open && holder.is_some() && holder == ctl.generation;
+    let state = match state {
+        MessageState::Dispatching if !held_now => MessageState::DeliveryUnknown,
+        MessageState::Pending | MessageState::Held => MessageState::Failed,
+        other => other,
+    };
+    let listed = ctl.find(&id);
+    let accepted_at = text("acceptedAt")
+        .or_else(|| listed.map(|o| o.accepted_at.clone()))
+        .unwrap_or_default();
+    MessageView {
+        seq: number("seq")
+            .or_else(|| listed.map(|o| o.seq))
+            .unwrap_or(before),
+        mode: listed.map_or(MessageMode::Next, |o| o.mode),
+        state,
+        text: text("text").unwrap_or_default(),
+        epoch: text("epoch"),
+        epoch_no: number("epochNo").unwrap_or(0),
+        reason: i
+            .get("reason")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        // On a delivered message a detail says that it was never read, so only a stored one stands there.
+        detail: match state {
+            MessageState::Failed | MessageState::DeliveryUnknown => {
+                Some(UNREADABLE_DETAIL.to_string())
+            }
+            MessageState::Delivered => text("detail"),
+            _ => None,
+        },
+        delivered_turn: number("deliveredTurn"),
+        confirms: None,
+        superseded_by: None,
+        updated_at: text("updatedAt").unwrap_or_else(|| accepted_at.clone()),
+        accepted_at,
+        history: Vec::new(),
+        fetch_stage: None,
+        acting_principal_arn: text("principalArn"),
+        check: None,
+        message_id: id,
+    }
+}
+
+/// Issue 1515: where `outcome` takes a message whose item `i` cannot be read, judged by the parts that can be: the state (else the entry of the
+/// control item's list), the holder and the attempt, each taken as it should be when it is not legible itself ([`may_be_current`]).
+/// The attributes to write are empty when the message has that end already. A message that is given back ends `failed`: its item cannot be
+/// read, so nobody can send it.
+fn settle_unreadable(
+    i: &Item,
+    ctl: &MessageCtlItem,
+    generation: &str,
+    attempt: u32,
+    outcome: &MessageOutcome,
+) -> Result<(MessageState, Item), Refusal> {
+    let text = |a: &str| i.get(a).and_then(Value::as_str);
+    let number = |a: &str| i.get(a).and_then(Value::as_u64);
+    let own = text("claimedBy").is_none_or(|g| g == generation);
+    let current = match number("attempt") {
+        Some(n) => n == u64::from(attempt),
+        None => may_be_current(i, attempt),
+    };
+    let listed = ctl.find(&id_of(i)).map(|o| o.state);
+    let legible = i
+        .get("state")
+        .and_then(|v| serde_json::from_value::<MessageState>(v.clone()).ok());
+    // A message that left the list has its end already, also when its item no longer says which.
+    let Some(state) = legible.or(listed) else {
+        return Ok((MessageState::DeliveryUnknown, Item::new()));
+    };
+    let end = |to: MessageState, more: Value| {
+        let mut set = more.as_object().cloned().unwrap_or_default();
+        set.insert("state".into(), state_value(to));
+        Ok((to, set))
+    };
+    let again = Ok((state, Item::new()));
+    let cut = |d: &str| d.chars().take(MAX_DETAIL_CHARS).collect::<String>();
+    let waits = matches!(state, MessageState::Pending | MessageState::Held);
+    if let MessageOutcome::Rejected { reason } = outcome
+        && ((waits && (attempt == 0 || current)) || state == MessageState::Rejected)
+    {
+        // A message this worker never claimed, or one that is rejected already.
+        return match state {
+            MessageState::Rejected if i.get("reason") != Some(&json!(reason)) => {
+                Err(unreadable_refusal(state))
+            }
+            MessageState::Rejected => again,
+            _ => end(MessageState::Rejected, json!({"reason": reason})),
+        };
+    }
+    if waits && matches!(outcome, MessageOutcome::Released) {
+        // The release was applied before the item went bad and its answer was lost: asking again is harmless, as for one that can be read.
+        let later = number("attempt").is_some_and(|n| u64::from(attempt) > n);
+        return if attempt == 0 || later {
+            Err(Refusal::StaleAttempt)
+        } else {
+            again
+        };
+    }
+    if !own || !current {
+        return Err(Refusal::StaleAttempt);
+    }
+    match (outcome, state) {
+        (MessageOutcome::Submitted { turn }, MessageState::Dispatching) => {
+            end(MessageState::Delivered, json!({"deliveredTurn": turn}))
+        }
+        (MessageOutcome::Submitted { turn }, MessageState::Delivered)
+            if number("deliveredTurn").is_none_or(|t| t == u64::from(*turn)) =>
+        {
+            again
+        }
+        (MessageOutcome::Failed { detail }, MessageState::Dispatching) => {
+            end(MessageState::Failed, json!({"detail": cut(detail)}))
+        }
+        (MessageOutcome::Released, MessageState::Dispatching) => {
+            match ctl
+                .closed_reason
+                .filter(|_| ctl.admission == Admission::Closed)
+            {
+                Some(why) => end(MessageState::Rejected, json!({"reason": why})),
+                None => end(MessageState::Failed, json!({"detail": UNREADABLE_DETAIL})),
+            }
+        }
+        (MessageOutcome::Rejected { reason }, MessageState::Dispatching) => {
+            end(MessageState::Rejected, json!({"reason": reason}))
+        }
+        (MessageOutcome::Failed { .. } | MessageOutcome::Released, MessageState::Failed)
+        | (MessageOutcome::Released, MessageState::Rejected) => again,
+        (MessageOutcome::NotRead { .. }, MessageState::Delivered) if text("detail").is_some() => {
+            again
+        }
+        (MessageOutcome::NotRead { detail }, MessageState::Delivered) => {
+            end(MessageState::Delivered, json!({"detail": cut(detail)}))
+        }
+        (MessageOutcome::CheckTaken, MessageState::Dispatching) if i.contains_key("check") => {
+            end(MessageState::Delivered, json!({}))
+        }
+        (MessageOutcome::CheckTaken, MessageState::Delivered)
+            if i.contains_key("check") && !i.contains_key("deliveredTurn") =>
+        {
+            again
+        }
+        // The message does not move with its branch, and the stage of an item that cannot be read is not written.
+        (
+            MessageOutcome::FetchStaged { .. },
+            MessageState::Dispatching | MessageState::Delivered,
+        ) => again,
+        _ => Err(unreadable_refusal(state)),
+    }
+}
+
+/// Whether `attempt` can be the current claim of a message whose stored number of it cannot be read: the steps of the message count its claims, at
+/// least that many when old steps dropped out or a step cannot be read itself. Without legible steps nothing speaks against it.
+fn may_be_current(i: &Item, attempt: u32) -> bool {
+    let Some(steps) = i.get("history").and_then(Value::as_array) else {
+        return true;
+    };
+    let state = |s: &Value| {
+        let state = s.get("state")?.clone();
+        serde_json::from_value::<MessageState>(state).ok()
+    };
+    let states: Vec<Option<MessageState>> = steps.iter().map(state).collect();
+    let count = |of: Option<MessageState>| states.iter().filter(|s| **s == of).count();
+    let claims = count(Some(MessageState::Dispatching));
+    let attempt = usize::try_from(attempt).unwrap_or(usize::MAX);
+    attempt >= claims && (attempt <= claims + count(None) || steps.len() >= MAX_HISTORY_STEPS)
+}
+
+fn unreadable_refusal(state: MessageState) -> Refusal {
+    Refusal::BadTransition(format!(
+        "a message that is {} cannot be settled that way",
+        state.word()
+    ))
+}
+
+/// The write of [`settle_unreadable`]: the attributes `set` and nothing else, so what cannot be read stays for whoever repairs it. It holds only
+/// while the legible state and version are the ones that were read; the control item's version guards the rest. `None`: nothing to write.
+fn unreadable_write(i: &Item, mut set: Item, now: &Now) -> Option<WriteOp> {
+    if set.is_empty() {
+        return None;
+    }
+    let key = |a: &str| i.get(a).and_then(Value::as_str).map(str::to_string);
+    let mut holds = vec![Cond::Exists(PK)];
+    if let Some(v) = i.get("version").and_then(Value::as_u64) {
+        holds.push(Cond::Eq("version", json!(v)));
+        set.insert("version".into(), json!(v + 1));
+    }
+    if let Some(state) = i.get("state").filter(|v| v.is_string()) {
+        holds.push(Cond::Eq("state", state.clone()));
+    }
+    // The wish of a message that waited is over with the wait ([`enter`]).
+    let wish = !set.contains_key("detail") && is_wish(i.get("detail").and_then(Value::as_str));
+    set.insert("updatedAt".into(), json!(now.rfc3339));
+    Some(WriteOp::Update {
+        pk: key(PK)?,
+        sk: key(SK)?,
+        set,
+        remove: wish.then(|| "detail".to_string()).into_iter().collect(),
+        cond: Some(Cond::And(holds)),
+    })
 }
 
 fn state_value(s: MessageState) -> Value {
@@ -289,6 +589,10 @@ fn enter(
     if to == MessageState::Delivered {
         m.delivered_turn = turn;
     }
+    // Issue 1507: the wish of a message that waits is over with the wait; on a delivered message a detail would say that it was not read.
+    if !to.is_open() && is_wish(m.detail.as_deref()) {
+        m.detail = None;
+    }
     m.updated_at = now.rfc3339.clone();
     m.history.push(MessageStep {
         state: to,
@@ -309,6 +613,15 @@ fn enter(
         }
     } else {
         ctl.open.retain(|o| o.message_id != m.message_id);
+    }
+}
+
+/// Issue 1507: a message that waited between two sessions with the wish to interrupt is a `now` message again, in its item and in the list.
+fn interrupts_again(m: &mut MessageItem, ctl: &mut MessageCtlItem) {
+    m.mode = MessageMode::Now;
+    m.detail = None;
+    if let Some(o) = ctl.open.iter_mut().find(|o| o.message_id == m.message_id) {
+        o.mode = MessageMode::Now;
     }
 }
 
@@ -418,6 +731,19 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             .transpose()
     }
 
+    /// [`Self::load_message`] for an operation that goes on without a message whose item cannot be read (issue 1510).
+    async fn read_message(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> Result<Option<Stored>, LedgerError> {
+        let item = self
+            .table
+            .get(&keys::run_pk(run_id), &keys::message_sk(message_id))
+            .await?;
+        Ok(item.map(stored))
+    }
+
     /// `Raced` when the control item is no longer the version that was read, `Diverged` when it is: a message that differs from its entry
     /// while nothing changed is not an ordinary transition.
     async fn differs(
@@ -434,20 +760,29 @@ impl<T: Table, C: Clock> Ledger<T, C> {
         })
     }
 
-    /// The items of the messages the control item lists as open, each in the state and session it is listed in.
+    /// The items of the messages the control item lists as open, each in the state and session it is listed in. One that cannot be read is
+    /// left out and noted in `skipped` (issue 1510).
     async fn load_open(
         &self,
         run_id: &str,
         ctl: &MessageCtlItem,
+        skipped: &mut Skipped<'_>,
     ) -> Result<Result<Vec<MessageItem>, Differs>, LedgerError> {
         let mut out = Vec::with_capacity(ctl.open.len());
         for o in &ctl.open {
-            let Some(m) = self.load_message(run_id, &o.message_id).await? else {
-                let what = format!(
-                    "the control item lists message {} and it does not exist",
-                    o.message_id
-                );
-                return Ok(Err(self.differs(run_id, ctl, what).await?));
+            let m = match self.read_message(run_id, &o.message_id).await? {
+                Some(Stored::Good(m)) => *m,
+                Some(Stored::Bad(_)) => {
+                    skipped.note(&o.message_id);
+                    continue;
+                }
+                None => {
+                    let what = format!(
+                        "the control item lists message {} and it does not exist",
+                        o.message_id
+                    );
+                    return Ok(Err(self.differs(run_id, ctl, what).await?));
+                }
             };
             // The control item and the message are written in one transaction, so they agree. When they do not, something else wrote
             // one of them; acting on either would be a guess.
@@ -468,20 +803,26 @@ impl<T: Table, C: Clock> Ledger<T, C> {
     }
 
     /// The open messages as the message items say, and the control item with its list made to match: what a finalize settles from, because
-    /// it has to end the run whatever the list says. One consistent query of the run's messages (at most 100 items).
+    /// it has to end the run whatever the list says. One consistent query of the run's messages (at most 100 items). With `skipped` an item
+    /// that cannot be read is left out of both and noted (issue 1510); without it, it is an error.
     async fn repair_open(
         &self,
         run_id: &str,
         ctl_old: &MessageCtlItem,
+        mut skipped: Option<&mut Skipped<'_>>,
     ) -> Result<(MessageCtlItem, Vec<MessageItem>), LedgerError> {
         let items = self
             .table
             .query(&keys::run_pk(run_id), keys::MESSAGE_PREFIX)
             .await?;
-        let mut open: Vec<MessageItem> = items
-            .into_iter()
-            .map(from_item::<MessageItem>)
-            .collect::<Result<_, _>>()?;
+        let mut open: Vec<MessageItem> = Vec::with_capacity(items.len());
+        for i in items {
+            match (stored(i), skipped.as_deref_mut()) {
+                (Stored::Good(m), _) => open.push(*m),
+                (Stored::Bad(i), Some(s)) => s.note(&id_of(&i)),
+                (Stored::Bad(i), None) => open.push(from_item(i)?),
+            }
+        }
         open.retain(|m| m.state.is_open());
         open.sort_by_key(|m| m.seq);
         let mut ctl = ctl_old.clone();
@@ -580,19 +921,32 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             .map(|m| m.view()))
     }
 
-    /// Every message of the run in the order it was admitted, with the session and the admission state.
+    /// Issue 1510: when the run was closed to messages (RFC 3339 UTC, to the second); `None` while it is open. One read of the control item.
+    pub async fn closed_at(&self, run_id: &str) -> Result<Option<String>, LedgerError> {
+        Ok(self.load_ctl(run_id).await?.0.closed_at)
+    }
+
+    /// Every message of the run in the order it was admitted, with the session and the admission state. A message whose item cannot be read
+    /// is listed as one that was not sent ([`UNREADABLE_DETAIL`], issue 1510), beside the others; a list that is read again and again writes
+    /// no log line for it.
     pub async fn list(&self, run_id: &str) -> Result<MessagesPage, LedgerError> {
         let (ctl, _) = self.load_ctl(run_id).await?;
         let items = self
             .table
             .query(&keys::run_pk(run_id), keys::MESSAGE_PREFIX)
             .await?;
-        let mut messages: Vec<MessageItem> =
-            items.into_iter().map(from_item).collect::<Result<_, _>>()?;
+        let mut messages: Vec<MessageView> = Vec::with_capacity(items.len());
+        for i in items {
+            let before = messages.last().map_or(0, |m| m.seq);
+            messages.push(match stored(i) {
+                Stored::Good(m) => m.view(),
+                Stored::Bad(i) => unreadable_view(&i, &ctl, before),
+            });
+        }
         messages.sort_by_key(|m| m.seq);
         Ok(MessagesPage {
             run_id: run_id.to_string(),
-            messages: messages.iter().map(MessageItem::view).collect(),
+            messages,
             admission: ctl.admission,
             epoch: ctl.epoch.clone(),
             epoch_no: ctl.epoch_no,
@@ -611,6 +965,8 @@ impl<T: Table, C: Clock> Ledger<T, C> {
     /// of `messages`. A message that is pending or held is still to be delivered or confirmed, and one that was withdrawn, rejected,
     /// superseded or failed reached no engine: these are in neither part.
     ///
+    /// A message whose item cannot be read is left out and logged by its key (issue 1515): a later session is told the others.
+    ///
     /// One query of the run's message items. It writes nothing and takes no generation and no session, so it moves no message, makes no
     /// control item and replaces no incarnation of agentd.
     pub async fn delivered(&self, run_id: &str) -> Result<HistoryResponse, LedgerError> {
@@ -618,8 +974,14 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             .table
             .query(&keys::run_pk(run_id), keys::MESSAGE_PREFIX)
             .await?;
-        let mut messages: Vec<MessageItem> =
-            items.into_iter().map(from_item).collect::<Result<_, _>>()?;
+        let mut skipped = Skipped::by("history", run_id);
+        let mut messages: Vec<MessageItem> = Vec::with_capacity(items.len());
+        for i in items {
+            match stored(i) {
+                Stored::Good(m) => messages.push(*m),
+                Stored::Bad(i) => skipped.note(&id_of(&i)),
+            }
+        }
         messages.sort_by_key(|m| m.seq);
         let mut delivered = Vec::new();
         let mut unconfirmed = Vec::new();
@@ -817,12 +1179,11 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 return Err(Refusal::RateLimited("owner").into());
             }
             let seq = ctl.seq + 1;
-            // Issue 1507: between two sessions there is no turn to interrupt: the message waits for the next session as a `next` one.
-            let mode = if ctl.epoch.is_none() && ctl.epoch_no > 0 {
-                MessageMode::Next
-            } else {
-                req.mode
-            };
+            // Issue 1507: between two sessions there is no turn to interrupt: the message waits for the next session as a `next` one, and one
+            // sent as `now` keeps that wish.
+            let between = ctl.epoch.is_none() && ctl.epoch_no > 0;
+            let mode = if between { MessageMode::Next } else { req.mode };
+            let wish = between && req.mode == MessageMode::Now;
             let item = MessageItem {
                 run_id: run_id.to_string(),
                 message_id: req.message_id.clone(),
@@ -834,7 +1195,7 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 epoch_no: ctl.epoch_no,
                 state: MessageState::Pending,
                 reason: None,
-                detail: None,
+                detail: wish.then(|| INTERRUPT_WISH.to_string()),
                 delivered_turn: None,
                 confirms: req.confirms.as_ref().map(|c| c.message_id.clone()),
                 superseded_by: None,
@@ -979,6 +1340,7 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             )
             .into());
         }
+        let mut skipped = Skipped::by("session", run_id);
         for round in 0..ATTEMPTS {
             let now = self.now();
             let (ctl_old, existed) = self.load_ctl(run_id).await?;
@@ -1022,8 +1384,13 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             let mut ctl = ctl_old.clone();
             let first_session = ctl.epoch.is_none();
             let open = if replaced || epoch_changed {
-                match self.load_open(run_id, &ctl_old).await? {
-                    Ok(items) => items,
+                match self.load_open(run_id, &ctl_old, &mut skipped).await? {
+                    // A message that cannot be moved to this session leaves the list (issue 1510): the close, and the start of a later
+                    // session, read the items themselves.
+                    Ok(items) => {
+                        only_listed(&mut ctl, &items);
+                        items
+                    }
                     Err(d) => {
                         d.retry()?;
                         continue;
@@ -1103,14 +1470,15 @@ impl<T: Table, C: Clock> Ledger<T, C> {
     ///
     /// The worker of the session before is retired: what it had claimed and never answered for becomes `delivery-unknown` (it may have
     /// reached the engine and is never sent again), and every later call of it is `stale-generation`. A pending message leaves the session
-    /// it was written in and waits as a `next` message (there is no turn to interrupt), so the first report of the next worker takes it; a
-    /// held one stays held. A seal of a session before is opened; what it rejected stays rejected. A run that is not active, or that the
+    /// it was written in and waits as a `next` message (there is no turn to interrupt), so the first report of the next worker takes it; one
+    /// sent as `now` keeps that wish ([`INTERRUPT_WISH`]). A held one stays held. A seal of a session before is opened; what it rejected stays rejected. A run that is not active, or that the
     /// user stopped, is never opened: the write holds only while the Run item says so, in the same transaction.
     pub async fn next_session(
         &self,
         run_id: &str,
         seen: Option<&str>,
     ) -> Result<NextSession, LedgerError> {
+        let mut skipped = Skipped::by("next-session", run_id);
         for round in 0..ATTEMPTS {
             let now = self.now();
             let (ctl_old, existed) = self.load_ctl(run_id).await?;
@@ -1124,8 +1492,12 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 return Ok(NextSession::NewerWorker);
             }
             // As a finalize does, it settles from the message items: a list that lost track of a message must not stop the next session.
-            let (mut ctl, open) = self.repair_open(run_id, &ctl_old).await?;
-            let opened = ctl_old.admission == Admission::Closed;
+            // Issue 1510: an item that cannot be read costs its own message while the run is open. A seal is not opened over one: what waited
+            // was rejected by that seal, so no other message is held back, and the session starts without this.
+            let sealed = ctl_old.admission == Admission::Closed;
+            let skip = (!sealed).then_some(&mut skipped);
+            let (mut ctl, open) = self.repair_open(run_id, &ctl_old, skip).await?;
+            let opened = sealed;
             ctl.admission = Admission::Open;
             ctl.closed_reason = None;
             ctl.closed_at = None;
@@ -1145,7 +1517,13 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                     }
                     MessageState::Pending => {
                         waiting.push((old.seq, old.message_id.clone()));
-                        if old.epoch.is_none() && old.mode == MessageMode::Next {
+                        if sent_as_now(&old) {
+                            new.detail = Some(INTERRUPT_WISH.to_string());
+                        }
+                        if old.epoch.is_none()
+                            && old.mode == MessageMode::Next
+                            && new.detail == old.detail
+                        {
                             continue;
                         }
                         new.epoch = None;
@@ -1198,6 +1576,10 @@ impl<T: Table, C: Clock> Ledger<T, C> {
     /// agentd claims pending messages before it sends them: each moves from pending to dispatching in the same write that checked it was
     /// pending in the current session, for the current agentd. `cancel_queued` is true while a run-level Cancel waits for agentd: it wins,
     /// and the open messages end `rejected` (`run-cancelled`).
+    ///
+    /// Issue 1507: a claim makes a message that was sent as `now` and waited between two sessions `now` again. One without an id reads the
+    /// messages that wait, does so for each of them and takes those first, so the hand-out names what it
+    /// leaves as `now` and the worker interrupts for it.
     pub async fn claim(
         &self,
         run_id: &str,
@@ -1209,13 +1591,14 @@ impl<T: Table, C: Clock> Ledger<T, C> {
     ) -> Result<ClaimResponse, LedgerError> {
         check_ids(generation, epoch)?;
         let take = usize::from(limit.clamp(1, MAX_CLAIM_BATCH));
+        let mut skipped = Skipped::by("claim", run_id);
         'rounds: for round in 0..ATTEMPTS {
             let now = self.now();
             let (ctl_old, existed) = self.load_ctl(run_id).await?;
             fence(&ctl_old, existed, generation, epoch)?;
             if cancel_queued {
                 if ctl_old.admission == Admission::Open {
-                    let open = match self.load_open(run_id, &ctl_old).await? {
+                    let open = match self.load_open(run_id, &ctl_old, &mut skipped).await? {
                         Ok(items) => items,
                         Err(d) => {
                             d.retry()?;
@@ -1241,7 +1624,7 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             }
             // A claim whose answer was lost is asked again: the messages this generation holds in `dispatching` come back, unchanged.
             let held = match self
-                .redeliver(run_id, &ctl_old, generation, message_id)
+                .redeliver(run_id, &ctl_old, generation, message_id, &mut skipped)
                 .await?
             {
                 Ok(held) => held,
@@ -1255,6 +1638,33 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                     messages: held,
                     redelivered: true,
                 });
+            }
+            // The messages that become `now` again without being claimed, and the control item with the mode of each.
+            let mut again: Vec<(MessageItem, MessageItem)> = Vec::new();
+            let mut ctl = ctl_old.clone();
+            if message_id.is_none() && ctl_old.admission == Admission::Open {
+                for o in eligible(&ctl_old) {
+                    if o.mode == MessageMode::Now {
+                        continue;
+                    }
+                    let old = match self.read_message(run_id, &o.message_id).await? {
+                        Some(Stored::Good(m)) => *m,
+                        // Issue 1510: a waiting message that cannot be read costs the claim nothing.
+                        Some(Stored::Bad(_)) => {
+                            skipped.note(&o.message_id);
+                            continue;
+                        }
+                        None => continue,
+                    };
+                    if old.state == MessageState::Pending
+                        && old.detail.as_deref() == Some(INTERRUPT_WISH)
+                    {
+                        let mut new = old.clone();
+                        interrupts_again(&mut new, &mut ctl);
+                        new.updated_at = now.rfc3339.clone();
+                        again.push((old, new));
+                    }
+                }
             }
             let picks: Vec<OpenMessage> = match message_id {
                 Some(id) => match ctl_old.find(id) {
@@ -1271,8 +1681,11 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                     }
                     Some(o) => return Ok(ClaimResponse::NotPending { state: o.state }),
                     None => {
-                        return match self.load_message(run_id, id).await? {
-                            Some(m) => Ok(ClaimResponse::NotPending { state: m.state }),
+                        return match self.read_message(run_id, id).await? {
+                            Some(Stored::Good(m)) => {
+                                Ok(ClaimResponse::NotPending { state: m.state })
+                            }
+                            Some(Stored::Bad(_)) => Ok(unreadable_claim(&mut skipped, id)),
                             None => Err(Refusal::NotFound.into()),
                         };
                     }
@@ -1283,7 +1696,8 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                             reason: ClaimRefusal::AdmissionClosed,
                         });
                     }
-                    eligible(&ctl_old).into_iter().take(take).cloned().collect()
+                    // As many as asked for of those that can be read: the loop below stops at that count.
+                    eligible(&ctl).into_iter().cloned().collect()
                 }
             };
             if message_id.is_some() && ctl_old.admission == Admission::Closed {
@@ -1296,14 +1710,26 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                     admission: ctl_old.admission,
                 });
             }
-            let mut ctl = ctl_old.clone();
             let mut msgs = Vec::new();
-            let mut claimed = Vec::new();
+            let mut claimed: Vec<ClaimedMessage> = Vec::new();
             for o in &picks {
-                let Some(old) = self.load_message(run_id, &o.message_id).await? else {
-                    let what = format!("message {} is listed and missing", o.message_id);
-                    self.differs(run_id, &ctl_old, what).await?.retry()?;
-                    continue 'rounds;
+                if claimed.len() == take {
+                    break;
+                }
+                let old = match self.read_message(run_id, &o.message_id).await? {
+                    Some(Stored::Good(m)) => *m,
+                    Some(Stored::Bad(_)) if message_id.is_some() => {
+                        return Ok(unreadable_claim(&mut skipped, &o.message_id));
+                    }
+                    Some(Stored::Bad(_)) => {
+                        skipped.note(&o.message_id);
+                        continue;
+                    }
+                    None => {
+                        let what = format!("message {} is listed and missing", o.message_id);
+                        self.differs(run_id, &ctl_old, what).await?.retry()?;
+                        continue 'rounds;
+                    }
                 };
                 // The control item says this message is pending in this session; the message must say the same.
                 if old.state != MessageState::Pending || old.epoch != o.epoch {
@@ -1318,6 +1744,9 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                     continue 'rounds;
                 }
                 let mut new = old.clone();
+                if old.detail.as_deref() == Some(INTERRUPT_WISH) {
+                    interrupts_again(&mut new, &mut ctl);
+                }
                 new.claimed_by = Some(generation.to_string());
                 new.attempt = old.attempt + 1;
                 enter(
@@ -1342,6 +1771,13 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 });
                 msgs.push((old, new));
             }
+            if claimed.is_empty() {
+                return Ok(ClaimResponse::Nothing {
+                    admission: ctl_old.admission,
+                });
+            }
+            again.retain(|(old, _)| claimed.iter().all(|c| c.message_id != old.message_id));
+            msgs.extend(again);
             let change = Change {
                 ctl_old,
                 existed,
@@ -1361,13 +1797,14 @@ impl<T: Table, C: Clock> Ledger<T, C> {
 
     /// The messages `generation` already holds in `dispatching` (all of them, or the one named): what a claim whose answer was lost must be
     /// given again, also when the session changed since. Nothing is written. A listed message that is not what its entry says is a
-    /// disagreement, not a message to skip.
+    /// disagreement, not a message to skip; one whose item cannot be read is left out and noted in `skipped` (issue 1510).
     async fn redeliver(
         &self,
         run_id: &str,
         ctl: &MessageCtlItem,
         generation: &str,
         message_id: Option<&str>,
+        skipped: &mut Skipped<'_>,
     ) -> Result<Result<Vec<ClaimedMessage>, Differs>, LedgerError> {
         let mut out = Vec::new();
         for o in ctl
@@ -1376,9 +1813,16 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             .filter(|o| o.state == MessageState::Dispatching)
             .filter(|o| message_id.is_none_or(|id| id == o.message_id))
         {
-            let Some(m) = self.load_message(run_id, &o.message_id).await? else {
-                let what = format!("message {} is listed and missing", o.message_id);
-                return Ok(Err(self.differs(run_id, ctl, what).await?));
+            let m = match self.read_message(run_id, &o.message_id).await? {
+                Some(Stored::Good(m)) => *m,
+                Some(Stored::Bad(_)) => {
+                    skipped.note(&o.message_id);
+                    continue;
+                }
+                None => {
+                    let what = format!("message {} is listed and missing", o.message_id);
+                    return Ok(Err(self.differs(run_id, ctl, what).await?));
+                }
             };
             if m.state != MessageState::Dispatching
                 || m.claimed_by.as_deref() != Some(generation)
@@ -1422,6 +1866,7 @@ impl<T: Table, C: Clock> Ledger<T, C> {
         mode: SealMode,
     ) -> Result<SealResponse, LedgerError> {
         check_ids(generation, epoch)?;
+        let mut skipped = Skipped::by("seal", run_id);
         for round in 0..ATTEMPTS {
             let now = self.now();
             let (ctl_old, existed) = self.load_ctl(run_id).await?;
@@ -1433,7 +1878,7 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                             return Err(Refusal::BadTransition(owed).into());
                         }
                     } else if !ctl_old.open.is_empty() {
-                        let open = match self.load_open(run_id, &ctl_old).await? {
+                        let open = match self.load_open(run_id, &ctl_old, &mut skipped).await? {
                             Ok(items) => items,
                             Err(d) => {
                                 d.retry()?;
@@ -1475,10 +1920,14 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 return Err(Refusal::BadTransition(owed).into());
             }
             if mode == SealMode::Normal {
-                let pending: Vec<MessageNotice> = eligible(&ctl_old)
-                    .into_iter()
-                    .map(OpenMessage::notice)
-                    .collect();
+                let mut pending: Vec<MessageNotice> = Vec::new();
+                for o in eligible(&ctl_old) {
+                    // Issue 1510: a message that cannot be read can never go out, so it does not hold the seal.
+                    match self.read_message(run_id, &o.message_id).await? {
+                        Some(Stored::Bad(_)) => skipped.note(&o.message_id),
+                        _ => pending.push(o.notice()),
+                    }
+                }
                 if !pending.is_empty() {
                     return Ok(SealResponse::Pending { messages: pending });
                 }
@@ -1487,7 +1936,7 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                 SealMode::LimitReached => RejectReason::ContinuationLimit,
                 _ => RejectReason::RunSealed,
             };
-            let open = match self.load_open(run_id, &ctl_old).await? {
+            let open = match self.load_open(run_id, &ctl_old, &mut skipped).await? {
                 Ok(items) => items,
                 Err(d) => {
                     d.retry()?;
@@ -1565,6 +2014,9 @@ impl<T: Table, C: Clock> Ledger<T, C> {
     /// earlier attempt cannot settle a later one. `epoch` is informative; the session may have changed between the claim and the outcome,
     /// and the outcome of a message agentd really sent must still be recorded. `attempt` 0 is for `rejected` of a message agentd never
     /// claimed.
+    ///
+    /// A message whose item cannot be read any more is settled all the same (issue 1515; [`settle_unreadable`]), so the worker's post ends and
+    /// its seal does not wait for that message.
     pub async fn outcome(
         &self,
         run_id: &str,
@@ -1604,6 +2056,7 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             ))
             .into());
         }
+        let mut skipped = Skipped::by("outcome", run_id);
         for round in 0..ATTEMPTS {
             let now = self.now();
             let (ctl_old, existed) = self.load_ctl(run_id).await?;
@@ -1616,8 +2069,32 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             if ctl_old.generation.as_deref() != Some(generation) {
                 return Err(Refusal::StaleGeneration.into());
             }
-            let Some(old) = self.load_message(run_id, message_id).await? else {
-                return Err(Refusal::NotFound.into());
+            let old = match self.read_message(run_id, message_id).await? {
+                Some(Stored::Good(m)) => *m,
+                Some(Stored::Bad(i)) => {
+                    skipped.note(message_id);
+                    let (state, set) =
+                        settle_unreadable(&i, &ctl_old, generation, attempt, outcome)?;
+                    if let Some(op) = unreadable_write(&i, set, &now) {
+                        let mut ctl = ctl_old.clone();
+                        ctl.open.retain(|o| o.message_id != message_id);
+                        let change = Change {
+                            ctl_old,
+                            existed,
+                            ctl,
+                            msgs: Vec::new(),
+                            extra: vec![op],
+                        };
+                        if let Committed::Retry = self.commit(change, round).await? {
+                            continue;
+                        }
+                    }
+                    return Ok(OutcomeResponse {
+                        message_id: message_id.to_string(),
+                        state,
+                    });
+                }
+                None => return Err(Refusal::NotFound.into()),
             };
             if let Some(what) = disagreement(&ctl_old, &old) {
                 self.differs(run_id, &ctl_old, what).await?.retry()?;
@@ -1777,6 +2254,9 @@ impl<T: Table, C: Clock> Ledger<T, C> {
                                 &now,
                             );
                         } else {
+                            if sent_as_now(&old) {
+                                new.detail = Some(INTERRUPT_GIVEN_BACK.to_string());
+                            }
                             new.mode = MessageMode::Next;
                             new.claimed_by = None;
                             // The session may have changed since the claim: then the message is held for the user to confirm, as any
@@ -1875,8 +2355,10 @@ impl<T: Table, C: Clock> Ledger<T, C> {
 
     /// Closes admission from outside agentd: at finalize (agentd is gone) or when the user stops the run. It creates the control item when
     /// there is none, so a message admitted afterwards finds admission closed. Safe to repeat. On a run that is closed already it still
-    /// settles what is open: a finalize turns the message a cancel left `dispatching` into `delivery-unknown`.
+    /// settles what is open: a finalize turns the message a cancel left `dispatching` into `delivery-unknown`. A message whose item cannot be
+    /// read keeps no run open (issue 1510): it is logged by its key, its item stays as it is, and [`Self::list`] names it as not sent.
     pub async fn close(&self, run_id: &str, reason: CloseReason) -> Result<Closed, LedgerError> {
+        let mut skipped = Skipped::by("close", run_id);
         for round in 0..ATTEMPTS {
             let now = self.now();
             let (ctl_old, existed) = self.load_ctl(run_id).await?;
@@ -1892,14 +2374,16 @@ impl<T: Table, C: Clock> Ledger<T, C> {
             // A finalize has to end the run whatever the list says, so it settles from the message items; a cancel trusts the list and
             // refuses when a listed message is not what its entry says.
             let (base, open) = if reason == CloseReason::Finalize {
-                let (fixed, open) = self.repair_open(run_id, &ctl_old).await?;
+                let (fixed, open) = self
+                    .repair_open(run_id, &ctl_old, Some(&mut skipped))
+                    .await?;
                 already.repaired = !same_entries(&ctl_old.open, &fixed.open);
                 (fixed, open)
             } else {
                 if was_closed && ctl_old.open.is_empty() {
                     return Ok(already);
                 }
-                match self.load_open(run_id, &ctl_old).await? {
+                match self.load_open(run_id, &ctl_old, &mut skipped).await? {
                     Ok(open) => (ctl_old.clone(), open),
                     Err(d) => {
                         d.retry()?;
@@ -1929,7 +2413,8 @@ impl<T: Table, C: Clock> Ledger<T, C> {
 }
 
 /// The rule of a close: pending and held messages end `rejected` with `reason`; a dispatching message becomes `delivery-unknown` when
-/// `dispatching_unknown` and stays as it is otherwise; admission closes. `open` are the message items the control item lists.
+/// `dispatching_unknown` and stays as it is otherwise; admission closes. `open` are the message items the control item lists; one that could
+/// not be read is not among them and leaves the list.
 fn apply_close(
     ctl_old: &MessageCtlItem,
     open: Vec<MessageItem>,
@@ -1938,6 +2423,7 @@ fn apply_close(
     now: &Now,
 ) -> (MessageCtlItem, Vec<(MessageItem, MessageItem)>, Closed) {
     let mut ctl = ctl_old.clone();
+    only_listed(&mut ctl, &open);
     let mut closed = Closed::default();
     let mut msgs = Vec::new();
     for old in open {
@@ -1976,6 +2462,20 @@ fn apply_close(
     }
     closed.watermark = ctl.seq;
     (ctl, msgs, closed)
+}
+
+/// Issue 1510: takes the messages whose item could not be read off the list of open ones; `read` are those that could.
+fn only_listed(ctl: &mut MessageCtlItem, read: &[MessageItem]) {
+    ctl.open
+        .retain(|o| read.iter().any(|m| m.message_id == o.message_id));
+}
+
+/// The answer to a claim that names a message whose item cannot be read: nothing to send, so the worker goes on with the next one.
+fn unreadable_claim(skipped: &mut Skipped<'_>, message_id: &str) -> ClaimResponse {
+    skipped.note(message_id);
+    ClaimResponse::NotPending {
+        state: MessageState::Failed,
+    }
 }
 
 /// Do two lists name the same messages in the same states and sessions?

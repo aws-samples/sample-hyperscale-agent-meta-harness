@@ -65,6 +65,8 @@ pub struct DirectCollector {
     tool_calls: u64,
     /// What the attempt in progress did (reset by [`Self::begin_prompt`]).
     facts: AttemptFacts,
+    /// Issue 1512: the model wrote text or thoughts in the attempt in progress ([`Self::model_wrote`]).
+    wrote: bool,
     /// Kind and title (as the engine sent them) of the latest tool call of the attempt.
     last_call: Option<(String, String)>,
     /// The latest tool calls whose end was already counted.
@@ -124,6 +126,8 @@ pub struct DirectCollector {
     /// Issue 1441: the kept test command file the note after a compaction names ([`Self::with_kept_test_command`]); `None` for a run that
     /// has none or whose stage switched the line off.
     kept_test_command: Option<std::path::PathBuf>,
+    /// Issue 1511: what the next prompt carries after its text on the wire ([`Self::note_next_prompt`]).
+    next_note: Option<String>,
     /// Issue 1301: an answer of this session reported a compaction and no prompt that carried the note has been answered since.
     compacted: bool,
 }
@@ -172,6 +176,7 @@ impl DirectCollector {
             previous: String::new(),
             tool_calls: 0,
             facts: AttemptFacts::default(),
+            wrote: false,
             last_call: None,
             resolved: VecDeque::new(),
             usage: None,
@@ -200,6 +205,7 @@ impl DirectCollector {
             log: None,
             kept_task: None,
             kept_test_command: None,
+            next_note: None,
             compacted: false,
         }
     }
@@ -224,6 +230,21 @@ impl DirectCollector {
         if self.kept_task.is_none() {
             self.kept_task = Some(task);
         }
+    }
+
+    /// Issue 1511: `note` (the memory guard's sentences) goes to the engine behind the next prompt, on the wire only: the modules see the prompt
+    /// as asked, so the message module knows the one that carries a user's message. One prompt carries it, whatever becomes of that prompt.
+    pub fn note_next_prompt(&mut self, note: Option<String>) {
+        // A note that no prompt took yet goes out with the next one, before `note`.
+        self.next_note = match (self.next_note.take(), note) {
+            (Some(waits), Some(note)) => Some(format!("{waits} {note}")),
+            (waits, note) => waits.or(note),
+        };
+    }
+
+    /// The note of [`Self::note_next_prompt`], taken for the prompt that goes out now.
+    pub fn take_next_note(&mut self) -> Option<String> {
+        self.next_note.take()
     }
 
     /// Issue 1301: an answer reported a compaction of the conversation.
@@ -545,6 +566,7 @@ impl DirectCollector {
             can_continue: false,
             wait_s: 0,
             expires_at: None,
+            reports_taken: None,
         }
     }
 
@@ -649,6 +671,7 @@ impl DirectCollector {
         self.current.clear();
         self.previous.clear();
         self.facts = AttemptFacts::default();
+        self.wrote = false;
         self.last_call = None;
         self.resolved.clear();
         self.restart_tail();
@@ -671,6 +694,12 @@ impl DirectCollector {
     /// The engine's own stops are told apart by these (`crate::direct::engine_stop`); nothing here decides.
     pub fn attempt_facts(&self) -> AttemptFacts {
         self.facts
+    }
+
+    /// Issue 1512: whether the model wrote text or thoughts that are not blank in the attempt in progress (or the one just ended). What that
+    /// means is decided in one place, [`crate::direct::retry::model_answered`].
+    pub fn model_wrote(&self) -> bool {
+        self.wrote
     }
 
     /// A tool call ended: count it once, whatever the engine repeats.
@@ -1115,11 +1144,17 @@ impl AcpHandler for DirectCollector {
             return;
         }
         let update = params.get("update").unwrap_or(&Value::Null);
-        match update
+        let word = update
             .get("sessionUpdate")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        if matches!(word, "agent_message_chunk" | "agent_thought_chunk") {
+            self.wrote |= update
+                .pointer("/content/text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty());
+        }
+        match word {
             "agent_message_chunk" => {
                 if let Some(t) = update.pointer("/content/text").and_then(Value::as_str) {
                     self.current.push_str(t);

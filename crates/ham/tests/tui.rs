@@ -110,6 +110,7 @@ fn summary(id: &str, status: GoalStatus, phase: GoalPhase, target: RunTarget) ->
         engine: None,
         cancel_requested_at: None,
         needs_input: None,
+        answered_input: None,
         run_id: id.into(),
         status,
         phase,

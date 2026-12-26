@@ -634,7 +634,8 @@ pub fn view_json(v: &RunView) -> Value {
     // the lost sessions, and the time of the newest event of a session that has missed two beats.
     if let Some(o) = out.as_object_mut() {
         if !v.lost.is_empty() {
-            o.insert("lostSessions".into(), json!(v.lost));
+            // Issue 1375: neither list names a next session that never started, as no line does.
+            o.insert("lostSessions".into(), json!(v.lost_list_as_it_went()));
         }
         // Issue 1368: only a view that holds the end of a session carries the list of sessions: each one's number, start and end, why it
         // ended and what followed. `sessions` stays the count of the engine's fresh sessions.
@@ -642,7 +643,7 @@ pub fn view_json(v: &RunView) -> Value {
             .iter()
             .any(ham_core::session_end::SessionRow::has_ended)
         {
-            o.insert("sessionList".into(), json!(v.session_list));
+            o.insert("sessionList".into(), json!(v.session_list_as_it_went()));
         }
         if let Some(quiet) = v.silence() {
             o.insert("silentSince".into(), json!(quiet.since));
@@ -844,7 +845,21 @@ fn insert_input(o: &mut serde_json::Map<String, Value>, v: &RunView) {
             .input
             .history
             .iter()
-            .map(|h| json!({"requestId": h.request_id, "n": h.n, "reason": h.reason, "how": h.how, "ts": h.ts}))
+            .map(|h| {
+                let mut row = json!({"requestId": h.request_id, "n": h.n, "reason": h.reason, "how": h.how, "ts": h.ts});
+                // Issue 1375: the answer from the moment the service accepted it, where it is, and the words of every reader; and what follows a
+                // lost session.
+                if let Some(o) = row.as_object_mut() {
+                    if let Some(a) = &h.answer {
+                        o.insert("answer".into(), json!(a));
+                        o.insert("status".into(), json!(h.phrase));
+                    }
+                    if let Some(then) = &h.then {
+                        o.insert("then".into(), json!(then));
+                    }
+                }
+                row
+            })
             .collect();
         o.insert("input".into(), json!({"open": open, "history": history}));
     }
@@ -914,7 +929,8 @@ pub async fn download_delivery<P: ControlPlane>(
 #[derive(Debug, Default)]
 pub struct InputMemo {
     shown: std::collections::BTreeSet<String>,
-    closed: std::collections::BTreeSet<String>,
+    /// The questions told as closed, each with what was said to follow it.
+    closed: std::collections::BTreeMap<String, Option<String>>,
     sessions: u32,
     /// The silence this watch has told (the time nothing was heard since).
     silent: Option<i64>,
@@ -1004,9 +1020,29 @@ impl InputMemo {
             ));
             out.extend(c.lines(76).into_iter().map(|l| format!("  {l}")));
         }
-        for h in &v.input.history {
-            if self.shown.contains(&h.request_id) && self.closed.insert(h.request_id.clone()) {
+        // Issue 1375: a question that has an answer and is not closed says where the answer is, once for each state.
+        if let Some(h) = v.input.answered()
+            && self.shown.contains(&h.request_id)
+            && self
+                .shown
+                .insert(format!("answer:{}:{}", h.request_id, h.phrase))
+        {
+            out.push(format!("Question {}: {}.", h.n, h.phrase));
+        }
+        for h in v.input.history.iter().filter(|h| h.closed) {
+            if !self.shown.contains(&h.request_id) {
+                continue;
+            }
+            // Issue 1375: told again when the session that was said to follow does not start and the run ends.
+            let ends =
+                |then: &Option<String>| then.as_deref() == Some(ham_core::lost_session::THEN_END);
+            let told = self.closed.get(&h.request_id);
+            if told.is_none_or(|t| t.is_some() && !ends(t) && ends(&h.then)) {
+                self.closed.insert(h.request_id.clone(), h.then.clone());
                 out.push(format!("Question {} closed: {}.", h.n, h.phrase));
+            } else if !v.between_sessions() && !v.run_ends() {
+                // The next session works: what was said to follow did.
+                self.closed.insert(h.request_id.clone(), None);
             }
         }
         if v.sessions > self.sessions {
@@ -1029,6 +1065,8 @@ impl InputMemo {
                 .shown
                 .insert(format!("lost:{}:{}", lost.session, lost.decided_at))
             {
+                // Issue 1375: a session that was announced and does not start any more is not told as one that starts.
+                let lost = v.lost_as_it_went(lost);
                 out.push(lost.sentence());
                 if lost.restart().is_some() && (self.read_before || !v.session_open) {
                     self.awaiting = true;
@@ -1043,7 +1081,7 @@ impl InputMemo {
                     .shown
                     .insert(format!("ended:{}:{}", ended.session, ended.decided_at))
             {
-                out.push(ended.sentence());
+                out.push(v.ended_as_it_went(ended).sentence());
             }
         }
         // A session that has gone silent is told once per silence: since when, and what the service does when that lasts. A
@@ -1080,12 +1118,11 @@ impl InputMemo {
                     if v.reads_back {
                         out.push(ham_core::saved_copy::READS_STORAGE_BACK.to_string());
                     }
-                    if v.input.waiting().is_some() {
-                        out.push(ham_core::input::asked_by_ending_session(
-                            v.lost_in_a_row,
-                            v.cancel.is_some(),
-                        ));
-                    }
+                    // Issue 1375: also while the question has an answer the session has not used.
+                    out.extend(ham_core::input::question_of_ending_session(
+                        &v.input,
+                        v.cancel.is_some(),
+                    ));
                 } else {
                     after_notice = Some(out.len());
                 }
@@ -1102,12 +1139,10 @@ impl InputMemo {
                 v.read_back_in_use(),
                 &v.run_id,
             ));
-            if v.input.waiting().is_some() {
-                out.push(ham_core::input::asked_by_ending_session(
-                    v.lost_in_a_row,
-                    v.cancel.is_some(),
-                ));
-            }
+            out.extend(ham_core::input::question_of_ending_session(
+                &v.input,
+                v.cancel.is_some(),
+            ));
         }
         // What the run said about the disks of its session (a disk that is running low, the note about a large
         // workspace folder) is told once for each notice, in event order and in the worker's own sentence. The run screen shows

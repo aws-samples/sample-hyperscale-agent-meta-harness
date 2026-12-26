@@ -6,7 +6,7 @@
 //!
 //! The whole-run tests go through the module as the product runs it, with a module in front of it that plants the engine's cache in the
 //! engine's home at startup; the step tests run the module's own `run_steps`. No test fills a disk: the line of a full disk is printed by the
-//! command, and the numbers are the real ones of the test's volume.
+//! command, and the figures of a full volume are a stand-in's (`common::FullDisk`).
 #![allow(clippy::unwrap_used)]
 
 #[allow(unused_imports)]
@@ -129,11 +129,7 @@ fn plant_other_files(home: &Path, tmp: &Path) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     }
-    std::fs::write(
-        tmp.join("runtime-state.txt"),
-        "the container runtime's file\n",
-    )
-    .unwrap();
+    std::fs::write(tmp.join("runtime-state.txt"), "a file the session left\n").unwrap();
 }
 
 fn first_output(report: Option<&TestReport>) -> String {
@@ -167,10 +163,11 @@ async fn i1346_the_engines_npm_cache_is_gone_before_the_first_command_and_its_ot
             "{name} of the engine's home changed"
         );
     }
-    assert_eq!(
-        std::fs::read_to_string(tmp.join("runtime-state.txt")).unwrap(),
-        "the container runtime's file\n",
-        "nothing of the engine's temp folder is removed"
+    // The finished session's temp folder is emptied too (the maintainers' ruling on issue 1346; `i1346r_report_frees_the_session.rs`): the
+    // container runtime keeps its files in folders of its own.
+    assert!(
+        tmp.is_dir() && !tmp.join("runtime-state.txt").exists(),
+        "the finished session's temp folder was not emptied"
     );
 }
 
@@ -417,15 +414,21 @@ async fn i1346_a_command_that_runs_out_of_disk_names_the_room_of_the_reports_vol
     std::fs::create_dir_all(agent.join("tmp")).unwrap();
     let mut env = env(&work);
     env.engine_home = Some(agent.join("home"));
-    let done = steps_of(&env, &root).await;
+    let done = common::on_a_full_disk(steps_of(&env, &root)).await;
     assert_eq!(done.len(), 2, "{done:?}");
     let step = &done[0];
     assert!(step.is_not_run(), "{step:?}");
     assert_eq!(step.exit_code, Some(1));
     assert_eq!(
         step.not_run_reason(),
-        Some("ran out of disk: npm error nospc write failed: No space left on device"),
-        "the reason keeps its words"
+        Some(
+            format!(
+                "{}npm error nospc write failed: No space left on device",
+                common::FULL_DISK
+            )
+            .as_str()
+        ),
+        "the reason holds the figures and the tool's words"
     );
     let disk = step.output_tail.lines().nth(1).unwrap_or_default();
     assert!(
@@ -435,8 +438,7 @@ async fn i1346_a_command_that_runs_out_of_disk_names_the_room_of_the_reports_vol
     );
     let free = number(disk, "DISK: ", " MiB free of ");
     let size = number(disk, " MiB free of ", " MiB");
-    assert_eq!(size, size_mib(&work), "{disk}");
-    assert!(free <= size, "{disk}");
+    assert_eq!((free, size), (0, 8000), "{disk}");
     for folder in [
         "the checkout ",
         "the commands' home ",
@@ -460,6 +462,17 @@ async fn i1346_a_command_that_runs_out_of_disk_names_the_room_of_the_reports_vol
         done[1].not_run_reason(),
         Some("skipped: the session ran out of disk in an earlier command")
     );
+}
+
+/// The machine's own figures are the ones `statvfs` gives for the volume of the folder.
+#[test]
+fn i1346_the_machines_figures_are_those_of_statvfs() {
+    use agentd::direct::report::volumes::{Statvfs, VolumeProbe};
+    let dir = common::scratch("i1346-statvfs");
+    let read = Statvfs.read(&dir).unwrap();
+    assert_eq!(read.size >> 20, size_mib(&dir));
+    assert!(read.free <= read.size && read.free_inodes <= read.inodes);
+    assert_eq!(Statvfs.read(&dir.join("missing")), None);
 }
 
 /// Guard (green at the base too): a report whose commands all pass reads word for word as before.

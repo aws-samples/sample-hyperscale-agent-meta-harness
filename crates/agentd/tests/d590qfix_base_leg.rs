@@ -146,3 +146,28 @@ async fn d590qfix_a_command_that_exited_0_lists_no_failing_names() {
     assert!(named(&text).is_empty(), "{text}");
     assert!(text.contains("0 failing tests named, 0 unknown"), "{text}");
 }
+
+/// Issue 1514: a value the leg knows (the password of the session's broker) stays hidden in the name of a failing test, whatever its form.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1514_p7_a_known_value_in_the_name_of_a_failing_test_stays_hidden() {
+    let r = repo_with(
+        "i1514-known",
+        &[
+            (".ham/test-command", "sh check.sh\n"),
+            (
+                "check.sh",
+                "echo \"FAILED tests/test_a.py::test_login[$BROKER_PASSWORD] - boom\"\necho '1 failed in 0.01s'\nexit 1\n",
+            ),
+        ],
+    );
+    let value: String = ('a'..='z').cycle().skip(5).take(30).collect();
+    let mut input = r.input(Duration::from_secs(60));
+    input
+        .engine_env
+        .insert("BROKER_PASSWORD".into(), value.clone());
+    let log = agentd::logging::MemoryLog::new();
+    let _started = agentd::direct::report::base::BaseLeg::start(input, WAIT, log).await;
+    let text = wait_ended(&r.md(), WAIT).await;
+    assert!(text.contains("tests/test_a.py::test_login["), "{text}");
+    assert!(!text.contains(&value[..8]), "{text}");
+}

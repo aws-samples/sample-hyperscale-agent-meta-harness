@@ -421,7 +421,7 @@ async fn upload_listing(env: &HookEnv, placer: Arc<Placer>) {
         Err(e) => {
             env.log.line(&format!(
                 "direct research listing not uploaded: no credentials ({})",
-                crate::direct::classify::scrub_detail(&e.to_string())
+                crate::direct::classify::upload_detail(&e.to_string())
             ));
             return;
         }
@@ -447,7 +447,7 @@ async fn upload_listing(env: &HookEnv, placer: Arc<Placer>) {
     }
     env.log.line(&format!(
         "direct research listing not uploaded: {}",
-        crate::direct::classify::scrub_detail(&last)
+        crate::direct::classify::upload_detail(&last)
     ));
 }
 

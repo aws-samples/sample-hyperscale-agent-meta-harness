@@ -725,11 +725,8 @@ async fn i1493_with_no_interrupt_allowed_the_message_goes_out_at_the_turn_end_to
     assert_eq!(w.store.state("m1"), Some(State::Delivered { turn: 2 }));
     assert_eq!(notices(&w.d, "m1"), 1, "told once: {:#?}", w.d.log.lines());
     assert!(
-        w.d.log
-            .lines()
-            .iter()
-            .any(|l| l
-                .contains("message m1 cannot interrupt (the 0 interrupts of the run are spent)")),
+        w.d.log.lines().iter().any(|l| l
+            .contains("message m1 cannot interrupt (the 0 interrupts of the session are spent)")),
         "the job looked and said why: {:#?}",
         w.d.log.lines()
     );

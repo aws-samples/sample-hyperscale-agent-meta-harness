@@ -232,7 +232,7 @@ async fn d1346fix_a_detected_cargo_test_of_a_workspace_that_runs_out_of_disk_kee
         "AGENTD_REPORT_GUESS_WORKSPACE" => Some("on".to_string()),
         _ => None,
     });
-    let (done, _, _) = run_planned(
+    let (done, _, _) = common::on_a_full_disk(run_planned(
         &env,
         &steps,
         &notes,
@@ -242,7 +242,7 @@ async fn d1346fix_a_detected_cargo_test_of_a_workspace_that_runs_out_of_disk_kee
         &progress,
         &[],
         &[],
-    )
+    ))
     .await;
     let step = done
         .iter()
@@ -250,7 +250,7 @@ async fn d1346fix_a_detected_cargo_test_of_a_workspace_that_runs_out_of_disk_kee
         .unwrap_or_else(|| panic!("no cargo test step: {done:?}"));
     assert!(
         step.not_run_reason()
-            .is_some_and(|r| r.starts_with("ran out of disk: ")),
+            .is_some_and(|r| r.starts_with(common::FULL_DISK)),
         "{}",
         step.output_tail
     );
@@ -278,9 +278,9 @@ async fn d1346fix_a_whole_report_keeps_the_disk_line_behind_the_services_without
         ..Opts::default()
     })
     .await;
-    let hooks = Hooks::new(vec![
-        Arc::new(ReportHook::new(small_tail())) as Arc<dyn DirectHook>
-    ]);
+    let hooks = Hooks::new(vec![Arc::new(
+        ReportHook::new(small_tail()).with_volumes(Arc::new(common::FullDisk)),
+    ) as Arc<dyn DirectHook>]);
     let deps = Deps {
         hooks: Some(hooks),
         ..Deps::default()
@@ -295,7 +295,13 @@ async fn d1346fix_a_whole_report_keeps_the_disk_line_behind_the_services_without
     let first = &r.steps[0];
     assert_eq!(
         first.not_run_reason(),
-        Some("ran out of disk: npm error nospc write failed: No space left on device"),
+        Some(
+            format!(
+                "{}npm error nospc write failed: No space left on device",
+                common::FULL_DISK
+            )
+            .as_str()
+        ),
         "{}",
         first.output_tail
     );

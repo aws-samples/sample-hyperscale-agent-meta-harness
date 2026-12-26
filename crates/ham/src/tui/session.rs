@@ -11,8 +11,8 @@
 use ham_core::config::MouseMode;
 use std::cell::Cell;
 use std::io::{self, Write};
-use std::sync::Once;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 
 /// The terminal modes of a TUI session. `raw` is the tty's line discipline; `keyboard` is flag 1 of the keyboard enhancement flags;
 /// the others are DEC private modes written as escape
@@ -222,6 +222,65 @@ pub fn write_restore<W: Write>(w: &mut W, m: &Modes) -> io::Result<()> {
 /// The modes that are on now, as bits; the first restore takes them (swaps in 0), so the others find nothing to do.
 static ACTIVE: AtomicU8 = AtomicU8::new(0);
 
+/// The session has ended and the terminal is the shell's again; a new session clears it.
+static OVER: AtomicBool = AtomicBool::new(false);
+
+/// Whether the session has ended: a piece that still waits for its turn is not written then (`turn.rs`). False before the first session.
+pub(super) fn is_over() -> bool {
+    OVER.load(Ordering::SeqCst)
+}
+
+/// The most panic messages of other threads that are kept for the end of the session; the rest are counted.
+const PANICS_KEPT: usize = 20;
+
+/// What panicked on other threads while the app had the terminal, or lent it to a child.
+#[derive(Default)]
+struct Panics {
+    texts: Vec<String>,
+    more: usize,
+}
+
+/// `Some` from the start of a session until the terminal is given back (issue 1509): such a message on standard error would land inside a
+/// frame, or on the screen of a child, so it waits here.
+static PANICS: Mutex<Option<Panics>> = Mutex::new(None);
+
+fn panics() -> MutexGuard<'static, Option<Panics>> {
+    PANICS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps the message of a panic for the end of the session. False when no session runs: the caller prints it.
+fn keep_panic(info: &std::panic::PanicHookInfo<'_>) -> bool {
+    let mut held = panics();
+    let Some(held) = held.as_mut() else {
+        return false;
+    };
+    if held.texts.len() == PANICS_KEPT {
+        held.more += 1;
+        return true;
+    }
+    let thread = std::thread::current();
+    let mut text = format!("thread '{}' {info}", thread.name().unwrap_or("<unnamed>"));
+    // Filled only when RUST_BACKTRACE asks for it, as in the message of the standard hook.
+    let trace = std::backtrace::Backtrace::capture();
+    if trace.status() == std::backtrace::BacktraceStatus::Captured {
+        text.push_str(&format!("\nstack backtrace:\n{trace}"));
+    }
+    held.texts.push(text);
+    true
+}
+
+/// Prints what panicked on other threads during the session, once the terminal is back.
+fn print_panics() {
+    let Some(held) = panics().take() else { return };
+    let mut err = io::stderr().lock();
+    for text in held.texts {
+        let _ = writeln!(err, "\n{text}");
+    }
+    if held.more > 0 {
+        let _ = writeln!(err, "\nand {} more panics", held.more);
+    }
+}
+
 thread_local! {
     /// True on the thread that entered the session. A panic on another thread (a spawned effect) does not end the TUI, so it must not
     /// take the terminal out of the modes the still-running loop draws into.
@@ -229,30 +288,56 @@ thread_local! {
 }
 
 /// Turns the mouse reports on or off for the running session (`/mouse on|off`). The modes that are on follow, so the restore on a normal exit,
-/// Ctrl-C, a signal or a panic writes the right sequences. Without an active session nothing is written.
-pub(crate) fn set_mouse(on: bool) -> io::Result<()> {
+/// Ctrl-C, a signal or a panic writes the right sequences. Without an active session nothing is written. `out` is the terminal in the turn of
+/// this piece (`turn::write`), so a child that has the terminal has given it back.
+pub(super) fn set_mouse(mut out: &mut dyn Write, on: bool) -> io::Result<()> {
     if ACTIVE.load(Ordering::SeqCst) == 0 {
         return Ok(());
     }
     if on {
         ACTIVE.fetch_or(MOUSE, Ordering::SeqCst);
-    } else {
+    }
+    write_mouse(&mut out, on)
+}
+
+/// The terminal took the whole piece of [`set_mouse`], in the same turn. The reports count as on until then: a `/mouse off` that was given up
+/// leaves them to the restore.
+pub(super) fn mouse_is(on: bool) {
+    if !on {
         ACTIVE.fetch_and(!MOUSE, Ordering::SeqCst);
     }
-    let mut out = io::stdout().lock();
-    write_mouse(&mut out, on).and_then(|()| out.flush())
 }
 
 /// Takes the terminal out of every mode that is on. Safe to call from the panic hook, a signal path and `Drop`: only the first call
-/// finds modes to undo.
+/// finds modes to undo. The messages of panics on other threads come after it.
 fn restore_now() -> io::Result<()> {
+    let free = end();
+    let restored = restore_modes(free);
+    print_panics();
+    restored
+}
+
+/// The session ends: no piece begins any more, and the one that is being written is finished or given up after a bound (`turn.rs`). Whether the
+/// lock of standard output is free now.
+pub(super) fn end() -> bool {
+    OVER.store(true, Ordering::SeqCst);
+    super::turn::end()
+}
+
+fn restore_modes(free: bool) -> io::Result<()> {
     let bits = ACTIVE.swap(0, Ordering::SeqCst);
     if bits == 0 {
         return Ok(());
     }
     let modes = Modes::from_bits(bits);
-    let mut out = io::stdout().lock();
-    let written = write_restore(&mut out, &modes).and_then(|()| out.flush());
+    let mut bytes = Vec::new();
+    let written = write_restore(&mut bytes, &modes).and_then(|()| {
+        if free {
+            super::turn::put_last(&bytes)
+        } else {
+            Err(io::ErrorKind::TimedOut.into())
+        }
+    });
     if modes.raw {
         // Raw mode is undone even when the write failed (the terminal may be gone).
         let _ = crossterm::terminal::disable_raw_mode();
@@ -263,18 +348,21 @@ fn restore_now() -> io::Result<()> {
 /// Takes the terminal out of the TUI modes for a child that needs it (an editor): what was on is turned off as [`restore_now`] does, and
 /// returned so that [`resume`] can turn it on again. `None` when no session is active.
 pub(crate) fn suspend() -> io::Result<Option<Modes>> {
-    let bits = ACTIVE.swap(0, Ordering::SeqCst);
+    let bits = ACTIVE.load(Ordering::SeqCst);
     if bits == 0 {
         return Ok(None);
     }
     let modes = Modes::from_bits(bits);
-    let mut out = io::stdout().lock();
-    let written = write_restore(&mut out, &modes).and_then(|()| out.flush());
+    let (mut off, mut on) = (Vec::new(), Vec::new());
+    write_restore(&mut off, &modes)?;
+    write_start(&mut on, &modes)?;
+    // A terminal that does not take them keeps its modes, and the app keeps the terminal: the child is not started.
+    super::turn::put_away(&off, &on)?;
+    ACTIVE.store(0, Ordering::SeqCst);
     if modes.raw {
-        // Raw mode is undone even when the write failed (the terminal may be gone).
         let _ = crossterm::terminal::disable_raw_mode();
     }
-    written.map(|()| Some(modes))
+    Ok(Some(modes))
 }
 
 /// Turns the modes back on after a child (the modes [`suspend`] returned), as [`TerminalSession::enter`] does.
@@ -283,10 +371,10 @@ pub(crate) fn resume(modes: Modes) -> io::Result<()> {
         crossterm::terminal::enable_raw_mode()?;
     }
     ACTIVE.store(modes.bits(), Ordering::SeqCst);
-    let mut out = io::stdout().lock();
-    if let Err(e) = write_start(&mut out, &modes).and_then(|()| out.flush()) {
-        drop(out);
-        let _ = restore_now();
+    let mut bytes = Vec::new();
+    if let Err(e) = write_start(&mut bytes, &modes).and_then(|()| super::turn::put_back(&bytes)) {
+        // The app goes on without the modes: the session is not over. No piece is being written in the loop's turn.
+        let _ = restore_modes(true);
         return Err(e);
     }
     Ok(())
@@ -300,6 +388,9 @@ fn install_panic_hook() {
             // The terminal comes back first, so the message prints on the normal screen and stays readable.
             if ON_TUI_THREAD.with(Cell::get) {
                 let _ = restore_now();
+            } else if keep_panic(info) {
+                // The app goes on drawing: the message is printed when the terminal is back.
+                return;
             }
             previous(info);
         }));
@@ -325,6 +416,9 @@ impl TerminalSession {
             modes.keyboard,
             crossterm::terminal::supports_keyboard_enhancement,
         ));
+        super::turn::begin();
+        OVER.store(false, Ordering::SeqCst);
+        *panics() = Some(Panics::default());
         // Recorded before the write: a write that fails half way is undone by the same restore.
         ACTIVE.store(modes.bits(), Ordering::SeqCst);
         let mut out = io::stdout().lock();

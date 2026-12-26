@@ -145,3 +145,30 @@ fn d1402fixfix_the_run_screen_tells_one_pause_line_per_pause() {
         )
     );
 }
+
+/// Issue 1375: the start that was to follow the pause never came, because the run ends: neither the note nor the card names it, and the
+/// start that did not run is not told as a lost session.
+#[test]
+fn i1375_a_pause_that_no_start_followed_is_told_as_the_end() {
+    let mut s = RunState::new(RUN);
+    let at = "2026-12-16T14:00:30Z";
+    s.apply(waiting(1, at, paused(1, at, 30, VCPU)));
+    let mut delivers = waiting(2, at, json!({"status": "active", "phase": "delivering"}));
+    delivers.event_type = EventType::GoalStatus;
+    s.apply(delivers);
+    let v = s.view_at(parse_utc_unix(at));
+    let head = "The start of session 1 did not run (no EC2 capacity or vCPU limit).";
+    let note = v.lost_note(parse_utc_unix(at)).unwrap();
+    let card = v.lost_as_it_went(&v.lost[0]).card_row();
+    assert!(note.starts_with(head), "{note}");
+    assert!(
+        card.contains("its start did not run (no EC2 capacity or vCPU limit)"),
+        "{card}"
+    );
+    for said in [note, card] {
+        assert!(
+            !said.contains("session 2") && !said.contains("was lost"),
+            "{said}"
+        );
+    }
+}

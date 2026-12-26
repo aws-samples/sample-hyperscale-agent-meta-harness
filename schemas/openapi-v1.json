@@ -88,6 +88,33 @@
         ],
         "type": "string"
       },
+      "AnsweredInputBrief": {
+        "description": "The one-line form of an answered question in the run list (protocol 1.93.0, issue 1375). Never the answer's text.",
+        "properties": {
+          "acceptedAt": {
+            "description": "When the service accepted it (RFC 3339 UTC).",
+            "type": "string"
+          },
+          "action": {
+            "description": "Which kind of answer it is: `continue_with_prompt`, `new_session_with_prompt`, `try_model` or `finish`.",
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "state": {
+            "description": "`waiting` until a session takes it, `taken` once one did, or `answered` for a question of a worker that does not report the taking.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId",
+          "action",
+          "acceptedAt",
+          "state"
+        ],
+        "type": "object"
+      },
       "ApiError": {
         "description": "Error body for every non-2xx response.",
         "properties": {
@@ -1307,7 +1334,7 @@
         "type": "object"
       },
       "InputAccepted": {
-        "description": "The reply to [`InputAnswer`]: 202 `queued` or `re-queued`, 200 `already-queued`. Queued means the answer is in the run's control queue,\nnot that Cline has taken it: the `input-received` event says so.",
+        "description": "The reply to [`InputAnswer`]: 202 `queued` or `re-queued`, 200 `already-queued`. Queued means the answer is in the run's control queue,\nnot that a session has taken it: the worker's event with `answerTaken` says so, and `input-received` what the session does with it. An answer\nthe service knows no session can take is refused with 409 `run-finished` or `no-live-session`, and one to a question that is closed with 410\n`request-expired` (issue 1375).",
         "properties": {
           "requestId": {
             "type": "string"
@@ -2876,7 +2903,7 @@
             ]
           },
           "interrupts": {
-            "description": "Immediate (`now`) messages one run may make (0 to 1,000; the stage default is 5).",
+            "description": "Immediate (`now`) messages each session of a run may make (0 to 1,000; the stage default is 5). A session that follows another\ncounts from 0.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -3000,6 +3027,17 @@
               "string",
               "null"
             ]
+          },
+          "answeredInput": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnsweredInputBrief"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protocol 1.93.0 (issue 1375): set on an `active` direct run whose last question has an answer and is not closed: where that answer is.\nSuch a run carries no `needsInput`. control-api fills it from the read that fills `needsInput`; absent from a service that predates it."
           },
           "baseRef": {
             "description": "Protocol 1.75.0 (issue 1114): the branch the run started from, as its start request named it (`baseRef`) and the Run item stores it. Absent\nfor a run whose request named none (it started from the repository's default branch, or from the head an earlier run delivered) and from a\nservice that predates the member, so the summary of such a run is the one every earlier client read. `RunDetail` carries it in its `summary`.",
@@ -3854,7 +3892,7 @@
                 "type": "null"
               }
             ],
-            "description": "per-run values for limits of the worker that were stage settings only: the interrupts, questions and fresh\nsessions a run may have and the research material budgets. Absent (the default, and what every client without a setting sends) keeps the\nstage's values and is left out of the stored request. [`crate::direct::check_limits`] is the one check; control-api answers 400\n`invalid-limits` outside the ranges and agentd checks again."
+            "description": "per-run values for limits of the worker that were stage settings only: the interrupts each session may\nmake, the questions and fresh sessions a run may have and the research material budgets. Absent (the default, and what every client\nwithout a setting sends) keeps the stage's values and is left out of the stored request. [`crate::direct::check_limits`] is the one check; control-api answers 400\n`invalid-limits` outside the ranges and agentd checks again."
           },
           "maxRunS": {
             "description": "The most seconds the run may use in all, across the sessions it renews itself into. Absent (the default, and what every client\nwithout the setting sends) means [`crate::direct::DEFAULT_MAX_RUN_S`] and is left out of the stored request. [`crate::direct::max_run_s_ok`]\nis the one check: [`crate::direct::MIN_MAX_RUN_S`] to [`crate::direct::MAX_MAX_RUN_S`]; control-api answers 400 outside it.",
@@ -3956,7 +3994,7 @@
             ]
           },
           "requiredBaseSha": {
-            "description": "Protocol 1.89.0 (issue 1365): the commit the tip of `baseRef` must be when the run starts, from `ham ... --base <branch>@<commit>`:\n40 lowercase hex characters ([`crate::direct::required_base_sha_ok`]). control-api answers 400 `invalid-base` for another form and\nfor the member without `baseRef`, beside a target other than an existing repository, beside `continueFrom` or beside `schedule`, and\nstores it on the Run item. The repo-gateway compares the tip it fetched with it before it writes the run's base bundle and refuses a\ntip that differs, so the run is blocked before any session starts and the engine makes no model call (the utility model may already\nhave named the run); the stage runs when the run starts, so a held run is checked then. Absent (the default, and what every older client sends) starts from the tip as it is and is left out of the stored request, so a\nrequest without it is byte for byte a request of 1.88.0. A stage that predates the member refuses a request that holds it.",
+            "description": "Protocol 1.89.0 (issue 1365): the commit the tip of `baseRef` must be when the run starts, from `ham ... --base <branch>@<commit>`:\n40 lowercase hex characters ([`crate::direct::required_base_sha_ok`]). control-api answers 400 `invalid-base` for another form and\nfor the member without `baseRef`, beside a target other than an existing repository, beside `continueFrom` or beside `schedule`, except in\na review of a later commit, which sends both (issue 1503: the `s3-only` target, `baseRef` `harness/<runId>` of the run it reviews), and\nstores it on the Run item. The repo-gateway compares the tip it fetched with it before it writes the run's base bundle and refuses a\ntip that differs, so the run is blocked before any session starts and the engine makes no model call (the utility model may already\nhave named the run); the stage runs when the run starts, so a held run is checked then. Absent (the default, and what every older client sends) starts from the tip as it is and is left out of the stored request, so a\nrequest without it is byte for byte a request of 1.88.0. A stage that predates the member refuses a request that holds it.",
             "type": [
               "string",
               "null"
@@ -4526,7 +4564,7 @@
   },
   "info": {
     "title": "Hyperscale Agent Meta Harness public API",
-    "version": "1.92.0"
+    "version": "1.93.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",

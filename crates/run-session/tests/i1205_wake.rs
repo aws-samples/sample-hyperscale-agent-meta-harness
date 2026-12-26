@@ -365,3 +365,19 @@ async fn i1205_a_cancel_recorded_on_the_run_after_finalize_read_it_blocks_its_wa
     let want = format!("did not start: run {RUN} was cancelled before it delivered");
     assert_eq!(payload_of(&mem, W, "goal.blocked")["reason"], want);
 }
+
+/// Issue 1510: `finalize` moved run A to its end and failed at every try before it woke anybody. `mark-blocked` finishes that end, so the
+/// waiter starts at once and not at its hold's next look.
+#[tokio::test]
+async fn i1510_mark_blocked_of_a_delivered_run_starts_its_waiter() {
+    let mem = Mem::default();
+    let plan = a_planned(&mem, DirectOutcome::ReportedDone).await;
+    waiter(&mem);
+    mem.set_run_status_raw(GoalStatus::Complete);
+    assert!(mem.run_starts().is_empty());
+    let state = json!({"plan": {"result": plan}, "failure": {"Error": "RunSessionUnavailable", "Cause": "throttled"}});
+    let ask = json!({"op": "mark-blocked", "runId": RUN, "state": state});
+    call(&mem, ask).await.unwrap();
+    let started: Vec<String> = mem.run_starts().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(started, [W]);
+}

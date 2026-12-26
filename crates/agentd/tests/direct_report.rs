@@ -831,7 +831,12 @@ async fn a_step_that_runs_out_of_disk_is_named_with_its_line_and_the_steps_after
         ..Opts::default()
     })
     .await;
-    run_with(&d, settings()).await;
+    let hook = ReportHook::new(settings()).with_volumes(Arc::new(common::FullDisk));
+    let deps = Deps {
+        hooks: Some(Hooks::new(vec![Arc::new(hook) as Arc<dyn DirectHook>])),
+        ..Deps::default()
+    };
+    agentd::direct::run_with(&d.app, d.req.clone(), &deps).await;
     let r = report_of(&d).expect("a report was uploaded");
     assert_eq!(r.status, TestReportStatus::Ran);
     assert_eq!(r.steps.len(), 2, "{r:?}");
@@ -840,7 +845,13 @@ async fn a_step_that_runs_out_of_disk_is_named_with_its_line_and_the_steps_after
     assert_eq!(first.exit_code, Some(101), "the attempt's code stays");
     assert_eq!(
         first.not_run_reason(),
-        Some("ran out of disk: couldn't create a temp dir: No space left on device (os error 28)")
+        Some(
+            format!(
+                "{}couldn't create a temp dir: No space left on device (os error 28)",
+                common::FULL_DISK
+            )
+            .as_str()
+        )
     );
     let second = &r.steps[1];
     assert!(second.is_not_run(), "{second:?}");
@@ -857,9 +868,9 @@ async fn a_step_that_runs_out_of_disk_is_named_with_its_line_and_the_steps_after
     let sentence = summary.sentence();
     assert!(sentence.starts_with("NOT RUN: `echo "), "{sentence}");
     assert!(
-        sentence.ends_with(
-            "(ran out of disk: couldn't create a temp dir: No space left on device (os error 28)), and 1 more."
-        ),
+        // The sentence cuts a reason at 120 characters: the figures of the volume stand in front of the tool's words.
+        sentence.contains(&format!("({}couldn't", common::FULL_DISK))
+            && sentence.ends_with("), and 1 more."),
         "{sentence}"
     );
     assert!(!sentence.contains("exited"), "{sentence}");

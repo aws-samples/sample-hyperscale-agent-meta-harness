@@ -282,7 +282,8 @@ where
             findings: shown,
             left_out,
             engine_s: timing.engine_s,
-            report_session_ok: report_session_fits(total, elapsed_s, timing.engine_s, cap),
+            report_session_ok: n + 1 < MAX_SLICES
+                && report_session_fits(total, elapsed_s, timing.engine_s, cap),
             decided_at_ms: now,
         },
     )

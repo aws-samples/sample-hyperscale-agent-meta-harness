@@ -139,6 +139,14 @@ fn i1503_the_preview_and_the_help_name_the_commit() {
         "{help}"
     );
     assert!(help.contains("--head <commit>  "), "{help}");
+    // The help wraps its lines.
+    let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains(
+            "which must be the newest commit of the run's branch harness/<runId> when the review starts"
+        ),
+        "{help}"
+    );
 }
 
 /// The report names what was reviewed, and what a later commit settled is no finding. A review of the delivered head asks for neither.

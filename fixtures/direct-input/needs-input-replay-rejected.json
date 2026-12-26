@@ -56,7 +56,8 @@
       "recommended": null,
       "canContinue": true,
       "waitS": 1800,
-      "expiresAt": "2026-10-15T14:33:52Z"
+      "expiresAt": "2026-10-15T14:33:52Z",
+      "reportsTaken": true
     }
   }
 }

@@ -1399,3 +1399,82 @@ fn i1151_a_later_prompt_on_a_blocked_model_with_no_move_left_stops() {
         "one route"
     );
 }
+
+// ---- issue 1512: what an answer of the model gives back ------------------------------------------------------------------------------------
+
+/// How many resumes the ladder gives from here on for transient failures at `t`.
+fn resumes_left(l: &mut Ladder, t: Instant) -> u32 {
+    let mut n = 0;
+    while matches!(
+        l.failed(RetryClass::Transient, &boom(), t),
+        Next::Retry { .. }
+    ) {
+        n += 1;
+    }
+    n
+}
+
+#[test]
+fn i1512_an_answer_gives_the_resumes_and_the_wait_schedule_back() {
+    let t = Instant::now();
+    let mut l = ladder(five());
+    // Two were spent by the session before.
+    l.count_resumes(2);
+    l.answered();
+    assert_eq!(resumes_left(&mut l, t), 3);
+    let first = l.next_wait();
+    assert!(l.next_wait() > first);
+    l.answered();
+    assert_eq!(l.next_wait(), first);
+}
+
+/// The return trial has no resume and comes once per pass. After an answer the preferred route has its resumes again, and a later fallback goes back
+/// to it once more after the dwell.
+#[test]
+fn i1512_an_answer_ends_a_return_trial() {
+    let t = Instant::now();
+    let back = Next::Switch {
+        to: 0,
+        kind: DirectSwitchKind::Return,
+    };
+    let mut l = ladder(five());
+    assert_eq!(resumes_left(&mut l, t), 3);
+    l.switched(1);
+    assert!(matches!(
+        l.failed(RetryClass::Transient, &boom(), at(t, 130)),
+        Next::Retry { .. }
+    ));
+    assert_eq!(l.failed(RetryClass::Transient, &boom(), at(t, 130)), back);
+    l.switched(0);
+    l.answered();
+    assert_eq!(resumes_left(&mut l, at(t, 140)), 3);
+    l.switched(2);
+    let _ = l.failed(RetryClass::Transient, &boom(), at(t, 300));
+    assert_eq!(l.failed(RetryClass::Transient, &boom(), at(t, 300)), back);
+}
+
+/// A route that worked is no fresh one: a refusal later is not its first submission's, so the route is not out for the session.
+#[test]
+fn i1512_a_route_that_answered_is_not_left_out_at_a_later_refusal() {
+    let t = Instant::now();
+    let mut l = ladder(five());
+    l.switched(1);
+    l.answered();
+    let _ = l.failed(RetryClass::Permanent, &boom(), t);
+    assert!(!l.excluded(1));
+}
+
+/// A message made the fallback the run's own model. It keeps the one resume of a fallback until it answers.
+#[test]
+fn i1512_an_answer_ends_the_count_of_a_fallback_that_became_the_runs_own_model() {
+    let t = Instant::now();
+    for (answers, resumes) in [(false, 1), (true, 3)] {
+        let mut before = ladder(routes(&[OPUS_US, SONNET_US]));
+        before.switched(1);
+        let mut l = ladder(routes(&[SONNET_US, OPUS_US])).going_on(before);
+        if answers {
+            l.answered();
+        }
+        assert_eq!(resumes_left(&mut l, t), resumes);
+    }
+}

@@ -608,6 +608,7 @@ impl App {
             return;
         }
         self.tags.ask = Some(Ask { tag, ids });
+        self.asked();
     }
 
     /// A key while the question waits: `y` sends; any other key withdraws it and is consumed. A key that is not calm is pasted
@@ -873,9 +874,43 @@ impl App {
             text.push_str(&format!("\nRemove: {}", confirm.words.remove.join(" ")));
         }
         text.push_str("\nEnter applies it \u{b7} Esc cancels");
-        self.panel = Some(Panel::info("Confirm", &text));
+        self.panel = Some(Panel::info("Confirm", &text).asking());
         self.tags.confirm = Some(confirm);
+        // One panel holds one question: a prepared follow-up is withdrawn.
+        self.send_withdraw();
+        self.asked();
         vec![]
+    }
+
+    /// Another question takes the panel: the preview of `/tag` is withdrawn.
+    pub(crate) fn tags_withdraw(&mut self) {
+        self.tags.confirm = None;
+    }
+
+    /// The question of a removal waits for its answer.
+    pub(crate) fn tags_asks(&self) -> bool {
+        self.tags.ask.is_some()
+    }
+
+    /// The preview of `/tag` waits for its second Enter, for the run on screen.
+    pub(crate) fn tags_confirms(&self) -> bool {
+        let run = self.focused_run();
+        self.tags
+            .confirm
+            .as_ref()
+            .is_some_and(|c| run == Some(c.run_id.as_str()))
+    }
+
+    /// The preview of `/tag` came on the screen at `now_ms`: its delay runs from here.
+    pub(crate) fn tags_appeared(&mut self, now_ms: u64) {
+        if let Some(confirm) = &mut self.tags.confirm {
+            confirm.shown_ms = now_ms;
+        }
+    }
+
+    /// A line under the table; behind the question while one is up.
+    pub(crate) fn tags_say(&mut self, text: &str) {
+        self.tags.note = Some(text.to_string());
     }
 
     /// The keys while a `/tag` preview waits (typing mode on the run screen): Enter after the delay sends it, Esc withdraws it, any other key
@@ -1019,12 +1054,16 @@ impl App {
     /// The line under the table: the question, a one-key answer, or the counts of the query with its mode, order and hiding.
     fn tags_note(&self, table: &Table) -> String {
         if let Some(ask) = &self.tags.ask {
-            return format!(
+            let mut text = format!(
                 "Remove {} from {} {}? y/n",
                 sanitize_line(&ask.tag),
                 ask.ids.len(),
                 plural(ask.ids.len(), "run", "runs")
             );
+            if let Some(note) = &self.tags.note {
+                text.push_str(&format!(" \u{b7} {}", sanitize_line(note)));
+            }
+            return text;
         }
         if let Some(note) = &self.tags.note {
             return sanitize_line(note);

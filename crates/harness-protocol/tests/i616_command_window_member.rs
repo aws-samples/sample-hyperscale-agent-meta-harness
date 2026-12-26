@@ -54,7 +54,7 @@ fn i616_the_one_check_takes_0_and_5_to_86400() {
 #[test]
 fn i616_the_image_row_of_1_90_0_reads_the_member_and_the_row_of_1_89_0_does_not() {
     let stored = serde_json::to_value(start(json!({"commandWindowS": 600})).unwrap()).unwrap();
-    assert_eq!(this_build().protocol, "1.92.0");
+    assert_eq!(this_build().protocol, "1.93.0");
     assert!(
         unread_request(&stored, this_build()).is_empty(),
         "the image of this build reads every member: {:?}",

@@ -21,7 +21,7 @@
 //! stored stays stored, and a comparison that fails never takes it back.
 
 use crate::direct::UPLOAD_RETRIES;
-use crate::direct::classify::scrub_detail;
+use crate::direct::classify::upload_detail;
 use crate::direct::disk::{DiskProbe, HostDisk, Limits, MEASURE_LIMIT, Reading};
 use crate::direct::marker;
 use crate::direct::snapshot::{GiveUp, Snapshotter};
@@ -340,7 +340,7 @@ async fn read(
         app.log.line(&format!(
             "direct recover session {}: {what}: {}",
             req.session,
-            scrub_detail(e)
+            upload_detail(e)
         ));
     };
 

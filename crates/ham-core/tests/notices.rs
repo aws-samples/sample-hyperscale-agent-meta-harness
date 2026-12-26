@@ -255,6 +255,29 @@ fn golden(name: &str) -> Envelope {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// Issue 1375: the two words on where an answer is are no notice, no block of the conversation and not the agent's last words: the state is told
+/// by the question. A client that predates them reads them with the code of this test and shows nothing.
+#[test]
+fn i1375_the_two_words_on_an_answer_are_no_notice_and_no_block() {
+    use ham_core::chat::{ChatInputs, ChatModel};
+    let asked = golden("needs-input-engine-stop.json");
+    let blocks = |events: &[Envelope]| {
+        let mut s = RunState::new(RUN);
+        for e in events {
+            s.apply(e.clone());
+        }
+        ChatModel::from_progress_feed(&s, &ChatInputs::default())
+            .blocks
+            .len()
+    };
+    let alone = blocks(std::slice::from_ref(&asked));
+    for name in ["answer-accepted.json", "answer-taken.json"] {
+        let e = golden(name);
+        assert!(notice_of(&e).is_none(), "{name}");
+        assert_eq!(blocks(&[asked.clone(), e]), alone, "{name}");
+    }
+}
+
 #[test]
 fn the_question_and_answer_events_get_their_own_words() {
     let n = only(&golden("needs-input-engine-stop.json"));

@@ -9,8 +9,9 @@
 use crate::BoxFuture;
 use crate::acp::{AcpClient, AcpError, Activity, HeldFor, WatchLimits, Watched, read_usage, watch};
 use crate::direct::classify::{
-    Classified, PromptDone, RawEnd, TreeFacts as MeasuredTree, classify, refine,
-    refine_engine_stop, scrub_detail, stopped_by_module, with_disk,
+    Classified, PromptDone, RawEnd, TreeFacts as MeasuredTree, classify, ended_in_failure, refine,
+    refine_engine_stop, scrub_detail, stopped_by_module, upload_detail, user_cancel_first,
+    with_cancel_followed, with_disk, with_waiting,
 };
 use crate::direct::collector::DirectCollector;
 use crate::direct::context::ContextDir;
@@ -272,6 +273,10 @@ pub struct DriverEnd {
     /// Issue 1397: the last stage stopped at a content filter with no model left to move to. The end sequence names `ham continue` with a
     /// model in the detail ([`crate::direct::classify::with_continue_hint`]).
     pub content_filter_stop: bool,
+    /// Issue 1512: the user's cancel came after a failure: the words of the failure ([`crate::direct::classify::with_cancel_followed`]).
+    pub cancel_followed: Option<String>,
+    /// Issue 1512: the time limit came between two tries: the words of the failure before it ([`crate::direct::classify::with_waiting`]).
+    pub waiting: Option<String>,
     /// What the review round did, or why it did not run; `None` for a run without the stage loop.
     pub review: Option<DirectReview>,
     /// The engine's last message of the turn before the review round, when the round ran and the run did not fall back to that turn (the
@@ -654,6 +659,7 @@ where
             plan.silence,
         );
         let rec = machine.as_ref().map(|m| m.w.rec.clone());
+        let begun = collector.prompts_begun();
         // A stage is the engine at work, for the log line of a read cancel alone.
         let holding = activity.holding(HeldFor::Engine);
         let watched = if first {
@@ -687,6 +693,8 @@ where
         // a person's wait is never part of it.
         max_silent_gap_s = max_silent_gap_s.max(activity.max_silent_gap_s());
         let cancel_sent = activity.cancel_sent();
+        // Issue 1512: whether the user's cancel was up when the stage ended, read before the driver writes and waits below.
+        let cancel_up_at_end = plan.cancel.as_ref().is_some_and(|c| *c.borrow());
         let message = collector.final_message();
         // Issue 1489: whether that message is text the engine wrote after its last tool call; only a review round's end reads it.
         let closing = collector.final_is_closing();
@@ -722,12 +730,32 @@ where
             )
             .await;
         }
+        // Issue 1512: a stage that ended by itself does not wait for another try; a hand-over says so below.
+        if !matches!(watched, Watched::TimedOut) {
+            inner.failover.stage.waiting = None;
+        }
         let mut raw = RawEnd {
             watched,
             cancel_sent,
             message,
             setup_error,
         };
+        // Issue 1512: the user's cancel was up when the prompt ended. The client recorded that with the engine's answer; an end that is a limit
+        // of the harness was read as it came. An `end_turn` is judged below, after the driver looked whether the engine works on by itself.
+        let cancel_first = match &raw.watched {
+            Watched::TimedOut
+            | Watched::Stalled { .. }
+            | Watched::Done(Err(AcpError::ToolStuck { .. })) => cancel_up_at_end,
+            // The stage sent no prompt whose end the client could record: the setup failed, a fresh session could not start, or the engine refused
+            // the model the person chose.
+            _ if collector.prompts_begun() == begun => cancel_up_at_end,
+            Watched::Done(_) => activity.cancel_came_first(),
+        };
+        if cancel_first
+            && !matches!(&raw.watched, Watched::Done(Ok(d)) if d.stop_reason == "end_turn")
+        {
+            user_cancel_first(&mut raw);
+        }
         // A module's prompt after its interrupt that the engine did not take (it was still unwinding the cancelled run): once more, after the
         // pipe is quiet. The answer of the second try is judged as any answer is.
         if let Some(sent) = resend.take()
@@ -998,16 +1026,53 @@ where
                 _ => {}
             }
         }
-        // Issue 1493: no module sent the prompt that a handed-over retry chain waits for, and a later stage starts a chain of its own. With
-        // the user's cancel up that is the user's stop, as in the ladder's wait: the run would have gone on.
-        if inner.failover.handed.take().is_some()
-            && matches!(raw.watched, Watched::Done(Err(_)))
-            && plan.cancel.as_ref().is_some_and(|c| *c.borrow())
-        {
-            write_cancel(client, inner.session_id.as_deref()).await;
-            activity.cancel_written();
-            raw.watched = Watched::Done(Err(AcpError::CancelWithNoPromptOpen));
-            raw.cancel_sent = true;
+        if cancel_first {
+            user_cancel_first(&mut raw);
+        }
+        // Issue 1493: no module sent the prompt that a handed-over retry chain waits for. With the user's cancel up that is the user's stop, as
+        // in the ladder's wait: the run would have gone on. Issue 1512: with the time limit reached it is the time limit's, as there, so
+        // the next session of the run follows. Else the chain waits for the next prompt of this session, whichever it is.
+        // The same holds with no failure before it: a module's interrupt ended the prompt, and the time ran out before the prompt it was made for.
+        let cut = activity.interrupted()
+            && match &raw.watched {
+                Watched::Done(Ok(d)) => d.stop_reason == "cancelled",
+                Watched::Done(Err(e)) => matches!(e, AcpError::CancelIgnored),
+                _ => false,
+            };
+        let handed = inner.failover.handed.as_ref();
+        if handed.is_some() || cut {
+            let failure = handed.and_then(|h| h.failure.clone());
+            let cancel_up = plan.cancel.as_ref().is_some_and(|c| *c.borrow());
+            if handed.is_some() && cancel_up && matches!(raw.watched, Watched::Done(Err(_))) {
+                inner.failover.stage.cancel_followed = failure;
+                write_cancel(client, inner.session_id.as_deref()).await;
+                activity.cancel_written();
+                raw.watched = Watched::Done(Err(AcpError::CancelWithNoPromptOpen));
+                raw.cancel_sent = true;
+            } else if !cancel_up && deadline <= Instant::now() {
+                inner.failover.stage.waiting = failure;
+                raw.watched = Watched::TimedOut;
+                raw.cancel_sent = false;
+                // The digest of this stop was written before the modules were asked, with the cancel as its end. A provider error it holds stays.
+                if cut {
+                    write_stop_digest(
+                        host.audit(),
+                        host.stderr_tail(),
+                        collector,
+                        &raw,
+                        files,
+                        stops,
+                        &inner,
+                        plan,
+                        started,
+                        machine
+                            .as_ref()
+                            .map_or("the engine", |m| m.w.engine_label.as_str()),
+                        None,
+                    )
+                    .await;
+                }
+            }
         }
         let finished = match machine.as_mut() {
             None => true,
@@ -1181,26 +1246,61 @@ where
                             }
                             CheckHeld::Done => {
                                 // The real seal: as at any seal, a message that is pending goes out and only a seal closes admission.
-                                let classified =
-                                    classify_stage(&raw, files, collector, &inner.failover.stage);
-                                match consult(
-                                    &hooks,
-                                    true,
-                                    false,
-                                    false,
-                                    &raw,
-                                    &classified,
-                                    files,
-                                    stops,
-                                    &inner,
-                                    collector,
-                                    activity,
-                                    plan,
-                                    deadline,
-                                )
-                                .await
-                                .0
-                                {
+                                // Issue 1515: a module that still holds a message it will send keeps the run open here too (`seal_hold`).
+                                let voted = loop {
+                                    let classified = classify_stage(
+                                        &raw,
+                                        files,
+                                        collector,
+                                        &inner.failover.stage,
+                                    );
+                                    let voted = consult(
+                                        &hooks,
+                                        true,
+                                        false,
+                                        false,
+                                        &raw,
+                                        &classified,
+                                        files,
+                                        stops,
+                                        &inner,
+                                        collector,
+                                        activity,
+                                        plan,
+                                        deadline,
+                                    )
+                                    .await
+                                    .0;
+                                    let open = !plan.cancel.as_ref().is_some_and(|c| *c.borrow())
+                                        && deadline > Instant::now();
+                                    let until = hooks
+                                        .seal_hold()
+                                        .filter(|_| open && matches!(voted, Some(TurnVote::Done)));
+                                    let Some(until) = until else {
+                                        break voted;
+                                    };
+                                    match hold(
+                                        client,
+                                        collector,
+                                        activity,
+                                        plan,
+                                        inner.session_id.as_deref(),
+                                        deadline,
+                                        until,
+                                        false,
+                                    )
+                                    .await
+                                    {
+                                        Hold::Again => {}
+                                        Hold::Ended(watched) => {
+                                            raw.watched = watched;
+                                            raw.cancel_sent = activity.cancel_sent();
+                                            raw.message = collector.final_message();
+                                            break None;
+                                        }
+                                    }
+                                };
+                                match voted {
                                     Some(TurnVote::Prompt(text)) => {
                                         collector.set_prompt_origin(hooks.prompt_origin());
                                         stage = Stage::Prompt(text);
@@ -1307,6 +1407,19 @@ where
     let disk_full = inner.failover.stage.disk_full.take();
     let off_list = inner.failover.stage.off_list.take();
     let content_filter_stop = std::mem::take(&mut inner.failover.stage.content_filter_stop);
+    // Issue 1512: a failure or an own stop of the engine ended the run, and the user's cancel came after it. A turn the engine ended itself
+    // says nothing of a later cancel, as before.
+    let cancel_followed = inner.failover.stage.cancel_followed.take().or_else(|| {
+        let last = inner.attempts.last().and_then(|a| a.detail.clone());
+        let stopped = !raw.cancel_sent
+            && matches!(&raw.watched, Watched::Done(Ok(d)) if d.stop_reason != "end_turn");
+        ((ended_in_failure(&raw) || stopped) && plan.cancel.as_ref().is_some_and(|c| *c.borrow()))
+            .then(|| last.unwrap_or_default())
+    });
+    let waiting = inner.failover.stage.waiting.take();
+    if waiting.is_some() {
+        crate::direct::retry::note_answer(&mut inner.attempts, inner.failover.answered_in);
+    }
     // A round that was not sent is recorded with the first rule that stopped it, read from how the run ended.
     let review_note = review_note.or_else(|| {
         review.as_ref().map(|rp| {
@@ -1375,6 +1488,8 @@ where
         disk_full,
         off_list,
         content_filter_stop,
+        cancel_followed,
+        waiting,
         review: review_note,
         message_before_review,
     }
@@ -1623,6 +1738,10 @@ where
         tokio::select! {
             r = client.pump_idle(collector) => {
                 if let Err(e) = r {
+                    // Issue 1512: the user's cancel was up when the pipe closed: the next look decides for the cancel.
+                    if plan.cancel.as_ref().is_some_and(|c| *c.borrow()) {
+                        continue;
+                    }
                     return Hold::Ended(Watched::Done(Err(e)));
                 }
             }
@@ -1986,6 +2105,11 @@ where
     }
     // The modules and the recorder see the text as it was asked; the wire gets it through the engine's guard (none for most engines).
     let wire = client.wire_text(text).into_owned();
+    // Issue 1511: the memory guard's sentences, behind the text the modules were told.
+    let wire = match collector.take_next_note() {
+        Some(n) => format!("{wire}\n\n{n}"),
+        None => wire,
+    };
     // Issue 590: the harness notes of the first prompt (`DirectHook::first_prompt_note`) go behind it on the wire, until a prompt that carried
     // them is answered; the modules saw the prompt as asked.
     let first_notes = hooks.first_prompt_notes();
@@ -2426,7 +2550,11 @@ fn classify_stage(
         None => c,
     };
     let c = crate::direct::classify::with_off_list(c, stage.off_list.as_deref());
-    with_disk(c, stage.disk_full.as_ref())
+    let c = with_disk(c, stage.disk_full.as_ref());
+    with_waiting(
+        with_cancel_followed(c, stage.cancel_followed.as_deref()),
+        stage.waiting.as_deref(),
+    )
 }
 
 /// True while the engine's output can still be read.
@@ -2757,7 +2885,7 @@ impl Machine {
         {
             self.log(&format!(
                 "direct turn digest audit copy not uploaded: {}",
-                scrub_detail(&e)
+                upload_detail(&e)
             ));
         }
         let why = StopWhy::of_for(
@@ -2805,7 +2933,7 @@ impl Machine {
         collector: &mut DirectCollector,
         activity: &Arc<Activity>,
         plan: &PromptPlan,
-        inner: &Inner,
+        inner: &mut Inner,
         raw: &mut RawEnd,
         classified: &Classified,
         facts: &AssessFacts,
@@ -2974,7 +3102,14 @@ impl Machine {
                 close("cancelled");
                 record.outcome = "cancelled".into();
                 self.interventions.push(record);
-                // The user's stop: the run ends as the user's cancel, whatever stop was held.
+                // The user's stop: the run ends as the user's cancel, whatever stop was held. Issue 1512: a failure that was held is named.
+                if ended_in_failure(raw) {
+                    inner
+                        .failover
+                        .stage
+                        .cancel_followed
+                        .clone_from(&classified.detail);
+                }
                 activity.cancel_written();
                 *raw = RawEnd {
                     watched: Watched::Done(Ok(PromptDone {
@@ -3397,7 +3532,7 @@ where
             trigger: None,
         }));
     // Issue 1257: the first prompt of the machine carries what a module adds to it: the message module answers in turn 1 with a message the
-    // user sent before the run started, of either mode (issue 1493). With no module, or none that answers, it is the plan's prompt, byte for
+    // user sent before the run started, of either mode (issue 1493), and in a later session with those that wait (issue 1507). With no module, or none that answers, it is the plan's prompt, byte for
     // byte. The user's cancel stops every claim.
     let hooks = collector.hooks().clone();
     let first: std::borrow::Cow<'_, str> =
@@ -3459,8 +3594,7 @@ where
     }
     inner.stage_kind = first_kind;
     // After the memory guard ended a command, the next prompt the harness writes says so in one sentence.
-    let noted = crate::direct::memory_words::with_note(activity, text);
-    let text: &str = &noted;
+    collector.note_next_prompt(crate::direct::memory_words::next_note(activity));
     // Issue 1281: a model the user asked for with a message takes the session before this prompt, the next turn.
     apply_requested_model(client, collector, plan, inner, session_id).await;
     let preferred = (inner.failover.preferred.is_some()).then(|| stage_plan(plan, inner, true));
@@ -3501,10 +3635,10 @@ where
         }
         inner.nudges += 1;
         disk_boundary(&plan.retry, collector, &mut inner.failover).await;
-        let nudge_text = crate::direct::memory_words::with_note(activity, &nudge.text);
+        collector.note_next_prompt(crate::direct::memory_words::next_note(activity));
         let (next, reported) = crate::direct::retry::read_answer(
             &plan.engine,
-            send_prompt(client, collector, session_id, &nudge_text).await,
+            send_prompt(client, collector, session_id, &nudge.text).await,
         )
         .map_err(fail)?;
         inner.usage.after_prompt(reported, collector.usage());

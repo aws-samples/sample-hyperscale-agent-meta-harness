@@ -614,3 +614,19 @@ fn the_analyzers_question_is_a_card_line_when_the_event_carries_one() {
             .any(|l| l == "Should Cline keep polling the build or start the tests?")
     );
 }
+
+/// Issue 1375: the words of an answer the session did not use, for a worker that reports the taking and for one that does not.
+#[test]
+fn i1375_an_answer_the_session_did_not_use_says_why() {
+    use ham_core::input::answer_phrase;
+    use harness_protocol::direct_input::AnswerState;
+    let words = |s| answer_phrase("continue_with_prompt", s, Some("bad-action"));
+    assert_eq!(
+        words(AnswerState::Taken),
+        "answered with a message; the session took it and did not use it: it cannot do that now"
+    );
+    assert_eq!(
+        words(AnswerState::Answered),
+        "answered with a message; the session did not use it: it cannot do that now"
+    );
+}

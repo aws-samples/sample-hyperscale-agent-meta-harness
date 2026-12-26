@@ -567,6 +567,14 @@ impl Store for Mem {
             .close(run_id, reason)
             .await
     }
+    async fn message_closed_at(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<String>, message_ledger::LedgerError> {
+        message_ledger::Ledger::new(self.msgs.clone())
+            .closed_at(run_id)
+            .await
+    }
     async fn repo_allow_list(&self) -> Result<Vec<RepoAllowItem>, StoreError> {
         let g = self.inner.lock().unwrap();
         if g.allow_down {
@@ -832,6 +840,22 @@ impl Store for Mem {
             .artifacts
             .get(&(run_id.to_string(), artifact_id.to_string()))
             .cloned())
+    }
+    /// Issue 1375: the control and the service's word that it accepted the answer are one write; the simulated worker takes it after.
+    async fn put_answer(&self, control: &ControlItem, event: &Envelope) -> Result<(), StoreError> {
+        let taken = self.inner.lock().unwrap().controls.iter().any(|c| {
+            c.run_id == control.run_id
+                && c.agent_id == control.agent_id
+                && c.control_id == control.control_id
+        });
+        if taken {
+            return Err(StoreError::Conflict);
+        }
+        // Numbered like the played events, as the cancel's event is: the real append point gives it an id above every stored one.
+        let mut e = event.clone();
+        e.event_id = self.ulid();
+        self.inner.lock().unwrap().events.push(e);
+        self.put_control(control).await
     }
     async fn put_control(&self, control: &ControlItem) -> Result<(), StoreError> {
         let ack = {
@@ -1811,6 +1835,8 @@ impl Mem {
             can_continue: true,
             wait_s: 1800,
             expires_at: Some(control_api::ids::rfc3339(unix_now() + 1800)),
+            // As agentd writes it (issue 1375); a test of an earlier worker takes it out.
+            reports_taken: Some(true),
         };
         edit(&mut p);
         let mut e = self.envelope(

@@ -125,7 +125,7 @@ fn i1174_only_a_no_progress_rule_with_no_work_file_left_no_work() {
 
 #[test]
 fn i1174_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.92.0");
+    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

@@ -500,3 +500,62 @@ pub fn fake_engine_dir() -> PathBuf {
     );
     dir
 }
+
+/// Issue 1346: figures of a volume with no byte left, for the tests of what a report says about a full disk: the words of a full disk in an
+/// output count as one only together with such figures. No test fills a disk.
+#[derive(Debug)]
+pub struct FullDisk;
+
+impl agentd::direct::report::volumes::VolumeProbe for FullDisk {
+    fn read(&self, _path: &Path) -> Option<agentd::direct::report::volumes::Volume> {
+        Some(agentd::direct::report::volumes::Volume {
+            device: 1,
+            size: 8_000 << 20,
+            free: 0,
+            inodes: 500_000,
+            free_inodes: 400_000,
+            kind: agentd::direct::report::volumes::VolumeKind::Disk,
+        })
+    }
+}
+
+/// What the reason of a command that ran out of disk says of [`FullDisk`].
+pub const FULL_DISK: &str =
+    "ran out of disk (0 of 8000 MiB and 400000 of 500000 inodes free on the report's volume): ";
+
+/// Runs `work` as a report whose volumes read as [`FullDisk`].
+pub async fn on_a_full_disk<F: std::future::Future>(work: F) -> F::Output {
+    let rule = agentd::direct::report::volumes::DiskRule {
+        probe: std::sync::Arc::new(FullDisk),
+        low_mb: 512,
+    };
+    agentd::direct::report::volumes::DISK_RULE
+        .scope(rule, work)
+        .await
+}
+
+/// Issue 1346: figures of a volume that has room until the file is there, and then no byte left: a command of a test "fills the disk" by
+/// making the file.
+#[derive(Debug)]
+struct FilledBy(PathBuf);
+
+impl agentd::direct::report::volumes::VolumeProbe for FilledBy {
+    fn read(&self, path: &Path) -> Option<agentd::direct::report::volumes::Volume> {
+        let full = agentd::direct::report::volumes::VolumeProbe::read(&FullDisk, path)?;
+        Some(agentd::direct::report::volumes::Volume {
+            free: if self.0.exists() { 0 } else { 5_000 << 20 },
+            ..full
+        })
+    }
+}
+
+/// Runs `work` as a report whose volumes are full from the moment the file `filled` is there.
+pub async fn on_a_disk_filled_by<F: std::future::Future>(filled: &Path, work: F) -> F::Output {
+    let rule = agentd::direct::report::volumes::DiskRule {
+        probe: std::sync::Arc::new(FilledBy(filled.to_path_buf())),
+        low_mb: 512,
+    };
+    agentd::direct::report::volumes::DISK_RULE
+        .scope(rule, work)
+        .await
+}

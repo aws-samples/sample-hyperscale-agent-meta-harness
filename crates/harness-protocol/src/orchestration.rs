@@ -205,4 +205,8 @@ pub struct OrchestrationContract {
     pub session_capabilities: crate::transcript::SessionCapabilitiesPayload,
     /// `decision.records` (1.83.0, issue 1262): written by agentd, an agent-authority event.
     pub decision_records: crate::decisions::DecisionRecordsPayload,
+    /// `run.waiting` of kind `answer-accepted` (1.93.0, issue 1375): written by control-api when it accepts an answer to a question.
+    pub answer_accepted: crate::direct_input::AnswerAcceptedPayload,
+    /// `turn.progress` with `answerTaken` (1.93.0, issue 1375): written by agentd when it takes an answer from the queue, an agent-authority event.
+    pub answer_taken: crate::direct_input::AnswerTakenPayload,
 }

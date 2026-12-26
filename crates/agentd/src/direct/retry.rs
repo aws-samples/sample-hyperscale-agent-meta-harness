@@ -15,14 +15,14 @@
 //! It never reads the work: whether the work is done is not its question.
 
 use crate::acp::{AcpClient, AcpError, Activity};
-use crate::direct::classify::{PromptDone, scrub_detail};
+use crate::direct::classify::{PromptDone, scrub_detail, with_note};
 use crate::direct::collector::DirectCollector;
 use crate::direct::disk::{self, DiskCheck, Limits, Reading};
 use crate::direct::driver::{AuditSink, PromptPlan, send_prompt};
-use crate::direct::engine_stop::{StopReport, Verdict};
+use crate::direct::engine_stop::{AttemptFacts, StopReport, Verdict};
 use crate::direct::failover::{
-    FRUITLESS_PROMPTS_MAX, FailoverPlan, FailoverRecord, HandedOver, Ladder, LadderPolicy, Next,
-    Outage, ProbeAnswer, Route, StopWhy, detail_with_note,
+    FRUITLESS_PROMPTS_MAX, FRUITLESS_WITHIN, FailoverPlan, FailoverRecord, HandedOver, Ladder,
+    LadderPolicy, Next, Outage, ProbeAnswer, Route, RouteProbe, StopWhy, detail_with_note,
 };
 use crate::direct::local_fault::{self, Tally};
 use crate::direct::storage_watch::{Seen, StorageWatch, StorageWrite};
@@ -206,6 +206,9 @@ pub struct RetryPolicy {
     /// Issue 1428: where each disk stop's machine report goes as the audit copy `disk-stop-<n>.txt` ([`Self::with_audit`]); `None`
     /// stores none.
     audit: Option<StopAudit>,
+    /// Issue 1512: the resumes on the run's model that the session before this one spent on a chain it could not finish
+    /// ([`Self::with_resumes_used`]).
+    resumes_used: u32,
 }
 
 /// Issue 1428: the audit sink of the run's disk stops, and how many the run has had: the number of the next `disk-stop-<n>.txt`.
@@ -246,6 +249,7 @@ impl RetryPolicy {
             lower_effort: true,
             model_idle: None,
             audit: None,
+            resumes_used: 0,
         }
     }
 
@@ -256,6 +260,13 @@ impl RetryPolicy {
             jitter: true,
             ..Self::new(max_retries.min(MAX_CONFIGURED_RETRIES), base_pause)
         }
+    }
+
+    /// Issue 1512: the first prompt of the session goes on with a chain that the session before it left between two tries: `n` resumes on
+    /// the run's model are spent. Only the session's first prompt counts them; a later prompt starts a chain of its own.
+    pub fn with_resumes_used(mut self, n: u32) -> Self {
+        self.resumes_used = n;
+        self
     }
 
     /// The runtime log for the retry lines.
@@ -706,6 +717,103 @@ async fn wait_marking(
     false
 }
 
+/// Issue 1512: how a try ended, for [`model_answered`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TryEnd {
+    /// The engine ended the turn by itself, whatever its stop reason.
+    Finished,
+    /// The prompt was cut while it was at work: a cancel of the user or of a module, or the engine's own stop.
+    Cut,
+    /// The provider or the engine failed it.
+    Failed,
+    /// The provider refused what the request holds ([`RetryClass::Permanent`]) within [`FRUITLESS_WITHIN`].
+    Refused,
+}
+
+/// Issue 1512: the one place that says what counts as an answer of the model. An answer ends an outage: the route's resumes are given back
+/// ([`Ladder::answered`]), whoever spent them, and the notice of the outage closes. No answer leaves the chain of retries as it is, for the next
+/// prompt and for the next session.
+///
+/// * A finished turn is an answer.
+/// * A cut prompt is one when the model had written anything (`wrote`) or started a tool call, or, in a run with more than one route, when it had
+///   worked as long as the longest wait (`long`): the provider had taken the request, and nobody knows how it would have ended.
+/// * A failed prompt is one only when a tool call had completed. Words alone are none: a stream that breaks after a few words each time would
+///   be sent again without end.
+/// * A quick refusal is none, whatever came before it: it is no outage, and the same history would be refused again after each short call.
+pub fn model_answered(end: TryEnd, facts: &AttemptFacts, wrote: bool, long: bool) -> bool {
+    match end {
+        TryEnd::Finished => true,
+        TryEnd::Cut => wrote || facts.tool_calls > 0 || long,
+        TryEnd::Failed => facts.completed > 0,
+        TryEnd::Refused => false,
+    }
+}
+
+/// The words after the detail of a stored try that failed, or that the engine stopped, although the model had answered in it ([`note_answer`]).
+const ANSWERED_NOTE: &str = "the model had worked in this try";
+
+/// Issue 1512: a session ended between two tries: try `n`, the latest in which the model had answered, says so in its detail, because the summary
+/// stores no tool calls of a try. The next session reads it back ([`stored_answer`]) and counts no failure before it.
+pub fn note_answer(attempts: &mut [DirectAttempt], n: Option<u32>) {
+    if let Some(a) = attempts.iter_mut().rev().find(|a| Some(a.n) == n) {
+        a.detail = Some(with_note(
+            a.detail.as_deref().unwrap_or_default(),
+            ANSWERED_NOTE,
+        ));
+    }
+}
+
+/// The end of the detail of a stored try that was cut before the model answered ([`cut_unanswered`]); its result is `ok` when the engine
+/// acknowledged the cancel.
+const CUT_UNANSWERED: &str = "the prompt was cancelled before the model answered";
+
+/// Issue 1512: the chain a cut prompt leaves for the next one; `None` when there is nothing to go on with: no failure, no stop of the engine, no
+/// open notice, and no resume that an earlier session spent.
+fn handed_over(
+    ladder: Ladder,
+    engine_stops: u32,
+    outage: Outage,
+    failure: Option<String>,
+) -> Option<HandedOver> {
+    (failure.is_some()
+        || engine_stops > 0
+        || outage.notice_id.is_some()
+        || ladder.retry_progress().0 > 0)
+        .then_some(HandedOver {
+            ladder,
+            engine_stops,
+            outage,
+            failure,
+        })
+}
+
+/// Whether the stored try, a failure or a stop of the engine, came after an answer of the model.
+pub fn stored_answer(a: &DirectAttempt) -> bool {
+    a.detail
+        .as_deref()
+        .is_some_and(|d| d.trim_end_matches('.').ends_with(&ANSWERED_NOTE[1..]))
+}
+
+/// Whether the stored try was cut before the model answered.
+pub fn cut_unanswered(a: &DirectAttempt) -> bool {
+    a.detail
+        .as_deref()
+        .is_some_and(|d| d.ends_with(CUT_UNANSWERED))
+}
+
+fn cancel_up(plan: &PromptPlan) -> bool {
+    plan.cancel.as_ref().is_some_and(|c| *c.borrow())
+}
+
+/// The small test request of `route`; `None` when the user's cancel came first, which ends it at once.
+async fn probed(probe: &dyn RouteProbe, route: &Route, plan: &PromptPlan) -> Option<ProbeAnswer> {
+    tokio::select! {
+        biased;
+        true = pause(Duration::MAX, plan.cancel.as_ref()) => None,
+        answer = probe.probe(route) => Some(answer),
+    }
+}
+
 /// The loop drops the answer of the try it made, if that try was answered: the modules are told once. The loop returns the user's
 /// `cancelled` after a wait, not the answer it held, so that return drops the held answer too.
 fn answer_dropped(collector: &DirectCollector, answered: &mut bool) {
@@ -835,6 +943,8 @@ where
 /// ([`Ladder::leave_blocked`]), to the first usable route of another model of the same vendor; a target that does not answer or that
 /// the engine refuses is replaced by the next. When no route takes the session, nothing is sent and the call ends as the block ended:
 /// with the provider's answer that blocked the model ([`FailoverRecord::block_error`]).
+///
+/// Issue 1512: `Some` when the user's cancel came meanwhile: the words of the block, the failure the run was working on. Nothing is sent then.
 async fn leave_blocked_model<R, W>(
     client: &mut AcpClient<R, W>,
     collector: &mut DirectCollector,
@@ -843,7 +953,7 @@ async fn leave_blocked_model<R, W>(
     failover: Option<&FailoverPlan>,
     ladder: &mut Ladder,
     record: &mut FailoverRecord,
-) -> Result<(), AcpError>
+) -> Result<Option<String>, AcpError>
 where
     R: AsyncRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
@@ -853,7 +963,7 @@ where
         .clone()
         .unwrap_or_else(|| plan.model.clone());
     if !record.blocks(&on) {
-        return Ok(());
+        return Ok(None);
     }
     let blocked = record.block_error.clone().unwrap_or_else(|| AcpError::Rpc {
         code: -32603,
@@ -874,6 +984,9 @@ where
     }
     let mut decision = ladder.leave_blocked(&on);
     loop {
+        if cancel_up(plan) {
+            return Ok(Some(detail));
+        }
         let (Some(f), Next::Switch { to, kind }) = (failover, decision) else {
             log(format!(
                 "direct turn the engine is on {on}, which the content filter blocked in this session, and no other model of its vendor took the session: the prompt is not sent"
@@ -885,7 +998,9 @@ where
         let target = ladder.route(to).clone();
         if let Some(probe) = f.probe.as_ref() {
             record.probes += 1;
-            let answer = probe.probe(&target).await;
+            let Some(answer) = probed(probe.as_ref(), &target, plan).await else {
+                return Ok(Some(detail));
+            };
             log(format!(
                 "direct turn probe of {} before a prompt on a blocked model: {answer:?}",
                 target.id
@@ -930,7 +1045,7 @@ where
                     switch.n, switch.from, switch.to, switch.class
                 ));
                 record.switches.push(switch);
-                return Ok(());
+                return Ok(cancel_up(plan).then_some(detail));
             }
             Err(why) => {
                 log(format!(
@@ -1120,7 +1235,9 @@ fn is_internal_error(err: &AcpError) -> bool {
 ///
 /// Issue 1493: a prompt that was interrupted for a user's message can end in a provider failure too (the engine answered the cancel with the provider's
 /// error). The user cancelled nothing, so the failure is judged as any other, and only where the resume would go out the call returns the
-/// error: the message goes in the place of the resume, on the same ladder ([`HandedOver`]).
+/// error: the message goes in the place of the resume, on the same ladder ([`HandedOver`]). Issue 1512: an interrupt that the engine acknowledged
+/// with `cancelled` before the model answered ([`model_answered`]) hands the chain over too, and leaves the notice of an outage open. The user's cancel that was up
+/// when the client read the answer ends the call at once, whatever the answer is.
 ///
 /// A call is a stage of the run: its attempts continue the numbers of
 /// `attempts`, its budgets (resumes, the engine-stop resume) are its own, and `record.stage` holds what it learned
@@ -1187,12 +1304,18 @@ where
         ),
     };
     // Issue 1493: the chain of the interrupted prompt before this one goes on.
-    let (handed_stops, outage) = match record.handed.take() {
+    let (handed_stops, outage, mut failure) = match record.handed.take() {
         Some(h) => {
             ladder = ladder.going_on(h.ladder);
-            (h.engine_stops, h.outage)
+            (h.engine_stops, h.outage, h.failure)
         }
-        None => (0, Outage::default()),
+        None => {
+            // Issue 1512: the session's first prompt goes on with the chain the session before it left.
+            if attempts.is_empty() {
+                ladder.count_resumes(policy.resumes_used);
+            }
+            (0, Outage::default(), None)
+        }
     };
     // Issue 1198: the level of the session, when its own option can change it between two prompts.
     ladder.set_effort(record.effort.as_ref().map(|e| e.level.as_str()));
@@ -1215,7 +1338,7 @@ where
     // The last try was answered (not an error), and the loop has not returned that answer: when it goes on, the answer is dropped.
     let mut answered = false;
     // Issue 1151: no prompt goes to a model the content filter blocked earlier in the engine session.
-    leave_blocked_model(
+    if let Some(blocked) = leave_blocked_model(
         client,
         collector,
         session_id,
@@ -1224,13 +1347,24 @@ where
         &mut ladder,
         record,
     )
-    .await?;
+    .await?
+    {
+        record.stage.cancel_followed = Some(blocked);
+        return cancelled_while_waiting(client, activity, session_id).await;
+    }
     loop {
         // Here only when the loop goes on: every other way out of it returns the result of the try before.
         answer_dropped(collector, &mut answered);
         n += 1;
+        let failed = record.stage.waiting.take();
         // Each prompt is a boundary at which the session's disks are looked at.
         disk_boundary(policy, collector, record).await;
+        // Issue 1512: the user's cancel came after the wait, while the modules gave words for the resume or the disks were read: the resume does not
+        // go out. After a failed try the stop names its failure; after the engine's own stop there is none.
+        if !first_send && cancel_up(plan) {
+            record.stage.cancel_followed = failed;
+            return cancelled_while_waiting(client, activity, session_id).await;
+        }
         let started = now_unix();
         let began = tokio::time::Instant::now();
         let kind = if std::mem::take(&mut first_send) {
@@ -1260,6 +1394,8 @@ where
         // ladder.
         let facts = collector.attempt_facts();
         let ran = began.elapsed();
+        let long = failover.is_some_and(|f| ran >= f.wait_cap);
+        let wrote = collector.model_wrote();
         let (mut class, why, err_for_wait, resume, report) = match &result {
             Ok((done, _)) if self_cancelled(done, activity, plan) => (
                 RetryClass::EngineStop,
@@ -1268,9 +1404,32 @@ where
                 RESUME_PROMPT_INTERRUPTED,
                 Some(StopReport::new(facts, ran)),
             ),
+            // Issue 1512: the engine acknowledged a cancel before the model answered. The notice of an outage stays open, and after a module's
+            // interrupt the chain goes on with the next prompt.
+            Ok((done, _))
+                if done.stop_reason == "cancelled"
+                    && !model_answered(TryEnd::Cut, &facts, wrote, long) =>
+            {
+                attempt.detail = Some(CUT_UNANSWERED.to_string());
+                attempts.push(attempt);
+                if activity.interrupted() {
+                    record.handed = handed_over(
+                        ladder,
+                        engine_stop_used,
+                        Outage {
+                            waited: outage_waited,
+                            alarmed,
+                            noticed,
+                            notice_id,
+                        },
+                        failure,
+                    );
+                }
+                return result;
+            }
             Ok(_) => {
                 attempts.push(attempt);
-                // A prompt succeeded: the route answers, so the notice of an outage is over.
+                // The turn finished, or the model had answered when it was cut: the notice of an outage is over, and so is the chain.
                 if let Some(id) = notice_id.take() {
                     collector.record_outage_recovered(&id, outage_waited.as_secs());
                 }
@@ -1317,16 +1476,17 @@ where
             // Issue 1142: the summary's timing sums the length of such tries.
             record.timed_out = Some(record.timed_out.unwrap_or_default() + ran);
         }
-        // Issue 1493: the cancel was made for a user's message, the user's own is not up, and the provider failed the prompt: the failure is
-        // judged as any other.
+        // Issue 1493: the cancel was made for a user's message, the user's own was not up, and the provider failed the prompt: the failure is
+        // judged as any other. Issue 1512: the order the client recorded decides; a user's cancel that came after the failure ends the wait below.
+        let user_first = activity.cancel_came_first();
         let interrupted = activity.interrupted()
-            && !plan.cancel.as_ref().is_some_and(|c| *c.borrow())
+            && !user_first
             && matches!(
                 &result,
                 Err(AcpError::Rpc { .. } | AcpError::EngineBlocked { .. })
             )
             && collector.hooks().interrupted_to_send();
-        let cancelled = activity.cancel_sent() && !interrupted;
+        let cancelled = user_first || (activity.cancel_sent() && !interrupted);
         // Error -32603 while the session disk is short is the disk, not the provider: the checkout mount holds 1 GiB and reports no
         // use, and a full mount made the engine answer -32603 on every turn, which route failover took for a provider fault and cycled every
         // route for. The measurement is fresh (never the reading of the prompt boundary) and comes before any bookkeeping of the routes. An
@@ -1386,15 +1546,16 @@ where
             && let Some(probe) = failover.and_then(|f| f.probe.as_ref())
         {
             record.probes += 1;
-            let answer = probe.probe(&ladder.route(ladder.current()).clone()).await;
+            // Issue 1512: the user's cancel ends the question; the stop stays the engine's, and the wait below ends for the cancel.
+            let answer = probed(probe.as_ref(), ladder.route(ladder.current()), plan).await;
             if let Some(log) = &policy.log {
                 log.line(&format!(
                     "direct turn probe of {model_now} after an unexplained stop: {answer:?}"
                 ));
             }
-            let down = Some(matches!(answer, ProbeAnswer::Down(_)));
+            let down = answer.as_ref().map(|a| matches!(a, ProbeAnswer::Down(_)));
             if r.verdict(down) == Verdict::ProviderFailure
-                && let ProbeAnswer::Down(why_down) = answer
+                && let Some(ProbeAnswer::Down(why_down)) = answer
             {
                 class = RetryClass::Transient;
                 detail = scrub_detail(&format!(
@@ -1413,10 +1574,55 @@ where
             Some(full) => scrub_detail(&format!("{detail} ({})", full.line())),
             None => detail.clone(),
         });
+        // Issue 1512: whether the model answered before the end of this try. A stop of the engine that the probe found to be a failure is one.
+        let end = match (&result, class) {
+            (_, RetryClass::EngineStop) | (Err(AcpError::CancelIgnored), _) => TryEnd::Cut,
+            (_, RetryClass::Permanent) if ran <= FRUITLESS_WITHIN => TryEnd::Refused,
+            _ => TryEnd::Failed,
+        };
+        let worked = model_answered(end, &facts, wrote, long);
+        if worked {
+            record.answered_in = Some(n);
+            ladder.answered();
+            failure = None;
+        } else if matches!(&result, Err(AcpError::CancelIgnored)) {
+            attempt.detail = attempt.detail.map(|d| detail_with_note(&d, CUT_UNANSWERED));
+        }
+        // The outage is over: the next one starts the count again. A submission that ran as long as the longest wait ended it too, though without
+        // an answer it gives no resume back.
+        if worked || long {
+            if let Some(id) = notice_id.take() {
+                collector.record_outage_recovered(&id, outage_waited.as_secs());
+            }
+            outage_waited = Duration::ZERO;
+            alarmed = false;
+            noticed = false;
+        }
         attempts.push(attempt);
-        // A failure after the user's own cancel is not retried.
+        // A failure after a cancel is not retried. Issue 1512: a module's interrupt that the engine did not answer hands the chain over as an
+        // acknowledged one does, when the model had not answered. A provider error or a dead engine after an interrupt ends the stage.
         if cancelled {
+            if matches!(&result, Err(AcpError::CancelIgnored))
+                && activity.interrupted()
+                && !user_first
+                && !worked
+            {
+                record.handed = handed_over(
+                    ladder,
+                    engine_stop_used,
+                    Outage {
+                        waited: outage_waited,
+                        alarmed,
+                        noticed,
+                        notice_id,
+                    },
+                    failure,
+                );
+            }
             return result;
+        }
+        if result.is_err() {
+            failure = Some(detail.clone());
         }
         // The cause is written down first, then announced; nothing below it runs: no resume, no wait, no switch, no probe of a route, no
         // later prompt. The person decides (the question of the input machine, or the end of the run).
@@ -1432,15 +1638,6 @@ where
             return result;
         }
         ladder.healthy_for(began.elapsed());
-        // A submission that ran as long as the longest wait ended the outage: the next one starts the count again.
-        if failover.is_some_and(|f| began.elapsed() >= f.wait_cap) {
-            if let Some(id) = notice_id.take() {
-                collector.record_outage_recovered(&id, outage_waited.as_secs());
-            }
-            outage_waited = Duration::ZERO;
-            alarmed = false;
-            noticed = false;
-        }
         // The engine's own stop: resume on the same route and model while the count allows, then end. Never a switch, never an
         // exclusion, never a fruitless-switch count.
         if class == RetryClass::EngineStop {
@@ -1566,7 +1763,14 @@ where
         // What the walk over the routes meets after this failure: a pass in which every route answers its small test request and then
         // refuses the switch with the engine's bare error is the machine failing, not a provider.
         let mut tally = Tally::default();
+        // Issue 1512: from here to the next prompt the run is between two tries, whatever the ladder does meanwhile. Only a time limit
+        // that ends the stage here keeps the words (the driver drops them at every other end).
+        record.stage.waiting = Some(detail.clone());
         'decide: loop {
+            // Issue 1512: with the user's cancel up no route is asked or switched; a stop of the ladder keeps its own end.
+            if cancel_up(plan) && !matches!(decision, Next::Stop(_)) {
+                break 'decide;
+            }
             match decision {
                 Next::Stop(why) => {
                     // Only a stop with no route left is the Region rule's to explain; another stop (the work's own limit, the
@@ -1626,6 +1830,9 @@ where
                                 ));
                             }
                             record.effort = None;
+                            if cancel_up(plan) {
+                                break 'decide;
+                            }
                             decision = ladder.effort_refused(now);
                             continue 'decide;
                         }
@@ -1652,6 +1859,7 @@ where
                     }
                     let slice = failover.map_or(wait, |f| f.wait_slice);
                     if wait_marking(wait, slice, plan.cancel.as_ref(), activity).await {
+                        record.stage.cancel_followed = Some(detail);
                         answer_dropped(collector, &mut answered);
                         return cancelled_while_waiting(client, activity, session_id).await;
                     }
@@ -1668,7 +1876,9 @@ where
                     // refuses is out for the session; neither costs a prompt.
                     if let Some(probe) = f.probe.as_ref() {
                         record.probes += 1;
-                        let answer = probe.probe(&target).await;
+                        let Some(answer) = probed(probe.as_ref(), &target, plan).await else {
+                            break 'decide;
+                        };
                         if let Some(log) = &policy.log {
                             log.line(&format!(
                                 "direct turn probe of {} before a switch: {answer:?}",
@@ -1738,6 +1948,9 @@ where
                                 tally.local_refusal();
                             } else {
                                 tally.other();
+                            }
+                            if cancel_up(plan) {
+                                break 'decide;
                             }
                             decision = ladder.refused(to, tokio::time::Instant::now().into_std());
                             continue 'decide;
@@ -1828,6 +2041,7 @@ where
                             ));
                         }
                         if wait_marking(w, f.wait_slice, plan.cancel.as_ref(), activity).await {
+                            record.stage.cancel_followed = Some(detail);
                             answer_dropped(collector, &mut answered);
                             return cancelled_while_waiting(client, activity, session_id).await;
                         }
@@ -1863,7 +2077,11 @@ where
                                 let mut healthy = None;
                                 for i in targets {
                                     record.probes += 1;
-                                    let answer = probe.probe(ladder.route(i)).await;
+                                    let Some(answer) =
+                                        probed(probe.as_ref(), ladder.route(i), plan).await
+                                    else {
+                                        break 'decide;
+                                    };
                                     if let Some(log) = &policy.log {
                                         log.line(&format!(
                                             "direct turn probe of {}: {answer:?}",
@@ -1945,6 +2163,13 @@ where
                 }
             }
         }
+        // Issue 1512: the user's cancel came while the ladder asked or switched routes: it ends the run as it does in the ladder's wait, and the
+        // stop names the failure the ladder was working on.
+        if cancel_up(plan) {
+            record.stage.cancel_followed = Some(detail);
+            answer_dropped(collector, &mut answered);
+            return cancelled_while_waiting(client, activity, session_id).await;
+        }
         if interrupted {
             record.handed = Some(HandedOver {
                 ladder,
@@ -1955,6 +2180,7 @@ where
                     noticed,
                     notice_id,
                 },
+                failure,
             });
             return result;
         }

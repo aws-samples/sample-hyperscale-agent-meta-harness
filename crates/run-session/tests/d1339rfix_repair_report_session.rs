@@ -284,3 +284,37 @@ async fn d1339rfix_after_the_repair_sessions_report_session_the_run_delivers_the
         "{evidence}"
     );
 }
+
+/// Issue 1339: a repair session at the run's last place is not told that a report session fits after it: none can follow.
+#[tokio::test]
+async fn i1339c_a_repair_session_at_the_last_place_is_not_told_that_a_report_session_fits() {
+    let head = sha('a');
+    let n = harness_protocol::direct::MAX_SLICES - 1;
+    let mem = aged(&head, 27_900);
+    mem.put_snapshot_t(n, &head);
+    let Op::PlanRepair {
+        run_id,
+        staged,
+        validated,
+        loop_state,
+    } = plan_repair(&head)
+    else {
+        panic!("the op of the support module");
+    };
+    let op = Op::PlanRepair {
+        run_id,
+        staged,
+        validated,
+        loop_state: LoopState {
+            slice: n,
+            ..loop_state
+        },
+    };
+    let out = handle(&mem.deps(), &op).await.unwrap();
+    assert_eq!(out["repair"], json!(true), "{out}");
+    let plan = read_plan(&mem.deps().blobs, RUN, n + 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!plan.report_session_ok, "{plan:?}");
+}

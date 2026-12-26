@@ -181,7 +181,8 @@ async fn d309qfixfixfix_the_acknowledgement_in_the_chain_case_names_the_stored_i
 }
 
 /// worker-api's route answering the first post that holds events with the map and, in the same answer, the person's answer to the
-/// stored id. `posted` counts every post that holds events, the first and any later one, so a test that expects one sees a second.
+/// stored id. `posted` counts every post that holds events, the first and any later one, so a test that expects one sees a second. The one
+/// other event these tests expect, the worker's word that it took the answer (issue 1375), is no such post: it names the stored id.
 fn answer_with_map(posted: &Mutex<u32>, body: &str) -> String {
     let batch: EventsBatchRequest = serde_json::from_str(body).unwrap();
     let mut out = EventsBatchResponse {
@@ -190,7 +191,13 @@ fn answer_with_map(posted: &Mutex<u32>, body: &str) -> String {
         reminted: Default::default(),
     };
     let mut n = posted.lock().unwrap();
-    if batch.events.is_empty() {
+    let taken = |e: &harness_protocol::envelope::Envelope| match &e.payload {
+        harness_protocol::envelope::Payload::Inline { value } => {
+            value["answerTaken"]["requestId"] == STORED
+        }
+        harness_protocol::envelope::Payload::ClaimCheck { .. } => false,
+    };
+    if batch.events.iter().all(taken) {
         return serde_json::to_string(&out).unwrap();
     }
     *n += 1;

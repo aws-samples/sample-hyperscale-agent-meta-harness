@@ -1352,6 +1352,26 @@ impl Store for DynamoStore {
         }
     }
 
+    /// Issue 1375: the conditional put of the control joins the append of the event at shard 0's one append point.
+    async fn put_answer(&self, control: &ControlItem, event: &Envelope) -> Result<(), StoreError> {
+        let put = Put::builder()
+            .table_name(&self.table)
+            .set_item(Some(item_of(control)?))
+            .condition_expression("attribute_not_exists(PK)")
+            .build()
+            .map_err(unavailable)?;
+        let own = vec![TransactWriteItem::builder().put(put).build()];
+        let mut wrote = self.append_harness(own.clone(), event).await?;
+        // Another writer held one of the items at that moment: nothing was written, so it is tried once more, as a cancel is.
+        if matches!(&wrote, Appended::Refused(r) if r.iter().any(|c| c == "TransactionConflict")) {
+            wrote = self.append_harness(own, event).await?;
+        }
+        match wrote {
+            Appended::Committed => Ok(()),
+            Appended::Refused(reasons) => refused_result(&reasons),
+        }
+    }
+
     async fn replace_control(&self, control: &ControlItem) -> Result<(), StoreError> {
         self.client
             .put_item()
@@ -1872,6 +1892,10 @@ impl Store for DynamoStore {
         reason: CloseReason,
     ) -> Result<Closed, LedgerError> {
         self.ledger().close(run_id, reason).await
+    }
+
+    async fn message_closed_at(&self, run_id: &str) -> Result<Option<String>, LedgerError> {
+        self.ledger().closed_at(run_id).await
     }
 
     /// Reads the Agent item's `features` and the `transcript` summaries of the direct agent's Turn items as raw attributes, so an image

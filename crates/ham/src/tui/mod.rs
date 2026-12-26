@@ -18,6 +18,7 @@ mod goal_brake;
 pub mod handoff;
 pub mod head;
 pub mod help_panel;
+mod inbox;
 pub mod input;
 pub mod keys;
 pub mod markdown;
@@ -35,6 +36,7 @@ pub mod session;
 pub mod settings;
 mod skills_card;
 pub mod transcript;
+mod turn;
 mod ui;
 pub mod version_tag;
 
@@ -348,7 +350,8 @@ pub async fn perform_with_env<P: ControlPlane>(
         }
         Effect::SetMouse { on } => {
             // The terminal's mouse modes go on or off now; the session records them so the restore at the end writes the right ones.
-            let _ = session::set_mouse(on);
+            let switched = move || session::mouse_is(on);
+            let _ = turn::write_then(move |out| session::set_mouse(out, on), switched).await;
             return None;
         }
         Effect::LoadArtifacts { run_id } => {
@@ -379,11 +382,14 @@ pub async fn perform_with_env<P: ControlPlane>(
                 .await
                 .map_err(|e| format!("cancel {run_id}: {e}")),
         ),
-        Effect::Answer { run_id, answer } => Msg::Answered(
-            api.answer_input(&run_id, &answer)
+        Effect::Answer { run_id, answer } => Msg::Answered {
+            result: api
+                .answer_input(&run_id, &answer)
                 .await
                 .map_err(|e| e.to_string()),
-        ),
+            request_id: answer.request_id,
+            run_id,
+        },
         Effect::RunCommand { invocation, argv } => Msg::CommandDone {
             out: run_command(api, dir, &invocation).await,
             argv,
@@ -434,33 +440,38 @@ pub async fn perform_with_env<P: ControlPlane>(
         },
         Effect::Bell => {
             // One BEL to the terminal; the alternate screen keeps it from disturbing the drawing.
-            use std::io::Write;
-            let mut out = std::io::stdout();
-            let _ = out.write_all(b"\x07");
-            let _ = out.flush();
+            let _ = turn::write(|out| out.write_all(ham_core::alert::bell_bytes())).await;
             return None;
         }
         Effect::Notify(alert) => {
             // The alert builds its bytes from fixed words and the run id; the terminal decides whether it shows a notification.
-            use std::io::Write;
-            let mut out = std::io::stdout();
-            let _ = alert.write_to(&mut out);
-            let _ = out.flush();
+            let _ = turn::write(move |mut out| alert.write_to(&mut out)).await;
             return None;
         }
-        Effect::Copy(prepared) => Msg::Copied(
-            tokio::task::spawn_blocking(move || {
-                let mut out = std::io::stdout();
-                run_copy(
+        Effect::Copy(prepared) => {
+            // A clipboard program can take seconds, so the turn at the terminal is asked for only when there is a sequence to write.
+            let (result, sequence) = tokio::task::spawn_blocking(move || {
+                let mut sequence = Vec::new();
+                let result = run_copy(
                     &prepared,
                     &copy::plan_here(),
                     &mut copy::SystemRunner::default(),
-                    &mut out,
-                )
+                    &mut sequence,
+                );
+                (result, sequence)
             })
             .await
-            .unwrap_or_else(|e| Err(e.to_string())),
-        ),
+            .unwrap_or_else(|e| (Err(e.to_string()), Vec::new()));
+            let written = if sequence.is_empty() {
+                Ok(())
+            } else {
+                turn::write(move |out| out.write_all(&sequence)).await
+            };
+            Msg::Copied(match written {
+                Ok(()) => result,
+                Err(e) => Err(copy::CopyError::Write(e.to_string()).to_string()),
+            })
+        }
         Effect::Export {
             run_id,
             arg,
@@ -546,27 +557,43 @@ pub fn clear_screen<B: Backend>(terminal: &mut Terminal<B>) {
 
 /// The edits and the terminal commands among `effects` run here, on the loop's thread, because the editor, git and ssh need the terminal:
 /// the reader parks, the terminal goes to the child (the editor, or a child `ham` for `push` and `rules edit`, see [`handoff`]), and when
-/// it ends the screen is cleared (the alternate screen the TUI comes back to is blank) so the next draw paints all of it. The app gets the
-/// answer at once; what it asks for in turn comes back with the other effects.
-fn run_edits<B: Backend>(
-    terminal: &mut Terminal<B>,
+/// it ends a repaint is asked for (the alternate screen the TUI comes back to is blank) so the next frame clears it and paints all of it. The
+/// child has the loop's turn at the terminal for its whole time (`turn.rs`), so no copy and no notification goes to its screen. The app gets
+/// the answer at once; what it asks for in turn comes back with the other effects.
+/// A copy that the terminal takes slowly can have the turn. Nothing can be drawn then, so Esc and Ctrl-C give the child up while it waits; the app
+/// says so in its next frame.
+async fn run_edits(
     app: &mut App,
     effects: Vec<Effect>,
+    place: &mut turn::Place,
+    events: &mut inbox::Inbox,
 ) -> Vec<Effect> {
     let mut rest = Vec::new();
     for effect in effects {
         match effect {
             Effect::EditDraft { text } => {
+                let Some(turn) = turn_for_a_child(place, events).await else {
+                    let why = format!("the editor was not opened: {CHILD_GIVEN_UP}");
+                    rest.extend(app.update(Msg::Edited(Err(why))));
+                    continue;
+                };
                 let answer = run_editor_with(
                     ham_core::editor::Editor::from_env(),
                     &text,
                     &ham_core::editor::default_dir(),
                     reader::suspend_for,
                 );
-                clear_screen(terminal);
+                place.after_a_child(turn);
+                app.request_repaint();
                 rest.extend(app.update(answer));
             }
             Effect::RunTerminal { argv } => {
+                let Some(turn) = turn_for_a_child(place, events).await else {
+                    let out =
+                        handoff::failed(format!("the command did not run: {CHILD_GIVEN_UP}\n"));
+                    rest.extend(app.update(Msg::CommandDone { argv, out }));
+                    continue;
+                };
                 // nosemgrep: current-exe -- the child is this very binary, started with the arguments of the command the person confirmed; the path is never read back as input
                 let out = match std::env::current_exe() {
                     Ok(program) => handoff::run_child_with(
@@ -579,13 +606,30 @@ fn run_edits<B: Backend>(
                         handoff::failed(format!("could not find this program to run it: {e}\n"))
                     }
                 };
-                clear_screen(terminal);
+                place.after_a_child(turn);
+                app.request_repaint();
                 rest.extend(app.update(Msg::CommandDone { argv, out }));
             }
             other => rest.push(other),
         }
     }
     rest
+}
+
+/// Why a child that waited for the terminal was not started.
+const CHILD_GIVEN_UP: &str =
+    "it waited for a copy that the terminal was still taking, and Esc or Ctrl-C gave it up";
+
+/// The loop's turn for a child, or `None` when the person gave up waiting for it.
+async fn turn_for_a_child(
+    place: &mut turn::Place,
+    events: &mut inbox::Inbox,
+) -> Option<turn::Turn> {
+    tokio::select! {
+        biased;
+        turn = place.take() => Some(turn),
+        () = events.given_up() => None,
+    }
 }
 
 /// Puts `prepared` on the clipboard by the first route of `routes` that works and returns the notice that names the path used. The text
@@ -870,7 +914,7 @@ pub async fn run<P: ControlPlane>(
     modes: session::Modes,
 ) -> std::io::Result<Option<ham_core::state::RunView>> {
     let guard = session::TerminalSession::enter(modes)?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(turn::Screen::default()))?;
     let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<(Event, Instant)>();
     // The reader has its own thread (it waits for the terminal) and parks while a child, an editor, has the terminal; it ends when the
     // receiver is dropped. Each event carries the instant it was read, so the burst guard measures the gap between keys, not the time
@@ -879,6 +923,12 @@ pub async fn run<P: ControlPlane>(
     // The forwarder holds a weak sender, so only the reader keeps the channel open.
     let cont = session::forward_continue(event_tx.downgrade());
     reader::start(event_tx);
+    // On a task of its own: a signal then reaches a frame that the terminal does not take.
+    let mut signal = tokio::spawn(async {
+        let signal = session::wait_for_signal().await;
+        turn::ending();
+        signal
+    });
     let ended = tokio::select! {
         result = event_loop_timed(
             &mut terminal,
@@ -889,14 +939,16 @@ pub async fn run<P: ControlPlane>(
             event_rx,
             Duration::from_secs(1),
         ) => Ok(result),
-        signal = session::wait_for_signal() => Err(signal),
+        Ok(signal) = &mut signal => Err(signal),
     };
+    signal.abort();
     if let Some(cont) = cont {
         cont.abort();
     }
-    // The terminal comes back before anything is printed about how the session ended.
-    drop(terminal);
+    // The terminal comes back before anything is printed about how the session ended. A copy that has begun is finished first or, when the
+    // terminal does not take it in time, given up; the copies behind it are not begun.
     guard.restore()?;
+    drop(terminal);
     match ended {
         Ok(result) => result.map_err(std::io::Error::other),
         Err(signal) => Err(std::io::Error::other(format!(
@@ -908,6 +960,9 @@ pub async fn run<P: ControlPlane>(
 
 /// The least time between two wake-ups of the loop for a drag held outside the pane: far below the 60 ms repeat, far above a spin.
 const HOLD_FLOOR: Duration = Duration::from_millis(5);
+
+/// The time between two tries to give a stuck terminal the rest of a frame: short for the eye, long for the processor.
+const CATCH_UP_EVERY: Duration = Duration::from_millis(16);
 
 /// What the loop does with one terminal event read at `at`: the effects, and whether the screen may have changed.
 fn on_event(app: &mut App, event: Event, at: Instant) -> (Vec<Effect>, bool) {
@@ -949,6 +1004,14 @@ fn test_hook_key(remaining: &mut Option<u32>) {
 #[cfg(not(debug_assertions))]
 fn test_hook_key(_: &mut Option<u32>) {}
 
+/// What changes the app without a key: it is applied only when its frame can be drawn at once.
+enum News {
+    Answer(Box<Msg>),
+    Tick,
+    /// The repeat of a drag that is held outside the conversation.
+    Drag,
+}
+
 /// [`event_loop_timed`] for events that carry no instant: those already queued are stamped with the instant of the start, each later
 /// one when a forwarding task receives it, which is when it was sent. The tests drive the loop this way.
 pub async fn event_loop<P: ControlPlane, B: Backend>(
@@ -983,16 +1046,20 @@ pub async fn event_loop<P: ControlPlane, B: Backend>(
 /// the screen is drawn only after something that can change it (an event, an answer, a tick), so a paste that arrives as a burst of
 /// keys costs one draw, not one per key. A key that may be the first key of a burst is held by the app for the burst window:
 /// the loop wakes when the window ends and lets the key act only when no event is queued, and while a
-/// key is held the answers and the timer rest, so neither changes the screen under a key that was typed before.
+/// key is held the answers and the timer rest, so neither changes the screen under a key that was typed before. While another writer has the
+/// terminal (`turn.rs`) the draw is put off and the keys go on. An answer, a tick and the repeat of a held drag are applied only once the loop has
+/// its turn, so their frame follows at once, the first one too: a key acts on what the person last saw or typed. A question that a key can
+/// confirm is answered by no key that was read before its frame ([`inbox::before_drawn`]), and its delay runs from that frame.
 pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
     terminal: &mut Terminal<B>,
     api: Api<P>,
     dir: PathBuf,
     mut app: App,
     first: Vec<Effect>,
-    mut events: UnboundedReceiver<(Event, Instant)>,
+    events: UnboundedReceiver<(Event, Instant)>,
     tick: Duration,
 ) -> Result<Option<ham_core::state::RunView>, String> {
+    let mut events = inbox::Inbox::new(events);
     let (msg_tx, mut msg_rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
     // Issue 1283: when the limits were last read beside a read of the list.
     let limits_at: std::sync::Arc<std::sync::Mutex<Option<Instant>>> = Default::default();
@@ -1044,13 +1111,64 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
     // the key, by its own clock. A key is read an instant before the loop takes it, so the wake-up is never earlier than the end of
     // the key's window.
     let mut held_wake: Option<(Instant, tokio::time::Instant)> = None;
+    // The loop's place among the writers to the terminal (issue 1509).
+    let mut place = turn::Place::default();
+    let mut seen = inbox::Seen::default();
+    // The terminal has not taken the whole last frame: its rest comes before anything else, and then a frame with what changed since.
+    let mut behind = false;
+    // Taken from its source and not applied: the loop waits for its turn at the terminal.
+    let mut news: Option<News> = None;
     loop {
         match app.held_key_due() {
             None => held_wake = None,
             Some(due) if held_wake.is_some_and(|(d, _)| d == due) => {}
             Some(due) => held_wake = Some((due, tokio::time::Instant::now() + burst::KEY_GAP)),
         }
-        if dirty {
+        // The keys that are queued by now were typed before the news, and a held key is settled first; the drag goes on under it.
+        let ready = match news {
+            None => false,
+            Some(News::Drag) => true,
+            Some(News::Answer(_) | News::Tick) => held_wake.is_none(),
+        };
+        if ready
+            && !dirty
+            && events.is_empty()
+            && place.is_mine()
+            && let Some(fresh) = news.take()
+        {
+            let effects = match fresh {
+                News::Answer(m) => {
+                    let mut effects = app.update(*m);
+                    while let Ok(more) = msg_rx.try_recv() {
+                        effects.extend(app.update(more));
+                    }
+                    effects
+                }
+                News::Tick => app.tick(),
+                News::Drag => {
+                    last_hold = Instant::now();
+                    app.autoscroll_at(last_hold)
+                }
+            };
+            dirty = true;
+            let effects = run_edits(&mut app, effects, &mut place, &mut events).await;
+            dispatch(effects, &mut quit);
+        }
+        // The rest of a frame that the terminal did not take comes first, without a wait: the keys go on beside it.
+        if behind {
+            behind = !turn::catch_up().map_err(|e| format!("terminal: {e}"))?;
+        }
+        // One whole frame, from the clear to the last cell, or none: while another writer has the terminal the frame is put off and the keys
+        // go on (`turn.rs`). The frame of a question comes after the keys that are queued by now: they were typed before it.
+        let typed_before = seen.lacks(&mut app) && !events.is_empty();
+        if quit {
+            turn::ending();
+        }
+        if dirty
+            && !typed_before
+            && !behind
+            && let Some(frame) = place.frame()
+        {
             app.set_now(unix_now());
             // The terminal may have lost part of its picture (focus back, Ctrl-L, a continue): the clear and the draw that follows it are one
             // pass, however many such events were queued.
@@ -1060,7 +1178,14 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
             terminal
                 .draw(|f| app.draw(f))
                 .map_err(|e| format!("terminal: {e}"))?;
-            dirty = false;
+            behind = turn::is_behind();
+            dirty = behind;
+            if behind {
+                place.keep(frame);
+            } else {
+                drop(frame);
+                seen.drew(&mut app, tokio::time::Instant::now().into_std());
+            }
         }
         if quit {
             return Ok(app.view());
@@ -1080,6 +1205,10 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
             |(_, wake)| wake,
         );
         tokio::select! {
+            // The frame that was put off, or the news: its turn has come.
+            () = place.wait(), if (dirty || ready) && !behind => {}
+            // The terminal may take more of the last frame by now.
+            () = tokio::time::sleep(CATCH_UP_EVERY), if behind => {}
             ev = events.recv() => match ev {
                 // The key reader ended (the terminal is gone): nobody can type any more, so the loop ends as a quit does. Without
                 // this arm the loop would draw and poll for ever, with no key left to stop it. A key that is still held is
@@ -1087,7 +1216,7 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
                 None => {
                     let effects = app.held_key_last();
                     dirty = true;
-                    let effects = run_edits(terminal, &mut app, effects);
+                    let effects = run_edits(&mut app, effects, &mut place, &mut events).await;
                     dispatch(effects, &mut quit);
                     quit = true;
                 }
@@ -1095,33 +1224,43 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
                     if matches!(event, Event::Key(_)) {
                         test_hook_key(&mut keys_left);
                     }
-                    let (effects, changed) = on_event(&mut app, event, at);
-                    dirty |= changed;
-                    let effects = run_edits(terminal, &mut app, effects);
+                    let effects = inbox::settle_held(&mut app, &event, at);
+                    // The editor or a command that the held key opens can wait for the terminal: this event may give it up.
+                    let hands_over = effects.iter().any(|e| {
+                        matches!(e, Effect::EditDraft { .. } | Effect::RunTerminal { .. })
+                    });
+                    if hands_over {
+                        // The screen is blank behind a child, and the app says it when the child was given up.
+                        dirty = true;
+                        events.unread((event, at));
+                        let effects = run_edits(&mut app, effects, &mut place, &mut events).await;
+                        dispatch(effects, &mut quit);
+                        match events.try_recv() {
+                            Ok(next) if !quit => {
+                                (event, at) = next;
+                                continue;
+                            }
+                            Ok(next) => events.unread(next),
+                            Err(_) => {}
+                        }
+                        break;
+                    }
                     dispatch(effects, &mut quit);
                     if quit {
                         break;
                     }
-                    if app.take_flush() {
-                        // A preview was armed: the keys already queued were typed before it was drawn, so none of
-                        // them may answer it. A resize still counts.
-                        loop {
-                            match events.try_recv() {
-                                Ok((Event::Resize(w, h), at)) => {
-                                    on_event(&mut app, Event::Resize(w, h), at);
-                                }
-                                // The window coming back still repaints; a key typed before the preview was drawn is the only thing dropped.
-                                Ok((Event::FocusGained, at)) => {
-                                    on_event(&mut app, Event::FocusGained, at);
-                                }
-                                Ok(_) => {}
-                                Err(TryRecvError::Empty) => break,
-                                Err(TryRecvError::Disconnected) => {
-                                    quit = true;
-                                    break;
-                                }
-                            }
-                        }
+                    // A question was asked, or came back to the screen: what was read before its frame answers nothing.
+                    let effects = if seen.is_early(&mut app, &event, at) {
+                        dirty = true;
+                        inbox::before_drawn(&mut app, event, at)
+                    } else {
+                        let (effects, changed) = on_event(&mut app, event, at);
+                        dirty |= changed;
+                        effects
+                    };
+                    let effects = run_edits(&mut app, effects, &mut place, &mut events).await;
+                    dispatch(effects, &mut quit);
+                    if quit {
                         break;
                     }
                     match events.try_recv() {
@@ -1131,7 +1270,7 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
                         // is still held is handled first, as above.
                         Err(TryRecvError::Disconnected) => {
                             let effects = app.held_key_last();
-                            let effects = run_edits(terminal, &mut app, effects);
+                            let effects = run_edits(&mut app, effects, &mut place, &mut events).await;
                             dispatch(effects, &mut quit);
                             quit = true;
                             break;
@@ -1146,35 +1285,19 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
                 if events.is_empty() && let Some(due) = held {
                     let effects = app.held_key_time_at(due);
                     dirty = true;
-                    let effects = run_edits(terminal, &mut app, effects);
+                    let effects = run_edits(&mut app, effects, &mut place, &mut events).await;
                     dispatch(effects, &mut quit);
-                    // A preview the key armed finds no queued key to drop; its mark is taken so that it drops no later key.
-                    let _ = app.take_flush();
                 }
             }
             // While a key is held the answers and the timer rest: neither changes the screen under it. The step of a drag held outside
-            // the pane goes on: it follows the terminal's own held button and shows no question.
-            Some(m) = msg_rx.recv(), if held.is_none() => {
-                let mut effects = app.update(m);
-                while let Ok(more) = msg_rx.try_recv() {
-                    effects.extend(app.update(more));
-                }
-                dirty = true;
-                let effects = run_edits(terminal, &mut app, effects);
-                dispatch(effects, &mut quit);
+            // the pane goes on: it follows the terminal's own held button and shows no question. All three rest while a frame is put off, and what
+            // comes first is applied at the top of the loop, when its own frame can be drawn.
+            Some(m) = msg_rx.recv(), if news.is_none() && held.is_none() && !dirty => {
+                news = Some(News::Answer(Box::new(m)));
             }
-            _ = ticker.tick(), if held.is_none() => {
-                let effects = app.tick();
-                dirty = true;
-                let effects = run_edits(terminal, &mut app, effects);
-                dispatch(effects, &mut quit);
-            }
-            _ = tokio::time::sleep_until(hold_at), if hold.is_some() => {
-                last_hold = Instant::now();
-                let effects = app.autoscroll_at(last_hold);
-                dirty = true;
-                let effects = run_edits(terminal, &mut app, effects);
-                dispatch(effects, &mut quit);
+            _ = ticker.tick(), if news.is_none() && held.is_none() && !dirty => news = Some(News::Tick),
+            _ = tokio::time::sleep_until(hold_at), if hold.is_some() && news.is_none() && !dirty => {
+                news = Some(News::Drag);
             }
         }
     }

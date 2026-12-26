@@ -5,18 +5,20 @@
 
 use crate::direct_models;
 use crate::handler::{Reply, Store, StoreError, error};
+use crate::ids::new_ulid;
 use harness_protocol::api::internal::PendingControl;
-use harness_protocol::api::v1::{InputAnswer, NeedsInputBrief};
+use harness_protocol::api::v1::{AnsweredInputBrief, InputAnswer, NeedsInputBrief};
 use harness_protocol::common::Engine;
 use harness_protocol::common::{is_ulid, parse_utc_unix};
-use harness_protocol::direct::DIRECT_AGENT_ID;
+use harness_protocol::direct::{DEFAULT_MAX_RUN_S, DIRECT_AGENT_ID, SESSION_LOST_AFTER_S};
 use harness_protocol::direct_input::{
-    INPUT_ADMISSION_GRACE_S, InstructAction, MAX_INPUT_TEXT_BYTES, NeedsInputPayload,
-    PROGRESS_INPUT_CLOSED, PROGRESS_INPUT_IGNORED, PROGRESS_INPUT_RECEIVED, PROGRESS_NEEDS_INPUT,
-    fold_input,
+    ANSWER_ACCEPTED_KIND, ANSWER_TAKEN_MEMBER, AnswerAcceptedPayload, AnswerState,
+    CLOSED_SESSION_ENDED, CLOSED_SESSION_LOST, Follows, INPUT_ADMISSION_GRACE_S, InputFold,
+    InstructAction, MAX_INPUT_TEXT_BYTES, NeedsInputPayload, PROGRESS_INPUT_CLOSED,
+    PROGRESS_INPUT_IGNORED, PROGRESS_INPUT_RECEIVED, PROGRESS_NEEDS_INPUT, SessionWord, fold_input,
 };
-use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
-use harness_protocol::store::event_shard;
+use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
+use harness_protocol::store::{AgentItem, ControlItem, RunItem, event_shard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Events of the direct agent the run list reads to find an open question. A question that is open leaves the agent waiting, so
@@ -214,19 +216,238 @@ fn progress_of(e: &Envelope) -> Option<(&str, &str)> {
     ))
 }
 
-/// Whether agentd has answered the request: an `input-received`, `input-ignored` or `input-closed` for it.
+/// Whether a session took the answer to the request: its word that it took one from the queue (issue 1375), or an `input-received` or
+/// `input-ignored` for it.
+pub(crate) fn took(events: &[Envelope], request_id: &str) -> bool {
+    let taken = |e: &Envelope| {
+        e.event_type == EventType::TurnProgress
+            && e.agent_id.as_deref() == Some(DIRECT_AGENT_ID)
+            && matches!(&e.payload, Payload::Inline { value }
+                if value.get(ANSWER_TAKEN_MEMBER).and_then(|t| t.get("requestId")).and_then(|v| v.as_str()) == Some(request_id))
+    };
+    events.iter().any(taken)
+        || said(
+            events,
+            request_id,
+            &[PROGRESS_INPUT_RECEIVED, PROGRESS_INPUT_IGNORED],
+        )
+}
+
+/// Whether agentd has the answer to the request ([`took`]) or closed the question (`input-closed`).
 pub(crate) fn acknowledged(events: &[Envelope], request_id: &str) -> bool {
-    events.iter().filter_map(progress_of).any(|(kind, id)| {
-        id == request_id
-            && matches!(
-                kind,
-                PROGRESS_INPUT_RECEIVED | PROGRESS_INPUT_IGNORED | PROGRESS_INPUT_CLOSED
-            )
+    took(events, request_id) || said(events, request_id, &[PROGRESS_INPUT_CLOSED])
+}
+
+fn said(events: &[Envelope], request_id: &str, kinds: &[&str]) -> bool {
+    events
+        .iter()
+        .filter_map(progress_of)
+        .any(|(kind, id)| id == request_id && kinds.contains(&kind))
+}
+
+/// Issue 1375: the harness event that says the service accepted the answer of `control` (`run.waiting`, kind `answer-accepted`): the
+/// question's request id, which kind of answer it is and the time, never its text.
+pub(crate) fn accepted_event(control: &ControlItem) -> Envelope {
+    Envelope {
+        schema_version: SCHEMA_VERSION,
+        event_id: new_ulid(),
+        run_id: control.run_id.clone(),
+        task_id: None,
+        agent_id: None,
+        seq: 0,
+        ts: control.created_at.clone(),
+        event_type: EventType::RunWaiting,
+        authority: Authority::Harness,
+        payload: Payload::Inline {
+            value: serde_json::to_value(AnswerAcceptedPayload {
+                kind: ANSWER_ACCEPTED_KIND.to_string(),
+                request_id: control.control_id.clone(),
+                action: stored_action(&control.control)
+                    .map(word)
+                    .unwrap_or_default(),
+                accepted_at: control.created_at.clone(),
+            })
+            .unwrap_or_default(),
+        },
+    }
+}
+
+/// Issue 1375: where the stored answer `control` to `question` is, and the words every reader shows once the question closed without using it.
+/// `events` are the direct agent's after the question and the newest of the harness; the one fold decides.
+pub(crate) fn story_of(
+    question: &Envelope,
+    control: &ControlItem,
+    events: &[Envelope],
+) -> Option<(AnswerState, Option<String>)> {
+    let accepted = accepted_event(control);
+    let fold = fold_input(events.iter().chain([question, &accepted]));
+    let state = fold.answer_to(&control.control_id)?.state;
+    let unused = fold
+        .closed
+        .iter()
+        .find(|c| c.request_id == control.control_id && !c.used_its_answer())
+        .map(ham_core::input::closed_phrase);
+    Some((state, unused))
+}
+
+/// Issue 1375: a question that nobody can answer any more although a session of the run works.
+pub(crate) struct Closed {
+    /// How it closed and what follows, in the words every reader shows.
+    pub words: String,
+    /// An earlier session asked it: the session that works does not know it.
+    pub earlier: bool,
+}
+
+/// The direct agent's events before a question that are read to find the start of the session that asked it ([`started_in`]).
+pub(crate) const START_SCAN_EVENTS: usize = 200;
+
+/// Issue 1375: `question` is older than the session the Agent item is bound to: the service writes that session's start before its worker says
+/// anything. The two times come from two clocks, so [`started_in`] can still say that this session asked it.
+pub(crate) fn before_session(question: &Envelope, agent: &AgentItem) -> bool {
+    let began = agent
+        .generation_started_at
+        .as_deref()
+        .and_then(parse_utc_unix);
+    agent.session_generation.is_some_and(|n| n > 1)
+        && began
+            .zip(parse_utc_unix(&question.ts))
+            .is_some_and(|(began, asked)| asked < began)
+}
+
+/// Whether the worker of the session the Agent item is bound to wrote its start among `events`, those before a question: it asked the question then.
+pub(crate) fn started_in(events: &[Envelope], agent: &AgentItem) -> bool {
+    let session = agent.session_generation.map(u64::from);
+    events.iter().any(|e| {
+        e.event_type == EventType::TurnStarted
+            && e.agent_id.as_deref() == Some(DIRECT_AGENT_ID)
+            && matches!(&e.payload, Payload::Inline { value }
+                if value.get("session").and_then(|n| n.as_u64()) == session)
     })
 }
 
-/// The open blocking question in these events (oldest first), as the run list shows it. A non-blocking notice is not a question.
-pub(crate) fn brief_of(events: &[Envelope]) -> Option<NeedsInputBrief> {
+/// Issue 1375: whether `question` is closed, and [`Closed`] then; `None` while it is open, with or without an answer. `older`: an earlier session
+/// asked it ([`before_session`], [`started_in`]). For the rest the worker's own words decide: its close of the question, a newer question, the start
+/// of a later session. `events` are the direct agent's after the question, `harness` the newest of the service, and `stored` the answer the
+/// question has.
+pub(crate) fn closed_question(
+    question: &Envelope,
+    agent: &AgentItem,
+    older: bool,
+    events: &[Envelope],
+    harness: &[Envelope],
+    stored: Option<&ControlItem>,
+) -> Option<Closed> {
+    let id = question.event_id.as_str();
+    let session = agent.session_generation.unwrap_or(1);
+    let accepted = stored.map(accepted_event);
+    let own = events.iter().chain([question]).chain(accepted.as_ref());
+    let how_in = |fold: InputFold| {
+        let open = fold.open.as_ref().is_some_and(|o| o.request_id == id)
+            || fold.answered.as_ref().is_some_and(|a| a.request_id == id);
+        // A question the fold keeps no more is one that newer questions replaced.
+        let replaced = || (String::new(), ham_core::input::outcome_phrase("superseded"));
+        (!open).then(|| {
+            let mut closed = fold.closed.iter();
+            closed
+                .find(|c| c.request_id == id)
+                .map(|c| (c.how.clone(), ham_core::input::closed_phrase(c)))
+                .unwrap_or_else(replaced)
+        })
+    };
+    let said = how_in(fold_input(own.clone()));
+    let session_over = |(how, _): &(String, String)| {
+        [CLOSED_SESSION_LOST, CLOSED_SESSION_ENDED].contains(&how.as_str())
+    };
+    if !older && !said.as_ref().is_some_and(session_over) {
+        return said.map(|(_, words)| Closed {
+            words,
+            earlier: false,
+        });
+    }
+    // The service's words say how the session that asked ended, and the start of the one that is bound closes what they leave open.
+    let start = session_start(question, session.max(2));
+    let told = fold_input(own.chain(harness).chain([&start]));
+    how_in(told).map(|(_, words)| Closed {
+        words,
+        earlier: true,
+    })
+}
+
+/// The start of session `session` of the run of `question`, as its worker writes it.
+fn session_start(question: &Envelope, session: u32) -> Envelope {
+    Envelope {
+        event_id: new_ulid(),
+        event_type: EventType::TurnStarted,
+        payload: Payload::Inline {
+            value: serde_json::json!({ "turn": 1, "session": session }),
+        },
+        ..question.clone()
+    }
+}
+
+/// Issue 1375: what follows the run's session, as far as the service stores it. `End` and `Report` say that no session can take an answer any
+/// more. Two records say so:
+///
+/// - its own newest word on the session the Agent item is at ([`SessionWord`], of the newest events of the harness shard): the run ends with it,
+///   or only the test report is still made (issue 1507 refuses a message by the same event);
+/// - the session's lease: no heartbeat for longer than [`SESSION_LOST_AFTER_S`], the rule by which the run machine calls a session lost, on a run
+///   that starts no further session, because the user's cancel is recorded or because this session alone used the run's total time.
+///
+/// Anything else is no knowledge: a silent session of a run with time left is followed by a new one.
+pub(crate) fn what_follows(
+    run: &RunItem,
+    agent: &AgentItem,
+    word: &SessionWord,
+    now: i64,
+) -> Option<Follows> {
+    let said = word.after(agent.session_generation.unwrap_or(1));
+    if let Some(said) = said {
+        // The service's word on the session is newer than what its lease tells. Once the user's cancel is recorded, the session that the word
+        // announces does not start.
+        let stopped = run.cancel_requested_at.is_some();
+        return Some(if stopped { Follows::End } else { said });
+    }
+    let time = |t: &Option<String>| t.as_deref().and_then(parse_utc_unix);
+    let began = time(&agent.generation_started_at);
+    // A session that has sent no heartbeat yet is counted from its start, as the run machine counts it.
+    let heard = time(&agent.heartbeat_at).into_iter().chain(began).max()?;
+    if now.saturating_sub(heard) <= i64::try_from(SESSION_LOST_AFTER_S).unwrap_or(i64::MAX) {
+        return None;
+    }
+    let total = i64::from(run.max_run_s.unwrap_or(DEFAULT_MAX_RUN_S));
+    let ends =
+        run.cancel_requested_at.is_some() || began.is_some_and(|b| now.saturating_sub(b) >= total);
+    ends.then_some(Follows::End)
+}
+
+/// Issue 1375: the refusal of an answer once [`what_follows`] says that no session can take it; `None` while one may.
+pub(crate) fn no_taker(
+    run: &RunItem,
+    follows: Option<Follows>,
+    word: &SessionWord,
+) -> Option<String> {
+    match follows? {
+        Follows::Session => None,
+        Follows::Report => Some(ham_core::session_end::TEST_REPORT_ANSWER.to_string()),
+        Follows::End => Some(ham_core::input::no_session_planned(
+            &run.run_id,
+            run.cancel_requested_at.is_some(),
+            word.delivers_nothing,
+        )),
+    }
+}
+
+/// What the last question of an active run is, as its summary says it: at most one of the two is set (issue 1375).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// The open blocking question.
+    pub open: Option<NeedsInputBrief>,
+    /// The question that has an answer and is not closed.
+    pub answered: Option<AnsweredInputBrief>,
+}
+
+/// The last question in these events (oldest first), as the run list shows it. A non-blocking notice is not a question.
+pub(crate) fn asked_in(events: &[Envelope]) -> Asked {
     // The agent's own events, and the harness's: the fold reads the end of the run and the loss of a session from the second.
     let direct: Vec<&Envelope> = events
         .iter()
@@ -234,13 +455,24 @@ pub(crate) fn brief_of(events: &[Envelope]) -> Option<NeedsInputBrief> {
             e.agent_id.as_deref() == Some(DIRECT_AGENT_ID) || e.authority == Authority::Harness
         })
         .collect();
-    let open = fold_input(direct).open?;
-    open.payload.blocking.then_some(NeedsInputBrief {
-        request_id: open.request_id,
-        reason: open.payload.reason,
-        title: open.payload.title,
-        expires_at: open.payload.expires_at,
-    })
+    let fold = fold_input(direct);
+    Asked {
+        open: fold
+            .open
+            .filter(|o| o.payload.blocking)
+            .map(|o| NeedsInputBrief {
+                request_id: o.request_id,
+                reason: o.payload.reason,
+                title: o.payload.title,
+                expires_at: o.payload.expires_at,
+            }),
+        answered: fold.answered.map(|q| AnsweredInputBrief {
+            request_id: q.request_id,
+            action: q.answer.action,
+            accepted_at: q.answer.at,
+            state: q.answer.state.as_str().to_string(),
+        }),
+    }
 }
 
 /// The newest event of the tail read of the direct agent's shard: its id and its `ts`, from the same record (issue 1350).
@@ -250,12 +482,12 @@ pub struct NewestEvent {
     pub ts: String,
 }
 
-/// What one tail read of an active run's direct-agent shard gives the run list: the open question (`needsInput`), folded, and the newest
-/// event (its `ts` is the run's last activity; issue 1350: its id and `ts` are the summary's `progress`).
+/// What one tail read of an active run's direct-agent shard gives the run list: its last question (`needsInput` while it is open,
+/// `answeredInput` once it has an answer), folded, and the newest event (its `ts` is the run's last activity; issue 1350: its id and `ts` are the summary's `progress`).
 pub(crate) async fn active_tail<S: Store>(
     store: &S,
     run_id: &str,
-) -> Result<(Option<NeedsInputBrief>, Option<NewestEvent>), StoreError> {
+) -> Result<(Asked, Option<NewestEvent>), StoreError> {
     let mut events = store
         .latest_events(run_id, direct_shard(), TAIL_EVENTS)
         .await?;
@@ -263,15 +495,16 @@ pub(crate) async fn active_tail<S: Store>(
         event_id: e.event_id.clone(),
         ts: e.ts.clone(),
     });
-    let mut brief = brief_of(&events);
+    let mut asked = asked_in(&events);
     // A question whose session the service has marked lost is over, and no engine knows its request id. The start of the next
     // session is among the agent's events and closes it in the fold; until that session starts, only the service's word says so, and
-    // that is on the harness shard. It is read for a run that shows an open question only, so a run without one costs one read as before.
-    if brief.is_some() {
+    // that is on the harness shard. It is read for a run that shows a question only, so a run without one costs one read as before.
+    // Issue 1375: the service's word that it accepted an answer is on that shard too.
+    if asked != Asked::default() {
         events.extend(harness_tail(store, run_id).await?);
-        brief = brief_of(&events);
+        asked = asked_in(&events);
     }
-    Ok((brief, newest))
+    Ok((asked, newest))
 }
 
 /// The newest events of the service itself about the run, oldest first.

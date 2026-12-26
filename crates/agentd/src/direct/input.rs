@@ -138,8 +138,8 @@ pub struct RunInputState {
 ///   session (issue 1151, `FailoverRecord::blocks`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AssessFacts {
-    /// False after `Closed`, `Io` or `CancelIgnored` (and the driver's own ends of the user's cancel, `CancelWithNoPromptOpen` and
-    /// `CancelAnsweredAtWork`), after a stall and after the deadline: the prompt future was dropped and the engine may still be busy
+    /// False after `Closed`, `Io` or `CancelIgnored` (and the driver's own ends of the user's cancel, `CancelWithNoPromptOpen`,
+    /// `CancelAnsweredAtWork` and `CancelCameFirst`), after a stall and after the deadline: the prompt future was dropped and the engine may still be busy
     /// or gone.
     pub client_alive: bool,
     /// The engine's response to the last `session/prompt` arrived (a stop reason or an error answer).
@@ -1493,6 +1493,7 @@ pub fn needs_input_payload_for(
         can_continue: ask.can_continue,
         wait_s: u32::try_from(ask.window.as_secs()).unwrap_or(u32::MAX),
         expires_at: Some(expires.to_string()),
+        reports_taken: Some(true),
     };
     payload.bounded(NEEDS_INPUT_PAYLOAD_BUDGET).to_value()
 }
@@ -1529,6 +1530,7 @@ pub fn outage_notice_payload(
         can_continue: false,
         wait_s: 0,
         expires_at: None,
+        reports_taken: None,
     };
     payload.bounded(NEEDS_INPUT_PAYLOAD_BUDGET).to_value()
 }

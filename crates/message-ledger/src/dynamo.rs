@@ -52,8 +52,19 @@ fn attr(v: &Value) -> Result<AttributeValue, TableError> {
     serde_dynamo::to_attribute_value(v).map_err(unavailable)
 }
 
-fn item_of(m: HashMap<String, AttributeValue>) -> Result<Item, TableError> {
-    serde_dynamo::from_item::<_, Item>(m).map_err(unavailable)
+/// An attribute no JSON value holds (a binary one) stands for itself as this object, which no attribute of the ledger's items reads as:
+/// the item is then one the ledger cannot read (issue 1510), and the call that read it and the items beside it stand.
+fn unconverted() -> Value {
+    serde_json::json!({"unconverted": true})
+}
+
+fn item_of(m: HashMap<String, AttributeValue>) -> Item {
+    m.into_iter()
+        .map(|(k, v)| {
+            let v = serde_dynamo::from_attribute_value(v).unwrap_or_else(|_| unconverted());
+            (k, v)
+        })
+        .collect()
 }
 
 fn attrs(item: &Item) -> Result<HashMap<String, AttributeValue>, TableError> {
@@ -130,7 +141,7 @@ impl Table for DynamoTable {
             .send()
             .await
             .map_err(|e| sdk_unavailable(&e))?;
-        out.item.map(item_of).transpose()
+        Ok(out.item.map(item_of))
     }
 
     async fn query(&self, pk: &str, sk_prefix: &str) -> Result<Vec<Item>, TableError> {
@@ -150,7 +161,7 @@ impl Table for DynamoTable {
                 .await
                 .map_err(|e| sdk_unavailable(&e))?;
             for item in page.items.unwrap_or_default() {
-                out.push(item_of(item)?);
+                out.push(item_of(item));
             }
             match page.last_evaluated_key {
                 Some(k) if !k.is_empty() => start = Some(k),

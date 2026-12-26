@@ -304,6 +304,17 @@ pub trait Store: Send + Sync {
         &self,
         control: &ControlItem,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// Issue 1375: queues the control of an accepted answer and writes `event`, the service's word that it accepted it, in one write, so the
+    /// two are one fact; `Conflict` if the control's id exists, and then neither is written. A store that keeps no events queues the
+    /// control alone.
+    fn put_answer(
+        &self,
+        control: &ControlItem,
+        event: &Envelope,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let _ = event;
+        async move { self.put_control(control).await }
+    }
     /// Issue 1281: queues the control whole, over one of the same id that an earlier attempt left (the
     /// switch of a message whose earlier admission failed, perhaps with another model), so it is handed out again. A store that cannot
     /// replace puts it as [`Self::put_control`] does and keeps one that is there.
@@ -686,6 +697,14 @@ pub trait Store: Send + Sync {
         _reason: CloseReason,
     ) -> impl Future<Output = Result<Closed, LedgerError>> + Send {
         async { Ok(Closed::default()) }
+    }
+    /// Issue 1510: when the run was closed to messages (`message_ledger::Ledger::closed_at`); `None` while it is open, and from a store
+    /// without a ledger.
+    fn message_closed_at(
+        &self,
+        _run_id: &str,
+    ) -> impl Future<Output = Result<Option<String>, LedgerError>> + Send {
+        async { Ok(None) }
     }
     /// What the harness records about a run's stored conversation: whether its image writes one and what the worker declared at
     /// turn-complete. A store that has not implemented it reports a run whose image writes none.
@@ -1789,6 +1808,7 @@ pub fn run_summary(run: RunItem) -> RunSummary {
         kind: None,
         aborted: run.aborted,
         needs_input: None,
+        answered_input: None,
         continue_from: run.continue_from,
         // Issue 1396: the controller that started the run from another owner's run, as the Run item stores it.
         acting_principal_arn: run.acting_principal_arn,
@@ -2005,8 +2025,9 @@ async fn run_detail<S: Store, B: Blobs, E: Execution>(
         // Issue 1335: the run's tokens so far, from the Turn items this route already read.
         detail.summary.usage = crate::cost::counted_sum(&usage.turns).map(Box::new);
         match crate::input::active_tail(&deps.store, run_id).await {
-            Ok((brief, newest)) => {
-                detail.summary.needs_input = brief.map(Box::new);
+            Ok((asked, newest)) => {
+                detail.summary.needs_input = asked.open.map(Box::new);
+                detail.summary.answered_input = asked.answered.map(Box::new);
                 // Issue 1350: the newest event of the run's session and its age, by the rule of the run list.
                 detail.summary.progress = crate::run_index::progress_of(
                     &detail.summary,

@@ -41,6 +41,17 @@ pub trait MessageStore: Send + Sync {
     /// after a claim whose answer may have been lost and before it seals, to learn what it holds.
     fn held<'a>(&'a self, epoch: &'a str) -> BoxFuture<'a, Result<Vec<Held>, StoreError>>;
 
+    /// Issue 1507: [`Self::held`] that claims up to `most` pending messages when it holds none (the control plane gives at most
+    /// `MAX_CLAIM_BATCH`), those sent as `now` first: the question before the first prompt of a later session. The default claims one.
+    fn held_up_to<'a>(
+        &'a self,
+        epoch: &'a str,
+        most: u8,
+    ) -> BoxFuture<'a, Result<Vec<Held>, StoreError>> {
+        let _ = most;
+        self.held(epoch)
+    }
+
     /// The prompt carrying the message was sent in turn `turn`: dispatching becomes delivered.
     fn submitted<'a>(&'a self, id: &'a str, turn: u32) -> BoxFuture<'a, Result<(), StoreError>>;
 
@@ -64,6 +75,11 @@ pub trait MessageStore: Send + Sync {
                 "this store cannot mark a message not read",
             ))
         })
+    }
+
+    /// Issue 1507: [`Self::not_read`] at a session that hands the run over: the mark says that the session ended, not the run.
+    fn not_read_in_session<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.not_read(id)
     }
 
     /// A pending message agentd will not send: the continuation allowance is spent or no time is left.
@@ -768,7 +784,12 @@ impl MemoryStore {
         Ok(())
     }
 
-    async fn do_held(&self, caller: Caller, epoch: &str) -> Result<Vec<Held>, StoreError> {
+    async fn do_held(
+        &self,
+        caller: Caller,
+        epoch: &str,
+        most: u8,
+    ) -> Result<Vec<Held>, StoreError> {
         if let Some(d) = self.pause(Op::Claim) {
             tokio::time::sleep(d).await;
         }
@@ -797,21 +818,34 @@ impl MemoryStore {
                 held
             } else if closed {
                 Vec::new()
-            } else if let Some(item) = s.items.iter_mut().find(|i| {
-                i.state == State::Pending
-                    && i.msg.epoch == epoch
-                    && server_epoch.as_deref() == Some(epoch)
-            }) {
-                // nothing held: the question claims the next pending message, as a claim without an id does
-                item.set(State::Dispatching);
-                item.claimed_by = Some(gen_caller);
-                vec![Held {
-                    message: item.msg.clone(),
-                    redelivered: false,
-                    current_session: true,
-                }]
             } else {
-                Vec::new()
+                // nothing held: the question claims the next pending messages, as a claim without an id does
+                let mut picks: Vec<&mut Item> = s
+                    .items
+                    .iter_mut()
+                    .filter(|i| {
+                        i.state == State::Pending
+                            && i.msg.epoch == epoch
+                            && server_epoch.as_deref() == Some(epoch)
+                    })
+                    .collect();
+                if most > 1 {
+                    // As the ledger orders them: `now` first, then the order they came in.
+                    picks.sort_by_key(|i| i.msg.mode != super::types::Mode::Now);
+                }
+                picks
+                    .into_iter()
+                    .take(usize::from(most))
+                    .map(|item| {
+                        item.set(State::Dispatching);
+                        item.claimed_by = Some(gen_caller);
+                        Held {
+                            message: item.msg.clone(),
+                            redelivered: false,
+                            current_session: true,
+                        }
+                    })
+                    .collect()
             }
         };
         if let Some(d) = self.pause_after(Op::Claim) {
@@ -1169,7 +1203,15 @@ impl<T: Resolve> MessageStore for T {
     }
 
     fn held<'a>(&'a self, epoch: &'a str) -> BoxFuture<'a, Result<Vec<Held>, StoreError>> {
-        Box::pin(async move { self.store().do_held(self.caller(), epoch).await })
+        Box::pin(async move { self.store().do_held(self.caller(), epoch, 1).await })
+    }
+
+    fn held_up_to<'a>(
+        &'a self,
+        epoch: &'a str,
+        most: u8,
+    ) -> BoxFuture<'a, Result<Vec<Held>, StoreError>> {
+        Box::pin(async move { self.store().do_held(self.caller(), epoch, most).await })
     }
 
     fn delivered<'a>(&'a self) -> BoxFuture<'a, Result<History, HistoryError>> {

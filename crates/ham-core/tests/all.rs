@@ -779,3 +779,7 @@ mod i1490d_default_model;
 
 mod i1439_circle_card;
 mod i1503_review_head_option;
+
+mod i1507_interrupts_per_session;
+
+mod i1510_closed_words;

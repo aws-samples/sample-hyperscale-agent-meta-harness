@@ -5,6 +5,7 @@
 //! `fixtures/lifecycle/pack-earlier/`, taken from git; their hashes are the ones the history lists.
 #![allow(clippy::unwrap_used)]
 
+use ham_core::config::LifecycleFlow;
 use ham_core::pack::{self, History, Installed};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -979,7 +980,7 @@ fn the_pack_is_version_1_27_0_and_its_contract_puts_the_records_in_the_hidden_fo
     // the contract is unchanged. Pack 1.33.0: the research and loop habits, a goal path limit in the Records paragraph and
     // LC-7, fenced code in LC-1; the records stay in the hidden folder. Pack 1.34.0 (issues 1474, 1476 and 1478): LC-8 and LC-3 over the run's own
     // first-parent commits, the cleanup-trap rule of LC-8, the contract's temp-folder bullet, the LC-8 order text and research item 8.
-    assert_eq!(pack::version(), "1.34.0");
+    assert_eq!(pack::version(), "1.35.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1969,7 +1970,7 @@ fn i1442_the_history_names_the_1_31_0_texts_and_an_install_replaces_them() {
 #[test]
 fn i1447_the_history_names_the_1_32_0_texts_and_an_install_replaces_them() {
     // Pack 1.34.0 (issues 1474 and 1476) keeps the 1.32.0 entries.
-    assert_eq!(pack::version(), "1.34.0");
+    assert_eq!(pack::version(), "1.35.0");
     for (label, old) in [("auto", OLD_AUTO_1_32_0), ("full", OLD_FULL_1_32_0)] {
         assert_eq!(
             History::pack().earlier_version("AGENTS.md", old.as_bytes()),
@@ -2097,7 +2098,7 @@ const OLD_CHECK_SKILL_1_33_0: &str =
 
 #[test]
 fn i1476_an_install_replaces_an_unedited_1_33_0_text_of_each_changed_file() {
-    assert_eq!(pack::version(), "1.34.0");
+    assert_eq!(pack::version(), "1.35.0");
     for (label, old) in [
         ("auto", OLD_AUTO_1_33_0),
         ("full", OLD_FULL_1_33_0),
@@ -2216,4 +2217,64 @@ fn i1478_the_history_names_the_1_33_0_texts_and_an_install_replaces_them() {
             "{pack_path}"
         );
     }
+}
+
+// Pack 1.35.0 (issue 1442, the open part) changed one sentence of the `auto` and `full` texts and one line of the delivery skill. Each 1.34.0 text is the new one with those words put back, and its SHA-256 shows it. A machine that holds an unedited copy gets the
+// new text from `ham rules init`, and an edited copy is kept.
+#[test]
+fn i1442_an_install_replaces_an_unedited_1_34_0_text() {
+    let back = |text: &str, words: &[(&str, &str)]| {
+        words.iter().fold(text.to_string(), |text, (new, old)| {
+            assert_eq!(text.matches(new).count(), 1, "{new}");
+            text.replace(new, old)
+        })
+    };
+    let limit = [(
+        "and a root file outside its limit",
+        "and a README.md outside its limit",
+    )];
+    for (flow, words, want) in [
+        (
+            LifecycleFlow::Auto,
+            &limit[..],
+            "96d6caf3370fcacb9faed75050491948c8cc615f4cf3ab0ec945141353581b7e",
+        ),
+        (
+            LifecycleFlow::Full,
+            &limit[..],
+            "d5a9444802802e7c2c654cf6bd72491704083d051e7d376a10524a2b3bb5042a",
+        ),
+    ] {
+        let new = pack::contract_text(flow);
+        let old = back(new, words);
+        assert_eq!(sha(old.as_bytes()), want, "{}", flow.word());
+        let dir = scratch(&format!("i1442-rule-{}", flow.word()));
+        let rule = dir.join(pack::CONTRACT_RULE);
+        write(&rule, &old);
+        let was = "1.34.0".to_string();
+        assert_eq!(
+            pack::install_rule(&dir, pack::CONTRACT_RULE, new).unwrap(),
+            Installed::Updated { was }
+        );
+        assert_eq!(std::fs::read_to_string(&rule).unwrap(), new);
+        write(&rule, &format!("{old}\n- my own line\n"));
+        assert_eq!(
+            pack::install_rule(&dir, pack::CONTRACT_RULE, new).unwrap(),
+            Installed::KeptEdited
+        );
+    }
+    let skill = "lifecycle-delivery";
+    let words = ("leaves this file or AGENTS.md out", "leaves README.md out");
+    let want = "60c64efd1f3944dfd66cc88567141b222a6ae1268f5239b81bc77035344b6aef";
+
+    let new = pack_text(&format!(".agents/skills/{skill}/SKILL.md"));
+    let old = back(new, &[words]);
+    assert_eq!(sha(old.as_bytes()), want, "{skill}");
+    let skills = scratch(&format!("i1442-{skill}"));
+    write(&skills.join(skill).join("SKILL.md"), &old);
+    let was = "1.34.0".to_string();
+    assert_eq!(
+        pack::install_skill_file(&skills, skill, "SKILL.md", new).unwrap(),
+        Installed::Updated { was }
+    );
 }

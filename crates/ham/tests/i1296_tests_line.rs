@@ -61,7 +61,7 @@ fn i1296_the_tests_line_shows_the_finished_commands_result_beside_the_stop() {
     ));
     assert!(
         line.starts_with(
-            "Tests     `cargo nextest run -p delivery --test all` timed out after 300 s"
+            "Tests     `cargo nextest run -p agentd --test all --no-fail-fast` failed in a clean checkout. `cargo nextest run -p delivery --test all` timed out after 300 s"
         ),
         "{line}"
     );
@@ -138,7 +138,8 @@ fn i1296_the_tests_line_of_a_stop_by_both_a_commands_limit_and_the_runs_time_nam
     let line = ham::report::card_line(&summary);
     assert_eq!(
         line,
-        "Tests     `cargo nextest run -p delivery --test all` timed out after 300 s; the commands that finished are listed in the report. \
+        "Tests     `cargo nextest run -p agentd --test all --no-fail-fast` failed in a clean checkout. \
+         `cargo nextest run -p delivery --test all` timed out after 300 s; the commands that finished are listed in the report. \
          The run's deadline came before every command ran: `cargo nextest run -p ham --test all` did not run. A longer run with \
          `ham config set run.max_run_hours <hours>` gives it time to start. 2 of 3 test commands had ended. Commands that finished: \
          `cargo nextest run -p agentd --test all --no-fail-fast` exited 100 with 8,403 passed, 1 failed of 8,404. \

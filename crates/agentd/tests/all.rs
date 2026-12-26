@@ -1018,7 +1018,19 @@ mod i1345_install_output;
 
 mod i1346_report_disk_room;
 
+mod i1346d_report_full_disk;
+
+mod i1346e_disk_and_sessions;
+
+mod i1346f_full_disk_hides_no_failed_test;
+
+mod i1346g_report_leftovers;
+
+mod i1346h_report_hides_then_cuts;
+
 mod i1346q_question_folders;
+
+mod i1346r_report_frees_the_session;
 
 mod i1355_run_silence_launch;
 mod i431_manifest_norm_hash;
@@ -1062,6 +1074,14 @@ mod i20_window_class;
 mod i1397_continue_hint;
 
 mod i1339b_report_owed;
+
+mod i1339c_report_goes_on;
+
+mod i1339d_report_new_checkout;
+
+mod i1339e_output_edge;
+
+mod i1339f_setup_used_the_session;
 
 mod d1339rfix_repair_report_owed;
 
@@ -1134,7 +1154,24 @@ mod i1494_cancel_report;
 
 mod i1494fix_cancel_words;
 
+mod i1375_answer_taken;
 mod i1500_report_stop_words;
+
+mod i1514_upload_words_hide_then_cut;
+
 mod i1503_review_head;
 
 mod i1507_session_hand_over;
+
+mod i1510_slow_branch;
+
+mod i1512_cancel_before_the_error;
+mod i1515_late_branch;
+
+#[cfg(target_os = "linux")]
+mod i1512_cancel_beside_a_message;
+
+#[cfg(target_os = "linux")]
+mod i1512_chain_to_the_next_session;
+
+mod i1512_work_gives_the_retries_back;

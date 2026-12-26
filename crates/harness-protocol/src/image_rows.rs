@@ -749,6 +749,13 @@ pub const ROWS: &[Row] = &[
         controls: CONTROLS_1_90,
         ..row_with("1.92.0", INVOCATION_1_90, SLICE_1_90, REQUEST_1_90)
     },
+    // 1.93.0 (issue 1375): the event of an answer the worker took (`answerTaken`) and the question's `reportsTaken` are written by the worker, the
+    // event of an answer the service accepted and the summary's `answeredInput` by control-api; none is a member of a type the image reads, so
+    // the invocation, the slice, the request list and the controls are those of 1.92.0.
+    Row {
+        controls: CONTROLS_1_90,
+        ..row_with("1.93.0", INVOCATION_1_90, SLICE_1_90, REQUEST_1_90)
+    },
 ];
 
 /// The row of `protocol`; `None` for a version the table does not hold (older than [`OLDEST`], or newer than this build).

@@ -547,20 +547,23 @@ async fn mark_blocked_that_loses_the_status_race_to_a_finished_run_carries_on() 
         let out = blocked(&mem, json!({"failure": {"Error": "X", "Cause": "boom"}}))
             .await
             .unwrap();
-        assert_eq!(out["status"], "blocked", "{other:?}");
+        // Issue 1515: the answer is the end the run has.
+        assert_eq!(out["status"], json!(other), "{other:?}");
         assert_eq!(mem.stops().len(), 1, "{other:?}");
     }
 }
 
+/// Issue 1515: `paused` is an end `finalize` writes for work it delivered, so it is no conflict: the run keeps it and its session is stopped.
 #[tokio::test]
-async fn mark_blocked_that_loses_the_status_race_to_a_paused_run_is_a_conflict() {
+async fn mark_blocked_that_loses_the_status_race_to_a_paused_run_keeps_it_paused() {
     let mem = started(repo_target()).await;
     *mem.0.race_status.lock().unwrap() = Some(GoalStatus::Paused);
-    let e = blocked(&mem, json!({"failure": {"Error": "X", "Cause": "boom"}}))
+    let out = blocked(&mem, json!({"failure": {"Error": "X", "Cause": "boom"}}))
         .await
-        .unwrap_err();
-    assert_eq!(e.error_type(), "RunSessionConflict");
-    assert!(e.to_string().contains("could not be blocked"), "{e}");
+        .unwrap();
+    assert_eq!(out["status"], "paused");
+    assert_eq!(mem.run().status, GoalStatus::Paused);
+    assert_eq!(mem.stops().len(), 1);
 }
 
 #[tokio::test]

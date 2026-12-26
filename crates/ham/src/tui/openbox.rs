@@ -195,6 +195,7 @@ impl App {
         self.hist.next_open = row.open.clone();
         if row.open.is_some() && self.focused_run() == Some(row.run_id.as_str()) {
             // The same run again, at another place: the view is built again.
+            self.keep_answer();
             self.run = None;
         }
         self.open_run(&row.run_id)
@@ -420,6 +421,9 @@ impl App {
         }
         if self.screen != Screen::Dashboard {
             return None;
+        }
+        if self.covered_question_key(key) {
+            return Some(vec![]);
         }
         // A `/tag` line waits for its second Enter.
         if let Some(effects) = self.tags_confirm_key(key) {

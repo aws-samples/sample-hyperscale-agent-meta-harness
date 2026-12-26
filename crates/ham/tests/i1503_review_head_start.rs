@@ -318,7 +318,7 @@ async fn i1503_a_run_without_a_repository_is_refused_before_anything_is_sent() {
 async fn i1503_the_stages_refusal_names_both_commits_and_starts_nothing() {
     for (tip, needs, words) in [
         (MERGE, vec![BASE], "ancestor"),
-        (OTHER, vec![HEAD], "holds"),
+        (OTHER, vec![HEAD], "the newest commit of"),
     ] {
         let fake = Fake::start().await;
         let h = home(&fake, "i1503-refused");
