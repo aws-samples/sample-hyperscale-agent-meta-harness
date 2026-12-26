@@ -1178,7 +1178,7 @@ fn a_refused_answer_gives_the_text_back_and_leaves_no_row() {
     let mut app = asking();
     let mut clock = Clock::new();
     send(&mut app, &mut clock, ANSWER);
-    let why = "this question was already answered with finish";
+    let why = "HTTP 409: this question was already answered with finish (already-answered)";
     app.update(replied(Err(why.into())));
     assert_eq!(
         app.chat_text().as_deref(),

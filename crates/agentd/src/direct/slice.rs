@@ -12,7 +12,7 @@
 use crate::direct::classify::waited_for_a_try;
 use crate::direct::context::{ContextDir, DIGEST_BUDGET_BYTES};
 use crate::direct::input::{DigestSources, StopWhy, digest_for, new_session_prompt_for};
-use crate::direct::retry::{cut_unanswered, stored_answer};
+use crate::direct::retry::{cut_unanswered, stored_answer, stored_idle_timeout, stored_long_work};
 use crate::direct::snapshot::GitSource;
 use crate::workspace::{Worktree, git_bytes_with_env, git_with_env};
 use harness_protocol::direct::{
@@ -248,32 +248,69 @@ pub fn hands_over(can_follow: bool, outcome: DirectOutcome) -> bool {
 /// a silence, at a stage that ended without a resume left for the next prompt, and where the run came back to `model` from
 /// another one (its resumes began anew there).
 pub fn resumes_counted(attempts: &[DirectAttempt], model: &str) -> Option<u32> {
-    let mut spent = 0;
+    resumes_back_to(attempts, model, stored_answer).map(|(other, idle)| other + idle)
+}
+
+/// Whether the try ran on `model`; a run with one route names none.
+fn ran_on(a: &DirectAttempt, model: &str) -> bool {
+    a.model_id.as_deref().is_none_or(|m| m == model)
+}
+
+/// [`resumes_counted`], where a try for which `ends` holds is the last one the walk reads. The resumes that followed the engine's idle timeout are
+/// the second number, all others the first (issue 1517).
+fn resumes_back_to(
+    attempts: &[DirectAttempt],
+    model: &str,
+    ends: impl Fn(&DirectAttempt) -> bool,
+) -> Option<(u32, u32)> {
+    let (mut other, mut idle) = (0, 0);
     let mut later: Option<DirectAttemptKind> = None;
     for a in attempts.iter().rev() {
         if cut_unanswered(a) {
             later = Some(a.kind);
             continue;
         }
-        let on_model = a.model_id.as_deref().is_none_or(|m| m == model);
+        let on_model = ran_on(a, model);
         let stage_over =
             a.backoff_s.is_none() && later.is_some_and(|k| k != DirectAttemptKind::Resume);
         if stage_over
-            || (spent > 0 && !on_model)
+            || (other + idle > 0 && !on_model)
             || a.result == DirectAttemptResult::Ok
             || a.retry_class.as_deref() == Some("silence")
         {
             break;
         }
-        if a.result == DirectAttemptResult::ProviderError && a.backoff_s.is_some() && on_model {
-            spent += 1;
+        // Issue 1517: a stop of the engine after which the route did not answer a question is a provider failure to the ladder. Only a run with more
+        // than one route asks, and only its tries name their model.
+        let failed = a.result == DirectAttemptResult::ProviderError
+            || (a.result == DirectAttemptResult::EngineCancelled
+                && a.model_id.is_some()
+                && a.retry_class.as_deref() == Some("transient"));
+        if failed && a.backoff_s.is_some() && on_model {
+            if stored_idle_timeout(a) {
+                idle += 1;
+            } else {
+                other += 1;
+            }
         }
-        if stored_answer(a) {
+        if ends(a) {
             break;
         }
         later = Some(a.kind);
     }
-    (spent > 0).then_some(spent)
+    (other + idle > 0).then_some((other, idle))
+}
+
+/// The resumes on the run's model that the session before spent on the chain it left ([`chain_left`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// Issue 1512: those since the model last answered.
+    pub since_answer: u32,
+    /// Issue 1517: those that count while another route is usable, by the rule of one session: since the run last moved to the model or the model
+    /// last worked well there, over the short work between them, without those of `idle`. 0 when the run had left the model.
+    pub on_route: u32,
+    /// Issue 1517: the same count of those that followed the engine's idle timeout.
+    pub idle: u32,
 }
 
 /// Issue 1512: the chain of retries that the session right before this one left between two tries ([`waited_for_a_try`]), read from its
@@ -286,25 +323,58 @@ pub fn resumes_counted(attempts: &[DirectAttempt], model: &str) -> Option<u32> {
 /// (`crate::direct::fresh::start`), so the route the chain had moved to is not taken over; nor is the time an outage had lasted, whose
 /// notice belongs to the session before. The tool calls of a try are not stored, but its detail says whether the model answered in it. The resumes
 /// a session took over itself are not stored.
-pub fn chain_left(file: &Path, r: &Restored, model: &str) -> Option<Option<u32>> {
+pub fn chain_left(file: &Path, r: &Restored, model: &str) -> Option<Option<Spent>> {
     let s: DirectSummary = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
     if s.turn + 1 != r.turn || !waited_for_a_try(s.outcome, s.detail.as_deref()) {
         return None;
     }
-    let passed = s.failover.is_some_and(|f| f.passes > 0);
-    Some(
-        (!passed)
-            .then(|| resumes_counted(&s.attempts, model))
-            .flatten(),
-    )
+    if s.failover.as_ref().is_some_and(|f| f.passes > 0) {
+        return Some(None);
+    }
+    // Issue 1517: an engine that died (`never`: no try follows it) ends the counts beside another route: the prompt after its restart has a
+    // ladder of its own. A run with one route reads its tries as before, and its counts of the route decide nothing.
+    let died = |a: &DirectAttempt| a.retry_class.as_deref() == Some("never");
+    let (since_answer, (on_route, idle)) = if s.failover.is_some() {
+        (
+            resumes_back_to(&s.attempts, model, |a| stored_answer(a) || died(a))
+                .map_or(0, |(other, idle)| other + idle),
+            resumes_back_to(&s.attempts, model, |a| {
+                stored_long_work(a) || died(a) || !ran_on(a, model)
+            })
+            .unwrap_or_default(),
+        )
+    } else {
+        let n = resumes_counted(&s.attempts, model).unwrap_or(0);
+        (n, (n, 0))
+    };
+    let spent = Spent {
+        since_answer,
+        on_route,
+        idle,
+    };
+    Some((spent != Spent::default()).then_some(spent))
 }
 
 /// Issue 1512: the log line of [`chain_left`] for the chain of session `before`.
-pub fn chain_line(before: u32, left: Option<u32>) -> String {
+pub fn chain_line(before: u32, left: Option<Spent>) -> String {
     match left {
-        Some(n) => format!(
-            "direct turn retries go on: session {before} ended between two tries, and the {n} resume(s) it spent on the run's model count for the first prompt"
-        ),
+        Some(Spent {
+            since_answer: n,
+            on_route,
+            idle,
+        }) => {
+            let on_route = on_route + idle;
+            let over_work = if on_route > n {
+                format!(
+                    "; while another route is usable all {on_route} since the run moved there or the model last worked for a long time count"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "direct turn retries go on: session {before} ended between two tries, and the {n} resume(s) it spent on the run's model since the model last answered count for the first prompt{over_work}"
+            )
+        }
         None => format!(
             "direct turn retries start anew: session {before} ended between two tries, and its summary shows no resume to count"
         ),

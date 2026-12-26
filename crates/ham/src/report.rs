@@ -5,7 +5,8 @@
 //! line beside the label: `ham pull` and `ham watch` print it, and the delivery card of the terminal app has it once the zip is downloaded
 //! ([`with_tests`] puts it on the card; the terminal app reads the zip once, when the download ends, and keeps the line). The line never
 //! changes the label or the exit code. A zip without the entry, an entry that is too large or not a report, or a zip that cannot be read
-//! gives nothing. When a command was stopped at its time limit the line also says which setting raises the limit.
+//! gives nothing. The line counts the commands of the plan only when the worker that made the report lists them all, so the client also reads the
+//! worker's protocol from `<top>/evidence/direct.json` (issue 1516). When a command was stopped at its time limit the line also says which setting raises the limit.
 
 use crate::pull::Pulled;
 use ham_core::render::{FinalCard, TESTS_LABEL};
@@ -27,9 +28,30 @@ fn is_report_entry(name: &str) -> bool {
         && parts[2] == "test-report.json"
 }
 
-/// `evidence/test-report.json` of the delivered zip at `path`, parsed: the one read of the zip; `None` when the zip has none, it is too large
-/// or it cannot be read.
-pub fn report_of_zip(path: &Path) -> Option<TestReport> {
+/// The report of a zip with the protocol of the worker that made it (issue 1516); `None` for a zip that names none.
+#[derive(Debug)]
+pub struct ZipReport {
+    pub report: TestReport,
+    pub worker: Option<String>,
+}
+
+impl ZipReport {
+    /// The summary, computed anew from the steps ([`TestReport::summary_of_worker`]).
+    pub fn summary(&self) -> TestReportSummary {
+        self.report.summary_of_worker(self.worker.as_deref())
+    }
+}
+
+/// The report of the delivered zip at `path` with its worker's protocol; `None` when the zip has no report, it is too large or it cannot be read.
+pub fn report_of_zip(path: &Path) -> Option<ZipReport> {
+    Some(ZipReport {
+        report: read_report(path)?,
+        worker: crate::flow::worker_protocol_of_zip(path),
+    })
+}
+
+/// `evidence/test-report.json` of the delivered zip at `path`, parsed.
+fn read_report(path: &Path) -> Option<TestReport> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
     let name = (0..zip.len()).find_map(|i| {
@@ -167,9 +189,9 @@ pub fn tests_of_zip(path: &Path) -> Option<String> {
     summary_of_zip(path).map(|s| screen_text(&s))
 }
 
-/// The report in the zip `pulled` names, when it is the delivered zip and holds one: the one read of the zip for a caller that needs the
+/// The report in the zip `pulled` names, when it is the delivered zip and holds one: for a caller that needs the
 /// summary itself (`ham pull` adds it to `--json`) and the blocks of the failed steps ([`failed_output`]).
-pub fn report_of_pulled(pulled: &Pulled) -> Option<TestReport> {
+pub fn report_of_pulled(pulled: &Pulled) -> Option<ZipReport> {
     (pulled.artifact.kind == ArtifactKind::Zip)
         .then(|| report_of_zip(&pulled.path))
         .flatten()
@@ -190,16 +212,16 @@ pub fn with_summary(card: FinalCard, summary: Option<&TestReportSummary>) -> Fin
 
 /// `card` with the `Tests` line of `report` and, under it, the blocks of its failed steps with the last `lines` lines of each
 /// ([`failed_output`], issue 1475); no report, no line and no block.
-pub fn with_report(card: FinalCard, report: Option<&TestReport>, lines: usize) -> FinalCard {
-    let summary = report.map(TestReport::summary);
+pub fn with_report(card: FinalCard, report: Option<&ZipReport>, lines: usize) -> FinalCard {
+    let summary = report.map(ZipReport::summary);
     FinalCard {
-        failed_output: report.map_or_else(Vec::new, |r| failed_output(r, lines)),
+        failed_output: report.map_or_else(Vec::new, |r| failed_output(&r.report, lines)),
         ..with_summary(card, summary.as_ref())
     }
 }
 
 /// `card` with the `Tests` line of the zip `pulled` names, when it is the delivered zip and holds a report, and the blocks of its failed
-/// steps with the last `lines` lines of each. Reads the zip once: a caller that draws the card again and again keeps the line instead (the
+/// steps with the last `lines` lines of each. Reads the zip at each call: a caller that draws the card again and again keeps the line instead (the
 /// terminal app).
 pub fn with_tests(card: FinalCard, pulled: Option<&Pulled>, lines: usize) -> FinalCard {
     with_report(card, pulled.and_then(report_of_pulled).as_ref(), lines)

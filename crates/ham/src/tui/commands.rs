@@ -113,6 +113,11 @@ impl Panel {
         self.asks
     }
 
+    /// Whether the person reads the same words in both panels.
+    pub(crate) fn says_what(&self, other: &Self) -> bool {
+        (&self.title, &self.lines, &self.keys) == (&other.title, &other.lines, &other.keys)
+    }
+
     /// A command that was sent and has not answered.
     pub fn running(argv: &[String]) -> Self {
         Self::new(command_title(argv), vec![], State::Running, false)

@@ -1057,6 +1057,42 @@ I1442_LIFTED = tuple(I1442_LIMIT + more for more in (
     "VERIFY: Run check 3. AGENTS.md/README.md may change.", "NOTE: the readme gets a line.", "ACHIEVABLE: Must not change: infra/, but the docs may."))
 
 
+# Issue 1518: a sentence lifts a path limit only when it names a root file or a change of files, and "the paths ACHIEVABLE allows" points to the scope line
+# as "paths ACHIEVABLE allows" does. The scorer reads both lists too.
+I1518_WORDS = tuple(I1442_DIFF + "` lists only src/ paths.\nRELEVANT: " + sentence for sentence in (
+    "Users can keep their other settings.", "Users can keep or change their other settings.", "The REST API should add an item.", "The log level can change at run time.",
+    "The command should run from the repository root.", "The server should return 404 for unknown paths.", "Users can open other files.",
+    "A reader can see the rest of the list.", "Whatever the user types should be shown.", "Everything should load offline.",
+    "Everything should work offline.", "Users can keep the rest of their settings.", "The other tests should pass."))
+I1518_THE_PATHS = (
+    I1442_DIFF + "` lists only the paths ACHIEVABLE allows.\nACHIEVABLE: Scope is kit/. Must not change: CHANGELOG.md, docs. Nothing else changes.",
+    I1442_DIFF + "` lists none outside the paths ACHIEVABLE allows.\nACHIEVABLE: In scope: src/**, tests/**. Must not change: a gate.",
+    I1442_STAT + "` lists no CHANGELOG.md or VERSION and only the paths ACHIEVABLE allows.\nACHIEVABLE: Work here. In scope: .ham/**, src/**, docs/**, a/b.pin. Must not change: a gate.")
+I1518_LIFTED = tuple(I1442_DIFF + "` lists only src/ paths.\nRELEVANT: " + sentence for sentence in (
+    "Users can change files at the root.", "Any other may change.", "Other modules may change too.", "Other source folders can be edited.", "The rest may change too.",
+    "The rest of it may change.", "Files at the root may be tidied.", "You may tidy files at the root.", "Paths outside src/ could need an edit.", "You may work anywhere.",
+    "Everything else is fine.", "The top level should gain a test command.", "Files elsewhere can be regenerated.", "You may rename files elsewhere.",
+    "Files at the root, where the fix needs it, may change.", "Root files are OK.", "Whatever the fix needs may be edited.", "Anything may change.",
+    "You may overwrite files at the root.", "Files at the root may be replaced.", "The fix may put files at the root.", "Other files may be affected.",
+    "You may commit other files.", "You may open files at the root to tweak them.", "Paths outside src/ may be in the diff.", "The rest may need work.", "You can swap files elsewhere.", "Files at the root may differ.",
+    "Files at the root should list the new command.", "The root should show the new test command.", "The root should be kept current.", "You may keep files at the root in step.",
+    "Paths elsewhere should return to their old form.", "You can see that files at the root need a line.",
+    # A permission in words of change the script does not know lifts the limit too: only a plain use of the product is left out.
+    "The rest is yours; you may do what you like.", "You can go anywhere in the tree.", "Do anything you should to make it pass.", "Anything goes, and everything may be reworked.",
+    "You may show the command in files at the root.", "The rest may vary.", "Whatever else is needed may be included.", "Everything may be restructured.",
+    "Other folders may be reorganised.", "You may rework anything.", "The rest may be simplified.", "The rest should stay consistent.", "Whatever it takes will do.",
+    "You may expand the scope to other areas.", "Other areas may be included.", "You may handle the rest as you see fit.", "You may open other files and rework them.", "The top level may see a new line.", "You may list the new command elsewhere.",
+    # A use that leads to work on the files is no plain use, and pages, tests and the like may be files that change.
+    "You may open other files and polish them.", "You may open other files, polish them.", "You may read other files to clarify them.", "You may view the other files then polish them.",
+    "You may load other files so they match.", "The agent may open other files, polish them.", "The run may open other files (polish them too).", "Other files can be opened for polishing.",
+    "One may open files at the root for polishing.", "Other pages may change too.", "Other items may change too.", "The rest of the pages may change.", "Other entries may be edited.",
+    "The other tests may be updated.",
+    "Users can keep their other settings, and the README may change.", "Users can keep their other settings, and files at the root may change.",
+    "Users can keep their other settings. The root docs may change too.")) + (
+    I1442_DIFF + "` lists only the paths ACHIEVABLE allows.\nACHIEVABLE: Ask.", I1442_DIFF + "` lists only the paths ACHIEVABLE allows.\nACHIEVABLE: In scope: src/. The docs may change too.",
+    I1442_DIFF + "` lists only the paths ACHIEVABLE allows.\nACHIEVABLE: In scope: src/, *.md.", I1442_DIFF + "` lists only the paths outside infra/.")
+
+
 def i1442_root(line=I1442_NAME_ONLY + I1442_LISTS, root=None, seed=None, readme=README, edit=None, card=""):
     """An existing project whose base holds `root` as AGENTS.md (the starter for None, no file for "") and `readme` as README.md (none for ""); check 3 of the
     goal card is `line` and its ACHIEVABLE line gains `card`; the run writes no root file. `seed` is a commit (subject, files) right after the base."""
@@ -2609,6 +2645,79 @@ class I1442RootFilesCase(I1288CheckMixin, unittest.TestCase):
             with self.subTest(line=line3):
                 _, line, out = self.lc(i1442_root(line3, root="", readme=""), "LC-7", "--flow", "quick")
                 self.assertEqual(line, "LC-7 delivery FAIL: no root AGENTS.md or README.md", out)
+
+
+class I1518OwnCardCase(I1288CheckMixin, unittest.TestCase):
+    """Issue 1518: which sentences lift a path limit, the pointer to the scope line, and a card without a base line."""
+
+    NOTE = "LC-7 delivery PASS: README.md with run, last commit with subject and body; " + I1442_AGENTS_NOTE + I1442_NO_BUILD
+    FAIL = "LC-7 delivery FAIL: AGENTS.md does not give a build command and a test command"
+
+    def lc7(self, mutation, *extra: str) -> tuple:
+        code, out = self.check(mutation, *extra)
+        return code, lc7_line(out), out
+
+    def test_i1518_a_sentence_about_the_product_leaves_the_limit(self) -> None:
+        code, line, out = self.lc7(i1442_root(card="Users can keep their other settings."))
+        self.assertEqual((code, line), (0, self.NOTE), out)
+        for card in I1518_WORDS:
+            with self.subTest(card=card):
+                self.assertTrue(script_module().limit_leaves_out(card, "AGENTS.md"))
+
+    def test_i1518_the_paths_achievable_allows_points_to_the_scope_line(self) -> None:
+        code, line, out = self.lc7(i1442_root(I1442_NAME_ONLY + " lists only the paths ACHIEVABLE allows."))
+        self.assertEqual((code, line), (0, self.NOTE), out)
+        for card in I1518_THE_PATHS:
+            with self.subTest(card=card):
+                self.assertTrue(script_module().limit_leaves_out(card, "README.md"))
+
+    def test_i1518_kept_a_root_file_or_a_change_of_files_lifts_the_limit(self) -> None:
+        for card in I1518_LIFTED:
+            with self.subTest(card=card):
+                self.assertFalse(script_module().limit_leaves_out(card, "AGENTS.md"))
+                self.assertFalse(script_module().limit_leaves_out(card, "README.md"))
+
+    def test_i1518_a_long_sentence_of_uses_is_read_in_time(self) -> None:
+        for text in ("may read " * 20000 + ",", "may be " * 20000 + "(", "other " * 20000, "rest of the " * 20000):
+            with self.subTest(text=text[:12]):
+                began = time.monotonic()
+                script_module().limit_leaves_out(I1442_DIFF + "` lists only src/ paths.\nRELEVANT: " + text, "AGENTS.md")
+                self.assertLess(time.monotonic() - began, 5)
+
+    def test_i1518_kept_a_card_without_a_base_line_has_no_limit_from_a_commit_id_until_the_base_is_given(self) -> None:
+        def no_base_line(specs):
+            plan = spec_of(specs, "plan")["files"]
+            goal = plan[".ham/lifecycle/GOAL.md"]
+            self.assertIn("Base commit: {BASE}", goal)
+            plan[".ham/lifecycle/GOAL.md"] = goal.replace("Base commit: {BASE}", "")
+        code, line, out = self.lc7(i1442_root(edit=no_base_line))
+        self.assertEqual(line, self.FAIL, out)
+        code, line, out = self.lc7(i1442_root(edit=no_base_line), "--base", "HEAD~6")
+        self.assertEqual((code, line), (0, self.NOTE), out)
+
+    def test_i1518_kept_in_a_clone_the_card_limits_nothing_until_the_base_is_given(self) -> None:
+        code, line, out = self.lc7(i1442_root(edit=i1442_empties_the_reflog))
+        self.assertEqual((code, line), (1, self.FAIL), out)
+        code, line, out = self.lc7(i1442_root(edit=i1442_empties_the_reflog), "--base", "HEAD~6")
+        self.assertEqual((code, line), (0, self.NOTE), out)
+
+    def test_i1518_the_user_guide_shows_forms_and_sentences_the_script_reads_so(self) -> None:
+        guide = (REPO / "docs" / "user-guide.md").read_text(encoding="utf-8")
+        forms = [f.replace("\\|", "|") for f in re.findall(r"(?m)^\| `` (`git diff .*?) `` \|", guide)]
+        self.assertTrue(forms, "the user guide shows no forms of a path limit that count")
+        leaves_out = script_module().limit_leaves_out
+        for form in forms:
+            with self.subTest(form=form):
+                self.assertTrue(leaves_out("3. %s\nACHIEVABLE: In scope: src/**, tests/**." % form, "README.md"))
+        for sentences, end in re.findall(r"(?m)^\| ((?:`[^`|]+`,? ?)+)\| (Stays|Is lifted)\b", guide):
+            for sentence in re.findall(r"`([^`]+)`", sentences):
+                with self.subTest(sentence=sentence):
+                    self.assertEqual(leaves_out("3. %s\nRELEVANT: %s" % (forms[0], sentence), "README.md"), end == "Stays")
+
+    def test_i1518_the_docstring_says_when_the_dox_lint_runs_and_which_copy(self) -> None:
+        doc = " ".join((ast.get_docstring(ast.parse(SCRIPT.read_text(encoding="utf-8"))) or "").split())
+        self.assertIn("scripts/dox_lint.py", doc)
+        self.assertIn('"## Verification"', doc)  # the heading `dox_lint_line` looks under
 
 
 class I1447FenceCase(I1288CheckMixin, unittest.TestCase):

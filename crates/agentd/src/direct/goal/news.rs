@@ -4,7 +4,8 @@
 //!
 //! A line of an answer is new when no earlier answer of the run had it and it says something beside the words of its call that was not said
 //! before. A line the engine wrote itself since the last changed file (the input of a call, the text of an edit) is one it had seen, and so is a
-//! line of the lifecycle records that they held at the last round, numbers left out ([`record_key`]). These are news every time:
+//! line of the lifecycle records that they held at the last round, numbers left out ([`record_key`]). What it wrote in the round after a changed
+//! file is let go when that round ends: it can be that file, heard late ([`Reader::files_same`]). These are news every time:
 //!
 //! - an answer with at least [`MIN_NEW_LINES`] new lines; or a shorter one with a new line, of a call that succeeded and was not made before
 //!   (two calls that differ only in how many lines they take, how long they wait or how they describe themselves are one call, [`call_key`]);
@@ -29,9 +30,13 @@
 //! are read like any other where the engine shows them (`GoalEngine::delegate_tool` in `crate::engine::goal` says which engine does). The limit: output of
 //! three lines or more that is different each time for another reason reads as new, and so does the answer of a call that is worded differently each time, succeeds and prints something else each time.
 //!
-//! Pure but for [`record_lines`]. The engine's answers are data: only hashes of them are kept.
+//! A round that only waited (issue 1508, [`wait`](super::wait)), or that started nothing while a command works, brings no news and uses no bound,
+//! whatever its look printed.
+//!
+//! Pure but for [`record_lines`] and the clock that times the calls. The engine's answers are data: only hashes of them are kept.
 
 use super::machine::{News, Over};
+use super::wait::{Round, WAITED_MIN, waits_for};
 use super::watch::{MIN_NEW_LINES, WireTools, answer_texts};
 use crate::direct::snapshot::read_regular_nofollow;
 use regex::Regex;
@@ -40,6 +45,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Instant;
 
 /// The most hashes a set keeps. A full set starts empty again: what is repeated then reads as new once, and no real work is ended.
 const SEEN_MAX: usize = 1_000_000;
@@ -190,12 +196,18 @@ struct Asked {
     text: String,
     /// [`call_key`] of them without the call's own description, which can change while the command stays.
     key: u64,
+    /// Issue 1508: the commands it runs (empty for a tool that only reads), and its begin.
+    command: Option<String>,
+    began: Option<Instant>,
+    /// A round ended while it had no answer, and it counted there.
+    counted: bool,
 }
 
 impl Asked {
     fn of(text: String) -> Self {
-        let key = call_key(&text);
-        Self { text, key }
+        let mut asked = Self::default();
+        (asked.key, asked.text) = (call_key(&text), text);
+        asked
     }
 
     /// The input of an update; `None` when it carries no string.
@@ -210,6 +222,12 @@ impl Asked {
         if asked.text.is_empty() {
             return None;
         }
+        // An input with a switch in it (`background: true`) is no command that is known.
+        let switch = |m: &serde_json::Map<_, _>| m.values().any(|v| v == &Value::Bool(true));
+        let commands = input.get("commands").or_else(|| input.get("command"));
+        asked.command = commands
+            .filter(|_| !input.as_object().is_some_and(switch))
+            .map(joined);
         let mut bare = input.clone();
         if bare
             .as_object_mut()
@@ -346,6 +364,14 @@ pub struct Reader {
     brought: Brought,
     used: Used,
     sizes: Sizes,
+    /// A file changed as the last round ended: a write heard now can be a part of that change ([`Self::files_same`]).
+    late: bool,
+    /// Issue 1508: the calls of the round, the results of the checks as it began, and the program of the last command.
+    round: Round,
+    before: HashMap<String, HashSet<u64>>,
+    pub look: Option<&'static str>,
+    /// Issue 1508: a command the run started works as the round ends, so a round that starts nothing is neutral.
+    pub held: bool,
 }
 
 impl Reader {
@@ -390,17 +416,25 @@ impl Reader {
                     || helper
                     || matches!(word("kind"), Some("edit" | "delete" | "move" | "write"))
                 {
+                    self.round.work |= !completion;
                     return;
                 }
                 if self.calls.len() >= OPEN_MAX {
                     self.calls.clear();
                 }
-                let asked = input.unwrap_or_else(|| Asked::of(title.to_string()));
+                let mut asked = input.unwrap_or_else(|| Asked::of(title.to_string()));
+                let reads = matches!(word("kind"), Some("read" | "search" | "fetch" | "think"));
+                asked.command = asked.command.or(reads.then(String::new));
+                asked.began = Some(super::now());
                 self.calls.insert(id.clone(), asked);
             }
             Some("tool_call_update") => {
                 // A wire that tells the input late names it with the first running update.
-                if let (Some(asked), Some(input)) = (self.calls.get_mut(&id), input) {
+                if let (Some(asked), Some(mut input)) = (self.calls.get_mut(&id), input) {
+                    let known = asked.began.filter(|_| asked.command.is_some());
+                    input.began = known.or_else(|| Some(super::now()));
+                    input.counted = asked.counted;
+                    input.command = input.command.or_else(|| asked.command.take());
                     *asked = input;
                 }
             }
@@ -408,9 +442,15 @@ impl Reader {
         }
         if matches!(word("status"), Some("completed" | "failed"))
             && let Some(asked) = self.calls.remove(&id)
-            && let Some((texts, ok)) = answer_texts(u, tools.title.input_is_late())
         {
-            self.answered(&asked, &texts, ok);
+            let command = asked.command.as_deref();
+            // What did more than wait counted where it was open.
+            if !asked.counted || command.and_then(waits_for).is_some() {
+                self.round.call_ended(command, asked.began, super::now());
+            }
+            if let Some((texts, ok)) = answer_texts(u, tools.title.input_is_late()) {
+                self.answered(&asked, &texts, ok);
+            }
         }
     }
 
@@ -545,18 +585,49 @@ impl Reader {
     /// now can be that file, and reading the work again is no reading of its own notes.
     pub fn file_changed(&mut self) {
         self.memory.written.clear();
+        self.late = true;
         self.results.clear();
+        self.before.clear();
         self.used = Used::default();
+    }
+
+    /// A round ended with the files as they were. In the first one after a changed file, what the engine wrote since can be that file: the end of a
+    /// round is read from a file and its calls from the engine's pipe, and the tree is measured while the engine works on, so a write can
+    /// be in the tree before it is heard here. Reading it is no reading of its own notes either; the bounds stay as they are.
+    pub fn files_same(&mut self) {
+        if std::mem::take(&mut self.late) {
+            self.memory.written.clear();
+        }
     }
 
     /// The news since the last call. A bounded kind is used only by a round that brought nothing else that counts.
     pub fn take(&mut self) -> News {
         let b = std::mem::take(&mut self.brought);
+        let mut round = std::mem::take(&mut self.round);
+        // Issue 1508: a call with no answer yet took its time until now, once: it may never get one. One that is not known can have started anything.
+        let (now, mut open) = (super::now(), self.calls.values_mut().collect::<Vec<_>>());
+        open.sort_by_key(|c| c.began);
+        for call in open {
+            if !std::mem::replace(&mut call.counted, true) {
+                round.call_ended(call.command.as_deref(), call.began, now);
+                // A wait that was too short to count here can be the next round's, begun before this read: it keeps its time.
+                if call.began.is_none_or(|b| now - b >= WAITED_MIN) {
+                    call.began = Some(now);
+                }
+            }
+        }
+        self.look = round.look.or(self.look);
         let mut news = News {
-            answers: b.answers,
-            checks: b.checks,
+            waited: round.waited_since(),
+            quiet: !round.work,
             ..News::default()
         };
+        if news.waited.is_some() || (news.quiet && self.held) {
+            self.results.clone_from(&self.before);
+            return news;
+        }
+        self.before.clone_from(&self.results);
+        (news.answers, news.checks) = (b.answers, b.checks);
         if !news.any() {
             news.answers = b.short && uses(&mut self.used.short);
         }

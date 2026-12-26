@@ -44,6 +44,8 @@ pub struct ContextDir {
     dir: PathBuf,
     /// Issue 1441: the kept test command file a fresh session's prompt names ([`Self::with_named_test_command`]); `None` names none.
     named_test_command: Option<PathBuf>,
+    /// Issue 1518: the self-check line a fresh engine session's prompt carries ([`Self::with_checker_line`]); `None` carries none.
+    checker_line: Option<String>,
 }
 
 fn io(e: std::io::Error) -> String {
@@ -72,6 +74,7 @@ impl ContextDir {
         Ok(Self {
             dir,
             named_test_command: None,
+            checker_line: None,
         })
     }
 
@@ -89,6 +92,18 @@ impl ContextDir {
     /// The kept test command file a fresh session's prompt names, if any ([`Self::with_named_test_command`]).
     pub fn named_test_command(&self) -> Option<&Path> {
         self.named_test_command.as_deref()
+    }
+
+    /// Issue 1518: the line that asks for the self-check with the run's base (`skills::checker_line`), put before the prompt of a fresh engine
+    /// session. The run gives it only in a session that restored earlier work; `None` leaves the prompt as before.
+    pub fn with_checker_line(mut self, line: Option<String>) -> Self {
+        self.checker_line = line;
+        self
+    }
+
+    /// The self-check line of a fresh engine session's prompt, if any ([`Self::with_checker_line`]).
+    pub fn checker_line(&self) -> Option<&str> {
+        self.checker_line.as_deref()
     }
 
     pub fn task_path(&self) -> PathBuf {

@@ -90,6 +90,12 @@ pub struct News {
     pub records: bool,
     /// What changed and no longer counts; no news.
     pub over: Over,
+    /// Issue 1508: the round only waited, since then ([`wait`](super::wait)): it adds nothing to a count and resets none.
+    pub waited: Option<Instant>,
+    /// Issue 1508: the round started nothing; and a command the run started before still works, which then holds the stop: such a round is neutral
+    /// like one that waited.
+    pub quiet: bool,
+    pub working: bool,
 }
 
 /// Issue 1439: what a round with no news still brought, past the bound of rounds it counts in between two changed files
@@ -153,6 +159,7 @@ impl News {
             checks: self.checks || other.checks,
             records: self.records || other.records,
             over: self.over.and(other.over),
+            ..other
         }
     }
 
@@ -395,6 +402,13 @@ pub struct Machine {
     still_news: News,
     /// Issue 1439: what was told of the round whose end comes next.
     news: News,
+    /// Issue 1508: the row of neutral rounds: since when, how many, and whether the person was told; whether such a round lies in the idle row;
+    /// whether a command worked as the last round ended, and whether that round holds the stop; and the program of the last look.
+    waits: Option<(Instant, u32, bool)>,
+    idle_waited: bool,
+    pub worked: bool,
+    held: bool,
+    pub look: Option<&'static str>,
     kicks: u32,
     kicked: Option<Kicked>,
     /// Issue 1439: the number of rounds ended ([`Self::ends`]) when the loop's last prompt was sent (a continue or the checks of
@@ -436,6 +450,11 @@ impl Machine {
             still_from: 0,
             still_news: News::default(),
             news: News::default(),
+            waits: None,
+            idle_waited: false,
+            worked: false,
+            held: false,
+            look: None,
             kicks: 0,
             kicked: None,
             prompted_at_end: None,
@@ -464,7 +483,16 @@ impl Machine {
         self.idle_before = self.idle;
         self.idle_back = before.idle_back;
         self.idle_over = before.idle_over;
+        self.waits = before.waits;
         self
+    }
+
+    /// Issue 1508: since when the run has only waited and for how many rounds, once for a row that is as long as one that ends a run.
+    pub fn take_wait(&mut self) -> Option<(Instant, u32)> {
+        let full = self.limits.idle_rounds;
+        let row = self.waits.as_mut().filter(|w| w.1 >= full && !w.2)?;
+        row.2 = true;
+        Some((row.0, row.1))
     }
 
     /// The row of rounds with no change and nothing new is broken.
@@ -677,14 +705,26 @@ impl Machine {
         }
         // Issue 1439: a round that brought something new is no round of a circle, however it ended.
         let news = std::mem::take(&mut self.news);
+        let waited = news.waited.filter(|_| !progress);
+        // A waiting round ends nothing, and the round after the command's end can read its result. Neither adds to a count or resets one.
+        let worked = std::mem::replace(&mut self.worked, news.working);
+        self.held = waited.is_some() || (news.quiet && (news.working || worked));
+        let neutral = self.held && !progress;
+        // The rounds a stop names begin with the first idle one of this session.
+        self.idle_waited = self.idle > self.idle_before && (self.idle_waited || neutral);
+        let row = self.waits.take();
+        if neutral {
+            let (since, n, told) = row.unwrap_or((waited.unwrap_or(at), 0, false));
+            self.waits = Some((since, n + 1, told));
+        }
         if progress {
             self.text_only = 0;
             self.kicks = 0;
             self.still = 0;
         }
-        if progress || news.any() {
+        if progress || (news.any() && !neutral) {
             self.end_idle_row();
-        } else {
+        } else if !neutral {
             self.idle_over = self.idle_over.and(news.over);
         }
         // Issue 1439: the cancels agentd sent before this end are its cause when it ended aborted; they are spent by it either way.
@@ -709,6 +749,11 @@ impl Machine {
             }
             if progress || excused {
                 // counters were reset above, or by the person's interrupt
+            } else if neutral {
+                // Issue 1508: its call still ends a row of rounds with no tool call.
+                if waited.is_some() || end.iterations > 1 {
+                    self.text_only = 0;
+                }
             } else {
                 if !news.any() {
                     if self.idle == self.idle_before {
@@ -801,14 +846,14 @@ impl Machine {
             let shown = shown.clone();
             return self.take_brake_quoting(Rule::Blocked, first, Some(&shown));
         }
-        if self.text_only >= self.limits.stall_rounds {
+        if self.text_only >= self.limits.stall_rounds && !self.held {
             let detail = format!(
                 "The harness ended the run: {} rounds in a row had no tool call and changed no file.",
                 self.text_only
             );
             return self.take_brake(Rule::TextOnly, detail);
         }
-        if self.idle >= self.limits.idle_rounds {
+        if self.idle >= self.limits.idle_rounds && !self.held {
             // Issue 1439: the first sentence is the label's; the last one says which rounds were compared and what was equal.
             let over = self.idle_over.words();
             let first = format!(
@@ -835,6 +880,16 @@ impl Machine {
                     " of this session and the {} before it",
                     self.idle_before
                 ));
+            }
+            if self.idle_waited {
+                rounds.push_str(" without those that only waited");
+            }
+            // Issue 1508: the last look, after the rounds, or after the files when the rounds name a session before.
+            let mut files = files.to_string();
+            if let Some(look) = &self.look {
+                let before = self.idle_before > 0;
+                let place = if before { &mut files } else { &mut rounds };
+                place.push_str(&format!(" (the last look ran {look})"));
             }
             let compared = if over.is_empty() {
                 format!(

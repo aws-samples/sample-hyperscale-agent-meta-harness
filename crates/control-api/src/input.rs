@@ -14,7 +14,7 @@ use harness_protocol::direct::{DEFAULT_MAX_RUN_S, DIRECT_AGENT_ID, SESSION_LOST_
 use harness_protocol::direct_input::{
     ANSWER_ACCEPTED_KIND, ANSWER_TAKEN_MEMBER, AnswerAcceptedPayload, AnswerState,
     CLOSED_SESSION_ENDED, CLOSED_SESSION_LOST, Follows, INPUT_ADMISSION_GRACE_S, InputFold,
-    InstructAction, MAX_INPUT_TEXT_BYTES, NeedsInputPayload, PROGRESS_INPUT_CLOSED,
+    InputIgnoreWhy, InstructAction, MAX_INPUT_TEXT_BYTES, NeedsInputPayload, PROGRESS_INPUT_CLOSED,
     PROGRESS_INPUT_IGNORED, PROGRESS_INPUT_RECEIVED, PROGRESS_NEEDS_INPUT, SessionWord, fold_input,
 };
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
@@ -217,25 +217,39 @@ fn progress_of(e: &Envelope) -> Option<(&str, &str)> {
 }
 
 /// Whether a session took the answer to the request: its word that it took one from the queue (issue 1375), or an `input-received` or
-/// `input-ignored` for it.
+/// `input-ignored` for it. Issue 1519: a session that ignored it with `unknown-request` did not ask the question, or had closed it, so it took
+/// nothing, whatever it wrote before; only an `input-received` of the session that asked says more.
 pub(crate) fn took(events: &[Envelope], request_id: &str) -> bool {
-    let taken = |e: &Envelope| {
+    if said(events, request_id, &[PROGRESS_INPUT_RECEIVED]) {
+        return true;
+    }
+    let unknown = |e: &Envelope| {
+        progress_of(e) == Some((PROGRESS_INPUT_IGNORED, request_id))
+            && matches!(&e.payload, Payload::Inline { value }
+                if value.get("why").and_then(|w| w.as_str()) == Some(InputIgnoreWhy::UnknownRequest.as_str()))
+    };
+    !events.iter().any(unknown)
+        && (wrote_taken(events, request_id) || said(events, request_id, &[PROGRESS_INPUT_IGNORED]))
+}
+
+/// The worker's event that it took the answer to the request from the queue (`answerTaken`).
+fn wrote_taken(events: &[Envelope], request_id: &str) -> bool {
+    events.iter().any(|e| {
         e.event_type == EventType::TurnProgress
             && e.agent_id.as_deref() == Some(DIRECT_AGENT_ID)
             && matches!(&e.payload, Payload::Inline { value }
                 if value.get(ANSWER_TAKEN_MEMBER).and_then(|t| t.get("requestId")).and_then(|v| v.as_str()) == Some(request_id))
-    };
-    events.iter().any(taken)
-        || said(
-            events,
-            request_id,
-            &[PROGRESS_INPUT_RECEIVED, PROGRESS_INPUT_IGNORED],
-        )
+    })
 }
 
-/// Whether agentd has the answer to the request ([`took`]) or closed the question (`input-closed`).
+/// Whether agentd said anything about the answer to the request, or closed the question (`input-closed`): it is not queued again.
 pub(crate) fn acknowledged(events: &[Envelope], request_id: &str) -> bool {
-    took(events, request_id) || said(events, request_id, &[PROGRESS_INPUT_CLOSED])
+    let any = [
+        PROGRESS_INPUT_RECEIVED,
+        PROGRESS_INPUT_IGNORED,
+        PROGRESS_INPUT_CLOSED,
+    ];
+    wrote_taken(events, request_id) || said(events, request_id, &any)
 }
 
 fn said(events: &[Envelope], request_id: &str, kinds: &[&str]) -> bool {

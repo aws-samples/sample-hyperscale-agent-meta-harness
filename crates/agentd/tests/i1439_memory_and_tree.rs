@@ -24,14 +24,14 @@ use std::path::{Path, PathBuf};
 
 /// One turn: the updates of the engine, its message and the `_meta` of its answer.
 #[derive(Clone, Default)]
-struct Turn {
+pub struct Turn {
     updates: Vec<Value>,
     text: String,
     meta: Option<Value>,
 }
 
 /// A turn that runs `command`, which prints `printed`.
-fn turn(command: &str, printed: &str) -> Turn {
+pub fn turn(command: &str, printed: &str) -> Turn {
     let updates = vec![
         json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "shell", "name": "shell", "kind": "execute", "status": "pending", "rawInput": {}}),
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "title": command, "kind": "execute", "status": "in_progress", "rawInput": {"command": command}}),
@@ -55,7 +55,15 @@ fn echo(n: usize) -> Turn {
     turn(&format!("echo {words}"), &words)
 }
 
-fn claim() -> Turn {
+/// A turn with no tool call.
+pub fn text_only(words: &str) -> Turn {
+    Turn {
+        text: words.to_string(),
+        ..Turn::default()
+    }
+}
+
+pub fn claim() -> Turn {
     Turn {
         text: format!("Every check passes.\nGOAL COMPLETE {NONCE}: the parser is explained"),
         ..Turn::default()
@@ -63,7 +71,7 @@ fn claim() -> Turn {
 }
 
 /// Writes the turns as a scenario of the fake engine whose session is `session`.
-fn driven(label: &str, session: &str, turns: &[Turn]) -> PathBuf {
+pub fn driven(label: &str, session: &str, turns: &[Turn]) -> PathBuf {
     let dir = scratch(label);
     let from = common::repo_root()
         .join("fixtures/engines/fake-acp/transcripts/direct/oc_goal_idle_rounds/handshake.jsonl");

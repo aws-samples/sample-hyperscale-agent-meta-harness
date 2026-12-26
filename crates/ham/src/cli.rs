@@ -2653,12 +2653,10 @@ async fn cmd_pull<P: ControlPlane>(
             .and_then(|d| d.summary.status_reason.as_deref()),
     );
     // The clean-checkout test report of the zip, beside the label and never in it: the card carries its `Tests` line and,
-    // under it, the last lines of each failed step (issue 1475, `ui.failed_output_lines`). The zip is read once; the card and the `--json`
+    // under it, the last lines of each failed step (issue 1475, `ui.failed_output_lines`). The report is read once; the card and the `--json`
     // member use the same report.
     let tests = crate::report::report_of_pulled(&pulled);
-    let report = tests
-        .as_ref()
-        .map(harness_protocol::direct::TestReport::summary);
+    let report = tests.as_ref().map(crate::report::ZipReport::summary);
     // The flow the run declared, from the same zip: a fact beside the label, shown as the `Flow` row and the `flow` member of `--json`.
     let flow = crate::flow::flow_of_pulled(&pulled);
     let mut c = crate::flow::with_flow_of(

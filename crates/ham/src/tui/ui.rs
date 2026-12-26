@@ -2304,6 +2304,8 @@ impl App {
         let files = (!q.files.is_empty()).then(|| files_line(q, width));
         let keys = if !q.blocking {
             None
+        } else if self.answer_is_unsure(&q.request_id) {
+            Some(format!("your answer is {}", super::app::ANSWER_ON_ITS_WAY))
         } else if self.answer_waiting() {
             Some(format!(
                 "answer sent · waiting for {} to take it",
@@ -2408,8 +2410,18 @@ impl App {
         let skip = shown.len().saturating_sub(inner_h);
         let lines: Vec<Line> = shown.into_iter().skip(skip).map(Line::from).collect();
         f.render_widget(Paragraph::new(lines).block(block(&box_title, true)), body);
-        let state = if let Some(why) = &r.closed {
+        let state = if r.error.as_deref() == Some(super::app::UNSENT_NOTICE) {
+            super::app::UNSENT_NOTICE.to_string()
+        } else if let Some(why) = r
+            .closed
+            .as_ref()
+            .filter(|_| self.answer_is_out(&r.request_id, r.text.trim()))
+        {
+            format!("this question is closed ({why}); your answer was sent. Esc goes back.")
+        } else if let Some(why) = &r.closed {
             format!("this question is closed ({why}); your text is kept here. Esc goes back.")
+        } else if r.sending && self.answer_is_unsure(&r.request_id) {
+            format!("your answer is {}", super::app::ANSWER_ON_ITS_WAY)
         } else if r.sending {
             "sending…".to_string()
         } else if let Some(e) = &r.error {

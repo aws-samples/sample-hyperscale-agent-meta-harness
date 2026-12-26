@@ -5,7 +5,7 @@ It reads the records of this repository, its AGENTS.md and README and the git hi
 
   LC-1 research    .ham/research/*.md: Question, Sources, Findings with labels, Decision (a heading inside a fenced code block is none)
   LC-2 context     .ham/context/INDEX.md: origin, date, sha256, licence per row the run added or changed; hashes recompute; size caps
-  LC-3 red-first   .ham/lifecycle/red/*.txt: a failing run kept for each behavior; a test-only commit before the first code commit, among the run's own first-parent commits
+  LC-3 red-first   .ham/lifecycle/red/*.txt: a failing run kept for each behavior; a test-only commit before the first code commit
   LC-4 tests-kept  no test file deleted, no skip added (a guarded NOT RUN: skip call is named), no assertions lost: with a base, none below its level
                    and none but the run's own; with none, none below the peak ("test-fix:" commits are exempt)
   LC-5 build-test  .ham/lifecycle/LOG.md: well formed, last test run green (this script, the scanner kit and a run noted (at BASE) are no test run), written after the last code commit, no uncommitted code
@@ -15,9 +15,8 @@ It reads the records of this repository, its AGENTS.md and README and the git hi
                    path limit (a git diff --name-only or --stat check) of its own card leaves out gives a note
   LC-8 order       research or context before the first code commit; no secret-shaped string in the records; no cleanup trap that removes more than a checked temp folder
 
-The first line of `.ham/records` may be `off` or a folder that takes the place of .ham (docs: the layout before pack 1.2.0): a line `LAYOUT records in <folder>
-(from .ham/records)` or `LAYOUT records off (from .ham/records)` comes first, and with `off` the checks that need a record are NA. Any other value, or records both in
-.ham and in the folder of earlier runs, is `LIFECYCLE-CHECK ERROR ...` and exit 2; that folder is read when it alone holds records.
+The first line of `.ham/records` may be `off` or a folder that takes the place of .ham: a `LAYOUT ...` line then comes first, and with `off` the checks that need a
+record are NA. Any other value, or records both in .ham and in the folder of earlier runs, is `LIFECYCLE-CHECK ERROR ...` and exit 2.
 
 A first line `FLOW <quick|full> (<why>)` names the flow checked: the `Flow:` last line of your last commit, or `--flow`; else the eight steps.
 The quick path writes no records: LC-1, 2, 3, 5 and 6 are NA, LC-4 judges the run's commits (after the base below, else the reflog's; NA with none),
@@ -27,11 +26,10 @@ LC-8 judges the cleanup traps under the records folder and in the shell scripts 
 
 Each line reads `LC-n <name> PASS|FAIL|NA: <measured value>`, the last `LIFECYCLE-CHECK PASS|FAIL ... pass=N na=N fail=N`.
 The exit code is 0 when no check failed, 1 when one did, 2 when the directory is no git repository. The script writes nothing; it runs git, and
-runs the repository's own scripts/dox_lint.py when the root AGENTS.md names it: `DOX-LINT PASS|FAIL|NA ...`, in no check.
-A pass does not show that the code is right.
+runs the repository's own scripts/dox_lint.py when the root AGENTS.md names it under "## Verification", and the pack's own copy when the repository has none:
+`DOX-LINT PASS|FAIL|NA ...`, in no check.
 
-The checks judge the whole history unless you name where your work started: write "Base commit: <hash>" (git rev-parse HEAD before your first change) in
-.ham/lifecycle/GOAL.md, or pass `--base REF`.
+The checks judge the whole history unless `--base REF` or a line "Base commit: <hash>" in .ham/lifecycle/GOAL.md names where your work started.
 
 Usage: lifecycle_check.py [--repo DIR] [--base REF] [--flow auto|quick|full]      (default repo: the current directory; default flow: auto)
 
@@ -107,12 +105,17 @@ SPEC, START = re.compile(r":(?:!|\^|[(]exclude[)])([\w./*-]+)$"), re.compile(r"\
 NEW_ITEM = re.compile(r"[*-] |\d+[.)] |[*]*[A-Z][A-Z-]+[*]*:")
 SAID = re.compile(r"(->|:)? ?(?:(?:lists|returns|shows|prints|names|gives|is) )?(.*)$")
 NOTHING = re.compile(r"(?:nothing|empty|0|no (?:output|lines?|paths?|files?))$")
-ONLY = re.compile(r"(?:no [\w./*, -]+ and )?(?:only|exactly|(?:nothing|none|no (?:paths?|files?)) outside) (.+)$")
+ONLY = re.compile(r"(?:no [\w./*, -]+ and )?(?:only|exactly|(?:nothing|none|no (?:paths?|files?)) outside) (?:the )?(.+)$")
 PATH = re.compile(r"(?:[\w./*-]*(?:[/*]|[\w*-][.][A-Za-z]\w*)|[.]\w+)$")
-# A sentence that allows a root file.
+# A sentence that allows a root file (issue 1518): it names one, or permits something for FILES or OTHERS that is no plain USE of the PRODUCT.
 DOCS = re.compile(r"(?i)(?:^|[^\w/.-])(?:docs?|documents?|documentation|agents(?:/readme)?|readmes?(?:/agents)?|markdown|instructions|dox)(?:[^\w/.-]|$)")
-FILES = re.compile(r"(?i)\b(?:files?|paths?|changes|root|level|repository|rest|other|whatever|any(?:thing|where)|everything|elsewhere)\b")
+FILES = re.compile(r"(?i)\b(?:files?|paths?|changes|root|repository|elsewhere)\b")
+OTHERS = re.compile(r"(?i)\b(?:level|rest|other|whatever|any(?:thing|where)|everything)\b")
 PERMIT = re.compile(r"(?i)\b(?:may|might|can|could|should|will|allowed|permitted|free|fine|fair|welcome|ok(?:ay)?|acceptable|in scope|scope is|edit any|update)\b")
+CHANGE = re.compile(r"(?i)\b(?:(?:re)?(?:chang|writ|creat|plac|generat)|overwrit|updat|modif|renam|revis|remov|delet|tidy|tidied|gain|get|adjust|adapt|alter|amend|refactor|reformat|extend|shorten|improv|patch|merg|grow|commit|tweak|swap|affect|differ|sync|rework|restructur|reorgani|simplif|expand|includ|elsewhere|top[ -]level|lines?\b|(?:and|or|then|so|to|with|by|as|if|when|while|before|after|until|that|which|for \w+ing)\b|insert|append|convert|migrat|(?:in|at|to) (?:other |the )?(?:files?|root)\b"
+                    r"|(?:edit|add|touch|fix|correct|clean|drop|join|put)(?:s|ed|ing)?\b|mov(?:e|es|ed|ing)\b|needs?\b|work (?:any|else)where|up to date|in the diff|(?:allowed|permitted|free|fine|fair|welcome|ok(?:ay)?|acceptable|in scope|scope is)\b)")
+USE = re.compile(r"(?i)\b(?:may|might|can|could|should|will)(?: (?:also|still|only|always|not))?(?: be)? (?:read|open(?:ed)?|see|seen|view|show|shown|list|listed|return|returned|load|loaded|find|found|print|printed|display|displayed|serve|served|browse|search|select|download|upload|pass|work offline|(?:run|start) from)\b")
+PRODUCT = re.compile(r"(?i)\b(?:other (?:settings?|options?|preferences?|values?|users?)|rest of (?:the|their|his|her|my) (?:settings?|options?|preferences?|values?|users?)|(?:log|debug|access|zoom|stock) levels?|rest(?:ful)? (?:api|call|client|endpoint|request|route|server|service)s?)\b")
 BAN = re.compile(r"(?i)\b(?:(?:do|must|may) not|never) (?:change|touch|edit|write|add)|\bno (?:files?|docs?)\b")
 TURN = re.compile(r"(?i)\b(?:but|except|unless|without|before|after|until|if|when|off|yet|only|alone|later|in (?:place|an?))\b")
 ROOT_FILES = ["AGENTS.md", "README.md"]
@@ -954,10 +957,14 @@ def allows(item: str, name: str) -> bool:
         s = s if TURN.search(barred) or PERMIT.search(barred) else head + " ".join(re.split("[;:]", barred)[1:])
         if re.search(r"(?i)(?:^|[^a-z0-9/]|(?:^|[^\w-]|[.]md)/)" + re.escape(name), s):
             return True
-        may, turn = PERMIT.search(s), TURN.search(s)
+        may, turn, change = PERMIT.search(s), TURN.search(s), CHANGE.search(s)
+        use = None if change else USE.search(s)  # a plain use: nothing but its object follows
+        use = None if use and set(s[use.end():]) & set(",;:(") else use
+        free = PERMIT.search(s[:use.start()] if use else s)
         for part in re.split("[,;:]| and ", s):
+            said = PRODUCT.sub(" ", part.split(use.group())[0] if use else part)
             words = [w.strip("`'\"()") for w in part.split()]
-            if (DOCS.search(part) or may and FILES.search(part) or any(w[1:] and "*" in w and admits(w, name) for w in words)) and (turn or not BAN.search(part)):
+            if (DOCS.search(part) or may and FILES.search(said) or free and OTHERS.search(said) or any(w[1:] and "*" in w and admits(w, name) for w in words)) and (turn or not BAN.search(part)):
                 return True
     return False
 
@@ -1058,7 +1065,7 @@ def secret_hits(root: Path) -> list:
 
 
 # Issue 1476: a cleanup trap removes exactly a temp folder the script made and checked. A failed `mktemp -d` prints nothing, so `"$(mktemp -d)/name"`
-# becomes `/name`, and a trap that removes its parent removes `/`. The rule reads the text and runs nothing.
+# becomes `/name`, and a trap that removes its parent removes `/`.
 SHELLS = ("sh", "bash", "dash", "ksh", "zsh")
 DECLARE = ("local", "export", "readonly", "declare")
 
@@ -1650,8 +1657,7 @@ QUICK = {"LC-1": check_quick_na, "LC-2": check_quick_na, "LC-3": check_quick_na,
 
 
 def dox_lint_line(root: Path) -> str:
-    """Issue 578: the result of the DOX lint when the root names it under Verification, else ""; it joins no check. The repository's own
-    scripts/dox_lint.py runs when it is there, else the pack's copy."""
+    """Issue 578: the result of the DOX lint when the root names it under Verification, else ""."""
     if not re.search(r"(?ms)^## Verification\s*$((?!^#{1,2} ).)*?" + re.escape(DOX_LINT_NAME), read(root, "AGENTS.md")):
         return ""
     own = root / DOX_LINT_NAME

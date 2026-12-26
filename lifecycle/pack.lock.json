@@ -2,9 +2,9 @@
   "files": {
     ".agents/skills/lifecycle-adr/SKILL.md": "2d49f9904563f09b00dc6b76f0df9e816da76c10afcb2f66a1f29257418b847f",
     ".agents/skills/lifecycle-build-test/SKILL.md": "d2350e85f911a04ecd75b1630421bb3460649ad42bd5b139dd456db915e57c87",
-    ".agents/skills/lifecycle-check/SKILL.md": "5e06defe2258ec7350b02bf54029bb20a7aa42390b0b7882e2149c89ff20350f",
-    ".agents/skills/lifecycle-check/scripts/lifecycle_check.py": "6dc452d436d231d80e97cda6e3592f71743a01fc1dbff26355f354f6681b0da9",
-    ".agents/skills/lifecycle-check/scripts/scanner_kit.py": "f8958d622a3bb964114ae522f03b58d1db9a9c6c1b7530b55dab9a0ad6824371",
+    ".agents/skills/lifecycle-check/SKILL.md": "b94cf6072490ab88c89398607bc2f7de734abfa09046d6b33eec99f2e02b131b",
+    ".agents/skills/lifecycle-check/scripts/lifecycle_check.py": "87b07b27faba0f754425dfd9c3eec74874d1c73b1b5e70c537e3084b70a38c49",
+    ".agents/skills/lifecycle-check/scripts/scanner_kit.py": "3f9940bd80b09364d74a9c94a4adc86bd69247e3b568d963cd5f226046d2f8e0",
     ".agents/skills/lifecycle-context/SKILL.md": "6fa65be06d892fb4d0ae32b1b43aa69fec77ab973287f00eb2dd2e32faa31e29",
     ".agents/skills/lifecycle-delivery/SKILL.md": "64ce0502498f143f4e2929189c85a4fc3c706153807781a260602933d775d050",
     ".agents/skills/lifecycle-delivery/references/dox-notice.md": "7ff5732faba87a06ce37306b6fffeb1614d480afe716a2598efeeb651923c1fa",
@@ -15,5 +15,5 @@
     ".agents/skills/lifecycle-tdd/SKILL.md": "a4a65f5c90002d387ede7b70996dd085db99cc2cd95c56a81c087173a2b3599c",
     "AGENTS.md": "b7f15f52f33e7c4439072920641db9cb7b304061e6daee741913d5d5be0d5160"
   },
-  "version": "1.35.0"
+  "version": "1.36.0"
 }

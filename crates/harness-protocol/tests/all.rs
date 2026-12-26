@@ -383,3 +383,5 @@ mod i1490d_default_with_review;
 
 mod i1375_answer_state;
 mod i1375_run_ends_word;
+
+mod i1516_every_command_counts;

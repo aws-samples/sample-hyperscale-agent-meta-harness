@@ -43,6 +43,7 @@ pub mod settings;
 pub mod state;
 pub mod tree;
 pub mod usage;
+pub mod wait;
 pub mod watch;
 
 use crate::BoxFuture;
@@ -1142,15 +1143,53 @@ impl GoalHook {
             card_checks(&root, goal_card(&p).as_deref())
                 .map(|(_, lines, _)| news::commands_of(&lines))
         });
+        let working = self.still_works(changed).await;
         let mut r = lock(&self.news);
         r.records_read(&lines);
         r.set_checks(checks.unwrap_or_default());
+        // Issue 1508: a command the run started works, or did as the last round ended.
+        r.held = working || lock(&self.core).machine.worked;
         // What a round with a changed file brought uses nothing of the bounds that start with it.
-        let news = r.take();
+        let mut news = r.take();
+        news.working = working;
+        lock(&self.core).machine.look = r.look;
         if changed {
             r.file_changed();
+        } else {
+            r.files_same();
         }
         news
+    }
+
+    /// Issue 1508: the evidence of a running command, sampled as a round ends ([`Watch::works_on`]).
+    async fn still_works(&self, changed: bool) -> bool {
+        let Some(rw) = self.round.get() else {
+            return false;
+        };
+        let (at, probe) = (now(), rw.probe.clone().filter(|_| !changed));
+        let sample = move || probe.map_or(Command::Unknown, |p| p.sample(at));
+        let evidence = tokio::task::spawn_blocking(sample).await;
+        lock(&rw.watch).works_on(at, changed, evidence.unwrap_or(Command::Unknown))
+    }
+
+    /// Issue 1508: one `hold` event when the run has only waited for as many rounds as would have ended it.
+    fn note_wait(&self, at: Instant) {
+        let mut c = lock(&self.core);
+        let Some((since, rounds)) = c.machine.take_wait() else {
+            return;
+        };
+        let works = ["", "; a command still works"][usize::from(c.machine.worked)];
+        let look = c.machine.look;
+        drop(c);
+        let look = look.map_or(String::new(), |l| format!("; the last look ran {l}"));
+        let age = at.saturating_duration_since(since).as_secs();
+        let began = format_rfc3339(now_unix().saturating_sub_unsigned(age));
+        // A line of the client holds 160 characters.
+        let text = format!(
+            "Goal loop: {} has only waited since {began} ({rounds} rounds){works}{look}.",
+            self.engine.label
+        );
+        self.note_with("hold", &text, json!({"ageS": age}));
     }
 
     /// Issue 1439: the loop goes on without a changed file: the goal quotes the checks of the card from now on, and a `go-on` note says why.
@@ -2272,6 +2311,13 @@ impl GoalHook {
         let (decision, round_note, fallback_note, owner, promoted) = {
             let mut c = lock(&self.core);
             let mut seen = 0;
+            // Issue 1508: rounds read together were read as one, so each is held or waited as that one is.
+            let together = machine::News {
+                waited: news.waited,
+                quiet: news.quiet,
+                working: news.working || c.machine.worked,
+                ..machine::News::default()
+            };
             for line in polled.lines {
                 match line {
                     RoundLine::Start { n } => c.machine.observe(at, Obs::Start { n }),
@@ -2283,9 +2329,8 @@ impl GoalHook {
                             (Some(f), true) => Fp::Is(f.clone()),
                             (None, true) => Fp::Unknown,
                         };
-                        if seen == ends {
-                            c.machine.observe(at, Obs::News(news));
-                        }
+                        let brought = if seen == ends { news } else { together };
+                        c.machine.observe(at, Obs::News(brought));
                         c.machine.observe(at, Obs::End { end, fp });
                     }
                 }
@@ -2343,6 +2388,9 @@ impl GoalHook {
                 });
             (decision, round_note, fallback_note, c.owner, promoted)
         };
+        if ends > 0 {
+            self.note_wait(at);
+        }
         if promoted {
             self.note(
                 "on",

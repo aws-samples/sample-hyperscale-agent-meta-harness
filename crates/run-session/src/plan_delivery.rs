@@ -929,7 +929,8 @@ fn report_fault(run_id: &str, step: &str, why: &RunSessionError, note: &'static 
 /// or over a bound gives `None` and the run goes on as it would without one. So does a report whose storage failed (a copy that cannot be
 /// written, a worker object that cannot be read), and then the second answer is a fault note: `finalize` puts it in the detail of
 /// `run.completed`, so a missing grant is visible in the run's events. The checked copy once failed silently in a deployed stage.
-/// The summary is computed here from the steps; a summary the worker wrote is not read.
+/// The summary is computed here from the steps; a summary the worker wrote is not read. `worker` is the protocol of the run's worker, as the
+/// session's summary names it: an older one does not list its whole plan, and then no line counts it (issue 1516).
 #[allow(clippy::too_many_arguments)]
 async fn test_report_summary<B: Blobs>(
     blobs: &B,
@@ -940,6 +941,7 @@ async fn test_report_summary<B: Blobs>(
     trust: &Trust,
     owed_skip: Option<TestReport>,
     one: Res<Option<(TestReport, Option<String>)>>,
+    worker: Option<&str>,
 ) -> (Option<TestReportSummary>, Option<String>) {
     if request.report_tests == Some(false) {
         return (Some(TestReportSummary::off()), None);
@@ -997,10 +999,10 @@ async fn test_report_summary<B: Blobs>(
             r == REPORT_SKIPPED_NO_TIME || r.starts_with(crate::report_session::REPORT_NOT_MADE)
         }))
     .then(|| report.reason.clone().unwrap_or_default());
-    let summary = report.summary();
+    let summary = report.summary_of_worker(worker);
     report.summary = Some(summary.clone());
     // Issue 1488: the copy is never over the bound `ham pull` reads from the zip.
-    let Some((summary, body)) = encode_copy(report, summary) else {
+    let Some((summary, body)) = encode_copy(report, summary, worker) else {
         return (None, None);
     };
     let key = s3::evidence_test_report_key(run_id);
@@ -1027,6 +1029,7 @@ async fn test_report_summary<B: Blobs>(
 fn encode_copy(
     report: TestReport,
     summary: TestReportSummary,
+    worker: Option<&str>,
 ) -> Option<(TestReportSummary, Vec<u8>)> {
     if let Ok(pretty) = serde_json::to_vec_pretty(&report)
         && pretty.len() <= MAX_REPORT_BYTES
@@ -1039,7 +1042,7 @@ fn encode_copy(
         return Some((summary, compact));
     }
     let mut again = report.bounded();
-    let summary = again.summary();
+    let summary = again.summary_of_worker(worker);
     again.summary = Some(summary.clone());
     serde_json::to_vec(&again)
         .ok()
@@ -2080,6 +2083,7 @@ where
         &report_trust,
         owed_skip,
         one,
+        summary.as_ref().map(|s| s.versions.protocol.as_str()),
     )
     .await;
     ev.test_report = test_report;

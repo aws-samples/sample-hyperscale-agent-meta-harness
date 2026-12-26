@@ -1066,3 +1066,37 @@ async fn i1375_an_unread_start_of_the_session_asks_for_a_retry() {
     assert!(!control(&t) && accepted(&t).is_empty());
     assert_eq!(answer(&t, say()).await.0, 202);
 }
+
+/// Issue 1519: the session that asked ended before it took the answer, and the next one said that it did not use it. The same answer again is no
+/// repeat of one a session took: it is refused with what became of the question.
+#[tokio::test]
+async fn i1519_an_answer_a_later_session_did_not_use_was_taken_by_none() {
+    let t = asked();
+    assert_eq!(answer(&t, say()).await.0, 202);
+    put_agent(
+        &t,
+        json!({"sessionGeneration": 2, "generationStartedAt": at(-5)}),
+    );
+    put_event(
+        &t,
+        "01M5A2R7K3C9XJ4D8E6FQ0WT2A",
+        true,
+        json!({"kind": "session-ended", "session": 1, "decidedAt": at(-8), "reason": "time-limit", "then": "restart", "nextSession": 2}),
+    );
+    put_event(
+        &t,
+        "01M5A2R7K3C9XJ4D8E6FQ0WT2B",
+        false,
+        json!({"turn": 1, "kind": "input-ignored", "text": "t", "requestId": REQ, "why": "unknown-request"}),
+    );
+    let (status, v) = answer(&t, say()).await;
+    assert_eq!(
+        (status, v["code"].as_str()),
+        (410, Some("request-expired")),
+        "{v}"
+    );
+    assert!(
+        v["message"].as_str().unwrap().contains("was not used"),
+        "{v}"
+    );
+}

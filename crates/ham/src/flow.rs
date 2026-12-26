@@ -35,6 +35,14 @@ pub fn check_line_of_zip(path: &Path) -> Option<String> {
     check_in_evidence(&evidence_of_zip(path)?).map(|c| ham_core::notice::check_summary_line(&c))
 }
 
+/// The protocol of the worker that made the run's report, from `evidence/direct.json` of the delivered zip at `path` (issue 1516); `None` when the
+/// zip has no such entry, it cannot be read, or it names none.
+pub fn worker_protocol_of_zip(path: &Path) -> Option<String> {
+    let evidence = evidence_of_zip(path)?;
+    let protocol = evidence.pointer("/summary/versions/protocol")?.as_str()?;
+    Some(protocol.to_string())
+}
+
 /// `evidence/direct.json` of the delivered zip at `path`, parsed; `None` when the zip has no such entry, it is too large or not JSON, or the
 /// zip cannot be read.
 fn evidence_of_zip(path: &Path) -> Option<serde_json::Value> {

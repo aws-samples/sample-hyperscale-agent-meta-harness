@@ -14,8 +14,11 @@
 //!   suit it.
 //! * The next route is the next one in the request's order that this pass has not used. The preferred route is tried once more per pass
 //!   (a return trial: one submission, no resumes) when it failed at least the dwell ago; the pass then goes on where it was.
-//! * Issue 1512: an answer of the model ([`crate::direct::retry::model_answered`]) gives the route its resumes back ([`Ladder::answered`]). The
-//!   resumes after the engine's idle timeout stay counted while the run has another route.
+//! * Issue 1512: an answer of the model ([`crate::direct::retry::model_answered`]) gives the route its resumes back ([`Ladder::answered`]).
+//!   Issue 1517: only while no other route is usable. Beside a usable one every resume on the route counts, over short work between them, until
+//!   the engine moves or a pass begins, so a route that fails soon after each call is left at the number above that its failure has. A try in
+//!   which the model worked as long as the longest wait shows a healthy route and sets the count to 0 ([`Ladder::worked_well`]), so single
+//!   errors hours apart keep it. On the preferred route the resumes after the idle timeout are a count of their own.
 //! * A switch takes effect only between two prompts (the engine applies `session/set_config_option` to the next prompt, not the one in
 //!   flight), so every switch and every return happens at a failure.
 //! * When every usable route has been used in a pass, [`Next::AllDown`] says how long to wait; the loop then probes the routes and
@@ -580,9 +583,15 @@ pub struct Ladder {
     cur: usize,
     /// Resumes sent on `cur` since the engine moved to it.
     retries_used: u32,
-    /// Issue 1512: those of them that followed the engine's own idle timeout. Work of the model does not give them back while there is another
-    /// route ([`Ladder::answered`]).
+    /// Issue 1517: the resumes sent on `cur` since the engine moved to it, a pass began or the model last worked well there
+    /// ([`Ladder::worked_well`]), without those of `idle_used`. Shorter work does not give them back ([`Ladder::answered`]), and they decide
+    /// while another route is usable ([`Ladder::used`]).
+    route_used: u32,
+    /// Issue 1517: the same count of the resumes that followed the engine's idle timeout on the preferred route, whose number is its own
+    /// ([`LadderPolicy::idle_timeout_retries`]).
     idle_used: u32,
+    /// The latest failure was such an idle timeout, so `idle_used` is the count that decides.
+    last_idle: bool,
     /// No submission has failed on `cur` since the engine moved to it.
     fresh: bool,
     /// `cur` is the preferred route again after a fallback: one submission, no resumes.
@@ -727,7 +736,9 @@ impl Ladder {
             policy,
             cur: 0,
             retries_used: 0,
+            route_used: 0,
             idle_used: 0,
+            last_idle: false,
             fresh: false,
             return_trial: false,
             as_fallback: false,
@@ -770,7 +781,7 @@ impl Ladder {
             return before;
         }
         before.retries_used = 0;
-        before.idle_used = 0;
+        before.worked_well();
         before.fresh = false;
         before.awaiting_first = false;
         before.as_fallback = false;
@@ -786,14 +797,43 @@ impl Ladder {
     /// Issue 1512: `n` resumes on the current route were spent by the chain of an earlier session that this ladder goes on with.
     pub fn count_resumes(&mut self, n: u32) {
         self.retries_used = self.retries_used.saturating_add(n);
+        self.route_used = self.route_used.saturating_add(n);
+    }
+
+    /// Issue 1517: the counts of the current route as the chain of an earlier session left them: `idle` resumes after the engine's idle timeout and
+    /// `other` ones, those before its last answer too.
+    pub fn count_route_resumes(&mut self, other: u32, idle: u32) {
+        self.route_used = other;
+        self.idle_used = idle;
+    }
+
+    /// Issue 1517: the resumes that count against the number of the latest failure: those since the model last answered, and while another
+    /// route is usable no fewer than the route's count for that kind of failure.
+    fn used(&self) -> u32 {
+        let on_route = if !self.has_other_route() {
+            0
+        } else if self.last_idle {
+            self.idle_used
+        } else {
+            self.route_used
+        };
+        self.retries_used.max(on_route)
+    }
+
+    /// Issue 1517: the counts of the route start at 0. The loop asks for it after a try that failed although the model had
+    /// answered in it and that ran at least [`LadderPolicy::wait_cap`], unless the engine's idle limit ended it: the route works, and that
+    /// failure is the first of a new count. A move and a new pass do the same.
+    pub fn worked_well(&mut self) {
+        self.route_used = 0;
+        self.idle_used = 0;
     }
 
     /// Issue 1512: the model answered on the current route ([`crate::direct::retry::model_answered`]), so the outage is over: the route has all
     /// its resumes again, whoever spent them (an earlier session too), the wait schedule starts over, and the preferred route may have a return
     /// trial again after its dwell. A route the pass used stays used until the next pass, a route that is out stays out, and the bounds on
-    /// fruitless prompts and switches keep their own rule ([`Ladder::attempt_ended`]). The resumes after the engine's own idle timeout stay
-    /// counted: a route that works and then stops answering again is left for the next one (issue 1139), and the run goes on there. A run with
-    /// one route has no such count.
+    /// fruitless prompts and switches keep their own rule ([`Ladder::attempt_ended`]). Issue 1517: the counts of the route stay, and they
+    /// decide while another route is usable: a route that works for a short time and then fails each time is left for the next one, after an
+    /// idle timeout (issue 1139) as after any other failure. Long work ends them too ([`Ladder::worked_well`]).
     pub fn answered(&mut self) {
         self.retries_used = 0;
         self.wait_k = 0;
@@ -911,10 +951,10 @@ impl Ladder {
         self.passes
     }
 
-    /// The resumes sent on the current route so far and the most its latest failure's class allows: after a [`Next::Retry`], the
-    /// numbers of "try 2 of 4".
+    /// The resumes of the current route that count so far ([`Ladder::used`]) and the most its latest failure's class allows: after a
+    /// [`Next::Retry`], the numbers of "try 2 of 4".
     pub fn retry_progress(&self) -> (u32, u32) {
-        (self.retries_used, self.last_allowed)
+        (self.used(), self.last_allowed)
     }
 
     /// The class of the latest failure: `transient`, `permanent` or `unavailable`.
@@ -1068,9 +1108,10 @@ impl Ladder {
             self.slots[cur].excluded = true;
         }
         let preferred = cur == 0 && !self.as_fallback;
+        self.last_idle = preferred && is_idle_timeout(err);
         let allowed = if self.slots[cur].excluded || self.return_trial || self.hold {
             0
-        } else if preferred && is_idle_timeout(err) {
+        } else if self.last_idle {
             self.policy
                 .preferred
                 .allowed(class)
@@ -1093,15 +1134,13 @@ impl Ladder {
                 allowed
             };
         self.last_allowed = allowed;
-        let idle = is_idle_timeout(err);
-        let used = if idle {
-            self.retries_used.max(self.idle_used)
-        } else {
-            self.retries_used
-        };
-        if used < allowed {
+        if self.used() < allowed {
             self.retries_used += 1;
-            self.idle_used += u32::from(idle);
+            if self.last_idle {
+                self.idle_used += 1;
+            } else {
+                self.route_used += 1;
+            }
             return Next::Retry {
                 wait: self.policy.preferred.pause_before(self.retries_used, err),
             };
@@ -1298,7 +1337,7 @@ impl Ladder {
         self.cur = to;
         self.slots[to].visited = true;
         self.retries_used = 0;
-        self.idle_used = 0;
+        self.worked_well();
         self.fresh = true;
         self.awaiting_first = true;
         self.return_trial = returning;
@@ -1344,7 +1383,7 @@ impl Ladder {
         self.slots[start].visited = true;
         self.pref_reentered = false;
         self.retries_used = 0;
-        self.idle_used = 0;
+        self.worked_well();
         self.return_trial = false;
         self.as_fallback = false;
         if start == self.cur {
@@ -1678,6 +1717,8 @@ pub struct FailoverRecord {
     /// Issue 1512: the number of the latest failed or stopped try in which the model had answered, for the next session's count
     /// ([`crate::direct::retry::note_answer`]).
     pub answered_in: Option<u32>,
+    /// Issue 1517: the number of the latest such try that set the counts of its route to 0 ([`Ladder::worked_well`]).
+    pub worked_well_in: Option<u32>,
     /// What the stage in progress learned; the caller starts a stage with [`FailoverRecord::begin_stage`].
     pub stage: StageFacts,
     /// Issue 1493: the retry chain of a prompt that a module interrupted and the provider failed ([`HandedOver`]). Issue 1512: also of one

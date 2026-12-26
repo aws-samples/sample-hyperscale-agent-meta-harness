@@ -1155,13 +1155,17 @@ mod i1494_cancel_report;
 mod i1494fix_cancel_words;
 
 mod i1375_answer_taken;
+
 mod i1500_report_stop_words;
+mod i1519_answer_of_another_session;
 
 mod i1514_upload_words_hide_then_cut;
 
 mod i1503_review_head;
 
 mod i1507_session_hand_over;
+
+mod i1508_waiting_rounds;
 
 mod i1510_slow_branch;
 
@@ -1175,3 +1179,8 @@ mod i1512_cancel_beside_a_message;
 mod i1512_chain_to_the_next_session;
 
 mod i1512_work_gives_the_retries_back;
+
+mod i1518_base_of_later_sessions;
+
+#[cfg(target_os = "linux")]
+mod i1517_a_failing_route_is_left;

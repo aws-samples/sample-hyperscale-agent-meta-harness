@@ -1325,3 +1325,79 @@ async fn i1375_ham_say_repeats_no_answer_the_session_took() {
     plane.ack_after_post(1, vec![answer_accepted(11), progress(12, taken)]);
     assert_eq!(repeats(&plane).await, Vec::<u64>::new());
 }
+
+/// The events of a question whose session reached its time limit before it took the answer. The answer then went to session 2, which did not ask
+/// and says that it was not used (issue 1519).
+fn answered_too_late() -> Vec<Value> {
+    let mut started = progress(13, json!({"turn": 1, "engine": "cline", "session": 2}));
+    started["type"] = json!("turn.started");
+    vec![
+        accepted(11, 10, "continue_with_prompt"),
+        harness(
+            12,
+            json!({"kind": "session-ended", "session": 1, "reason": "time-limit", "then": "restart", "nextSession": 2}),
+        ),
+        started,
+        ack(14, 10, "input-ignored", json!({"why": "unknown-request"})),
+    ]
+}
+
+/// Issue 1519: no session used the answer, so the command that waits for it fails and says so, and so does the same command later.
+#[tokio::test]
+async fn i1519_an_answer_no_session_used_is_no_success() {
+    let first = Script::with(vec![needs_input(10, json!({"reportsTaken": true}))]);
+    first.ack_after_post(1, answered_too_late());
+    let mut events = vec![needs_input(10, json!({"reportsTaken": true}))];
+    events.extend(answered_too_late());
+    let later = Script::with(events.clone());
+    // The run has ended since.
+    let mut end = harness(15, json!({"status": "complete"}));
+    end["type"] = json!("run.completed");
+    events.push(end);
+    let over = Script::with(events);
+    let not_open = "that question is not open";
+    for (plane, id, says) in [
+        (first, None, not_open),
+        (later, Some(id(10)), not_open),
+        (over, Some(id(10)), "your answer reached no session"),
+    ] {
+        let how = AnswerOptions {
+            request_id: id,
+            ..opts()
+        };
+        let a = answer(&api(&plane), RUN, &say("Poll the log."), &how)
+            .await
+            .unwrap();
+        let (words, code) = answered_text(&a);
+        assert_eq!(code, 1, "{words}");
+        assert!(words.contains(says), "{words}");
+        assert!(!words.contains("the session took"), "{words}");
+    }
+}
+
+/// Issue 1519: the session took the answer, said that it does not use it, and its question is still open: the same command again says that
+/// too, and not that the session has not said yet what it does.
+#[tokio::test]
+async fn i1519_a_repeat_of_an_answer_the_session_refused_says_so() {
+    let taken = progress(
+        12,
+        json!({"turn": 1, "answerTaken": {"requestId": id(10), "action": "continue_with_prompt", "takenAt": "2026-10-15T13:42:02Z"}}),
+    );
+    let plane = Script::with(vec![
+        needs_input(10, json!({"reportsTaken": true})),
+        accepted(11, 10, "continue_with_prompt"),
+        taken,
+        ack(13, 10, "input-ignored", json!({"why": "limit"})),
+    ]);
+    let again = AnswerOptions {
+        request_id: Some(id(10)),
+        ..opts()
+    };
+    let a = answer(&api(&plane), RUN, &say("Poll the log."), &again)
+        .await
+        .unwrap();
+    let (words, code) = answered_text(&a);
+    assert_eq!(code, 1, "{words}");
+    assert!(words.contains("the limit of questions"), "{words}");
+    assert_eq!(answered_json(&a)["result"], "ignored");
+}

@@ -1418,7 +1418,11 @@ where
     });
     let waiting = inner.failover.stage.waiting.take();
     if waiting.is_some() {
-        crate::direct::retry::note_answer(&mut inner.attempts, inner.failover.answered_in);
+        crate::direct::retry::note_answer(
+            &mut inner.attempts,
+            inner.failover.answered_in,
+            inner.failover.worked_well_in,
+        );
     }
     // A round that was not sent is recorded with the first rule that stopped it, read from how the run ended.
     let review_note = review_note.or_else(|| {
@@ -2906,6 +2910,11 @@ impl Machine {
             engine,
             self.w.context.named_test_command(),
         );
+        // Issue 1518: in a session that restored earlier work, the self-check line with the run's base, as its first prompt had it.
+        let prompt = match self.w.context.checker_line() {
+            Some(line) => format!("{line}\n\n{prompt}"),
+            None => prompt,
+        };
         // The harness's word on how the run delivers comes first in every session, this one included.
         let prompt = crate::direct::delivery_word::with_block_all(
             self.w.delivery.as_ref(),

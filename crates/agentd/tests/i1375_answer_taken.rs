@@ -38,6 +38,13 @@ fn value(e: &Envelope) -> &Value {
     }
 }
 
+/// The session asks the question `id`; its event has been posted. Issue 1519: an answer to a question the session did not ask is not taken.
+fn asks(rec: &Arc<EventRecorder>, id: &str) {
+    let question = json!({"turn": 1, "kind": "needs-input", "blocking": true, "requestId": id});
+    rec.record_urgent_with_id(EventType::TurnProgress, id, question);
+    rec.drain();
+}
+
 /// The `answerTaken` members among the events a recorder holds.
 fn taken(rec: &Arc<EventRecorder>) -> Vec<Value> {
     rec.drain()
@@ -53,6 +60,7 @@ fn i1375_the_worker_says_once_that_it_took_an_answer_and_never_what_it_says() {
     let (controls, _cancel) = TurnControls::new();
     controls.follow_reminted(&rec);
     let mut rx = controls.take_instructions().unwrap();
+    asks(&rec, REQ);
     let report = controls.deliver(&[instruct(REQ)]);
     assert_eq!((report.instructions, report.dropped), (1, 0));
     assert_eq!(rx.try_recv().unwrap().text.as_deref(), Some(SAID));
@@ -78,6 +86,7 @@ fn i1375_the_worker_says_once_that_it_took_an_answer_and_never_what_it_says() {
 fn i1375_the_event_names_the_id_the_question_is_stored_under() {
     const STORED: &str = "01M5A2R7K3C9XJ4D8E6FQ0WT9Z";
     let rec = EventRecorder::new(RUN, "direct");
+    asks(&rec, REQ);
     rec.note_reminted(REQ, STORED);
     let (controls, _cancel) = TurnControls::new();
     controls.follow_reminted(&rec);
@@ -96,7 +105,11 @@ fn i1375_an_answer_the_driver_never_got_is_not_taken() {
     controls.follow_reminted(&rec);
     let rx = controls.take_instructions().unwrap();
     let full: Vec<PendingControl> = (0..=INSTRUCTION_CHANNEL_CAPACITY)
-        .map(|n| instruct(&format!("01M5A2R7K3C9XJ4D8E6FQ{n:05}")))
+        .map(|n| {
+            let id = format!("01M5A2R7K3C9XJ4D8E6FQ{n:05}");
+            asks(&rec, &id);
+            instruct(&id)
+        })
         .collect();
     let report = controls.deliver(&full);
     assert_eq!(report.dropped, 1);
@@ -106,6 +119,7 @@ fn i1375_an_answer_the_driver_never_got_is_not_taken() {
         "one event for each answer the driver was handed"
     );
     drop(rx);
+    asks(&rec, REQ);
     controls.deliver(&[instruct(REQ)]);
     assert!(taken(&rec).is_empty(), "the driver is gone");
     // A cancel and a control of another kind are no answer.

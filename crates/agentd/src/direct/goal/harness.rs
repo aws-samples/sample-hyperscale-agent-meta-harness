@@ -269,6 +269,7 @@ impl GoalHook {
             }
             (c.machine.decide(at), self.round_note(&mut c, at, true))
         };
+        self.note_wait(at);
         if let Some((text, rounds, status)) = note {
             self.note_with("round", &text, json!({"rounds": rounds, "status": status}));
         }

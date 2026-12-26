@@ -286,6 +286,8 @@ pub struct Watch {
     grace_words: Option<GraceWords>,
     /// Which rule of the watch made the last stop it returned.
     fired: Option<StopKind>,
+    /// Issue 1508: the end of the last round that changed a file; no boundary moves it.
+    changed: Instant,
 }
 
 /// Which rule of the watch ended the run (issue 1234): the last turn names it.
@@ -396,6 +398,7 @@ impl Watch {
             next_step: None,
             grace_words: None,
             fired: None,
+            changed: now,
         }
     }
 
@@ -946,6 +949,17 @@ impl Watch {
             self.command_start = Some(self.command_start.map_or(started, |s| s.max(started)));
         }
         self.hold(now, (held || taken > 0).then_some(age), credit);
+    }
+
+    /// Issue 1508: whether a command works as a round ends, for the stop between rounds. The bound is this rule's: the grace from the later of the
+    /// last changed file (`changed`: in this round) and the command's start, and the hard cap from the last changed file.
+    pub fn works_on(&mut self, now: Instant, changed: bool, evidence: Command) -> bool {
+        if changed {
+            self.changed = now;
+        }
+        let (grace, cap) = self.grace_and_cap();
+        let unchanged = now.saturating_duration_since(self.changed);
+        matches!(evidence, Command::Active { age } if unchanged < cap && age.min(unchanged) < grace)
     }
 
     /// Follows the hold for the events: `held` is the age of the command when this sample took calls back or credited time.

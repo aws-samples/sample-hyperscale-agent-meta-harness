@@ -807,15 +807,15 @@ fn ended_phrase(c: &ClosedRequest) -> String {
     let mut words = outcome_phrase(&c.how);
     let ignored = c.answer.as_ref().and_then(|a| a.ignored.as_deref());
     match (c.answer.as_ref().map(|a| a.state), ignored) {
+        // The run is over, or it delivers what a later session left. Issue 1519: also when a session that did not ask got the answer.
+        (Some(AnswerState::NotTaken), _) if c.then.is_none() => {
+            words.push_str(&format!("; {REACHED_NO_SESSION}"));
+        }
         (Some(_), Some(why)) => words.push_str(&format!(
             "; your answer was not used: {}",
             ignored_phrase(why)
         )),
         (Some(AnswerState::Taken), None) => words.push_str("; the session took your answer"),
-        // The run is over, or it delivers what a later session left.
-        (Some(AnswerState::NotTaken), None) if c.then.is_none() => {
-            words.push_str(&format!("; {REACHED_NO_SESSION}"));
-        }
         (Some(AnswerState::NotTaken | AnswerState::Waiting), None) => {
             words.push_str("; your answer was not used");
         }

@@ -980,7 +980,7 @@ fn the_pack_is_version_1_27_0_and_its_contract_puts_the_records_in_the_hidden_fo
     // the contract is unchanged. Pack 1.33.0: the research and loop habits, a goal path limit in the Records paragraph and
     // LC-7, fenced code in LC-1; the records stay in the hidden folder. Pack 1.34.0 (issues 1474, 1476 and 1478): LC-8 and LC-3 over the run's own
     // first-parent commits, the cleanup-trap rule of LC-8, the contract's temp-folder bullet, the LC-8 order text and research item 8.
-    assert_eq!(pack::version(), "1.35.0");
+    assert_eq!(pack::version(), "1.36.0");
     assert!(pack::CONTRACT.contains(".ham/lifecycle/GOAL.md"));
     assert!(!pack::CONTRACT.contains("docs/lifecycle"));
 }
@@ -1970,7 +1970,7 @@ fn i1442_the_history_names_the_1_31_0_texts_and_an_install_replaces_them() {
 #[test]
 fn i1447_the_history_names_the_1_32_0_texts_and_an_install_replaces_them() {
     // Pack 1.34.0 (issues 1474 and 1476) keeps the 1.32.0 entries.
-    assert_eq!(pack::version(), "1.35.0");
+    assert_eq!(pack::version(), "1.36.0");
     for (label, old) in [("auto", OLD_AUTO_1_32_0), ("full", OLD_FULL_1_32_0)] {
         assert_eq!(
             History::pack().earlier_version("AGENTS.md", old.as_bytes()),
@@ -2098,7 +2098,7 @@ const OLD_CHECK_SKILL_1_33_0: &str =
 
 #[test]
 fn i1476_an_install_replaces_an_unedited_1_33_0_text_of_each_changed_file() {
-    assert_eq!(pack::version(), "1.35.0");
+    assert_eq!(pack::version(), "1.36.0");
     for (label, old) in [
         ("auto", OLD_AUTO_1_33_0),
         ("full", OLD_FULL_1_33_0),

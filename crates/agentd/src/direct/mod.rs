@@ -778,7 +778,7 @@ struct State {
     /// Issue 1512: the time limit came between two tries ([`classify::with_waiting`]).
     waiting: Option<String>,
     /// Issue 1512: the resumes on the run's model that the session before spent on a chain it left between two tries.
-    resumes_used: u32,
+    resumes_used: slice::Spent,
     /// What the review round did, or why it did not run.
     review: Option<harness_protocol::direct::DirectReview>,
     /// The engine's last message of the turn before the review round, when the run did not fall back to that turn (protocol 1.69.0).
@@ -1528,7 +1528,7 @@ async fn start_and_prompt(
     if let Some(r) = &restored
         && let Some(left) = slice::chain_left(&agent_data.join(CARRY_SUMMARY), r, &req.model.id)
     {
-        st.resumes_used = left.unwrap_or(0);
+        st.resumes_used = left.unwrap_or_default();
         app.log.line(&slice::chain_line(r.turn - 1, left));
     }
     // 4a'. Issue 1193: the branches of the run's own repository that the request names, which the repo-gateway staged under the run's own
@@ -2146,9 +2146,11 @@ async fn start_and_prompt(
                 setup_error: None,
             });
         }
-        // Issue 619: the exact path of the self-check script the skills module placed, for the first prompt.
-        st.checker_line =
-            skills::placed_checker(&layout.skills).map(|p| skills::checker_line(&p));
+        // Issue 619: the exact path of the self-check script the skills module placed, for the first prompt. Issue 1518: a session that
+        // restored earlier work names the base the run's work is measured from, which its reflog cannot show.
+        let checker_base = restored.as_ref().map(|_| base.as_str());
+        st.checker_line = skills::placed_checker(&layout.skills)
+            .map(|p| skills::checker_line(&p, checker_base));
         // The engine's last word on its environment, now that the modules added theirs and the stage's kill switches are known. A refusal is a
         // line and the run goes on without what it would have added (as a tools module that cannot register goes on without tools).
         if let Err(e) = crate::engine::config::finalize_env(
@@ -2483,7 +2485,7 @@ async fn start_and_prompt(
                 .with_log(app.log.clone())
                 .with_lower_effort(lower_effort)
                 .with_model_idle_limit(model_idle)
-                .with_resumes_used(st.resumes_used)
+                .with_spent(st.resumes_used)
                 // Issue 1428: each disk stop stores its machine report through the run's audit sink (`disk-stop-<n>.txt`).
                 .with_audit(audit.clone());
                 let retry = match &disk_check {
@@ -2557,6 +2559,10 @@ async fn start_and_prompt(
                     .clone()
                     .filter(|_| cfg.direct.test_command_line),
             );
+            // Issue 1518: a fresh engine session in a session that restored earlier work is told the base again.
+            w.context = w
+                .context
+                .with_checker_line(st.checker_line.clone().filter(|_| restored.is_some()));
             w
         });
         let end = run_direct_stages(

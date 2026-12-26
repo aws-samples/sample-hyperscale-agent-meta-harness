@@ -458,7 +458,7 @@ fn a_command_stopped_at_the_largest_limit_gets_no_advice() {
 
 #[test]
 fn a_card_takes_its_tests_line_from_a_summary_that_was_already_read() {
-    // `ham pull` reads the zip once (`report::summary_of_zip`) and uses that one summary for the card and for the `--json` member.
+    // `ham pull` reads the report once (`report::report_of_pulled`) and uses that one summary for the card and for the `--json` member.
     let report: harness_protocol::direct::TestReport = serde_json::from_slice(T3).unwrap();
     let summary = report.summary();
     let base = ham_core::render::FinalCard {

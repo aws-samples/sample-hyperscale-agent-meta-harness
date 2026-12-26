@@ -1,7 +1,8 @@
 //! Issue 1493: a `now` message that meets a provider failure does not end the run. The message is claimed and `session/cancel` is
 //! written, and the engine answers the prompt with the provider's error in place of `cancelled`. The user cancelled nothing, so the retry
-//! ladder takes its ordinary step, and where it would send its resume the message goes out, in the same session. No budget is refilled:
-//! where the ladder would end the run without the message, it ends it with the message. The near miss of the same order: the client reads
+//! ladder takes its ordinary step, and where it would send its resume the message goes out, in the same session. The message refills no
+//! budget: where the ladder would end the run without the message, it ends it with the message. What the model wrote before the error does
+//! (issue 1517). The near miss of the same order: the client reads
 //! the error before it writes the cancel, so the message interrupts the retry.
 //!
 //! Whole runs with the rig of `i1493fix_late_hand_out.rs`. The engine is deaf to the cancel (`ignore_cancel`) and answers with `error`.
@@ -451,17 +452,20 @@ async fn i1493_a_failure_no_retry_cures_still_ends_the_run_with_its_own_words() 
     ended_unsent(&r, 1);
 }
 
-/// A message that cuts the last try of a spent budget starts no new one.
+/// Issue 1517: the engine writes a word in each prompt, and that word is an answer when a message cuts the prompt. So the one resume, which the
+/// first failure took, is there again: the message goes out in its place. A model that wrote nothing:
+/// `i1493_a_spent_budget_is_not_refilled_by_a_now_message` of `i1512_work_gives_the_retries_back.rs`.
 #[tokio::test(flavor = "multi_thread")]
-async fn i1493_a_spent_budget_is_not_refilled_by_a_now_message() {
+async fn i1517_a_message_that_cuts_a_writing_model_on_its_last_try_goes_out() {
     let mut setup = Setup::new(failing(DOWN, r#", "repeat": 1"#));
     setup.retries = 1;
     let r = setup.rig().await;
     let run = r.run(Vec::new(), Vec::new());
     cut(&r, FIRST, 2).await;
     run.await.unwrap();
-    assert_eq!(r.d.summary().outcome, DirectOutcome::StoppedProviderError);
-    ended_unsent(&r, 2);
+    assert_eq!(r.d.prompts_received().len(), 3, "{}", r.why());
+    assert_eq!(r.store.state("m1"), Some(State::Delivered { turn: 3 }));
+    assert_eq!(r.d.summary().outcome, DirectOutcome::ReportedDone);
 }
 
 /// The user cancels the run at the turn end after the error, while the modules are asked: the message's prompt is not sent, and it is the
@@ -729,7 +733,8 @@ async fn i1493_asking_for_a_route_whose_resumes_are_spent_refills_none() {
     );
 }
 
-/// Every route was down and the run said so before the message came. The message's prompt is answered, so it closes that notice.
+/// Every route was down and the run said so before the message came. The engine writes a word before the error that answers the cancel, which closes
+/// that notice (issue 1517); the wait after that error raises a second one here, where one second is enough, and the answer to the message closes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn i1493_the_answer_to_the_message_closes_the_notice_of_the_outage_before_it() {
     let prompt = directive(&format!(
@@ -747,12 +752,6 @@ async fn i1493_the_answer_to_the_message_closes_the_notice_of_the_outage_before_
         || r.why(),
     )
     .await;
-    let of = |kind: &str| {
-        r.d.events_of(EventType::TurnProgress)
-            .into_iter()
-            .filter(|v| v["kind"] == kind)
-            .collect::<Vec<_>>()
-    };
     cut(&r, FIRST, 5).await;
     run.await.unwrap();
     assert_eq!(
@@ -761,12 +760,25 @@ async fn i1493_the_answer_to_the_message_closes_the_notice_of_the_outage_before_
         "{}",
         r.why()
     );
-    assert_eq!(of("needs-input").len(), 1, "TRIGGER PRESENT: {}", r.why());
-    let closed = of("input-closed");
-    assert!(
-        closed.len() == 1 && closed[0]["text"] == "A model route answered again.",
-        "the notice is closed: {closed:?}"
+    let notices: Vec<_> =
+        r.d.events_of(EventType::TurnProgress)
+            .into_iter()
+            .filter(|v| v["kind"] == "needs-input" || v["kind"] == "input-closed")
+            .collect();
+    let kinds: Vec<_> = notices
+        .iter()
+        .map(|v| v["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["needs-input", "input-closed", "needs-input", "input-closed"],
+        "each notice is closed before the next one: {notices:?}"
     );
+    for pair in notices.chunks(2) {
+        assert_eq!(pair[0]["requestId"], pair[1]["requestId"], "{pair:?}");
+        assert_eq!(pair[1]["text"], "A model route answered again.", "{pair:?}");
+    }
+    assert_ne!(notices[0]["requestId"], notices[2]["requestId"]);
 }
 
 /// An engine that says a content filter blocked the response with a stop reason of its own, not with an error: the ladder moves to the

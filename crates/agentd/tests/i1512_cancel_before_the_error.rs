@@ -11,7 +11,7 @@ use agentd::direct::classify::classify;
 use agentd::direct::collector::DirectCollector;
 use agentd::direct::driver::{NoProbe, run_direct_prompt};
 use agentd::direct::failover::{FailoverPlan, ProbeAnswer, Route, RouteProbe};
-use agentd::direct::hooks::{DirectHook, Hooks, TurnEnd, TurnVote};
+use agentd::direct::hooks::{DirectHook, Event, Hooks, TurnEnd, TurnVote};
 use agentd::direct::slice::resumes_counted;
 use agentd::events::{EventRecorder, TurnControls};
 use harness_protocol::api::internal::PendingControl;
@@ -318,6 +318,56 @@ async fn i1512_a_pipe_that_closes_after_the_cancel_in_a_hold_is_the_users_stop()
             .with_hooks(Hooks::new(vec![Arc::new(WorksOn)]));
         let end = run_direct_prompt(&mut client, &mut collector, &activity, &p, &NoProbe).await;
         assert_eq!(classify(&end.raw).outcome, DirectOutcome::StoppedByUser);
+    }
+}
+
+/// Cancels the run after its last stage has ended and before the run is over.
+struct CancelAtTheEnd(Arc<TurnControls>);
+
+impl DirectHook for CancelAtTheEnd {
+    fn name(&self) -> &'static str {
+        "i1517-cancel-at-the-end"
+    }
+
+    fn on_event(&self, event: &Event<'_>) {
+        if matches!(event, Event::SessionEnded(_)) {
+            self.0.deliver(&[PendingControl::Cancel]);
+        }
+    }
+}
+
+/// Issue 1517, what stays: a cancel that follows a failed setup (here a session on another model than the run's) or the time limit is not named
+/// in the detail; one that follows a provider's error is.
+#[tokio::test(start_paused = true)]
+async fn i1517_a_cancel_after_a_failed_setup_or_the_time_limit_is_not_named() {
+    let refused = Step::Fail(
+        "Internal error: You don't have access to the model with the specified model ID.",
+        json!({"errorName": "AccessDeniedException", "isRetryable": false, "statusCode": 403}),
+    );
+    for (model, step, outcome, named) in [
+        (
+            "us.anthropic.claude-sonnet-5-5",
+            Step::Hang,
+            DirectOutcome::StoppedSetupFailed,
+            false,
+        ),
+        (MODEL, Step::Hang, DirectOutcome::StoppedTimeout, false),
+        (MODEL, refused, DirectOutcome::StoppedProviderError, true),
+    ] {
+        let (controls, _) = TurnControls::new();
+        let mut p = plan(four());
+        p.cancel = Some(controls.subscribe());
+        p.model = model.into();
+        p.failover = None;
+        p.timeout = Duration::from_secs(100);
+        let hooks = Hooks::new(vec![Arc::new(CancelAtTheEnd(controls.clone()))]);
+        let run = drive_with(Script::new(vec![vec![step]]), p, None, hooks).await;
+        assert!(
+            *controls.subscribe().borrow(),
+            "TRIGGER PRESENT: the user cancelled before the run was over"
+        );
+        assert_eq!(classify(&run.end.raw).outcome, outcome);
+        assert_eq!(run.end.cancel_followed.is_some(), named, "{outcome:?}");
     }
 }
 

@@ -763,7 +763,7 @@ fn a_refusal_from_the_server_shows_its_plain_message_and_keeps_the_text() {
     ch(&mut app, 'p');
     type_text(&mut app, "too late?");
     app.handle_key(ctrl_s());
-    let msg = "this question was already answered with finish";
+    let msg = "HTTP 409: this question was already answered with finish (already-answered)";
     let effects = app.update(replied(Err(msg.into())));
     assert!(
         effects.iter().any(|e| matches!(e, Effect::Poll { .. })),
@@ -779,7 +779,7 @@ fn a_refusal_from_the_server_shows_its_plain_message_and_keeps_the_text() {
     let mut app = waiting();
     ch(&mut app, 'f');
     ch(&mut app, 'f');
-    let gone = "the answer window closed at 2026-10-15T14:11:07Z";
+    let gone = "HTTP 410: the answer window closed at 2026-10-15T14:11:07Z (request-expired)";
     app.update(replied(Err(gone.into())));
     assert!(squashed(&screen_text(&app, 100, 30)).contains(gone));
 }

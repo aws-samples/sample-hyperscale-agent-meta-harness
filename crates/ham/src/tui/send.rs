@@ -63,6 +63,13 @@ const CONFIRM_DELAY_MS: u64 = 300;
 /// A change of the context this long before Enter blocks it.
 const CONTEXT_GUARD_MS: u64 = 300;
 
+/// What the card and the typing screen say of an answer whose reply was lost (issue 1519), and the row, which leaves room for the text.
+pub(crate) const ON_ITS_WAY: &str = "on its way, not confirmed yet; ham sends it again";
+const ON_ITS_WAY_ROW: &str = "on its way, not confirmed yet";
+
+/// How the notices about such an answer begin.
+pub(crate) const UNSURE_NOTICE: &str = "Your answer is on its way";
+
 pub(crate) const NOT_WAITING_TEXT: &str = engines::NOT_WAITING;
 /// Why a run whose list of messages is closed takes none.
 const ENDING_TEXT: &str = "the run is ending and takes no more messages; its work is delivered when the run ends, and a follow-up run can start from that result then";
@@ -95,20 +102,136 @@ fn retry_pause(tries: u8) -> Duration {
 /// Where an answer typed in the box stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AnswerPhase {
-    /// The request is on its way.
+    /// The request is on its way, or its reply was lost ([`AnswerRow::unconfirmed`]).
     Sending,
     /// The service has it (`queued`); the run's events show when the agent takes it.
     Taken,
+    /// A session took it: its text comes back only when the events say later that it was not used.
+    Used,
 }
 
 /// An answer to an open question that was typed in the box (the input route; the question's request id is its key).
 #[derive(Clone, Debug)]
-struct AnswerRow {
+pub(crate) struct AnswerRow {
     request_id: String,
+    action: InstructAction,
     text: String,
     /// When the service took it (RFC 3339 UTC, from the app's clock; empty when the clock is not set), to place it among the stored records.
     at: String,
     phase: AnswerPhase,
+    /// Typed in the message box: a row shows it. An answer of the typing screen is kept for its text alone (issue 1519).
+    in_box: bool,
+    /// The last read of the run showed that no session took it. The next one has to show it too: one read asks for the service's words and the
+    /// worker's side by side, so the worker's word can be missing in it.
+    untaken: bool,
+    /// Issue 1519: the reply was lost or was no answer about it (a timeout, a 5xx, a sign-in that ran out), and the service has not said since
+    /// whether it has this answer: the app sends it again. The events tell the action of an answer and not its text, so another client's answer of
+    /// the same kind looks like this one until the service replies.
+    unconfirmed: bool,
+}
+
+/// What a read of the run says of a typed answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Fate {
+    /// Nothing yet.
+    Open,
+    /// The service has it, and no session has taken it yet; when it accepted it.
+    Accepted(String),
+    /// A session took it, or its worker does not say so and the question is closed; when the service accepted it.
+    Used(String),
+    /// No session took it, or the one that did has not used it, and none will.
+    Untaken,
+}
+
+impl AnswerRow {
+    /// Whether `answer` is the one of this row.
+    fn is_of(&self, answer: &InputAnswer) -> bool {
+        self.request_id == answer.request_id
+            && self.action == answer.action
+            && answer.text.as_deref() == Some(self.text.as_str())
+    }
+
+    /// The service has not said that it has this text: a request with it is out, or its reply was lost.
+    pub(crate) fn has_no_reply(&self) -> bool {
+        self.phase == AnswerPhase::Sending || self.unconfirmed
+    }
+
+    /// The reply was lost, and the events tell of no answer of this kind.
+    fn is_unsure(&self) -> bool {
+        self.phase == AnswerPhase::Sending && self.unconfirmed
+    }
+
+    pub(crate) fn is_unsure_of(&self, request_id: &str) -> bool {
+        self.is_unsure() && self.request_id == request_id
+    }
+
+    fn fate(&self, input: &ham_core::input::InputView) -> Fate {
+        let mut asked = input.history.iter().rev();
+        let Some(h) = asked.find(|h| h.request_id == self.request_id) else {
+            return Fate::Open;
+        };
+        let action = self.action.as_str();
+        let Some(answer) = &h.answer else {
+            // The service never stored it, or it is a stage that writes no word of an accepted answer.
+            let used = h.how == format!("answered:{action}");
+            return if used {
+                Fate::Used(h.ts.clone())
+            } else {
+                Fate::Untaken
+            };
+        };
+        // The question closed without it, in the words of the app too. Of a session that took it and ended with the run nobody knows whether it did.
+        let unused = h.unused_answer && !["ended", CLOSED_SESSION_ENDED].contains(&h.how.as_str());
+        match answer.state {
+            // Another answer came first: a question takes one.
+            _ if answer.action != action || unused => Fate::Untaken,
+            // The session said that it does not use it.
+            AnswerState::Taken if answer.ignored.is_some() => Fate::Untaken,
+            AnswerState::Taken => Fate::Used(answer.at.clone()),
+            AnswerState::NotTaken => Fate::Untaken,
+            AnswerState::Answered if h.closed => Fate::Used(answer.at.clone()),
+            AnswerState::Answered | AnswerState::Waiting => Fate::Accepted(answer.at.clone()),
+        }
+    }
+}
+
+/// The service's reply to an answer to `request_id`. It is about one row: that of the repeat `repeated`, or, for the first request of an answer, the
+/// one that has had no reply (while there is one, no other answer to its question goes out). An answer without text has no row. Returns the text of an
+/// answer that was refused for good, which is not this app's to send again then (`sent`). The service says yes to a repeat of an answer that a session
+/// took, so a text that it had not confirmed comes back also when the events tell of an answer of its kind: that one was another client's.
+pub(crate) fn reply_to_row(
+    rows: &mut Vec<AnswerRow>,
+    sent: &mut Option<Sent>,
+    request_id: &str,
+    repeated: Option<&InputAnswer>,
+    result: &Result<InputAccepted, String>,
+) -> Option<String> {
+    let of_it = |a: &AnswerRow| a.request_id == request_id;
+    let its_row = |a: &AnswerRow| repeated.map_or(a.has_no_reply(), |r| a.is_of(r));
+    let at = rows.iter().rposition(|a| of_it(a) && its_row(a))?;
+    match result {
+        Ok(_) => {
+            // An earlier text to the question keeps its text alone: one block of the conversation shows the answer.
+            let in_box = rows[at].in_box;
+            for a in rows.iter_mut().filter(|a| of_it(a)) {
+                a.in_box = false;
+            }
+            rows[at].in_box = in_box;
+            rows[at].unconfirmed = false;
+            if rows[at].phase == AnswerPhase::Sending {
+                rows[at].phase = AnswerPhase::Taken;
+            }
+        }
+        // A session took the confirmed text: what the events say of it counts.
+        Err(_) if rows[at].phase == AnswerPhase::Used && !rows[at].unconfirmed => {}
+        Err(e) if refused_for_good(status_of(e)) => {
+            let row = rows.remove(at);
+            sent.take_if(|s| s.answer.as_ref().is_some_and(|a| row.is_of(a)));
+            return Some(row.text);
+        }
+        Err(_) => rows[at].unconfirmed |= rows[at].phase == AnswerPhase::Sending,
+    }
+    None
 }
 
 /// A send of this process that the server's list does not hold yet.
@@ -205,10 +328,8 @@ pub(crate) struct SendState {
     fence: String,
     /// The look for a follow-up that is already going is out.
     looking: bool,
-    /// Answers typed in the box, newest last; one per question.
+    /// Answers with a typed text, newest last; a question can have more than one ([`reply_to_row`] finds the one that a reply is about).
     answers: Vec<AnswerRow>,
-    /// The request id of the answer from the box that is on its way (the answer to `Msg::Answered` names no text).
-    answering: Option<String>,
     /// The held message the person chose (`h`), when two or more are held: `x` and `w` act on it.
     choice: Option<String>,
     /// The title flashes until this time of the app's clock.
@@ -218,6 +339,18 @@ pub(crate) struct SendState {
     engine_now: Option<Option<String>>,
     /// The retry of this run is on its way: a second Enter or `r` waits for the answer.
     retrying: bool,
+}
+
+impl SendState {
+    pub(crate) fn is_unsure_of(&self, request_id: &str) -> bool {
+        self.answers.iter().any(|a| a.is_unsure_of(request_id))
+    }
+
+    /// Whether the text of an answer to `request_id` waits for the word of the service.
+    pub(crate) fn is_unconfirmed(&self, request_id: &str) -> bool {
+        let mut rows = self.answers.iter();
+        rows.any(|a| a.request_id == request_id && a.unconfirmed)
+    }
 }
 
 fn open_state(m: &MessageView) -> bool {
@@ -353,7 +486,11 @@ impl App {
         } else {
             String::new()
         };
+        let unsure = self
+            .question()
+            .is_some_and(|q| self.answer_is_unsure(&q.request_id));
         let title = match self.send_plan() {
+            Plan::Answer if unsure => "Not now: your answer is on its way".to_string(),
             Plan::Answer => "Enter: Answer question".to_string(),
             Plan::Next if now => format!("Enter: Interrupt run {short} (/now){more}"),
             Plan::Next => format!("Enter: Send next to run {short}{more}"),
@@ -848,49 +985,176 @@ impl App {
 
     // ---- an answer typed in the box ---------------------------------------------------------------------------------------------------
 
-    /// An answer to the open question `request_id` goes out from the box: a pending row shows it as "sending". A second answer to the same
-    /// question (the first was never taken) replaces the first row.
-    pub(crate) fn send_answer_started(&mut self, request_id: &str, text: &str) {
-        self.send.answers.retain(|a| a.request_id != request_id);
+    /// An answer to the open question `request_id` goes out, from the box when `in_box`: a pending row then shows it as "sending". A second
+    /// answer to the same question stands beside the first one, whose text can still come back; the same one again replaces it.
+    pub(crate) fn send_answer_started(
+        &mut self,
+        request_id: &str,
+        action: InstructAction,
+        text: &str,
+        in_box: bool,
+    ) {
+        let same =
+            |a: &AnswerRow| a.request_id == request_id && a.action == action && a.text == text;
+        self.send.answers.retain(|a| !same(a));
         self.send.answers.push(AnswerRow {
             request_id: request_id.to_string(),
+            action,
             text: text.to_string(),
             at: String::new(),
             phase: AnswerPhase::Sending,
+            in_box,
+            untaken: false,
+            unconfirmed: false,
         });
-        self.send.answering = Some(request_id.to_string());
     }
 
-    /// The service's answer to an answer. An answer it took stands in the conversation from now on (placed by this moment); one it refused
-    /// leaves no row and gives the text back. An answer that was not typed in the box (the reply screen's) is not this one's business.
-    pub(crate) fn send_answer_done(&mut self, result: &Result<InputAccepted, String>) {
-        let Some(request_id) = self.send.answering.take() else {
-            return;
-        };
-        let Some(at) = self
-            .send
-            .answers
-            .iter()
-            .position(|a| a.request_id == request_id)
-        else {
-            return;
-        };
-        match result {
-            Ok(_) => {
-                let taken = self.now.map(|now| {
-                    let (y, mo, d, h, mi, s) = utc_civil(now);
-                    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
-                });
-                let a = &mut self.send.answers[at];
-                a.phase = AnswerPhase::Taken;
-                a.at = taken.unwrap_or_default();
-                self.rebuild_chat();
-            }
-            Err(_) => {
-                let a = self.send.answers.remove(at);
-                self.restore_text(&a.text);
-            }
+    /// Issue 1519: the answers whose text can still come back, for the run that leaves the screen ([`App::send_answers_back`] when it comes
+    /// back). One the service has shows no row then. The run is read from its start again, so what one read showed counts no more.
+    pub(crate) fn take_answers_on_their_way(&mut self) -> Vec<AnswerRow> {
+        let mut rows = std::mem::take(&mut self.send.answers);
+        for a in &mut rows {
+            a.untaken = false;
+            a.in_box &= a.phase == AnswerPhase::Sending;
         }
+        rows
+    }
+
+    pub(crate) fn send_answers_back(&mut self, rows: Vec<AnswerRow>) {
+        self.send.answers = rows;
+    }
+
+    /// Whether `text` was sent as an answer to `request_id` and has not come back.
+    pub(crate) fn answer_is_out(&self, request_id: &str, text: &str) -> bool {
+        let mut rows = self.send.answers.iter();
+        rows.any(|a| a.request_id == request_id && a.text == text)
+    }
+
+    /// Whether the service may hold a typed answer to `request_id` and has not said so.
+    pub(crate) fn answer_is_unsure(&self, request_id: &str) -> bool {
+        self.send.is_unsure_of(request_id)
+    }
+
+    /// Whether the service has not confirmed a typed answer of the run on the screen.
+    pub(crate) fn has_answer_without_reply(&self) -> bool {
+        self.send.answers.iter().any(AnswerRow::has_no_reply)
+    }
+
+    /// The service's reply to the answer to `request_id` ([`reply_to_row`]). An answer of the box that it took stands in the conversation from now
+    /// on (placed by this moment); one it refused leaves no row and gives the text back. True when the text came back.
+    pub(crate) fn send_answer_done(
+        &mut self,
+        request_id: &str,
+        repeated: Option<&InputAnswer>,
+        result: &Result<InputAccepted, String>,
+    ) -> bool {
+        let text = reply_to_row(
+            &mut self.send.answers,
+            &mut self.sent,
+            request_id,
+            repeated,
+            result,
+        );
+        if let Some(text) = text {
+            self.answer_comes_back(request_id, &text);
+            return true;
+        }
+        let taken = self.now.map(|now| {
+            let (y, mo, d, h, mi, s) = utc_civil(now);
+            format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
+        });
+        let mut rows = self.send.answers.iter_mut();
+        if let Some(a) = rows.find(|a| {
+            a.request_id == request_id && a.phase == AnswerPhase::Taken && a.at.is_empty()
+        }) {
+            a.at = taken.unwrap_or_default();
+            self.rebuild_chat();
+        }
+        false
+    }
+
+    /// The text of an answer that nobody took: the typing screen that shows it keeps it, else it goes back into the message box. Another text on
+    /// the typing screen stays where it is.
+    fn answer_comes_back(&mut self, request_id: &str, text: &str) {
+        let on_screen = self.screen == Screen::Reply;
+        let mut typed = self
+            .reply
+            .take_if(|r| r.request_id == request_id && r.text.trim() == text.trim());
+        if let Some(r) = typed.as_mut().filter(|_| on_screen) {
+            r.sending = false;
+            self.reply = typed;
+        } else {
+            self.restore_text(text);
+        }
+    }
+
+    /// Issue 1519: after a read of the run, what its events say of the typed answers. The text of one that no session took comes back once two
+    /// reads say so; the second one is asked for at once.
+    pub(crate) fn send_answers_read(&mut self) -> Vec<Effect> {
+        let Some(v) = self.cached.as_ref() else {
+            return vec![];
+        };
+        let (mut back, mut look, mut redraw) = (vec![], false, false);
+        let mut settled = None;
+        self.send.answers.retain_mut(|a| {
+            let was_unsure = a.is_unsure();
+            if a.phase == AnswerPhase::Sending && !was_unsure {
+                return true;
+            }
+            match a.fate(&v.input) {
+                Fate::Open => a.untaken = false,
+                Fate::Accepted(at) => {
+                    a.untaken = false;
+                    if a.is_unsure() {
+                        a.phase = AnswerPhase::Taken;
+                        a.at = at;
+                        redraw = true;
+                    }
+                }
+                Fate::Used(at) => {
+                    if a.at.is_empty() {
+                        a.at = at;
+                    }
+                    a.phase = AnswerPhase::Used;
+                    redraw = true;
+                }
+                Fate::Untaken if a.untaken => {
+                    // The text comes back: the answer is not this app's to send again.
+                    self.sent
+                        .take_if(|s| s.answer.as_ref().is_some_and(|sent| a.is_of(sent)));
+                    back.push((a.request_id.clone(), a.text.clone()));
+                    if was_unsure {
+                        settled = Some(a.request_id.clone());
+                    }
+                    return false;
+                }
+                Fate::Untaken => {
+                    a.untaken = true;
+                    look = true;
+                }
+            }
+            if was_unsure && !a.is_unsure() {
+                settled = Some(a.request_id.clone());
+            }
+            true
+        });
+        // The notice of the lost reply gives way to what the events say now.
+        if let Some(request_id) = settled
+            && self
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.starts_with(UNSURE_NOTICE))
+        {
+            self.notice = self.closed_words(&request_id);
+        }
+        redraw |= !back.is_empty();
+        for (request_id, text) in back {
+            self.answer_comes_back(&request_id, &text);
+        }
+        if redraw {
+            self.rebuild_chat();
+        }
+        if look { self.poll_effect() } else { vec![] }
     }
 
     // ---- answers and the timer -------------------------------------------------------------------------------------------
@@ -1084,11 +1348,8 @@ impl App {
 
     /// Puts a message's text back in the box (before whatever has been typed since).
     fn restore_text(&mut self, text: &str) {
-        let now = self.chat_text().unwrap_or_default();
-        if now.is_empty() {
-            self.set_chat_text(text);
-        } else if !now.contains(text) {
-            self.set_chat_text(&format!("{text}\n{now}"));
+        if let Some(run) = self.focused_run().map(str::to_string) {
+            self.restore_text_of(&run, text);
         }
     }
 
@@ -1305,15 +1566,19 @@ impl App {
         }
         // The answers typed in the box: on their way, or taken by the service while the question they answer is still open.
         let open_question = self.question().map(|q| q.request_id.as_str());
-        for (n, a) in self.send.answers.iter().enumerate() {
+        let shows = |a: &&AnswerRow| a.in_box || a.is_unsure();
+        for (n, a) in self.send.answers.iter().filter(shows).enumerate() {
             let status = match a.phase {
+                AnswerPhase::Sending if a.unconfirmed => {
+                    PendingStatus::Words(ON_ITS_WAY_ROW.into())
+                }
                 AnswerPhase::Sending => PendingStatus::Sending,
                 AnswerPhase::Taken if open_question == Some(a.request_id.as_str()) => {
                     PendingStatus::Words(
                         self.engine_say("sending: waiting for {engine} to take it"),
                     )
                 }
-                AnswerPhase::Taken => continue,
+                AnswerPhase::Taken | AnswerPhase::Used => continue,
             };
             rows.push((
                 u32::MAX - 50 + u32::try_from(n).unwrap_or(0),
@@ -1366,7 +1631,8 @@ impl App {
             self.send
                 .answers
                 .iter()
-                .filter(|a| a.phase == AnswerPhase::Taken)
+                .filter(|a| a.in_box)
+                .filter(|a| matches!(a.phase, AnswerPhase::Taken | AnswerPhase::Used))
                 .map(|a| UserItem {
                     at: a.at.clone(),
                     block: Block::message(
@@ -1567,9 +1833,42 @@ impl App {
         if self.panel.as_ref().is_some_and(Panel::asks)
             && matches!(self.send.confirm, Some(Confirm::FollowUp { .. }))
         {
-            self.panel = Some(self.follow_up_panel().asking());
+            self.follow_up_rewritten();
         }
         vec![]
+    }
+
+    /// The panel of a follow-up is written again with what is known now. Issue 1519: when it says something new it is a new question: an Enter
+    /// read before its frame confirms nothing (`inbox.rs`), and neither does the one that began the look for a follow-up that is going.
+    fn follow_up_rewritten(&mut self) {
+        let panel = self.follow_up_panel().asking();
+        if self.panel.as_ref().is_some_and(|p| p.says_what(&panel)) {
+            return;
+        }
+        self.panel = Some(panel);
+        self.asked();
+        if std::mem::take(&mut self.send.looking) {
+            self.say("the panel says something new: read it, then press Enter again");
+        }
+    }
+
+    /// Whether `event` is the text's while the message box is typed in and the panel of a follow-up is the one question: every key but
+    /// Enter and Alt-Enter, which start it, and a paste. It confirms nothing, so it counts also when it was read before the panel was on the screen (issue 1519).
+    pub(crate) fn edits_beside_follow_up(&self, event: &crossterm::event::Event) -> bool {
+        let confirms = match event {
+            crossterm::event::Event::Key(key) => {
+                let action = keys::lookup(Mode::Typing, key);
+                matches!(action, Some(Action::Send | Action::SendLiteral))
+            }
+            crossterm::event::Event::Paste(_) => false,
+            _ => return false,
+        };
+        !confirms
+            && self.screen == Screen::Dashboard
+            && self.mode == Mode::Typing
+            && matches!(self.send.confirm, Some(Confirm::FollowUp { .. }))
+            && self.panel.as_ref().is_some_and(Panel::asks)
+            && self.questions().count_ones() == 1
     }
 
     /// The engine a follow-up of the run on screen starts on: the engine that run was on. The start (`follow_up_job`) and the words
@@ -1680,14 +1979,14 @@ impl App {
                 self.send.head = Some(head.head_sha.clone());
                 self.send.delivered = Some(head);
                 self.send.lookup = HeadLookup::Known;
-                // The panel that names the commit says it now. Its time of showing stays, so the 300 ms guard of the second Enter holds.
+                // The panel that names the commit says it now, and is a new question for it.
                 if matches!(self.send.confirm, Some(Confirm::FollowUp { .. }))
                     && self
                         .panel
                         .as_ref()
                         .is_some_and(|p| p.title() == "Follow-up")
                 {
-                    self.panel = Some(self.follow_up_panel().asking());
+                    self.follow_up_rewritten();
                 }
             }
             Ok(_) => {

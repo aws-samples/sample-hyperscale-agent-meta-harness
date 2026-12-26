@@ -98,10 +98,18 @@ pub fn placed_checker(skills_dir: &std::path::Path) -> Option<std::path::PathBuf
 }
 
 /// The line the first prompt carries when the run's skills placed the self-check script: the exact command, quoted for a shell,
-/// and that a copy in the repository is not the run's.
-pub fn checker_line(script: &std::path::Path) -> String {
+/// and that a copy in the repository is not the run's. `base` is the run's base commit in a session that restored earlier work (issue
+/// 1518): its reflog holds no commit of the sessions before it, so without `--base` the script cannot tell that this run wrote the goal
+/// card; a second line says so, because the command of the skill names no base. The first session gives `None`: its own reflog says it.
+pub fn checker_line(script: &std::path::Path, base: Option<&str>) -> String {
+    let (base, why) = base.map_or_else(Default::default, |b| {
+        (
+            format!(" --base {b}"),
+            "\nKeep --base here: this session restored earlier work, and without it the script cannot tell that this run wrote the goal card.",
+        )
+    });
     format!(
-        "Self-check script of this run: python3 \"{}\" (the copy the harness placed for this run; a copy in the repository is not this run's).",
+        "Self-check script of this run: python3 \"{}\"{base} (the copy the harness placed for this run; a copy in the repository is not this run's).{why}",
         script.display()
     )
 }

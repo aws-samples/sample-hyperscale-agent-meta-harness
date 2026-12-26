@@ -39,6 +39,8 @@ const DIR: &str = "I1509_DIR";
 const WAIT: Duration = Duration::from_secs(60);
 /// The terminal reports that its window has focus again: the app clears the screen and writes every cell.
 const FOCUS: &[u8] = b"\x1b[I";
+/// The commit a finished run delivered, for the panel of a follow-up.
+const HEAD: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// The last words of the preview of `/cancel`.
 const PREVIEW: &str = "Press Enter to run it";
 const CLEAR: &[u8] = b"\x1b[2J";
@@ -73,6 +75,19 @@ impl ControlPlane for Noted {
         if path == format!("/v1/runs/{RUN}") {
             return Ok(Response {
                 status: 404,
+                ..Response::default()
+            });
+        }
+        // The delivered head of a finished run comes once the file `head` is there.
+        if let Some(run) = path
+            .strip_prefix("/v1/runs/")
+            .and_then(|p| p.strip_suffix("/head"))
+        {
+            until_file(&self.0.join("head")).await;
+            let body = serde_json::json!({"runId": run, "headSha": HEAD, "runStatus": "complete"});
+            return Ok(Response {
+                status: 200,
+                body: serde_json::to_vec(&body).unwrap(),
                 ..Response::default()
             });
         }
@@ -401,6 +416,15 @@ impl Glass {
         }
     }
 
+    /// Keys at a person's pace by the clock of the app too: each one is read before the next is sent, so a slow host makes no burst of them.
+    fn typed_apart(&mut self, keys: &str) {
+        for k in keys.bytes() {
+            self.send(&[k]);
+            self.taken();
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
+
     /// The terminal stops taking bytes and the large copy starts; a whole frame that is asked for then waits for it.
     fn slow_with_a_large_copy(&mut self) {
         assert!(self.file_within("ready", WAIT));
@@ -524,14 +548,14 @@ impl Glass {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// Asks for whole frames until `ok` holds for the words of one.
+    /// Asks for whole frames until `ok` holds for the words of one, and gives them.
     #[track_caller]
-    fn until_words(&mut self, what: &str, ok: impl Fn(&str) -> bool) {
+    fn until_words(&mut self, what: &str, ok: impl Fn(&str) -> bool) -> String {
         let started = Instant::now();
         loop {
             let words = self.words();
             if ok(&words) {
-                return;
+                return words;
             }
             assert!(started.elapsed() < WAIT, "no {what} on the screen: {words}");
         }
@@ -1502,6 +1526,96 @@ fn i1509_a_key_typed_before_the_preview_is_drawn_confirms_nothing() {
         shown(&glass.bytes())
     );
     glass.end(b"\x03");
+}
+
+/// A finished run on screen, with the message box open.
+fn finished_app() -> App {
+    let mut events = crate::chatfx::finished_events();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ham-core/tests/fixtures/capability/first-engine.json"
+    );
+    let record = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    events.push(crate::chatfx::capability_event(6, record));
+    crate::chatfx::ready(events)
+}
+
+#[test]
+fn i1519_an_enter_typed_before_the_commit_is_shown_starts_no_follow_up() {
+    confirms_only_a_shown_commit(
+        "i1519_an_enter_typed_before_the_commit_is_shown_starts_no_follow_up",
+        b"\r",
+    );
+}
+
+/// Alt-Enter sends the text as it is typed, and so starts a follow-up as Enter does.
+#[test]
+fn i1519_an_alt_enter_typed_before_the_commit_is_shown_starts_no_follow_up() {
+    confirms_only_a_shown_commit(
+        "i1519_an_alt_enter_typed_before_the_commit_is_shown_starts_no_follow_up",
+        b"\x1b\r",
+    );
+}
+
+/// Issue 1519: the panel of a follow-up is on the screen, and the delivered commit joins it in a frame that the terminal does not take. The key
+/// `starts` typed then confirms nothing, a letter goes into the text, and the same key after the commit was shown starts what it says.
+fn confirms_only_a_shown_commit(test: &str, starts: &[u8]) {
+    if let Some(dir) = second() {
+        play(&dir, finished_app(), |_api, _dir| async {});
+        return;
+    }
+    for round in 1..=10 {
+        if key_before_the_commit_is_shown(test, starts, Duration::from_secs(round)) {
+            return;
+        }
+    }
+    panic!("TRIGGER ABSENT: the commit never joined the panel before the key");
+}
+
+/// One round of [`confirms_only_a_shown_commit`]. False when the key came before the commit had joined the panel, which the app says on the screen:
+/// the host needed longer than `pause`, or the terminal had not taken a frame of the timer, behind which no answer is applied.
+fn key_before_the_commit_is_shown(test: &str, starts: &[u8], pause: Duration) -> bool {
+    let mut glass = Glass::start(test, &[]);
+    glass.typed_apart("add the docs\r");
+    glass.until_words("panel of the follow-up", |w| {
+        w.contains("Looking up the delivered commit")
+    });
+    assert!(glass.calls_within("/head", 0, WAIT), "TRIGGER ABSENT");
+    std::thread::sleep(Duration::from_millis(400));
+    // The look for a follow-up that is going reads the list of the runs: the first thing a confirmed Enter does.
+    let list = |g: &Glass| {
+        let calls = std::fs::read_to_string(g.dir.join("calls")).unwrap();
+        calls.lines().filter(|l| *l == "GET /v1/runs").count()
+    };
+    let before = list(&glass);
+    glass.read_on(false);
+    glass.fill();
+    glass.mark("head");
+    std::thread::sleep(pause);
+    glass.typed_apart("q");
+    glass.send(starts);
+    glass.taken();
+    std::thread::sleep(Duration::from_millis(80));
+    glass.typed_apart("z");
+    glass.read_on(true);
+    // The app holds a key for a moment, because it can begin a paste, and handles it before the next one: a frame with the second letter tells
+    // what the key between the two did.
+    let words = glass.until_words("commit and the letters", |w| {
+        w.contains(&format!("from commit {} of run", &HEAD[..7])) && w.contains("record]qz")
+    });
+    assert!(
+        !words.contains("looking for a follow-up") && list(&glass) == before,
+        "the key confirmed a commit that was not shown: {words}"
+    );
+    let in_time = !words.contains("looking up the delivered commit: press Enter again");
+    if in_time {
+        std::thread::sleep(Duration::from_millis(400));
+        glass.send(starts);
+        glass.until("start of the follow-up", || list(&glass) > before);
+    }
+    glass.typed("\x03\x03");
+    glass.end(b"\x03");
+    in_time
 }
 
 /// Point 3: Esc works while the terminal is slow, also on a preview whose frame waits.

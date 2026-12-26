@@ -82,6 +82,20 @@ pub fn ignored_event(request_id: &str, why: IgnoreWhy, who: &str) -> Value {
     serde_json::to_value(&p).unwrap_or(Value::Null)
 }
 
+/// Issue 1519: `input-ignored` for an answer to a question of an earlier session. The session that asked is over, and this one asks again when
+/// it needs an answer.
+pub fn not_asked_event(request_id: &str) -> Value {
+    let p = InputIgnoredPayload {
+        turn: DIRECT_TURN,
+        kind: PROGRESS_INPUT_IGNORED.to_string(),
+        text: "Your answer was not used: the session that asked the question is over, and this session did not ask it."
+            .to_string(),
+        request_id: request_id.to_string(),
+        why: IgnoreWhy::UnknownRequest.as_str().to_string(),
+    };
+    serde_json::to_value(&p).unwrap_or(Value::Null)
+}
+
 /// `input-received`: an answer that was taken. `waited_s` is how long the question had been open.
 pub fn received_event(
     a: &Accepted,

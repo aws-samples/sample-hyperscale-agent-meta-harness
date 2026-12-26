@@ -630,3 +630,51 @@ fn i1375_an_answer_the_session_did_not_use_says_why() {
         "answered with a message; the session did not use it: it cannot do that now"
     );
 }
+
+/// Issue 1519: the session that asked is over before it took the answer, and the next session did not use it. Once the run is over every reader says
+/// that the answer reached no session, as `ham say` does, also where the fold calls such an answer taken.
+#[test]
+fn i1519_an_answer_only_another_session_got_reached_no_session() {
+    use ham_core::input::closed_phrase;
+    use harness_protocol::direct_input::fold_input;
+    for (kind, says) in [
+        (
+            "session-ended",
+            "closed when its session ended; your answer reached no session",
+        ),
+        (
+            "session-lost",
+            "answered with a message; its session was lost before it used your answer; your answer reached no session",
+        ),
+    ] {
+        let service = |n, v| event(n, "run.waiting", "harness", None, v);
+        let mut events = vec![
+            question(10, "engine_stop", json!({"reportsTaken": true})),
+            service(
+                11,
+                json!({"kind": "answer-accepted", "requestId": id(10), "action": "continue_with_prompt", "acceptedAt": EXPIRES}),
+            ),
+            service(
+                12,
+                json!({"kind": kind, "session": 1, "then": "restart", "nextSession": 2}),
+            ),
+            progress(
+                13,
+                json!({"turn": 1, "kind": "input-ignored", "text": "t", "requestId": id(10), "why": "unknown-request"}),
+            ),
+        ];
+        // While the run goes on, the words name the reason and what follows.
+        let going = view_of(events.clone()).input.history[0].phrase.clone();
+        assert!(going.contains("a new session asks again"), "{going}");
+        events.push(event(
+            14,
+            "run.completed",
+            "harness",
+            None,
+            json!({"status": "complete"}),
+        ));
+        assert_eq!(view_of(events.clone()).input.history[0].phrase, says);
+        // control-api makes the words from the fold itself.
+        assert_eq!(closed_phrase(&fold_input(&events).closed[0]), says);
+    }
+}

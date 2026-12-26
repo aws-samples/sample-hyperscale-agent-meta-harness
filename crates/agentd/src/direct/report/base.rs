@@ -81,13 +81,13 @@ pub fn shown(text: &str) -> String {
 }
 
 /// The forms that `refusal::redact` hides and [`harness_core::redact`] leaves, because it reads code: any value behind a secret's name, the
-/// credentials of an authorization scheme (`scheme`; one with no capital, digit or `=` behind its first character is prose), the id of an AWS principal and a web token of two parts.
+/// credentials of an authorization scheme ([`SCHEME`]), the id of an AWS principal and a web token of two parts.
 /// `keep` is what stays in front of the value.
 static SHORT_FORMS: std::sync::LazyLock<Vec<Option<regex::Regex>>> = std::sync::LazyLock::new(
     || {
         [
         r#"(?i)(?P<keep>\b(?:aws_)?(?:secret_access_key|session_token|secret|password|passwd|token|api[_-]?key|access[_-]?key|auth[_-]?token|authorization|credentials?)["']?\s*[:=]\s*["']?)[^\s"',;&|<\]]+"#,
-        r"(?P<keep>\b(?i:bearer|basic|token)\s+)(?P<scheme>[A-Za-z0-9._~+/=-]{8,})",
+        SCHEME,
         r"(?P<keep>\b)(?:AIDA|AROA|AGPA|ANPA|ANVA|AIPA)[A-Z0-9]{16}\b",
         r"(?P<keep>\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
     ]
@@ -97,22 +97,101 @@ static SHORT_FORMS: std::sync::LazyLock<Vec<Option<regex::Regex>>> = std::sync::
     },
 );
 
+/// The credentials (`scheme`) of an authorization scheme. A text with no capital, digit or `=` behind its first character and with no more than
+/// [`LONGEST_WORD`] letters in a row is prose and stays: a test name that is hidden without need is worse than a rare value that stays, because only
+/// the engine reads `report.md`, on its own machine.
+const SCHEME: &str = r"(?P<keep>\b(?i:bearer|basic|token)\s+)(?P<scheme>[A-Za-z0-9._~+/=-]{8,})";
+
+/// More letters in a row than this behind the word of a scheme are taken for a value (issue 1516).
+const LONGEST_WORD: usize = 20;
+
+/// The name of a token or a key with what stands in front of its value.
+static TOKEN_NAME: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+    let form = r#"(?i)(?:token|api[_-]?key|access[_-]?key|credentials?)["']?\s*[:=]\s*["']?"#;
+    regex::Regex::new(form).ok()
+});
+
+/// The words that say how a token or a key stands, no value of one (issue 1516): without them `[token=expired]` and `[token=missing-scope]` are
+/// equal lines. A word that is not here is hidden as any value is.
+#[rustfmt::skip]
+const STATE_WORDS: &[&str] = &[
+    "a", "absent", "active", "algorithm", "already", "altered", "an", "and", "anonymous", "audience", "bad", "blank", "broken", "cached", "claim",
+    "claims", "client", "corrupt", "corrupted", "cross", "deleted", "denied", "disabled", "duplicate", "empty", "expired", "expiring", "expiry",
+    "foreign", "forged", "format", "fresh", "future", "garbage", "good", "header", "in", "inactive", "incomplete", "insufficient", "invalid", "issuer",
+    "key", "legacy", "locked", "malformed", "mismatch", "mismatched", "missing", "new", "no", "none", "not", "null", "of", "old", "omitted", "only",
+    "other", "padded", "partial", "past", "payload", "permission", "read", "refreshed", "rejected", "replayed", "reused", "revoked", "role", "rotated",
+    "scope", "scopes", "service", "session", "short", "signature", "signed", "soon", "stale", "subject", "suspended", "tampered", "tenant", "too",
+    "truncated", "unauthorized", "undefined", "unknown", "unset", "unsigned", "unsupported", "unverified", "used", "user", "valid", "wrong", "yet",
+];
+
+/// The state at the start of `value`, the text behind the name of a token, with the brackets that close behind it. `None` when the value is no
+/// state or goes on behind it.
+fn state_of(value: &str) -> Option<&str> {
+    let end = value.find(|c: char| c.is_whitespace() || "\"',;&".contains(c));
+    let value = &value[..end.unwrap_or(value.len())];
+    let state = |part: &str| STATE_WORDS.contains(&part.to_ascii_lowercase().as_str());
+    let words = value.trim_end_matches([']', ')', '}']);
+    words.split(['_', '-']).all(state).then_some(value)
+}
+
+/// `clean`, the text `text` with its values hidden, with each state of a token back in its place ([`STATE_WORDS`]). Only a state that was the whole
+/// hidden value comes back, and none when a value that was hidden held the name of a token: the names of the two texts then do not match.
+fn with_states(text: &str, clean: String) -> String {
+    const HIDDEN: &str = "<redacted>";
+    let ends = |text: &str| -> Vec<usize> {
+        let names = TOKEN_NAME.iter().flat_map(|form| form.find_iter(text));
+        names.map(|name| name.end()).collect()
+    };
+    let (names, shown) = (ends(text), ends(&clean));
+    if names.len() != shown.len() {
+        return clean;
+    }
+    let (mut out, mut from) = (String::with_capacity(clean.len()), 0);
+    for (name, at) in names.into_iter().zip(shown) {
+        let hidden = clean[at..].strip_prefix(HIDDEN);
+        if let (Some(state), Some(rest)) = (state_of(&text[name..]), hidden) {
+            out.push_str(&clean[from..at]);
+            out.push_str(state);
+            from = clean.len() - rest.trim_start_matches([']', ')', '}']).len();
+        }
+    }
+    out.push_str(&clean[from..]);
+    out
+}
+
 /// The name of a failing test as a line of `report.md` (issue 1514): the engine reads there which test fails already, so an ordinary long name stays
 /// readable. Hidden are the values of a known form ([`harness_core::redact`], [`SHORT_FORMS`], and AWS key ids wherever they stand) and a long run
 /// of mixed characters that is not made of words. The `::` between the parts of a path is no `:` in front of a value. The values the leg knows are hidden
-/// before (`BaseLeg::run_steps`).
+/// before (`BaseLeg::run_steps`). The state of a token stays (issue 1516, [`STATE_WORDS`]), so two tests that differ in it are two lines.
 pub fn shown_name(name: &str) -> String {
     let prose = |c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '=');
+    // Whether what stands behind the word of a scheme is prose and no credential.
+    let is_prose = |value: &str| {
+        let mut words = value.split(|c: char| !c.is_ascii_alphabetic());
+        value.chars().skip(1).all(prose) && words.all(|word| word.len() <= LONGEST_WORD)
+    };
     let forms = |text: &str| {
         let clean = harness_core::redact::redact_with_secrets(text, &[]);
         let clean = SHORT_FORMS.iter().flatten().fold(clean, |text, form| {
             let hide = |found: &regex::Captures<'_>| match found.name("scheme") {
-                Some(value) if value.as_str().chars().skip(1).all(prose) => found[0].to_string(),
+                Some(value) if is_prose(value.as_str()) => found[0].to_string(),
                 _ => format!("{}<redacted>", &found["keep"]),
             };
             form.replace_all(&text, hide).into_owned()
         });
-        crate::direct::classify::redact_key_ids(&clean)
+        // Behind `token=` the word of a scheme was hidden as the value, so it no longer named the credentials behind it.
+        let schemes = SHORT_FORMS
+            .iter()
+            .flatten()
+            .filter(|f| f.as_str() == SCHEME);
+        let clean = schemes
+            .flat_map(|form| form.captures_iter(text))
+            .filter_map(|found| found.name("scheme"))
+            .filter(|value| !is_prose(value.as_str()))
+            .fold(clean, |clean, value| {
+                clean.replace(value.as_str(), "<redacted>")
+            });
+        crate::direct::classify::redact_key_ids(&with_states(text, clean))
     };
     let name = one_line(name);
     // What stands in brackets is the data of a parameter, not a path.

@@ -270,7 +270,7 @@ async fn i1512_without_work_the_carried_retries_stay_spent() {
     }
 }
 
-/// The same rule inside one session: each stretch of work gives the retries back, so single errors hours apart never add up.
+/// The same rule inside one session of a run with one route: each stretch of work gives the retries back, so single errors hours apart never add up.
 #[tokio::test(start_paused = true)]
 async fn i1512_work_between_errors_gives_the_retries_back_in_every_prompt() {
     let mut script = vec![works_then_fails(); 6];
@@ -280,16 +280,23 @@ async fn i1512_work_between_errors_gives_the_retries_back_in_every_prompt() {
     assert_eq!(classify(&run.end.raw).outcome, DirectOutcome::ReportedDone);
 }
 
-/// With more routes the run stays on the model the user chose while that model works.
+/// Issue 1517: with another usable route short work does not give the resumes of the route back, so the run moves on after them; each route has its
+/// own. Long work does: `i1517_errors_an_hour_apart_keep_the_route`.
 #[tokio::test(start_paused = true)]
-async fn i1512_work_gives_the_resumes_of_the_route_back() {
+async fn i1517_work_does_not_give_the_resumes_of_a_route_back_beside_another_one() {
     let mut p = plan(four());
     p.retry = RetryPolicy::new(1, Duration::from_secs(5));
-    let mut script = vec![works_then_fails(); 3];
+    let mut short = vec![Step::Pause(120)];
+    short.extend(completed_call("w1", "make test"));
+    short.push(down());
+    let mut script = vec![short; 3];
     script.push(done("All done."));
     let run = drive(Script::new(script), p, None).await;
-    assert_eq!(models_by_prompt(&run), [OPUS_US; 4]);
-    assert!(set_calls(&run).is_empty());
+    assert_eq!(
+        models_by_prompt(&run),
+        [OPUS_US, OPUS_US, OPUS_GLOBAL, OPUS_GLOBAL]
+    );
+    assert_eq!(set_calls(&run), [OPUS_GLOBAL]);
 }
 
 /// The engine's own idle limit ends a request after work. With another route the count of `idle_timeout_retries` holds over the work, so the run
@@ -534,6 +541,113 @@ async fn i1512_an_interrupt_hands_the_chain_over_only_when_the_cancel_ended_the_
 async fn i1512_a_brake_that_meets_the_providers_error_ends_the_run_there() {
     let script = vec![fails(), vec![Step::Pause(5), down()], done("never")];
     let run = cut_run_for(script, one_route(3, 0), 2, 2, 0, false).await;
+    assert_eq!(run.prompts(), 2);
+    assert_eq!(said(&run.end).outcome, DirectOutcome::StoppedProviderError);
+}
+
+/// Issue 1517: the engine answered the message's cancel with the provider's error. What the model wrote or called before it is an answer, as when the
+/// engine acknowledges the cancel: the resume the first failure took is given back, and the error itself takes one, so the message's prompt has one
+/// more. With no sign of the model both are spent.
+#[tokio::test(start_paused = true)]
+async fn i1517_an_answer_before_the_error_that_answers_an_interrupt_gives_the_retries_back() {
+    for (what, mut prompt, answered) in cut_prompts() {
+        *prompt.last_mut().unwrap() = down();
+        let mut script = vec![fails(), prompt];
+        script.extend(failing(9));
+        let run = cut_run(script, one_route(2, 0), 2).await;
+        assert_eq!(
+            run.prompts.lock().unwrap()[2].0,
+            MESSAGE,
+            "TRIGGER PRESENT: the message goes out after the error"
+        );
+        assert_eq!(
+            run.prompts(),
+            if answered { 4 } else { 3 },
+            "the error came after {what}"
+        );
+    }
+}
+
+/// A message that cuts the last try of a spent budget starts no new one when the model wrote nothing in it.
+#[tokio::test(start_paused = true)]
+async fn i1493_a_spent_budget_is_not_refilled_by_a_now_message() {
+    let script = vec![fails(), vec![Step::Pause(4), down()], done("never")];
+    let run = cut_run(script, one_route(1, 0), 2).await;
+    assert_eq!(run.prompts(), 2, "the message is not sent");
+    assert_eq!(said(&run.end).outcome, DirectOutcome::StoppedProviderError);
+}
+
+/// Issue 1517: that answer closes the notice of an outage too, before the message's prompt fails.
+#[tokio::test(start_paused = true)]
+async fn i1517_an_answer_before_the_error_that_answers_an_interrupt_closes_the_outage_notice() {
+    for (what, mut prompt, answered) in cut_prompts() {
+        *prompt.last_mut().unwrap() = down();
+        let mut p = plan(four());
+        p.retry = RetryPolicy::new(1, Duration::from_secs(5));
+        let mut f = FailoverPlan::new(four()[..2].to_vec());
+        f.fallback_retries = 0;
+        f.wait_base = Duration::from_secs(60);
+        f.notice_after = Duration::from_secs(30);
+        p.failover = Some(f);
+        // The prompt, its resume and the other route fail; after the wait the cut prompt, then the message's.
+        let mut script = failing(3);
+        script.extend([prompt, fails(), done("All done.")]);
+        let run = cut_run(script, p, 4).await;
+        let kinds = run.kinds();
+        let count = |k: &str| kinds.iter().filter(|x| *x == k).count();
+        assert!(count("needs-input") > 0, "TRIGGER PRESENT: {kinds:?}");
+        let closed = kinds.iter().position(|k| k == "input-closed");
+        let last_failure = kinds.iter().rposition(|k| k.starts_with("provider-"));
+        assert_eq!(
+            closed < last_failure,
+            answered,
+            "the error came after {what}: {kinds:?}"
+        );
+        if !answered {
+            // One notice, open until the message's prompt is answered.
+            assert_eq!((count("needs-input"), count("input-closed")), (1, 1));
+        }
+    }
+}
+
+/// Issue 1517: a try as long as the longest wait in which the model wrote and called nothing shows no route that works well, also when a message cut
+/// it: the count of the route stays, and the message goes out on the next one. With a word or a call the count starts at 0.
+#[tokio::test(start_paused = true)]
+async fn i1517_a_long_silent_try_that_a_message_cuts_does_not_keep_the_route() {
+    for (what, begins, route) in [
+        ("nothing", Vec::new(), OPUS_GLOBAL),
+        ("a word", vec![say("Let me look.")], OPUS_US),
+        ("a call", completed_call("w1", "make test"), OPUS_US),
+    ] {
+        let mut script = failing(3);
+        script.push([begins, vec![Step::Pause(310), down()]].concat());
+        script.push(done("All done."));
+        let run = cut_run_at(script, plan(four()), 4, 305, 0).await;
+        let prompts = run.prompts.lock().unwrap().clone();
+        assert_eq!(prompts.len(), 5, "{what}");
+        assert_eq!(prompts[3].1, OPUS_US, "TRIGGER PRESENT: {what}");
+        assert_eq!(
+            (prompts[4].0.as_str(), prompts[4].1.as_str()),
+            (MESSAGE, route),
+            "{what}"
+        );
+    }
+}
+
+/// What stays: a request the provider refuses at once gives nothing back, also when it answers the message's cancel after a few words. The one
+/// resume of such a failure went to the failure before it, so the run ends there.
+#[tokio::test(start_paused = true)]
+async fn i1517_a_quick_refusal_that_answers_an_interrupt_gives_nothing_back() {
+    let refused = Step::Fail(
+        "Internal error: Malformed input request",
+        json!({"statusCode": 400, "errorName": "ValidationException", "isRetryable": false}),
+    );
+    let script = vec![
+        fails(),
+        vec![say("Let me look."), Step::Pause(4), refused],
+        done("never"),
+    ];
+    let run = cut_run(script, one_route(2, 0), 2).await;
     assert_eq!(run.prompts(), 2);
     assert_eq!(said(&run.end).outcome, DirectOutcome::StoppedProviderError);
 }

@@ -374,3 +374,4 @@ mod i1515_end_writes;
 
 mod i1512_cancelled_run_says_so;
 mod i1515_one_last_event;
+mod i1516_plan_size;

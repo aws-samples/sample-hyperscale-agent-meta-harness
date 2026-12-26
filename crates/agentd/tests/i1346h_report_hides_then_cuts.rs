@@ -411,6 +411,194 @@ fn i1514_p7_a_short_value_of_a_known_form_in_a_test_name_stays_hidden() {
     assert_eq!(failing_lines(&names), names);
 }
 
+/// Issue 1516: more than 20 letters in a row behind the word of an authorization scheme are no word: they are hidden, small letters alone too.
+#[test]
+fn i1516_a_long_run_of_letters_behind_a_scheme_stays_hidden() {
+    let values = [
+        named_value(21),
+        named_value(40),
+        ["correct", "horse", "battery", "staple"].concat(),
+        format!("K{}", named_value(20)),
+        format!("a-{}", named_value(21)),
+        "cafebead".repeat(3),
+    ];
+    for scheme in ["bearer", "basic", "token", "Bearer", "BASIC"] {
+        for value in &values {
+            for name in [
+                format!("test_a.py::test_x[{scheme} {value}]"),
+                format!("TestAuth/{scheme} {value}"),
+            ] {
+                let line = &failing_lines(&[&name])[0];
+                assert!(line.contains(&format!("{scheme} <redacted>")), "{line}");
+                holds_no_part(line, value);
+            }
+        }
+    }
+}
+
+/// Issue 1516: up to 20 letters in a row stay, whatever word they make: the engine knows the test by its name, and the file is read on its own
+/// machine alone. A capital, a digit or `=` behind the first character still hides the value, and behind `bearer` 16 characters do, as before.
+#[test]
+fn i1516_up_to_twenty_letters_behind_a_scheme_stay_readable() {
+    let twenty = format!("test_a.py::test_x[token {}]", named_value(20));
+    let names = [
+        "test_a.py::test_x[basic nginx-vhost]",
+        "test_a.py::test_x[token hwclock-rtc]",
+        "test_a.py::test_x[basic qwertyuiop]",
+        "basic kubectl-rbac",
+        "basic sbt-jvm-ffmpeg",
+        "Bearer mxgraph-dtd",
+        &twenty,
+    ];
+    assert_eq!(failing_lines(&names), names);
+    for value in ["kxqzv7wpmt", "kxqzvJwpmt", "kxqzvjwpmt="] {
+        let line = &failing_lines(&[&format!("test_a.py::test_x[bearer {value}]")])[0];
+        assert_eq!(line, "test_a.py::test_x[bearer <redacted>]");
+    }
+    let line = &failing_lines(&[&format!("test_a.py::test_x[bearer {}]", named_value(16))])[0];
+    assert_eq!(line, "test_a.py::test_x[bearer <redacted>]");
+}
+
+/// Issue 1516: the same behind the name of a token: the scheme alone was hidden there.
+#[test]
+fn i1516_p4_credentials_behind_a_scheme_and_the_name_of_a_token_stay_hidden() {
+    let value = named_value(21);
+    let random = ["kxqzv", "7wpmt", "rbhfy"].concat();
+    for (name, value) in [
+        (format!("test_a.py::test_x[token=bearer {value}]"), &value),
+        (format!("test_a.py::test_x[token: basic {random}]"), &random),
+        (
+            format!("test_a.py::test_x[authorization=bearer {random}]"),
+            &random,
+        ),
+    ] {
+        holds_no_part(&failing_lines(&[&name])[0], value);
+    }
+}
+
+/// Issue 1516: a scheme or the state of a token in a name uncovers nothing that stands beside it: the name of a secret behind the scheme still names
+/// its value, a cookie is hidden to its end, and a state that goes on is a value.
+#[test]
+fn i1516_p4_nothing_beside_a_scheme_or_a_state_is_uncovered() {
+    let word = ["sun", "shine"].concat();
+    let id: String = "k3jd9s8f7a6s5d4f".chars().rev().collect();
+    for (name, value) in [
+        (format!("t.py::test_x[basic password='{word}']"), &word),
+        (format!("TestLogin/basic password=\"{word}\""), &word),
+        (
+            format!("t.py::test_x[token CLIENT_SECRET=\"{word}\"]"),
+            &word,
+        ),
+        (format!("t.py::test_x[basic API_PASSWORD: {word}]"), &word),
+        (
+            format!("t.py::test_x[token=basic password='{word}']"),
+            &word,
+        ),
+        (format!("TestJar/Cookie: token=expired; sid={id}"), &id),
+        (format!("t.py::test_x[token=session|{id}]"), &id),
+        (format!("t.py::test_x[token=user){id}]"), &id),
+        (format!("t.py::test_x[token=expired]{id}"), &id),
+        (format!("t.py::test_x[token=expired][{id}]"), &id),
+        (
+            format!("t.py::test_x[pass=ab:token=expired;{word}]"),
+            &"ab:token".to_string(),
+        ),
+        (
+            "t.py::test_x[bearer kxqzvjwpmt-token=expired]".to_string(),
+            &"kxqzvjwpmt".to_string(),
+        ),
+    ] {
+        let line = &failing_lines(&[&name])[0];
+        assert!(line.contains("<redacted>"), "{line}");
+        holds_no_part(line, value);
+    }
+}
+
+/// Issue 1516: ordinary words behind those words of a scheme stay readable.
+#[test]
+fn i1516_guard_ordinary_words_behind_a_scheme_stay_readable() {
+    let names = [
+        "test_a.py::test_x[basic authentication]",
+        "test_a.py::test_x[bearer missing-scope]",
+        "test_a.py::test_x[token rotation when the refresh fails]",
+        "TestToken/token validation/basic arithmetic",
+        "basic workflow with a token expiring in between",
+        "basic keyboard shortcuts",
+        "token deserialization",
+        "basic internationalization",
+        "basic webhooks and RabbitMQ",
+        "basic misconfiguration",
+    ];
+    assert_eq!(failing_lines(&names), names);
+}
+
+/// Issue 1516: the short names of protocols, languages and tools stay readable too, alone and beside a word.
+#[test]
+fn i1516_p4_the_names_of_protocols_and_tools_behind_a_scheme_stay_readable() {
+    let names = [
+        "test_a.py::test_x[basic sql-query]",
+        "test_a.py::test_x[token jwt-claims]",
+        "test_a.py::test_x[basic graphql-query]",
+        "test_a.py::test_x[basic kafka-topic]",
+        "test_a.py::test_x[basic aws-sdk-dynamodb]",
+        "test_a.py::test_x[basic http-body]",
+        "basic mysqldump",
+        "basic sqlalchemy session",
+        "basic mvn-verify",
+        "basic ajax-html-pdf",
+        "basic csrf-https-sdk",
+        "basic npm-rpc-yaml",
+        "basic xml-kms-tcp",
+    ];
+    assert_eq!(failing_lines(&names), names);
+}
+
+/// Issue 1516: two tests that differ in the state of a token are two lines, each with the state the runner printed.
+#[test]
+fn i1516_p4_the_states_of_a_token_stay_apart() {
+    let names = [
+        "test_a.py::test_x[token=expired]",
+        "test_a.py::test_x[token=missing-scope]",
+        "test_a.py::test_x[token=wrong_audience]",
+        "test_a.py::test_x[token=Revoked]",
+        "test_a.py::test_x[access_token=expired]",
+        "test_a.py::test_x (token='expired')",
+        "test_a.py::test_x (token=malformed)",
+        "TestAuth/token=expired",
+        "test_a.py::test_x[bearer token=expired]",
+        "test_a.py::test_x[GET-token=expired]",
+        "test_a.py::test_x[token=expired] (attempt 2)",
+        "test_a.py::test_x[credentials=missing]",
+    ];
+    assert_eq!(failing_lines(&names), names);
+}
+
+/// A guard, green before the change too: a value that is no word, a password and a credential behind such a word stay hidden.
+#[test]
+fn i1516_guard_a_value_behind_the_name_of_a_token_stays_hidden() {
+    let value = named_value(12);
+    let random = ["kxqzv", "jwpmt", "rbhfy"].concat();
+    let long = ["correct", "horse", "battery"].concat();
+    let word = "sunshine".to_string();
+    for (name, value) in [
+        (format!("test_a.py::test_x[token={value}]"), &value),
+        (format!("test_a.py::test_x[token={random}]"), &random),
+        (format!("test_a.py::test_x[token={long}]"), &long),
+        (format!("test_a.py::test_x[api_key={value}]"), &value),
+        (format!("test_a.py::test_x[password={word}]"), &word),
+        (format!("test_a.py::test_x[client_secret={word}]"), &word),
+        (
+            format!("test_a.py::test_x[token=expired&password={word}]"),
+            &word,
+        ),
+        (format!("test_a.py::test_x[token=expired7{value}]"), &value),
+    ] {
+        let line = &failing_lines(&[&name])[0];
+        assert!(line.starts_with("test_a.py::test_x["), "{line}");
+        holds_no_part(line, value);
+    }
+}
+
 /// Issue 1514: a random value of no known form is not taken for a name because a few of its letters happen to stand in a row.
 #[test]
 fn i1514_p7_a_random_value_is_seldom_taken_for_the_name_of_a_test() {

@@ -102,9 +102,14 @@ impl Seen {
     }
 
     /// Whether `event`, read at `at`, was read before an open question was on the screen: the loop can get to it after the frame. A letter that
-    /// was read while the frame was written and can only be text is not early: the box keeps it.
+    /// was read while the frame was written and can only be text is not early: the box keeps it. Neither is what edits the text of a follow-up,
+    /// whose panel is written again while the person types (issue 1519).
     pub(super) fn is_early(&mut self, app: &mut App, event: &Event, at: Instant) -> bool {
-        if self.lacks(app) {
+        let unseen = self.lacks(app);
+        if app.edits_beside_follow_up(event) {
+            return false;
+        }
+        if unseen {
             return true;
         }
         app.questions() != 0

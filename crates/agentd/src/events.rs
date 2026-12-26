@@ -215,6 +215,8 @@ pub struct EventRecorder {
     /// The session waits for the user's answer: a blocking `needs-input` was recorded, and neither its `input-received` or
     /// `input-closed` nor the end of the turn has followed. No beat is written meanwhile ([`EventRecorder::waits_for_answer`]).
     question_open: AtomicBool,
+    /// Issue 1519: the blocking questions this session asked, by the id each was first made with.
+    asked: Mutex<std::collections::HashSet<String>>,
     /// The milliseconds between two beats of a quiet session ([`EventRecorder::beat_when_quiet`]); 0 while the recorder writes none.
     beat_ms: AtomicU64,
     /// Issue 309: the new id of each event re-minted after a refusal `event-behind-shard`, with the id it was first made with.
@@ -318,6 +320,7 @@ impl EventRecorder {
             born: tokio::time::Instant::now(),
             last_event_ms: AtomicU64::new(0),
             question_open: AtomicBool::new(false),
+            asked: Mutex::default(),
             beat_ms: AtomicU64::new(0),
             live: Mutex::new(LiveFigure::default()),
             reminted: Mutex::new(std::collections::HashMap::new()),
@@ -547,6 +550,12 @@ impl EventRecorder {
                 if value.get("blocking").and_then(Value::as_bool) == Some(true) =>
             {
                 self.question_open.store(true, Ordering::SeqCst);
+                if let Some(id) = value.get("requestId").and_then(Value::as_str) {
+                    self.asked
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(id.to_string());
+                }
             }
             (EventType::TurnProgress, Some(PROGRESS_INPUT_RECEIVED | PROGRESS_INPUT_CLOSED))
             | (EventType::TurnEnded, _) => self.question_open.store(false, Ordering::SeqCst),
@@ -632,6 +641,14 @@ impl EventRecorder {
             .unwrap_or_else(|p| p.into_inner())
             .get(id)
             .cloned()
+    }
+
+    /// Issue 1519: whether this session asked the question first made with the id `first`.
+    fn asked(&self, first: &str) -> bool {
+        self.asked
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(first)
     }
 
     /// Issue 309: the id the event first made with `first` is stored under now, when it was re-minted (by agentd or by worker-api).
@@ -749,6 +766,8 @@ pub struct DeliverReport {
     pub instructions: usize,
     /// Instructions dropped: the channel was full or its receiver was gone.
     pub dropped: usize,
+    /// Answers to a question this session did not ask (issue 1519): told as not used, and not handed to the driver.
+    pub not_asked: usize,
 }
 
 /// Controls delivered while a run goes on. A `Cancel` raises the cancel signal that stops the running prompt (`ham stop`); an
@@ -835,6 +854,9 @@ impl TurnControls {
     ///
     /// Issue 1375: an answer the driver is handed is taken: the recorder of [`follow_reminted`](Self::follow_reminted) writes one event that
     /// says so (`answerTaken`), before the driver can act on it. A dropped answer was not taken and writes nothing.
+    ///
+    /// Issue 1519: an answer that waited in the queue when its session ended goes to the next session, which did not ask. It is not taken: the
+    /// recorder writes `input-ignored` with `unknown-request` at once, and the driver never sees it.
     pub fn deliver(&self, controls: &[PendingControl]) -> DeliverReport {
         // send_replace: a control can arrive before the turn subscribes, and `send` drops the
         // value when no receiver exists yet.
@@ -876,10 +898,19 @@ impl TurnControls {
             let rec = self.reminted.get();
             // The control names the id the question is stored under, which is the id every reader of the events knows.
             let stored_id = request_id;
+            let first_id = rec
+                .and_then(|rec| rec.reminted_from(stored_id))
+                .unwrap_or_else(|| stored_id.clone());
+            if let Some(rec) = rec.filter(|rec| !rec.asked(&first_id)) {
+                rec.record_urgent(
+                    EventType::TurnProgress,
+                    crate::direct::waiting::not_asked_event(stored_id),
+                );
+                report.not_asked += 1;
+                continue;
+            }
             let instruct = Instruct {
-                request_id: rec
-                    .and_then(|rec| rec.reminted_from(stored_id))
-                    .unwrap_or_else(|| stored_id.clone()),
+                request_id: first_id,
                 action: *action,
                 text: text.clone(),
                 model: model.clone(),
@@ -991,6 +1022,12 @@ async fn flush(
                         "dropped {} instruction{}: the driver's channel is full or closed",
                         report.dropped,
                         if report.dropped == 1 { "" } else { "s" }
+                    ));
+                }
+                if report.not_asked > 0 {
+                    log.line(&format!(
+                        "{} answer(s) to a question this session did not ask: not used",
+                        report.not_asked
                     ));
                 }
                 pending.extend(resp.pending);

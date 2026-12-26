@@ -152,14 +152,20 @@ async fn i1514_p9_a_setup_that_kept_the_command_from_its_limit_is_named() {
 }
 
 /// No session gives the whole limit, by a little (27,705 s of 27,900 s), and the setup took far more than that little: it is the cause, also when it
-/// had less than the command. The times here are scaled down: a session of 10 s and a limit of 11 s.
+/// had less than the command. The times here are scaled down: a session of 22 s and a limit of 23 s.
+/// The limit is less than three times the setup, so no wait of a busy host between the two steps leaves the command as much as the setup took and
+/// takes as much from the session: the setup stays the cause whatever that wait is, while time is left for the command (issue 1516).
 #[tokio::test(flavor = "multi_thread")]
 async fn i1514_p9_a_setup_that_took_more_than_the_session_lacks_is_named() {
     let steps = [
-        (TestStepRole::Setup, "sleep 4"),
+        (TestStepRole::Setup, "sleep 8"),
         (TestStepRole::Test, "sleep 600"),
     ];
-    let r = report_with_limit("i1514-lacks", &steps, 10, 11).await;
+    let r = report_with_limit("i1514-lacks", &steps, 22, 23).await;
     let why = r.steps[1].not_run_reason().unwrap_or_default();
-    assert!(why.starts_with("the setup steps used 4 s "), "{why}: {r:?}");
+    // The seconds are those the setup took here: on a busy host more than it slept (issue 1516).
+    let used = r.steps[0].duration_ms / 1000;
+    assert!(used >= 8, "{r:?}");
+    let start = format!("the setup steps used {used} s ");
+    assert!(why.starts_with(&start), "{why}: {r:?}");
 }

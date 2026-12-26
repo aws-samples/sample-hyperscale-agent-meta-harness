@@ -606,6 +606,38 @@ fn i1509_a_paste_before_the_preview_is_drawn_is_refused_with_a_word() {
     );
 }
 
+/// A finished run on screen, with the message box open.
+fn finished_run() -> App {
+    let mut events = crate::chatfx::finished_events();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ham-core/tests/fixtures/capability/first-engine.json"
+    );
+    let record = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    events.push(crate::chatfx::capability_event(6, record));
+    crate::chatfx::ready(events)
+}
+
+/// Issue 1519: beside the panel of a follow-up the message box is still edited, so what is pasted before the panel is on the screen is not lost.
+#[test]
+fn i1519_a_paste_before_the_panel_of_a_follow_up_is_drawn_goes_into_the_text() {
+    play(
+        "i1519_a_paste_before_the_panel_of_a_follow_up_is_drawn_goes_into_the_text",
+        &[],
+        vec![],
+        finished_run,
+        |desk| async move {
+            desk.typed("add the docs").await;
+            desk.hold_the_terminal().await;
+            desk.press(key(KeyCode::Enter)).await;
+            desk.read(Event::Paste("some pasted text".into())).await;
+            desk.free_the_terminal().await;
+            desk.sees("new billable run");
+            desk.sees("some pasted text");
+        },
+    );
+}
+
 /// The question of `R` stands on the row of the notices: the word about the paste must not take its place.
 #[test]
 fn i1509_the_word_about_a_paste_leaves_the_question_on_the_screen() {
@@ -1179,6 +1211,60 @@ mod every_question {
         assert!(jobs(&effects).is_empty(), "{effects:?}");
         let text = screen(&app, 140, 40);
         assert!(text.contains("Change the tags of run"), "{text}");
+    }
+
+    /// Issue 1519: the delivered commit joins the panel of a follow-up, and so does the line about changed settings: what Enter confirms is new to
+    /// the person. An answer that changes no word of the panel asks nothing new.
+    #[test]
+    fn i1519_a_follow_up_that_says_something_new_is_a_new_question() {
+        let mut events = finished_events();
+        events.push(capability_event(6, record()));
+        let (mut app, mut clock) = (ready(events), Clock::new());
+        send(&mut app, &mut clock, "now add the docs");
+        asked(&mut app, "new billable run");
+        app.update(Msg::Ext(Done::EngineSettings { result: Ok(None) }));
+        assert!(!app.take_flush(), "the panel says what it said");
+        let sha = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        let head = json!({"runId": RUN, "headSha": sha, "runStatus": "complete"});
+        app.update(Msg::Ext(Done::Head {
+            run_id: RUN.into(),
+            result: Ok(serde_json::from_value(head).unwrap()),
+        }));
+        asked(&mut app, &format!("from commit {} of run", &sha[..7]));
+    }
+
+    /// Issue 1519: Enter was pressed before the commit was known, and the commit comes while the app looks for a follow-up that is going. That Enter
+    /// confirmed other words, so nothing starts, and the next one confirms what the panel says now.
+    #[test]
+    fn i1519_a_commit_that_comes_after_the_enter_is_confirmed_again() {
+        let mut events = finished_events();
+        events.push(capability_event(6, record()));
+        let (mut app, mut clock) = (ready(events), Clock::new());
+        send(&mut app, &mut clock, "now add the docs");
+        let looks = |e: &[Effect]| format!("{e:?}").contains("FindFollowUp");
+        assert!(looks(&enter(&mut app, &mut clock, 400)), "TRIGGER ABSENT");
+        let sha = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        let head = json!({"runId": RUN, "headSha": sha, "runStatus": "complete"});
+        app.update(Msg::Ext(Done::Head {
+            run_id: RUN.into(),
+            result: Ok(serde_json::from_value(head).unwrap()),
+        }));
+        let none = || {
+            Msg::Ext(Done::FollowUpFound {
+                run_id: RUN.into(),
+                result: Ok(None),
+            })
+        };
+        let effects = app.update(none());
+        assert!(effects.is_empty(), "it started: {effects:?}");
+        let text = screen(&app, 140, 40);
+        assert!(text.contains("press Enter again"), "{text}");
+        assert!(looks(&enter(&mut app, &mut clock, 400)));
+        let effects = format!("{:?}", app.update(none()));
+        assert!(
+            effects.contains("StartFollowUp") && effects.contains(sha),
+            "{effects}"
+        );
     }
 
     /// The answer about the engine's settings redraws the follow-up only while the follow-up is the question on the screen.

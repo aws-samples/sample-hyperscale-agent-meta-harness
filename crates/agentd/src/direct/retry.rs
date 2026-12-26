@@ -25,6 +25,7 @@ use crate::direct::failover::{
     LadderPolicy, Next, Outage, ProbeAnswer, Route, RouteProbe, StopWhy, detail_with_note,
 };
 use crate::direct::local_fault::{self, Tally};
+use crate::direct::slice::Spent;
 use crate::direct::storage_watch::{Seen, StorageWatch, StorageWrite};
 use crate::engine::config::acp_model_value;
 use crate::engine::direct::{
@@ -71,6 +72,10 @@ pub fn is_provider_resume(prompt: &str, origin: Option<&str>) -> bool {
 /// harness's limit, and its tries get [`idle_limit_set_words`] in their place; these words stay for a plan that carries no limit.
 pub const IDLE_LIMIT_WORDS: &str = "The engine gives this text when its own time limit ends one model request; the harness set no such \
                                     limit, and the provider returned no error.";
+
+/// Issue 1517: how [`IDLE_LIMIT_WORDS`] and [`IDLE_LIMIT_SET_HEAD`] both begin; a next session reads it back ([`stored_idle_timeout`]).
+const IDLE_LIMIT_HEAD: &str =
+    "The engine gives this text when its own time limit ends one model request;";
 
 /// Issue 1195: how the words of a try begin when the launch carried the harness's own idle limit of one model request
 /// (`CLINE_MODEL_IDLE_TIMEOUT_MS`, [`crate::engine::direct::model_idle_limit`]); [`idle_limit_set_words`] goes on with the value.
@@ -209,6 +214,8 @@ pub struct RetryPolicy {
     /// Issue 1512: the resumes on the run's model that the session before this one spent on a chain it could not finish
     /// ([`Self::with_resumes_used`]).
     resumes_used: u32,
+    /// Issue 1517: that chain's counts of the route too ([`Self::with_spent`]).
+    spent: Option<Spent>,
 }
 
 /// Issue 1428: the audit sink of the run's disk stops, and how many the run has had: the number of the next `disk-stop-<n>.txt`.
@@ -250,6 +257,7 @@ impl RetryPolicy {
             model_idle: None,
             audit: None,
             resumes_used: 0,
+            spent: None,
         }
     }
 
@@ -267,6 +275,13 @@ impl RetryPolicy {
     pub fn with_resumes_used(mut self, n: u32) -> Self {
         self.resumes_used = n;
         self
+    }
+
+    /// Issue 1517: all counts of that chain: the resumes since the model last answered ([`Self::with_resumes_used`]) and those that count while
+    /// another route is usable.
+    pub fn with_spent(mut self, spent: Spent) -> Self {
+        self.spent = Some(spent);
+        self.with_resumes_used(spent.since_answer)
     }
 
     /// The runtime log for the retry lines.
@@ -722,7 +737,8 @@ async fn wait_marking(
 pub enum TryEnd {
     /// The engine ended the turn by itself, whatever its stop reason.
     Finished,
-    /// The prompt was cut while it was at work: a cancel of the user or of a module, or the engine's own stop.
+    /// The prompt was cut while it was at work: a cancel of the user or of a module, whether the engine answered it with `cancelled`, with the
+    /// provider's error (issue 1517) or not at all, or the engine's own stop.
     Cut,
     /// The provider or the engine failed it.
     Failed,
@@ -731,14 +747,14 @@ pub enum TryEnd {
 }
 
 /// Issue 1512: the one place that says what counts as an answer of the model. An answer ends an outage: the route's resumes are given back
-/// ([`Ladder::answered`]), whoever spent them, and the notice of the outage closes. No answer leaves the chain of retries as it is, for the next
-/// prompt and for the next session.
+/// ([`Ladder::answered`]; issue 1517: while another route is usable only long work does, [`Ladder::worked_well`]), whoever spent them, and the notice of the outage closes.
+/// No answer leaves the chain of retries as it is, for the next prompt and for the next session.
 ///
 /// * A finished turn is an answer.
 /// * A cut prompt is one when the model had written anything (`wrote`) or started a tool call, or, in a run with more than one route, when it had
 ///   worked as long as the longest wait (`long`): the provider had taken the request, and nobody knows how it would have ended.
-/// * A failed prompt is one only when a tool call had completed. Words alone are none: a stream that breaks after a few words each time would
-///   be sent again without end.
+/// * A failed prompt that nobody cut is one only when a tool call had completed. Words alone are none: a stream that breaks after a few words
+///   each time would be sent again without end.
 /// * A quick refusal is none, whatever came before it: it is no outage, and the same history would be refused again after each short call.
 pub fn model_answered(end: TryEnd, facts: &AttemptFacts, wrote: bool, long: bool) -> bool {
     match end {
@@ -752,14 +768,22 @@ pub fn model_answered(end: TryEnd, facts: &AttemptFacts, wrote: bool, long: bool
 /// The words after the detail of a stored try that failed, or that the engine stopped, although the model had answered in it ([`note_answer`]).
 const ANSWERED_NOTE: &str = "the model had worked in this try";
 
+/// Issue 1517: the words on the latest try that set the counts of its route to 0 ([`Ladder::worked_well`]), in place of [`ANSWERED_NOTE`].
+const WORKED_WELL_NOTE: &str = "the model had worked for a long time in this try";
+
 /// Issue 1512: a session ended between two tries: try `n`, the latest in which the model had answered, says so in its detail, because the summary
-/// stores no tool calls of a try. The next session reads it back ([`stored_answer`]) and counts no failure before it.
-pub fn note_answer(attempts: &mut [DirectAttempt], n: Option<u32>) {
-    if let Some(a) = attempts.iter_mut().rev().find(|a| Some(a.n) == n) {
-        a.detail = Some(with_note(
-            a.detail.as_deref().unwrap_or_default(),
-            ANSWERED_NOTE,
-        ));
+/// stores no tool calls of a try. The next session reads it back ([`stored_answer`]) and counts no failure before it. Issue 1517: `well` is the
+/// latest try that set the counts of its route to 0 ([`stored_long_work`]).
+pub fn note_answer(attempts: &mut [DirectAttempt], n: Option<u32>, well: Option<u32>) {
+    for a in attempts {
+        let note = if Some(a.n) == well {
+            WORKED_WELL_NOTE
+        } else if Some(a.n) == n {
+            ANSWERED_NOTE
+        } else {
+            continue;
+        };
+        a.detail = Some(with_note(a.detail.as_deref().unwrap_or_default(), note));
     }
 }
 
@@ -789,9 +813,26 @@ fn handed_over(
 
 /// Whether the stored try, a failure or a stop of the engine, came after an answer of the model.
 pub fn stored_answer(a: &DirectAttempt) -> bool {
+    has_note(a, ANSWERED_NOTE) || stored_long_work(a)
+}
+
+/// Issue 1517: whether the stored try set the counts of its route to 0.
+pub fn stored_long_work(a: &DirectAttempt) -> bool {
+    has_note(a, WORKED_WELL_NOTE)
+}
+
+/// `with_note` can begin the note in upper case and end it with a full stop.
+fn has_note(a: &DirectAttempt, note: &str) -> bool {
     a.detail
         .as_deref()
-        .is_some_and(|d| d.trim_end_matches('.').ends_with(&ANSWERED_NOTE[1..]))
+        .is_some_and(|d| d.trim_end_matches('.').ends_with(&note[1..]))
+}
+
+/// Issue 1517: whether the engine's own idle limit ended the stored try: its detail holds the words of [`idle_limit_note_with`].
+pub fn stored_idle_timeout(a: &DirectAttempt) -> bool {
+    a.detail
+        .as_deref()
+        .is_some_and(|d| d.contains(IDLE_LIMIT_HEAD))
 }
 
 /// Whether the stored try was cut before the model answered.
@@ -1310,9 +1351,13 @@ where
             (h.engine_stops, h.outage, h.failure)
         }
         None => {
-            // Issue 1512: the session's first prompt goes on with the chain the session before it left.
-            if attempts.is_empty() {
+            // Issue 1512: the session's first prompt goes on with the chain the session before it left. The count is of the run's model; a route
+            // that a message asked for has its own (issue 1517).
+            if attempts.is_empty() && ladder.route(ladder.current()).id == plan.model {
                 ladder.count_resumes(policy.resumes_used);
+                if let Some(spent) = policy.spent {
+                    ladder.count_route_resumes(spent.on_route, spent.idle);
+                }
             }
             (0, Outage::default(), None)
         }
@@ -1578,12 +1623,26 @@ where
         let end = match (&result, class) {
             (_, RetryClass::EngineStop) | (Err(AcpError::CancelIgnored), _) => TryEnd::Cut,
             (_, RetryClass::Permanent) if ran <= FRUITLESS_WITHIN => TryEnd::Refused,
+            // Issue 1517: the provider's error answered a cancel that was written to the prompt: what the model wrote before it was an answer.
+            (Err(AcpError::Rpc { .. } | AcpError::EngineBlocked { .. }), _)
+                if activity.cancel_sent() =>
+            {
+                TryEnd::Cut
+            }
             _ => TryEnd::Failed,
         };
         let worked = model_answered(end, &facts, wrote, long);
         if worked {
             record.answered_in = Some(n);
             ladder.answered();
+            // Issue 1517: the model showed work in a try as long as the longest wait, and not into the engine's idle limit: a route that works well.
+            if long
+                && (wrote || facts.tool_calls > 0)
+                && !crate::direct::failover::is_idle_timeout(&err_for_wait)
+            {
+                record.worked_well_in = Some(n);
+                ladder.worked_well();
+            }
             failure = None;
         } else if matches!(&result, Err(AcpError::CancelIgnored)) {
             attempt.detail = attempt.detail.map(|d| detail_with_note(&d, CUT_UNANSWERED));

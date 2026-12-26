@@ -10,7 +10,7 @@
 //! - agentd (the worker) writes `runs/<run>/agents/direct/turns/1/test-report.json` ([`crate::direct::s3::test_report_key`]), the only
 //!   place the worker role may write. The worker leaves `summary` out, and a reader never trusts one a worker wrote.
 //! - run-session `plan-delivery` reads that object, checks it with [`TestReport::validate`], fills `summary` with
-//!   [`TestReport::summary`], copies the result to `runs/<run>/evidence/test-report.json` ([`crate::direct::s3::evidence_test_report_key`],
+//!   [`TestReport::summary_of_worker`], copies the result to `runs/<run>/evidence/test-report.json` ([`crate::direct::s3::evidence_test_report_key`],
 //!   which the packager zips into `evidence/`) and puts the [`TestReportSummary`] in `DirectEvidence.testReport`.
 //! - The packager, the pull request comment, `ham pull` and the lifecycle scorer (check LC-5) read the summary through
 //!   [`TestReportSummary::claim`] and [`TestReportSummary::sentence`], so the one allowed wording lives in this file.
@@ -311,9 +311,14 @@ fn is_setup(name: &str, command: &str) -> bool {
 
 /// The setup command that a reason [`skipped_for_setup_reason`] wrote names. `None` for any other reason, and for one that was cut.
 fn setup_named(reason: &str) -> Option<&str> {
+    setup_and_how(reason).map(|(command, _)| command)
+}
+
+/// The same with what happened to it: ` failed` or ` could not be read`.
+fn setup_and_how(reason: &str) -> Option<(&str, &str)> {
     let rest = reason.strip_prefix(SKIPPED_FOR_SETUP)?.strip_prefix('`')?;
     let (command, how) = rest.rsplit_once('`')?;
-    matches!(how, " failed" | " could not be read").then_some(command)
+    matches!(how, " failed" | " could not be read").then_some((command, how))
 }
 
 /// How the reason of a step starts when the report stopped it at its time limit and lists it as not run: `stopped at its time
@@ -1059,6 +1064,18 @@ fn stop_cause_of(reason: &str) -> Option<StopCause> {
     }
 }
 
+/// The protocol, as major and minor number, from which a worker is known to list the commands behind the one that a time stopped (issue 1500).
+/// Release 5.79 does it too and has the protocol of release 5.78, which does not.
+const LISTS_BEHIND_A_TIME_FROM: (u32, u32) = (1, 93);
+/// The same for a command stopped at its own limit, which ended the whole report before (issue 1296).
+const LISTS_BEHIND_A_LIMIT_FROM: (u32, u32) = (1, 86);
+
+/// The major and the minor number of the protocol version `v`; `None` for any other text.
+fn major_minor(v: &str) -> Option<(u32, u32)> {
+    let mut parts = v.split('.').filter(|_| crate::image_rows::is_protocol(v));
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
 /// Whether `reason` (the first line) says that the stage's overall time or the run's deadline stopped the last command (issue 1296): the
 /// report ended there, and the command it names is the last one that ran.
 fn ends_the_report(reason: &str) -> bool {
@@ -1337,7 +1354,35 @@ impl TestReport {
     ///
     /// `setup_failed` holds when the first step that did not exit 0 is a setup step: the tests that need it did not run, and a test that
     /// failed before it leads the sentence instead.
+    ///
+    /// The report is taken as one of this build's worker, which lists every command of its plan. A reader of a stored report, whose worker may be
+    /// older, asks [`TestReport::summary_of_worker`].
     pub fn summary(&self) -> TestReportSummary {
+        self.summary_with(true)
+    }
+
+    /// [`TestReport::summary`] of a report that a worker of `protocol` made (`versions.protocol` of the session's summary). An older worker did not
+    /// list the commands behind the one that a time or its own limit stopped, so the size of its plan is not known and no line counts it (issue
+    /// 1516); the same for `None` and for a text that is no protocol version.
+    pub fn summary_of_worker(&self, protocol: Option<&str>) -> TestReportSummary {
+        self.summary_with(self.lists_the_plan(protocol))
+    }
+
+    /// Whether the steps are the whole plan of a worker of `protocol`, as far as the last step can show it: one that was stopped may have had commands
+    /// behind it. An old worker whose time ran out between two commands left them out too; that report never gets a count ([`Self::time_unlisted`]).
+    fn lists_the_plan(&self, protocol: Option<&str>) -> bool {
+        let from = match self.own_reason() {
+            Some(why) if ends_the_report(why) => LISTS_BEHIND_A_TIME_FROM,
+            _ => LISTS_BEHIND_A_LIMIT_FROM,
+        };
+        !self.steps.last().is_some_and(|s| s.timed_out)
+            || protocol
+                .and_then(major_minor)
+                .is_some_and(|version| version >= from)
+    }
+
+    /// `lists_the_plan` is false for a report that may lack commands of its plan.
+    fn summary_with(&self, lists_the_plan: bool) -> TestReportSummary {
         let ran: Vec<&TestStep> = self.steps.iter().filter(|s| !s.is_not_run()).collect();
         let not_run: Vec<&TestStep> = self.steps.iter().filter(|s| s.is_not_run()).collect();
         let tests: Vec<&TestStep> = ran
@@ -1483,7 +1528,7 @@ impl TestReport {
                 })
                 .max(1),
         });
-        let (mut after_failure, stop) = self.after_failure_lines();
+        let (mut after_failure, stop) = self.after_failure_lines(lists_the_plan);
         let needs: Vec<String> = first_failing
             .map(|s| s.needs().into_iter().map(|(n, _)| n.to_string()).collect())
             .unwrap_or_default();
@@ -1631,15 +1676,30 @@ impl TestReport {
     /// stopped the report ([`Self::stopper`]) with how many of all test commands had ended, or of that count alone when something left a command
     /// without a result.
     ///
-    /// Empty when no command failed, but for the commands without a result of a report the user's cancel stopped, and when the words of the first
-    /// failure say everything. No line of the stop when a time ended the report and the report lists no command it kept from starting
+    /// Empty when no command failed, but for the commands without a result of a report the user's cancel or a time stopped, and when the words of the
+    /// first failure say everything. No line of the stop when a time ended the report and the report lists no command it kept from starting
     /// ([`Self::time_unlisted`]).
     ///
     /// The lines are never cut in silence (issue 1514): those past the bound are counted by the line of the other failures.
-    fn after_failure_lines(&self) -> (Vec<String>, Option<String>) {
+    /// No count either when the report may lack commands of its plan (`lists_the_plan` is false, [`Self::summary_of_worker`]).
+    fn after_failure_lines(&self, lists_the_plan: bool) -> (Vec<String>, Option<String>) {
         let Some(at) = self.steps.iter().position(failed_step) else {
+            // [`Self::no_result_lines`] leaves out a guess that was still building and the commands of an install that could not be read (issue 1516).
+            let with_stopped = |lines: Vec<String>| {
+                let unrun = self.unrun_from(0);
+                let installs = installs_in(&unrun);
+                // An install that never started or that the disk stopped failed with no failure in front of it.
+                let failed = installs.iter().find(|(why, ..)| why.ends_with(" failed"));
+                let first_setup = failed.and_then(|(why, ..)| setup_named(why));
+                let mut found = self.stopped_lines(&installs, &stops_in(&unrun), first_setup);
+                let past = found.split_off(found.len().min(MAX_NO_RESULT_NAMED));
+                let mut all: Vec<String> = found.into_iter().map(|l| l.line).collect();
+                all.extend(no_result_more(past.iter().map(|l| l.commands).sum()));
+                all.extend(lines);
+                all
+            };
             if self.cancelled() {
-                return (self.no_result_lines(true), None);
+                return (with_stopped(self.no_result_lines(true)), None);
             }
             // A time ended the report and nothing failed: each cause has its line when a command could not run where the report ran, and the count
             // stands behind them when the report lists the commands that the time kept from starting. Without one the sentence names the first
@@ -1656,34 +1716,20 @@ impl TestReport {
                 let ended = tests().filter(|s| !s.is_not_run()).count();
                 format!("{ended} of {}{HAD_ENDED}.", tests().count())
             });
-            return (lines, count);
+            return (with_stopped(lines), count);
         };
-        let unrun: Vec<(&TestStep, &str)> = self.steps[at + 1..]
-            .iter()
-            .filter(|s| s.is_not_run())
-            .map(|s| (s, s.not_run_reason().unwrap_or_default()))
-            .collect();
+        // What stopped the report stands behind the failure; a guess that was still building and an install that could not be read may stand in
+        // front of it too (issue 1516).
+        let behind = self.unrun_from(at + 1);
+        let unrun = self.unrun_from(0);
         let first_setup = Some(&self.steps[at])
             .filter(|s| s.role == TestStepRole::Setup)
             .map(|s| setup_in_reason(&quoted(&s.command)));
-        // The installs that stopped commands: the reason they gave, the first command and how many more.
-        let mut installs: Vec<(&str, &TestStep, usize)> = Vec::new();
-        for (step, why) in &unrun {
-            if setup_named(why).is_none() {
-                continue;
-            }
-            match installs.iter_mut().find(|(known, ..)| known == why) {
-                Some((.., more)) => *more += 1,
-                None => installs.push((*why, *step, 0)),
-            }
-        }
-        // The commands stopped at their limit that the report lists as not run.
-        let stops: Vec<(&TestStep, String)> = unrun
-            .iter()
-            .filter_map(|(s, why)| Some((*s, choice_stop_words(why)?)))
-            .collect();
+        let installs = installs_in(&unrun);
+        let stops = stops_in(&unrun);
+        let stop_in_front = !stops_in(&unrun[..unrun.len() - behind.len()]).is_empty();
         let unlisted = self.time_unlisted();
-        let stopper = self.stopper(&unrun).filter(|_| !unlisted);
+        let stopper = self.stopper(&behind).filter(|_| !unlisted);
         // The words of an install that failed name the commands it stopped; the sentence of a report with a command stopped at its limit is
         // about that command, and one whose time ended is about that time.
         let install_says_it =
@@ -1719,15 +1765,18 @@ impl TestReport {
         let room = (MAX_SUMMARY_DETAILS - 2)
             .saturating_sub(lines.len() + disk)
             .min(MAX_AFTER_FAILURE_LINES);
+        // The words of the failed install name one more install that stopped commands, when the summary's `reason` is about an install.
+        let mut left_out = self.steps.iter().filter_map(TestStep::not_run_reason);
+        let about_an_install = installs
+            .iter()
+            .any(|(why, ..)| setup_named(why) == first_setup.as_deref())
+            || left_out
+                .find(|why| !why.starts_with(NOT_AS_WRITTEN))
+                .is_some_and(|why| setup_named(why).is_some());
+        // Else an install that failed is among the other failures, and one that could not be read has a line of its own (issue 1516).
+        let unread = installs.iter().any(|(why, ..)| !why.ends_with(" failed"));
+        let install_says_it = install_says_it && (about_an_install || !unread);
         if !left_unrun && (installs.is_empty() || install_says_it) {
-            // The words of the failed install name one more install that stopped commands, when the summary's `reason` is about an install.
-            let mut left_out = self.steps.iter().filter_map(TestStep::not_run_reason);
-            let about_an_install = installs
-                .iter()
-                .any(|(why, ..)| setup_named(why) == first_setup.as_deref())
-                || left_out
-                    .find(|why| !why.starts_with(NOT_AS_WRITTEN))
-                    .is_some_and(|why| setup_named(why).is_some());
             let said: Vec<String> = installs
                 .iter()
                 .filter_map(|(why, ..)| setup_named(why))
@@ -1739,59 +1788,32 @@ impl TestReport {
             lines.extend(self.failed_too(at, &said, 0, false));
             return (lines, None);
         }
-        // Each line with the setup it names, if any. An install that was stopped at its limit is named once, with the commands it stopped.
-        let mut found: Vec<(String, Option<String>)> = Vec::new();
-        for (why, step, more) in installs {
-            let setup = setup_named(why).unwrap_or_default();
-            let how = match stops
-                .iter()
-                .find(|(s, _)| setup_in_reason(&quoted(&s.command)) == setup)
-            {
-                Some((_, words)) => words.as_str(),
-                None if !why.ends_with(" failed") => " could not be read",
-                None if first_setup.as_deref() == Some(setup) => " failed",
-                None => " failed too",
-            };
-            let line = format!(
-                "{SETUP_LINE_START}{}`{how}{SETUP_STOPPED}{}{DID_NOT_RUN}",
-                self.setup_name_shown(setup),
-                named(&short_command(&step.command), more)
-            );
-            found.push((line, Some(setup.to_string())));
-        }
-        for (s, words) in &stops {
-            let setup = setup_in_reason(&quoted(&s.command));
-            if !found
-                .iter()
-                .any(|(_, named)| named.as_ref() == Some(&setup))
-            {
-                found.push((format!("`{}`{words}.", short_command(&s.command)), None));
-            }
-        }
-        let said = |found: &[(String, Option<String>)]| -> Vec<String> {
-            found
-                .iter()
-                .filter_map(|(_, setup)| setup.clone())
-                .collect()
+        let mut found = self.stopped_lines(&installs, &stops, first_setup.as_deref());
+        let said = |found: &[StoppedLine]| -> Vec<String> {
+            found.iter().filter_map(|l| l.setup.clone()).collect()
         };
         let mut too = self.failed_too(at, &said(&found), 0, true);
         if found.len() + usize::from(too.is_some()) > room {
             let left = found.split_off(room.saturating_sub(1).min(found.len()));
-            // The setup steps that failed are among the other failures now; the line counts whatever else had no room.
-            let failed_setup = |name: &String| {
-                self.steps.iter().any(|s| {
+            // The line counts every command of the lines that had no room. A setup step that failed is itself among the other failures now, unless the
+            // sentence begins with it, and stands there for the first command it stopped.
+            let blamed = self.stopped_step();
+            let stands_there = |name: &String| {
+                self.steps.iter().enumerate().any(|(i, s)| {
                     s.role == TestStepRole::Setup
                         && failed_step(s)
+                        && i != at
+                        && !blamed.is_some_and(|b| std::ptr::eq(b, s))
                         && setup_in_reason(&quoted(&s.command)) == *name
                 })
             };
             let uncounted = left
                 .iter()
-                .filter(|(_, setup)| !setup.as_ref().is_some_and(failed_setup))
-                .count();
+                .map(|l| l.commands - usize::from(l.setup.as_ref().is_some_and(stands_there)))
+                .sum();
             too = self.failed_too(at, &said(&found), uncounted, true);
         }
-        lines.extend(found.into_iter().map(|(line, _)| line));
+        lines.extend(found.into_iter().map(|l| l.line));
         lines.extend(too);
         let tests = || self.steps.iter().filter(|s| s.role == TestStepRole::Test);
         let of = tests().count();
@@ -1803,21 +1825,77 @@ impl TestReport {
                 .rfind(|s| !s.is_not_run())
                 .is_some_and(|s| s.timed_out && s.role == TestStepRole::Test);
         let ended = tests().filter(|s| !s.is_not_run()).count() - usize::from(stopped_by_the_time);
-        // A time that ran out under the last command leaves every command of the plan in the report, so one that could not run is counted.
+        // A time that ran out under the last command leaves every command of the plan in the report of a worker that lists them (`lists_the_plan`), so
+        // one that could not run is counted.
         // A step without its reason may be one that the time kept out.
         let every_reason = self
             .steps
             .iter()
             .filter(|s| s.is_not_run())
             .all(|s| s.not_run_reason().is_some_and(|w| !w.trim().is_empty()));
-        let known = !unlisted
-            || (has_no_result && every_reason && self.own_reason().is_some_and(ends_the_report));
+        let known = lists_the_plan
+            && (!unlisted
+                || ((has_no_result || stop_in_front)
+                    && every_reason
+                    && self.own_reason().is_some_and(ends_the_report)));
         let stop = match stopper {
             None if !known => None,
             Some(who) => Some(format!("{who} {}.", when_stopped(ended, of))),
             None => Some(format!("{ended} of {of}{HAD_ENDED}.")),
         };
         (lines, stop)
+    }
+
+    /// The steps from the place `from` on that are not run, each with its reason.
+    fn unrun_from(&self, from: usize) -> Vec<(&TestStep, &str)> {
+        self.steps[from..]
+            .iter()
+            .filter(|s| s.is_not_run())
+            .map(|s| (s, s.not_run_reason().unwrap_or_default()))
+            .collect()
+    }
+
+    /// A line for each install of `installs` that stopped commands and for each command of `stops`. An install that was stopped at its limit is
+    /// named once, with the commands it stopped. `first_setup` is the install that failed first, when the first failure is one.
+    fn stopped_lines(
+        &self,
+        installs: &[(&str, &TestStep, usize)],
+        stops: &[(&TestStep, String)],
+        first_setup: Option<&str>,
+    ) -> Vec<StoppedLine> {
+        let mut found: Vec<StoppedLine> = Vec::new();
+        for (why, step, more) in installs {
+            let setup = setup_named(why).unwrap_or_default();
+            let how = match stops
+                .iter()
+                .find(|(s, _)| setup_in_reason(&quoted(&s.command)) == setup)
+            {
+                Some((_, words)) => words.as_str(),
+                None if !why.ends_with(" failed") => " could not be read",
+                None if first_setup == Some(setup) => " failed",
+                None => " failed too",
+            };
+            found.push(StoppedLine {
+                line: format!(
+                    "{SETUP_LINE_START}{}`{how}{SETUP_STOPPED}{}{DID_NOT_RUN}",
+                    self.setup_name_shown(setup),
+                    named(&short_command(&step.command), *more)
+                ),
+                setup: Some(setup.to_string()),
+                commands: more + 1,
+            });
+        }
+        for (s, words) in stops {
+            let setup = setup_in_reason(&quoted(&s.command));
+            if !found.iter().any(|l| l.setup.as_ref() == Some(&setup)) {
+                found.push(StoppedLine {
+                    line: format!("`{}`{words}.", short_command(&s.command)),
+                    setup: None,
+                    commands: 1,
+                });
+            }
+        }
+        found
     }
 
     /// The line of the test commands that failed in a report that a limit or a time stopped (issue 1514): the first of them and how many more. The
@@ -1944,11 +2022,7 @@ impl TestReport {
                 .partition(|(why, ..)| by_the_sessions(why));
         }
         let mut lines: Vec<String> = causes.iter().take(MAX_NO_RESULT_NAMED).map(line).collect();
-        match past_the_bound(&causes) {
-            0 => {}
-            1 => lines.push(format!("1 more command has{NO_RESULT_MORE_END}")),
-            n => lines.push(format!("{n} more commands have{NO_RESULT_MORE_END}")),
-        }
+        lines.extend(no_result_more(past_the_bound(&causes)));
         lines.extend(behind.iter().take(MAX_NO_RESULT_NAMED).map(line));
         let more = match past_the_bound(&behind) {
             0 => return lines,
@@ -1973,8 +2047,8 @@ impl TestReport {
 
     /// The line that names the failures no other words of the sentence name (issue 1500), beside the first failure, the step at `at`:
     /// `` Failed too: setup `npm ci` exited 1; `make b` timed out after 300 s; and 2 more. `` `said` holds the installs that have words of their
-    /// own, and `uncounted` is the number of lines the bound left out that name no failed step. The other words name the first failure; the step
-    /// a stop is blamed on; the number of the test commands that failed, when a test command failed first; and, beside a stop, the test commands
+    /// own, and `uncounted` is the number of commands on the lines the bound left out for which no failed step stands here. The other words name the
+    /// first failure; the step a stop is blamed on; the number of the test commands that failed, when a test command failed first; and, beside a stop, the test commands
     /// that finished. When nothing left a command `unrun`, the line of the disk names a test command that failed on it ([`Self::disk_lines`]).
     fn failed_too(
         &self,
@@ -3570,6 +3644,54 @@ fn when_stopped(ended: usize, of: usize) -> String {
     }
 }
 
+/// A line of [`TestReport::stopped_lines`] with the setup it names, if any, and how many commands it stands for.
+struct StoppedLine {
+    line: String,
+    setup: Option<String>,
+    commands: usize,
+}
+
+/// The installs that stopped commands of `unrun`: the reason they gave, the first command and how many more.
+fn installs_in<'a>(unrun: &[(&'a TestStep, &'a str)]) -> Vec<(&'a str, &'a TestStep, usize)> {
+    let mut installs: Vec<(&str, &TestStep, usize)> = Vec::new();
+    for (step, why) in unrun {
+        if setup_named(why).is_none() {
+            continue;
+        }
+        match installs.iter_mut().find(|(known, ..)| known == why) {
+            Some((.., more)) => *more += 1,
+            None => installs.push((*why, *step, 0)),
+        }
+    }
+    installs
+}
+
+/// The commands of `unrun` that were stopped at their limit and are listed as not run, each with what happened to it.
+fn stops_in<'a>(unrun: &[(&'a TestStep, &'a str)]) -> Vec<(&'a TestStep, String)> {
+    unrun
+        .iter()
+        .filter_map(|(s, why)| Some((*s, choice_stop_words(why)?)))
+        .collect()
+}
+
+/// The line that counts `more` commands without a result that no line names; `None` for none.
+fn no_result_more(more: usize) -> Option<String> {
+    match more {
+        0 => None,
+        1 => Some(format!("1 more command has{NO_RESULT_MORE_END}")),
+        n => Some(format!("{n} more commands have{NO_RESULT_MORE_END}")),
+    }
+}
+
+/// Whether `line` of the details is one of [`TestReport::stopped_lines`]: the line of a step has `: ` behind its command.
+fn is_stopped_line(line: &str) -> bool {
+    setup_line_parts(line).is_some()
+        || line
+            .strip_prefix('`')
+            .and_then(|r| r.split_once('`'))
+            .is_some_and(|(_, rest)| rest.starts_with(" was stopped "))
+}
+
 /// What happened to a command the report chose or guessed, stopped at its time limit and listed as not run, from its reason
 /// ([`STOPPED_CHOICE`], [`guess_still_building_reason`]): the words behind the command. `None` for any other reason.
 fn choice_stop_words(why: &str) -> Option<String> {
@@ -3636,11 +3758,7 @@ impl<'a> AfterFailure<'a> {
                 found.no_result.push((line, could_not_run));
             } else if let Some(install) = setup_line_parts(line) {
                 found.installs.push(install);
-            } else if line
-                .strip_prefix('`')
-                .and_then(|r| r.split_once('`'))
-                .is_some_and(|(_, rest)| rest.starts_with(" was stopped "))
-            {
+            } else if is_stopped_line(line) {
                 found.stops.push(line);
             }
         }
@@ -3752,13 +3870,13 @@ fn group_parts(group: &str) -> Option<(&str, &str, usize)> {
     Some((command, why, more))
 }
 
-/// What the line [`TestReport::summary`] writes in `reason` says of a second setup that failed and stopped commands of its own:
-/// the first of those commands, the setup and the number of the other commands. The words are read only in the form the summary writes,
-/// ``; also `<command>` (skipped: the setup step `<setup>` failed)`` at the end of the line. `None` for a line without them.
-fn also_stopped(line: &str) -> Option<(&str, &str, usize)> {
+/// What the line [`TestReport::summary`] writes in `reason` says of a second setup that stopped commands of its own: the first of those
+/// commands, the setup with what happened to it ([`setup_and_how`]) and the number of the other commands. The words are read only in the form the
+/// summary writes, ``; also `<command>` (skipped: the setup step `<setup>` failed)`` at the end of the line. `None` for a line without them.
+fn also_stopped(line: &str) -> Option<(&str, (&str, &str), usize)> {
     let (_, group) = line.rsplit_once(ALSO_STOPPED)?;
     let (command, why, more) = group_parts(group)?;
-    Some((command, setup_named(why)?, more))
+    Some((command, setup_and_how(why)?, more))
 }
 
 /// What the reader or the shell found in a command that could not be read ([`COULD_NOT_READ`]): the first line of the step's output after the
@@ -4456,7 +4574,10 @@ impl TestReportSummary {
     /// When one of them could not run where the report ran, each cause has a line of its own and the count may stand behind them (issue 1514).
     fn without_a_result(&self) -> Option<String> {
         let lines = self.details.iter().map(String::as_str);
-        let named: Vec<&str> = lines.clone().filter(|l| is_no_result_line(l)).collect();
+        let named: Vec<&str> = lines
+            .clone()
+            .filter(|l| is_no_result_line(l) || is_stopped_line(l))
+            .collect();
         if !named.is_empty() {
             let named = named.join(" ");
             return Some(match lines.map(stop_in).find(|l| counted(l).is_some()) {
@@ -4776,7 +4897,7 @@ impl TestReportSummary {
             return self
                 .details
                 .iter()
-                .filter(|l| is_no_result_line(l))
+                .filter(|l| is_no_result_line(l) || is_stopped_line(l))
                 .fold(sentence, |sentence, line| format!("{sentence} {line}"));
         }
         let after = self
@@ -4883,16 +5004,16 @@ impl TestReportSummary {
         if self.setup_failed {
             let head = format!("Setup `{failed}` exited {code} in a clean checkout");
             // The commands that a setup stopped, as the report lists them: those of the setup that failed first, and those of a
-            // second setup that failed too. A command is counted with the setup its reason names; a reason that was cut names none and
-            // counts for the first, as before.
+            // second setup that failed too or could not be read. A command is counted with the setup its reason names; a reason that was cut
+            // names none and counts for the first, as before.
             if let Some(after) = after.filter(|a| a.left_unrun()) {
                 return self.setup_failed_before_a_stop(&head, &failed, after);
             }
             let parts = self.why().and_then(not_run_parts);
             let (stopped, by_another) = match parts {
                 Some((command, why, more)) if why.starts_with(SKIPPED_FOR_SETUP) => {
-                    match setup_named(why).filter(|setup| !is_setup(setup, &failed)) {
-                        Some(setup) => (None, Some((command, setup, more))),
+                    match setup_and_how(why).filter(|(setup, _)| !is_setup(setup, &failed)) {
+                        Some(another) => (None, Some((command, another, more))),
                         None => (
                             Some(named(command, more)),
                             self.why().and_then(also_stopped),
@@ -4902,9 +5023,11 @@ impl TestReportSummary {
                 _ => (None, None),
             };
             let too = by_another
-                .map(|(command, setup, more)| {
+                .map(|(command, (setup, how), more)| {
+                    // One that could not be read did not fail (issue 1516).
+                    let too = if how == " failed" { " too" } else { "" };
                     format!(
-                        "; setup `{setup}` failed too, so {} did not run",
+                        "; setup `{setup}`{how}{too}, so {} did not run",
                         named(command, more)
                     )
                 })

@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """scanner_kit.py: run the pinned scanner checks on the files your work changed, before your last commit.
 
-A repository's own scanner check can reject a delivery for a finding that this session cannot see, because the session has no scanner. This kit
-reproduces three checks on the python and shell files that changed since the commit your work started from and prints one line per finding:
+This session has no scanner of its own. The kit reproduces three checks on the python and shell files that changed since the commit your work started from:
   semgrep       the pinned python and bash rules (the package hamh-semgrep-rules, published to the package registry of this stage)
   bandit        the same version as the repository's scanner check, with its skip list and the exclude of the repository's .bandit file
   secret-shape  stdlib only, high precision: a URL with user:secret, a string literal assigned to a name that ends in password, secret, token or key,
                 an AWS access key id, a private key header
-semgrep and bandit are installed into a virtual environment under $TMPDIR.
 
 Usage: python3 scanner_kit.py [--base REF] [--timeout SECONDS] [PATH ...]
 
@@ -17,21 +15,17 @@ Usage: python3 scanner_kit.py [--base REF] [--timeout SECONDS] [PATH ...]
   --timeout N      seconds allowed for each step, the install and the scan (default 600)
   PATH             scan exactly these files, or the python and shell files below these folders, and ignore --base
 
-The first call installs semgrep, the rules and bandit (one to a few minutes: start it in the background with its output in a file, as for any long
-run) and later calls reuse the environment. The environment variable HAMH_SCANNER_KIT=off switches the kit off: it prints KIT-OFF and exits.
-(HAMH_SCANNER_KIT_SEMGREP and HAMH_SCANNER_KIT_BANDIT replace the command of one tool, or leave it out with the value off; the tests use them.)
+The first call installs semgrep, the rules and bandit into a virtual environment (one to a few minutes); later calls reuse it. The environment variable HAMH_SCANNER_KIT=off switches the kit off: it prints KIT-OFF and exits.
 
 Output (one line each): KIT-AT <path of this script> first, so a later reader sees where the kit ran, then KIT-SCOPE base=<sha8> via=<arg|card|reflog|merge-base|all|paths> files=N,
 which files were chosen and why, then KIT-FINDING <path>:<line> <rule id> <severity> <message> (bandit/<test id> for bandit, no severity for secret-shape/<class>),
 then KIT-PASS files=N or KIT-FINDINGS n files=N, then KIT-LIMITS, and for each source with findings a line that says what to do. KIT-NOTE lines
 tell what the kit assumed. With a base commit only a finding on a line the work added or changed counts (a file that is new or untracked counts
 whole, as does a file with a clean filter such as Git LFS); a finding on a line unchanged since the base is the line KIT-NOTE unchanged since base: <path>:<line> <rule>, is not counted and sets no
-exit code: leave that line alone. A finding that a change elsewhere causes on an unchanged line is such a note too. A part that cannot install or run prints KIT-NOT-RUN <part>: <reason>, the summary then ends with missing=<parts>, and the
-other parts still run; the kit never stops a run: copy a KIT-NOT-RUN line into your last message as NOT RUN with its reason.
+exit code. A finding that a change elsewhere causes on an unchanged line is such a note too. A part that cannot install or run prints KIT-NOT-RUN <part>: <reason>, the summary then ends with missing=<parts>, and the
+other parts still run; the kit never stops a run.
 Exit codes: 0 pass, not run or off; 1 findings; 2 a usage error.
 
-What it covers: the pinned python and bash rules of one semgrep version, one bandit version and the secret shapes above. It is not the repository's other
-scanners and not its tests, so a pass here is no pass of the repository's own check.
 Standard library only; Python 3.8 or later. It writes only under a folder outside the repository: $TMPDIR, else the cache folder of the home folder, else the system temp folder.
 """
 
@@ -61,7 +55,7 @@ SWITCH = "HAMH_SCANNER_KIT"
 # The switch is also read under the earlier prefix (HAMH_ first); support ends with release 6.00. Only the switch has an earlier name: the test hooks below have none.
 LEGACY_PREFIX = "CAH_"  # COMPAT-CAH
 DEFAULT_BASE = ".ham"
-# The records folder of the runs made before the rename. It is the base of a run only when it alone holds records (records_base); support ends with release 6.00.
+# The records folder of the runs made before the rename. Support ends with release 6.00.
 EARLIER_BASE = ".cah"  # COMPAT-CAH-DATA
 STATE_FILES, STATE_DIRS = ("records", "test-command"), ("lifecycle", "research", "context")
 NO_NOTICES = "HAMH_NO_DEPRECATION_NOTICES"
@@ -292,7 +286,7 @@ def locator_folder(value: str) -> str:
 
 def holds_state(folder: Path) -> bool:
     """True when `folder` is a real directory (no link) with a regular file named in STATE_FILES, or a regular file at any depth below a folder named in STATE_DIRS.
-    A link is nothing and an empty directory is nothing, so an empty `.ham` never hides records of the earlier folder. The self-check and the harness's own reader apply the same rule."""
+    No link and no empty directory counts, so an empty `.ham` never hides records of the earlier folder."""
     if folder.is_symlink() or not folder.is_dir():
         return False
     for name in STATE_FILES:
@@ -310,8 +304,7 @@ def holds_state(folder: Path) -> bool:
 
 
 def records_base(root: Path) -> str:
-    """The folder that holds the records of this run, chosen once as the self-check chooses it: exactly one of `.ham` and the earlier folder holds records: that one; neither: `.ham`;
-    both: a UsageError that names both."""
+    """The one of `.ham` and the earlier folder that holds records, as the self-check chooses it; neither: `.ham`; both: a UsageError."""
     current, earlier = holds_state(root / DEFAULT_BASE), holds_state(root / EARLIER_BASE)
     if current and earlier:
         raise UsageError("records: both %s and %s hold records; keep the records of this run in one of them" % (DEFAULT_BASE, EARLIER_BASE))
@@ -319,7 +312,7 @@ def records_base(root: Path) -> str:
 
 
 def records_folder(root: Path) -> str:
-    """The folder that holds the records: the base (`.ham`, or the earlier folder when it alone holds records), or the folder its `records` file names. `off` and an unusable value read the default place of the base."""
+    """The folder the `records` file of the base names, else the base; so too for `off` and an unusable value."""
     base = records_base(root)
     folder, locator = root / base, root / base / "records"
     if folder.is_symlink() or not folder.is_dir() or locator.is_symlink() or not locator.is_file():
@@ -366,8 +359,7 @@ SESSION_COMMITS = ("commit:", "commit (merge):", "commit (amend):", "cherry-pick
 
 
 def reflog_base(root: Path) -> str:
-    """The commit HEAD pointed to before the first commit made in this repository since it was cloned or fetched, read from the reflog of HEAD: the parent of the
-    oldest commit entry; HEAD itself when the reflog has entries but no commit entry (the work is not committed yet); an empty string without a usable reflog."""
+    """The parent of the oldest commit entry in the reflog of HEAD; HEAD itself when the reflog has entries but no commit entry (the work is not committed yet); an empty string without a usable reflog."""
     code, out = git(root, "log", "-g", "--format=%H%x09%gs", "HEAD", "--")
     if code != 0 or not out.strip():
         return ""
@@ -392,7 +384,7 @@ def upstream_base(root: Path) -> str:
 
 
 def choose_base(root: Path, given: str) -> Tuple[str, str, str]:
-    """(base commit, where it came from, a note about a goal card that names no commit): `--base`, the goal card, the reflog, the upstream; no base means every file."""
+    """(base commit, where it came from, a note about a goal card that names no commit)."""
     if given:
         sha = full_sha(root, given)
         if not sha:
@@ -427,8 +419,7 @@ def _usable_folder(base: Optional[str], root: Optional[Path]) -> Optional[Path]:
 
 
 def kit_folder(env: Dict[str, str], root: Optional[Path]) -> Path:
-    """The folder for the environment, never inside the repository: under $TMPDIR; when that is not set or cannot be written, under the cache
-    folder of the home folder, and last under the system temp folder."""
+    """The folder for the environment, in the order the top of this file gives."""
     asked = env.get("TMPDIR")
     if asked and root is not None and _inside(root, asked):
         raise NotRun("the temp folder is inside the repository; set TMPDIR to a folder outside it")
@@ -530,7 +521,7 @@ def _pip(venv: Path, requirements: Sequence[str], timeout: int, env: Dict[str, s
 
 def _install_semgrep(venv: Path, timeout: int, env: Dict[str, str], tools: Tools) -> None:
     # The small rules package first in the list: a stage that has not published it fails at once, before pip fetches semgrep.
-    # The package of the earlier names is tried second, for a stage set up before the rename; when neither installs, the reason is the first one.
+    # When neither package installs, the reason is the first one.
     first: Optional[NotRun] = None
     module = ""
     for package, name in ((RULES_PACKAGE, "hamh_semgrep_rules"), (LEGACY_RULES_PACKAGE, LEGACY_RULES_MODULE)):
@@ -872,7 +863,7 @@ def parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
 
 
 class Report:
-    """The output of one run. Its first line names the script that ran (KIT-AT), so a later reader sees where the kit was started from."""
+    """The output of one run, the KIT-AT line first."""
 
     def __init__(self) -> None:
         self.started = False
@@ -885,7 +876,7 @@ class Report:
 
 
 def switch_value(env: Dict[str, str]) -> str:
-    """The value of the switch: HAMH_SCANNER_KIT, else the same name under the earlier prefix (one notice on standard error, unless HAMH_NO_DEPRECATION_NOTICES is 1)."""
+    """The value of the switch, under its name or the earlier one (then with one notice on standard error)."""
     if SWITCH in env:
         return env[SWITCH]
     earlier = LEGACY_PREFIX + SWITCH[len("HAMH_"):]

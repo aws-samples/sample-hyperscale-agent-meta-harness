@@ -673,16 +673,22 @@ fn answer_state(state: &RunState, request_id: &str) -> Option<Ack> {
         .iter()
         .rev()
         .find(|h| h.request_id == request_id)?;
-    let at = answered.answer.as_ref()?.state;
+    let answer = answered.answer.as_ref()?;
+    let at = answer.state;
     // Once the run is over, an answer that no session took reads as one that reached no session.
     let over = session_over(&answered.how) && view.has_ended();
     let reached_none = at == AnswerState::NotTaken && (answered.how == "ended" || over);
     let used =
         answered.closed && (answered.how == "finish" || answered.how.starts_with("answered:"));
+    // Issue 1519: the session said that it does not use the answer, and its question is still open.
+    if let Some(why) = answer.ignored.as_ref().filter(|_| !answered.closed) {
+        return Some(Ack::Ignored { why: why.clone() });
+    }
     if used || (answered.unused_answer && !reached_none) {
         return Some(Ack::Over {
             used,
             taken: at == AnswerState::Taken
+                && answer.ignored.is_none()
                 && ["ended", CLOSED_SESSION_ENDED].contains(&answered.how.as_str()),
             how: answered.how.clone(),
             then: answered.then.clone(),
@@ -699,7 +705,8 @@ fn session_over(how: &str) -> bool {
 
 /// Issue 1375: whether an answer that waits is sent again, by the run's events: each time while they show it accepted and not taken, once
 /// ([`Repeat::Once`]) when nothing will say that a session took it (an earlier stage or worker), and not at all once a session has it or its
-/// question closed. The one rule of `ham say` and of the terminal app; on a stage that writes no word of an accepted answer the question stays
+/// question closed. The one rule of `ham say` and of the terminal app, but for a typed answer of the app that the service has not confirmed
+/// (issue 1519), which goes out until the service replies; on a stage that writes no word of an accepted answer the question stays
 /// open, where the app gives its keys back and only `ham say` sends the answer once more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Repeat {

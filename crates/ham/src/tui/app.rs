@@ -105,6 +105,7 @@ mod openbox;
 mod run_name;
 #[path = "send.rs"]
 mod send;
+pub(crate) use send::ON_ITS_WAY as ANSWER_ON_ITS_WAY;
 #[path = "tags.rs"]
 mod tags;
 #[path = "update_notice.rs"]
@@ -588,7 +589,8 @@ enum PickMove {
 }
 
 /// The line shown when a quit is asked for while text is unsent.
-const UNSENT_NOTICE: &str = "unsent text is lost when ham ends: press Ctrl-C or q again to quit";
+pub(crate) const UNSENT_NOTICE: &str =
+    "unsent text is lost when ham ends: press Ctrl-C or q again to quit";
 
 /// The notice of a paste on the dashboard while its box is not taking text.
 const PASTE_IGNORED_BROWSING: &str = "paste ignored: press i or Enter to type, then paste";
@@ -848,7 +850,7 @@ const FRESH_S: i64 = 3;
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 
 /// The typing screen's state: what is being written, for which question and which action. It outlives Esc, so a text is not lost
-/// by looking at the card again; it goes when its question closes (and the user has left the screen).
+/// by looking at the card again; when its question closes and the user has left the screen, the text goes to the message box (issue 1519).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
     pub action: InstructAction,
@@ -878,6 +880,18 @@ struct Sent {
     last: bool,
 }
 
+impl Sent {
+    /// `answer`, which is this app's to send again from `at` on.
+    fn new(answer: InputAnswer, at: Duration) -> Self {
+        Self {
+            request_id: answer.request_id.clone(),
+            at,
+            answer: Some(answer),
+            last: false,
+        }
+    }
+}
+
 /// The answer to a question of a run that is not on screen now, kept until the person opens that run again: see `App::sent` and `App::sending`.
 #[derive(Clone, Debug, Default)]
 struct Held {
@@ -887,36 +901,51 @@ struct Held {
     inflight: Option<InstructAction>,
     /// Why the service refused it while another run was on screen: the notice of its own run.
     refused: Option<String>,
+    /// The typed answers whose text can still come back, an earlier question's too (issue 1519).
+    rows: Vec<send::AnswerRow>,
 }
 
 impl Held {
-    /// The reply to the first send of the kept answer to `request_id`.
-    fn answered(&mut self, request_id: &str, result: Result<InputAccepted, String>, at: Duration) {
+    /// The reply to the first send of a kept answer to `request_id`. Returns the typed text of an answer that was refused.
+    fn answered(
+        &mut self,
+        request_id: &str,
+        result: Result<InputAccepted, String>,
+        at: Duration,
+    ) -> Option<String> {
+        let text = send::reply_to_row(&mut self.rows, &mut self.sent, request_id, None, &result);
         if self
             .sending
             .as_ref()
             .is_none_or(|s| s.request_id != request_id)
         {
-            return;
+            if text.is_some() {
+                self.refused = result.err();
+            }
+            return text;
         }
         self.inflight = None;
         match result {
             Ok(_) => {
-                self.sent = Some(Sent {
-                    request_id: request_id.to_string(),
-                    at,
-                    answer: self.sending.take(),
-                    last: false,
-                });
+                self.sent = self.sending.take().map(|a| Sent::new(a, at));
             }
             Err(e) => {
                 // An answer whose reply was lost may be stored: it stays this app's to send again.
-                if refused_for_good(status_of(&e)) {
+                let refused = refused_for_good(status_of(&e));
+                if !refused && self.rows.iter().any(|a| a.is_unsure_of(request_id)) {
+                    self.sent = self.sending.take().map(|a| Sent::new(a, at));
+                    self.refused = Some(unsure_notice(&e));
+                    return text;
+                }
+                // With an earlier answer to the question, the service took none of this one.
+                let earlier = |s: &Sent| s.request_id == request_id;
+                if refused || self.sent.as_ref().is_some_and(earlier) {
                     self.sending = None;
                 }
                 self.refused = Some(e);
             }
         }
+        text
     }
 }
 
@@ -1274,10 +1303,9 @@ pub struct App {
     open_id: Option<String>,
     /// Issue 1375: the answered question on screen that is not closed, and what was last said of where its answer is.
     answer_said: Option<(String, String)>,
-    /// Issue 1375: the answer on its way to the service, kept for [`Sent::answer`], and the question of the repeat that is on its
-    /// way.
+    /// Issue 1375: the answer on its way to the service, kept for [`Sent::answer`], and the repeat that is on its way.
     sending: Option<InputAnswer>,
-    resending: Option<String>,
+    resending: Option<InputAnswer>,
     /// The answers of the runs the person looked at before, by run id.
     kept_answers: HashMap<String, Held>,
     /// When a due repeat may ask for a read of the run again ([`LOOK_EVERY`]).
@@ -1877,6 +1905,7 @@ impl App {
             Mode::Browse
         };
         let changed = self.focused_run() != Some(run_id);
+        let mut answer_rows = vec![];
         if changed {
             self.keep_answer();
             self.run = Some(RunState::new(run_id));
@@ -1911,6 +1940,7 @@ impl App {
             self.sending = held.sending;
             self.inflight = held.inflight;
             self.notice = held.refused;
+            answer_rows = held.rows;
             self.open_id = None;
             self.answer_said = None;
             // A preview and a result belong to the run that was on screen; so do the chip and the popup.
@@ -1943,6 +1973,7 @@ impl App {
             // The newest chunks of the stored conversation and the run's messages.
             effects.extend(self.hist_open(run_id));
             effects.extend(self.send_open(run_id));
+            self.send_answers_back(answer_rows);
         }
         effects
     }
@@ -3088,10 +3119,17 @@ impl App {
             || !c.options.is_empty()
             || (!repo.is_empty() && repo != prefilled)
             || self.drafts.values().any(|b| !b.text().trim().is_empty())
+            // Issue 1519: this app alone holds an answer that the service has not confirmed, also while the first request with it is out.
+            || self.has_answer_without_reply()
+            || self.kept_answers.values().any(|h| h.rows.iter().any(send::AnswerRow::has_no_reply))
             || self
                 .reply
                 .as_ref()
-                .is_some_and(|r| !r.text.trim().is_empty() && !r.sending && r.closed.is_none())
+                .is_some_and(|r| {
+                    // The text of a closed question can still be sent from the message box (issue 1519).
+                    let kept = r.closed.is_none() || !self.answer_is_out(&r.request_id, r.text.trim());
+                    !r.text.trim().is_empty() && !r.sending && kept
+                })
     }
 
     /// Quit, unless text is unsent: then the first request only says so, and the next key may quit.
@@ -4275,6 +4313,18 @@ impl App {
     fn set_chat_text(&mut self, text: &str) {
         if let Some(b) = self.chat_mut() {
             b.set_text(text);
+        }
+    }
+
+    /// A text that was not taken goes back into the message box of `run`, before what was typed there since.
+    pub(crate) fn restore_text_of(&mut self, run: &str, text: &str) {
+        let draft = self.drafts.entry(run.to_string());
+        let draft = draft.or_insert_with(|| ChatBox::new(Kind::Multi));
+        let now = draft.text();
+        if now.is_empty() {
+            draft.set_text(text);
+        } else if !format!("\n{now}\n").contains(&format!("\n{text}\n")) {
+            draft.set_text(&format!("{text}\n{now}"));
         }
     }
 
@@ -5555,7 +5605,8 @@ impl App {
         let run_id = self.focused_run().unwrap_or_default().to_string();
         self.inflight = Some(InstructAction::ContinueWithPrompt);
         // The answer is a sent message: a pending row shows it, and the conversation holds it once the service has taken it.
-        self.send_answer_started(&q.request_id, line);
+        let action = InstructAction::ContinueWithPrompt;
+        self.send_answer_started(&q.request_id, action, line, true);
         self.clear_chat();
         let answer = InputAnswer {
             request_id: q.request_id,
@@ -7209,6 +7260,16 @@ fn sent_notice(engine: &str, action: Option<InstructAction>) -> String {
     format!("{what} was sent to the run; waiting for {engine} to take it.")
 }
 
+/// The notice of a typed answer whose reply was the failure `e` (issue 1519).
+fn unsure_notice(e: &str) -> String {
+    format!("{} and is sent again: {e}", send::UNSURE_NOTICE)
+}
+
+/// How the run's events name the question that `answer` answered.
+fn how_of(answer: &InputAnswer) -> String {
+    format!("answered:{}", answer.action.as_str())
+}
+
 /// The notice that keeps the end of a question on the dashboard after its card is gone. `engine` is the display name of the run's
 /// engine.
 fn outcome_words(how: &str, engine: &str) -> Option<String> {
@@ -7248,6 +7309,11 @@ impl App {
             return true;
         }
         let open = self.question().map(|q| q.request_id.clone());
+        // Issue 1519: the service may hold it, and a question takes one answer.
+        if open.as_ref().is_some_and(|id| self.answer_is_unsure(id)) {
+            self.notice = Some(format!("Your answer is {}.", send::ON_ITS_WAY));
+            return true;
+        }
         let waiting = self.sent.as_ref().is_some_and(|s| {
             Some(&s.request_id) == open.as_ref() && self.clock.saturating_sub(s.at) < ACK_WAIT
         });
@@ -7324,6 +7390,7 @@ impl App {
                 r.error = None;
             }
         } else {
+            self.leave_reply();
             self.reply = Some(Reply {
                 action,
                 request_id: request_id.to_string(),
@@ -7472,11 +7539,13 @@ impl App {
             self.screen = Screen::Dashboard;
             return vec![];
         };
+        // The warning about unsent text ends with the next key.
+        r.error.take_if(|e| e == UNSENT_NOTICE);
         match key.code {
             KeyCode::Esc => {
-                // The question stays open and the text stays with it; a text whose question closed has no use left.
+                // The question stays open and the text stays with it; the text of a closed one goes to the message box.
                 if r.closed.is_some() && !r.sending {
-                    self.reply = None;
+                    self.leave_reply();
                 }
                 self.screen = Screen::Dashboard;
                 return vec![];
@@ -7497,6 +7566,21 @@ impl App {
         }
         r.error = None;
         vec![]
+    }
+
+    /// Issue 1519: the typing screen gives its text up (its question is closed, another run or another action takes its place): it goes to the message box
+    /// of its run, unless it was sent and has not come back.
+    fn leave_reply(&mut self) {
+        let Some(r) = self.reply.take() else {
+            return;
+        };
+        let run = self.focused_run().map(str::to_string);
+        if let Some(run) = run
+            && !r.text.trim().is_empty()
+            && !self.answer_is_out(&r.request_id, r.text.trim())
+        {
+            self.restore_text_of(&run, r.text.trim());
+        }
     }
 
     /// Ctrl-S on the typing screen: checks the text the way the server will and sends it.
@@ -7538,6 +7622,9 @@ impl App {
         };
         self.inflight = Some(answer.action);
         self.sending = Some(answer.clone());
+        if let Some(text) = &answer.text {
+            self.send_answer_started(&answer.request_id, answer.action, text, false);
+        }
         vec![Effect::Answer { run_id, answer }]
     }
 
@@ -7571,8 +7658,79 @@ impl App {
         vec![Effect::Answer { run_id, answer }]
     }
 
-    /// The server's answer to [`Effect::Answer`]. A refusal keeps the typed text and shows the server's plain message; both outcomes
-    /// ask for a poll at once, so the card shows what really happened.
+    /// The reply to the repeat `answer`: the run's events say what came of an answer that the service has. The text of one it
+    /// refused goes back into the box of its run, with the reason (issue 1519).
+    fn repeat_answered(
+        &mut self,
+        run_id: &str,
+        answer: &InputAnswer,
+        result: Result<InputAccepted, String>,
+    ) -> Vec<Effect> {
+        let request_id = answer.request_id.as_str();
+        let here = self.focused_run() == Some(run_id);
+        let unsure = here && self.answer_is_unsure(request_id);
+        let is_it = |s: &Option<Sent>| s.as_ref().is_some_and(|s| s.request_id == request_id);
+        let slot = if is_it(&self.sent) {
+            Some(&mut self.sent)
+        } else {
+            let kept = self.kept_answers.values_mut().map(|h| &mut h.sent);
+            kept.into_iter().find(|s| is_it(s))
+        };
+        let mut confirmed = None;
+        match (slot, &result) {
+            (Some(slot), Err(e)) if refused_for_good(status_of(e)) => *slot = None,
+            (Some(Some(sent)), Ok(_)) => {
+                if unsure {
+                    sent.at = self.clock;
+                    confirmed = sent.answer.as_ref().map(|a| a.action);
+                }
+                if sent.last {
+                    sent.answer = None;
+                }
+            }
+            _ => {}
+        }
+        if !here {
+            if let Some(held) = self.kept_answers.get_mut(run_id)
+                && let Some(text) = send::reply_to_row(
+                    &mut held.rows,
+                    &mut held.sent,
+                    request_id,
+                    Some(answer),
+                    &result,
+                )
+            {
+                held.refused = result.err();
+                self.restore_text_of(run_id, &text);
+            }
+            return vec![];
+        }
+        let came_back = self.send_answer_done(request_id, Some(answer), &result);
+        if let Err(e) = result {
+            if came_back {
+                if let Some(r) = self.reply.as_mut().filter(|r| r.request_id == request_id) {
+                    r.error = Some(e.clone());
+                }
+                self.notice = Some(e);
+            }
+            return vec![];
+        }
+        if confirmed.is_none() {
+            return vec![];
+        }
+        // The first word of the service about this answer: what follows is what follows a first reply.
+        if self.reply.take_if(|r| r.request_id == request_id).is_some()
+            && self.screen == Screen::Reply
+        {
+            self.screen = Screen::Dashboard;
+        }
+        self.notice = Some(sent_notice(self.run_engine().name, confirmed));
+        self.next_poll_at = self.clock;
+        self.poll_effect()
+    }
+
+    /// The server's answer to [`Effect::Answer`]. A refusal gives the typed text back and shows the server's plain message; after any other failure the
+    /// typed answer stays on its way (issue 1519). Every outcome asks for a poll at once, so the card shows what really happened.
     /// `run_id` and `request_id` name what was sent: another run, or another question, can be on screen by now.
     fn answered(
         &mut self,
@@ -7581,37 +7739,31 @@ impl App {
         result: Result<InputAccepted, String>,
     ) -> Vec<Effect> {
         // Issue 1375: the same answer sent once more is one answer: the run's events say what came of it.
-        if self.resending.take_if(|r| r == request_id).is_some() {
-            let away = self
-                .kept_answers
-                .values_mut()
-                .filter_map(|h| h.sent.as_mut());
-            let mut all = self.sent.as_mut().into_iter().chain(away);
-            if let Some(sent) = all.find(|s| s.request_id == request_id) {
-                let settled = match &result {
-                    Ok(_) => sent.last,
-                    Err(e) => refused_for_good(status_of(e)),
-                };
-                if settled {
-                    sent.answer = None;
-                }
-            }
-            return vec![];
+        if let Some(answer) = self.resending.take_if(|a| a.request_id == request_id) {
+            return self.repeat_answered(run_id, &answer, result);
         }
         // The answer of a run that is not on screen any more.
         if self.focused_run() != Some(run_id) {
-            if let Some(held) = self.kept_answers.get_mut(run_id) {
-                held.answered(request_id, result, self.clock);
+            let at = self.clock;
+            let held = self.kept_answers.get_mut(run_id);
+            if let Some(text) = held.and_then(|h| h.answered(request_id, result, at)) {
+                self.restore_text_of(run_id, &text);
             }
             return vec![];
         }
+        self.send_answer_done(request_id, None, &result);
         // A late reply to an earlier question, while the answer to a newer one is on its way or waits for its session.
         let sending = self.sending.as_ref().map(|s| &s.request_id);
         let newest = sending.or(self.sent.as_ref().map(|s| &s.request_id));
         if newest.is_some_and(|id| id != request_id) {
+            if let Err(e) = result {
+                self.notice = Some(e);
+            }
             return vec![];
         }
-        self.send_answer_done(&result);
+        // The typing screen can hold the answer to a newer question by now.
+        let mut typed = self.reply.take_if(|r| r.request_id == request_id);
+        let typing_this = self.reply.is_none();
         let inflight = self.inflight.take();
         match result {
             Ok(a) => {
@@ -7625,27 +7777,35 @@ impl App {
                     at: self.clock,
                     last: false,
                 });
-                if let Some(r) = &mut self.reply {
+                if let Some(r) = &mut typed {
                     r.sending = false;
                     r.error = None;
                 }
                 self.notice = Some(sent_notice(self.run_engine().name, inflight));
-                if self.screen == Screen::Reply {
+                if self.screen == Screen::Reply && typing_this {
                     self.screen = Screen::Dashboard;
                 }
             }
             Err(e) => {
                 // An answer whose reply was lost may be stored: it stays this app's to send again.
-                if refused_for_good(status_of(&e)) {
+                let refused = refused_for_good(status_of(&e));
+                let unsure = !refused && self.answer_is_unsure(request_id);
+                // With an earlier answer to the question, the service took none of this one.
+                let earlier = |s: &Sent| s.request_id == request_id;
+                if unsure && let Some(answer) = self.sending.take() {
+                    self.sent = Some(Sent::new(answer, self.clock));
+                } else if refused || self.sent.as_ref().is_some_and(earlier) {
                     self.sending = None;
                 }
-                if let Some(r) = &mut self.reply {
-                    r.sending = false;
+                if let Some(r) = &mut typed {
+                    // Issue 1519: a typed answer that the service may hold stays sent.
+                    r.sending = unsure && r.closed.is_none();
                     r.error = Some(e.clone());
                 }
-                self.notice = Some(e);
+                self.notice = Some(if unsure { unsure_notice(&e) } else { e });
             }
         }
+        self.reply = typed.or(self.reply.take());
         self.next_poll_at = self.clock;
         self.poll_effect()
     }
@@ -7661,7 +7821,7 @@ impl App {
         }
         self.open_id = open_id;
         self.track_answer();
-        let mut effects = vec![];
+        let mut effects = self.send_answers_read();
         let run = self.focused_run().unwrap_or_default().to_string();
         if let Some(o) = open
             && self.rung.screen_rings(&run, &o.request_id)
@@ -7710,30 +7870,40 @@ impl App {
     /// Issue 1375: the answer this app sent, again, every [`RESEND_EVERY`] by the rule of `ham say` ([`Repeat`]): the question takes no key while its
     /// answer waits, and only the same answer again makes the service queue one that never reached its session. The service tells the repeats
     /// apart by the question's id, so they are one answer. On whichever screen the person is, a repeat goes out only from a view of the run
-    /// that was just read; a repeat that is due asks for that read first.
+    /// that was just read; a repeat that is due asks for that read first. Issue 1519: a typed answer that the service has not confirmed goes out until
+    /// the service replies, also while its question is open or closed.
     fn resend_answer(&mut self) -> Vec<Effect> {
         if self.inflight.is_some() || self.resending.is_some() {
             return vec![];
         }
-        let Some((waits, how, repeat)) = self.cached.as_ref().and_then(|v| {
+        let answered = self.cached.as_ref().and_then(|v| {
             let h = v.input.answered()?;
             let repeat = repeat_of(v, &h.request_id);
             (repeat != Repeat::No).then(|| (h.request_id.clone(), h.how.clone(), repeat))
-        }) else {
+        });
+        // Issue 1519: the service has not confirmed the answer: it may never have got it.
+        let unsure = self.sent.as_ref().and_then(|s| {
+            let answer = s.answer.as_ref()?;
+            if !self.send.is_unconfirmed(&s.request_id) {
+                return None;
+            }
+            Some((s.request_id.clone(), how_of(answer), Repeat::Again))
+        });
+        let Some((waits, how, repeat)) = unsure.or(answered) else {
             return vec![];
         };
         let clock = self.clock;
-        // The reply to the first send was lost, and the events show that the service has the answer.
+        // The reply to the first send was lost, and the events show that the service has the answer: an earlier one to the question, if there is one.
+        let earlier = self.sent.as_ref().is_some_and(|s| s.request_id == waits);
         if let Some(answer) = self
             .sending
-            .take_if(|s| s.request_id == waits && how == format!("answered:{}", s.action.as_str()))
+            .take_if(|s| !earlier && s.request_id == waits && how == how_of(s))
         {
-            self.sent = Some(Sent {
-                request_id: waits.clone(),
-                at: clock,
-                answer: Some(answer),
-                last: false,
-            });
+            self.sent = Some(Sent::new(answer, clock));
+        }
+        // The reply to another answer to the question would be taken for the reply to the repeat.
+        if self.sending.as_ref().is_some_and(|s| s.request_id == waits) {
+            return vec![];
         }
         let due = |s: &Sent| {
             s.request_id == waits
@@ -7762,23 +7932,26 @@ impl App {
         };
         sent.at = clock;
         sent.last = repeat == Repeat::Once;
-        self.resending = Some(answer.request_id.clone());
+        self.resending = Some(answer.clone());
         vec![Effect::Answer { run_id, answer }]
     }
 
     /// Keeps the answer of the run on screen for its repeats before another run takes the screen, or the same one is built again.
     pub(super) fn keep_answer(&mut self) {
+        self.leave_reply();
         let sent = self.sent.take().filter(|s| s.answer.is_some());
         let sending = self.sending.take();
         let inflight = self.inflight.take().filter(|_| sending.is_some());
+        let rows = self.take_answers_on_their_way();
         if let Some(run) = self.focused_run().map(str::to_string)
-            && (sent.is_some() || sending.is_some())
+            && (sent.is_some() || sending.is_some() || !rows.is_empty())
         {
             let held = Held {
                 sent,
                 sending,
                 inflight,
                 refused: None,
+                rows,
             };
             self.kept_answers.insert(run, held);
         }
@@ -7829,7 +8002,8 @@ impl App {
             .and_then(|v| v.input.answered())
             .is_some_and(|h| h.request_id == prev);
         if !answered {
-            self.sent = None;
+            self.sent
+                .take_if(|s| !self.send.is_unconfirmed(&s.request_id));
         }
         self.inflight = None;
         self.confirm_finish = false;
@@ -7852,7 +8026,7 @@ impl App {
                 r.closed = Some(ended);
                 r.sending = false;
             } else {
-                self.reply = None;
+                self.leave_reply();
             }
         }
     }

@@ -136,7 +136,7 @@ fn i1375_an_answer_no_session_took_by_the_end_of_the_run_says_so() {
     let v = fold(&[question(10, true), accepted(11, 10), lost(20)]);
     assert_eq!(v["closed"][0]["how"], "session-lost", "{v}");
     assert_eq!(v["closed"][0]["answer"]["state"], "not-taken", "{v}");
-    // It takes the answer and does not know the question; the state says both.
+    // The next one writes that it took the answer and then that it does not know the question: it took nothing (issue 1519).
     let v = fold(&[
         question(10, true),
         accepted(11, 10),
@@ -144,7 +144,7 @@ fn i1375_an_answer_no_session_took_by_the_end_of_the_run_says_so() {
         taken(21, 10),
         ignored(22, 10, "unknown-request"),
     ]);
-    assert_eq!(v["closed"][0]["answer"]["state"], "taken", "{v}");
+    assert_eq!(v["closed"][0]["answer"]["state"], "not-taken", "{v}");
     assert_eq!(
         v["closed"][0]["answer"]["ignored"], "unknown-request",
         "{v}"
@@ -492,4 +492,58 @@ fn i1375_a_cancel_ends_a_run_that_was_to_make_its_report() {
     ];
     assert_eq!(SessionWord::of(&words[..1]).after(1), Some(Follows::Report));
     assert_eq!(SessionWord::of(&words).after(1), Some(Follows::End));
+}
+
+/// Issue 1519: the only session that got the answer did not ask its question, or had closed it: no session took it. A worker of an earlier release
+/// writes that it took the answer before it says so.
+#[test]
+fn i1519_an_answer_that_only_an_unknown_request_tells_of_was_not_taken() {
+    for wrote_taken in [false, true] {
+        for over in [false, true] {
+            let mut events = vec![question(10, true), accepted(11, 10), lost(20)];
+            if wrote_taken {
+                events.push(taken(21, 10));
+            }
+            events.push(ignored(22, 10, "unknown-request"));
+            if over {
+                events.push(ended(30));
+            }
+            let v = fold(&events);
+            let answer = &v["closed"][0]["answer"];
+            assert_eq!(answer["state"], "not-taken", "{wrote_taken} {over}: {v}");
+            assert_eq!(answer["ignored"], "unknown-request", "{v}");
+        }
+    }
+    // Its question is still open in the log.
+    let v = fold(&[
+        question(10, true),
+        accepted(11, 10),
+        ignored(12, 10, "unknown-request"),
+    ]);
+    assert_eq!(v["answered"]["answer"]["state"], "not-taken", "{v}");
+}
+
+/// Issue 1519: any other word of a session says more than `unknown-request`, whichever comes first.
+#[test]
+fn i1519_another_word_of_a_session_wins_over_an_unknown_request() {
+    for order in [[12, 13], [13, 12]] {
+        let v = fold(&[
+            question(10, true),
+            accepted(11, 10),
+            ignored(order[0], 10, "unknown-request"),
+            ignored(order[1], 10, "bad-model"),
+        ]);
+        let answer = &v["answered"]["answer"];
+        assert_eq!(answer["state"], "taken", "{order:?}: {v}");
+        assert_eq!(answer["ignored"], "bad-model", "{order:?}: {v}");
+        let v = fold(&[
+            question(10, true),
+            accepted(11, 10),
+            ignored(order[0], 10, "unknown-request"),
+            received(order[1], 10),
+        ]);
+        let answer = &v["closed"][0]["answer"];
+        assert_eq!(answer["state"], "taken", "{order:?}: {v}");
+        assert!(answer["ignored"].is_null(), "{order:?}: {v}");
+    }
 }

@@ -524,6 +524,50 @@ async fn i1439_a_run_that_reviews_the_file_it_wrote_goes_on() {
     went_on(&d);
 }
 
+/// The write of a changed file is heard after the tree that holds it was measured (here the engine saves the same text once more, which gives the
+/// same order without a race): the reads of that file are new all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1439_a_write_heard_after_its_change_was_counted_is_no_note() {
+    let text: String = (0..13).map(listing).collect();
+    let mut rounds: Vec<Value> = (0..2)
+        .map(|_| writes("src/all.py", &text, vec![]))
+        .collect();
+    // The call is read before the end of its round, as with a real engine, which asks its model once more after a call.
+    rounds.iter_mut().for_each(|r| r["hold_ms"] = json!(400));
+    // The tree of the round before is measured before the first write, on a busy machine too.
+    rounds[0]["delay_ms"] = json!(2000);
+    rounds.extend((0..13).map(|n| {
+        let read = format!("sed -n '{},{}p' src/all.py", 12 * n + 1, 12 * n + 12);
+        round(vec![shell(&read, &listing(n))])
+    }));
+    rounds.push(done());
+    let d = run(plugin_scenario("i1439-late-write", rounds), "cline").await;
+    went_on(&d);
+}
+
+/// Only the first round after a changed file is excused: a circle of new notes outside the work, each read back, still ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1439_notes_after_a_changed_file_still_end_the_run() {
+    let mut rounds = vec![writes("src/all.py", &listing(99), vec![])];
+    rounds.extend((0..20).map(|n| {
+        let note = shell(&format!("cat > /var/notes/n <<'E'\n{}E", listing(n)), "");
+        let mut r = round(vec![note, shell("cat /var/notes/n", &listing(n))]);
+        r["hold_ms"] = json!(60);
+        r
+    }));
+    rounds.push(done());
+    let d = run(plugin_scenario("i1439-notes", rounds), "cline").await;
+    let brakes = events(&d, "brake");
+    assert_eq!(
+        brakes.len(),
+        1,
+        "the circle of notes went on: {}",
+        d.engine_trace()
+    );
+    assert_eq!(brakes[0]["rule"], "no-progress");
+    eprintln!("NOTES-END {}", brakes[0]["text"]);
+}
+
 /// Pins the edge of the carried count (the code before had none): a full row leaves the new session one round, and news in it breaks the row.
 #[test]
 fn i1439_a_full_row_leaves_a_new_session_one_round() {

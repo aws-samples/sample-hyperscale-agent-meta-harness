@@ -7,7 +7,7 @@ use agentd::direct::summary::fit_summary;
 use harness_protocol::direct::{DirectSummary, MAX_DIRECT_SUMMARY_BYTES};
 use serde_json::{Value, json};
 
-fn summary(rules: usize, skills: usize, message: Option<&str>) -> DirectSummary {
+pub(crate) fn summary(rules: usize, skills: usize, message: Option<&str>) -> DirectSummary {
     let rule_refs: Vec<Value> = (0..rules)
         .map(|i| json!({"name": format!("rule-{i:05}.md"), "sha256": "ab".repeat(32), "bytes": 1234}))
         .collect();

@@ -753,7 +753,8 @@ pub enum AnswerState {
     Taken,
     /// Accepted, for a question of a worker that does not report the taking: whether a session took it is not known.
     Answered,
-    /// The question closed without it, or the run ended, and no session took it.
+    /// The question closed without it, or the run ended, and no session took it; or the only session that got it did not know its question
+    /// (issue 1519).
     NotTaken,
 }
 
@@ -1173,7 +1174,14 @@ impl Answers {
                     }
                     Some(PROGRESS_INPUT_IGNORED) => {
                         if let Some(p) = decode::<InputIgnoredPayload>(e) {
-                            a.ignored.entry(p.request_id).or_insert(p.why);
+                            // Any other reason comes from the session that asked, so it says more than `unknown-request`.
+                            let why = a
+                                .ignored
+                                .entry(p.request_id)
+                                .or_insert_with(|| p.why.clone());
+                            if why == InputIgnoreWhy::UnknownRequest.as_str() {
+                                *why = p.why;
+                            }
                         }
                     }
                     _ => {}
@@ -1188,8 +1196,14 @@ impl Answers {
         let taken = self.taken.get(id);
         let (action, at) = self.accepted.get(id).or(taken)?;
         let reports = self.reports.contains(id);
-        let acknowledged = self.received.contains(id) || self.ignored.contains_key(id);
-        let state = if taken.is_some() || (reports && acknowledged) {
+        let received = self.received.contains(id);
+        let ignored = self.ignored.get(id).filter(|_| !received);
+        // Issue 1519: the only session that got the answer did not ask its question, or had closed it: no session took it, also when a worker of
+        // an earlier release wrote first that it did.
+        let unknown = ignored.is_some_and(|w| w == InputIgnoreWhy::UnknownRequest.as_str());
+        let state = if unknown {
+            AnswerState::NotTaken
+        } else if taken.is_some() || (reports && (received || ignored.is_some())) {
             AnswerState::Taken
         } else if !reports {
             AnswerState::Answered
@@ -1202,11 +1216,7 @@ impl Answers {
             action: action.clone(),
             at: at.clone(),
             state,
-            ignored: self
-                .ignored
-                .get(id)
-                .filter(|_| !self.received.contains(id))
-                .cloned(),
+            ignored: ignored.cloned(),
         })
     }
 }
@@ -1221,7 +1231,7 @@ impl Answers {
 ///   a duplicate and changes nothing.
 /// - `input-received` for the open id closes it as `answered:<action>`, except `finish`: `input-closed how=finish` follows.
 /// - `input-closed` for the open id closes it with its `how`.
-/// - `input-ignored` changes nothing.
+/// - `input-ignored` changes nothing of the question. With `unknown-request` as the only word of a session its answer is `not-taken`.
 /// - `new-session` adds a session.
 /// - `run.completed`, `run.aborted` and a terminal `goal.status` of the run close an open request as `ended`.
 /// - The service's word that a session was lost (`run.waiting` of the harness, kind [`SESSION_LOST_KIND`], naming the session that

@@ -1417,11 +1417,14 @@ fn resumes_left(l: &mut Ladder, t: Instant) -> u32 {
 #[test]
 fn i1512_an_answer_gives_the_resumes_and_the_wait_schedule_back() {
     let t = Instant::now();
+    // Two were spent by the session before. Issue 1517: an answer alone gives them back only in a run with no other route.
+    for (routes, left) in [(routes(&[OPUS_US]), 3), (five(), 1)] {
+        let mut l = ladder(routes);
+        l.count_resumes(2);
+        l.answered();
+        assert_eq!(resumes_left(&mut l, t), left);
+    }
     let mut l = ladder(five());
-    // Two were spent by the session before.
-    l.count_resumes(2);
-    l.answered();
-    assert_eq!(resumes_left(&mut l, t), 3);
     let first = l.next_wait();
     assert!(l.next_wait() > first);
     l.answered();

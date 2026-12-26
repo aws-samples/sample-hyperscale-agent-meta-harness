@@ -6,6 +6,34 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.81] - 2026-12-26
+
+### Added
+
+- After five waiting rounds in a row, a goal run reports once when it started waiting.
+
+- The `Tests` line in more reports now names guessed test commands stopped while still building. It also names test commands that did not run because an install could not be read, could not start, or ran out of disk space.
+
+### Changed
+
+- Waiting rounds no longer count toward a goal run's no-progress stop: they change no files, run only known waiting or checking commands such as `sleep` or `gh run watch`, and wait for at least ten seconds and most of their command time. `run.command_grace_minutes` limits how long a command that is still working can hold off this stop. Each such round is a model call you pay for.
+
+- For a zip from release 5.79 or earlier, the `Tests` line omits the finished-command count when the report or the run ran out of time during the last listed command.
+
+- When another route is usable, a run moves on from a route that completes a tool call in each try but soon fails. A completed tool call no longer resets retries by itself: a try with a completed tool call and at least 5 minutes of work resets them unless an idle timeout ended it. With one route, a completed tool call still resets retries.
+
+- If the session that asked a question ends before taking the answer, the next session does not use it. A waiting `ham say`, `ham finish`, `ham try-model`, or `ham new-session` then exits with code 1, where it could previously exit with code 0.
+
+### Fixed
+
+- When a run continues in a second or later session, the end-of-run self-check can now recognize the run's goal card and apply its path limit.
+
+- A goal-card sentence about other settings of the product, such as `Users can keep their other settings.`, no longer lifts the self-check's path limit.
+
+- The terminal app returns a typed answer to its run's message box if the service refuses it, even if another question or run is on screen, or if the run's events show that no session used it. After a timeout or server error, the app says the answer is on its way and resends it until the service replies while the run stays on screen, instead of returning the text at once. Pressing Enter before you can read an updated follow-up panel no longer starts a run.
+
+- A run that has just written a file and then reads it back part by part is less likely to be stopped for lack of progress.
+
 ## [5.80] - 2026-12-25
 
 ### Added

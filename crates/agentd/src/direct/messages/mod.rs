@@ -106,8 +106,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
+// The clock of tokio, so that a test with a paused clock measures the bounds of a decision and not the speed of its host (issue 1519).
+use tokio::time::Instant;
 
 // ---- settings -----------------------------------------------------------------------------------------------------------------------
 
@@ -615,6 +617,9 @@ struct Run {
     late: VecDeque<Notice>,
     /// Issue 1515: how many claims in a row failed at the looks at a message that waits for its branch.
     claims_failed: HashMap<String, u32>,
+    /// Issue 1519: how many of [`Run::claims_failed`] were claims of another message, which was asked for at the look at this one. They end with
+    /// the next claim the store answers.
+    claims_failed_elsewhere: HashMap<String, u32>,
     /// Issue 1515: the messages this session gave up because their claims kept failing ([`Inner::claim_failed`]). It claims none of them again; they
     /// stay pending for the next session, and the seal of a run that ends rejects and names them.
     given_up: Vec<Notice>,
@@ -643,6 +648,18 @@ struct Run {
 }
 
 impl Run {
+    /// The store answered a claim of message `id`: its failures are no longer in a row. Issue 1519: neither are the failures of other messages'
+    /// claims that were counted for a message that waits; its own ones are, until its own claim is answered.
+    fn claim_answered(&mut self, id: &str) {
+        self.claims_failed.remove(id);
+        for (waits, elsewhere) in self.claims_failed_elsewhere.drain() {
+            if let Some(failed) = self.claims_failed.get_mut(&waits) {
+                *failed = failed.saturating_sub(elsewhere);
+            }
+        }
+        self.claims_failed.retain(|_, failed| *failed > 0);
+    }
+
     /// The review of issue 1493: whether another path holds message `id` already: voted or sent in a prompt (`handled`, `voted`, `sent`),
     /// or claimed and waiting in `ready`. A notice of such a message is a repeat, and it never starts an interrupt.
     fn carries(&self, id: &str) -> bool {
@@ -796,6 +813,27 @@ const LATE_CLAIMS: u32 = 15;
 /// The looks at a staged one are [`Settings::store_timeout`] (8 s) apart at most, so a store that fails at once is asked for about two minutes; a
 /// late one is claimed at every [`LATE_CLAIMS`] looks (30 s), so for longer, and at every look (2 s) once its bundle is here or given up.
 const CLAIM_TRIES: u32 = 20;
+
+/// Issue 1519: the time one answer of this module to the driver has ([`Inner::deciding`]).
+#[derive(Clone, Copy)]
+struct Decision {
+    /// No further message is looked for after it.
+    cap: Instant,
+    /// Its calls to the store end here.
+    end: Instant,
+}
+
+tokio::task_local! {
+    /// The decision this task makes. Not set outside of one.
+    static DECISION: Decision;
+}
+
+/// `bound`, or what the decision of this task has left for its calls when that is less.
+fn within_decision(bound: Duration) -> Duration {
+    DECISION
+        .try_with(|d| bound.min(d.end.saturating_duration_since(Instant::now())))
+        .unwrap_or(bound)
+}
 /// Issue 1515: how many decisions let git try to fetch the bundle of a pending stage.
 const GIT_TRIES: u32 = 3;
 
@@ -1112,6 +1150,7 @@ impl MessagesHook {
                     fetching: HashMap::new(),
                     late: VecDeque::new(),
                     claims_failed: HashMap::new(),
+                    claims_failed_elsewhere: HashMap::new(),
                     given_up: Vec::new(),
                     switching: HashSet::new(),
                     demoted: HashSet::new(),
@@ -1370,14 +1409,20 @@ impl Inner {
         let attempts = self.settings.retries.max(1);
         let mut last = StoreError::fatal("no attempt");
         for attempt in 1..=attempts {
-            match tokio::time::timeout(self.settings.store_timeout, f()).await {
+            let bound = within_decision(self.settings.store_timeout);
+            if bound.is_zero() {
+                return Err(StoreError::retryable(format!(
+                    "{what} not asked any more: the decision ends"
+                )));
+            }
+            match tokio::time::timeout(bound, f()).await {
                 Ok(Ok(v)) => return Ok(v),
                 Ok(Err(e)) if e.retryable => last = e,
                 Ok(Err(e)) => return Err(e),
                 Err(_) => last = StoreError::retryable(format!("{what} timed out")),
             }
             if attempt < attempts {
-                tokio::time::sleep(self.settings.retry_pause * attempt).await;
+                tokio::time::sleep(within_decision(self.settings.retry_pause * attempt)).await;
             }
         }
         Err(last)
@@ -1416,7 +1461,7 @@ impl Inner {
     async fn flush_for(&self, bound: Duration) {
         let (tx, rx) = oneshot::channel();
         self.job(Job::Barrier(tx));
-        let _ = tokio::time::timeout(bound, rx).await;
+        let _ = tokio::time::timeout(within_decision(bound), rx).await;
     }
 
     /// Tells the store the session before a claim: the server commits the epoch before any later claim.
@@ -1647,7 +1692,7 @@ impl Inner {
                 return Err(e);
             }
         };
-        self.lock().claims_failed.remove(&n.id);
+        self.lock().claim_answered(&n.id);
         match outcome {
             ClaimOutcome::Claimed(m) => {
                 self.lock().stats.claims += 1;
@@ -1834,6 +1879,15 @@ impl Inner {
     /// here, whatever it does before: the driver switches a module off whose decision takes longer than its limit, and every message of the session with it.
     fn decide(&self) {
         self.lock().branches_by = Some(Instant::now() + self.settings.decision_cap / 3 * 2);
+    }
+
+    /// Issue 1519: `decision`, one answer of this module to the driver. Its calls to the store end together, two of them ([`Settings::store_timeout`])
+    /// after [`Settings::decision_cap`] from here (106 s), however many it makes and whether the store answers or not: the driver switches a module
+    /// off at 120 s, and every message of the session with it. An outcome that is cut off stays owed, and a claim that is cut off is a failed one.
+    async fn deciding<T>(&self, decision: impl Future<Output = T>) -> T {
+        let cap = Instant::now() + self.settings.decision_cap;
+        let end = cap + self.settings.store_timeout * 2;
+        DECISION.scope(Decision { cap, end }, decision).await
     }
 
     fn branches_by(&self) -> Instant {
@@ -2201,12 +2255,12 @@ impl Inner {
                     .is_some_and(|s| s.state == FetchStageState::Pending))
     }
 
-    /// Issue 1515: the claim of `n`, a message that waits for its branch, failed, or that of another message did at the look at `n`. It is held, so a store that fails for a moment does not end the run
-    /// over it, and it keeps its place: a late one goes back to `late`, which holds nobody up, and any other one to the front of `staging`
+    /// Issue 1515: the claim of `n`, a message that waits for its branch, failed, or that of another message did at the look at `n` (`own` is false,
+    /// issue 1519). It is held, so a store that fails for a moment does not end the run over it, and it keeps its place: a late one goes back to `late`, which holds nobody up, and any other one to the front of `staging`
     /// (behind only what was sent before it), so no message sent after it goes out first. After [`CLAIM_TRIES`] failures in a row this session gives it up and says so to the user. A failed
     /// claim that was applied is found by [`Inner::reconcile`]: the message is taken over, or its claim goes back once it was given up. `true`: it waits
     /// no more, because it was given up or another path took it while the claim was out.
-    fn claim_failed(&self, n: Notice) -> bool {
+    fn claim_failed(&self, n: Notice, own: bool) -> bool {
         let mut st = self.lock();
         if st.carries(&n.id) {
             return true;
@@ -2215,15 +2269,20 @@ impl Inner {
         *failed += 1;
         // The pause before the next look doubles with each failure, however many messages wait.
         let pause = self.settings.retry_pause * (1 << (*failed - 1).min(16));
-        if *failed >= CLAIM_TRIES {
+        let last = *failed >= CLAIM_TRIES;
+        if !own {
+            *st.claims_failed_elsewhere.entry(n.id.clone()).or_default() += 1;
+        }
+        if last {
             let id = n.id.clone();
             st.claims_failed.remove(&id);
+            let elsewhere = st.claims_failed_elsewhere.remove(&id).unwrap_or(0);
             st.fetching.remove(&id);
             // A later hand-out of it is a repeat.
             st.queue.adopt(&id);
             st.given_up.push(n);
             drop(st);
-            self.notice_given_up(&id);
+            self.notice_given_up(&id, elsewhere);
             return true;
         }
         let late = st.fetching.get(&n.id).is_some_and(|b| b.late);
@@ -2364,7 +2423,9 @@ impl Inner {
         working: bool,
         tell: bool,
     ) -> Option<TurnVote> {
-        let cap = Instant::now() + self.settings.decision_cap;
+        let cap = DECISION
+            .try_with(|d| d.cap)
+            .unwrap_or_else(|_| Instant::now() + self.settings.decision_cap);
         let mut claims_until: Option<Instant> = None;
         loop {
             // Issue 1515: each late bundle takes a part of the decision, so with one of them the decision counts from its start.
@@ -2450,10 +2511,10 @@ impl Inner {
                         for id in queued.iter().filter(|id| self.waits_for_branch(id)) {
                             let waits = self.lock().queue.take(id);
                             if let Some(waits) = waits {
-                                self.claim_failed(waits);
+                                self.claim_failed(waits, false);
                             }
                         }
-                    } else if self.claim_failed(n) {
+                    } else if self.claim_failed(n, true) {
                         // It holds up no other message, or it is in `ready`.
                         continue;
                     }
@@ -2774,7 +2835,7 @@ impl Inner {
     }
 
     async fn settle_claims_for(&self, bound: Duration) {
-        let end = Instant::now() + bound;
+        let end = Instant::now() + within_decision(bound);
         while self.claiming.load(Ordering::SeqCst) > 0 && Instant::now() < end {
             let _ =
                 tokio::time::timeout(Duration::from_millis(50), self.claim_done.notified()).await;
@@ -3679,10 +3740,16 @@ impl Inner {
     }
 
     /// Issue 1515: the user notice for a message this session gave up because its claims kept failing (`turn.progress`, kind `notify`, reason
-    /// [`MESSAGE_NOT_DELIVERED`], state `pending`). When the run ends without another session, [`Inner::notice_sealed`] follows.
-    fn notice_given_up(&self, message_id: &str) {
+    /// [`MESSAGE_NOT_DELIVERED`], state `pending`). When the run ends without another session, [`Inner::notice_sealed`] follows. `elsewhere` of the
+    /// failures were claims of another message, and the words say so (issue 1519); the client cuts them at 160 characters.
+    fn notice_given_up(&self, message_id: &str, elsewhere: u32) {
+        let whose = match CLAIM_TRIES.saturating_sub(elsewhere) {
+            _ if elsewhere == 0 => String::new(),
+            0 => ", each time for another message".to_string(),
+            own => format!(", {own} of them for this message"),
+        };
         let detail = format!(
-            "not delivered in this session: the message store failed {CLAIM_TRIES} times in a row; it waits for the run's next session, if one follows"
+            "not delivered in this session: the message store failed {CLAIM_TRIES} times in a row{whose}; it waits for the run's next session, if one follows"
         );
         self.log(&format!("message {message_id}: {detail}"));
         if let Some(rec) = self.wiring.get().and_then(|w| w.events.as_ref()) {
@@ -3972,6 +4039,7 @@ impl DirectHook for MessagesHook {
                     dropped.extend(held);
                     dropped.append(&mut st.given_up);
                     st.claims_failed.clear();
+                    st.claims_failed_elsewhere.clear();
                     // A demoted interrupt message keeps its claim into the new session and goes out first there.
                     let demoted = st.demoted.clone();
                     for m in st.ready.iter_mut().filter(|m| demoted.contains(&m.id)) {
@@ -4242,7 +4310,7 @@ impl DirectHook for MessagesHook {
     }
 
     fn on_turn_end<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
-        Box::pin(async move {
+        Box::pin(self.inner.deciding(async move {
             let i = &self.inner;
             i.decide();
             // Issue 1360: the turn of the review round (if one ran) has ended; a `now` message may interrupt again.
@@ -4297,14 +4365,14 @@ impl DirectHook for MessagesHook {
                 Some(until) => TurnVote::WaitIdle { until },
                 None => TurnVote::Done,
             }
-        })
+        }))
     }
 
     fn on_seal<'a>(&'a self, end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
         // Issue 1360: whether the review round follows this seal, read once. Issue 1354: or the driver's check hold.
         let before_round = std::mem::take(&mut self.inner.lock().before_round);
         let before_hold = std::mem::take(&mut self.inner.lock().before_hold);
-        Box::pin(async move {
+        Box::pin(self.inner.deciding(async move {
             let i = &self.inner;
             i.decide();
             if !i.usable() || i.cancelled() {
@@ -4442,7 +4510,7 @@ impl DirectHook for MessagesHook {
                 }
             }
             TurnVote::Done
-        })
+        }))
     }
 
     fn interrupted_to_send(&self) -> bool {
@@ -4491,7 +4559,7 @@ impl DirectHook for MessagesHook {
     /// or waits, after the user's cancel, or when the allowance or the time left says no: then the message waits for the turn end and the
     /// seal as before. With an empty queue nothing is asked of the control plane.
     fn on_resume<'a>(&'a self, ask: &'a ResumeAsk<'a>) -> BoxFuture<'a, Option<String>> {
-        Box::pin(async move {
+        Box::pin(self.inner.deciding(async move {
             let i = &self.inner;
             i.decide();
             if !i.usable() || i.cancelled() {
@@ -4533,7 +4601,7 @@ impl DirectHook for MessagesHook {
                 }
                 _ => None,
             }
-        })
+        }))
     }
 
     /// Issue 1507: in a later session of the run the first prompt carries what waits ([`Inner::claim_waiting`], [`Inner::carry_waiting`]),
@@ -4550,7 +4618,7 @@ impl DirectHook for MessagesHook {
     /// is under way, or when the allowance or the time left says no; with nothing pending the prompt is unchanged. A
     /// message the interrupt flow left in `ready` goes first, as at a turn end.
     fn on_first_prompt<'a>(&'a self, ask: &'a FirstPromptAsk<'a>) -> BoxFuture<'a, Option<String>> {
-        Box::pin(async move {
+        Box::pin(self.inner.deciding(async move {
             let i = &self.inner;
             let run_starts = i.first_turn.load(Ordering::SeqCst);
             i.decide();
@@ -4647,7 +4715,7 @@ impl DirectHook for MessagesHook {
                 }
                 _ => None,
             }
-        })
+        }))
     }
 
     /// Issue 1233: the messages the run's end rejected before they went out ([`Inner::name_sealed`]) join the summary's observations
@@ -4916,6 +4984,15 @@ mod staging_order {
 
     /// The vote of the module at the seal of a run whose engine reported done, with an hour left.
     async fn sealed(hook: &Arc<MessagesHook>) -> TurnVote {
+        asked_for_a_vote(hook, true).await
+    }
+
+    /// The same at the end of a turn.
+    async fn turn_ended(hook: &Arc<MessagesHook>) -> TurnVote {
+        asked_for_a_vote(hook, false).await
+    }
+
+    async fn asked_for_a_vote(hook: &Arc<MessagesHook>, seal: bool) -> TurnVote {
         use crate::direct::classify::{PromptDone, RawEnd, classify};
         let raw = RawEnd {
             watched: Watched::Done(Ok(PromptDone {
@@ -4939,7 +5016,11 @@ mod staging_order {
             time_left: Duration::from_secs(3600),
             tool_calls: 0,
         };
-        hook.on_seal(&end).await
+        if seal {
+            hook.on_seal(&end).await
+        } else {
+            hook.on_turn_end(&end).await
+        }
     }
 
     /// Issue 1515: the claim of another message (sent as `now`) fails at the look at a message that waits for its branch, and so does the seal: the
@@ -5193,6 +5274,154 @@ mod staging_order {
         }
         assert_eq!(looks, CLAIM_TRIES);
         assert_eq!(i.lock().given_up.len(), 1);
+    }
+
+    /// What the person is told of the message `id`.
+    fn told(rec: &EventRecorder, id: &str) -> Vec<String> {
+        rec.drain()
+            .iter()
+            .filter_map(|e| match &e.payload {
+                harness_protocol::envelope::Payload::Inline { value } => Some(value.clone()),
+                harness_protocol::envelope::Payload::ClaimCheck { .. } => None,
+            })
+            .filter(|v| v["reason"] == MESSAGE_NOT_DELIVERED && v["messageId"] == id)
+            .map(|v| v["detail"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// [`in_session`] with the run's events.
+    async fn in_session_with_events(
+        store: &Arc<store::MemoryStore>,
+        settings: Settings,
+    ) -> (Arc<MessagesHook>, Arc<EventRecorder>) {
+        let hook = MessagesHook::new(store.clone(), settings);
+        let log = crate::logging::MemoryLog::new();
+        let rec = EventRecorder::new("01K5ZQ4T8M3N6P7R9S0V1W2X3Y", "direct");
+        hook.bind(
+            Wiring::new(DriverCtl::new(), watch::channel(false).1, log).with_events(rec.clone()),
+        );
+        hook.inner.lock().epoch = Some("s1".into());
+        (hook, rec)
+    }
+
+    /// Issue 1519: the message m1 waits for its branch while the claims of m2, sent as `now`, fail: the store was never asked for m1, and the notice
+    /// says so. The one of a message whose own claims failed says what it always said.
+    #[tokio::test]
+    async fn i1519_a_message_given_up_over_another_ones_claims_says_so() {
+        for own in [0, 3, CLAIM_TRIES] {
+            let store = store::MemoryStore::new();
+            let mut settings = Settings::for_tests();
+            settings.retries = 1;
+            settings.min_left = Duration::ZERO;
+            let (hook, rec) = in_session_with_events(&store, settings).await;
+            let i = &hook.inner;
+            store.accept(message("m1", 1)).unwrap();
+            i.keep_for_stage(&message("m1", 1));
+            i.lock().fetching.insert("m1".into(), not_there());
+            let now = Message {
+                mode: Mode::Now,
+                ..message("m2", 2)
+            };
+            store.accept(now.clone()).unwrap();
+            store.fail(Op::Claim, 100_000);
+            let until = Instant::now() + Duration::from_secs(3600);
+            for look in 0..CLAIM_TRIES {
+                if look == own {
+                    i.lock().queue.requeue(now.notice());
+                }
+                assert!(i.staging_hold().is_some(), "TRIGGER ABSENT");
+                i.lock().stage_look_at = Instant::now();
+                assert!(i.next_message(until, false).await.is_none());
+            }
+            assert!(i.staging_hold().is_none(), "the run is held open");
+            let words = told(&rec, "m1");
+            assert_eq!(words.len(), 1, "{words:?}");
+            let says = match own {
+                0 => "failed 20 times in a row, each time for another message; it waits",
+                3 => "failed 20 times in a row, 3 of them for this message; it waits",
+                _ => "failed 20 times in a row; it waits",
+            };
+            assert!(words[0].contains(says), "{own}: {words:?}");
+            // The client cuts a notice at 160 characters.
+            assert!(words[0].chars().count() <= 160, "{words:?}");
+        }
+    }
+
+    /// Issue 1519: a claim of the other message that the store answers ends the row of its failures, for the message that waits too.
+    #[tokio::test]
+    async fn i1519_an_answered_claim_of_another_message_starts_the_count_again() {
+        let store = store::MemoryStore::new();
+        let hook = in_session(&store).await;
+        let i = &hook.inner;
+        store.accept(message("m1", 1)).unwrap();
+        i.keep_for_stage(&message("m1", 1));
+        i.lock().fetching.insert("m1".into(), not_there());
+        let until = Instant::now() + Duration::from_secs(3600);
+        for n in 2..CLAIM_TRIES + 4 {
+            let other = Message {
+                mode: Mode::Now,
+                ..message(&format!("m{n}"), u64::from(n))
+            };
+            store.accept(other.clone()).unwrap();
+            i.lock().queue.requeue(other.notice());
+            store.fail(Op::Claim, 1);
+            i.lock().stage_look_at = Instant::now();
+            assert!(i.next_message(until, false).await.is_none());
+            i.lock().queue.take(&other.id);
+            i.claim(&other.notice(), "s1").await.unwrap();
+        }
+        assert!(
+            i.lock().given_up.is_empty(),
+            "the store did not fail 20 times in a row"
+        );
+        assert!(i.staging_hold().is_some());
+    }
+
+    /// How long a decision takes over a store that answers no call, at the real bounds and by the clock of the test: a seal, or the end of a turn,
+    /// with an outcome that is still owed or with none.
+    async fn decision_over_a_dead_store(owed: bool, seal: bool) -> Duration {
+        let store = store::MemoryStore::new();
+        let settings = Settings {
+            min_left: Duration::ZERO,
+            ..Settings::default()
+        };
+        let (hook, _rec) = in_session_with_events(&store, settings).await;
+        let i = &hook.inner;
+        for op in [Op::ReportEpoch, Op::Claim, Op::Release, Op::Seal] {
+            store.delay(op, Duration::from_secs(3600));
+        }
+        for n in 1..=4 {
+            let id = format!("m{n}");
+            late_and_here(i, &id, n);
+            i.lock().claims_failed.insert(id, CLAIM_TRIES - 1);
+        }
+        i.lock().claim_unsure = true;
+        if owed {
+            i.lock().owed.push(Owed::Release("m9".into()));
+        }
+        let started = Instant::now();
+        let vote = if seal {
+            sealed(&hook).await
+        } else {
+            turn_ended(&hook).await
+        };
+        let took = started.elapsed();
+        assert_eq!(vote, TurnVote::Done);
+        assert!(!i.lock().given_up.is_empty(), "TRIGGER ABSENT");
+        took
+    }
+
+    /// Issue 1519: the decision that gives a message up ends before the driver switches the module off (120 s), also when no call to the store is
+    /// answered. The clock is paused: it moves only when every task waits for it, so a slow host changes nothing.
+    #[tokio::test(start_paused = true)]
+    async fn i1519_a_decision_over_a_store_that_never_answers_ends_before_the_drivers_limit() {
+        let limit = crate::direct::hooks::Limits::default().decision;
+        for (owed, seal) in [(false, true), (true, true), (true, false)] {
+            let took = decision_over_a_dead_store(owed, seal).await;
+            assert!(took < limit, "{owed} {seal}: {took:?} of {limit:?}");
+            // TRIGGER: the calls were waited for.
+            assert!(took > Settings::default().store_timeout, "{took:?}");
+        }
     }
 
     /// Issue 1515: a late message whose claim fails holds nobody up, and the message behind one that is given up goes out in the same decision.
