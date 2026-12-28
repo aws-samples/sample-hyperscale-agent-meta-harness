@@ -46,7 +46,6 @@ fn the_row() -> &'static Row {
 #[test]
 fn b841_copy_the_row_rides_in_the_snapshot_member() {
     // Added one key each after the two of the copy interval, and the keys after them up to issues 1264 and 757.
-    assert_eq!(Key::ALL.len(), 86);
     assert_eq!(
         Key::ALL[Key::ALL.len() - 39],
         key(),
@@ -65,7 +64,6 @@ fn b841_copy_the_row_rides_in_the_snapshot_member() {
         "the file only: no flag and no variable"
     );
     assert!(KEYS.contains(&(NAME, NAME)));
-    assert_eq!(KEYS.len(), 86);
 }
 
 #[test]

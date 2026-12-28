@@ -213,7 +213,7 @@ async fn i1283_the_limits_name_the_session_quotas_with_the_count_in_use_and_thei
         (SESSIONS_QUOTA_CODE, QuotaRead::Value(5000.0)),
         (
             SESSION_RATE_QUOTA_CODE,
-            QuotaRead::Unread("the read was throttled (TooManyRequestsException)".into()),
+            QuotaRead::Unread("Service Quotas asked to slow down (too many requests at once); wait a minute, then try again".into()),
         ),
     ]);
     *w.sessions.lock().unwrap() = Some(QuotaRead::Value(3.0));
@@ -273,7 +273,7 @@ async fn i1283_the_limits_name_the_session_quotas_with_the_count_in_use_and_thei
         rate.reason
             .as_deref()
             .unwrap_or_default()
-            .contains("TooManyRequestsException"),
+            .contains("Service Quotas asked to slow down"),
         "{rate:?}"
     );
     // The count that cannot be read is unread with its reason; the limit stays.

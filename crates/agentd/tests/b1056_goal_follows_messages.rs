@@ -425,6 +425,91 @@ async fn b1056_opencode_with_the_stage_switch_off_the_goal_prompt_quotes_no_mess
     assert!(goal_events(&w, "message").is_empty());
 }
 
+/// Issue 1528: how many prompts an engine that ends every turn with the same `BLOCKED:` line gets before the rule ends the run, with a
+/// message of the person sent once prompt number `.1` is open.
+async fn prompts_until_blocked(message: Option<(Mode, usize)>) -> usize {
+    // The goal quotes the task with its script, so the harness's question runs it too.
+    let say = r#""say": "\nBLOCKED: need the API key""#;
+    let task = directive(&format!(r#"{{"work_ms": 1500, {say}}}"#));
+    let w = World::start(&task, &[], quick(), &pid_dir()).await;
+    let goal = opencode_goal(&[]);
+    link(&goal, &w);
+    let run = w.run_after(vec![goal as Arc<dyn DirectHook>]);
+    w.pump();
+    if let Some((mode, at)) = message {
+        w.until("the prompt", 20, |w| w.count("prompt-open") == at)
+            .await;
+        w.send("m1", &format!("Use the test key. @fake{{{say}}}"), mode)
+            .await;
+    }
+    let _ = run.await.unwrap();
+    w.cleanup();
+    let brakes = goal_events(&w, "brake");
+    assert_eq!(brakes.len(), 1, "{brakes:?}\n{}", w.log());
+    assert_eq!(brakes[0]["rule"], "blocked-twice", "{brakes:?}");
+    assert_eq!(goal_events(&w, "message").len(), message.iter().count());
+    w.count("prompt-open")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1528_the_harnesss_own_prompt_leaves_the_blocked_count() {
+    // The task and the harness's question.
+    assert_eq!(prompts_until_blocked(None).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1528_a_next_message_gives_a_blocked_engine_a_round() {
+    // The task, the message in place of the harness's question, and the question after its answer.
+    let n = prompts_until_blocked(Some((Mode::Next, 1))).await;
+    assert_eq!(n, 3, "the run ended on the answer to the message");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1528_a_now_message_gives_a_blocked_engine_a_round() {
+    // The task, the question the message interrupts, the message, and the question after its answer.
+    let n = prompts_until_blocked(Some((Mode::Now, 2))).await;
+    assert_eq!(n, 4, "the run ended on the answer to the message");
+}
+
+/// Issue 1528: the message comes in Cline's own rounds, after one of them ended with the `BLOCKED:` line. The round under way ends with
+/// the same line, the message's own round does the work and the next one completes the goal.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1528_cline_acts_on_a_message_that_comes_between_two_equal_blocked_lines() {
+    let blocked =
+        serde_json::json!({"text": "BLOCKED: need the API key", "delay_ms": 1500, "iterations": 3});
+    let script = serde_json::json!({
+        "transcripts": "writes_files",
+        "rounds": [blocked, blocked, {"text": "Goal marked complete.", "complete": "all done", "iterations": 2}],
+        "queued": {"text": "Used the test key.", "edit": {"path": "key.txt", "text": "test\n"}},
+    });
+    for mode in [Mode::Next, Mode::Now] {
+        let dir = common::scratch("i1528-between");
+        std::fs::write(dir.join("goal.json"), script.to_string()).unwrap();
+        let scenario = Box::leak(dir.display().to_string().into_boxed_str());
+        let w = World::start_scenario(scenario, quick(), &pid_dir()).await;
+        let goal = GoalHook::for_engine("cline", cline_settings()).expect("the plugin folder");
+        link(&goal, &w);
+        let run = w.run_after(vec![goal as Arc<dyn DirectHook>]);
+        w.pump();
+        w.until("the second blocked round", 20, |w| rounds_started(w) == 2)
+            .await;
+        w.send("m1", "Use the test key.", mode).await;
+        let _ = run.await.unwrap();
+        w.cleanup();
+        assert!(
+            w.log().contains("prompt queued during a round"),
+            "TRIGGER PRESENT: {mode:?}: the message came while Cline worked by itself\n{}",
+            w.log()
+        );
+        assert_eq!(
+            w.d.summary().label,
+            "Cline reported done",
+            "{mode:?}: the run ended before Cline could act on the message: {:?}",
+            goal_events(&w, "brake")
+        );
+    }
+}
+
 /// Cline's loop: the first run holds its command, the user's `/now` message cancels it and goes out as the next prompt.
 async fn cline_now_run(text: &str) -> World {
     cline_now_run_with(text, None).await

@@ -52,7 +52,6 @@ fn says_to_unset_one(e: &str) {
 
 #[test]
 fn b823_seconds_the_row_follows_the_minutes_key_and_rides_in_the_snapshot_member() {
-    assert_eq!(Key::ALL.len(), 86);
     // Added `run.delivery_note` after it `run.recover_after_stop` after that `ui.update_notice` after that and
     // `run.remove_earlier_records` last.
     assert_eq!(
@@ -73,7 +72,6 @@ fn b823_seconds_the_row_follows_the_minutes_key_and_rides_in_the_snapshot_member
         "the file only: no flag and no variable"
     );
     assert!(KEYS.contains(&(SECONDS, SECONDS)));
-    assert_eq!(KEYS.len(), 86);
 }
 
 #[test]

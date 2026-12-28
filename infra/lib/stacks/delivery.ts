@@ -55,7 +55,7 @@ const NEW_REPO_PREFIXES = ["hamh-e2e-new-", "hamh-e2e-ntier-"];
 /**
  * The CodeCommit repository-name patterns that the delivery grants name for a stage whose repository-name rule is `rule` (lib/repo-names.ts: a repository name, `prefix*` or `*`).
  * The functions accept the names the rule covers, and IAM must let them reach the same repositories, so each entry is a pattern of its own: an exact name stays exact, a prefix stays a
- * prefix and `*` covers the account and Region. Two more groups follow the Rust matcher (crates/delivery/src/repo_names.rs, checks.rs): the repositories of the earlier prefix, when the rule
+ * prefix and `*` covers the account and Region. Two more groups follow the Rust matcher (crates/ham-core/src/repo_names.rs, checks.rs): the repositories of the earlier prefix, when the rule
  * lists the default entry (COMPAT-CAH-DATA), and the repositories `--new-repo` makes, which are covered whatever the rule says. Neither is added when an entry of the rule already covers it,
  * so the default rule gives the two patterns it always gave.
  */

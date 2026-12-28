@@ -263,6 +263,19 @@ fn i1349_membership_comes_from_the_stored_prompt_alone() {
         "Lane alpha of review group {} (spec {})",
         g.digest, spec.digest
     );
+    // Both digests of the line are 64 lower-case hex digits.
+    let at = |l: &str| rg::group_line_of(&review::prompt(R, B, P, l));
+    assert!(at(&line).is_some());
+    for digest in [&g.digest, &spec.digest] {
+        assert!(
+            at(&line.replace(digest.as_str(), &digest[1..])).is_none(),
+            "{line}"
+        );
+        assert!(
+            at(&line.replace(digest.as_str(), &"A".repeat(64))).is_none(),
+            "{line}"
+        );
+    }
     let later = review::prompt(R, B, P, &format!("Some words first.\n{line}"));
     assert!(!rg::is_member(&later, Some(R), &want));
     let no_header = format!("Review this.\n\n{line}\nIs it right?");
@@ -272,6 +285,8 @@ fn i1349_membership_comes_from_the_stored_prompt_alone() {
     assert!(!rg::is_member(&other_run, Some(R), &want));
     // A skeptic is a member of its lane's slot when it continues the lane run its header names.
     let sk = g.skeptic_prompt("alpha", L, P, HL, None);
+    let short = sk.replace(&g.digest, &g.digest[1..]);
+    assert!(rg::group_line_of(&sk).is_some() && rg::group_line_of(&short).is_none());
     let want_sk = rg::Want {
         from: L,
         group: &g.digest,

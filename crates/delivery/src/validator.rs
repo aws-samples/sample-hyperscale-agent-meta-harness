@@ -320,35 +320,6 @@ fn violation(rule: Rule, path: Option<&str>, detail: String) -> Violation {
     }
 }
 
-/// The per-path rules (3 and the file half of 4) over a diff and the head tree.
-pub fn evaluate(
-    changes: &[Change],
-    tree: &BTreeMap<String, TreeEntry>,
-    globs: &[String],
-    limits: &Limits,
-) -> Vec<Violation> {
-    evaluate_in(EngineConfigMode::All, changes, tree, globs, limits)
-}
-
-/// [`evaluate`] with the request's `engineConfig` mode: the rules of a pull request target.
-pub fn evaluate_in(
-    mode: EngineConfigMode,
-    changes: &[Change],
-    tree: &BTreeMap<String, TreeEntry>,
-    globs: &[String],
-    limits: &Limits,
-) -> Vec<Violation> {
-    evaluate_for(
-        DeliveryTarget::PullRequest,
-        mode,
-        changes,
-        tree,
-        globs,
-        limits,
-    )
-    .violations
-}
-
 /// What the per-path rules found: what fails the delivery, and what was let through and is reported.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Evaluated {
@@ -356,25 +327,14 @@ pub struct Evaluated {
     pub findings: Vec<Violation>,
 }
 
-/// The per-path rules for a delivery to `target`. A pull request refuses a change to a workflow file and to the root build
-/// specification; a zip takes it like any other path (the globs still decide) and, when the head holds the file, reports it. The
-/// engine's configuration is refused for both. A pull request that takes workflow files is [`evaluate_with`] (issue 1319).
-pub fn evaluate_for(
-    target: DeliveryTarget,
-    mode: EngineConfigMode,
-    changes: &[Change],
-    tree: &BTreeMap<String, TreeEntry>,
-    globs: &[String],
-    limits: &Limits,
-) -> Evaluated {
-    evaluate_with(target, false, mode, changes, tree, globs, limits)
-}
-
 /// The setting that lets a delivery to a repository take files under `.github/workflows/` (issue 1319): the one text of the protocol, which
 /// the refusal of a workflow file says before its last words, so the blocked reason that quotes the refusal names it.
 pub use harness_protocol::direct::WORKFLOW_SETTING_WORDS;
 
-/// [`evaluate_for`] with the request's `workflowFiles` (issue 1319): `true` lets a delivery to a repository take a change under
+/// The per-path rules (3 and the file half of 4) over a diff and the head tree, for a delivery to `target`. A pull request refuses a
+/// change to a workflow file and to the root build specification; a zip takes it like any other path (the globs still decide) and, when the
+/// head holds the file, reports it. The engine's configuration is refused for both, by `mode` (the request's `engineConfig`).
+/// `workflow_files` is the request's `workflowFiles` (issue 1319): `true` lets a delivery to a repository take a change under
 /// `.github/workflows/` as a zip takes it (the globs decide, and a file the head holds is reported). The root build specification stays
 /// refused for a repository, and the engine's configuration for both.
 #[allow(clippy::too_many_arguments)] // the request's two delivery facts and the judged range are named by the caller; a struct would only rename them
@@ -708,6 +668,7 @@ struct GitleaksFinding {
     matched: Option<String>,
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl SecretScanner for Gitleaks {
     async fn scan(&self, repo: &Path, range: &str) -> Result<Vec<Finding>, DeliveryError> {
         let log_opts = format!("--log-opts={range}");

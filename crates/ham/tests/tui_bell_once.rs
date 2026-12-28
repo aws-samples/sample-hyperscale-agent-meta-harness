@@ -392,3 +392,15 @@ fn a_request_id_that_rang_for_one_run_does_not_silence_another_run() {
         "OTHER's question has not rung: {on_open:?}"
     );
 }
+
+/// A finished run whose row still carries a question rings nothing; the same question rings once when the run goes on.
+#[test]
+fn a_finished_run_that_still_carries_a_question_rings_nothing() {
+    let mut app = listing();
+    let mut ended = list_row(RUN, Some(REQ));
+    ended.status = serde_json::from_value(json!("complete")).unwrap();
+    let effects = app.update(Msg::Runs(Ok(vec![ended])));
+    assert_eq!((rings(&effects), notifications(&effects)), (0, 0));
+    let effects = app.update(Msg::Runs(Ok(vec![list_row(RUN, Some(REQ))])));
+    assert_eq!(rings(&effects), 1, "{effects:?}");
+}

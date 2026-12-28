@@ -89,7 +89,7 @@ The numbers 1 to 8 in the picture match the steps below.
 4. AWS Step Functions runs the hamh-direct-run state machine: its run-session Lambda function mints short-lived AWS credentials and starts the session, the worker-api function takes the session's events and "done" signal over a private API, and hamh-direct-run-ended cleans up runs that end early.
 5. Amazon Bedrock AgentCore Runtime starts one microVM (a small isolated virtual machine) per run in a private subnet of the VPC; inside it agentd drives the engine of the run, Cline, OpenCode or Codex as a preview, which calls Amazon Bedrock models.
 6. The engine installs packages through a local package proxy on 127.0.0.1:3128 that reads AWS CodeArtifact and keeps its token away from the engine, and AWS Network Firewall on the outbound path allows a short list of hosts and drops and logs the rest (AWS services in the Region are reached through VPC endpoints).
-7. When the engine stops, AWS Step Functions has Lambda functions check the work for secrets, protected paths and size, open an AWS CodeCommit pull request to main (when you targeted a repository) and build the zip in Amazon S3, and ham pull, ham clone and ham watch bring the zip, a local git clone and the run events back to your machine.
+7. When the engine stops, AWS Step Functions has Lambda functions check the work for secrets, protected paths and size, open an AWS CodeCommit pull request to the branch the run started from (when you targeted a repository) and build the zip in Amazon S3, and ham pull, ham clone and ham watch bring the zip, a local git clone and the run events back to your machine.
 8. AWS IAM roles and AWS STS short-lived credentials serve every step with no long-lived key inside the microVM, Amazon ECR holds the worker and delivery container images, and Amazon CloudWatch collects Lambda, firewall and Bedrock logs.
 
 Full service names (the picture uses the short forms): Amazon S3 = Amazon Simple Storage Service; AWS IAM = AWS Identity and Access Management; AWS STS = AWS Security Token Service; Amazon ECR = Amazon Elastic Container Registry; VPC = Amazon Virtual Private Cloud; ACP = Agent Client Protocol (agentd talks to the engine over it); TUI = text user interface.
@@ -190,7 +190,7 @@ Everything below runs in the stage's AWS account and Region unless the line says
 | Fixed outcome labels | Every run ends with one fixed label: "Cline reported done", "Cline stopped: <reason>" or "Cline did not start". |
 | Correction path | After automatic recovery fails, "Cline needs you" asks you. Use p, s, m, f twice; `ham say`, `ham new-session`, `ham try-model`, `ham finish`. |
 | Snapshots | While Cline works, the service saves a copy of the work (a snapshot) when files changed: every 15 seconds by default. A copy after a tool call comes no sooner than 15 seconds after the last one. A session's first copy can come at the end of its first tool call; after it, under the default timer, the copies keep the 15-second timer, and a tool call brings the next copy forward only when you lengthened the timer. A commit that changes no file is saved by the next look too. When Cline stops, it saves the end state. However a run ends, `ham pull <runId> --snapshot` downloads the latest copy. After a lost session, the service starts a new session from the files it read back from that session's storage, or from the last saved copy when its checks leave a doubt; `ham pull <runId> --read-back <n>` downloads files it read back and did not use. |
-| Package proxy | A package proxy serves Python, npm and Maven packages through CodeArtifact, and Go modules from the stage's own Go module store. CodeArtifact is the AWS package service. Cline never holds the CodeArtifact token. |
+| Package proxy | A package proxy serves Python, npm, Cargo and Maven packages through CodeArtifact, and Go modules from the stage's own Go module store. CodeArtifact is the AWS package service. Cline never holds the CodeArtifact token. |
 | Limited network and isolation | AWS Network Firewall allows listed hosts. It drops and logs other outbound traffic. Home-Region AWS services use VPC endpoints; S3 uses a gateway endpoint. The microVM, a small isolated virtual machine, holds no long-lived keys or GitHub token. Cline is hash-pinned with telemetry off. |
 | Provider failover | When providers fail, the harness resumes the same Cline session. Then it rotates routes and models. It waits and probes when every route is down. |
 | How many runs at once | Each run gets its own microVM, a small isolated virtual machine, in Amazon Bedrock AgentCore. The product states no maximum number of runs at once; your account's AgentCore and Bedrock quotas apply. See [Limits](#limits). |
@@ -722,7 +722,7 @@ It wins over `download_dir`, followed by the current directory.
 | `report_tests` | `ham config set report_tests off` (or `on`); `ham config unset report_tests` | On | Turns the clean-checkout test report on or off. The report reruns the repository's own test commands in a fresh copy of the delivered code. It never changes a run's outcome label. |
 | `run.report_command_minutes` | `ham config set run.report_command_minutes 10`; `ham config unset run.report_command_minutes` | The stage decides (5 minutes) | The most minutes one command of the clean-checkout test report may run before it is stopped, 0 to 465. The sentence of a stopped command says which one and how long it had. 0 uses the stage's own limit. A longer limit lengthens the whole report by the same time. |
 | `run.goal` | `ham config set run.goal on` (or `off`); `--goal on` or `--goal off` for one run | The stage decides (on) | Keeps a run going until it reports done. Off asks for no loop. The flag wins over the file. The file wins over the default. |
-| `run.rules` | `ham config set run.rules on` (or `off`); `--no-rules` or `--rules <dir>` for one run | On | Sets whether a run sends your rules. Off works like `--no-rules`. Off also sends no skills. The flag wins over the file. The file wins over the default. |
+| `run.rules` | `ham config set run.rules on` (or `off`); `--no-rules` or `--rules <dir>` for one run | On | Sets whether a run sends your rules. Off works like `--no-rules`. Off also sends no skills, unless `--skills <dir>` names a folder. The flag wins over the file. The file wins over the default. |
 | `run.skills` | `ham config set run.skills on` (or `off`); `--no-skills` or `--skills <dir>` for one run | On | Sets whether a run sends your skills. Off works like `--no-skills`. The flag wins over the file. The file wins over the default. |
 | `research.enabled` | `ham config set research.enabled on` (or `off`); `--research` or `--no-research` for one run | The stage decides | Sets whether a run may search the web. The stage decides while the key is unset. The flag wins over the file. The file wins over the default. |
 | `ui.notify` | `ham config set ui.notify on` (or `off`); environment variable `HAMH_NOTIFY` | Off | Sends a terminal notification when a run waits for you. The window must be behind. `HAMH_NOTIFY` wins when it is set. The change applies at once. |
@@ -1207,7 +1207,7 @@ A session that sends no heartbeat for 600 seconds is lost: the service starts a 
 
 - STS, AWS short-lived credential service, supplies per-session credentials created outside the microVM. A microVM is a small isolated virtual machine.
 - No long-lived key or GitHub token enters the microVM.
-- A package proxy supplies Python, npm, and Maven packages through CodeArtifact, AWS package service. Go modules come from the stage's own Go module store.
+- A package proxy supplies Python, npm, Cargo, and Maven packages through CodeArtifact, AWS package service. Go modules come from the stage's own Go module store.
 - Cline never holds the CodeArtifact token.
 - See [Safety and secrets](#security) for the boundaries.
 
@@ -1358,7 +1358,7 @@ A second route is the model's other inference profile (the `us.` or the `global.
 
 A run uses Claude Opus 5.5 when you set nothing, or Claude Opus 5.6 when it agrees to AWS data review. GLM 5.3 defaults to high reasoning effort, like the four Claude models. GPT-6.1 Sol, GPT-6 Astra, GPT-6.2 Sol and GPT-6.2 Astra default to xhigh reasoning effort. `ham`, the terminal client, prints a note under the `ham models` table for GLM 5.3 and for GPT-6.1 Sol and GPT-6 Astra. The four GPT models show a context window of 920,000 tokens: Amazon Bedrock accepts an input of about 921,500 tokens for them, and Cline shortens a long conversation before that limit. Claude Opus 5.6 shows 990,000 tokens, below the 999,855 that Amazon Bedrock accepted on both of its routes, and runs only with AWS data review agreed.
 
-Run names, the labels of 5 to 7 words in the Runs list, and run tags come from a separate small model, Claude Haiku 5.5, which is not one of the nine and which you cannot choose; Cline keeps the model you chose.
+Run names, the labels of 5 to 7 words in the Runs list, and run tags come from a separate small model, Claude Haiku 5.5, which is not one of the nine models and which you cannot choose; Cline keeps the model you chose.
 
 The model list is `engine/catalog/models.json`. The list is compiled into `ham`. It is also compiled into the control API, the AWS Lambda function accepting your requests.
 
@@ -1782,7 +1782,7 @@ Otherwise, wrappers try `python3.12`, `python3.11`, and `python3`.
 For the deploy, Docker runs only the pinned Node container.
 `scripts/node.sh` runs Node, `pnpm`, and the CDK command line there.
 `tools.lock` pins the `node:22` image by digest.
-The first run installs `pnpm` 12.29.0 and `aws-cdk` 2.1143.0.
+The first run installs `pnpm` and `aws-cdk` 2.1143.0.
 It installs them into the tools directory.
 It checks their registry integrity values against `tools.lock`.
 This needs outbound access to the npm registry.

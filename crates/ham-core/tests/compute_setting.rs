@@ -9,14 +9,21 @@
 
 use ham_core::command::{Command, DirectArgs, parse};
 use ham_core::config::{
-    Config, KEYS, compute_mode, get_key, parse_config, read_config, render_config, set_key,
-    unset_key,
+    Config, KEYS, get_key, parse_config, read_config, render_config, set_key, unset_key,
 };
 use ham_core::config_write::plan_set;
 use ham_core::request::{DirectInputs, Origin, resolve_run_settings};
-use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order};
 use harness_protocol::direct::{COMPUTE_WORDS, ComputeMode, ComputeOptions};
 use serde_json::Value;
+
+/// The setting of the file, else the default.
+fn compute_mode(cfg: &Config) -> ComputeMode {
+    cfg.run
+        .as_ref()
+        .and_then(|r| r.compute)
+        .unwrap_or(ComputeMode::Auto)
+}
 
 const PROMPT: &str = "Add a percent_change(a, b) function";
 
@@ -46,9 +53,6 @@ fn request_json(cfg: &Config, extra: &[&str]) -> Value {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_review_round_row() {
-    assert_eq!(Key::ALL.len(), 86);
-    assert_eq!(ROWS.len(), 86);
-    assert_eq!(KEYS.len(), 86);
     assert_eq!(Key::ALL[23], Key::RunReviewRound);
     assert_eq!(Key::ALL[24], Key::RunCompute);
     let row = Key::RunCompute.row();

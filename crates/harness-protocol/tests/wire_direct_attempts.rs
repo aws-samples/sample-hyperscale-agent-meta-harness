@@ -4,7 +4,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::direct::{
     DirectAttempt, DirectAttemptKind, DirectAttemptResult, DirectSummary, DirectSummaryError,
     MAX_DIRECT_ATTEMPTS, MAX_DIRECT_DETAIL_CHARS,
@@ -69,11 +68,6 @@ fn attempt(n: u32) -> DirectAttempt {
         backoff_s: Some(5),
         model_id: None,
     }
-}
-
-#[test]
-fn the_protocol_is_1_38_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

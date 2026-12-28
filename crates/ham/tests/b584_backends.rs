@@ -772,7 +772,8 @@ async fn b584_a_start_that_fails_is_retried_on_the_same_backend_with_the_same_ke
             base: Duration::from_millis(1),
         })
         .on("work");
-    let req = ham_core::request::direct_run_request(
+    let req = ham_core::request::direct_run_request_in(
+        ham_core::models::builtin(),
         &match ham_core::command::parse(&["do it", "--s3-only", "--direct"])
             .unwrap()
             .command

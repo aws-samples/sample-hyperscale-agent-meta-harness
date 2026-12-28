@@ -10,10 +10,18 @@ use ham_core::command::{
     Command, ConfigCommand, Invocation, PullArtifact, RulesCommand, SUBCOMMANDS, parse,
 };
 use ham_core::registry::{
-    self, Availability, EffectClass, Effects, Entry, Kind, RunArg, TextArg, class_of, closest,
-    closest_in, edit_distance, effects_of, entries, find, find_in, help_text, phrase_command,
-    popup, subcommand, subcommand_names,
+    self, Availability, EffectClass, Effects, Entry, Kind, RunArg, TextArg, class_of, closest_in,
+    edit_distance, effects_of, entries, find, find_in, help_text, phrase_command, popup_with,
+    subcommand, subcommand_names,
 };
+
+fn popup(prefix: &str) -> Vec<&'static Entry> {
+    popup_with(prefix, &|_| true)
+}
+
+fn closest(word: &str, limit: usize) -> Vec<&'static str> {
+    closest_in(ham_core::registry::ENTRIES, word, limit)
+}
 
 /// A canonical ULID, the shape of every run id `ham runs` prints.
 const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -427,7 +435,6 @@ fn effects_of_covers_every_form() {
 #[test]
 fn effect_sets_give_the_class_a_person_sees() {
     use EffectClass::*;
-    assert!(ReadOnly.rank() < LocalWrite.rank() && LocalWrite.rank() < ChangesRun.rank());
     assert!(ChangesRun.needs_confirm());
     for c in [ReadOnly, LocalWrite] {
         assert!(!c.needs_confirm(), "{c:?}");
@@ -449,17 +456,8 @@ fn effect_sets_give_the_class_a_person_sees() {
         assert_eq!(fx.class(), ChangesRun, "{fx:?}");
         assert_eq!(fx.union(Effects::LOCAL_WRITE).class(), ChangesRun, "{fx:?}");
         assert!(fx.contains(fx) && !fx.contains(Effects::LOCAL_WRITE));
-        assert_eq!(fx.names().len(), 1);
     }
     assert!(Effects::NONE.is_empty() && !Effects::LOCAL_WRITE.is_empty());
-    assert!(Effects::NONE.names().is_empty());
-    assert_eq!(
-        Effects::REMOTE_MUTATION
-            .union(Effects::DATA_LEAVES)
-            .names()
-            .len(),
-        2
-    );
 }
 
 #[test]

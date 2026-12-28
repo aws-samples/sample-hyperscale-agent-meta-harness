@@ -17,7 +17,7 @@ use delivery::credential::GitCredential;
 use delivery::error::DeliveryError;
 use delivery::gateway::{Gateway, GatewayRequest, StageTarget};
 use delivery::git::{Git, Remote};
-use delivery::git_tries::{GitTries, codecommit_repository, endpoint_busy, within_operation};
+use delivery::git_tries::{GIT_TRIES, codecommit_repository, endpoint_busy, within_operation};
 use harness_protocol::target::RunTarget;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -150,7 +150,7 @@ fn git_of(s: &StandIn, home: &Path, t: &Arc<Time>) -> Git {
     Git::with(
         &s.bin,
         home,
-        GitTries::STANDARD,
+        GIT_TRIES,
         move || {
             let mut now = c.now.lock().unwrap();
             if let Some(at) = c.script.lock().unwrap().pop() {
@@ -224,10 +224,7 @@ fn remote_of(p: &Place) -> (Remote, GitCredential) {
 fn under_ceilings(pauses: &[Duration]) {
     for (n, p) in pauses.iter().enumerate() {
         let failed = u32::try_from(n + 1).unwrap();
-        assert!(
-            *p <= GitTries::STANDARD.ceiling(failed),
-            "pause {failed}: {p:?}"
-        );
+        assert!(*p <= GIT_TRIES.ceiling(failed), "pause {failed}: {p:?}");
     }
 }
 
@@ -335,7 +332,7 @@ fn i1430_every_other_failure_is_answered_at_once() {
 
 #[test]
 fn i1430_the_standard_pauses_double_from_1_s_to_20_s_inside_600_s_of_the_operation() {
-    let t = GitTries::STANDARD;
+    let t = GIT_TRIES;
     let ceilings: Vec<u64> = (1..=8).map(|n| t.ceiling(n).as_secs()).collect();
     assert_eq!(ceilings, [1, 2, 4, 8, 16, 20, 20, 20]);
     assert_eq!(t.ceiling(60), Duration::from_secs(20));
@@ -605,7 +602,7 @@ async fn i1430_the_lambdas_git_pauses_for_real_and_answers_after_a_busy_answer()
     let p = place();
     let s = StandIn::first(&p.root, 1, BUSY_503);
     let g = Git::new(&s.bin, &p.home);
-    assert!(format!("{g:?}").contains("GitTries"), "{g:?}");
+    assert!(format!("{g:?}").contains("tries: Tries {"), "{g:?}");
     let (remote, _) = remote_of(&p);
     let started = Instant::now();
     one_call(&g, &p, &remote, "fetch").await.unwrap();
@@ -623,7 +620,7 @@ async fn i1430_a_git_that_cannot_start_on_a_later_try_ends_the_tries_with_one_li
     let g = Git::with(
         &s.bin,
         &p.home,
-        GitTries::STANDARD,
+        GIT_TRIES,
         Instant::now,
         move |_d: Duration| -> PauseFuture {
             std::fs::rename(&bin, bin.with_extension("gone")).unwrap();

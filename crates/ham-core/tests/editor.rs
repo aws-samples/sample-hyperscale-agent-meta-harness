@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::editor::{
-    EditError, Editor, MAX_DRAFT_BYTES, Outcome, default_dir, edit, edit_with, edit_with_report,
+    EditError, Editor, MAX_DRAFT_BYTES, Outcome, default_dir, edit_with, edit_with_report,
 };
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
@@ -432,7 +432,7 @@ fn a_file_that_is_not_text_or_is_too_large_is_an_error_and_is_still_deleted() {
 fn an_editor_that_cannot_start_is_an_error_that_names_it_and_leaves_no_file() {
     let dir = scratch("nostart");
     let e = Editor::from_command("/nonexistent-dir-xyz/editor-xyz --flag").unwrap();
-    let err = edit(&e, "hello", &dir).unwrap_err();
+    let err = edit_with(&e, "hello", &dir, |c| c.status()).unwrap_err();
     match &err {
         EditError::Spawn { program, .. } => assert_eq!(program, "/nonexistent-dir-xyz/editor-xyz"),
         other => panic!("{other:?}"),
@@ -494,7 +494,7 @@ fn a_real_editor_script_edits_the_file_and_gets_the_arguments_without_a_shell() 
     );
     let line = format!("/bin/sh '{}' 'a;b' '$HOME' '&&' c", ed.display());
     let e = Editor::from_command(&line).unwrap();
-    let out = edit(&e, "hello", &tmp).unwrap();
+    let out = edit_with(&e, "hello", &tmp, |c| c.status()).unwrap();
     assert_eq!(
         out,
         Outcome::Edited {
@@ -520,7 +520,10 @@ fn a_real_editor_that_exits_with_status_one_cancels() {
     let tmp = scratch("tmp-fail");
     let ed = script(&scripts, "ed.sh", "printf 'changed\\n' >> \"$1\"\nexit 1\n");
     let e = Editor::from_command(&format!("/bin/sh '{}'", ed.display())).unwrap();
-    assert_eq!(edit(&e, "hello", &tmp).unwrap(), Outcome::Cancelled);
+    assert_eq!(
+        edit_with(&e, "hello", &tmp, |c| c.status()).unwrap(),
+        Outcome::Cancelled
+    );
     assert_eq!(entries(&tmp), 0);
 }
 
@@ -534,7 +537,7 @@ fn a_program_with_spaces_in_its_path_starts_when_quoted() {
     let ed = script(&dir, "ed one.sh", "printf 'x\\n' >> \"$1\"\n");
     let e = Editor::from_command(&format!("/bin/sh \"{}\"", ed.display())).unwrap();
     assert_eq!(
-        edit(&e, "a", &tmp).unwrap(),
+        edit_with(&e, "a", &tmp, |c| c.status()).unwrap(),
         Outcome::Edited {
             text: "a\nx".into(),
             tainted: true

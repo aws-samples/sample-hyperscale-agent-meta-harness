@@ -17,7 +17,7 @@ use ham::http::{ControlPlane, Response, TransportError};
 use ham_core::command::{Command, parse};
 use ham_core::engine_file;
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 use harness_protocol::api::v1::StartDirectRunRequest;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -82,7 +82,13 @@ fn request(engine_file_text: Option<&str>) -> StartDirectRunRequest {
         engine_config: engine_file_text.and_then(|t| engine_file::read_text(t, "cline").config),
         ..DirectInputs::default()
     };
-    direct_run_request(&args, inputs, &ModelPrefs::default()).unwrap()
+    direct_run_request_in(
+        ham_core::models::builtin(),
+        &args,
+        inputs,
+        &ModelPrefs::default(),
+    )
+    .unwrap()
 }
 
 const SET: &str =

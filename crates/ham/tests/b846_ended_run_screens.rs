@@ -162,7 +162,8 @@ fn b846_the_offer_of_the_retry_wraps_its_sentences_at_80_and_at_120_columns() {
                 "{way} {w}x{h}: a line of the offer is cut:\n{text}"
             );
             // Every sentence of the offer, in its order: the run by its whole id, the target, the work, the text, the keys.
-            let whole = flat(&ham_core::retry::confirmation_with(
+            let whole = flat(&ham_core::retry::confirmation_for(
+                None,
                 RUN,
                 Some("cc:hamh-e2e-python-calc"),
                 kept,
@@ -226,7 +227,8 @@ fn b846_a_screen_too_short_for_the_offer_keeps_its_keys_in_view_and_scrolls_the_
                 pages.push(flat(&rows.join("\n")));
             }
             // Every sentence of the offer came into view, whole, on one page or another.
-            let whole = ham_core::retry::confirmation_with(
+            let whole = ham_core::retry::confirmation_for(
+                None,
                 RUN,
                 Some("cc:hamh-e2e-python-calc"),
                 kept,

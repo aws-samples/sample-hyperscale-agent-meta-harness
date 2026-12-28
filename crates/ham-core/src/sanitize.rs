@@ -4,8 +4,7 @@
 //! escapes), the 8-bit CSI, OSC and DCS forms with their parameters, every other C1 and C0 control
 //! except `\n` and `\t`, DEL, and the bidirectional overrides and isolates (U+202A-U+202E,
 //! U+2066-U+2069) that reorder what a terminal shows. An unterminated sequence is dropped to the
-//! end of the input. [`StreamSanitizer`] gives the same text for output that arrives in frames,
-//! holding a sequence or a UTF-8 character that a frame boundary splits.
+//! end of the input.
 //!
 //! [`display_text`] and [`display_line`] are the sanitizer of the transcript: the same stripping, but the bidirectional
 //! controls and the zero-width and other invisible format characters are shown as `<U+XXXX>` markers instead of vanishing, a line
@@ -179,15 +178,9 @@ fn is_combining(c: char) -> bool {
     )
 }
 
-/// Sanitizes `chars` into `out`; returns where an unterminated sequence starts, if the input ends
-/// inside one (its characters are not written).
-fn scan(chars: &[char], out: &mut String) -> Option<usize> {
-    scan_mode(chars, out, false)
-}
-
-/// [`scan`] with the transcript's rules when `display` is set: invisible characters become markers and U+2028 and U+2029 become
-/// newlines (joiners are kept for [`finish_display`] to judge).
-fn scan_mode(chars: &[char], out: &mut String, display: bool) -> Option<usize> {
+/// Sanitizes `chars` into `out`; the characters of a sequence the input ends inside are not written. With `display` set the transcript's
+/// rules hold: invisible characters become markers and U+2028 and U+2029 become newlines (joiners are kept for [`finish_display`] to judge).
+fn scan(chars: &[char], out: &mut String, display: bool) {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -229,17 +222,16 @@ fn scan_mode(chars: &[char], out: &mut String, display: bool) -> Option<usize> {
         };
         match next {
             Some(n) => i = n,
-            None => return Some(i),
+            None => return,
         }
     }
-    None
 }
 
 /// Removes escape sequences and control characters; keeps `\n`, `\t` and all printable text.
 pub fn sanitize(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
-    scan(&chars, &mut out);
+    scan(&chars, &mut out, false);
     out
 }
 
@@ -297,7 +289,7 @@ fn finish_display(text: &str) -> String {
 pub fn display_text(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
-    scan_mode(&chars, &mut out, true);
+    scan(&chars, &mut out, true);
     finish_display(&out)
 }
 
@@ -374,89 +366,4 @@ fn wrap_line(line: &str, cols: usize) -> Vec<String> {
         out.push(cur);
     }
     out
-}
-
-/// [`sanitize`] over a byte stream: `push` returns the text that is safe to show so far; a frame
-/// that ends inside an escape sequence or a UTF-8 character keeps that part for the next frame.
-/// Invalid UTF-8 becomes U+FFFD. `finish` ends the stream, dropping an unterminated sequence.
-#[derive(Debug, Default)]
-pub struct StreamSanitizer {
-    /// Bytes of an incomplete UTF-8 character.
-    bytes: Vec<u8>,
-    /// Text from the start of an unterminated sequence.
-    held: String,
-}
-
-impl StreamSanitizer {
-    /// Characters of one unterminated sequence kept between frames; past this only the sequence's
-    /// introducer is kept (its body would be dropped anyway).
-    pub const MAX_HELD: usize = 4096;
-
-    /// The valid UTF-8 of `self.bytes`; an incomplete character at the end stays in `self.bytes`.
-    fn decode(&mut self) -> String {
-        let mut out = String::new();
-        let mut rest: &[u8] = &self.bytes;
-        loop {
-            match std::str::from_utf8(rest) {
-                Ok(s) => {
-                    out.push_str(s);
-                    rest = &[];
-                    break;
-                }
-                Err(e) => {
-                    let (ok, tail) = rest.split_at(e.valid_up_to());
-                    out.push_str(std::str::from_utf8(ok).unwrap_or_default());
-                    match e.error_len() {
-                        Some(n) => {
-                            out.push('\u{fffd}');
-                            rest = &tail[n..];
-                        }
-                        None => {
-                            rest = tail;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        self.bytes = rest.to_vec();
-        out
-    }
-
-    pub fn push(&mut self, input: &[u8]) -> String {
-        self.bytes.extend_from_slice(input);
-        let text = self.decode();
-        self.held.push_str(&text);
-        let chars: Vec<char> = self.held.chars().collect();
-        let mut out = String::new();
-        match scan(&chars, &mut out) {
-            None => self.held.clear(),
-            Some(start) => {
-                let open = &chars[start..];
-                let keep = if open.len() > Self::MAX_HELD {
-                    // ESC plus its second character, or the one 8-bit introducer.
-                    if open[0] == '\u{1b}' { 2 } else { 1 }
-                } else {
-                    open.len()
-                };
-                self.held = open[..keep].iter().collect();
-                // The body that is dropped may end on the ESC that begins the ST terminator (ESC \): that ESC is kept, or the backslash
-                // of the next frame would find nothing to end and the text after the sequence would be swallowed with it.
-                if open.len() > keep && open.last() == Some(&'\u{1b}') {
-                    self.held.push('\u{1b}');
-                }
-            }
-        }
-        out
-    }
-
-    pub fn finish(&mut self) -> String {
-        if !self.bytes.is_empty() {
-            self.held.push('\u{fffd}');
-            self.bytes.clear();
-        }
-        let out = sanitize(&self.held);
-        self.held.clear();
-        out
-    }
 }

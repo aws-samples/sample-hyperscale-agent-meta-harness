@@ -10,7 +10,7 @@ use harness_protocol::research::{
     BodyRef, ITEM_SCHEMA, ItemCaps, ItemKind, ItemManifest, ItemRef, JobState, ResearchError,
     ResearchErrorCode, ResearchLimits, ResearchOp, ResearchProvider, s3,
 };
-use sha2::{Digest, Sha256};
+use harness_protocol::research_copy::sha256_hex;
 use std::fmt;
 
 /// The archive filter: `archive::filter_archive` in the Lambda, a stand-in in a test.
@@ -43,13 +43,6 @@ pub enum JobEnd {
 /// A 40-character lower-case hex string: a commit id.
 fn is_commit(s: &str) -> bool {
     harness_protocol::common::is_lower_hex(s, 40)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// Runs one queued job: reads its policy, downloads the archive, filters it, stores the body and then the manifest, and finishes the job.

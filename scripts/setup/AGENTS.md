@@ -530,7 +530,8 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
 - `aws_run` in `lib.sh` keeps the answer (`AWS_OUT`), the error text (`AWS_ERR`) and the exit code (`AWS_RC`, also the return value) of a call apart and cuts trailing newlines. It makes no file: a file needs
   a name in a folder that other users can write to and a clean-up that no signal can be trusted to run, and the helper files delete nothing. An inner command substitution captures the answer, the error
   stream goes into the outer one through file descriptor 3, and the exit code and the answer follow the error text after a separator drawn for the call; the error text comes first because cutting the
-  pieces apart takes time in proportion to the length of the text before the first separator. `scripts/tests/test_setup_no_leftovers.py` compares it with the earlier file-based version and checks that
+  pieces apart takes time in proportion to the length of the text before the first separator. It starts the call once, because the callers
+  that look again count their looks and a write may not be safe twice. `aws_told` ends the error text of every throttle with the service and what to do. `scripts/tests/test_setup_no_leftovers.py` compares it with the earlier file-based version and checks that
   whole runs leave their `TMPDIR` empty, also after Ctrl-C and SIGTERM.
 - The one confirmation: `--yes --acknowledge-costs` for the full setup, `--yes` for an update, `--yes --acknowledge-teardown --account-id <id>` for a teardown (a teardown that deletes without a
   question names the account it means; without `--account-id` it stops with exit 4 before any AWS call, and another account than the credentials' is exit 7); `--yes` alone never chooses the full setup, and
@@ -558,7 +559,7 @@ Held by `scripts/tests/test_setup_contract.py`, which runs the real files of eac
   `td_runner_no_runner` describes: the state `REVIEW_IN_PROGRESS`, no tag at all and, by the read of `td_busy`, no resource; or the state `ROLLBACK_COMPLETE`,
   setup's two tags and, by the read of `td_live_count`, no live resource.
 - `td_inventory` is the one function that reads the account, and it runs before the plan, after the stacks and after the leftovers; the result is made from the last run. Every read goes through
-  `td_read <category> <what> <aws arguments>`: a throttled or transient read is repeated up to 5 times with a growing pause (`HAMH_SETUP_RETRY_SECONDS`, 2 by default; the tests set 0), a missing thing
+  `td_read <category> <what> <aws arguments>`: a throttled or transient read is repeated by `setup_tried` of `lib.sh` (issue 1525; `empty-bucket.sh` uses it too), up to 5 times with a growing pause (`HAMH_SETUP_RETRY_SECONDS`, 2 by default; the tests set 0), a missing thing
   is "not there" (`aws_missing` in `lib.sh` reads the error code, `An error occurred (<Code>)`: a code with `NotFound` or `NoSuch` in it, `404`, or a `ValidationError` that ends in "does not exist";
   a word of the message decides nothing, because a refusal that names a resource called `NoSuchBucket` is a refusal, and a text with no code, such as an unreachable endpoint or an expired SSO token, never says that a thing is gone), and any other failure is named (`could not read ...`), puts its category out of the `checked:` sentence and makes the run `INCOMPLETE` (exit 8). "Nothing to tear down" and the zero
   line need every read to have passed and found nothing; the `checked:` sentence is built from the categories that were read and passed (`td_checked_sentence`). A list of stacks that cannot be read is

@@ -64,6 +64,7 @@ pub mod research;
 pub mod retry;
 pub mod review;
 pub mod rules_place;
+mod session;
 pub mod skills;
 pub mod slice;
 pub mod snapshot;
@@ -85,10 +86,10 @@ use crate::direct::classify::{
 use crate::direct::collector::DirectCollector;
 use crate::direct::context::ContextDir;
 use crate::direct::driver::{
-    AuditSink, GitProbe, InputWiring, NoProbe, Nudge, PromptPlan, Respawn, TreeProbe,
+    AuditSink, DriverEnd, GitProbe, InputWiring, NoProbe, Nudge, PromptPlan, Respawn, TreeProbe,
     run_direct_stages,
 };
-use crate::direct::failover::{ChainRoute, FailoverPlan, Route, effective_limits};
+use crate::direct::failover::{ChainRoute, FailoverPlan, Route};
 use crate::direct::hooks::{EngineStop, Event, HookEnv, Hooks, RestoreCtx, StartupCtx};
 use crate::direct::probe::BedrockProbe;
 use crate::direct::request::{rule_refs, rules_digest, rules_manifest};
@@ -101,12 +102,14 @@ use crate::direct::snapshot::{
     snapshot_json, store_limit,
 };
 use crate::direct::summary::{
-    InputNote, SummaryExtras, SummaryInputs, build_summary_with, nudge_note, reclassify,
+    SummaryExtras, SummaryInputs, build_summary_with, nudge_note, reclassify,
 };
 use crate::emit::{
     EmitContext, acp_model_value, aws_env, emit_aws_config, emit_engine_for, emit_profile,
 };
-use crate::engine::user_settings::{ReasoningLaunch, ReasoningSource, check_reasoning_launch};
+use crate::engine::user_settings::{
+    ReasoningLaunch, ReasoningSource, UserSettings, check_reasoning_launch,
+};
 use crate::engine::{
     EngineUsers, LaunchSpec, SystemUsers, chown_tree, kill_group, resolve_engine_identity,
     resolve_program, spawn_captured,
@@ -131,29 +134,40 @@ use creds_fn::CredsFn;
 use harness_core::engine_profile::{
     fixtures_dir, hidden_paths_union, load_profile, load_profiles, resolve_launch,
 };
-use harness_protocol::api::internal::TurnCompleteRequest;
+use harness_protocol::api::internal::{ProcessCredentials, TurnCompleteRequest};
+use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::bundle_header::{self, HEADER_BYTES_MAX};
 use harness_protocol::common::{Engine, Transport};
 use harness_protocol::direct::DirectInvocationRequest;
 use harness_protocol::direct::{
-    DEFAULT_SNAPSHOT_EVERY_S, DIRECT_AGENT_ID, DIRECT_TURN, DirectAttempt, DirectFailoverNote,
-    DirectFlow, DirectFreshSession, DirectGit, DirectIntervention, DirectLeftOut, DirectNudge,
-    DirectOutcome, DirectPackages, DirectRuleRef, DirectRulesPreflight, DirectSnapshots,
-    DirectSwitch, DirectTiming, NeedsInputModel, s3,
+    DEFAULT_SNAPSHOT_EVERY_S, DIRECT_AGENT_ID, DIRECT_TURN, DirectFlow, DirectGit, DirectLeftOut,
+    DirectNudge, DirectOutcome, DirectPackages, DirectRuleRef, DirectRulesPreflight,
+    DirectSnapshots, DirectTiming, NeedsInputModel, s3,
 };
+use harness_protocol::engine_profile::EngineProfile;
 use harness_protocol::envelope::EventType;
 use harness_protocol::output_pins::{OutputPin, OutputPins};
 use harness_protocol::runtime::{
     InvocationResponse, PackagesToken, RepoSource, RulesManifest, TurnOutcome, turn_result_path,
 };
 use harness_protocol::store::CredsBinding;
+use session::setup::{Asked, EngineDirs, EngineUser};
+use session::{end, engine, inputs, launch, services, setup};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::time::Instant;
 
+/// Whom the harness's commits of a session name.
+const AUTHOR: workspace::TurnAuthor<'static> = workspace::TurnAuthor {
+    role: DIRECT_ROLE,
+    agent: DIRECT_AGENT_ID,
+    task: None,
+};
 /// `Ham-Role` of the harness commit and `role` of the events.
 pub const DIRECT_ROLE: &str = "direct";
 /// An engine that ignores `session/cancel` is stopped after this long.
@@ -486,7 +500,7 @@ where
         if n == 0 {
             break;
         }
-        let mut buf = into.lock().unwrap_or_else(|p| p.into_inner());
+        let mut buf = locked(&into);
         buf.extend_from_slice(&chunk[..n]);
         if buf.len() > CONTAINERS_LOG_TAIL {
             let cut = buf.len() - CONTAINERS_LOG_TAIL;
@@ -549,9 +563,7 @@ async fn run_helper(bin: &Path, args: &[&str], limit: Duration) -> Ended {
             abort.abort();
         }
     }
-    let text = |m: &Arc<Mutex<Vec<u8>>>| {
-        String::from_utf8_lossy(&m.lock().unwrap_or_else(|p| p.into_inner())).into_owned()
-    };
+    let text = |m: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&locked(m)).into_owned();
     match ended {
         None => Ended::TimedOut,
         Some(status) => Ended::Exited {
@@ -672,7 +684,6 @@ impl ContainersRun for ShellContainersRun {
 /// What the startup learned and the end sequence needs.
 #[derive(Default)]
 struct State {
-    agent_data: PathBuf,
     request_sha: String,
     prompt_bytes: u64,
     nudge_max: Option<u32>,
@@ -682,7 +693,6 @@ struct State {
     manifest: Option<RulesManifest>,
     digest: Option<String>,
     rules_preflight: Option<DirectRulesPreflight>,
-    engine_name: String,
     engine_version: Option<String>,
     engine_binary_sha256: Option<String>,
     reasoning_effort: Option<String>,
@@ -696,6 +706,8 @@ struct State {
     records_line: Option<String>,
     /// Issue 619: the line of the first prompt that names the exact path of the self-check script the run's skills placed.
     checker_line: Option<String>,
+    /// The line of the first prompt about a declared Python test extra the session lacks.
+    test_extra_line: Option<String>,
     /// Issue 1239: the line of the first prompt of a run with `--fetch-branch` and its records on: the step that merges a fetched branch and
     /// keeps the records of both runs (`fetch_branches::merged_records_line`).
     merged_records_line: Option<String>,
@@ -718,7 +730,7 @@ struct State {
     starter: Option<dox::Made>,
     /// The hidden paths set aside for the session. Issue 1354: shared with the check hold's port, which puts them back for the candidate's
     /// commit and sets them aside again.
-    hidden: Arc<std::sync::Mutex<Option<Hidden>>>,
+    hidden: Arc<Mutex<Option<Hidden>>>,
     /// Issue 1354: the port of the check hold, when the request carries `checkWaitS`: the end reads which candidate it made.
     check_port: Option<Arc<RunCheckPort>>,
     git_state: Option<GitState>,
@@ -729,11 +741,7 @@ struct State {
     proxy: Option<Box<dyn ProxyRun>>,
     containers: Option<Box<dyn ContainersRun>>,
     started_recorded: bool,
-    pinned: Option<String>,
-    usage: Option<harness_protocol::common::Usage>,
     tool_calls: u64,
-    nudges_sent: u32,
-    max_silent_gap_s: Option<u32>,
     prompt_s: Option<u64>,
     exit_note: Option<String>,
     snapshots: Arc<Mutex<DirectSnapshots>>,
@@ -743,50 +751,8 @@ struct State {
     /// Why the private repository of the copies could not be made. The run was told when it happened, and the end of the turn
     /// names it, because such a session saves no copy at all.
     copies_error: Option<String>,
-    /// The first bytes of the bundle the run started from, when this invocation downloaded that bundle (as its restore object, or
-    /// as the base of a copy that needs it). The copies of the session leave out what its heads hold ([`Copies::open`]).
-    base_header: Option<Vec<u8>>,
-    /// Every try of the prompt, when the run retried after a provider failure.
-    attempts: Vec<DirectAttempt>,
-    /// Every confirmed switch of route or model (failover).
-    switches: Vec<DirectSwitch>,
-    final_model: Option<String>,
-    failover: Option<DirectFailoverNote>,
-    outage_s: Option<u64>,
-    /// Issue 1142: `DirectTiming.timed_out_s` of the summary.
-    timed_out_s: Option<u64>,
-    /// Every question the run asked its user.
-    interventions: Vec<DirectIntervention>,
-    /// Every fresh session of the run.
-    fresh_sessions: Vec<DirectFreshSession>,
-    /// How the last stop followed a wait: a sentence that leads the detail.
-    input_note: Option<InputNote>,
-    /// The facts of the last attempt when the run ended on the engine's own stop.
-    engine_stop: Option<engine_stop::StopReport>,
-    /// The user's answer channel, handed back by the driver: what arrives during the end sequence is acknowledged as ignored.
-    late_answers: Option<waiting::LateAnswers>,
-    /// A module of the seam ended the run (`TurnVote::Stop`): its words.
-    hook_stop: Option<String>,
-    /// The last stage ended on error -32603 while the session disk was short: the cause with its numbers. The end is then the
-    /// harness's own stop that names the disk ([`classify::with_disk`]).
-    disk_full: Option<disk::DiskFull>,
-    off_list: Option<String>,
-    /// Issue 1397: the last stop was a content filter with no model left to move to ([`classify::with_continue_hint`]).
-    content_filter_stop: bool,
-    /// Issue 1512: the user's cancel came after a failure ([`classify::with_cancel_followed`]).
-    cancel_followed: Option<String>,
-    /// Issue 1512: the time limit came between two tries ([`classify::with_waiting`]).
-    waiting: Option<String>,
     /// Issue 1512: the resumes on the run's model that the session before spent on a chain it left between two tries.
     resumes_used: slice::Spent,
-    /// What the review round did, or why it did not run.
-    review: Option<harness_protocol::direct::DirectReview>,
-    /// The engine's last message of the turn before the review round, when the run did not fall back to that turn (protocol 1.69.0).
-    message_before_review: Option<String>,
-    /// The run's secret values: the invocation's ([`secret_values`]) and every secret key, session token and nonce a credential refresh
-    /// mints after it (the credential store adds them, `CredStore::watch_secrets`). The collector, the recorder, the digest sources and the
-    /// end sequence redact with what it holds at the moment they redact; nothing is removed from it.
-    secrets: SecretSet,
 }
 
 /// Runs the invocation's turn and returns the result it wrote. The caller (the server) holds the turn slot and the `/ping`
@@ -850,7 +816,7 @@ pub async fn run_with(app: &App, req: DirectInvocationRequest, deps: &Deps) -> I
     // under the id the window waits on.
     controls.follow_reminted(&rec);
     // The modules of the run, made before anything runs; with none registered this is an empty set that every call below skips.
-    let hook_env = HookEnv::new(app, &req, &rec, &controls).with_secrets(secrets.clone());
+    let hook_env = HookEnv::new(app, &req, &rec, &controls).with_secrets(secrets);
     // Issue 1169: a test may give the goal settings (`App::goal_settings`), so that its run does not depend on the host's plugin folder.
     let hooks = match (&deps.hooks, app.goal_settings.get()) {
         (Some(h), _) => h.clone().with_log(app.log.clone()),
@@ -877,46 +843,36 @@ pub async fn run_with(app: &App, req: DirectInvocationRequest, deps: &Deps) -> I
         controls.clone(),
         Some(app.ending.clone()),
     );
-    let mut st = State {
-        engine_name: req.engine.clone(),
-        secrets,
-        ..State::default()
-    };
+    let mut st = State::default();
     // The prompt phase ends at the deadline by itself; this guard is for a startup step that hangs (a git, a download), and it
     // leaves time for the engine to be stopped. The engine and the snapshot task stop when their futures are dropped.
     let guard = received + Duration::from_secs(u64::from(req.timeout_s)) + SETUP_GUARD;
-    let started = tokio::time::timeout_at(
-        guard,
-        start_and_prompt(
-            app, &req, deps, &rec, &controls, &hooks, &hook_env, &mut st, received,
-        ),
-    )
-    .await;
-    let setup_failed = |e: String| RawEnd {
-        watched: Watched::Done(Err(AcpError::Protocol(e.clone()))),
-        cancel_sent: false,
-        message: String::new(),
-        setup_error: Some(e),
-    };
-    let raw = match started {
-        Ok(Ok(raw)) => raw,
-        Ok(Err(e)) => setup_failed(e),
-        Err(_) => setup_failed("the run did not finish starting before its deadline".to_string()),
-    };
-    finish(
+    let session = Session {
         app,
-        &req,
-        st,
-        raw,
-        &rec,
-        &sink,
-        flusher,
-        received,
-        started_unix,
-        &hooks,
-        &hook_env,
-    )
-    .await
+        req: &req,
+        hooks: &hooks,
+        hook_env: &hook_env,
+    };
+    let started =
+        tokio::time::timeout_at(guard, start_and_prompt(session, deps, &mut st, received)).await;
+    let end = match started {
+        Ok(Ok(end)) => end,
+        Ok(Err(e)) => end_without_engine(&e),
+        Err(_) => end_without_engine("the run did not finish starting before its deadline"),
+    };
+    finish(session, st, end, &sink, flusher, received, started_unix).await
+}
+
+/// The end of a session whose engine got no prompt, because of `why`: a failed start.
+fn end_without_engine(why: &str) -> DriverEnd {
+    DriverEnd {
+        raw: RawEnd {
+            watched: Watched::Done(Err(AcpError::Protocol(why.to_string()))),
+            setup_error: Some(why.to_string()),
+            ..RawEnd::default()
+        },
+        ..DriverEnd::default()
+    }
 }
 
 fn mkdirs(dirs: &[&Path]) -> Result<(), String> {
@@ -924,6 +880,28 @@ fn mkdirs(dirs: &[&Path]) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     Ok(())
+}
+
+/// What `mutex` holds, also after a thread that held it panicked.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The file at `path` as JSON of the form `T`; `None` when it cannot be read as one.
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// The words of an error: `what` it was about, then the error.
+fn named<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> String {
+    move |e| format!("{what}: {e}")
+}
+
+/// The bucket of the run's request, from which the start reads `what`.
+fn request_bucket<'a>(req: &'a DirectInvocationRequest, what: &str) -> Result<&'a str, String> {
+    s3::split_uri(&req.request.uri)
+        .map(|(bucket, _)| bucket)
+        .ok_or_else(|| format!("{what}: the request names no bucket"))
 }
 
 /// The first `max` bytes of the file at `path`, or fewer when the file is shorter; nothing when it cannot be read. For the header
@@ -978,12 +956,7 @@ fn secret_values(req: &DirectInvocationRequest) -> Vec<String> {
 
 /// `turn.started`, once: with the rules digest as soon as it is known, else (a run that failed earlier) without one just ahead of
 /// `turn.ended`.
-fn record_started(
-    rec: &EventRecorder,
-    req: &DirectInvocationRequest,
-    st: &mut State,
-    digest: Option<&str>,
-) {
+fn record_started(rec: &EventRecorder, req: &DirectInvocationRequest, st: &mut State) {
     if st.started_recorded {
         return;
     }
@@ -994,7 +967,7 @@ fn record_started(
         "model": req.model.id,
         "role": DIRECT_ROLE,
     });
-    if let Some(d) = digest {
+    if let Some(d) = &st.digest {
         started["rulesDigest"] = serde_json::json!(d);
     }
     // The number of the session (the turn of the invocation), and how often the session writes an event at least while it lives
@@ -1011,9 +984,9 @@ fn record_started(
 /// in `set`. Without a starter, or when the second comparison cannot be read, `set` as it is.
 async fn delivered_too(
     wt: &Worktree,
-    set: std::collections::BTreeSet<String>,
+    set: BTreeSet<String>,
     starter: Option<&dox::Made>,
-) -> std::collections::BTreeSet<String> {
+) -> BTreeSet<String> {
     let Some(made) = starter else { return set };
     match workspace::changed_between(wt, &made.origin).await {
         Ok(from_origin) => set.intersection(&from_origin).cloned().collect(),
@@ -1029,7 +1002,7 @@ async fn delivered_too(
 async fn settle_base(
     app: &App,
     wt: &Worktree,
-    start: &harness_protocol::api::v1::StartDirectRunRequest,
+    start: &StartDirectRunRequest,
     folder: &str,
     agent_data: &Path,
     origin: &str,
@@ -1052,7 +1025,7 @@ async fn settle_base(
             fresh,
         )
         .await
-        .map_err(|e| format!("worktree: {e}"))?;
+        .map_err(named("worktree"))?;
         if let Some(note) = &outcome.settled.note {
             app.log
                 .line(&format!("direct turn earlier records: {note}"));
@@ -1079,7 +1052,7 @@ async fn settle_base(
         fresh,
     )
     .await
-    .map_err(|e| format!("worktree: {e}"))?;
+    .map_err(named("worktree"))?;
     if let Some(note) = &records.settled.note
         && !note.starts_with(&format!("not removed: {}", earlier_records::NO_RECORDS))
     {
@@ -1105,155 +1078,202 @@ async fn settle_base(
         fresh,
     )
     .await
-    .map_err(|e| format!("worktree: {e}"))?;
+    .map_err(named("worktree"))?;
     if let Some(note) = &starter.note {
         app.log.line(&format!("direct turn DOX starter: {note}"));
     }
     Ok((starter.base, None, starter.made))
 }
 
-/// Steps 2 to 13 of the startup sequence. An `Err` is a failure before the prompt (`stopped_setup_failed`).
-#[allow(clippy::too_many_arguments)]
-async fn start_and_prompt(
-    app: &App,
-    req: &DirectInvocationRequest,
-    deps: &Deps,
-    rec: &Arc<EventRecorder>,
-    controls: &Arc<TurnControls>,
-    hooks: &Hooks,
-    hook_env: &HookEnv,
+/// The failover plan of the run: the model the user chose, then the routes of the invocation; `None` for a run with one route.
+/// Issue 1281: a route of a model the run's approved list does not hold is no route of the run: the ladder never moves to it, a
+/// question never offers it and a request for it is refused. Without a list every route stays, in the request's order.
+fn failover_plan(Session { app, req, .. }: Session<'_>, asked: &Asked) -> Option<FailoverPlan> {
+    let cfg = &app.cfg.direct;
+    let start = &asked.start;
+    if !cfg.failover {
+        return None;
+    }
+    let routes: Vec<Route> = std::iter::once(&req.model)
+        .chain(
+            req.failover
+                .iter()
+                .filter(|m| harness_protocol::model_choice::allows(&asked.allowed, &m.id)),
+        )
+        .map(Route::from)
+        .collect();
+    if routes.len() < 2 {
+        return None;
+    }
+    let mut f = FailoverPlan::new(routes);
+    f.fallback_retries = cfg.failover_retries;
+    f.spent_retries = cfg.spent_retries;
+    f.idle_timeout_retries = asked.idle_retries;
+    // Issue 1151: the move to another model of the same vendor after a content filter, unless the request switched it off.
+    f.content_filter_switch = request::content_filter_switch(start);
+    // Issue 277: the step to the next vendor's model after the filter blocked every model of the first, unless the request switched it off.
+    f.other_vendor = request::content_filter_other_vendor(start);
+    // Issue 277: the ladder moves to the chain's routes only after a content filter, but the engine's settings carry one window and one
+    // output limit for the run, so the chain's routes count for them too (`FailoverPlan::effective_limits`).
+    f.chain = req
+        .content_filter_chain
+        .iter()
+        .map(|c| ChainRoute {
+            route: Route::from(&c.route),
+            leaves_out: c.leaves_out.clone(),
+        })
+        .collect();
+    f.allowed_models = asked.allowed.clone();
+    f.return_dwell = cfg.failover_dwell;
+    f.wait_base = cfg.failover_wait;
+    f.wait_cap = cfg.failover_wait_cap;
+    f.notice_after = cfg.outage_notice;
+    if cfg.failover_probe {
+        let creds = app.creds.clone();
+        let creds_fn: CredsFn = Arc::new(move || {
+            let creds = creds.clone();
+            Box::pin(async move { creds.current().await.map_err(|e| e.to_string()) })
+        });
+        f = f.with_probe(Arc::new(BedrockProbe::new(creds_fn)));
+    }
+    Some(f)
+}
+
+/// The work tree a session starts on, and the commits its work is measured from.
+struct Checkout {
+    wt: Worktree,
+    /// This invocation restored the tree; an earlier one of the session left it otherwise.
+    fresh: bool,
+    /// The first bytes of the bundle the run started from, when this invocation downloaded that bundle ([`Copies::open`]).
+    base_header: Option<Vec<u8>>,
+    /// The earlier session this one goes on from.
+    restored: Option<slice::Restored>,
+    /// The commit the run started on.
+    origin: String,
+    /// The commit the checkout was at before the harness made one of its own.
+    found_head: String,
+    /// The commit the run's work is measured from.
+    base: String,
+    earlier_records_commit: Option<String>,
+    disk_check: Option<disk::DiskCheck>,
+}
+
+/// Step 4: the repository on branch harness/<run>/direct, ready for the engine.
+async fn check_out(
+    reads: &StartReads<'_>,
+    start: &StartDirectRunRequest,
+    dirs: &EngineDirs,
     st: &mut State,
-    received: Instant,
-) -> Result<RawEnd, String> {
+) -> Result<Checkout, String> {
+    let Session {
+        app, req, hook_env, ..
+    } = reads.session;
+    let run = req.run_id.as_str();
+    let agent_data = &hook_env.agent_data;
+    let RestoredRepo {
+        uri: repo_uri,
+        version: restored_version,
+        base_header,
+        tree: (wt, fresh),
+    } = restore_repo(reads, start).await?;
+    st.wt = Some(wt.clone());
+    let folder = ready_tree(app, start, dirs, &wt, st).await?;
+    // A slice after the first starts on the work an earlier slice left and measures everything (the changed files, the no-changes label,
+    // the review round, the summary) against the run's original base, or against the DOX starter commit made on it; the first slice's
+    // base is the head it restored, or the DOX starter commit made on it.
+    let restored = slice::Restored::of(req);
+    let origin = match &restored {
+        Some(r) => {
+            slice::check_restored(&wt.repo, r).await?;
+            r.base_sha.clone()
+        }
+        None => workspace::head(&wt).await.map_err(named("worktree"))?,
+    };
+    let marker = inputs::start_marker(req, &wt, restored.as_ref(), &origin).await;
+    let disk_check = storage_checks(reads.session, dirs, st);
+    inputs::write_start_marker(
+        reads,
+        run,
+        st.storage.as_ref(),
+        &marker,
+        restored.as_ref(),
+        &repo_uri,
+        restored_version,
+    )
+    .await;
+    // The one commit the harness may make before the base is read ([`settle_base`]): the DOX starter of a first request, or the
+    // commit that takes the earlier request's lifecycle records out of the work tree of a follow-up. Either is made before the base is read, so
+    // it is not the run's own change. A later slice finds the commit in the history it restored and measures from it. Best effort: a refusal
+    // leaves the tree as it was and the run goes on. The head the checkout had before is kept for the `continue_from` tripwire, which accepts
+    // the seed and exactly the commit the harness computes for it.
+    let found_head = workspace::head(&wt).await.map_err(named("worktree"))?;
+    let (base, earlier_records_commit, starter_made) =
+        settle_base(app, &wt, start, folder, agent_data, &origin, fresh).await?;
+    st.run_base = (base != origin).then(|| origin.clone());
+    st.base = Some(base.clone());
+    st.starter = starter_made;
+    // Issue 1456: the patterns of the end commit, read from the run's base once, before the engine starts; never from the work tree.
+    st.hamignore = hamignore_at_start(&wt, &origin).await;
+    // Issue 1148, root invariant 9: a later session puts back the files an earlier session's end commit left out, from that session's copy of
+    // the end, before the engine starts and before this session saves a copy ([`carry_left_out`]). A session that cannot do it writes no
+    // commit, no bundle and no copy (`finish` gets no work tree): the service starts it again from the same bundle, or delivers the earlier
+    // session's work, whose copy then stays the run's newest.
+    if let Some(r) = &restored
+        && let Err(e) = carry_left_out(reads, run, r, &repo_uri, &wt.repo, agent_data).await
+    {
+        st.wt = None;
+        return Err(e);
+    }
+    // Issue 1512: the session before ended between two tries of its prompt: this session's first prompt goes on with what its summary lists.
+    if let Some(r) = &restored
+        && let Some(left) = slice::chain_left(&agent_data.join(CARRY_SUMMARY), r, &req.model.id)
+    {
+        st.resumes_used = left.unwrap_or_default();
+        app.log.line(&slice::chain_line(r.turn - 1, left));
+    }
+    st.merged_records_line = inputs::fetch_named_branches(reads, start, &wt, folder).await?;
+    fetch_branches::seal_origin(&wt)
+        .await
+        .map_err(named("worktree"))?;
+    st.git_state = Some(GitState::snapshot(&wt).map_err(named("worktree"))?);
+    Ok(Checkout {
+        wt,
+        fresh,
+        base_header,
+        restored,
+        origin,
+        found_head,
+        base,
+        earlier_records_commit,
+        disk_check,
+    })
+}
+
+/// What step 4 restored.
+struct RestoredRepo {
+    /// The object the tree was restored from, with its version when the bucket keeps versions.
+    uri: String,
+    version: Option<String>,
+    /// [`Checkout::base_header`].
+    base_header: Option<Vec<u8>>,
+    /// The tree, and whether this invocation made it.
+    tree: (Worktree, bool),
+}
+
+/// Step 4: restores the bundle of the session.
+async fn restore_repo(
+    reads: &StartReads<'_>,
+    start: &StartDirectRunRequest,
+) -> Result<RestoredRepo, String> {
+    let Session {
+        app,
+        req,
+        hooks,
+        hook_env,
+    } = reads.session;
     let cfg = &app.cfg;
     let run = req.run_id.as_str();
-    let agent_data = cfg.data_root.join(run).join(DIRECT_AGENT_ID);
-    st.agent_data = agent_data.clone();
-    // 1. how the engine is kept away from agentd's secrets: the deployment's mode, checked before anything is fetched or placed. A
-    // mode that is not one, a conflict with the engine user, or a kernel that cannot give the Landlock domain ends the run here: no engine starts.
-    let sandbox_mode = cfg
-        .engine_sandbox
-        .resolve(cfg.engine_user.as_deref())
-        .map_err(|why| format!("engine sandbox: {why}"))?;
-    // 1b. who the engine runs as: the nobody route by default in the `landlock` mode, agentd's own user when the deployment says so. A word that
-    // is not one, a machine that cannot make the namespaces and a helper that does not work end the run here as well.
-    let identity = if sandbox_mode == Mode::Landlock {
-        cfg.engine_identity
-            .resolve()
-            .map_err(|why| format!("engine sandbox: {why}"))?
-    } else {
-        Identity::Agentd
-    };
-    if sandbox_mode == Mode::Landlock {
-        deps.preflight
-            .check()
-            .map_err(|e| format!("engine sandbox: {e}"))?;
-        if identity == Identity::Nobody {
-            deps.identity
-                .check(&cfg.identity_helper)
-                .map_err(|e| format!("engine sandbox: {e}"))?;
-        }
-    }
-    st.engine_identity = Some(match sandbox_mode {
-        Mode::Landlock => identity.word().to_string(),
-        Mode::Uid => cfg
-            .engine_user
-            .as_deref()
-            .map_or_else(|| Identity::Agentd.word().to_string(), word_of_user),
-    });
-    // 1c. who the engine runs as under the uid split: resolved once, here, before anything is fetched or placed. A root agentd that cannot
-    // resolve the named engine user ends the run, and the engine never starts as root; no user named, or an agentd known not to be root, is a start
-    // without the split as before.
-    let owner = resolve_engine_identity(deps.engine_users.as_ref(), cfg.engine_user.as_deref())
-        .await
-        .map_err(|why| {
-            app.log
-                .line(&format!("direct turn engine user refused: {why}"));
-            format!("engine user: {why}")
-        })?;
-    mkdirs(&[&agent_data.join("input")])?;
-
-    // 2. the request: fetched, checked against its hash, parsed, its rules checked again
-    let creds = app.creds.current().await.map_err(|e| e.to_string())?;
-    let s3_objects = S3Objects::new(req.region.clone(), cfg.s3_endpoint.clone());
-    let request_file = agent_data.join("input/request.json");
-    // An answer of the storage service that may be another one a moment later is asked for again ([`start_read`]).
-    start_read(
-        app,
-        &s3_objects,
-        "request.json",
-        &req.request.uri,
-        &creds,
-        &request_file,
-    )
-    .await
-    .map_err(|e| format!("request.json: {e}"))?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&request_file, std::fs::Permissions::from_mode(0o600));
-    }
-    let bytes = std::fs::read(&request_file).map_err(|e| format!("request.json: {e}"))?;
-    let start = request::parse_request(&bytes, &req.request.sha256)?;
-    request::check_rules(&start.rules)?;
-    request::check_limits_member(start.limits.as_ref())?;
-    // The user's engine settings (protocol 1.39.0): checked again here, before anything is placed, and typed; a request with none has none.
-    let user_settings = request::engine_settings(&start, &req.engine)?;
-    // The user's review member (protocol 1.44.0): checked again with the one check `ham` and control-api call, before anything is placed.
-    review::check_member(start.review.as_ref())?;
-    // The settings of the memory guard: checked again here, before anything is placed; `None` when the run switched it off.
-    let memory_guard_cfg = request::memory_guard(&start)?;
-    // The resumes on the chosen route after the engine's own idle timeout (issues 1130 and 1138): checked again here, before anything is
-    // placed; the failover plan below gets them.
-    let idle_retries = request::idle_timeout_retries(&start)?;
-    // Issue 1151: the move to another model of the same vendor after a content filter, unless the request switched it off.
-    let filter_switch = request::content_filter_switch(&start);
-    let lower_effort = request::content_filter_lower_effort(&start);
-    // Issue 277: the step to the next vendor's model after the filter blocked every model of the first, unless the request switched it off.
-    let other_vendor = request::content_filter_other_vendor(&start);
-    // Issue 1281: the run's approved model list, checked again; a run whose own model is not on it ends here, before any model call.
-    let allowed = request::allowed_models(&start, &req.model.id)?;
-    st.request_sha = req.request.sha256.clone();
-    st.prompt_bytes = start.prompt.len() as u64;
-    st.nudge_max = start.nudge.as_ref().map(|n| n.max_nudges);
-    st.rules = rule_refs(&start.rules);
-    if !start.rules.is_empty() {
-        let manifest = rules_manifest(&start.rules);
-        let digest = rules_digest(&manifest);
-        app.log.line(&format!(
-            "direct turn rules manifest: {} entries, digest {digest}",
-            manifest.entries.len()
-        ));
-        st.manifest = Some(manifest);
-        st.digest = Some(digest);
-    }
-    let digest = st.digest.clone();
-    record_started(rec, req, st, digest.as_deref());
-
-    let profile = load_profile(&cfg.profiles_dir.join(format!("{}.toml", req.engine)))
-        .map_err(|e| format!("engine profile {}: {e}", req.engine))?;
-    st.engine_version = Some(profile.version.clone());
-    // The engine binary is large: it is hashed on a blocking thread, not on an async worker.
-    let binary = resolve_program(&profile.binary.path, &cfg.engine_path);
-    st.engine_binary_sha256 = tokio::task::spawn_blocking(move || sha256_file(&binary))
-        .await
-        .ok()
-        .flatten();
-
-    // 3. directories
-    let (data_dir, config_dir, home, tmp) = (
-        agent_data.join("data"),
-        agent_data.join("config"),
-        agent_data.join("home"),
-        agent_data.join("tmp"),
-    );
-    mkdirs(&[&data_dir, &config_dir, &home, &tmp])?;
-    // Where the harness's files for the engine go (`crate::engine::layout`): the config directory itself, or a root-owned directory beside it.
-    let layout = crate::engine::layout::config_layout(&req.engine, &config_dir);
-    layout
-        .prepare()
-        .map_err(|e| format!("engine config root: {e}"))?;
-
-    // 4. the repository, on branch harness/<run>/direct
+    let agent_data = &hook_env.agent_data;
     let RepoSource::S3Bundle { uri: repo_uri } = &req.repo else {
         return Err("repo: a direct run restores an S3 bundle".to_string());
     };
@@ -1262,22 +1282,16 @@ async fn start_and_prompt(
     hooks
         .restore(&mut RestoreCtx {
             env: hook_env,
-            request: &start,
+            request: start,
             repo_uri: &mut repo_uri,
         })
         .await?;
     let bundle_file = agent_data.join("input.bundle");
     // The answer of this download names the version of the object that was read, when the bucket keeps versions.
-    let restored_version = start_read(
-        app,
-        &s3_objects,
-        "the bundle to restore",
-        &repo_uri,
-        &creds,
-        &bundle_file,
-    )
-    .await
-    .map_err(|e| format!("worktree: {e}"))?;
+    let restored_version = reads
+        .get("the bundle to restore", &repo_uri, &bundle_file)
+        .await
+        .map_err(named("worktree"))?;
     // A copy of the work may hold what the run changed and need what the bundle the run started from holds; its header says
     // so. The base is then fetched too and the restore takes it first. A restore object that names no commit it needs is restored
     // as before, with no read of the base.
@@ -1289,74 +1303,73 @@ async fn start_and_prompt(
         .map(|commits| !commits.is_empty())
         .unwrap_or(false);
     let base_file = agent_data.join("base.bundle");
-    let mut base_for_restore: Option<&Path> = None;
     // A checkout that an earlier invocation of the run left on this machine is returned as it is (`prepare_from_bundle_state`):
     // nothing is restored, so the base is not downloaded for it, and a bucket that cannot give the base ends no setup that needs
     // no restore.
     let checkout_left = workspace::checkout_left(&cfg.workspace_root, run, DIRECT_AGENT_ID);
-    if restore_needs {
-        if restores_base {
-            return Err(
-                "worktree: the run's base bundle needs commits it does not hold".to_string(),
-            );
-        }
-        if !checkout_left {
-            let Some(base_uri) = base_uri.as_deref() else {
-                return Err(
-                    "worktree: the copy to restore needs the run's base bundle: the request names no bucket"
-                        .to_string(),
-                );
-            };
-            start_read(
-                app,
-                &s3_objects,
-                "the run's base bundle",
-                base_uri,
-                &creds,
-                &base_file,
-            )
+    if restore_needs && restores_base {
+        return Err("worktree: the run's base bundle needs commits it does not hold".to_string());
+    }
+    let fetches_base = restore_needs && !checkout_left;
+    if fetches_base {
+        let base_uri = base_uri.as_deref().ok_or(
+            "worktree: the copy to restore needs the run's base bundle: the request names no bucket",
+        )?;
+        reads
+            .get("the run's base bundle", base_uri, &base_file)
             .await
             .map_err(|e| {
                 format!("worktree: the copy to restore needs the run's base bundle: {e}")
             })?;
-            base_for_restore = Some(&base_file);
-        }
     }
     // The header of the base, when this invocation holds the base as a file: what the copies of this session leave out is read from
     // it ([`Copies::open`]); a session that holds no such file asks the bucket for the first bytes of the object.
-    st.base_header = if restores_base {
+    let base_header = if restores_base {
         Some(restore_header)
-    } else if base_for_restore.is_some() {
-        Some(file_prefix(&base_file, HEADER_BYTES_MAX))
     } else {
-        None
+        fetches_base.then(|| file_prefix(&base_file, HEADER_BYTES_MAX))
     };
-    let (wt, fresh) = workspace::prepare_from_bundle_state(
+    let tree = workspace::prepare_from_bundle_state(
         &cfg.workspace_root,
         run,
         DIRECT_AGENT_ID,
         &bundle_file,
-        base_for_restore,
+        fetches_base.then_some(base_file.as_path()),
     )
     .await
-    .map_err(|e| format!("worktree: {e}"))?;
-    st.wt = Some(wt.clone());
+    .map_err(named("worktree"))?;
+    Ok(RestoredRepo {
+        uri: repo_uri,
+        version: restored_version,
+        base_header,
+        tree,
+    })
+}
+
+/// Step 4a: the records folder of the run, which it returns, the identity git commits with and what no commit takes in.
+async fn ready_tree(
+    app: &App,
+    start: &StartDirectRunRequest,
+    dirs: &EngineDirs,
+    wt: &Worktree,
+    st: &mut State,
+) -> Result<&'static str, String> {
     // 4a. the records folder of the run (COMPAT-CAH-DATA): chosen once, from the repository as restored. State in both `.ham` and `.cah` is refused here,
     // before any model call; a repository whose state is in `.cah` is worked there, and the first line of the first prompt says so.
-    let folder = records::choose(&wt.repo).map_err(|why| format!("records: {why}"))?;
+    let folder = records::choose(&wt.repo).map_err(named("records"))?;
     st.records_folder = Some(folder);
     st.records_line = records::prompt_line(folder);
     // The engine commits in this repository with no git configuration of its own.
-    workspace::set_repo_identity(&wt)
+    workspace::set_repo_identity(wt)
         .await
-        .map_err(|e| format!("worktree: {e}"))?;
+        .map_err(named("worktree"))?;
     // The same agent is the engine's global git identity, in its home: an engine that looks up `git config --global` and finds none can
     // commit as an identity it copies, such as the newest commit's author, which can be the harness's DOX starter. The same file names the
     // run's repository, what is inside it and what is inside the temp folder as git's safe folders: in the file and
     // not in `GIT_` variables, which simple-git 4.1 refuses in a task's `.env()`.
-    let safe = crate::engine::launch::git_safe_directories(&wt.repo, &tmp);
-    match workspace::write_engine_gitconfig(&crate::checked_write::Host, &home, &safe)
-        .map_err(|e| format!("engine home: {e}"))?
+    let safe = crate::engine::launch::git_safe_directories(&wt.repo, &dirs.tmp);
+    match workspace::write_engine_gitconfig(&crate::checked_write::Host, &dirs.home, &safe)
+        .map_err(named("engine home"))?
     {
         workspace::GlobalIdentity::Written => {}
         workspace::GlobalIdentity::Kept => {
@@ -1369,44 +1382,32 @@ async fn start_and_prompt(
     }
     // The user's build member (protocol 1.48.0): `target/` is listed unless `excludeTargetDir` is false.
     let build = start.build.unwrap_or_default();
-    workspace::exclude_generated_with(&wt, build.exclude_target_dir())
-        .map_err(|e| format!("worktree: {e}"))?;
+    workspace::exclude_generated_with(wt, build.exclude_target_dir()).map_err(named("worktree"))?;
     // Issue 1345: install and build output (`node_modules/`, and the root `build/` when the head tracks nothing under it) is listed as well,
     // whatever `excludeTargetDir` says, so neither the end commit nor a copy of the work takes it in. The log says what was listed.
-    let listed = workspace::exclude_install_output(&wt)
+    let listed = workspace::exclude_install_output(wt)
         .await
-        .map_err(|e| format!("worktree: {e}"))?;
+        .map_err(named("worktree"))?;
     app.log.line(&listed.log_line());
-    // A slice after the first starts on the work an earlier slice left and measures everything (the changed files, the no-changes label,
-    // the review round, the summary) against the run's original base, or against the DOX starter commit made on it; the first slice's
-    // base is the head it restored, or the DOX starter commit made on it.
-    let restored = slice::Restored::of(req);
-    let origin = match &restored {
-        Some(r) => {
-            slice::check_restored(&wt.repo, r).await?;
-            r.base_sha.clone()
-        }
-        None => workspace::head(&wt)
-            .await
-            .map_err(|e| format!("worktree: {e}"))?,
-    };
-    // The storage says which commit this session starts on, before any engine work and before the starter commit of the harness: the
-    // commit the service named for a later session (the restore check above passed), the commit of the checkout for the first. A read of
-    // this storage after a stop takes it as the proof that the session restored that commit. The number is the copy's own when the commit
-    // is a copy agentd made, else 0. A marker that cannot be written is logged and the session goes on.
-    let started_on = restored
-        .as_ref()
-        .map_or_else(|| origin.clone(), |r| r.restore_head.clone());
-    let started_count = workspace::git_with_env(&wt.repo, &["log", "-1", "--format=%s"], &[])
-        .await
-        .ok()
-        .and_then(|subject| copy_number(&subject))
-        .unwrap_or(0);
+    Ok(folder)
+}
+
+/// Step 4: the check of the two disks and, in the state, the watch of the session's storage.
+fn storage_checks(
+    Session {
+        app, req, hook_env, ..
+    }: Session<'_>,
+    dirs: &EngineDirs,
+    st: &mut State,
+) -> Option<disk::DiskCheck> {
+    let cfg = &app.cfg;
+    let run = req.run_id.as_str();
+    let agent_data = &hook_env.agent_data;
     // The session's two disks: measured at each prompt boundary and, fresh, after a -32603. Both settings at 0 switch
     // the measurement off.
     // The run's own two folders lose a write bit for group or others that the worker's umask left them, so the test write
     // below does not depend on that umask.
-    for dir in disk::run_write_dirs(&agent_data, &cfg.workspace_root, run) {
+    for dir in disk::run_write_dirs(agent_data, &cfg.workspace_root, run) {
         disk::keep_run_dir_own(&dir);
     }
     let disk_check = (cfg.direct.disk_low_mb > 0 || cfg.direct.workspace_limit_mb > 0).then(|| {
@@ -1415,9 +1416,13 @@ async fn start_and_prompt(
             // the worker makes and does not hand to the engine's user.
             Arc::new(
                 disk::HostDisk::new(cfg.data_root.clone(), cfg.workspace_root.clone())
-                    .with_write_dirs(disk::run_write_dirs(&agent_data, &cfg.workspace_root, run))
+                    .with_write_dirs(disk::run_write_dirs(agent_data, &cfg.workspace_root, run))
                     // Issue 1346: the folders a disk stop names in its question and notice.
-                    .with_folders(disk::stop_folders(&cfg.workspace_root, &home, &tmp))
+                    .with_folders(disk::stop_folders(
+                        &cfg.workspace_root,
+                        &dirs.home,
+                        &dirs.tmp,
+                    ))
                     .with_log(app.log.clone()),
             ),
             disk::Limits {
@@ -1431,7 +1436,7 @@ async fn start_and_prompt(
     // when the storage refuses a write while the files leave room; it stops nothing and tells the engine nothing. It is built before
     // the session's first marker is written, because every write of the marker goes through it: the marker is a write the worker
     // makes on the session's storage anyway, and its result counts like a test write's.
-    let storage = disk_check.as_ref().map(|check| {
+    st.storage = disk_check.as_ref().map(|check| {
         storage_watch::StorageWatch::new(storage_watch::WatchSetup {
             // A test gives its own writes; the product never does.
             writes: match app.storage_writes.get() {
@@ -1439,7 +1444,7 @@ async fn start_and_prompt(
                 None => Arc::new(storage_watch::HostWrites),
             },
             probe: check.probe.clone(),
-            rec: rec.clone(),
+            rec: hook_env.rec.clone(),
             log: app.log.clone(),
             run_id: run.to_string(),
             session: req.turn,
@@ -1450,457 +1455,54 @@ async fn start_and_prompt(
         // Issue 1129: the root volume's early warning is said once per crossing by the watch or by the prompt loop.
         .with_root_latch(check.root_latch())
     });
-    st.storage = storage.clone();
-    let start_marker = harness_protocol::direct::CopyMarker {
-        schema_version: marker::SCHEMA_VERSION,
-        session: req.turn,
-        count: started_count,
-        head_sha: started_on,
-    };
-    // A later session that restored a saved copy of an earlier session, or the final bundle of one, hands the watch the
-    // copy it started from with the marker of its start, so that a notice can name it when this session had stored no copy of
-    // its own before its first refusal. Without a watch nothing is read.
-    let start_marked = match (&storage, &restored) {
-        (Some(_), Some(r)) => started_from(
-            app,
-            &s3_objects,
-            &creds,
-            run,
-            r,
-            &repo_uri,
-            restored_version,
-        )
-        .await
-        .map_or(
-            storage_watch::Marked::Start,
-            storage_watch::Marked::StartFrom,
-        ),
-        _ => storage_watch::Marked::Start,
-    };
-    if let Err(e) = write_marker(
-        storage.as_ref(),
-        &cfg.workspace_root,
-        run,
-        &start_marker,
-        start_marked,
-    )
-    .await
-    {
-        app.log
-            .line(&format!("direct turn start marker: {}", scrub_detail(&e)));
-    }
-    // The one commit the harness may make before the base is read ([`settle_base`]): the DOX starter of a first request, or the
-    // commit that takes the earlier request's lifecycle records out of the work tree of a follow-up. Either is made before the base is read, so
-    // it is not the run's own change. A later slice finds the commit in the history it restored and measures from it. Best effort: a refusal
-    // leaves the tree as it was and the run goes on. The head the checkout had before is kept for the `continue_from` tripwire, which accepts
-    // the seed and exactly the commit the harness computes for it.
-    let found_head = workspace::head(&wt)
-        .await
-        .map_err(|e| format!("worktree: {e}"))?;
-    let (base, earlier_records_commit, starter_made) =
-        settle_base(app, &wt, &start, folder, &agent_data, &origin, fresh).await?;
-    st.run_base = (base != origin).then(|| origin.clone());
-    st.base = Some(base.clone());
-    st.starter = starter_made;
-    // Issue 1456: the patterns of the end commit, read from the run's base once, before the engine starts; never from the work tree.
-    st.hamignore = hamignore_at_start(&wt, &origin).await;
-    // Issue 1148, root invariant 9: a later session puts back the files an earlier session's end commit left out, from that session's copy of
-    // the end, before the engine starts and before this session saves a copy ([`carry_left_out`]). A session that cannot do it writes no
-    // commit, no bundle and no copy (`finish` gets no work tree): the service starts it again from the same bundle, or delivers the earlier
-    // session's work, whose copy then stays the run's newest.
-    if let Some(r) = &restored
-        && let Err(e) = carry_left_out(
-            app,
-            &s3_objects,
-            &creds,
-            run,
-            r,
-            &repo_uri,
-            &wt.repo,
-            &agent_data,
-        )
-        .await
-    {
-        st.wt = None;
-        return Err(e);
-    }
-    // Issue 1512: the session before ended between two tries of its prompt: this session's first prompt goes on with what its summary lists.
-    if let Some(r) = &restored
-        && let Some(left) = slice::chain_left(&agent_data.join(CARRY_SUMMARY), r, &req.model.id)
-    {
-        st.resumes_used = left.unwrap_or_default();
-        app.log.line(&slice::chain_line(r.turn - 1, left));
-    }
-    // 4a'. Issue 1193: the branches of the run's own repository that the request names, which the repo-gateway staged under the run's own
-    // input, fetched into the clone as `refs/remotes/origin/<branch>`; then the clone's `origin` is sealed, so a fetch in the session says
-    // that it cannot fetch and how a branch comes in. Both before the start state of `.git/config` is read, so the end sequence keeps them.
-    if !start.fetch_branches.is_empty() {
-        // Issue 1217: with the base branch the request names (`main` for a follow-up), so a nesting is named before any download.
-        harness_protocol::direct::check_fetch_run(
-            &start.target,
-            harness_protocol::direct::clone_base(
-                start.base_ref.as_deref(),
-                start.continue_from.is_some(),
-            ),
-            &start.fetch_branches,
-        )
-        .map_err(|e| e.to_string())?;
-        let bucket = s3::split_uri(&req.request.uri)
-            .map(|(bucket, _)| bucket.to_string())
-            .ok_or_else(|| "branches to fetch: the request names no bucket".to_string())?;
-        mkdirs(&[&agent_data.join(fetch_branches::DIR)])?;
-        for (i, b) in start.fetch_branches.iter().enumerate() {
-            let uri = s3::uri(
-                &bucket,
-                &harness_protocol::store::s3::fetch_bundle_key(run, i),
-            );
-            start_read(
-                app,
-                &s3_objects,
-                "a branch to fetch",
-                &uri,
-                &creds,
-                &fetch_branches::bundle_path(&agent_data, i),
-            )
-            .await
-            .map_err(|e| fetch_branches::unplaced_words(b, &e))?;
-        }
-        fetch_branches::place(&wt, &agent_data, &start.fetch_branches).await?;
-        app.log.line(&format!(
-            "direct turn fetched branches: {} into the clone as origin/<branch>",
-            start.fetch_branches.len()
-        ));
-        // Issue 1239: the step for the records of a merged branch, in the records folder of the run; none when the records are off.
-        st.merged_records_line = records::Records::read_in(&wt.repo, folder)
-            .base()
-            .map(fetch_branches::merged_records_line);
-    }
-    fetch_branches::seal_origin(&wt)
-        .await
-        .map_err(|e| format!("worktree: {e}"))?;
-    st.git_state = Some(GitState::snapshot(&wt).map_err(|e| format!("worktree: {e}"))?);
+    disk_check
+}
 
-    // 4b. Issue 1082: the copies of the repositories the run reads, which the repo-gateway staged under the run's own input; the run's
-    // credentials read that prefix. The attachments module checks each one out read-only beside the work tree. Issue 1207: each branch,
-    // with its history, is fetched into the clone as `refs/remotes/read/<name>/<branch>` here, before step 8 gives the clone to the engine's
-    // user, so every object folder the fetch makes is given with it; a fetch from the startup hook would leave them agentd's own. The bundle
-    // stays for the hook's folder copy, and the same rule picks the branch for both (`attachments::repos::branch_in`).
-    if !start.read_repos.is_empty() {
-        harness_protocol::direct::check_read_repos(&start.read_repos).map_err(|e| e.to_string())?;
-        let bucket = s3::split_uri(&req.request.uri)
-            .map(|(bucket, _)| bucket.to_string())
-            .ok_or_else(|| "read repositories: the request names no bucket".to_string())?;
-        let bundles = agent_data.join(attachments::repos::BUNDLES);
-        mkdirs(&[&bundles])?;
-        for item in &start.read_repos {
-            let Some(name) = item.codecommit_name() else {
-                continue;
-            };
-            let uri = s3::uri(
-                &bucket,
-                &harness_protocol::store::s3::read_bundle_key(run, name),
-            );
-            start_read(
-                app,
-                &s3_objects,
-                "a repository to read",
-                &uri,
-                &creds,
-                &attachments::repos::bundle_path(&agent_data, name),
-            )
-            .await
-            .map_err(|e| format!("read repositories: {}: {e}", item.repo))?;
-        }
-        let refs = attachments::repos::fetch_into_clone(
-            &wt,
-            &agent_data,
-            &start.read_repos,
-            cfg.direct.disk_low_mb,
-            &disk::HostDisk::new(cfg.data_root.clone(), cfg.workspace_root.clone()),
-            cfg.direct.workspace_limit_mb,
-        )
-        .await?;
-        app.log.line(&format!(
-            "direct turn fetched read repositories: {} into the clone as read/<name>/<branch>",
-            refs.len()
-        ));
-    }
-
-    // 4c. Issue 1146: the files of `--attach` that did not fit in the request, which `ham` put under the run's own input before the run
-    // started; the run's credentials read that prefix. Before any download, the files must fit on the root volume with its low-room mark
-    // left free. The attachments module checks each file's size and SHA-256 and moves it beside the other attachments.
-    if !start.uploads.is_empty() {
-        harness_protocol::direct::check_uploads(&start.uploads, &start.attachments)
-            .map_err(|e| e.to_string())?;
-        let bucket = s3::split_uri(&req.request.uri)
-            .map(|(bucket, _)| bucket.to_string())
-            .ok_or_else(|| "uploaded files: the request names no bucket".to_string())?;
-        let files = agent_data.join(attachments::uploads::DIR);
-        mkdirs(&[&files])?;
-        attachments::uploads::room(&files, &start.uploads, cfg.direct.disk_low_mb)?;
-        for item in &start.uploads {
-            let uri = s3::uri(
-                &bucket,
-                &harness_protocol::store::s3::upload_key(run, &item.name),
-            );
-            start_read(
-                app,
-                &s3_objects,
-                "an uploaded file",
-                &uri,
-                &creds,
-                &attachments::uploads::path(&agent_data, &item.name),
-            )
-            .await
-            .map_err(|e| attachments::uploads::unread_words(&item.name, &e))?;
-        }
-    }
-
-    // 5. repository hooks, plugins and agents set aside
-    let every = load_profiles(&cfg.profiles_dir).unwrap_or_else(|_| vec![profile.clone()]);
-    let hidden =
-        workspace::hide_paths(&wt, &hidden_paths_union(&every)).map_err(|e| e.to_string())?;
-    st.quarantined = hidden.quarantined();
-    if !st.quarantined.is_empty() {
-        app.log.line(&format!(
-            "direct turn quarantined: {}",
-            st.quarantined.join(",")
-        ));
-    }
-    *st.hidden.lock().unwrap_or_else(|p| p.into_inner()) = Some(hidden);
-
-    // The files agentd places for the engine are given to it as they are written (step 8 gives it the rest).
-
-    // 6. the package proxy, when the run carries a token and the stage names its index
-    let mut proxy_env = BTreeMap::new();
-    // The cargo config the proxy gave the run, for the modules that run cargo themselves (the report steps).
-    let mut cargo_config_text: Option<String> = None;
-    if let (Some(token), Some(ix)) = (&req.packages_token, &cfg.packages) {
-        let launcher = deps.proxy.clone();
-        let proxy_start = ProxyStart {
-            host: crate::packages::repository_host(ix, &req.region),
-            repository: ix.repository.clone(),
-            token: token.clone(),
-            expires_at: req.packages_token_expires_at,
-            goproxy: cfg.goproxy.clone(),
-            log: app.log.clone(),
-        };
-        // Its own task: a start that panics ends as "no packages", the same as one that returns an error.
-        let started = tokio::spawn(async move { launcher.start(proxy_start).await })
-            .await
-            .unwrap_or_else(|_| Err("package proxy: start failed unexpectedly".to_string()));
-        match started {
-            Ok(p) => {
-                proxy_env = p.env();
-                let m2 = home.join(".m2");
-                mkdirs(&[&m2])?;
-                let settings = m2.join("settings.xml");
-                std::fs::write(&settings, p.maven_settings_xml())
-                    .map_err(|e| format!("maven settings: {e}"))?;
-                // Maven reads `${user.home}/.m2/settings.xml`, and Java's user.home is the password database's (`/home/agent`), not
-                // `$HOME` (this run's data directory): the file above would be ignored, and builds would reach for Maven Central. Maven
-                // 3.9 reads its arguments from MAVEN_ARGS, so the engine's Maven (and the one the wrapper downloads) names the file.
-                proxy_env.insert(
-                    "MAVEN_ARGS".to_string(),
-                    format!("--settings {}", settings.display()),
-                );
-                // Cargo: the proxy's `config.toml` in a cargo home of the engine's home replaces crates.io by the proxy's registry. A write
-                // that fails is logged and the run goes on: the other tools still reach their sources.
-                let cargo_text = p.cargo_config_toml();
-                match cargo::place_config(&cargo::home_dir(&home), &cargo_text, owner) {
-                    Ok(vars) => proxy_env.extend(vars),
-                    Err(e) => app
-                        .log
-                        .line(&format!("direct turn cargo config not placed: {e}")),
-                }
-                cargo_config_text = Some(cargo_text);
-                st.proxy = Some(p);
-            }
-            // The run goes on without packages; the engine's installs fail where it sees them.
-            Err(e) => app
-                .log
-                .line(&format!("direct turn packages not available: {e}")),
-        }
-    } else {
-        app.log
-            .line("direct turn package proxy not started: no token or no index");
-    }
-
-    // 6b. the container runtime, for an engine user other than root: `ham-containers up` launches the session's rootless runtime
-    // in the background and the engine's tests reach it through four variables. A runtime that is missing or fails to start is
-    // logged and the run goes on without it; the engine then finds no Docker, as before.
-    let mut containers_env = BTreeMap::new();
-    let mut runtime_pids: Vec<u32> = Vec::new();
-    match cfg.engine_user.as_deref() {
-        Some(user) if !user.is_empty() && user != "root" => {
-            let launcher = deps.containers.clone();
-            let containers_start = ContainersStart {
-                user: user.to_string(),
-                log: app.log.clone(),
-            };
-            // Its own task: a start that panics ends as "not available", the same as one that returns an error.
-            let started = tokio::spawn(async move { launcher.start(containers_start).await })
-                .await
-                .unwrap_or_else(|_| Err("start failed unexpectedly".to_string()));
-            match started {
-                Ok(c) => {
-                    containers_env = c.env();
-                    runtime_pids = c.processes();
-                    st.containers = Some(c);
-                }
-                Err(e) => app
-                    .log
-                    .line(&format!("direct turn containers not available: {e}")),
-            }
-        }
-        _ => app
-            .log
-            .line("direct turn containers not started: no engine user"),
-    }
-
-    // 7. the engine's configuration
-    let socket = cfg.runtime_dir.join("creds.sock");
-    let model_region = req.model.region.clone();
-    // Failover: the routes after the user's model. The engine's provider settings carry one output limit and one
-    // window for the whole run and do not change them on a switch (measured 2026-10-15), so with routes both are the smallest of the
-    // routes: no switch can send a limit a route does not allow.
-    // Issue 1281: a route of a model the run's approved list does not hold is no route of the run: the ladder never moves to it, a
-    // question never offers it and a request for it is refused. Without a list every route stays, in the request's order.
-    let routes: Vec<Route> = if cfg.direct.failover && !req.failover.is_empty() {
-        std::iter::once(&req.model)
-            .chain(
-                req.failover
-                    .iter()
-                    .filter(|m| harness_protocol::model_choice::allows(&allowed, &m.id)),
-            )
-            .map(Route::from)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // Issue 277: the chain of vendors of the invocation: the ladder moves to its routes only after a content filter, but the engine's settings carry
-    // one window and one output limit for the run, so the chain's routes count for them too.
-    let chain: Vec<ChainRoute> = if routes.len() > 1 {
-        req.content_filter_chain
-            .iter()
-            .map(|c| ChainRoute {
-                route: Route::from(&c.route),
-                leaves_out: c.leaves_out.clone(),
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let (max_output_tokens, context_tokens) = if routes.len() > 1 {
-        let all: Vec<Route> = routes
-            .iter()
-            .cloned()
-            .chain(chain.iter().map(|c| c.route.clone()))
-            .collect();
-        effective_limits(&all)
-    } else {
-        (req.model.max_output_tokens, req.model.context_tokens)
-    };
-    let ectx = EmitContext {
-        engine: req.engine.clone(),
-        model: req.model.id.clone(),
-        region: model_region.clone(),
-        data_dir: data_dir.clone(),
-        config_dir: config_dir.clone(),
-        agentd_exe: cfg.agentd_exe.clone(),
-        socket: socket.clone(),
-        max_output_tokens: Some(max_output_tokens),
-        context_tokens: Some(context_tokens),
-        compaction: user_settings.compaction_block(),
-        command_limit_ms: crate::engine::direct::run_limit(&req.engine, &user_settings)
-            .map(crate::engine::user_settings::CommandSeconds::millis),
-        workspace: Some(wt.repo.clone()),
-    };
-    let aws_config = emit_aws_config(&ectx).map_err(|e| format!("aws config: {e}"))?;
-    let built_in =
-        emit_engine_for(&ectx, &profile.version).map_err(|e| format!("engine config: {e}"))?;
-    let vars: BTreeMap<&str, String> = [
-        ("workspace", wt.repo.display().to_string()),
-        ("dataDir", data_dir.display().to_string()),
-        ("configDir", config_dir.display().to_string()),
-        ("model", req.model.id.clone()),
-        ("region", model_region.clone()),
-        (
-            "fixtures",
-            fixtures_dir(&cfg.fixtures_root, &profile.name)
-                .display()
-                .to_string(),
-        ),
-    ]
-    .into();
-    emit_profile(&profile, &cfg.templates_root, &vars)
-        .map_err(|e| format!("profile config emitters: {e}"))?;
-    let mut launch = resolve_launch(&profile, Transport::Acp, &vars)
-        .map_err(|e| format!("engine launch: {e}"))?;
-    // The arguments only a direct run adds (the profile is shared with the old line, which keeps its own argv). The reasoning level
-    // is the user's own, else the level of the model spec; `off` and a spec with no level add none.
-    let reasoning = if crate::engine::direct::has_reasoning_flag(&req.engine) {
-        user_settings.reasoning_launch(req.model.default_reasoning_effort.as_deref())
-    } else {
-        ReasoningLaunch::NONE
-    };
-    launch.argv = crate::engine::direct::direct_launch_argv(
-        &req.engine,
-        std::mem::take(&mut launch.argv),
-        reasoning.effort,
-    );
-    check_reasoning_launch(&launch.argv, &reasoning)?;
-    if let Some(source) = reasoning.source {
-        app.log.line(&format!(
-            "direct reasoning: {} ({})",
-            reasoning.effort.flag().unwrap_or("off"),
-            match source {
-                ReasoningSource::Default => "the model's default",
-                ReasoningSource::Explicit => "set in your engine settings",
-                ReasoningSource::Off => "switched off in your engine settings",
-            }
-        ));
-    }
-    st.reasoning_effort = reasoning.effort.flag().map(str::to_string);
-    st.reasoning_source = reasoning.source.map(|s| s.word().to_string());
-    // The run's silence limit, computed once: the watchdog of the prompt uses it, and the first engine's launch gets its idle limit of one model
-    // request from it (issue 1195, `engine::direct::model_idle_limit`), which the detail of a try that limit ended names.
-    let silence = Duration::from_secs(u64::from(
-        req.provider_silence_s
-            .filter(|s| *s > 0)
-            .unwrap_or(crate::acp::DEFAULT_PROVIDER_SILENCE_S),
-    ));
-    let model_idle = crate::engine::direct::model_idle_limit(&req.engine, silence);
+/// Step 7: the environment the engine starts with, before the modules add to it. `proxy_env` and `containers_env` are what the package proxy
+/// and the container runtime name.
+fn engine_env(
+    Session {
+        app, req, hook_env, ..
+    }: Session<'_>,
+    asked: &Asked,
+    user: EngineUser,
+    dirs: &EngineDirs,
+    configured: &launch::Configured,
+    [proxy_env, containers_env]: [BTreeMap<String, String>; 2],
+    st: &mut State,
+) -> BTreeMap<String, String> {
+    let agent_data = &hook_env.agent_data;
+    let launch = &configured.launch;
     let mut env = crate::engine::launch::base_env(crate::engine::launch::BaseEnv {
-        home: &home,
-        tmp: &tmp,
+        home: &dirs.home,
+        tmp: &dirs.tmp,
         engine: &req.engine,
         profile_env: &launch.env,
-        built_in: built_in.env,
-        settings: &user_settings,
-        aws: aws_env(&ectx, &aws_config),
+        built_in: configured.built_in.clone(),
+        settings: &asked.user_settings,
+        aws: aws_env(&configured.ectx, &configured.aws_config),
         env_remove: &launch.env_remove,
-        silence: Some(silence),
+        silence: Some(configured.silence),
     });
     // mypy 2.x keeps its incremental cache in SQLite databases under ./.mypy_cache, which in a session is the repository on the session
     // storage (/mnt/workspace): it crashed there and ran once its cache moved to /tmp. The engine's
     // temp directory is on the VM's local disk.
     env.insert(
         "MYPY_CACHE_DIR".into(),
-        tmp.join("mypy-cache").display().to_string(),
+        dirs.tmp.join("mypy-cache").display().to_string(),
     );
     // The package tools reach the proxy; no offline switch is set, the engine installs what its tests need.
     env.extend(proxy_env);
     // The build switches for a small session hold nothing of the network, so cargo gets them with or without a proxy.
     env.extend(cargo::build_env_with(
-        cfg.direct.cargo_jobs,
-        &start.build.unwrap_or_default(),
+        app.cfg.direct.cargo_jobs,
+        &asked.start.build.unwrap_or_default(),
     ));
     // The target folder is on the root volume, outside the checkout: the checkout is on the session's managed storage, which holds
     // 1 GiB and reports no use, and a cargo `target/` there fills it unseen. A folder that cannot be made safely is logged and the run goes on
     // with cargo's own default, as it does without a cargo config.
-    if let Some(dir) = cargo::target_dir(&cfg.direct.cargo_target, &agent_data) {
-        match cargo::place_target_dir(&dir, owner) {
+    if let Some(dir) = cargo::target_dir(&app.cfg.direct.cargo_target, agent_data) {
+        match cargo::place_target_dir(&dir, user.owner) {
             Ok(vars) => env.extend(vars),
             Err(e) => app
                 .log
@@ -1908,752 +1510,447 @@ async fn start_and_prompt(
         }
     }
     env.extend(containers_env);
-    // Issue 1301: the prompt the run started with, byte for byte, in the context directory from the first session on, written before the
-    // engine starts (the sandbox grants the folder only when it exists), and named in the engine's environment. The file is a convenience:
-    // a folder that cannot be written is a log line and the run goes on without the variable.
-    match ContextDir::create(&agent_data).and_then(|c| c.write_task(&start.prompt)) {
-        Ok(task) => {
-            env.insert(
-                kept_request::TASK_FILE_ENV.to_string(),
-                task.display().to_string(),
-            );
-            st.task_file = Some(task);
-        }
-        Err(e) => app.log.line(&format!(
-            "direct turn request not kept: {}",
-            scrub_detail(&e)
-        )),
-    }
-    // Issue 1441: the test command file the run's request sent, byte for byte, beside it, in a step of its own (a failure of one write
-    // keeps the other), only when the text passes the one check again; named in the engine's environment. A run without the file writes
-    // nothing and sets nothing; a text that breaks the check or a write that fails is a log line, and the run goes on without the variable.
-    match report::sent_test_command(&start) {
-        Ok(None) => {}
-        Ok(Some(text)) => {
-            match ContextDir::create(&agent_data).and_then(|c| c.write_test_command(text)) {
-                Ok(path) => {
-                    env.insert(
-                        kept_test_command::TEST_COMMAND_FILE_ENV.to_string(),
-                        path.display().to_string(),
-                    );
-                    st.test_command_file = Some(path);
-                }
-                Err(e) => app.log.line(&format!(
-                    "direct turn test command not kept: {}",
-                    scrub_detail(&e)
-                )),
-            }
-        }
-        Err(why) => app.log.line(&format!(
-            "direct turn test command not kept: {}",
-            scrub_detail(&why)
-        )),
-    }
+    launch::keep_request_files(app, &asked.start, agent_data, &mut env, st);
     if let Some(k) = &launch.model_env {
         env.insert(k.clone(), acp_model_value(&req.engine, &req.model.id));
     }
     // The `landlock` mode: the engine is agentd's own user, so a Java program takes `user.home` from a password database that names a folder no
     // grant covers, and `java.io.tmpdir` from `/tmp`. The run's own home and temp folder are named for it.
-    if sandbox_mode == Mode::Landlock {
-        let names = crate::sandbox::tool_env(&env, &home, &tmp);
+    if user.mode == Mode::Landlock {
+        let names = crate::sandbox::tool_env(&env, &dirs.home, &dirs.tmp);
         env.extend(names);
     }
+    env
+}
 
-    // 8. the engine user owns what it writes
-    if let Some(o) = owner {
-        chown_tree(&[&wt.root, &data_dir, &config_dir, &home, &tmp], o).await;
-        workspace::set_engine_uid(&wt, o.0);
-    }
+/// The paragraphs of the first prompt that name the kept request and the kept test command file.
+fn kept_file_lines(app: &App, restored: bool, st: &State) -> [Option<String>; 2] {
+    // Issue 1301: the first session's first prompt names the file that keeps the request, in one paragraph before the user's text,
+    // unless the stage switched the line off. A later session's first prompt names it in its own words.
+    let task_line = st
+        .task_file
+        .as_deref()
+        .filter(|_| !restored && app.cfg.direct.task_line)
+        .map(kept_request::first_prompt_line);
+    // Issue 1441: the first prompt of every session (the first one and a restored slice) names the kept test command file in one
+    // paragraph, after the task's paragraph where there is one (the first session), unless the stage switched the line off.
+    let test_command_line = st
+        .test_command_file
+        .as_deref()
+        .filter(|_| app.cfg.direct.test_command_line)
+        .map(kept_test_command::first_prompt_line);
+    [task_line, test_command_line]
+}
 
-    // 8b. the Landlock sandbox of the engine's family: the folders the engine writes, the configuration it reads, and agentd's own
-    // state declared private, so a layout that would put one inside the other is refused here and not discovered by the engine.
-    let sandbox = if sandbox_mode == Mode::Landlock {
-        let endpoint = std::env::var("AWS_EC2_METADATA_SERVICE_ENDPOINT").ok();
-        // The engine's own configuration directory: read only for an engine that writes nothing there, read and write for one that keeps state in it.
-        let mut policy = crate::engine::direct::grant_config_dir(
-            Policy::for_config(cfg, endpoint.as_deref())
-                .with_read_write(&wt.repo)
-                .with_read_write(&data_dir)
-                .with_read_write(&home)
-                .with_read_write(&tmp),
-            &req.engine,
-            &config_dir,
-        )
-        // The root of the harness's files when it is not the config directory (an engine that keeps state there): read only, like the rest.
-        .with_read_only(&layout.root)
-        // What the modules place for the engine to read (the attachments and the research repositories) is below this folder; it
-        // exists only when a module made it.
-        .with_optional_read_only(&agent_data.join(context::CONTEXT_DIR))
-        .with_private(&agent_data.join("input"))
-        .with_private(&agent_data.join("input.bundle"))
-        // Issue 1193: the branch bundles wait there for their fetch (`fetch_branches::DIR`).
-        .with_private(&agent_data.join(fetch_branches::DIR))
-        // Issue 1188: the toolchains module's download folder, its staging folder and its record of what it published.
-        .with_private(&agent_data.join(crate::toolchains::FILES_DIR))
-        .with_private(&agent_data.join(crate::toolchains::STAGE_DIR))
-        .with_private(&agent_data.join(crate::toolchains::PUBLISHED))
-        // The rest of agentd's own state: the end sequence's files, its private repositories, and the credential socket's folder. None may
-        // sit under a folder the engine is granted, the shared scratch directories included.
-        .with_private(&agent_data.join("turns"))
-        .with_private(&agent_data.join("snapshot.git"))
-        // Issue 1428: the private repository the copies move to on the checkout's mount when the root volume refuses them.
-        .with_private(&moved_copies_dir(&cfg.workspace_root, run))
-        .with_private(&agent_data.join("facts.git"))
-        .with_private(&agent_data.join("probe.git"))
-        .with_private(&cfg.runtime_dir);
-        if let Some(dir) =
-            cargo::target_dir(&cfg.direct.cargo_target, &agent_data).filter(|d| d.is_dir())
-        {
-            policy = policy.with_read_write(&dir);
-        }
-        // The shared scratch directories come last: one that holds a path of agentd's or of the run is left out and logged.
-        let (policy, left_out) = policy.with_shared_tmp();
-        // The nobody route: agentd's own namespaces go into the policy, so the launcher can check that it was started in other ones.
-        let policy = if identity == Identity::Nobody {
-            policy.with_nobody(route_of_this_process().map_err(|e| format!("engine sandbox: {e}"))?)
-        } else {
-            policy
-        };
-        policy
-            .validate()
-            .map_err(|e| format!("engine sandbox: {e}"))?;
-        app.log.line(&format!(
-            "direct turn engine sandbox: landlock, identity {}, {} writable folder(s), {} denied port(s)",
-            identity.word(),
-            policy.read_write.len(),
-            policy.deny_connect.len()
-        ));
-        if !left_out.is_empty() {
-            app.log.line(&format!(
-                "direct turn engine sandbox: not granted because a folder of agentd or of the run is inside: {}",
-                left_out
-                    .iter()
-                    .map(|p| p.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-        Some(Sandbox {
-            launcher: cfg.agentd_exe.clone(),
-            policy: Arc::new(policy),
-            identity_helper: (identity == Identity::Nobody).then(|| cfg.identity_helper.clone()),
-        })
-    } else {
-        None
+/// Steps 2 to 13 of the startup sequence. An `Err` is a failure before the prompt (`stopped_setup_failed`).
+async fn start_and_prompt(
+    session @ Session {
+        app, req, hook_env, ..
+    }: Session<'_>,
+    deps: &Deps,
+    st: &mut State,
+    received: Instant,
+) -> Result<DriverEnd, String> {
+    let agent_data = &hook_env.agent_data;
+    let user = setup::engine_user(app, deps, st).await?;
+    mkdirs(&[&agent_data.join("input")])?;
+
+    // 2. the request: fetched, checked against its hash, parsed, its rules checked again
+    let reads = StartReads {
+        session,
+        creds: app.creds.current().await.map_err(|e| e.to_string())?,
+        s3: S3Objects::new(req.region.clone(), app.cfg.s3_endpoint.clone()),
     };
+    let asked = setup::read_request(&reads, st).await?;
+    let profile = setup::engine_profile(session, st).await?;
+    let dirs = setup::engine_dirs(req, agent_data)?;
+    let mut checkout = check_out(&reads, &asked.start, &dirs, st).await?;
+    inputs::fetch_read_repos(&reads, &asked.start, &checkout.wt).await?;
+    inputs::fetch_uploads(&reads, &asked.start).await?;
+    setup::set_hooks_aside(app, &checkout.wt, &profile, st)?;
 
-    // 9. the user's rules and the launch settings, after the chown so that root owns them. Where they go, who may write there and which
-    // switches the launch must carry are the engine's strategy (`crate::engine::layout`); the same call serves every engine.
-    // Issue 1234: the modules' own rule files (the goal module's limits of this run) go beside the user's; a name the user's rules hold is
-    // the user's.
-    let rule_files: Vec<harness_protocol::api::v1::RuleFile> = start
-        .rules
-        .iter()
-        .cloned()
-        .chain(hooks.harness_rules(&start).into_iter().filter(|own| {
-            !start
-                .rules
-                .iter()
-                .any(|r| r.path.eq_ignore_ascii_case(&own.path))
-        }))
-        .collect();
-    let placed = rules_place::place_rules(&layout.rules, &rule_files)?;
-    app.log.line(&format!(
-        "direct turn rules placed: {} file(s)",
-        placed.len()
-    ));
-    let locked = crate::engine::layout::lock_settings(
-        &req.engine,
-        &layout,
-        &user_settings.disabled_tools(&cfg.direct.disabled_tools),
-        &mut env,
-    )
-    .map_err(|e| format!("engine settings: {e}"))?;
-    let (root_var, root_value) = crate::engine::layout::config_root_env(&layout);
-    env.insert(root_var.to_string(), root_value);
-    // Telemetry and self-update are off for every engine, and a launch that lacks a switch of its engine does not start.
-    crate::engine::layout::check_kill_switches(&req.engine, &env, locked.as_deref())?;
-    // The place of the harness's files belongs to root from here: a root-owned rules/ or locked/ inside a directory the engine owns could be
-    // renamed away and replaced (review of 2026-10-13).
-    let given = crate::engine::layout::protect(&layout, owner).await;
-    // The owner is read back from the directory itself, so the line says what the engine will find, not what was meant.
-    let owner_uid = std::fs::metadata(&config_dir).map_or_else(
-        |_| "unknown".to_string(),
-        |m| std::os::unix::fs::MetadataExt::uid(&m).to_string(),
+    // The files agentd places for the engine are given to it as they are written (step 8 gives it the rest).
+
+    let (proxy_env, cargo_config_text) =
+        services::start_proxy(session, deps, &dirs.home, user.owner, st).await?;
+    let (containers_env, runtime_pids) = services::start_containers(app, deps, st).await;
+
+    // 7. the engine's configuration
+    let mut configured =
+        launch::configure_engine(session, &asked, &dirs, &profile, &checkout.wt, st)?;
+    let mut env = engine_env(
+        session,
+        &asked,
+        user,
+        &dirs,
+        &configured,
+        [proxy_env, containers_env],
+        st,
     );
-    app.log.line(&format!(
-        "direct turn config directory protected: given_to_root={given} owner_uid={owner_uid}"
-    ));
+
+    setup::give_to_engine(user.owner, &dirs, &checkout.wt).await;
+    let confined = launch::confine_engine(session, user, &dirs, &checkout.wt)?;
+    let placed = launch::place_rules(session, &asked, &dirs, user.owner, &mut env).await?;
+
+    // The launch of the engine. The modules add to its environment; the checks before it start their programs in its place: its folder,
+    // its user, its sandbox, its environment.
+    let mut spec = LaunchSpec {
+        argv: std::mem::take(&mut configured.launch.argv),
+        env,
+        cwd: checkout.wt.repo.clone(),
+        path: app.cfg.engine_path.clone(),
+        stderr_log: dirs.data_dir.join("engine-stderr.log"),
+        run_as: user.owner,
+        sandbox: confined,
+    };
 
     // 10. the credential socket
     let server = serve_credentials_for(
-        &socket,
+        &configured.ectx.socket,
         app.creds.clone(),
-        owner,
-        Callers::for_mode(sandbox_mode),
+        user.owner,
+        Callers::for_mode(user.mode),
     )
     .await
-    .map_err(|e| format!("credential socket: {e}"))?;
+    .map_err(named("credential socket"))?;
     let result = async {
-        // The modules of the seam, after the credential socket is up and before anything is asked of the engine: they may add to its
-        // environment, name the session directory, write under its configuration directory and refuse the run.
-        let mut session_cwd: Option<String> = None;
-        let mut loop_runs = false;
-        if !hooks.is_empty() {
-            let mut ctx = StartupCtx::new(
-                hook_env,
-                &start,
-                &wt.repo,
-                &config_dir,
-                &data_dir,
-                &home,
-                &tmp,
-                owner,
-                sandbox.clone(),
-                &mut env,
-                &mut session_cwd,
-                &launch.argv,
-                &cfg.engine_path,
-                profile.mcp.as_ref(),
-                cargo_config_text.as_deref(),
-            );
-            ctx.route_context_tokens = ectx.window();
-            // The runtime's processes were named when it started, before the engine existed: the engine cannot have chosen them.
-            ctx.runtime_pids.clone_from(&runtime_pids);
-            // What the repository step found and what it computes for the seed of a follow-up, for the `continue_from` tripwire.
-            ctx.found_head = Some(found_head.clone());
-            ctx.run_base = Some(origin.clone());
-            ctx.earlier_records_commit
-                .clone_from(&earlier_records_commit);
-            hooks.startup(&mut ctx).await?;
-            loop_runs = ctx.nudge_off;
+        let modules = engine::start_modules(
+            session,
+            &asked.start,
+            &checkout,
+            &dirs,
+            &configured,
+            &profile,
+            cargo_config_text.as_deref(),
+            &runtime_pids,
+            &mut spec,
+        )
+        .await?;
+        if checkout.restored.as_ref().is_some_and(|r| r.report_only) {
+            return Ok(engine::report_session_end(app));
         }
-        // Issue 1339: the report session. The head is restored and checked, the package proxy, the container runtime and the modules'
-        // startup are up (the report keeps what its steps need there); no engine starts and no review round runs. The session ends as the
-        // harness's own stop, and the end sequence commits nothing new, bundles the head and runs the report step on it with the session's
-        // own time.
-        if restored.as_ref().is_some_and(|r| r.report_only) {
-            app.log.line(
-                "direct report session: no engine starts; the report step makes the clean-checkout test report of the restored head",
-            );
-            st.hook_stop = Some(slice::REPORT_SESSION_DETAIL.to_string());
-            return Ok(RawEnd {
-                watched: Watched::Done(Err(AcpError::Protocol(
-                    "the report session starts no engine".to_string(),
-                ))),
-                cancel_sent: false,
-                message: String::new(),
-                setup_error: None,
-            });
-        }
-        // Issue 619: the exact path of the self-check script the skills module placed, for the first prompt. Issue 1518: a session that
-        // restored earlier work names the base the run's work is measured from, which its reflog cannot show.
-        let checker_base = restored.as_ref().map(|_| base.as_str());
-        st.checker_line = skills::placed_checker(&layout.skills)
-            .map(|p| skills::checker_line(&p, checker_base));
-        // The engine's last word on its environment, now that the modules added theirs and the stage's kill switches are known. A refusal is a
-        // line and the run goes on without what it would have added (as a tools module that cannot register goes on without tools).
-        if let Err(e) = crate::engine::config::finalize_env(
-            &req.engine,
-            &profile.version,
-            profile.mcp.as_ref(),
-            &cfg.templates_root,
-            &user_settings.disabled_tools(&cfg.direct.disabled_tools),
-            &mut env,
-        ) {
-            app.log
-                .line(&format!("direct turn engine environment not finished: {e}"));
-        }
-        // 12. the rules preflight, before any model call
-        let mut preflight = DirectRulesPreflight {
-            ran: false,
-            ms: None,
-        };
-        if !placed.is_empty()
-            && crate::engine::layout::placement_check(&req.engine)
-                == crate::engine::layout::PlacementCheck::Files
-        {
-            // The engine cannot list its rules: the files on the disk are the check.
-            placement::verify_rules_placed(&req.engine, &layout, &placed, &wt.repo)?;
-            app.log.line(&format!(
-                "direct turn rules placement verified on the disk: {} file(s)",
-                placed.len()
-            ));
-        } else if !placed.is_empty()
-            && let Some(argv) = crate::engine::direct::rules_listing_argv(
-                &req.engine,
-                launch.argv.first().map_or("", String::as_str),
-                &config_dir,
-            )
-        {
-            let t = std::time::Instant::now();
-            let spec = LaunchSpec {
-                argv,
-                env: env.clone(),
-                cwd: wt.repo.clone(),
-                path: cfg.engine_path.clone(),
-                stderr_log: data_dir.join("rules-listing-stderr.log"),
-                run_as: owner,
-                sandbox: sandbox.clone(),
-            };
-            let listing = preflight::run_listing(&spec).await;
-            preflight.ran = true;
-            preflight.ms = Some(u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX));
-            st.rules_preflight = Some(preflight);
-            preflight::check_rules_listing(&placed, &listing?)?;
-        }
-        st.rules_preflight = Some(preflight);
-        // Issue 1275: a declared Python test extra that the session's python3 lacks, asked of that Python as the engine will run it, for one
-        // line of the first prompt (`test_extra::first_prompt_line`), unless the stage switched the line off. A tree without such an extra
-        // starts no process.
-        let test_extra_line = if cfg.direct.test_extra_line {
-            let check = LaunchSpec {
-                argv: Vec::new(),
-                env: env.clone(),
-                cwd: wt.repo.clone(),
-                path: cfg.engine_path.clone(),
-                stderr_log: data_dir.join("test-extra-stderr.log"),
-                run_as: owner,
-                sandbox: sandbox.clone(),
-            };
-            let line = test_extra::first_prompt_line(&wt.repo, &check).await;
-            if line.is_some() {
-                app.log.line(
-                    "direct turn first prompt: the session's python3 lacks packages of the declared test extra; the prompt names the install",
-                );
-            }
-            line
-        } else {
-            None
-        };
-
-        // The session's cwd is the git top level of the worktree; the nudge, when asked for, and the review round need a probe of the tree.
-        let top = workspace::toplevel(&wt)
-            .await
-            .map_err(|e| format!("worktree: {e}"))?;
-        let top = session_cwd.unwrap_or(top);
-        // The goal loop sends the follow-up prompts itself, so while it runs the request's nudge is off; with the loop off, or with no
-        // loop module, the nudge is what it always was.
-        st.nudge_off_by_loop = loop_runs && start.nudge.as_ref().is_some_and(|n| n.max_nudges > 0);
-        if st.nudge_off_by_loop {
-            app.log
-                .line("direct turn nudge off: the goal loop sends the follow-up prompts");
-        }
-        let nudge = start
-            .nudge
-            .as_ref()
-            .filter(|n| n.max_nudges > 0 && !loop_runs)
-            .map(|n| Nudge {
-                text: n.text.clone(),
-                max: n.max_nudges,
-            });
-        // The review round: the request's member laid over the stage's settings. A round that can run needs the probe too: it
-        // reads the work tree before and after the round to say whether the round changed a file.
-        let review_plan = ReviewPlan::new(
-            start.review.as_ref(),
-            cfg.direct.review_round,
-            cfg.direct.review_guard,
-            &base,
-            Arc::new(GitRepo::new(&wt.repo, &base)),
-        );
-        let probe: Box<dyn TreeProbe> = if nudge.is_some() || review_plan.is_on() {
-            Box::new(GitProbe::open(&agent_data, &wt.repo).await)
-        } else {
-            Box::new(NoProbe)
-        };
-        // The deadline counts from the moment the invocation was accepted, whatever setup cost.
-        let deadline = received + Duration::from_secs(u64::from(req.timeout_s));
-
-        // The private repository of the copies is made for every session, before the engine starts: it is seeded from the base,
-        // which agentd can read only while `.git` is the checkout's own, and an engine may move or remove `.git` at once.
-        match Copies::open(
-            app,
-            req,
-            &agent_data,
-            &wt,
-            &base,
-            st.base_header.take(),
-            st.snapshots.clone(),
-            rec,
-            storage.clone(),
-            !fresh,
+        engine::check_launch(
+            session, &asked, &dirs, &checkout, &profile, &placed, &mut spec, st,
+        )
+        .await?;
+        prompt_engine(
+            session,
+            &asked,
+            &mut checkout,
+            &mut configured,
+            spec,
+            &runtime_pids,
+            modules,
+            received,
+            st,
         )
         .await
-        {
-            Ok(copies) => st.copies = Some(copies),
-            Err(e) => {
-                copies_off(app, &st.snapshots, rec, &e);
-                st.copies_error = Some(e);
-            }
-        }
-
-        // The bound of one wait this launch carries, as the engine will read it (a module may have lowered it).
-        let guard_wait = crate::engine::direct::guard_wait_bound(&req.engine, &env);
-        // 11. the engine
-        let spec = LaunchSpec {
-            argv: launch.argv.clone(),
-            env,
-            cwd: wt.repo.clone(),
-            path: cfg.engine_path.clone(),
-            stderr_log: data_dir.join("engine-stderr.log"),
-            run_as: owner,
-            sandbox: sandbox.clone(),
-        };
-        app.log.line("direct turn engine starting");
-        let (mut child, stderr_capture) =
-            spawn_captured(&spec).map_err(|e| format!("engine start: {e}"))?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            kill_group(&mut child).await;
-            return Err("engine start: no stdio".to_string());
-        };
-        // The brake inside a round leaves the engine's own CPU out of the session's; a fresh session's engine is told in `respawn`.
-        hook_env.ctl.set_engine_pid(child.id().unwrap_or(0));
-        // The engine process of the run, restartable: a fresh session on a dead or hung engine starts the same launch again.
-        let audit = audit_sink(app, req, &agent_data);
-        let mut host = EngineHost {
-            engine: req.engine.clone(),
-            log: app.log.clone(),
-            spec,
-            child,
-            capture: stderr_capture,
-            audit: audit.clone(),
-            hooks: hooks.clone(),
-            pid: hook_env.ctl.engine_pid_cell(),
-            session_load: app.cfg.direct.session_load,
-        };
-        let activity = Activity::new();
-        // A cancel read from here on is noted with what the driver holds the run for.
-        controls.install_activity(&activity);
-        // The memory guard, a thread of its own beside the engine. It ends the command of the engine that uses up the
-        // machine's memory and stops with the stage loop, below. On the nobody route the process started above is the identity
-        // helper, which stays as the engine's parent: the guard is told so and takes the helper's one child as the engine. An engine
-        // that runs its session in a server it starts as its one child is told to the guard too, which never ends that server.
-        let memory_guard = memory_words::start_outside(
-            memory_guard_cfg,
-            app.memory_parts.get(),
-            hook_env.ctl.engine_pid_cell(),
-            memory_words::launch_of(&host.spec, &req.engine),
-            // Issue 1356: the reap's marks with the runtime protected, and the folders it names when shared memory holds the most.
-            memory_words::outside_of(&host.spec, &req.engine, &runtime_pids),
-            memory_words::RunSay {
-                rec: rec.clone(),
-                log: app.log.clone(),
-                secrets: st.secrets.clone(),
-                activity: activity.clone(),
-                run_id: run.to_string(),
-                engine: Engine::new(&req.engine)
-                    .unwrap_or(Engine::DEFAULT)
-                    .display_name()
-                    .to_string(),
-            },
-        );
-        // A tool call that goes silent is bounded for the engines that ask for it (the default is none for the first engine).
-        let tool_idle = crate::engine::watchdog::tool_idle(&req.engine, cfg.direct.tool_idle_s);
-        activity.set_tool_idle(tool_idle);
-        if let Some(limit) = tool_idle {
-            app.log.line(&format!(
-                "direct turn tool-idle limit: {} s",
-                limit.as_secs()
-            ));
-        }
-        let mut client = AcpClient::new(stdout, stdin)
-            .with_prompt_guard(crate::engine::config::prompt_guard(&req.engine))
-            .with_cancel(controls.subscribe(), CANCEL_GRACE)
-            .with_activity(activity.clone());
-        if let Some(tap) = hooks.tap() {
-            client = client
-                .with_tap(tap)
-                .with_interrupt(hook_env.ctl.client_side(), CANCEL_GRACE);
-        }
-        // The copies of the work. The private repository is made before the engine starts (above), the copy of the end is made in
-        // `finish`, and the task below looks at the tree on the timer and when a tool call ended.
-        let tree_wake = Arc::new(tokio::sync::Notify::new());
-        // The session's two disks and the watch of its storage were built before the session's first marker, above.
-        // The task that makes the watch's test writes starts here and ends after the stage loop.
-        let storage_task = storage.as_ref().map(storage_watch::StorageWatch::start);
-        let mut collector = DirectCollector::new(rec.clone())
-            .with_engine(&req.engine)
-            .with_command_limit(
-                crate::engine::direct::run_limit(&req.engine, &user_settings)
-                    .map(crate::engine::user_settings::CommandSeconds::millis),
-            )
-            .with_wait_bound(guard_wait)
-            .with_secret_set(st.secrets.clone())
-            .with_hooks(hooks.clone())
-            .with_tree_wake(tree_wake.clone())
-            .with_log(app.log.clone())
-            .with_kept_task(st.task_file.clone())
-            .with_kept_test_command(
-                st.test_command_file
-                    .clone()
-                    .filter(|_| cfg.direct.test_command_line),
-            );
-        if let Some(watch) = &storage {
-            collector = collector.with_storage_watch(watch.clone());
-        }
-        let snapshots = st
-            .copies
-            .as_ref()
-            .and_then(|copies| start_snapshots(app, req, copies.clone(), tree_wake));
-        // Stale cargo build output is pruned while a prompt runs: the look stops with the stage loop, below.
-        let pruning = start_prune(app, &agent_data, rec);
-        // The first prompt of a slice after the first is the harness's: the task, the work tree's facts and the earlier session's last message.
-        let slice_prompt = match &restored {
-            Some(r) => Some(
-                slice::first_prompt(
-                    &agent_data,
-                    &wt,
-                    &base,
-                    &start.prompt,
-                    r,
-                    st.secrets.hidden(),
-                    &req.engine,
-                )
-                .await,
-            ),
-            None => None,
-        };
-        let first = slice_prompt.as_deref().unwrap_or(&start.prompt);
-        // Issue 1301: the first session's first prompt names the file that keeps the request, in one paragraph before the user's text,
-        // unless the stage switched the line off. A later session's first prompt names it in its own words.
-        let task_line = st
-            .task_file
-            .as_deref()
-            .filter(|_| restored.is_none() && cfg.direct.task_line)
-            .map(kept_request::first_prompt_line);
-        // Issue 1441: the first prompt of every session (the first one and a restored slice) names the kept test command file in one
-        // paragraph, after the task's paragraph where there is one (the first session), unless the stage switched the line off.
-        let test_command_line = st
-            .test_command_file
-            .as_deref()
-            .filter(|_| cfg.direct.test_command_line)
-            .map(kept_test_command::first_prompt_line);
-        // What the engine is told about the delivery: the delivery of the stored request's target, unless the user switched the
-        // block off (`deliveryNote: false`) or the invocation carries a member that differs from that target.
-        let delivery = delivery_word::for_run(req.delivery.as_ref(), &start);
-        if req.delivery.is_some() && delivery.is_none() && start.delivery_note != Some(false) {
-            app.log.line(
-                "direct turn delivery: the invocation's member differs from the stored request's target; the engine is told nothing about the delivery",
-            );
-        }
-        // The block as the engine reads it, for the summary: the run's records say what the engine was told. It becomes a member of the
-        // summary only once the first prompt was written (after the stage loop, below).
-        // Issues 1120 and 1121: the branch the delivery pushes, and the run a follow-up continues.
-        // Issue 1319: a pull request that takes workflow files (the stored request's `deliveryWorkflowFiles`) is said in its own words; the
-        // fact rides in `Pushed`, which reaches the first prompt here and the first prompt of a fresh session (`InputWiring.pushed`).
-        let pushed = delivery_word::Pushed::of(
-            &req.run_id,
-            start.continue_from.as_ref().map(|c| c.run_id.as_str()),
-        )
-        .map(|p| p.with_workflow_files(delivery_word::takes_workflow_files(&start)));
-        let delivery_note =
-            delivery_word::block_all(delivery.as_ref(), st.starter.as_ref(), pushed.as_ref());
-        let plan = PromptPlan {
-            cwd: top,
-            engine: req.engine.clone(),
-            model: req.model.id.clone(),
-            // The user's text as typed; a run in the earlier records folder gets one line before it (COMPAT-CAH-DATA). The
-            // harness's word on how the run delivers comes first, in every session of the run; a run that switched the block off
-            // gets nothing before its text.
-            prompt: delivery_word::with_block_all(
-                delivery.as_ref(),
-                st.starter.as_ref(),
-                pushed.as_ref(),
-                &[
-                    st.records_line.as_deref(),
-                    st.checker_line.as_deref(),
-                    st.merged_records_line.as_deref(),
-                    task_line.as_deref(),
-                    test_command_line.as_deref(),
-                    test_extra_line.as_deref(),
-                ]
-                    .into_iter()
-                    .flatten()
-                    .rev()
-                    .fold(first.to_string(), |text, line| format!("{line}\n\n{text}")),
-            ),
-            nudge,
-            cancel: Some(controls.subscribe()),
-            // What is left of the deadline now that everything before the prompt is done.
-            timeout: deadline.saturating_duration_since(Instant::now()),
-            silence,
-            retry: {
-                let retry = RetryPolicy::standard(
-                    cfg.direct.provider_retries,
-                    cfg.direct.provider_retry_pause,
-                )
-                .with_log(app.log.clone())
-                .with_lower_effort(lower_effort)
-                .with_model_idle_limit(model_idle)
-                .with_spent(st.resumes_used)
-                // Issue 1428: each disk stop stores its machine report through the run's audit sink (`disk-stop-<n>.txt`).
-                .with_audit(audit.clone());
-                let retry = match &disk_check {
-                    Some(check) => retry.with_disk(check.clone()),
-                    None => retry,
-                };
-                match &storage {
-                    Some(watch) => retry.with_storage(watch.clone()),
-                    None => retry,
-                }
-            },
-            // The retry setting at 0 means one prompt, as before the failover slices: the engine-stop resume follows it.
-            engine_stop_resumes: if cfg.direct.provider_retries == 0 {
-                0
-            } else {
-                cfg.direct.engine_stop_resumes
-            },
-            failover: (routes.len() > 1).then(|| {
-                let mut f = FailoverPlan::new(routes.clone());
-                f.fallback_retries = cfg.direct.failover_retries;
-                f.spent_retries = cfg.direct.spent_retries;
-                f.idle_timeout_retries = idle_retries;
-                f.content_filter_switch = filter_switch;
-                f.other_vendor = other_vendor;
-                f.chain = chain.clone();
-                f.allowed_models = allowed.clone();
-                f.return_dwell = cfg.direct.failover_dwell;
-                f.wait_base = cfg.direct.failover_wait;
-                f.wait_cap = cfg.direct.failover_wait_cap;
-                f.notice_after = cfg.direct.outage_notice;
-                if cfg.direct.failover_probe {
-                    let creds = app.creds.clone();
-                    let creds_fn: CredsFn = Arc::new(move || {
-                        let creds = creds.clone();
-                        Box::pin(async move { creds.current().await.map_err(|e| e.to_string()) })
-                    });
-                    f = f.with_probe(Arc::new(BedrockProbe::new(creds_fn)));
-                }
-                f
-            }),
-        };
-        // The stage loop: the automatic remedies of the recovery ladder always run (one fresh session for a history the
-        // provider refuses or a dead engine, one resume of a silence); a run that was given a wait also asks its user what to do when it
-        // would otherwise end, and is the run of today until a stop that cannot be mended.
-        let check = check_wiring(app, req, hook_env, &wt, &agent_data, st);
-        let input = input_wiring(
-            app,
-            req,
-            controls,
-            rec,
-            &agent_data,
-            &wt,
-            &base,
-            &start.prompt,
-            &routes,
-            audit,
-            &st.quarantined,
-            &st.secrets,
-            review_plan,
-            start.limits.unwrap_or_default(),
-            delivery,
-            st.starter.clone(),
-            pushed,
-            check,
-        )
-        .await;
-        // Issue 1441: a fresh session's prompt names the kept test command file, unless the stage switched the line off.
-        let input = input.map(|mut w| {
-            w.context = w.context.with_named_test_command(
-                st.test_command_file
-                    .clone()
-                    .filter(|_| cfg.direct.test_command_line),
-            );
-            // Issue 1518: a fresh engine session in a session that restored earlier work is told the base again.
-            w.context = w
-                .context
-                .with_checker_line(st.checker_line.clone().filter(|_| restored.is_some()));
-            w
-        });
-        let end = run_direct_stages(
-            &mut client,
-            &mut collector,
-            &activity,
-            &plan,
-            probe.as_ref(),
-            input,
-            &mut host,
-        )
-        .await;
-        // The memory guard stops with the stage loop: what follows is the worker's own work, and the engine is reaped.
-        if let Some(guard) = memory_guard {
-            let _ = tokio::task::spawn_blocking(move || guard.stop()).await;
-        }
-        // The snapshot task stops before the engine is reaped and the tree is committed: no git of its own may overlap them.
-        if let Some(mut h) = snapshots {
-            h.0.abort();
-            let _ = (&mut h.0).await;
-        }
-        if let Some(task) = pruning {
-            task.stop().await;
-        }
-        // A test write that the last tool result asked for is given the time one write may take; then the task ends.
-        if let (Some(watch), Some(task)) = (&storage, storage_task) {
-            let _ = tokio::time::timeout(TREE_ANSWER_LIMIT, watch.idle()).await;
-            task.stop().await;
-        }
-        drop(client); // closes stdin: ACP engines exit on EOF
-        let grace = if end.raw.setup_error.is_some() {
-            0
-        } else {
-            u64::from(launch.cancel.kill_after_s)
-        };
-        let exit = reap_engine(&mut host.child, grace).await;
-        hooks.event(&Event::EngineStopped(EngineStop::Reaped));
-        if matches!(
-            end.raw.watched,
-            Watched::Done(Err(AcpError::Closed | AcpError::Io(_)))
-        ) {
-            st.exit_note = crate::turn::closed_note(&exit, &host.capture);
-        }
-        st.pinned = end.pinned;
-        // The engine's runs that no answered prompt reported (a prompt that ended in an error, the goal plugin's own rounds).
-        let outside = hooks.usage_outside_prompts();
-        if let Some(u) = outside {
-            app.log.line(&format!(
-                "direct usage outside the answered prompts: input {} output {} cache read {} cache write {}",
-                u.input_tokens, u.output_tokens, u.cache_read_input_tokens, u.cache_write_input_tokens
-            ));
-        }
-        st.usage = match (end.usage, outside) {
-            (Some(a), Some(b)) => Some(summary::add_usage(a, b)),
-            (a, b) => a.or(b),
-        };
-        st.tool_calls = collector.tool_calls();
-        st.nudges_sent = end.nudges_sent;
-        st.max_silent_gap_s = end.max_silent_gap_s;
-        st.prompt_s = end.prompt_started.map(|t| t.elapsed().as_secs());
-        // The summary records the block only when the first prompt of the session was written. An engine that failed in the stages
-        // before it (`initialize`, `session/new`, the model pin) read nothing, and the records of the run must not say it was told.
-        st.delivery_note = delivery_note.filter(|_| end.prompt_started.is_some());
-        st.attempts = end.attempts;
-        st.switches = end.switches;
-        st.final_model = end.final_model;
-        st.failover = end.failover;
-        st.outage_s = end.outage_s;
-        st.timed_out_s = end.timed_out_s;
-        st.interventions = end.interventions;
-        st.fresh_sessions = end.fresh_sessions;
-        st.input_note = end.input_note;
-        st.engine_stop = end.engine_stop;
-        st.late_answers = end.late_answers;
-        st.hook_stop = end.hook_stop;
-        st.disk_full = end.disk_full;
-        st.off_list = end.off_list;
-        st.content_filter_stop = end.content_filter_stop;
-        st.cancel_followed = end.cancel_followed;
-        st.waiting = end.waiting;
-        st.review = end.review;
-        st.message_before_review = end.message_before_review;
-        Ok(end.raw)
     }
     .await;
     server.abort();
-    let _ = std::fs::remove_file(&socket);
+    let _ = std::fs::remove_file(&configured.ectx.socket);
     result
 }
 
+/// Steps 11 and 13: starts the engine, sends it the first prompt and the follow-ups of the stage loop, and winds the engine down.
+#[allow(clippy::too_many_arguments)]
+async fn prompt_engine(
+    session @ Session {
+        app,
+        req,
+        hooks,
+        hook_env,
+    }: Session<'_>,
+    asked: &Asked,
+    checkout: &mut Checkout,
+    configured: &mut launch::Configured,
+    spec: LaunchSpec,
+    runtime_pids: &[u32],
+    (session_cwd, loop_runs): (Option<String>, bool),
+    received: Instant,
+    st: &mut State,
+) -> Result<DriverEnd, String> {
+    // The session's cwd is the git top level of the worktree; the nudge, when asked for, and the review round need a probe of the tree.
+    let top = workspace::toplevel(&checkout.wt)
+        .await
+        .map_err(named("worktree"))?;
+    let top = session_cwd.unwrap_or(top);
+    let (nudge, review_plan, probe) =
+        engine::follow_ups(session, &asked.start, checkout, loop_runs, st).await;
+    engine::open_copies(session, checkout, st).await;
+
+    // The bound of one wait this launch carries, as the engine will read it (a module may have lowered it).
+    let guard_wait = crate::engine::direct::guard_wait_bound(&req.engine, &spec.env);
+    let (mut host, stdin, stdout) = start_engine(session, spec).await?;
+    let audit = host.audit.clone();
+    let activity = Activity::new();
+    // A cancel read from here on is noted with what the driver holds the run for.
+    hook_env.controls.install_activity(&activity);
+    let memory_guard = engine::start_memory_guard(
+        session,
+        asked.memory_guard,
+        &host.spec,
+        runtime_pids,
+        &activity,
+    );
+    let mut client = engine::connect(session, (stdin, stdout), &activity);
+    // The copies of the work. The private repository is made before the engine starts, the copy of the end is made in
+    // `finish`, and the task below looks at the tree on the timer and when a tool call ended.
+    let tree_wake = Arc::new(tokio::sync::Notify::new());
+    // The session's two disks and the watch of its storage were built before the session's first marker.
+    // The task that makes the watch's test writes starts here and ends after the stage loop.
+    let storage_task = st.storage.as_ref().map(storage_watch::StorageWatch::start);
+    let mut collector =
+        engine::collector(session, &asked.user_settings, guard_wait, &tree_wake, st);
+    let snapshots = st
+        .copies
+        .as_ref()
+        .and_then(|copies| start_snapshots(app, req, copies.clone(), tree_wake));
+    // Stale cargo build output is pruned while a prompt runs: the look stops with the stage loop, below.
+    let pruning = start_prune(app, &hook_env.agent_data, &hook_env.rec);
+    let FirstPrompt {
+        text: prompt,
+        delivery,
+        pushed,
+        delivery_note,
+    } = first_prompt(session, asked, checkout, st).await;
+    let plan = PromptPlan {
+        cwd: top,
+        engine: req.engine.clone(),
+        model: req.model.id.clone(),
+        prompt,
+        nudge,
+        cancel: Some(hook_env.controls.subscribe()),
+        // What is left of the deadline now that everything before the prompt is done; it counts from the moment the invocation was
+        // accepted, whatever setup cost.
+        timeout: (received + Duration::from_secs(u64::from(req.timeout_s)))
+            .saturating_duration_since(Instant::now()),
+        silence: configured.silence,
+        retry: engine::retry_policy(
+            session,
+            &asked.start,
+            configured.silence,
+            st.resumes_used,
+            &audit,
+            checkout.disk_check.as_ref(),
+            st.storage.as_ref(),
+        ),
+        // The retry setting at 0 means one prompt, as before the failover slices: the engine-stop resume follows it.
+        engine_stop_resumes: if app.cfg.direct.provider_retries == 0 {
+            0
+        } else {
+            app.cfg.direct.engine_stop_resumes
+        },
+        failover: configured.failover.take(),
+    };
+    // The stage loop: the automatic remedies of the recovery ladder always run (one fresh session for a history the
+    // provider refuses or a dead engine, one resume of a silence); a run that was given a wait also asks its user what to do when it
+    // would otherwise end, and is the run of today until a stop that cannot be mended.
+    let input = input_wiring(
+        session,
+        checkout,
+        &asked.start,
+        plan.failover.as_ref().map_or(&[], |f| &f.routes),
+        audit,
+        review_plan,
+        delivery,
+        pushed,
+        st,
+    )
+    .await;
+    let mut end = run_direct_stages(
+        &mut client,
+        &mut collector,
+        &activity,
+        &plan,
+        probe.as_ref(),
+        input,
+        &mut host,
+    )
+    .await;
+    stop_watchers(
+        memory_guard,
+        snapshots,
+        pruning,
+        st.storage.as_ref(),
+        storage_task,
+    )
+    .await;
+    drop(client); // closes stdin: ACP engines exit on EOF
+    let grace = if end.raw.setup_error.is_some() {
+        0
+    } else {
+        u64::from(configured.launch.cancel.kill_after_s)
+    };
+    let exit = reap_engine(&mut host.child, grace).await;
+    hooks.event(&Event::EngineStopped(EngineStop::Reaped));
+    engine::note_engine_end(session, &collector, &exit, &host.capture, &mut end, st);
+    // The summary records the block only when the first prompt of the session was written. An engine that failed in the stages
+    // before it (`initialize`, `session/new`, the model pin) read nothing, and the records of the run must not say it was told.
+    st.delivery_note = delivery_note.filter(|_| end.prompt_started.is_some());
+    Ok(end)
+}
+
+/// Step 11: starts the engine; a fresh session on a dead or hung engine starts the same launch again.
+async fn start_engine(
+    session @ Session {
+        app,
+        req,
+        hooks,
+        hook_env,
+    }: Session<'_>,
+    spec: LaunchSpec,
+) -> Result<
+    (
+        EngineHost,
+        tokio::process::ChildStdin,
+        tokio::process::ChildStdout,
+    ),
+    String,
+> {
+    app.log.line("direct turn engine starting");
+    let (mut child, stderr_capture) = spawn_captured(&spec).map_err(named("engine start"))?;
+    let (stdin, stdout) = engine_pipes(&mut child).await?;
+    // The brake inside a round leaves the engine's own CPU out of the session's; a fresh session's engine is told in `respawn`.
+    hook_env.ctl.set_engine_pid(child.id().unwrap_or(0));
+    // The engine process of the run, restartable: a fresh session on a dead or hung engine starts the same launch again.
+    let host = EngineHost {
+        engine: req.engine.clone(),
+        log: app.log.clone(),
+        spec,
+        child,
+        capture: stderr_capture,
+        audit: audit_sink(session),
+        hooks: hooks.clone(),
+        pid: hook_env.ctl.engine_pid_cell(),
+        session_load: app.cfg.direct.session_load,
+    };
+    Ok((host, stdin, stdout))
+}
+
+/// The first prompt of the session, and what it tells the engine about the delivery.
+struct FirstPrompt {
+    text: String,
+    delivery: Option<harness_protocol::direct::DirectDelivery>,
+    pushed: Option<delivery_word::Pushed>,
+    /// The block about the delivery as the engine reads it.
+    delivery_note: Option<String>,
+}
+
+/// Step 13: puts the first prompt together: the block about the delivery, the harness's paragraphs, then the user's text.
+async fn first_prompt(
+    Session {
+        app, req, hook_env, ..
+    }: Session<'_>,
+    asked: &Asked,
+    checkout: &Checkout,
+    st: &mut State,
+) -> FirstPrompt {
+    // The first prompt of a slice after the first is the harness's: the task, the work tree's facts and the earlier session's last message.
+    let first = match &checkout.restored {
+        Some(r) => {
+            slice::first_prompt(
+                &hook_env.agent_data,
+                &checkout.wt,
+                &checkout.base,
+                &asked.start.prompt,
+                r,
+                hook_env.secrets.hidden(),
+                &req.engine,
+            )
+            .await
+        }
+        None => asked.start.prompt.clone(),
+    };
+    let [task_line, test_command_line] = kept_file_lines(app, checkout.restored.is_some(), st);
+    // What the engine is told about the delivery: the delivery of the stored request's target, unless the user switched the
+    // block off (`deliveryNote: false`) or the invocation carries a member that differs from that target.
+    let delivery = delivery_word::for_run(req.delivery.as_ref(), &asked.start);
+    if req.delivery.is_some() && delivery.is_none() && asked.start.delivery_note != Some(false) {
+        app.log.line(
+            "direct turn delivery: the invocation's member differs from the stored request's target; the engine is told nothing about the delivery",
+        );
+    }
+    // The block as the engine reads it, for the summary: the run's records say what the engine was told. It becomes a member of the
+    // summary only once the first prompt was written (`prompt_engine`, after the stage loop).
+    // Issues 1120 and 1121: the branch the delivery pushes, and the run a follow-up continues.
+    // Issue 1319: a pull request that takes workflow files (the stored request's `deliveryWorkflowFiles`) is said in its own words; the
+    // fact rides in `Pushed`, which reaches the first prompt here and the first prompt of a fresh session (`InputWiring.pushed`).
+    let pushed = delivery_word::Pushed::of(
+        &req.run_id,
+        asked
+            .start
+            .continue_from
+            .as_ref()
+            .map(|c| c.run_id.as_str()),
+    )
+    .map(|p| p.with_workflow_files(delivery_word::takes_workflow_files(&asked.start)));
+    let delivery_note =
+        delivery_word::block_all(delivery.as_ref(), st.starter.as_ref(), pushed.as_ref());
+    // The user's text as typed; a run in the earlier records folder gets one line before it (COMPAT-CAH-DATA). The
+    // harness's word on how the run delivers comes first, in every session of the run; a run that switched the block off
+    // gets nothing before its text.
+    let prompt = [
+        delivery_note.as_deref(),
+        st.records_line.as_deref(),
+        st.checker_line.as_deref(),
+        st.merged_records_line.as_deref(),
+        task_line.as_deref(),
+        test_command_line.as_deref(),
+        st.test_extra_line.as_deref(),
+        Some(first.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n\n");
+    FirstPrompt {
+        text: prompt,
+        delivery,
+        pushed,
+        delivery_note,
+    }
+}
+
+/// Stops what worked beside the engine, in this order, before the engine is reaped.
+async fn stop_watchers(
+    memory_guard: Option<memory_guard::Running>,
+    snapshots: Option<SnapshotTask>,
+    pruning: Option<prune::PruneTask>,
+    storage: Option<&storage_watch::StorageWatch>,
+    storage_task: Option<storage_watch::WatchTask>,
+) {
+    // The memory guard stops with the stage loop: what follows is the worker's own work, and the engine is reaped.
+    if let Some(guard) = memory_guard {
+        let _ = tokio::task::spawn_blocking(move || guard.stop()).await;
+    }
+    // The snapshot task stops before the engine is reaped and the tree is committed: no git of its own may overlap them.
+    if let Some(mut h) = snapshots {
+        h.0.abort();
+        let _ = (&mut h.0).await;
+    }
+    if let Some(task) = pruning {
+        task.stop().await;
+    }
+    // A test write that the last tool result asked for is given the time one write may take; then the task ends.
+    if let (Some(watch), Some(task)) = (storage, storage_task) {
+        let _ = tokio::time::timeout(TREE_ANSWER_LIMIT, watch.idle()).await;
+        task.stop().await;
+    }
+}
+
 // ---- the answer window --------------------------------------------------------------------------------------------
+
+/// The two pipes to a started engine; an engine without them is stopped.
+async fn engine_pipes(
+    child: &mut tokio::process::Child,
+) -> Result<(tokio::process::ChildStdin, tokio::process::ChildStdout), String> {
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        kill_group(child).await;
+        return Err("engine start: no stdio".to_string());
+    };
+    Ok((stdin, stdout))
+}
 
 /// The engine process of a run. A fresh session on a dead or hung engine stops it and starts the same launch again.
 struct EngineHost {
@@ -2668,7 +1965,7 @@ struct EngineHost {
     /// The modules of the run: told when the process is stopped and started again.
     hooks: Hooks,
     /// The process id of the engine for the modules (`DriverCtl::engine_pid_cell`): set again when the process is started again.
-    pid: Arc<std::sync::atomic::AtomicU32>,
+    pid: Arc<AtomicU32>,
     /// Issue 277: `AGENTD_DIRECT_SESSION_LOAD` (`Respawn::loads_sessions`).
     session_load: bool,
 }
@@ -2686,13 +1983,9 @@ impl Respawn for EngineHost {
                 .event(&Event::EngineStopped(EngineStop::Restarted));
             // The files of the launch that the engine's user could change since the last start are put back first.
             let (mut child, capture) = crate::engine::spawn_again(&self.engine, &self.spec)
-                .map_err(|e| format!("engine start: {e}"))?;
-            let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-                kill_group(&mut child).await;
-                return Err("engine start: no stdio".to_string());
-            };
-            self.pid
-                .store(child.id().unwrap_or(0), std::sync::atomic::Ordering::SeqCst);
+                .map_err(named("engine start"))?;
+            let (stdin, stdout) = engine_pipes(&mut child).await?;
+            self.pid.store(child.id().unwrap_or(0), SeqCst);
             self.child = child;
             self.capture = capture;
             Ok((stdout, stdin))
@@ -2715,12 +2008,7 @@ impl Respawn for EngineHost {
             (true, None) => &[][..],
             (false, _) => &tail.bytes[..],
         };
-        let rest = crate::engine::without_lines_starting(
-            bytes,
-            crate::engine::config::HARNESS_LINE_PREFIX,
-        );
-        let text = String::from_utf8_lossy(&rest).trim().to_string();
-        (!text.is_empty()).then_some(text)
+        engine_words(bytes)
     }
 
     fn confirm(&mut self) -> BoxFuture<'_, Option<String>> {
@@ -2832,12 +2120,14 @@ fn tail_of_file(path: &Path, max: usize) -> Option<String> {
 /// The tail of the engine's error output as the stop digest carries it: the last `max` bytes of the log ([`tail_of_file`]) without the
 /// lines the harness's own plugin writes, which are not the engine's words. `None` when nothing else is left.
 pub fn engine_error_tail(path: &Path, max: usize) -> Option<String> {
-    let tail = tail_of_file(path, max)?;
-    let rest = crate::engine::without_lines_starting(
-        tail.as_bytes(),
-        crate::engine::config::HARNESS_LINE_PREFIX,
-    );
-    let text = String::from_utf8_lossy(&rest).trim().to_string();
+    engine_words(tail_of_file(path, max)?.as_bytes())
+}
+
+/// The lines of `log` that are the engine's own, trimmed; `None` when nothing is left.
+fn engine_words(log: &[u8]) -> Option<String> {
+    let own =
+        crate::engine::without_lines_starting(log, crate::engine::config::HARNESS_LINE_PREFIX);
+    let text = String::from_utf8_lossy(&own).trim().to_string();
     (!text.is_empty()).then_some(text)
 }
 
@@ -2924,16 +2214,18 @@ impl AuditSink for S3Audit {
 }
 
 /// The sink of the audit copies of a run (the digest of every stop, the digest of a fresh session).
-fn audit_sink(app: &App, req: &DirectInvocationRequest, agent_data: &Path) -> Arc<dyn AuditSink> {
+fn audit_sink(
+    Session {
+        app, req, hook_env, ..
+    }: Session<'_>,
+) -> Arc<dyn AuditSink> {
     Arc::new(S3Audit {
         s3: S3Objects::new(req.region.clone(), app.cfg.s3_endpoint.clone()),
         creds: app.creds.clone(),
-        bucket: s3::split_uri(&req.request.uri)
-            .map(|(b, _)| b.to_string())
-            .unwrap_or_default(),
+        bucket: hook_env.bucket.clone(),
         run: req.run_id.clone(),
         turn: req.turn,
-        dir: agent_data.join("audit"),
+        dir: hook_env.agent_data.join("audit"),
         pause: app.cfg.direct.upload_retry_pause,
         log: app.log.clone(),
     })
@@ -2945,49 +2237,50 @@ fn audit_sink(app: &App, req: &DirectInvocationRequest, agent_data: &Path) -> Ar
 /// a history the provider refuses or a dead engine, one resume of a silence), as the whole-agent tests of package A5 require.
 #[allow(clippy::too_many_arguments)]
 async fn input_wiring(
-    app: &App,
-    req: &DirectInvocationRequest,
-    controls: &Arc<TurnControls>,
-    rec: &Arc<EventRecorder>,
-    agent_data: &Path,
-    wt: &Worktree,
-    base: &str,
-    task: &str,
+    session @ Session {
+        app, req, hook_env, ..
+    }: Session<'_>,
+    checkout: &Checkout,
+    start: &StartDirectRunRequest,
     routes: &[Route],
     audit: Arc<dyn AuditSink>,
-    hidden: &[String],
-    secrets: &SecretSet,
     review: ReviewPlan,
-    limits: harness_protocol::direct::RunLimits,
     delivery: Option<harness_protocol::direct::DirectDelivery>,
-    starter: Option<dox::Made>,
     pushed: Option<delivery_word::Pushed>,
-    check: Option<driver::CheckWiring>,
+    st: &mut State,
 ) -> Option<InputWiring> {
     let d = &app.cfg.direct;
+    let check = check_wiring(session, &checkout.wt, st);
+    let agent_data = &hook_env.agent_data;
+    let limits = start.limits.unwrap_or_default();
     let wait = req
         .input_wait_s
         .map_or(d.input_wait, |s| Duration::from_secs(u64::from(s)));
     // The request's `limits` member replaces the stage's counts for this run; a member left out keeps the stage's.
     let max_requests = limits.questions.unwrap_or(d.input_max_requests);
     let asks = !wait.is_zero() && max_requests > 0;
-    let instructions = controls.take_instructions()?;
-    let context = match ContextDir::create(agent_data) {
-        Ok(c) => c,
-        Err(e) => {
-            app.log
-                .line(&format!("direct turn stage loop off: {}", scrub_detail(&e)));
-            return None;
-        }
+    let instructions = hook_env.controls.take_instructions()?;
+    let off = |e: String| {
+        app.log
+            .line(&format!("direct turn stage loop off: {}", scrub_detail(&e)));
     };
-    let git = match GitSource::open(agent_data, &wt.repo, base).await {
-        Ok(g) => Arc::new(g),
-        Err(e) => {
-            app.log
-                .line(&format!("direct turn stage loop off: {}", scrub_detail(&e)));
-            return None;
-        }
-    };
+    let context = ContextDir::create(agent_data)
+        .map_err(off)
+        .ok()?
+        // Issue 1441: a fresh session's prompt names the kept test command file, unless the stage switched the line off.
+        .with_named_test_command(st.test_command_file.clone().filter(|_| d.test_command_line))
+        // Issue 1518: a fresh engine session in a session that restored earlier work is told the base again.
+        .with_checker_line(
+            st.checker_line
+                .clone()
+                .filter(|_| checkout.restored.is_some()),
+        );
+    let git = Arc::new(
+        GitSource::open(agent_data, &checkout.wt.repo, &checkout.base)
+            .await
+            .map_err(off)
+            .ok()?,
+    );
     if asks {
         app.log.line(&format!(
             "direct turn answer window on: wait {} s, {} question(s) at most",
@@ -3009,38 +2302,34 @@ async fn input_wiring(
         }
         .with_limits(&limits),
         instructions,
-        cancel: controls.subscribe(),
+        cancel: hook_env.controls.subscribe(),
         tree: Arc::new(VisibleTree {
             git: git.clone(),
-            hidden: hidden.to_vec(),
+            hidden: st.quarantined.clone(),
         }),
         sources: Arc::new(RunSources {
-            hidden: hidden.to_vec(),
+            hidden: st.quarantined.clone(),
             git,
-            task: task.to_string(),
-            secrets: secrets.clone(),
+            task: start.prompt.clone(),
+            secrets: hook_env.secrets.clone(),
             stderr_log: agent_data.join("data").join("engine-stderr.log"),
         }),
         context,
-        task: task.to_string(),
+        task: start.prompt.clone(),
         delivery,
-        starter,
+        starter: st.starter.clone(),
         pushed,
         engine_label: crate::engine::direct::engine_label(&req.engine).to_string(),
-        routes: if routes.len() > 1 {
-            routes
-                .iter()
-                .take(harness_protocol::direct::MAX_NEEDS_INPUT_MODELS)
-                .map(|r| NeedsInputModel {
-                    id: r.id.clone(),
-                    name: r.id.clone(),
-                    context_tokens: r.context_tokens,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        },
-        rec: rec.clone(),
+        routes: routes
+            .iter()
+            .take(harness_protocol::direct::MAX_NEEDS_INPUT_MODELS)
+            .map(|r| NeedsInputModel {
+                id: r.id.clone(),
+                name: r.id.clone(),
+                context_tokens: r.context_tokens,
+            })
+            .collect(),
+        rec: hook_env.rec.clone(),
         audit: Some(audit),
         log: Some(app.log.clone()),
         review: Some(review),
@@ -3073,16 +2362,7 @@ fn start_prune(app: &App, agent_data: &Path, rec: &Arc<EventRecorder>) -> Option
         Arc::new(move |pruned, free_after| {
             let text = prune::notice(pruned, free_after);
             log.line(&format!("direct turn disk pruned: {text}"));
-            rec.record(
-                EventType::TurnProgress,
-                serde_json::json!({
-                    "turn": DIRECT_TURN,
-                    "kind": "notify",
-                    "reason": "disk_pruned",
-                    "outageMinutes": null,
-                    "detail": text,
-                }),
-            );
+            rec.record(EventType::TurnProgress, notice("disk_pruned", &text));
         }),
     ))
 }
@@ -3105,7 +2385,7 @@ impl Drop for SnapshotTask {
 struct Copies {
     snapshotter: Arc<tokio::sync::Mutex<Snapshotter>>,
     creds: Arc<crate::creds::CredStore>,
-    log: Arc<dyn crate::logging::LogSink>,
+    log: Arc<dyn LogSink>,
     region: String,
     endpoint: Option<String>,
     bucket: String,
@@ -3116,14 +2396,14 @@ struct Copies {
     stats: Arc<Mutex<DirectSnapshots>>,
     rec: Arc<EventRecorder>,
     /// A copy failed and none has been stored since: the run was told once.
-    failing: Arc<std::sync::atomic::AtomicBool>,
+    failing: Arc<AtomicBool>,
     /// A look was late and no copy has been stored since, and no look has found the tree unchanged since: the run was
     /// told once. It has a flag of its own, so that the look that is
     /// then given up still says that the copy could not be saved.
-    late_said: Arc<std::sync::atomic::AtomicBool>,
+    late_said: Arc<AtomicBool>,
     /// Issue 921: the copy of the end was stored before the wait on a refused write of the git settings, as the tree was. A copy of
     /// the end after it that is not stored lacks only the harness's commit, and the run is told so ([`END_COPY_WITHOUT_COMMIT`]).
-    end_stored_before_commit: Arc<std::sync::atomic::AtomicBool>,
+    end_stored_before_commit: Arc<AtomicBool>,
     /// Whether this agentd ends once the copy that a request to end asked for is saved (`server::ends_after_the_copy`). The first
     /// process of its machine runs on: a request to end cuts none of its looks short, and a copy of a stop that failed is tried again.
     ends_after_copy: bool,
@@ -3140,7 +2420,7 @@ struct Copies {
     /// The root of the session's storage, where the marker of the copies is written (`marker::write`).
     marker_root: PathBuf,
     /// The marker could not be written after a copy and that was logged; it is logged again only after a marker was written.
-    marker_failing: Arc<std::sync::atomic::AtomicBool>,
+    marker_failing: Arc<AtomicBool>,
     /// The watch of the session's storage, when the session has one: the marker of each stored copy is written through it,
     /// with the copy and the version the bucket gave its bundle.
     storage: Option<storage_watch::StorageWatch>,
@@ -3148,12 +2428,12 @@ struct Copies {
     /// ([`Copies::keep_between_looks`]).
     keep_line: Arc<Mutex<Option<KeepLine>>>,
     /// A keep has the private repository and has not ended: it is in flight ([`Copies::keep_between_looks`]).
-    keep_in_flight: Arc<std::sync::atomic::AtomicBool>,
+    keep_in_flight: Arc<AtomicBool>,
     /// The line of the look that stored its copy last waits for a keep at once
     /// (`Snapshotter::keep_at_once_may_follow`): that keep starts also in the wait that follows a taken wake of a tool call
     /// ([`start_snapshots`]). Every look that stores a copy sets it with its line ([`Copies::stored_line`]), so it says what
     /// the line that waits is for; without such a line no keep starts, whatever it says.
-    keep_at_once_waits: Arc<std::sync::atomic::AtomicBool>,
+    keep_at_once_waits: Arc<AtomicBool>,
     /// Issue 1428: where the copies go when the root volume refuses a write of their private repository: `<workspace root>/<run>/
     /// copies.git`, in the run's own folder on the checkout's mount ([`Copies::move_off_root`]).
     moved_to: PathBuf,
@@ -3187,7 +2467,7 @@ async fn write_marker(
     let Some(watch) = storage else {
         return marker::write(workspace_root, run, marker).await;
     };
-    let bytes = serde_json::to_vec(marker).map_err(|e| format!("marker: {e}"))?;
+    let bytes = serde_json::to_vec(marker).map_err(named("marker"))?;
     watch.marker_write_for(bytes, marked).await.map_err(|e| {
         if e.errno.is_none() && e.text.starts_with("the storage did not answer") {
             format!("marker: {}", e.text)
@@ -3235,11 +2515,11 @@ struct LookBound {
     /// Issue 915: when the look began, on the clock of the late rule; its `savedCopy` event says how long the look took from here.
     began: Instant,
     /// agentd was asked to end before this look ended: what the run is told when it fails is said for the request ([`Copies::stop_done`]).
-    asked: Arc<std::sync::atomic::AtomicBool>,
+    asked: Arc<AtomicBool>,
     /// The look was given up because the file system of the work tree did not answer.
-    silent: Arc<std::sync::atomic::AtomicBool>,
+    silent: Arc<AtomicBool>,
     /// The git work of the look ended within its limit; what follows is the store of the copy.
-    git_ended: Arc<std::sync::atomic::AtomicBool>,
+    git_ended: Arc<AtomicBool>,
     /// When the git work of the look began: after the file system of the tree answered and the copy before it had ended. Unset for a look
     /// that never got that far.
     git_started_at: Arc<std::sync::OnceLock<std::time::Instant>>,
@@ -3294,7 +2574,7 @@ impl LookBound {
 
     /// Changes what the worker's log line of this look will say.
     fn note(&self, change: impl FnOnce(&mut LookNote)) {
-        change(&mut self.note.lock().unwrap_or_else(|p| p.into_inner()));
+        change(&mut locked(&self.note));
     }
 
     /// The worker's log line of this look up to its store ([`save_line`]), with what started the look and what it found of the
@@ -3305,7 +2585,7 @@ impl LookBound {
 
     /// The line of this look with `saved` as what came of it.
     fn line_as(&self, saved: Saved) -> KeepLine {
-        let note = self.note.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let note = locked(&self.note).clone();
         let by = match self.by {
             _ if note.for_a_stop => "stop",
             LookBy::Timer => "timer",
@@ -3323,8 +2603,7 @@ impl LookBound {
     /// The git work of this look has ended and made a copy: the look goes on to store it.
     fn git_has_ended(&self) {
         let _ = self.git_ended_at.set(std::time::Instant::now());
-        self.git_ended
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.git_ended.store(true, SeqCst);
     }
 
     /// What the spacing counts of this look, which started at `started`, asked when the look has failed (`snapshot::failed_look_counts`):
@@ -3342,7 +2621,7 @@ impl LookBound {
     /// agentd was asked to end. With `end_by` (a process that ends after the copy) nothing of this look runs after that time; without
     /// (the first process of its machine, which runs on) the look keeps its own limits.
     fn asked_to_end(&self, end_by: Option<Instant>) {
-        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.asked.store(true, SeqCst);
         if let Some(at) = end_by {
             self.git.no_later_than(at);
             self.stop.no_later_than(at);
@@ -3351,12 +2630,12 @@ impl LookBound {
 
     /// Whether agentd was asked to end before this look ended.
     fn was_asked_to_end(&self) -> bool {
-        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+        self.asked.load(SeqCst)
     }
 
     /// The file system of the work tree did not answer: the git work of this look ends now.
     fn tree_is_silent(&self) {
-        self.silent.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.silent.store(true, SeqCst);
         self.git.no_later_than(Instant::now());
     }
 
@@ -3364,8 +2643,8 @@ impl LookBound {
     /// limit passed (`snapshot::git_limit_gave_up`). A look whose copy could not be stored after its git had ended did not.
     fn git_limit_reached(&self) -> bool {
         crate::direct::snapshot::git_limit_gave_up(
-            self.silent.load(std::sync::atomic::Ordering::SeqCst),
-            self.git_ended.load(std::sync::atomic::Ordering::SeqCst),
+            self.silent.load(SeqCst),
+            self.git_ended.load(SeqCst),
             Instant::now() >= self.git_at,
         )
     }
@@ -3484,25 +2763,23 @@ impl KeepLine {
 /// first (the next look started, agentd was asked to end, the copy task is over), it is written here, and says
 /// that the keep was ended, or that none started.
 struct KeepEnding {
-    log: Arc<dyn crate::logging::LogSink>,
+    log: Arc<dyn LogSink>,
     line: Option<KeepLine>,
     /// The keep has the private repository and may have started its git.
     started: bool,
     /// Set while the keep has the private repository and has not ended (`Copies::keep_in_flight`).
-    in_flight: Arc<std::sync::atomic::AtomicBool>,
+    in_flight: Arc<AtomicBool>,
 }
 
 impl KeepEnding {
     /// The keep has the private repository.
     fn starts(&mut self) {
         self.started = true;
-        self.in_flight
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.in_flight.store(true, SeqCst);
     }
 
     fn done(&mut self, keep: &str, kept: u64) {
-        self.in_flight
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.in_flight.store(false, SeqCst);
         if let Some(line) = self.line.take() {
             self.log.line(&line.text(keep, kept));
         }
@@ -3511,8 +2788,7 @@ impl KeepEnding {
 
 impl Drop for KeepEnding {
     fn drop(&mut self) {
-        self.in_flight
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.in_flight.store(false, SeqCst);
         if let Some(line) = self.line.take() {
             self.log
                 .line(&line.text(if self.started { "ended" } else { "0" }, line.kept));
@@ -3525,7 +2801,7 @@ impl Drop for KeepEnding {
 /// `ended why=store`, with the time the store had, because the look does not know whether the bucket took its copy. A store
 /// that returns disarms it ([`Self::returned`]): the look writes its own line, stored or failed, as before.
 struct StoreCut {
-    log: Arc<dyn crate::logging::LogSink>,
+    log: Arc<dyn LogSink>,
     bound: Option<LookBound>,
     /// When the store began.
     began: std::time::Instant,
@@ -3601,7 +2877,7 @@ pub fn copy_failure_reason(e: &str) -> harness_protocol::direct::DirectCopyFailu
 fn note_failed(stats: &Mutex<DirectSnapshots>, e: &str) {
     // The time the failure was counted. It is no copy's time: a stored copy names the second before its look began to read the tree.
     let failed_at = format_rfc3339(now_unix());
-    let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
+    let mut s = locked(stats);
     s.failures += 1;
     s.first_failed_at.get_or_insert_with(|| failed_at.clone());
     s.last_failed_at = Some(failed_at);
@@ -3667,14 +2943,19 @@ fn copies_off(app: &App, stats: &Mutex<DirectSnapshots>, rec: &EventRecorder, e:
         .line(&format!("direct turn snapshots off: {}", scrub_detail(e)));
     rec.record(
         EventType::TurnProgress,
-        serde_json::json!({
-            "turn": DIRECT_TURN,
-            "kind": "notify",
-            "reason": "copy_not_saved",
-            "outageMinutes": null,
-            "detail": COPIES_OFF,
-        }),
+        notice("copy_not_saved", COPIES_OFF),
     );
+}
+
+/// The `notify` event with the reason word `reason` and the sentence `detail`.
+fn notice(reason: &str, detail: &str) -> serde_json::Value {
+    serde_json::json!({
+        "turn": DIRECT_TURN,
+        "kind": "notify",
+        "reason": reason,
+        "outageMinutes": null,
+        "detail": detail,
+    })
 }
 
 /// The least time between two beats of a quiet session ([`EventRecorder::beat_when_quiet`]). The product's heartbeat interval is
@@ -3719,11 +3000,8 @@ const CARRY_SUMMARY: &str = "carry-summary.json";
 /// the same bundle or delivers the earlier session's work, whose copy is then still the run's newest. The copy's own commit decides what
 /// is carried: the entries it adds to the restored head. A copy that is not on top of exactly that head, or adds nothing to it, is not the
 /// copy the summary names, and it ends the setup too: a session that started would let its own copies replace the one that holds the files.
-#[allow(clippy::too_many_arguments)]
 async fn carry_left_out(
-    app: &App,
-    s3_objects: &S3Objects,
-    creds: &harness_protocol::api::internal::ProcessCredentials,
+    reads: &StartReads<'_>,
     run: &str,
     restored: &slice::Restored,
     repo_uri: &str,
@@ -3739,15 +3017,13 @@ async fn carry_left_out(
     };
     let summary_file = agent_data.join(CARRY_SUMMARY);
     let summary_uri = s3::uri(bucket, &s3::summary_key_t(run, k));
-    match start_read(
-        app,
-        s3_objects,
-        "the summary of an earlier session",
-        &summary_uri,
-        creds,
-        &summary_file,
-    )
-    .await
+    match reads
+        .get(
+            "the summary of an earlier session",
+            &summary_uri,
+            &summary_file,
+        )
+        .await
     {
         Ok(_) => {}
         // The worker's role may list the bucket only under its own prefixes, and S3 answers 403 for an absent key to a caller that may not
@@ -3756,9 +3032,7 @@ async fn carry_left_out(
         // record of that session's newest copy then decides ([`end_copy_off_the_head`]).
         Err(e) if e.contains(" returned 404") || e.contains(" returned 403") => {
             return if end_copy_off_the_head(
-                app,
-                s3_objects,
-                creds,
+                reads,
                 bucket,
                 run,
                 k,
@@ -3781,9 +3055,7 @@ async fn carry_left_out(
             ));
         }
     }
-    let summary = std::fs::read(&summary_file)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<harness_protocol::direct::DirectSummary>(&b).ok())
+    let summary = read_json::<harness_protocol::direct::DirectSummary>(&summary_file)
         .filter(|s| s.run_id == run)
         .ok_or_else(|| {
             format!("{CARRY_FAILED}the summary of session {k} is no summary of this run")
@@ -3793,21 +3065,19 @@ async fn carry_left_out(
     };
     let bundle_file = agent_data.join("carry-snapshot.bundle");
     let bundle_uri = s3::uri(bucket, &s3::snapshot_bundle_key_t(run, k));
-    start_read(
-        app,
-        s3_objects,
-        "the copy of an earlier session's end",
-        &bundle_uri,
-        creds,
-        &bundle_file,
-    )
-    .await
-    .map_err(|e| {
-        format!(
-            "{CARRY_FAILED}the copy of session {k}'s end could not be read: {}",
-            scrub_detail(&e)
+    reads
+        .get(
+            "the copy of an earlier session's end",
+            &bundle_uri,
+            &bundle_file,
         )
-    })?;
+        .await
+        .map_err(|e| {
+            format!(
+                "{CARRY_FAILED}the copy of session {k}'s end could not be read: {}",
+                scrub_detail(&e)
+            )
+        })?;
     let copy = slice::bring_copy(repo, &bundle_file)
         .await
         .map_err(|e| format!("{CARRY_FAILED}{e}"))?;
@@ -3824,7 +3094,7 @@ async fn carry_left_out(
             left.files
         )),
         slice::Carry::Carried { written, there } => {
-            app.log.line(&format!(
+            reads.session.app.log.line(&format!(
                 "{CARRIED}{} file(s) that the commit of session {k} left out are in the work tree, untracked ({written} written, {there} there already); the end of this session scans them again",
                 written.saturating_add(there)
             ));
@@ -3843,11 +3113,8 @@ async fn carry_left_out(
 /// bucket) and a record without `"final"` (a periodic copy: the copy of the end was not stored, and the files left out were then committed
 /// after all) are `false`. A record that cannot be read, or not read as the record of a copy, is an `Err`: it does not show that nothing
 /// was left out.
-#[allow(clippy::too_many_arguments)]
 async fn end_copy_off_the_head(
-    app: &App,
-    s3_objects: &S3Objects,
-    creds: &harness_protocol::api::internal::ProcessCredentials,
+    reads: &StartReads<'_>,
     bucket: &str,
     run: &str,
     k: u32,
@@ -3856,15 +3123,9 @@ async fn end_copy_off_the_head(
 ) -> Result<bool, String> {
     let file = agent_data.join("carry-record.json");
     let uri = s3::uri(bucket, &s3::snapshot_json_key_t(run, k));
-    match start_read(
-        app,
-        s3_objects,
-        "the record of an earlier session's copy",
-        &uri,
-        creds,
-        &file,
-    )
-    .await
+    match reads
+        .get("the record of an earlier session's copy", &uri, &file)
+        .await
     {
         Ok(_) => {}
         Err(e) if e.contains(" returned 404") || e.contains(" returned 403") => return Ok(false),
@@ -3880,9 +3141,7 @@ async fn end_copy_off_the_head(
             "{CARRY_FAILED}the summary of session {k} is missing, and the record of its copy of the end cannot be read as one"
         )
     };
-    let record = std::fs::read(&file)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    let record = read_json::<serde_json::Value>(&file)
         .filter(serde_json::Value::is_object)
         .ok_or_else(unreadable)?;
     match record.get("final") {
@@ -3927,15 +3186,14 @@ const STARTED_FROM_RECORD_LIMIT: Duration = crate::direct::snapshot::TREE_ANSWER
 /// such lines in the log of one session mean two invocations. A session that names no copy has the line that says why, and
 /// not this one.
 async fn started_from(
-    app: &App,
-    s3_objects: &S3Objects,
-    creds: &harness_protocol::api::internal::ProcessCredentials,
+    reads: &StartReads<'_>,
     run: &str,
     restored: &slice::Restored,
     repo_uri: &str,
     version: Option<String>,
 ) -> Option<storage_watch::CopyRef> {
     const CANNOT: &str = "a notice of a refused write cannot name it";
+    let app = reads.session.app;
     let (bucket, key) = s3::split_uri(repo_uri)?;
     // The newest saved copy of an earlier session (`false`), or the final bundle of one (`true`).
     let (session, final_bundle) = (1..restored.turn).rev().find_map(|k| {
@@ -3960,34 +3218,38 @@ async fn started_from(
     } else {
         "the copy this session started from".to_string()
     };
-    let no_answer = |what: &str| {
-        format!(
-            "{what} got no answer within {} s; {CANNOT}",
-            STARTED_FROM_RECORD_LIMIT.as_secs()
-        )
+    // What a read answered; none is one line of the log.
+    type Read = Result<Result<(Vec<u8>, Option<String>), String>, tokio::time::error::Elapsed>;
+    let answer = |what: &str, read: Read| match read {
+        Ok(Ok(got)) => Some(got),
+        Ok(Err(e)) => {
+            line(format!(
+                "{what} could not be read; {CANNOT}: {}",
+                scrub_detail(&e)
+            ));
+            None
+        }
+        Err(_) => {
+            line(format!(
+                "{what} got no answer within {} s; {CANNOT}",
+                STARTED_FROM_RECORD_LIMIT.as_secs()
+            ));
+            None
+        }
     };
     let reads_began = std::time::Instant::now();
     let deadline = tokio::time::Instant::now() + STARTED_FROM_RECORD_LIMIT;
     let uri = s3::uri(bucket, &s3::snapshot_json_key_t(run, session));
     let read = tokio::time::timeout_at(
         deadline,
-        s3_objects.get_prefix(&uri, creds, STARTED_FROM_RECORD_BYTES),
+        reads
+            .s3
+            .get_prefix(&uri, &reads.creds, STARTED_FROM_RECORD_BYTES),
     )
     .await;
-    let record = match read {
-        Ok(Ok(bytes)) => serde_json::from_slice::<serde_json::Value>(&bytes).ok(),
-        Err(_) => {
-            line(no_answer(&format!("the record of {copy_words}")));
-            return None;
-        }
-        Ok(Err(e)) => {
-            line(format!(
-                "the record of {copy_words} could not be read; {CANNOT}: {}",
-                scrub_detail(&e)
-            ));
-            return None;
-        }
-    };
+    let read = read.map(|r| r.map(|bytes| (bytes, None)));
+    let (record, _) = answer(&format!("the record of {copy_words}"), read)?;
+    let record = serde_json::from_slice::<serde_json::Value>(&record).ok();
     let named = record.as_ref().and_then(|r| {
         let count = u32::try_from(r.get("count")?.as_u64()?).ok()?;
         let at = r.get("at")?.as_str()?;
@@ -4013,39 +3275,27 @@ async fn started_from(
         let uri = s3::uri(bucket, &s3::snapshot_bundle_key_t(run, session));
         let read = tokio::time::timeout_at(
             deadline,
-            s3_objects.get_prefix_with_version(&uri, creds, bundle_header::HEADER_BYTES),
+            reads
+                .s3
+                .get_prefix_with_version(&uri, &reads.creds, bundle_header::HEADER_BYTES),
         )
         .await;
-        match read {
-            Ok(Ok((bytes, Some(version_id)))) => {
-                if bundle_header::bundle_head(&bytes).ok().as_deref()
-                    != Some(restored.restore_head.as_str())
-                {
-                    line(format!(
-                        "{copy_words} is not the commit this session started on; {CANNOT}"
-                    ));
-                    return None;
-                }
-                version_id
-            }
-            Ok(Ok((_, None))) => {
-                line(format!(
-                    "the bucket answered no version for {copy_words}; {CANNOT}"
-                ));
-                return None;
-            }
-            Err(_) => {
-                line(no_answer(&copy_words));
-                return None;
-            }
-            Ok(Err(e)) => {
-                line(format!(
-                    "{copy_words} could not be read; {CANNOT}: {}",
-                    scrub_detail(&e)
-                ));
-                return None;
-            }
+        let (bytes, version_id) = answer(&copy_words, read)?;
+        let Some(version_id) = version_id else {
+            line(format!(
+                "the bucket answered no version for {copy_words}; {CANNOT}"
+            ));
+            return None;
+        };
+        if bundle_header::bundle_head(&bytes).ok().as_deref()
+            != Some(restored.restore_head.as_str())
+        {
+            line(format!(
+                "{copy_words} is not the commit this session started on; {CANNOT}"
+            ));
+            return None;
         }
+        version_id
     } else {
         version?
     };
@@ -4082,9 +3332,8 @@ async fn started_from(
 async fn copies_before(
     app: &App,
     req: &DirectInvocationRequest,
-    agent_data: &Path,
+    hook_env: &HookEnv,
     repo: &Path,
-    bucket: &str,
     again: bool,
 ) -> u32 {
     let restored = workspace::git_with_env(repo, &["log", "-1", "--format=%s"], &[])
@@ -4092,7 +3341,7 @@ async fn copies_before(
         .ok()
         .and_then(|subject| copy_number(&subject));
     let s3_objects = S3Objects::new(req.region.clone(), app.cfg.s3_endpoint.clone());
-    let dest = agent_data.join("earlier-snapshot.json");
+    let dest = hook_env.agent_data.join("earlier-snapshot.json");
     let mut recorded: Option<u32> = None;
     let newest = if again {
         req.turn
@@ -4100,7 +3349,7 @@ async fn copies_before(
         req.turn.saturating_sub(1)
     };
     'sessions: for k in (1..=newest).rev() {
-        let uri = s3::uri(bucket, &s3::snapshot_json_key_t(&req.run_id, k));
+        let uri = s3::uri(&hook_env.bucket, &s3::snapshot_json_key_t(&req.run_id, k));
         for attempt in 1..=COPIES_BEFORE_TRIES {
             let got = match app.creds.current().await {
                 Ok(c) => s3_objects.get_to_file(&uri, &c, &dest).await,
@@ -4108,9 +3357,7 @@ async fn copies_before(
             };
             match got {
                 Ok(()) => {
-                    recorded = std::fs::read(&dest)
-                        .ok()
-                        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    recorded = read_json::<serde_json::Value>(&dest)
                         .and_then(|v| v.get("count")?.as_u64())
                         .and_then(|n| u32::try_from(n).ok());
                     if recorded.is_some() {
@@ -4181,11 +3428,13 @@ async fn floors_of_the_base(
                 }
                 tokio::time::sleep(app.cfg.direct.upload_retry_pause).await;
             }
-            got.map_err(|e| format!("the header of the run's base bundle could not be read: {e}"))?
+            got.map_err(named(
+                "the header of the run's base bundle could not be read",
+            ))?
         }
     };
-    let heads = bundle_header::heads(&header)
-        .map_err(|e| format!("the header of the run's base bundle: {e}"))?;
+    let heads =
+        bundle_header::heads(&header).map_err(named("the header of the run's base bundle"))?;
     let mut floors = Vec::new();
     for head in heads {
         if snapshotter.has_commit(&head).await {
@@ -4204,20 +3453,18 @@ async fn floors_of_the_base(
 impl Copies {
     /// Makes the private repository of the session's copies for the work tree at `wt`; the error says why it cannot be made
     /// ([`copies_off`] tells the run). `again`: the checkout is the one an earlier invocation of this session left.
-    #[allow(clippy::too_many_arguments)]
     async fn open(
-        app: &App,
-        req: &DirectInvocationRequest,
-        agent_data: &Path,
+        Session {
+            app, req, hook_env, ..
+        }: Session<'_>,
         wt: &Worktree,
         base: &str,
         base_header: Option<Vec<u8>>,
         stats: Arc<Mutex<DirectSnapshots>>,
-        rec: &Arc<EventRecorder>,
         storage: Option<storage_watch::StorageWatch>,
         again: bool,
     ) -> Result<Self, String> {
-        let mut snapshotter = Snapshotter::new(agent_data, &wt.repo, base).await?;
+        let mut snapshotter = Snapshotter::new(&hook_env.agent_data, &wt.repo, base).await?;
         // The tree was read once while the repository was made, before the engine starts, so that the first look of the copy
         // task does not read every file in front of a tool call. A reading that was given up fails nothing: that look reads the files.
         // What the check of the checksums of a kept pack cost the start of the turn is said in the same line.
@@ -4247,9 +3494,6 @@ impl Copies {
             app.log
                 .line(&format!("direct turn copy keep: {}", scrub_detail(&why)));
         }
-        let bucket = s3::split_uri(&req.request.uri)
-            .map(|(b, _)| b.to_string())
-            .unwrap_or_default();
         // A copy leaves out what the bundle the run started from holds, when the form of the copies says so and that bundle's
         // own header names commits this repository can read. With no such commit, for any reason, the copies of the session are whole.
         let form = app.cfg.direct.copy_form;
@@ -4259,7 +3503,7 @@ impl Copies {
         // bundle then stands in the engine's packs, and the form pays for the whole bundle.
         snapshotter.set_session_restored(slice::Restored::of(req).is_some());
         if form == BundleForm::AboveFloor {
-            match floors_of_the_base(app, req, &bucket, base_header, &snapshotter).await {
+            match floors_of_the_base(app, req, &hook_env.bucket, base_header, &snapshotter).await {
                 Ok(floors) => snapshotter.set_floors(floors),
                 Err(why) => app.log.line(&format!(
                     "direct turn copies are whole in this session: {}",
@@ -4270,7 +3514,7 @@ impl Copies {
         // The copies of a run are numbered within the run, so a session after the first goes on from the newest earlier copy.
         // Issue 939: a session that is invoked again goes on from the copies of its own first invocation.
         let before = if req.turn > 1 || again {
-            copies_before(app, req, agent_data, &wt.repo, &bucket, again).await
+            copies_before(app, req, hook_env, &wt.repo, again).await
         } else {
             0
         };
@@ -4281,15 +3525,15 @@ impl Copies {
             log: app.log.clone(),
             region: req.region.clone(),
             endpoint: app.cfg.s3_endpoint.clone(),
-            bucket,
+            bucket: hook_env.bucket.clone(),
             run: req.run_id.clone(),
             turn: req.turn,
             pause: app.cfg.direct.upload_retry_pause,
             stats,
-            rec: rec.clone(),
-            failing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            late_said: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            end_stored_before_commit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rec: hook_env.rec.clone(),
+            failing: Arc::new(AtomicBool::new(false)),
+            late_said: Arc::new(AtomicBool::new(false)),
+            end_stored_before_commit: Arc::new(AtomicBool::new(false)),
             ends_after_copy: crate::server::ends_after_the_copy(
                 std::process::id(),
                 crate::first::behind_first(),
@@ -4306,7 +3550,7 @@ impl Copies {
             step: Arc::new(std::sync::atomic::AtomicU8::new(STEP_IDLE)),
             tree: TreeAlive::new(&wt.repo),
             marker_root: app.cfg.workspace_root.clone(),
-            marker_failing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            marker_failing: Arc::new(AtomicBool::new(false)),
             storage,
             keep_line: Arc::default(),
             keep_in_flight: Arc::default(),
@@ -4368,15 +3612,13 @@ impl Copies {
         let json_uri = s3::uri(&self.bucket, &s3::snapshot_json_key_t(&self.run, self.turn));
         upload_file(&s3_objects, &json_uri, &c, &json_path, self.pause).await?;
         {
-            let mut s = self.stats.lock().unwrap_or_else(|p| p.into_inner());
+            let mut s = locked(&self.stats);
             // The summary counts the copies of this session; the record and the event carry the number within the run.
             s.count = made.count.saturating_sub(self.before);
             s.last_at = Some(at.clone());
         }
-        self.failing
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        self.late_said
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.failing.store(false, SeqCst);
+        self.late_said.store(false, SeqCst);
         let mut saved = serde_json::json!({
             "at": at,
             "count": made.count,
@@ -4435,14 +3677,9 @@ impl Copies {
         )
         .await
         {
-            Ok(()) => self
-                .marker_failing
-                .store(false, std::sync::atomic::Ordering::SeqCst),
+            Ok(()) => self.marker_failing.store(false, SeqCst),
             Err(e) => {
-                if !self
-                    .marker_failing
-                    .swap(true, std::sync::atomic::Ordering::SeqCst)
-                {
+                if !self.marker_failing.swap(true, SeqCst) {
                     self.log
                         .line(&format!("direct turn copy marker: {}", scrub_detail(&e)));
                 }
@@ -4510,15 +3747,10 @@ impl Copies {
     ) -> Option<Result<(), String>> {
         let refused = snapshotter.take_refused_write(e);
         let part = refused.filter(|_| !snapshotter.is_moved())?;
-        if copy_named_no_space(e)
-            && let Some(watch) = &self.storage
-        {
-            watch.wake_after_failed_copy();
-        }
+        self.look_for_room(e);
         let moved = snapshotter.move_to(self.moved_to.clone()).await;
         if moved.is_ok() {
-            *self.move_said.lock().unwrap_or_else(|p| p.into_inner()) =
-                Some(format!("{}: {}", part.word(), scrub_detail(e)));
+            *locked(&self.move_said) = Some(format!("{}: {}", part.word(), scrub_detail(e)));
         }
         Some(moved)
     }
@@ -4532,16 +3764,9 @@ impl Copies {
         head: Option<&str>,
         whole: bool,
     ) -> Result<SnapshotMade, String> {
-        let made = match head {
-            Some(h) if whole => snapshotter.final_copy_whole(h).await,
-            _ => snapshotter.final_copy(head).await,
-        };
-        match made {
+        match final_copy_of(snapshotter, head, whole).await {
             Err(e) => match self.move_off_root(snapshotter, &e).await {
-                Some(Ok(())) => match head {
-                    Some(h) if whole => snapshotter.final_copy_whole(h).await,
-                    _ => snapshotter.final_copy(head).await,
-                },
+                Some(Ok(())) => final_copy_of(snapshotter, head, whole).await,
                 Some(Err(why)) => Err(format!("{e}; the copies could not move: {why}")),
                 None => Err(e),
             },
@@ -4554,16 +3779,21 @@ impl Copies {
         if !snapshotter.is_moved() {
             return;
         }
-        let why = self
-            .move_said
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
+        let why = locked(&self.move_said).take();
         if let Some(why) = why {
             self.log.line(&format!(
                 "{COPIES_MOVED}{} after the root volume refused a write of a copy ({why})",
                 snapshotter.git_dir().display()
             ));
+        }
+    }
+
+    /// Has the storage looked at when the copy that failed with `e` found no space left.
+    fn look_for_room(&self, e: &str) {
+        if copy_named_no_space(e)
+            && let Some(watch) = &self.storage
+        {
+            watch.wake_after_failed_copy();
         }
     }
 
@@ -4573,43 +3803,24 @@ impl Copies {
         self.log
             .line(&format!("direct turn {what} failed: {}", upload_detail(e)));
         // Issue 1129: a copy that failed for want of room has the disk of the copies looked at; nothing waits for the look.
-        if copy_named_no_space(e)
-            && let Some(watch) = &self.storage
-        {
-            watch.wake_after_failed_copy();
-        }
+        self.look_for_room(e);
     }
 
     /// The run is told (`sentence`) that a copy could not be saved, when it is the first failure since a copy was stored.
     fn tell_failed(&self, sentence: &str) {
-        if !self.failing.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if !self.failing.swap(true, SeqCst) {
             self.notify(sentence);
         }
     }
 
     /// One notice about the copies of the work (`reason` `copy_not_saved`).
     fn notify(&self, sentence: &str) {
-        self.notify_with(sentence, None);
-    }
-
-    /// Issue 885: [`Self::notify`] for the notice of a request to end, which names when the request came (`askedAt`, RFC 3339 UTC).
-    fn notify_asked(&self, sentence: &str, asked_unix: i64) {
-        self.notify_with(sentence, Some(format_rfc3339(asked_unix)));
-    }
-
-    fn notify_with(&self, sentence: &str, asked_at: Option<String>) {
-        self.notify_reason("copy_not_saved", sentence, asked_at);
+        self.notify_reason("copy_not_saved", sentence, None);
     }
 
     /// One `notify` event with the reason word `reason` and the worker's `sentence`, and `askedAt` when it is given.
     fn notify_reason(&self, reason: &str, sentence: &str, asked_at: Option<String>) {
-        let mut payload = serde_json::json!({
-            "turn": DIRECT_TURN,
-            "kind": "notify",
-            "reason": reason,
-            "outageMinutes": null,
-            "detail": sentence,
-        });
+        let mut payload = notice(reason, sentence);
         if let (Some(at), Some(o)) = (asked_at, payload.as_object_mut()) {
             o.insert("askedAt".into(), serde_json::json!(at));
         }
@@ -4622,11 +3833,9 @@ impl Copies {
     /// within `snapshot::store_limit`, and all of it at the time `bound.stop` names once a process that ends after the copy was asked to
     /// end. A part that is given up is a failed look: counted, logged, and said to the run ([`Copies::look_failed`]).
     async fn look(&self, bound: &LookBound) -> Looked {
-        self.step
-            .store(STEP_TREE, std::sync::atomic::Ordering::SeqCst);
+        self.step.store(STEP_TREE, SeqCst);
         let looked = self.look_within(bound).await;
-        self.step
-            .store(STEP_IDLE, std::sync::atomic::Ordering::SeqCst);
+        self.step.store(STEP_IDLE, SeqCst);
         looked
     }
 
@@ -4676,8 +3885,7 @@ impl Copies {
             Ok(None) => {
                 // Issue 915: the tree is as the stored copy has it, so a streak of a late copy has ended: the next look that is
                 // late is said to the run again. A failure that was said stays said until a copy is stored.
-                self.late_said
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                self.late_said.store(false, SeqCst);
                 return Looked::Same;
             }
             Err(e) => return self.look_failed(bound, &e),
@@ -4705,8 +3913,7 @@ impl Copies {
         // What the spacing counts ends here: the uploads cost the engine nothing, and one that hangs must not hold the next look back.
         let git_ended = std::time::Instant::now();
         bound.git_has_ended();
-        self.step
-            .store(STEP_STORE, std::sync::atomic::Ordering::SeqCst);
+        self.step.store(STEP_STORE, SeqCst);
         let limit = self
             .limits
             .store
@@ -4756,7 +3963,7 @@ impl Copies {
     /// The line states the worker's own numbers: how long the look had taken when its late timer fired (`taken`), the
     /// limit that was applied, the limit that was set, and what the last look that stored a copy took when the limit was made (`limit`).
     fn late(&self, taken: Duration, limit: LateLimit) {
-        let (what, sentence) = match self.step.load(std::sync::atomic::Ordering::SeqCst) {
+        let (what, sentence) = match self.step.load(SeqCst) {
             STEP_STORE => ("storing the copy", COPY_LATE_STORE),
             _ => ("reading the work tree", COPY_LATE_TREE),
         };
@@ -4770,18 +3977,14 @@ impl Copies {
             limit.after.as_secs_f64(),
             self.limits.late.as_secs_f64()
         ));
-        if !self.failing.load(std::sync::atomic::Ordering::SeqCst)
-            && !self
-                .late_said
-                .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+        if !self.failing.load(SeqCst) && !self.late_said.swap(true, SeqCst) {
             self.notify(sentence);
         }
     }
 
     /// Whether the look in progress reads the work tree (its git works).
     fn reads_tree(&self) -> bool {
-        self.step.load(std::sync::atomic::Ordering::SeqCst) == STEP_TREE
+        self.step.load(SeqCst) == STEP_TREE
     }
 
     /// The git of the look in progress works, and the file system of the work tree is asked whether it still answers. When it does
@@ -4829,10 +4032,9 @@ impl Copies {
         let by_timer = bound.by == LookBy::Timer && !bound.was_asked_to_end();
         // Whether the line waits for a keep at once, which starts also after a taken wake.
         let at_once = bound.is_spaced() && snapshotter.keep_at_once_may_follow();
-        self.keep_at_once_waits
-            .store(at_once, std::sync::atomic::Ordering::SeqCst);
+        self.keep_at_once_waits.store(at_once, SeqCst);
         if (by_timer && snapshotter.keep_is_due()) || at_once {
-            *self.keep_line.lock().unwrap_or_else(|p| p.into_inner()) = Some(line);
+            *locked(&self.keep_line) = Some(line);
         } else {
             self.log.line(&line.text("0", line.kept));
         }
@@ -4840,11 +4042,7 @@ impl Copies {
 
     /// Writes the line of a look that still waits for its keep, with `keep` as what came of the keep.
     fn keep_line_now(&self, keep: &str) {
-        let line = self
-            .keep_line
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
+        let line = locked(&self.keep_line).take();
         if let Some(line) = line {
             self.log.line(&line.text(keep, line.kept));
         }
@@ -4870,11 +4068,7 @@ impl Copies {
     /// So is what came of the form at a due keep (`direct turn copy keep form: `, [`Snapshotter::take_form_note`]):
     /// that it made the pack, with the time of its two git calls, that it gave way and why, or that it was off and why.
     async fn keep_between_looks(&self) -> std::convert::Infallible {
-        let line = self
-            .keep_line
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
+        let line = locked(&self.keep_line).take();
         if let Some(line) = line {
             let mut ending = KeepEnding {
                 log: self.log.clone(),
@@ -4920,15 +4114,13 @@ impl Copies {
 
     /// Whether a keep has the private repository and has not ended.
     fn keep_is_in_flight(&self) -> bool {
-        self.keep_in_flight
-            .load(std::sync::atomic::Ordering::SeqCst)
+        self.keep_in_flight.load(SeqCst)
     }
 
     /// Whether the line of the look that stored its copy last waits, or waited, for a keep
     /// at once. While that line waits, its keep has not ended: it has not started, it asks its questions, or it runs.
     fn keep_at_once_is_waiting(&self) -> bool {
-        self.keep_at_once_waits
-            .load(std::sync::atomic::Ordering::SeqCst)
+        self.keep_at_once_waits.load(SeqCst)
     }
 
     /// What the copy that a request to end asked for came to: logged, and when no copy could be saved the run is told
@@ -4952,16 +4144,12 @@ impl Copies {
                 "direct turn session ending: that look began before the request, and no look began after it",
             );
         }
+        let asked_at = Some(format_rfc3339(asked.asked_unix));
         if matches!(looked, Looked::Failed) || !after_request {
-            self.failing
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            self.notify_asked(STOP_COPY_NOT_SAVED, asked.asked_unix);
+            self.failing.store(true, SeqCst);
+            self.notify_reason("copy_not_saved", STOP_COPY_NOT_SAVED, asked_at);
         } else {
-            self.notify_reason(
-                STOP_WORK_SAVED_REASON,
-                STOP_WORK_SAVED,
-                Some(format_rfc3339(asked.asked_unix)),
-            );
+            self.notify_reason(STOP_WORK_SAVED_REASON, STOP_WORK_SAVED, asked_at);
         }
     }
 
@@ -5016,10 +4204,7 @@ impl Copies {
     /// Issue 921: when the copy of the end was stored before the wait on the git settings, the end state has that copy without the
     /// harness's commit, and the run is told that.
     fn end_copy_not_saved(&self) {
-        if self
-            .end_stored_before_commit
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
+        if self.end_stored_before_commit.load(SeqCst) {
             self.tell_failed(END_COPY_WITHOUT_COMMIT);
         } else {
             self.tell_failed(END_COPY_NOT_SAVED);
@@ -5029,7 +4214,7 @@ impl Copies {
     /// Issue 1354: the number within the run of the newest copy this session stored (the `count` of its `savedCopy` event), 0 before the
     /// first.
     fn newest_count(&self) -> u32 {
-        let s = self.stats.lock().unwrap_or_else(|p| p.into_inner());
+        let s = locked(&self.stats);
         if s.count == 0 {
             0
         } else {
@@ -5039,8 +4224,7 @@ impl Copies {
 
     /// Issue 921: the copy of the end before the wait on the git settings was stored.
     fn note_end_stored_before_commit(&self) {
-        self.end_stored_before_commit
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.end_stored_before_commit.store(true, SeqCst);
     }
 
     /// A try of the copy of the end within `final_budget`. Each try that stored a copy or failed writes the worker's save line
@@ -5067,7 +4251,7 @@ impl Copies {
                 let e = format!("not confirmed within {} s", self.final_budget.as_secs_f32());
                 self.count_failed("final copy", &e);
                 {
-                    let mut n = note.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut n = locked(&note);
                     if let Some(began) = n.store_began {
                         n.store = began.elapsed();
                     }
@@ -5083,7 +4267,7 @@ impl Copies {
     /// the bundle, so `hash` is 0, and no keep follows it. A try that failed also has the line that names its error
     /// (`direct turn final copy failed: ...`, [`Self::count_failed`]).
     fn end_line(&self, note: &Mutex<LookNote>, stored: bool) {
-        let note = note.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let note = locked(note).clone();
         let line = save_line(&note, "final", "unread", stored);
         self.log.line(&line.text("0", line.kept));
     }
@@ -5096,7 +4280,7 @@ impl Copies {
         whole: bool,
     ) -> Option<String> {
         fn set(note: &Mutex<LookNote>, change: impl FnOnce(&mut LookNote)) {
-            change(&mut note.lock().unwrap_or_else(|p| p.into_inner()));
+            change(&mut locked(note));
         }
         // The line of the last look, when the copy task ended before the keep that was to follow it started.
         self.keep_line_now("0");
@@ -5190,6 +4374,18 @@ fn note_look(
             let (from, to) = bound.counted(started);
             clock.failed(from, to);
         }
+    }
+}
+
+/// One try of the copy of the end: of the head with the whole tree, or as [`Snapshotter::final_copy`] makes it.
+async fn final_copy_of(
+    snapshotter: &mut Snapshotter,
+    head: Option<&str>,
+    whole: bool,
+) -> Result<SnapshotMade, String> {
+    match head {
+        Some(h) if whole => snapshotter.final_copy_whole(h).await,
+        _ => snapshotter.final_copy(head).await,
     }
 }
 
@@ -5461,78 +4657,60 @@ fn start_snapshots(
     })))
 }
 
-/// GETs `uri` into `dest` on the way to a run's start, with the bounds of the uploads ([`S3Objects::get_to_file_retrying`]): an
-/// answer of the storage service that may be another one a moment later is asked for again [`UPLOAD_RETRIES`] times with the upload
-/// pause, which doubles; an object that is not there and a refused access end the read at once. `what` names the object in the log
-/// line of a read that needed more than one GET. Returns the version of the object that was read, when the answer named one.
-async fn start_read(
-    app: &App,
-    s3_objects: &S3Objects,
-    what: &str,
-    uri: &str,
-    creds: &harness_protocol::api::internal::ProcessCredentials,
-    dest: &Path,
-) -> Result<Option<String>, String> {
-    let done = s3_objects
-        .get_to_file_retrying(
-            uri,
-            creds,
-            dest,
-            UPLOAD_RETRIES,
-            app.cfg.direct.upload_retry_pause,
-        )
-        .await?;
-    if done.tries > 1 {
-        app.log.line(&format!(
-            "direct turn start read: {what} was read at try {}",
-            done.tries
-        ));
-    }
-    Ok(done.version_id)
+/// What the steps of a session work with and never change.
+#[derive(Clone, Copy)]
+struct Session<'a> {
+    app: &'a App,
+    req: &'a DirectInvocationRequest,
+    hooks: &'a Hooks,
+    hook_env: &'a HookEnv,
 }
 
-/// PUTs `file` to `uri` create-only (`If-None-Match: *`, [`S3Objects::put_file_new_retrying`]), trying again [`UPLOAD_RETRIES`] times
-/// with a pause that doubles when the request fails. A 412 on the first try is a key that another writer took (`PutNew::Exists`),
-/// answered at once. A 412 after a try whose answer was lost is checked against the checksum agentd sent: agentd's own object counts as
-/// stored, another one is `PutNew::Exists` (the end sequence then records the conflict and writes its own object over it).
-async fn upload_new(
-    s3_objects: &S3Objects,
-    uri: &str,
-    creds: &harness_protocol::api::internal::ProcessCredentials,
-    file: &Path,
-    pause: Duration,
-) -> Result<(PutNew, Option<OutputPin>), String> {
-    s3_objects
-        .put_file_new_retrying_receipt(uri, creds, file, UPLOAD_RETRIES, pause)
-        .await
+/// The objects a session reads from the run's bucket on the way to its start, with the credentials it starts on.
+struct StartReads<'a> {
+    session: Session<'a>,
+    creds: ProcessCredentials,
+    s3: S3Objects,
+}
+
+impl StartReads<'_> {
+    /// GETs `uri` into `dest` on the way to a run's start, with the bounds of the uploads ([`S3Objects::get_to_file_retrying`]): an
+    /// answer of the storage service that may be another one a moment later is asked for again [`UPLOAD_RETRIES`] times with the upload
+    /// pause, which doubles; an object that is not there and a refused access end the read at once. `what` names the object in the log
+    /// line of a read that needed more than one GET. Returns the version of the object that was read, when the answer named one.
+    async fn get(&self, what: &str, uri: &str, dest: &Path) -> Result<Option<String>, String> {
+        let done = self
+            .s3
+            .get_to_file_retrying(
+                uri,
+                &self.creds,
+                dest,
+                UPLOAD_RETRIES,
+                self.session.app.cfg.direct.upload_retry_pause,
+            )
+            .await?;
+        if done.tries > 1 {
+            self.session.app.log.line(&format!(
+                "direct turn start read: {what} was read at try {}",
+                done.tries
+            ));
+        }
+        Ok(done.version_id)
+    }
 }
 
 /// PUTs `file` to `uri`, trying again [`UPLOAD_RETRIES`] times with a pause that doubles. For the objects that are rewritten or
 /// numbered by design (the snapshot, the stop digests, the audit copies) and for the object that replaces a foreign one at an
-/// end-of-run key; the bundle and `summary.json` use [`upload_new`] first.
+/// end-of-run key; the bundle and `summary.json` use [`EndCreds::put_new`] first.
 async fn upload_file(
     s3_objects: &S3Objects,
     uri: &str,
-    creds: &harness_protocol::api::internal::ProcessCredentials,
+    creds: &ProcessCredentials,
     file: &Path,
     pause: Duration,
 ) -> Result<(), String> {
     s3_objects
         .put_file_retrying(uri, creds, file, UPLOAD_RETRIES, pause)
-        .await
-}
-
-/// [`upload_file`] that returns the record of the write that stored the object: the SHA-256 of the bytes and the version id of that
-/// write's answer. The end-of-run objects that replace a foreign one use it.
-async fn upload_file_receipt(
-    s3_objects: &S3Objects,
-    uri: &str,
-    creds: &harness_protocol::api::internal::ProcessCredentials,
-    file: &Path,
-    pause: Duration,
-) -> Result<OutputPin, String> {
-    s3_objects
-        .put_file_retrying_receipt(uri, creds, file, UPLOAD_RETRIES, pause)
         .await
 }
 
@@ -5561,8 +4739,9 @@ async fn upload_file_receipt(
 /// ([`crate::creds::REFRESH_WINDOW_S`]).
 struct EndCreds<'a> {
     app: &'a App,
+    s3: S3Objects,
     /// What the store answered last to the end sequence.
-    last: Result<harness_protocol::api::internal::ProcessCredentials, crate::creds::CredError>,
+    last: Result<ProcessCredentials, crate::creds::CredError>,
 }
 
 /// How the log line of a further ask of the end sequence starts; what the upload is of and how the ask ended follow.
@@ -5570,19 +4749,19 @@ const END_CREDS_ASKED_AGAIN: &str = "direct turn end credentials: asked again fo
 
 impl<'a> EndCreds<'a> {
     /// The one take of the end sequence.
-    async fn take(app: &'a App) -> Self {
+    async fn take(app: &'a App, req: &DirectInvocationRequest) -> Self {
         Self {
             app,
+            // Issue 605: an upload of the end has 120 s and one second more for each MiB of its file, up to the stage's ceiling.
+            s3: S3Objects::new(req.region.clone(), app.cfg.s3_endpoint.clone())
+                .with_upload_time(app.cfg.direct.upload_time()),
             last: app.creds.current().await,
         }
     }
 
     /// The credentials for the upload of `what` (`the bundle`, `summary.json`), or the sentence of the refresh that failed. Asks
     /// the store once more when the last answer may be another one a moment later, and logs how that ask ended.
-    async fn for_upload(
-        &mut self,
-        what: &str,
-    ) -> Result<harness_protocol::api::internal::ProcessCredentials, String> {
+    async fn for_upload(&mut self, what: &str) -> Result<ProcessCredentials, String> {
         if self.last.as_ref().is_err_and(|e| e.temporary()) {
             self.last = self.app.creds.current().await;
             self.app.log.line(&match &self.last {
@@ -5598,8 +4777,51 @@ impl<'a> EndCreds<'a> {
 
     /// What the end sequence holds, with nothing asked: for the write of the worker's own object over a foreign one, which
     /// follows an upload that had credentials.
-    fn held(&self) -> Result<harness_protocol::api::internal::ProcessCredentials, String> {
+    fn held(&self) -> Result<ProcessCredentials, String> {
         self.last.clone().map_err(|e| e.to_string())
+    }
+
+    /// PUTs `file` to `uri` create-only (`If-None-Match: *`, [`S3Objects::put_file_new_retrying`]), trying again [`UPLOAD_RETRIES`] times
+    /// with a pause that doubles when the request fails. A 412 on the first try is a key that another writer took (`PutNew::Exists`),
+    /// answered at once. A 412 after a try whose answer was lost is checked against the checksum agentd sent: agentd's own object counts as
+    /// stored, another one is `PutNew::Exists` (the end sequence then records the conflict and writes its own object over it).
+    async fn put_new(
+        &mut self,
+        what: &str,
+        uri: &str,
+        file: &Path,
+    ) -> Result<(PutNew, Option<OutputPin>), String> {
+        let creds = self.for_upload(what).await?;
+        let pause = self.app.cfg.direct.upload_retry_pause;
+        self.s3
+            .put_file_new_retrying_receipt(uri, &creds, file, UPLOAD_RETRIES, pause)
+            .await
+    }
+
+    /// Writes the worker's own `what` over a foreign one ([`upload_file`]), says how that went, and returns the record of the write that
+    /// stored it: the SHA-256 of the bytes and the version id of that write's answer. `file` is the error of a file that was not made.
+    async fn replace(
+        &self,
+        what: &str,
+        uri: &str,
+        file: Result<&Path, String>,
+    ) -> Result<OutputPin, String> {
+        let pause = self.app.cfg.direct.upload_retry_pause;
+        let done = match (self.held(), file) {
+            (Ok(creds), Ok(file)) => {
+                self.s3
+                    .put_file_retrying_receipt(uri, &creds, file, UPLOAD_RETRIES, pause)
+                    .await
+            }
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        };
+        self.app.log.line(&match &done {
+            Ok(_) => format!(
+                "direct turn {what} replaced: agentd's own {what} was written over the object that was there"
+            ),
+            Err(e) => format!("direct turn {what} not replaced: {}", upload_detail(e)),
+        });
+        done
     }
 }
 
@@ -5687,7 +4909,7 @@ pub const BUNDLE_AT_HEAD: &str = "direct turn bundle at the head: ";
 /// Issue 1230: [`workspace::write_bundle_at`] for the end of a run, with one log line when the run's branch did not stand at `head`.
 async fn bundle_of_head(
     app: &App,
-    wt: &workspace::Worktree,
+    wt: &Worktree,
     head: Option<&str>,
     file: &Path,
     agent_data: &Path,
@@ -5711,7 +4933,7 @@ async fn bundle_of_head(
 
 /// Issue 879: [`workspace::reattach_head`] at the end of a run, with one log line when HEAD was elsewhere. A failure is logged and the end
 /// sequence goes on as before: the end commit is made on HEAD as it is, and the saved copy holds the tree either way.
-async fn reattach_head(log: &dyn crate::logging::LogSink, wt: &workspace::Worktree) {
+async fn reattach_head(log: &dyn LogSink, wt: &Worktree) {
     match workspace::reattach_head(wt).await {
         Ok(workspace::HeadPlace::OnBranch) => {}
         Ok(workspace::HeadPlace::Moved {
@@ -5742,38 +4964,32 @@ const BY_CONTENT: &str = "direct turn commit by content: ";
 /// Issue 1119: [`workspace::commit_missed_edits`] after the turn commit `head`. Returns the head to deliver: the commit of the edits the
 /// engine's index did not show when one was made, else `head`. The worker's log names the files committed and the files left; a check
 /// that failed keeps `head` and says that the tree was not compared with it.
-#[allow(clippy::too_many_arguments)]
-async fn commit_by_content(
-    log: &dyn crate::logging::LogSink,
-    wt: &Worktree,
-    turn: u32,
-    author: &workspace::TurnAuthor<'_>,
-    state: Option<&GitState>,
-    agent_data: &Path,
-    head: String,
-    except: &BTreeSet<Vec<u8>>,
-) -> String {
-    let named = |files: &[String]| {
-        files
-            .iter()
-            .map(|f| f.escape_debug().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    match workspace::commit_missed_edits_except(wt, turn, author, state, agent_data, except).await {
+async fn commit_by_content(p: &EndParts, head: String, except: &BTreeSet<Vec<u8>>) -> String {
+    let log = &p.log;
+    let state = p.git_state.as_ref();
+    match workspace::commit_missed_edits_except(
+        &p.wt,
+        p.turn,
+        &AUTHOR,
+        state,
+        &p.agent_data,
+        except,
+    )
+    .await
+    {
         Ok(found) => {
             if let Some(sha) = &found.commit {
                 let n = found.committed.len();
                 log.line(&format!(
                     "{BY_CONTENT}{n} {} that the engine's index showed as unchanged committed in {sha}: {}",
                     if n == 1 { "file" } else { "files" },
-                    named(&found.committed)
+                    escaped_names(&found.committed)
                 ));
             }
             if !found.left.is_empty() {
                 log.line(&format!(
                     "{BY_CONTENT}left as the commit holds them: {}",
-                    named(&found.left)
+                    escaped_names(&found.left)
                 ));
             }
             found.commit.unwrap_or(head)
@@ -5793,9 +5009,15 @@ const LEFT_OUT: &str = "direct turn commit left out: ";
 const SCAN_CLEAN: &str = "direct turn commit secret scan: ";
 const SCAN_NOT_RUN: &str = "direct turn commit secret scan not run: ";
 
+/// The names of `files` as a log line gives them.
+fn escaped_names(files: &[String]) -> String {
+    let names: Vec<String> = files.iter().map(|f| f.escape_debug().to_string()).collect();
+    names.join(", ")
+}
+
 /// Issue 1148: what the scan of the end commit found, on the worker's log: the files it left out with the rules, that it flagged none, or
 /// why it did not run. Nothing when the commit staged no untracked file.
-fn say_scanned(log: &dyn crate::logging::LogSink, found: &leave_out::Scanned) {
+fn say_scanned(log: &dyn LogSink, found: &leave_out::Scanned) {
     let files = |n: usize| if n == 1 { "file" } else { "files" };
     match found {
         leave_out::Scanned::Nothing => {}
@@ -5808,11 +5030,7 @@ fn say_scanned(log: &dyn crate::logging::LogSink, found: &leave_out::Scanned) {
             names.len(),
             files(names.len()),
             rules.join(", "),
-            names
-                .iter()
-                .map(|f| f.escape_debug().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
+            escaped_names(names)
         )),
         leave_out::Scanned::NotRun(why) => {
             log.line(&format!("{SCAN_NOT_RUN}{}", scrub_detail(why)));
@@ -5826,7 +5044,7 @@ const HAMIGNORE_NOT_APPLIED: &str = "direct turn commit .hamignore not applied: 
 
 /// Issue 1456: what `.hamignore` did in the end commit, on the worker's log: the files it left out, named by folder where a whole folder
 /// was left out, or why it was not applied. Nothing when it matched nothing.
-fn say_ignored(log: &dyn crate::logging::LogSink, ignored: &leave_out::Ignored) {
+fn say_ignored(log: &dyn LogSink, ignored: &leave_out::Ignored) {
     match ignored {
         leave_out::Ignored::Nothing => {}
         leave_out::Ignored::LeftOut { files, entries } => {
@@ -5835,11 +5053,7 @@ fn say_ignored(log: &dyn crate::logging::LogSink, ignored: &leave_out::Ignored) 
                 "{HAMIGNORE_LEFT_OUT}{n} untracked {} the engine never added to git matched .hamignore and {} left out: {}",
                 if n == 1 { "file" } else { "files" },
                 if n == 1 { "is" } else { "are" },
-                entries
-                    .iter()
-                    .map(|f| f.escape_debug().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                escaped_names(entries)
             ));
         }
         leave_out::Ignored::NotApplied(why) => {
@@ -5857,30 +5071,15 @@ const PUT_BACK_FAILED: &str = "direct turn commit left out not undone: ";
 /// Issue 1354: the check hold of the driver, when the request carries `checkWaitS`: the hold the message module shares and the port over
 /// the run's work tree. The port is kept in the state, so the end knows the candidate it made.
 fn check_wiring(
-    app: &App,
-    req: &DirectInvocationRequest,
-    hook_env: &HookEnv,
+    session @ Session { app, hook_env, .. }: Session<'_>,
     wt: &Worktree,
-    agent_data: &Path,
     st: &mut State,
 ) -> Option<driver::CheckWiring> {
     let hold = hook_env.checks.clone().filter(|h| h.asked())?;
     let port = Arc::new(RunCheckPort {
-        parts: EndParts {
-            log: app.log.clone(),
-            gitleaks: app.cfg.direct.gitleaks_bin.clone(),
-            scan_budget: app.cfg.direct.final_copy_budget,
-            wt: wt.clone(),
-            turn: req.turn,
-            git_state: st.git_state.clone(),
-            agent_data: agent_data.to_path_buf(),
-            copies: st.copies.clone(),
-            hamignore: st.hamignore.clone(),
-            records_folder: st.records_folder,
-            base: st.base.clone(),
-        },
+        parts: EndParts::of(session, wt, st),
         hidden: st.hidden.clone(),
-        last: std::sync::Mutex::new(None),
+        last: Mutex::new(None),
     });
     st.check_port = Some(port.clone());
     Some(driver::CheckWiring {
@@ -5893,7 +5092,7 @@ fn check_wiring(
 /// Issue 1354: what the end preparation ([`prepare_end`]) needs: owned, so the check hold's port can make the same candidate.
 #[derive(Clone)]
 struct EndParts {
-    log: Arc<dyn crate::logging::LogSink>,
+    log: Arc<dyn LogSink>,
     gitleaks: Option<PathBuf>,
     scan_budget: Duration,
     wt: Worktree,
@@ -5906,6 +5105,30 @@ struct EndParts {
     /// Issue 1456: the records folder the run chose when it started and the run's base, which name the records never left out.
     records_folder: Option<&'static str>,
     base: Option<String>,
+}
+
+impl EndParts {
+    fn of(
+        Session {
+            app, req, hook_env, ..
+        }: Session<'_>,
+        wt: &Worktree,
+        st: &State,
+    ) -> Self {
+        Self {
+            log: app.log.clone(),
+            gitleaks: app.cfg.direct.gitleaks_bin.clone(),
+            scan_budget: app.cfg.direct.final_copy_budget,
+            wt: wt.clone(),
+            turn: req.turn,
+            git_state: st.git_state.clone(),
+            agent_data: hook_env.agent_data.clone(),
+            copies: st.copies.clone(),
+            hamignore: st.hamignore.clone(),
+            records_folder: st.records_folder,
+            base: st.base.clone(),
+        }
+    }
 }
 
 /// Issue 1354: what [`prepare_end`] made.
@@ -5924,11 +5147,6 @@ struct Prepared {
 /// the content commit (issue 1119), and the copy of the end with its head. HEAD is back on the run's branch before, as
 /// the caller put it. An unchanged tree makes no commit, so a second call on the candidate gives the same head.
 async fn prepare_end(p: &EndParts) -> Prepared {
-    let author = workspace::TurnAuthor {
-        role: DIRECT_ROLE,
-        agent: DIRECT_AGENT_ID,
-        task: None,
-    };
     let mut out = Prepared {
         head: None,
         scanned: leave_out::Scanned::Nothing,
@@ -5988,28 +5206,13 @@ async fn prepare_end(p: &EndParts) -> Prepared {
         Some(c) => Some(c.snapshotter.lock().await),
         None => None,
     };
+    let (scan, ignore) = (scan.as_ref(), ignore.as_ref());
     let committed = match &p.git_state {
         Some(state) => {
-            workspace::commit_turn_verified_ignoring(
-                &p.wt,
-                p.turn,
-                &author,
-                state,
-                scan.as_ref(),
-                ignore.as_ref(),
-            )
-            .await
+            workspace::commit_turn_verified_ignoring(&p.wt, p.turn, &AUTHOR, state, scan, ignore)
+                .await
         }
-        None => {
-            workspace::commit_turn_as_ignoring(
-                &p.wt,
-                p.turn,
-                &author,
-                scan.as_ref(),
-                ignore.as_ref(),
-            )
-            .await
-        }
+        None => workspace::commit_turn_as_ignoring(&p.wt, p.turn, &AUTHOR, scan, ignore).await,
     };
     let committed = committed.map(|(sha, found, ignored)| {
         say_ignored(p.log.as_ref(), &ignored);
@@ -6018,8 +5221,10 @@ async fn prepare_end(p: &EndParts) -> Prepared {
         out.matched_out = ignored;
         sha
     });
-    let head = match committed {
-        Ok(sha) => Some(sha),
+    // Issue 1119: a file whose edit the engine's index did not show is committed in a commit of its own, before the copy of the end
+    // and the bundle read the head.
+    out.head = match committed {
+        Ok(sha) => Some(commit_by_content(p, sha, &left_out_names(&out.scanned)).await),
         Err(e) => {
             out.errors.push(format!("commit: {e}"));
             if matches!(e, workspace::WsError::Untrusted(_)) {
@@ -6027,24 +5232,6 @@ async fn prepare_end(p: &EndParts) -> Prepared {
             }
             None
         }
-    };
-    // Issue 1119: a file whose edit the engine's index did not show is committed in a commit of its own, before the copy of the end
-    // and the bundle read the head.
-    out.head = match head {
-        Some(sha) => Some(
-            commit_by_content(
-                p.log.as_ref(),
-                &p.wt,
-                p.turn,
-                &author,
-                p.git_state.as_ref(),
-                &p.agent_data,
-                sha,
-                &left_out_names(&out.scanned),
-            )
-            .await,
-        ),
-        None => None,
     };
     drop(looks);
     // The copy of the end, before the session's own bundle is written and before anything that can refuse a delivery. Without a
@@ -6067,38 +5254,33 @@ async fn prepare_end(p: &EndParts) -> Prepared {
 /// (`GitState::verify`), so a repository whose settings the engine changed makes no candidate.
 struct RunCheckPort {
     parts: EndParts,
-    hidden: Arc<std::sync::Mutex<Option<Hidden>>>,
+    hidden: Arc<Mutex<Option<Hidden>>>,
     /// The candidate of the newest hold and the head the engine left before it.
-    last: std::sync::Mutex<Option<(String, Option<String>)>>,
+    last: Mutex<Option<(String, Option<String>)>>,
 }
 
 impl RunCheckPort {
     /// The newest candidate and the head the engine left before the hold committed it.
     fn last(&self) -> Option<(String, Option<String>)> {
-        self.last.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        locked(&self.last).clone()
     }
 
     async fn candidate(&self) -> Result<crate::direct::check_hold::Candidate, String> {
         let wt = &self.parts.wt;
         let names = {
-            let mut h = self.hidden.lock().unwrap_or_else(|p| p.into_inner());
-            match h.take() {
-                Some(hidden) => {
-                    let names = hidden.names();
-                    workspace::restore_hidden(wt, hidden)
-                        .map_err(|e| format!("restore hidden paths: {e}"))?;
-                    Some(names)
-                }
-                None => None,
+            let mut hidden = locked(&self.hidden);
+            let names = hidden.as_ref().map(Hidden::names);
+            if let Some(hidden) = hidden.take() {
+                workspace::restore_hidden(wt, hidden).map_err(named("restore hidden paths"))?;
             }
+            names
         };
         reattach_head(self.parts.log.as_ref(), wt).await;
         let engine_head = workspace::head(wt).await.ok();
         let prepared = prepare_end(&self.parts).await;
         if let Some(names) = names {
-            let again =
-                workspace::hide_paths(wt, &names).map_err(|e| format!("hide paths again: {e}"))?;
-            *self.hidden.lock().unwrap_or_else(|p| p.into_inner()) = Some(again);
+            let again = workspace::hide_paths(wt, &names).map_err(named("hide paths again"))?;
+            *locked(&self.hidden) = Some(again);
         }
         if let Some(e) = prepared.errors.first() {
             return Err(e.clone());
@@ -6107,26 +5289,19 @@ impl RunCheckPort {
             return Err(e);
         }
         let head = prepared.head.ok_or("no head")?;
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some((head.clone(), engine_head));
+        *locked(&self.last) = Some((head.clone(), engine_head));
         let copy = self.parts.copies.as_ref().map_or(0, Copies::newest_count);
-        let left_out = match &prepared.scanned {
-            leave_out::Scanned::LeftOut { files, .. } => {
-                u32::try_from(files.len()).unwrap_or(u32::MAX)
-            }
-            _ => 0,
-        };
+        let left_out = left_out_files(&prepared.scanned).len();
         Ok(crate::direct::check_hold::Candidate {
             head,
             copy,
-            left_out,
+            left_out: u32::try_from(left_out).unwrap_or(u32::MAX),
         })
     }
 }
 
 impl crate::direct::check_hold::CheckPort for RunCheckPort {
-    fn prepare(
-        &self,
-    ) -> crate::BoxFuture<'_, Result<crate::direct::check_hold::Candidate, String>> {
+    fn prepare(&self) -> BoxFuture<'_, Result<crate::direct::check_hold::Candidate, String>> {
         Box::pin(self.candidate())
     }
 }
@@ -6136,11 +5311,7 @@ impl crate::direct::check_hold::CheckPort for RunCheckPort {
 /// them as before. Returns the new head; `None` when nothing was left out, or when that commit failed (logged: the files stay out, and the
 /// copy of the end is tried again after the bundle).
 async fn commit_left_out_back(
-    app: &App,
-    wt: &workspace::Worktree,
-    turn: u32,
-    author: &workspace::TurnAuthor<'_>,
-    state: Option<&workspace::GitState>,
+    p: &EndParts,
     found: &leave_out::Scanned,
     ignored: &leave_out::Ignored,
 ) -> Option<String> {
@@ -6151,9 +5322,11 @@ async fn commit_left_out_back(
         leave_out::Ignored::LeftOut { files, entries } => (files.len(), entries),
         _ => (0, &[]),
     };
-    let committed = match state {
-        Some(state) => workspace::commit_turn_verified_scanned(wt, turn, author, state, None).await,
-        None => workspace::commit_turn_as_scanned(wt, turn, author, None).await,
+    let committed = match &p.git_state {
+        Some(state) => {
+            workspace::commit_turn_verified_scanned(&p.wt, p.turn, &AUTHOR, state, None).await
+        }
+        None => workspace::commit_turn_as_scanned(&p.wt, p.turn, &AUTHOR, None).await,
     };
     match committed {
         Ok((sha, _)) => {
@@ -6162,7 +5335,7 @@ async fn commit_left_out_back(
             let file_s = if n == 1 { "file" } else { "files" };
             let is = if n == 1 { "is" } else { "are" };
             if matched == 0 {
-                app.log.line(&format!(
+                p.log.line(&format!(
                     "{PUT_BACK}the copy of the end was not saved, so {n} {file_s} the secret scan flags {is} committed after all: {names}"
                 ));
             } else {
@@ -6173,14 +5346,14 @@ async fn commit_left_out_back(
                 } else {
                     format!(", {flagged} the secret scan flags")
                 };
-                app.log.line(&format!(
+                p.log.line(&format!(
                     "{PUT_BACK}the copy of the end was not saved, so {n} {file_s} left out ({matched} matched .hamignore{also}) {is} committed after all: {names}"
                 ));
             }
             Some(sha)
         }
         Err(e) => {
-            app.log.line(&format!(
+            p.log.line(&format!(
                 "{PUT_BACK_FAILED}{}",
                 scrub_detail(&e.to_string())
             ));
@@ -6198,8 +5371,7 @@ async fn commit_left_out_back(
 /// ends with `...`.
 pub fn put_back_names(files: &[String], matched_entries: &[String]) -> String {
     use harness_protocol::direct::MAX_OBSERVATION_CHARS;
-    let escaped = |f: &String| f.escape_debug().to_string();
-    let all = files.iter().map(escaped).collect::<Vec<_>>().join(", ");
+    let all = escaped_names(files);
     if all.chars().count() <= MAX_OBSERVATION_CHARS {
         return all;
     }
@@ -6219,7 +5391,7 @@ pub fn put_back_names(files: &[String], matched_entries: &[String]) -> String {
     let mut shown = String::new();
     let mut count = 0;
     for item in &items {
-        let name = escaped(item);
+        let name = item.escape_debug().to_string();
         let sep = if count == 0 { "" } else { ", " };
         if shown.chars().count() + sep.len() + name.chars().count() > MAX_OBSERVATION_CHARS {
             if count == 0 {
@@ -6249,6 +5421,17 @@ pub fn put_back_names(files: &[String], matched_entries: &[String]) -> String {
     shown
 }
 
+/// The mode, the kind and the blob that `git ls-tree -z` lists for `path`, as one text; `None` when it lists no such entry.
+fn listed_entry(listing: &[u8], path: &str) -> Option<String> {
+    listing
+        .split(|b| *b == 0)
+        .filter_map(|e| std::str::from_utf8(e).ok())
+        .find_map(|e| {
+            let (meta, name) = e.split_once('\t')?;
+            (name == path).then(|| meta.to_string())
+        })
+}
+
 /// Issue 1174: the records of the run as they were when it started: the locator of `folder` (the folder the run chose) read from the run's
 /// base commit, never from the work tree the engine may have changed. `None` when the commit cannot be read: the count is then left out.
 async fn records_at_start(wt: &Worktree, base: &str, folder: &str) -> Option<records::Records> {
@@ -6256,15 +5439,7 @@ async fn records_at_start(wt: &Worktree, base: &str, folder: &str) -> Option<rec
     let listing = dox::git_bytes(&wt.repo, &["ls-tree", "-z", base, "--", &path])
         .await
         .ok()?;
-    let entry = listing
-        .split(|b| *b == 0)
-        .filter(|e| !e.is_empty())
-        .filter_map(|e| std::str::from_utf8(e).ok())
-        .find_map(|e| {
-            let (meta, name) = e.split_once('\t')?;
-            (name == path).then(|| meta.to_string())
-        });
-    let Some(meta) = entry else {
+    let Some(meta) = listed_entry(&listing, &path) else {
         return Some(records::Records::from_committed(folder, None));
     };
     let mut parts = meta.split(' ');
@@ -6315,15 +5490,7 @@ pub async fn hamignore_at_start(wt: &Worktree, base: &str) -> Hamignore {
             ));
         }
     };
-    let entry = listing
-        .split(|b| *b == 0)
-        .filter(|e| !e.is_empty())
-        .filter_map(|e| std::str::from_utf8(e).ok())
-        .find_map(|e| {
-            let (meta, name) = e.split_once('\t')?;
-            (name == path).then(|| meta.to_string())
-        });
-    let Some(meta) = entry else {
+    let Some(meta) = listed_entry(&listing, path) else {
         return Hamignore::Absent;
     };
     let mut parts = meta.split(' ');
@@ -6375,14 +5542,18 @@ fn ends_as_hook_stop(hook_stop: Option<&str>, classified: &Classified) -> bool {
     classified.outcome == module.outcome && classified.turn_outcome == module.turn_outcome
 }
 
+/// The untracked files the end commit left out.
+fn left_out_files(found: &leave_out::Scanned) -> &[String] {
+    match found {
+        leave_out::Scanned::LeftOut { files, .. } => files,
+        _ => &[],
+    }
+}
+
 /// Issue 1148: the names the end commit left out, as the reading by content compares them.
 fn left_out_names(found: &leave_out::Scanned) -> BTreeSet<Vec<u8>> {
-    match found {
-        leave_out::Scanned::LeftOut { files, .. } => {
-            files.iter().map(|f| f.as_bytes().to_vec()).collect()
-        }
-        _ => BTreeSet::new(),
-    }
+    let files = left_out_files(found).iter();
+    files.map(|f| f.as_bytes().to_vec()).collect()
 }
 
 /// Issue 1148: the summary's record of the files the end commit left out ([`DirectLeftOut`]): their count, the first name escaped and cut to
@@ -6426,57 +5597,58 @@ pub fn left_out_record(found: &leave_out::Scanned, copied: bool) -> Option<Direc
     record.is_valid().then_some(record)
 }
 
+/// A file of the end of the session in agentd's own data directory.
+fn end_file(agent_data: &Path, name: &str) -> PathBuf {
+    agent_data
+        .join("turns")
+        .join(DIRECT_TURN.to_string())
+        .join(name)
+}
+
+/// What `read` finds in the run's records in the work tree the engine left; `None` for a session without a checkout.
+async fn read_records<T: Send + 'static>(
+    wt: Option<&Worktree>,
+    chosen: Option<&'static str>,
+    read: fn(&Path, &records::Records) -> Option<T>,
+) -> Option<T> {
+    let repo = wt?.repo.clone();
+    tokio::task::spawn_blocking(move || {
+        // The records the run chose when it started (COMPAT-CAH-DATA); a run that stopped before the choice reads the tree as it is.
+        let records = match chosen {
+            Some(folder) => records::Records::read_in(&repo, folder),
+            None => records::Records::read(&repo),
+        };
+        read(&repo, &records)
+    })
+    .await
+    .ok()?
+}
+
 /// The end sequence and the result.
-#[allow(clippy::too_many_arguments)]
 async fn finish(
-    app: &App,
-    req: &DirectInvocationRequest,
+    session @ Session {
+        app,
+        req,
+        hooks,
+        hook_env,
+    }: Session<'_>,
     mut st: State,
-    mut raw: RawEnd,
-    rec: &Arc<EventRecorder>,
+    mut end: DriverEnd,
     sink: &Arc<HttpEventSink>,
     flusher: crate::events::Flusher,
     received: Instant,
     started_unix: i64,
-    hooks: &Hooks,
-    hook_env: &HookEnv,
 ) -> InvocationResponse {
     let run = req.run_id.as_str();
     // Nothing the engine said may carry the session's secrets out: the invocation's and every one a refresh minted since (the set the
     // credential store grew for the whole run), read at each redaction.
-    let secrets = st.secrets.clone();
-    raw.message = secrets.redact(&raw.message);
-    let mut classified: Classified = classify(&raw);
-    // A prompt that ended on error -32603 while the session disk was short ended on the disk, not on the provider.
-    classified = classify::with_off_list(classified, st.off_list.as_deref());
-    classified = classify::with_disk(classified, st.disk_full.as_ref());
-    // Issue 1397: a content filter with no model left to move to names the command that goes on from the run's code on another model.
-    classified = classify::with_continue_hint(
-        classified,
-        st.off_list.as_deref(),
-        st.content_filter_stop,
-        run,
-    );
-    // The engine's own stop is worded with the facts of its last attempt (the loop guard or the mistake limit), not as a cut stream.
-    if let Some(report) = &st.engine_stop {
-        classified = classify::refine_engine_stop(classified, report);
-    }
-    if matches!(
-        classified.outcome,
-        DirectOutcome::StoppedEngineDied | DirectOutcome::StoppedSetupFailed
-    ) && let Some(note) = &st.exit_note
-    {
-        let base = classified.detail.take().unwrap_or_default();
-        classified.detail = Some(scrub_detail(&format!("{base}; {note}")));
-    }
-    // Issue 1512: a cancel that came after a failure is named beside it, and so is a time limit that came between two tries.
-    classified = classify::with_cancel_followed(classified, st.cancel_followed.as_deref());
-    classified = classify::with_waiting(classified, st.waiting.as_deref());
-    // A module of the seam ended the run: the row is "stopped" with its words, whatever the last prompt said.
-    if let Some(detail) = &st.hook_stop {
-        classified = classify::stopped_by_module(detail);
-    }
-    classified.detail = classified.detail.take().map(|d| secrets.redact(&d));
+    let HookEnv {
+        rec,
+        agent_data,
+        secrets,
+        ..
+    } = hook_env;
+    let mut classified = end::classify_end(&mut end, st.exit_note.as_deref(), run, secrets);
     let mut errors: Vec<String> = Vec::new();
     // The engine is gone and nothing writes the tree any more: the modules stop what ran for it, whatever the ending was.
     hooks.shutdown(hook_env, &classified).await;
@@ -6488,29 +5660,16 @@ async fn finish(
     // The copy of the end was stored before a wait on the storage.
     let mut early_copy_stored = false;
     if let Some(wt) = &st.wt {
-        let taken = st.hidden.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let taken = locked(&st.hidden).take();
         if let Some(h) = taken
             && let Err(e) = workspace::restore_hidden(wt, h)
         {
             errors.push(format!("restore hidden paths: {e}"));
         }
-        // The files are written with the host's calls. With the watch's test switch on, the first one is answered once as the
-        // storage was seen to answer.
-        // A test gives its own calls and its own repeat (`App::settings_write`); the product never does.
-        let (calls, repeat): (
-            Arc<dyn crate::checked_write::FileCalls>,
-            git_settings::Repeat,
-        ) = match (app.settings_write.get(), &st.storage) {
-            (Some((calls, repeat)), _) => (calls.clone(), *repeat),
-            (None, Some(watch)) => (watch.settings_calls(), git_settings::Repeat::default()),
-            (None, None) => (
-                Arc::new(crate::checked_write::Host),
-                git_settings::Repeat::default(),
-            ),
-        };
+        let (calls, repeat) = end::settings_writes(app, st.storage.as_ref());
         // Root invariant 9: a refused write is repeated for minutes, and the session can end in that wait. The copy of the end
         // is saved before it, as the tree is: no git call reads the engine's repository for that copy. When the write works in the end,
-        // the commit step below saves the copy of the end again, with the head.
+        // the commit step (`deliver_work`) saves the copy of the end again, with the head.
         if let Some(g) = &st.git_state
             && let Err(e) = git_settings::put_back(
                 g,
@@ -6521,19 +5680,7 @@ async fn finish(
                 st.storage.as_ref(),
                 async || {
                     if let Some(copies) = &st.copies {
-                        let said = copies.save_final(None).await;
-                        app.log.line(&match &said {
-                            None => git_settings::COPIED_BEFORE_WAIT.to_string(),
-                            Some(e) => format!(
-                                "{}: {}",
-                                git_settings::NOT_COPIED_BEFORE_WAIT,
-                                scrub_detail(e)
-                            ),
-                        });
-                        early_copy_stored = said.is_none();
-                        if early_copy_stored {
-                            copies.note_end_stored_before_commit();
-                        }
+                        early_copy_stored = end::copy_before_wait(app, copies).await;
                     }
                 },
             )
@@ -6544,7 +5691,195 @@ async fn finish(
         }
     }
 
-    // 3 and 4. commit what the tree holds, bundle it, upload it
+    // The one take of the end sequence; an upload asks again only after a refresh that may be answered a moment later.
+    let mut end_creds = EndCreds::take(app, req).await;
+    let (git, mut done) = deliver_work(
+        session,
+        &mut st,
+        &mut end,
+        &mut end_creds,
+        early_copy_stored,
+        &mut no_git,
+        &mut errors,
+    )
+    .await;
+    classified = settle_label(
+        classified,
+        done.tree_files,
+        no_git.as_ref(),
+        done.conflict,
+        run,
+        &mut errors,
+    );
+    let (observations, self_check_not_run) =
+        end::facts_of_records(session, st.wt.as_ref(), st.records_folder, &classified).await;
+
+    // The package proxy's counters are read now; the proxy and the container runtime go on running until the report step below is over.
+    let packages = st
+        .proxy
+        .as_ref()
+        .map_or_else(DirectPackages::default, |p| p.stats());
+    // 5. summary.json
+    let stop_reason = classify::stop_reason(&end.raw);
+    let mut summary = end::summary(
+        session,
+        &st,
+        &end,
+        &classified,
+        &git,
+        packages,
+        observations,
+        compose_error(&classified, &done.upload_error, &errors, secrets),
+        started_unix,
+        received,
+    );
+    // The flow the run declared: a fact read from the commits, never a part of the classification.
+    summary.flow = done.flow;
+    // Issue 1148: the files the end commit left out, a fact the harness recorded; run-session names them in `run.completed`.
+    summary.left_out = done.left_out;
+    // Issue 1240: the self-check did not run before the time limit; run-session names it in `run.completed`.
+    summary.self_check_not_run = self_check_not_run;
+    // The modules add their members to the summary; it is checked and written after.
+    hooks
+        .summary(hook_env, &classified, &mut summary, done.work_files)
+        .await;
+    // Issue 1174: the goal loop's stop holds only while the run still ends with the module's own stop. An end the sequence put in its
+    // place (an object of the end of the run that another writer had stored first) is the end the summary names, and no goal stop.
+    if !ends_as_hook_stop(end.hook_stop.as_deref(), &classified) {
+        summary.goal_stop = None;
+    }
+    summary::fit_summary(&mut summary);
+    if let Err(e) = summary.validate() {
+        app.log.line(&format!("direct turn summary invalid: {e}"));
+    }
+    done.pins.summary = end::store_summary(
+        session,
+        &mut end_creds,
+        &mut summary,
+        &mut classified,
+        &mut done.conflict,
+        &mut done.upload_error,
+        &errors,
+    )
+    .await;
+
+    let reported = report_step(
+        session,
+        &classified,
+        done.conflict,
+        &git,
+        done.bundle_file.as_deref(),
+        received,
+    )
+    .await;
+    done.pins.test_report = reported.pin;
+    if let Some(object) = reported.conflict {
+        // The report module already recorded the one conflict event. Make the refused create-only write the hard final result,
+        // without rewriting the summary that was made durable before the report step. The classification detail is the final
+        // error's single source for this conflict; bundle and summary upload errors keep their existing composition.
+        classified = classify::upload_conflict(object);
+    }
+    // Issue 1406: nothing of the end reads the bundle on the checkout's mount after the report step; it is in the bucket or not, and the
+    // copy of the end holds the work either way.
+    if let Some(file) = done
+        .bundle_file
+        .filter(|f| *f != end_file(agent_data, "bundle"))
+        && let Err(e) = std::fs::remove_file(&file)
+    {
+        app.log.line(&format!(
+            "direct turn bundle on the checkout's mount not removed: {}: {e}",
+            file.display()
+        ));
+    }
+    // The proxy and the container runtime stop once the engine is gone, the tree is delivered and the report step is over; best effort,
+    // bounded by their launchers.
+    if let Some(p) = st.proxy.take() {
+        p.stop().await;
+    }
+    if let Some(c) = st.containers.take() {
+        c.stop().await;
+    }
+
+    // 6. turn.ended, then the final flush
+    record_started(rec, req, &mut st);
+    let end_label = end::record_ended(
+        session,
+        &classified,
+        stop_reason.as_deref(),
+        git.head_sha.as_deref(),
+    );
+    // An answer that reached the run after its last stop is told that the run is over, in the events of this final flush.
+    if let Some(late) = end.late_answers.as_mut() {
+        late.drain();
+    }
+    let _pending = flusher.stop().await;
+    // Issue 1335: no beat is left to carry a figure: the live usage source goes with the turn.
+    rec.stop_live_usage();
+    // The first read of the user's cancel, noted at this fixed place of the log: what the driver held the run for at
+    // that read, and when. A read can come at any moment of a run; its line stands here so that the log's order is the same
+    // from run to run. It is a note: nothing reads it.
+    if let Some(read) = hook_env.controls.cancel_read() {
+        app.log.line(&read.line());
+    }
+    app.log.line(&format!(
+        "direct turn ended: run={run} outcome={} label={:?}",
+        classified.outcome.as_str(),
+        end_label
+    ));
+
+    // 7. turn-complete (its error also names a summary upload that failed)
+    let resp = end::response(
+        req,
+        &st,
+        &end,
+        &classified,
+        stop_reason,
+        &git,
+        compose_error(&classified, &done.upload_error, &errors, secrets),
+    );
+    end::complete_turn(session, sink, &resp, &classified, reported.owed, done.pins).await;
+
+    // 8. result.json, by rename
+    let path = turn_result_path(&app.cfg.data_root, run, DIRECT_AGENT_ID, req.turn);
+    if let Err(e) = write_result(&path, &resp) {
+        app.log
+            .line(&format!("direct turn result not written: {e}"));
+    }
+    hooks.event(&Event::RunEnded);
+    resp
+}
+
+/// What the end of a session made of its work.
+#[derive(Default)]
+struct Delivered {
+    /// The flow the run declared; `None` when the checkout cannot be read (untrusted), as the summary leaves the member out.
+    flow: Option<DirectFlow>,
+    /// The changed files, measured against a head the commit step produced.
+    tree_files: Option<u32>,
+    /// Issue 1174: the delivered files outside the harness's own records, for the summary's `goalStop`.
+    work_files: Option<u32>,
+    left_out: Option<DirectLeftOut>,
+    /// What S3 answered to agentd's own write of each end-of-run object (the SHA-256 of the bytes and the version id). They go to the
+    /// service in `turn-complete`, which the engine cannot send, so delivery reads exactly these versions and not whatever is at the key later.
+    pins: OutputPins,
+    /// The bundle of the end as a file. Issue 1406: when the root volume refused it, it is in the run's own folder on the checkout's mount, and
+    /// removed once the end no longer reads it (after the report step).
+    bundle_file: Option<PathBuf>,
+    /// The end-of-run object that another writer had stored first.
+    conflict: Option<&'static str>,
+    upload_error: Option<String>,
+}
+
+/// Steps 3 and 4 of the end: commits what the tree holds, bundles it, uploads it, and saves the copy of the end.
+async fn deliver_work(
+    session @ Session { app, hook_env, .. }: Session<'_>,
+    st: &mut State,
+    end: &mut DriverEnd,
+    end_creds: &mut EndCreds<'_>,
+    early_copy_stored: bool,
+    no_git: &mut Option<git_settings::NotPutBack>,
+    errors: &mut Vec<String>,
+) -> (DirectGit, Delivered) {
     let mut git = DirectGit {
         base_sha: st.base.clone(),
         run_base_sha: st.run_base.clone(),
@@ -6554,37 +5889,12 @@ async fn finish(
         bundle_uri: None,
         bundle_bytes: None,
     };
-    let mut upload_error: Option<String> = None;
-    let mut tree_files: Option<u32> = None;
-    // Issue 1174: the delivered files outside the harness's own records, for the summary's `goalStop`.
-    let mut work_files: Option<u32> = None;
+    let mut out = Delivered::default();
     // Whether the copy of the end was tried in the commit step below.
     let mut final_copy_tried = false;
     // Issue 1148: what the scan of the end commit found, and whether the copy of the end was saved after it (it then holds what was left out).
     let mut scanned = leave_out::Scanned::Nothing;
     let mut end_copy_saved = false;
-    // The flow the run declared; stays `None` when the checkout cannot be read (untrusted), as the summary leaves the member out.
-    let mut flow: Option<DirectFlow> = None;
-    // An end-of-run object that was in the bucket before agentd's create-only write (S3's 412, or a retry's HEAD showing another writer's
-    // checksum): the run ends as a conflict, named by the object. agentd records it, then writes its own object over the foreign one; if
-    // that fails the final error says so (not_replaced_text).
-    let mut conflict: Option<&'static str> = None;
-    // What S3 answered to agentd's own write of each end-of-run object (the SHA-256 of the bytes and the version id). They go to the
-    // service in `turn-complete`, which the engine cannot send, so delivery reads exactly these versions and not whatever is at the key later.
-    let mut bundle_pin: Option<OutputPin> = None;
-    let mut summary_pin: Option<OutputPin> = None;
-    // Issue 1406: the bundle of the end when the root volume refused it, in the run's own folder on the checkout's mount; removed once
-    // the end no longer reads it (after the report step).
-    let mut checkout_bundle: Option<PathBuf> = None;
-    // The one take of the end sequence; an upload asks again only after a refresh that may be answered a moment later.
-    let mut end_creds = EndCreds::take(app).await;
-    // Issue 605: an upload of the end has 120 s and one second more for each MiB of its file, up to the stage's ceiling.
-    let s3_objects = S3Objects::new(req.region.clone(), app.cfg.s3_endpoint.clone())
-        .with_upload_time(app.cfg.direct.upload_time());
-    let bucket = s3::split_uri(&req.request.uri)
-        .map(|(b, _)| b.to_string())
-        .unwrap_or_default();
-    let pause = app.cfg.direct.upload_retry_pause;
     if let Some(wt) = st.wt.as_ref().filter(|_| no_git.is_none()) {
         // Issue 879: HEAD back on the run's branch before anything reads it, so the end commit lands on the branch the bundle holds.
         // Issue 1354: the end preparation is one function, which the check hold calls first: the candidate the hold named is what the end
@@ -6599,28 +5909,12 @@ async fn finish(
             }
             _ => before,
         };
-        flow = Some(flow::of_run(wt, before.as_deref(), st.base.as_deref(), &raw.message).await);
-        let author = workspace::TurnAuthor {
-            role: DIRECT_ROLE,
-            agent: DIRECT_AGENT_ID,
-            task: None,
-        };
-        let prepared = prepare_end(&EndParts {
-            log: app.log.clone(),
-            gitleaks: app.cfg.direct.gitleaks_bin.clone(),
-            scan_budget: app.cfg.direct.final_copy_budget,
-            wt: wt.clone(),
-            turn: req.turn,
-            git_state: st.git_state.clone(),
-            agent_data: st.agent_data.clone(),
-            copies: st.copies.clone(),
-            hamignore: st.hamignore.clone(),
-            records_folder: st.records_folder,
-            base: st.base.clone(),
-        })
-        .await;
+        out.flow =
+            Some(flow::of_run(wt, before.as_deref(), st.base.as_deref(), &end.raw.message).await);
+        let parts = EndParts::of(session, wt, st);
+        let prepared = prepare_end(&parts).await;
         if prepared.no_git.is_some() {
-            no_git = prepared.no_git;
+            *no_git = prepared.no_git;
         }
         errors.extend(prepared.errors);
         let final_copy_at = errors.len();
@@ -6634,16 +5928,7 @@ async fn finish(
         // Issue 1148: a copy of the end that was not saved would leave the files the end commit left out kept nowhere (the work tree ends
         // with the session): they are committed after all, before the bundle, and the delivery judges them as before.
         if final_copy_said.is_some()
-            && let Some(sha) = commit_left_out_back(
-                app,
-                wt,
-                req.turn,
-                &author,
-                st.git_state.as_ref(),
-                &scanned,
-                &matched_out,
-            )
-            .await
+            && let Some(sha) = commit_left_out_back(&parts, &scanned, &matched_out).await
         {
             head = Some(sha);
             scanned = leave_out::Scanned::Nothing;
@@ -6658,138 +5943,39 @@ async fn finish(
             // Measured only against a head the commit step produced: after a failed commit HEAD can lag the tree, and a count of
             // zero would then name a stop by a fact that is not true.
             if head.is_some() {
-                tree_files = Some(git.files_changed);
-                // Issue 1174: the files of the work outside the harness's own records. The end commit staged the whole tree, so the set
-                // holds what the engine left uncommitted; the untracked files the commit left out (issue 1148) are delivered by the copy of
-                // the end and count too.
-                let mut delivered: Vec<String> = set.into_iter().collect();
-                if let leave_out::Scanned::LeftOut { files, .. } = &scanned {
-                    delivered.extend(files.iter().cloned());
-                }
-                // The records the run chose when it started: the folder of step 4a and its locator as the base commit holds it. A locator
-                // the engine wrote or changed during the run does not move them; a base that cannot be read leaves the count out.
-                let chosen = match st.records_folder {
-                    Some(f) => records_at_start(wt, base, f).await,
-                    None => None,
-                };
-                work_files = chosen.map(|c| records::work_files(&delivered, &c));
+                out.tree_files = Some(git.files_changed);
+                out.work_files = end::count_work(wt, base, st.records_folder, set, &scanned).await;
             }
         }
         // The paths outside `.ham/` that differ between the head when the review round began and the delivered head, which the pull request
         // and EVIDENCE.md name: only for a round that ran and changed the work tree, and only against a head the commit step produced. A
         // comparison that fails leaves the record without them, never with a count of zero.
-        // Issue 1321: the card's line about the goal checks of the delivered head waits for the bundle below. `record_delivered` fills the
+        // Issue 1321: the card's line about the goal checks of the delivered head waits for the bundle. `record_delivered` fills the
         // count only into a record that has none (`review::wants_delivered`), so a filled count here is this call's.
-        if let Some(rv) = st.review.as_mut() {
+        if let Some(rv) = end.review.as_mut() {
             review::record_delivered(rv, wt, head.is_some()).await;
         }
-        // Under agentd's own (root-owned) data directory, never under the worktree root the engine user owns: a `turns` link the
-        // engine planted there would make root write the bundle where the model chose.
-        let on_root = st
-            .agent_data
-            .join("turns")
-            .join(DIRECT_TURN.to_string())
-            .join("bundle");
-        // Issue 1406: a root volume that refuses the bundle leaves the checkout's mount, which took the workspace test write: the bundle is
-        // written once more in the run's own folder there (agentd's, beside the engine's folder and outside it), and the root volume's
-        // error is named once with its path.
-        let mut bundled = bundle_of_head(app, wt, head.as_deref(), &on_root, &st.agent_data).await;
-        let mut file = on_root.clone();
-        if let Err(e) = &bundled {
-            app.log.line(&format!(
-                "direct turn bundle not written: {}: {}",
-                on_root.display(),
-                scrub_detail(&e.to_string())
-            ));
-            let other = end_files::checkout_bundle(&app.cfg.workspace_root, run);
-            if let Some(dir) = other.parent().filter(|d| d.is_dir()) {
-                // The private repository of a bundle that names the head (issue 1230) goes beside it, off the root volume too.
-                let again = bundle_of_head(app, wt, head.as_deref(), &other, dir).await;
-                if again.is_ok() {
-                    file = other.clone();
-                    bundled = again;
-                }
-            }
-        }
-        if file != on_root {
-            checkout_bundle = Some(file.clone());
-        }
         // Issue 1230: the bundle's run's branch is at the head the summary names, also when HEAD could not be put back on the branch above.
-        match bundled {
-            Ok(()) => {
-                let uri = s3::uri(&bucket, &s3::bundle_key_t(run, req.turn));
-                let put = match end_creds.for_upload("the bundle").await {
-                    Ok(c) => upload_new(&s3_objects, &uri, &c, &file, pause).await,
-                    Err(e) => Err(e),
-                };
-                match put {
-                    Ok((PutNew::Stored, pin)) => {
-                        bundle_pin = pin;
-                        git.head_sha = head;
-                        git.bundle_uri = Some(uri);
-                        git.bundle_bytes = std::fs::metadata(&file).ok().map(|m| m.len());
-                    }
-                    // Another writer's object is under the one key worker-api accepts. agentd records the conflict, then writes its
-                    // own bundle over it (the versioned bucket keeps the foreign object as an earlier version). The run stays a
-                    // conflict; the head is delivered only when agentd's own bundle is the object under the key.
-                    // Issue 605: the conflict's sentence is the detail of `classify::upload_conflict` below, so the upload error does not
-                    // say it again; it says only why agentd's own bundle could not be written over the foreign one.
-                    Ok((PutNew::Exists, _)) => {
-                        conflict = Some(BUNDLE_OBJECT);
-                        let text = upload_conflict_text(BUNDLE_OBJECT);
-                        rec.record(
-                            EventType::TurnProgress,
-                            upload_conflict_payload(BUNDLE_OBJECT),
-                        );
-                        app.log
-                            .line(&format!("direct turn upload conflict: {text}"));
-                        let replaced = match end_creds.held() {
-                            Ok(c) => upload_file_receipt(&s3_objects, &uri, &c, &file, pause).await,
-                            Err(e) => Err(e),
-                        };
-                        match replaced {
-                            Ok(pin) => {
-                                bundle_pin = Some(pin);
-                                app.log.line(
-                                    "direct turn bundle replaced: agentd's own bundle was written over the object that was there",
-                                );
-                                git.head_sha = head;
-                                git.bundle_uri = Some(uri);
-                                git.bundle_bytes = std::fs::metadata(&file).ok().map(|m| m.len());
-                            }
-                            Err(e) => {
-                                app.log.line(&format!(
-                                    "direct turn bundle not replaced: {}",
-                                    upload_detail(&e)
-                                ));
-                                upload_error = Some(not_replaced_upload(BUNDLE_OBJECT, &e));
-                            }
-                        }
-                    }
-                    Err(e) => upload_error = Some(format!("upload: {}", upload_detail(&e))),
-                }
-            }
-            Err(e) => errors.push(format!("bundle: {e}")),
-        }
+        // An end-of-run object that was in the bucket before agentd's create-only write (S3's 412, or a retry's HEAD showing another writer's
+        // checksum): the run ends as a conflict, named by the object. agentd records it, then writes its own object over the foreign one; if
+        // that fails the final error says so (not_replaced_text).
+        end::deliver_bundle(session, wt, head, end_creds, &mut git, &mut out, errors).await;
         // Issue 1321: the card's line about the goal checks of the delivered head, once (the end sequence runs once), and only when the
         // bundle of that head is stored. A head that is delivered from a snapshot has no such line in EVIDENCE.md or the pull request header
         // (run-session's `review_line` is `None` for it), so the card gets none either.
         if git.bundle_uri.is_some()
-            && let Some(payload) = st.review.as_ref().and_then(review::delivered_event)
+            && let Some(payload) = end.review.as_ref().and_then(review::delivered_event)
         {
-            rec.record(EventType::TurnProgress, payload);
+            hook_env.rec.record(EventType::TurnProgress, payload);
         }
         // The first try of the copy of the end was not stored. When the session's own bundle went up after it the bucket answers,
         // so the copy is tried once more; without that sign nothing more is tried and the end sequence goes on. Either way the run is
         // told when its end state has no copy.
         if let (Some(copies), Some(first)) = (&st.copies, final_copy_said) {
+            let whole = matches!(scanned, leave_out::Scanned::LeftOut { .. });
             let said = if git.bundle_uri.is_some() {
                 copies
-                    .save_final_again(
-                        final_head.as_deref(),
-                        &first,
-                        matches!(scanned, leave_out::Scanned::LeftOut { .. }),
-                    )
+                    .save_final_again(final_head.as_deref(), &first, whole)
                     .await
             } else {
                 copies.end_copy_not_saved();
@@ -6801,7 +5987,7 @@ async fn finish(
             }
         }
     }
-    let left_out = left_out_record(&scanned, end_copy_saved);
+    out.left_out = left_out_record(&scanned, end_copy_saved);
 
     // A checkout agentd runs no git in still has its end state copied: the tree as it is, hashed in agentd's own repository, which
     // has its own configuration and reads nothing but files from the checkout. When the engine removed or replaced `.git` the copy holds
@@ -6821,7 +6007,18 @@ async fn finish(
     {
         errors.push(format!("final copy: {}", upload_detail(e)));
     }
+    (git, out)
+}
 
+/// The label of the session once its work is delivered or not.
+fn settle_label(
+    mut classified: Classified,
+    tree_files: Option<u32>,
+    no_git: Option<&git_settings::NotPutBack>,
+    conflict: Option<&'static str>,
+    run: &str,
+    errors: &mut [String],
+) -> Classified {
     // Row 16: the engine's end_turn with a message is "reported done" only when the delivered tree differs from the base.
     classified = refine(
         classified,
@@ -6831,7 +6028,7 @@ async fn finish(
     );
     // A repository agentd would not run git in: a done the harness cannot deliver is not one it claims. Any other end keeps its label, and the
     // error text carries the reason (the same rule as a summary that cannot be written).
-    if let Some(why) = &no_git {
+    if let Some(why) = no_git {
         if classified.outcome == DirectOutcome::ReportedDone {
             classified = classify::no_git(why, run);
         } else if matches!(
@@ -6847,284 +6044,27 @@ async fn finish(
         }
     }
     // A bundle that was there before agentd's write: the run ends on row 14 with the harness's sentence naming the object, whatever
-    // the engine's last prompt said; the summary built below carries it.
+    // the engine's last prompt said; the summary carries it.
     if let Some(object) = conflict {
         classified = classify::upload_conflict(object);
     }
+    classified
+}
 
-    // Facts to record beside the label: the last test run of the run log when it is red. Read from the work tree the engine
-    // left, without following a link; nothing the engine wrote reaches the summary unless it is a plain token or a cleaned command.
-    let observations: Vec<harness_protocol::direct::DirectObservation> = match st.wt.clone() {
-        Some(wt) => {
-            // The records the run chose when it started (COMPAT-CAH-DATA); a run that stopped before the choice reads the tree as it is.
-            let chosen = st.records_folder;
-            tokio::task::spawn_blocking(move || match chosen {
-                Some(folder) => observe::last_log_observation_for(
-                    &wt.repo,
-                    &records::Records::read_in(&wt.repo, folder),
-                ),
-                None => observe::last_log_observation(&wt.repo),
-            })
-            .await
-            .ok()
-            .flatten()
-            .into_iter()
-            .map(|mut o| {
-                o.text = scrub_detail(&secrets.redact(&o.text));
-                o.command = o.command.map(|c| scrub_detail(&secrets.redact(&c)));
-                o
-            })
-            .filter(harness_protocol::direct::DirectObservation::is_valid)
-            .collect()
-        }
-        None => Vec::new(),
-    };
-    // Issue 1240: a run the time limit ended before the engine ran the lifecycle self-check, and how many red records it holds; only for a run
-    // that ends `stopped_timeout` and hands no slice over (a slice that hands over goes on in the next session). Read as the observation is.
-    let self_check_not_run = match st.wt.clone() {
-        Some(wt)
-            if classified.outcome == DirectOutcome::StoppedTimeout
-                && !slice::handoff(req, classified.outcome) =>
-        {
-            let chosen = st.records_folder;
-            tokio::task::spawn_blocking(move || {
-                let records = match chosen {
-                    Some(folder) => records::Records::read_in(&wt.repo, folder),
-                    None => records::Records::read(&wt.repo),
-                };
-                observe::self_check_not_run_for(&wt.repo, &records)
-            })
-            .await
-            .ok()
-            .flatten()
-        }
-        _ => None,
-    };
-
-    // The package proxy's counters are read now; the proxy and the container runtime go on running until the report step below is over.
-    let proxy = st.proxy.take();
-    let packages = proxy
-        .as_ref()
-        .map_or_else(DirectPackages::default, |p| p.stats());
-    let containers = st.containers.take();
-    let snapshots = st
-        .snapshots
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-
-    // 5. summary.json
-    let now = now_unix();
-    let wall_s = received.elapsed().as_secs();
-    let stop_reason = classify::stop_reason(&raw);
-    let error_text = compose_error(&classified, &upload_error, &errors, &secrets);
-    let inputs = SummaryInputs {
-        run_id: run.to_string(),
-        classified: classified.clone(),
-        stop_reason: stop_reason.clone(),
-        message: Some(raw.message.clone()),
-        model: req.model.clone(),
-        pinned: st.pinned.clone(),
-        engine_name: st.engine_name.clone(),
-        engine_version: st.engine_version.clone(),
-        engine_binary_sha256: st.engine_binary_sha256.clone(),
-        reasoning_effort: st.reasoning_effort.clone(),
-        reasoning_source: st.reasoning_source.clone(),
-        engine_identity: st.engine_identity.clone(),
-        rules: st.rules.clone(),
-        rules_preflight: st.rules_preflight.unwrap_or(DirectRulesPreflight {
-            ran: false,
-            ms: None,
-        }),
-        request_sha256: st.request_sha.clone(),
-        prompt_bytes: st.prompt_bytes,
-        nudge: if st.nudge_max.is_some() {
-            DirectNudge {
-                // Asked for and not used: the goal loop ran in its place.
-                honored: !st.nudge_off_by_loop && nudge_note(st.nudge_max).honored,
-                ..nudge_note(st.nudge_max)
-            }
-        } else {
-            DirectNudge {
-                requested: false,
-                honored: false,
-            }
-        },
-        usage: st.usage,
-        tool_calls: st.tool_calls,
-        timing: DirectTiming {
-            started_at: format_rfc3339(started_unix),
-            ended_at: format_rfc3339(now),
-            wall_s,
-            prompt_s: st.prompt_s,
-            max_silent_gap_s: st.max_silent_gap_s,
-            timed_out_s: st.timed_out_s,
-        },
-        git: git.clone(),
-        snapshots,
-        packages,
-        error: error_text.clone(),
-        attempts: st.attempts.clone(),
-        switches: st.switches.clone(),
-        final_model: st.final_model.clone(),
-        failover: st.failover.clone(),
-        outage_s: st.outage_s,
-    };
-    let mut summary = build_summary_with(
-        inputs,
-        SummaryExtras {
-            interventions: st.interventions.clone(),
-            fresh_sessions: st.fresh_sessions.clone(),
-            input_notes: st.input_note.into_iter().collect(),
-            observations,
-        },
-    );
-    // The summary names the slice it belongs to (turn n of the run).
-    summary.turn = req.turn;
-    // What the review round did, or why it did not run: a fact the driver recorded, not a part of the classification.
-    summary.review = st.review.clone();
-    // The engine's last message of the turn before the review round (protocol 1.69.0): its own words; `fit_summary` below cuts it as it
-    // cuts the last message.
-    summary.message_before_review = st.message_before_review.clone();
-    // The flow the run declared: a fact read from the commits, never a part of the classification.
-    summary.flow = flow;
-    // Issue 1148: the files the end commit left out, a fact the harness recorded; run-session names them in `run.completed`.
-    summary.left_out = left_out;
-    // Issue 1240: the self-check did not run before the time limit; run-session names it in `run.completed`.
-    summary.self_check_not_run = self_check_not_run;
-    // What the harness told the engine about the delivery: its own block, as it was written before the first prompt.
-    summary.delivery_note = st.delivery_note.clone();
-    // Issue 1354: the check of the delivered head, only for a run whose request carries `checkWaitS`; a run with no head names none.
-    if let (Some(hold), Some(head)) = (
-        hook_env.checks.as_ref().filter(|h| h.asked()),
-        &git.head_sha,
-    ) {
-        summary.check = Some(hold.summary(head));
-    }
-    // The modules add their members to the summary; it is checked and written after.
-    hooks
-        .summary(hook_env, &classified, &mut summary, work_files)
-        .await;
-    // Issue 1174: the goal loop's stop holds only while the run still ends with the module's own stop. An end the sequence put in its
-    // place (an object of the end of the run that another writer had stored first) is the end the summary names, and no goal stop.
-    if !ends_as_hook_stop(st.hook_stop.as_deref(), &classified) {
-        summary.goal_stop = None;
-    }
-    summary::fit_summary(&mut summary);
-    if let Err(e) = summary.validate() {
-        app.log.line(&format!("direct turn summary invalid: {e}"));
-    }
-    let summary_file = st
-        .agent_data
-        .join("turns")
-        .join(DIRECT_TURN.to_string())
-        .join("summary.json");
-    // Issue 1406: a root volume that refuses the file leaves memory, which holds the same bytes for the same create-only put and receipt.
-    let wrote = end_files::SummaryFile::write(
-        &summary_file,
-        &serde_json::to_vec_pretty(&summary).unwrap_or_default(),
-    );
-    if let Ok((_, Some(e))) = &wrote {
-        app.log.line(&format!(
-            "direct turn summary not written: {}: {e}; it is stored from memory",
-            summary_file.display()
-        ));
-    }
-    match wrote {
-        Ok((mut written, _)) => {
-            let uri = s3::uri(&bucket, &s3::summary_key_t(run, req.turn));
-            let put = match end_creds.for_upload("summary.json").await {
-                Ok(c) => upload_new(&s3_objects, &uri, &c, written.path(), pause).await,
-                Err(e) => Err(e),
-            };
-            match put {
-                Ok((PutNew::Stored, pin)) => summary_pin = pin,
-                // agentd's summary cannot be stored: the key holds another writer's object. The run is reclassified as a conflict
-                // (turn.ended, turn-complete, `result.json`, the log), the conflict is recorded, and agentd writes its own summary over
-                // the foreign one, reclassified the same way so that what run-session reads names the conflict. The versioned bucket
-                // keeps the foreign object as an earlier version.
-                // Issue 605: the detail of `classify::upload_conflict` says the summary's conflict, so the upload error does not. A
-                // bundle conflict before it was said by the detail until now: its sentence moves to the upload error, once.
-                Ok((PutNew::Exists, _)) => {
-                    if conflict == Some(BUNDLE_OBJECT) {
-                        upload_error = Some(bundle_conflict_kept(upload_error.take()));
-                    }
-                    conflict = Some(SUMMARY_OBJECT);
-                    classified = classify::upload_conflict(SUMMARY_OBJECT);
-                    rec.record(
-                        EventType::TurnProgress,
-                        upload_conflict_payload(SUMMARY_OBJECT),
-                    );
-                    app.log.line(&format!(
-                        "direct turn summary upload conflict: {}",
-                        upload_conflict_text(SUMMARY_OBJECT)
-                    ));
-                    reclassify(
-                        &mut summary,
-                        &classified,
-                        compose_error(&classified, &upload_error, &errors, &secrets),
-                    );
-                    let replaced = match (
-                        end_creds.held(),
-                        written.rewrite(&serde_json::to_vec_pretty(&summary).unwrap_or_default()),
-                    ) {
-                        (Ok(c), Ok(())) => {
-                            upload_file_receipt(&s3_objects, &uri, &c, written.path(), pause).await
-                        }
-                        (Err(e), _) | (_, Err(e)) => Err(e),
-                    };
-                    match replaced {
-                        Ok(pin) => {
-                            summary_pin = Some(pin);
-                            app.log.line(
-                                "direct turn summary replaced: agentd's own summary was written over the object that was there",
-                            );
-                        }
-                        Err(e) => {
-                            app.log.line(&format!(
-                                "direct turn summary not replaced: {}",
-                                upload_detail(&e)
-                            ));
-                            let not_replaced = not_replaced_upload(SUMMARY_OBJECT, &e);
-                            upload_error = Some(match upload_error.take() {
-                                Some(earlier) => format!(
-                                    "{earlier}; {}",
-                                    not_replaced.trim_start_matches("upload: ")
-                                ),
-                                None => not_replaced,
-                            });
-                        }
-                    }
-                }
-                Err(e) => {
-                    app.log.line(&format!(
-                        "direct turn summary not uploaded: {}",
-                        upload_detail(&e)
-                    ));
-                    upload_error.get_or_insert_with(|| format!("upload: {}", upload_detail(&e)));
-                }
-            }
-        }
-        Err(e) => {
-            app.log.line(&format!(
-                "direct turn summary not written: {}: {e}",
-                summary_file.display()
-            ));
-            // The harness owns the end state of the run: a done it could not record is not one it claims. An end that was not a
-            // done keeps its label and carries the failure in its error text.
-            let why = scrub_detail(&e.to_string());
-            upload_error.get_or_insert_with(|| format!("write: summary.json: {why}"));
-            if classified.outcome == DirectOutcome::ReportedDone {
-                classified = classify::summary_not_written(&why);
-            }
-        }
-    }
-
-    // The record of the report object agentd stores in the step below, if it stores one.
-    let mut report_pin: Option<OutputPin> = None;
-    // Issue 1339: the report module left the report, or the rest of it, to a report session: the session's own time ended first.
-    let mut report_owed = false;
-
+/// The modules' report step; what it left for the end.
+async fn report_step(
+    Session {
+        app,
+        req,
+        hooks,
+        hook_env,
+    }: Session<'_>,
+    classified: &Classified,
+    conflict: Option<&'static str>,
+    git: &DirectGit,
+    bundle_file: Option<&Path>,
+    received: Instant,
+) -> hooks::ReportOutcome {
     // The modules' report step: the head is delivered (committed, bundled, uploaded) and `summary.json` is in the bucket, so the
     // pre-report label and the head are durable whatever happens next. The package proxy and the container runtime still run and the
     // flusher goes on with the heartbeat, so a module can work on the head for a while (the clean-checkout test report). Bounded by
@@ -7135,15 +6075,12 @@ async fn finish(
         app.log
             .line("direct turn report step skipped: an object of the run already existed");
     } else if report_step_applies(classified.outcome)
-        && let (Some(head), Some(uri)) = (git.head_sha.as_deref(), git.bundle_uri.as_deref())
+        && let (Some(head), Some(uri), Some(bundle)) = (
+            git.head_sha.as_deref(),
+            git.bundle_uri.as_deref(),
+            bundle_file,
+        )
     {
-        // Issue 1406: the bundle the end stored, which is on the checkout's mount when the root volume refused it.
-        let bundle = checkout_bundle.clone().unwrap_or_else(|| {
-            st.agent_data
-                .join("turns")
-                .join(DIRECT_TURN.to_string())
-                .join("bundle")
-        });
         let time_left =
             Duration::from_secs(u64::from(req.timeout_s)).saturating_sub(received.elapsed());
         // Issue 1339: the invocation said the run has time for one more session after this one (`slice.reportSessionOk`, which run-session
@@ -7151,144 +6088,19 @@ async fn finish(
         // time is too short for is owed to a report session of the run, not skipped. `last` is not read here: the repair session is the
         // run's last and may still have run time after it.
         let more_run_time = req.slice.as_ref().is_some_and(|s| s.report_session_ok);
-        let reported = hooks
+        return hooks
             .report(
                 hook_env,
-                &classified,
+                classified,
                 head,
-                &bundle,
+                bundle,
                 uri,
                 time_left,
                 more_run_time,
             )
             .await;
-        report_pin = reported.pin;
-        report_owed = reported.owed;
-        if let Some(object) = reported.conflict {
-            // The report module already recorded the one conflict event. Make the refused create-only write the hard final result,
-            // without rewriting the summary that was made durable before the report step. The classification detail is the final
-            // error's single source for this conflict; bundle and summary upload errors keep their existing composition.
-            classified = classify::upload_conflict(object);
-        }
     }
-    // Issue 1406: nothing of the end reads the bundle on the checkout's mount after the report step; it is in the bucket or not, and the
-    // copy of the end holds the work either way.
-    if let Some(file) = checkout_bundle.take()
-        && let Err(e) = std::fs::remove_file(&file)
-    {
-        app.log.line(&format!(
-            "direct turn bundle on the checkout's mount not removed: {}: {e}",
-            file.display()
-        ));
-    }
-    // The proxy and the container runtime stop once the engine is gone, the tree is delivered and the report step is over; best effort,
-    // bounded by their launchers.
-    if let Some(p) = proxy {
-        p.stop().await;
-    }
-    if let Some(c) = containers {
-        c.stop().await;
-    }
-
-    // 6. turn.ended, then the final flush
-    record_started(rec, req, &mut st, None);
-    let word = outcome_word(classified.turn_outcome);
-    let mut ended = turn_ended_payload(
-        req.turn,
-        word,
-        stop_reason.as_deref(),
-        git.head_sha.as_deref(),
-    );
-    ended["directOutcome"] = serde_json::json!(classified.outcome.as_str());
-    let end_engine = Engine::new(&req.engine).unwrap_or(Engine::DEFAULT);
-    let end_label = classified
-        .outcome
-        .label_for_engine(end_engine, classified.detail.as_deref());
-    ended["label"] = serde_json::json!(end_label);
-    rec.record(EventType::TurnEnded, ended);
-    // An answer that reached the run after its last stop is told that the run is over, in the events of this final flush.
-    if let Some(late) = st.late_answers.as_mut() {
-        late.drain();
-    }
-    let _pending = flusher.stop().await;
-    // Issue 1335: no beat is left to carry a figure: the live usage source goes with the turn.
-    rec.stop_live_usage();
-    // The first read of the user's cancel, noted at this fixed place of the log: what the driver held the run for at
-    // that read, and when. A read can come at any moment of a run; its line stands here so that the log's order is the same
-    // from run to run. It is a note: nothing reads it.
-    if let Some(read) = hook_env.controls.cancel_read() {
-        app.log.line(&read.line());
-    }
-    app.log.line(&format!(
-        "direct turn ended: run={run} outcome={} label={:?}",
-        classified.outcome.as_str(),
-        end_label
-    ));
-
-    // 7. turn-complete (its error also names a summary upload that failed)
-    let error_text = compose_error(&classified, &upload_error, &errors, &secrets);
-    let resp = InvocationResponse {
-        summary: summary_of(&raw.message),
-        run_id: run.to_string(),
-        agent_id: DIRECT_AGENT_ID.to_string(),
-        turn: req.turn,
-        outcome: classified.turn_outcome,
-        stop_reason: stop_reason.clone(),
-        last_commit_sha: git.head_sha.clone(),
-        bundle_uri: git.bundle_uri.clone(),
-        usage: st.usage,
-        error: error_text.clone(),
-        quarantined: st.quarantined.clone(),
-        reverted: Vec::new(),
-        refused: Vec::new(),
-        system_prompt_sha256: None,
-        rules_digest: st.digest.clone(),
-        rules_manifest: st.manifest.clone(),
-        fault_hint: classified.fault_hint.clone(),
-        max_silent_gap_s: st.max_silent_gap_s,
-    };
-    let mut complete: TurnCompleteRequest = crate::turn::turn_complete_request(&resp);
-    complete.finish_reason = stop_reason.unwrap_or_else(|| word.to_string());
-    // The modules' last word, before turn-complete: a flush, fields they add to the request. Bounded; delivery never waits longer.
-    hooks.finalize(hook_env, &classified, &mut complete).await;
-    // A slice that is not the last and ended on its prompt deadline hands the run over; the service starts the next slice.
-    if slice::handoff(req, classified.outcome) {
-        complete.handoff = Some(true);
-    }
-    // Issue 1339: the clean-checkout test report of this head is owed; the service starts one more session of the run that makes it.
-    if report_owed {
-        complete.report_owed = Some(true);
-    }
-    // The records of the objects agentd stored. A run whose Agent item requires them reads nothing else.
-    let pins = OutputPins {
-        bundle: bundle_pin,
-        summary: summary_pin,
-        test_report: report_pin,
-    };
-    if !pins.is_empty() {
-        complete.output_pins = Some(pins);
-    }
-    for attempt in 0..=UPLOAD_RETRIES {
-        match sink.turn_complete(&complete).await {
-            Ok(()) => break,
-            Err(e) if attempt == UPLOAD_RETRIES => {
-                app.log.line(&format!(
-                    "direct turn turn-complete failed: {}",
-                    scrub_detail(&e)
-                ));
-            }
-            Err(_) => tokio::time::sleep(pause * 2u32.pow(attempt)).await,
-        }
-    }
-
-    // 8. result.json, by rename
-    let path = turn_result_path(&app.cfg.data_root, run, DIRECT_AGENT_ID, req.turn);
-    if let Err(e) = write_result(&path, &resp) {
-        app.log
-            .line(&format!("direct turn result not written: {e}"));
-    }
-    hooks.event(&Event::RunEnded);
-    resp
+    hooks::ReportOutcome::default()
 }
 
 #[cfg(test)]

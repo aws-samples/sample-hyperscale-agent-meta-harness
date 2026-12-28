@@ -286,6 +286,8 @@ async fn list_runs_queries_gsi1_newest_first_and_round_trips_the_page_token() {
     assert_eq!(runs.len(), 1);
     let token = next.unwrap();
     assert!(!token.contains('"'), "opaque token: {token}");
+    // Issue 1536: the token of the runs after one run, for a call that ends inside a page, is the one the table gives at that run.
+    assert_eq!(s.runs_after(&runs[0]).as_ref(), Some(&token));
     let (runs, next) = s.list_runs(OWNER, Some(&token)).await.unwrap();
     assert!(runs.is_empty());
     assert_eq!(next, None);
@@ -1983,7 +1985,7 @@ async fn i1212_the_quota_read_is_one_get_service_quota_in_the_rows_region_and_ma
     for want in [
         "NoSuchResourceException",
         "AccessDeniedException",
-        "TooManyRequestsException",
+        "Service Quotas asked to slow down",
         "ServiceException",
         "no value",
     ] {

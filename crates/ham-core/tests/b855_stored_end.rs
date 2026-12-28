@@ -6,12 +6,17 @@
 //! session: the notice stays. A declared open tail, wherever it lies, keeps the conversation from being summed as whole.
 #![allow(clippy::unwrap_used)]
 
+use ham_core::chat::Block;
 use ham_core::chat::GapCause;
 use ham_core::stored::{Read, StoredChat};
 use ham_core::transcript::{
     CompletenessEntry, Dir, GapKind, TranscriptPage, TranscriptRecord, TranscriptState,
 };
 use serde_json::{Value, json};
+
+fn blocks(c: &StoredChat, began: Option<i64>) -> Vec<Block> {
+    c.timed_for(began).into_iter().map(|(_, b)| b).collect()
+}
 
 const RUN: &str = "01JABCDEFGHJKMNPQRSTVWXYZ0";
 /// 2026-11-14T07:00:00Z in Unix seconds.
@@ -97,15 +102,14 @@ fn tail(after: Option<u64>) -> CompletenessEntry {
 }
 
 fn stored(p: TranscriptPage) -> StoredChat {
-    let mut c = StoredChat::new();
+    let mut c = StoredChat::default();
     c.absorb(&p, Read::First);
     c
 }
 
 /// The bodies of the conversation of a run whose events say that its last session began at `began` (`None`: they do not say).
 fn bodies(p: TranscriptPage, began: Option<i64>) -> Vec<String> {
-    stored(p)
-        .blocks_for(began)
+    blocks(&stored(p), began)
         .into_iter()
         .map(|b| b.body)
         .collect()

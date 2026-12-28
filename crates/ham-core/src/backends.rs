@@ -6,6 +6,7 @@
 //! gives the answer the client gave before backends existed.
 
 use crate::config::Config;
+use std::borrow::Borrow;
 
 /// The alias of the stage the three top-level keys (`apiEndpoint`, `region`, `awsProfile`) name.
 pub const DEFAULT_ALIAS: &str = "default";
@@ -93,7 +94,7 @@ fn same_address(a: &str) -> String {
 /// Problems of the whole backend list that no single key shows, one plain sentence each: a `default_backend` that names no backend,
 /// `default` named while the top-level keys set no stage next to `[[backend]]` tables, and two backends with one address (one stage written
 /// twice, which one table names; the sentence says what is refused and how to fix it). A stage reached under two different addresses is
-/// supported and told by the runs both list (issue 1302, [`one_stage`]).
+/// supported and told by the runs both list (issue 1302, [`one_stage_from`]).
 pub fn check_backends(cfg: &Config) -> Vec<String> {
     let mut out = Vec::new();
     let all = backend_defs(cfg);
@@ -184,11 +185,6 @@ pub fn learns_from(route: Route<'_>, method: &str) -> bool {
         || (matches!(route, Route::Start | Route::Run(_)) && method.eq_ignore_ascii_case("POST"))
 }
 
-/// True for a call that changes something at a backend: every method but `GET`.
-pub fn is_write(method: &str) -> bool {
-    !method.eq_ignore_ascii_case("GET")
-}
-
 /// True when a call changes something at a backend: every method but `GET` and `HEAD`, except the two `POST` routes that only return an address
 /// to download from (`/v1/runs/<id>/artifacts/<artifact>/download-url` and `/v1/runs/<id>/snapshot/download-url`). Any other route, a longer
 /// path and an unknown method count as a change, so a new route is gated until it is listed here. The version rule reads this.
@@ -224,7 +220,7 @@ pub enum Lookup {
 
 /// The backend of each run the client has seen, learnt from list reads and from the answers to starts. It lives in memory only (invariant 5)
 /// and is never written anywhere. A run never moves between backends, so an entry never goes stale. Issue 1302: it also keeps the run ids
-/// each backend's list reads named, which tell one stage reached under two addresses ([`one_stage`]).
+/// each backend's list reads named, which tell one stage reached under two addresses ([`one_stage_from`]).
 #[derive(Clone, Debug, Default)]
 pub struct RunMap {
     owners: std::collections::HashMap<String, Vec<String>>,
@@ -237,18 +233,6 @@ pub struct RunMap {
     groups: std::cell::OnceCell<(Vec<String>, Vec<Vec<String>>)>,
 }
 
-/// Issue 1302: whether the run ids that two backends' list reads named show them to be one stage reached under two addresses (two
-/// `[[backend]]` tables): they name at least one run id in common, and every id that only one of them names is newer than every id both
-/// name, as a run started between the two reads is (a run id is a ULID, which sorts by the time it was made). Two lists with no run in
-/// common, or one that lacks an older run of the other, are two stages. Two backends that hold no run yet cannot be told apart. Both lists
-/// are whole here; [`one_stage_read`] takes a list that a read cut short.
-pub fn one_stage(
-    a: &std::collections::BTreeSet<String>,
-    b: &std::collections::BTreeSet<String>,
-) -> bool {
-    one_stage_from(a, b, None)
-}
-
 /// The ids of `s` at or above `cut` (every id without one), oldest first.
 fn part<'s>(
     s: &'s std::collections::BTreeSet<String>,
@@ -259,9 +243,12 @@ fn part<'s>(
     s.range::<str, _>((lo, Bound::Unbounded))
 }
 
-/// [`one_stage`] over the ids of `a` and `b` at or above `cut`, without a copy of either list: an id of one part that the other list holds
-/// is in the other part too, since both parts start at `cut`.
-fn one_stage_from(
+/// Issue 1302: whether the run ids that two backends' list reads named, at or above `cut` when one is given, show them to be one stage reached
+/// under two addresses (two `[[backend]]` tables): they name at least one run id in common, and every id that only one of them names is newer
+/// than every id both name, as a run started between the two reads is (a run id is a ULID, which sorts by the time it was made). Two lists with
+/// no run in common, or one that lacks an older run of the other, are two stages. Two backends that hold no run yet cannot be told apart. No
+/// list is copied: an id of one part that the other list holds is in the other part too, since both parts start at `cut`.
+pub fn one_stage_from(
     a: &std::collections::BTreeSet<String>,
     b: &std::collections::BTreeSet<String>,
     cut: Option<&str>,
@@ -273,7 +260,7 @@ fn one_stage_from(
         && part(b, cut).all(|id| id > newest_shared || a.contains(id))
 }
 
-/// [`one_stage`] for two list reads that may each be cut short (`whole` false: a newest page with more pages after it, as a read on the
+/// [`one_stage_from`] for two list reads that may each be cut short (`whole` false: a newest page with more pages after it, as a read on the
 /// timer or a read of one page makes; issue 1302 after its review). Below the oldest id of a cut list that read says nothing, so only the
 /// ids at or above the oldest id of each cut list (the newest of them) are compared. Two newest pages of one stage read one after the
 /// other then agree although a run started between them pushed the oldest row off the later page. Two whole lists are compared whole.
@@ -298,23 +285,12 @@ pub fn one_stage_read(
 }
 
 /// Issue 1302: the backends of `lists` (alias and the run ids its read named, in config order) as deployments: a backend joins the first
-/// deployment whose first backend it is [`one_stage`] with, else it starts one. Each deployment keeps the aliases in config order, and the
-/// deployments keep the order of their first alias. Every list is whole; [`deployments_read`] takes lists that a read cut short.
+/// deployment whose first backend it is [`one_stage_from`] with, else it starts one. Each deployment keeps the aliases in config order, and the
+/// deployments keep the order of their first alias. Every list is whole.
 pub fn deployments(lists: &[(String, std::collections::BTreeSet<String>)]) -> Vec<Vec<String>> {
     let lists: Vec<Listed<'_>> = lists
         .iter()
         .map(|(a, ids)| (a.as_str(), ids, true))
-        .collect();
-    group(&lists)
-}
-
-/// [`deployments`] for lists that each say whether their read was whole (alias, run ids, whole), compared by [`one_stage_read`].
-pub fn deployments_read(
-    lists: &[(String, std::collections::BTreeSet<String>, bool)],
-) -> Vec<Vec<String>> {
-    let lists: Vec<Listed<'_>> = lists
-        .iter()
-        .map(|(a, ids, whole)| (a.as_str(), ids, *whole))
         .collect();
     group(&lists)
 }
@@ -336,30 +312,8 @@ fn group(lists: &[Listed<'_>]) -> Vec<Vec<String>> {
     groups.into_iter().map(|(_, aliases)| aliases).collect()
 }
 
-/// Issue 1302: the backends that list `run_id` in `lists` (alias and the run ids its read named, in config order), when they name it as
-/// one deployment: the one backend that lists it, or every backend of one stage reached under several aliases ([`deployments`]), in config
-/// order. `None` for a run that no backend lists or that backends of different deployments list (a run id that two stages hold: ambiguous).
-pub fn aliases_of_run(
-    lists: &[(String, std::collections::BTreeSet<String>)],
-    run_id: &str,
-) -> Option<Vec<String>> {
-    let holders: Vec<String> = lists
-        .iter()
-        .filter(|(_, ids)| ids.contains(run_id))
-        .map(|(a, _)| a.clone())
-        .collect();
-    match holders.len() {
-        0 => None,
-        1 => Some(holders),
-        _ => deployments(lists)
-            .iter()
-            .any(|group| holders.iter().all(|h| group.contains(h)))
-            .then_some(holders),
-    }
-}
-
 /// Issue 1302, after its review: the backends that list each run id of `lists` (alias and the run ids its read named, in config order), for
-/// every id whose backends are one deployment, as [`aliases_of_run`] gives them, from one grouping ([`deployments`]) for the whole listing:
+/// every id whose backends are one deployment, from one grouping ([`deployments`]) for the whole listing:
 /// a listing looks each row up here in place of grouping the backends again for every row. An id that backends of different deployments
 /// list (two stages that hold one id) has no entry. Every list is whole; [`aliases_by_run_read`] takes lists that a read cut short.
 pub fn aliases_by_run(
@@ -372,7 +326,7 @@ pub fn aliases_by_run(
     by_run(&lists)
 }
 
-/// [`aliases_by_run`] for lists that each say whether their read was whole (alias, run ids, whole), grouped by [`deployments_read`].
+/// [`aliases_by_run`] for lists that each say whether their read was whole (alias, run ids, whole), grouped by [`one_stage_read`].
 pub fn aliases_by_run_read(
     lists: &[(String, std::collections::BTreeSet<String>, bool)],
 ) -> std::collections::HashMap<String, Vec<String>> {
@@ -436,7 +390,7 @@ impl RunMap {
         }
     }
 
-    /// The deployments of the backends of `order` whose lists were read ([`deployments_read`]), made once while the evidence stays.
+    /// The deployments of the backends of `order` whose lists were read (`group`), made once while the evidence stays.
     fn groups_in(&self, order: &[String]) -> std::borrow::Cow<'_, [Vec<String>]> {
         let make = || {
             let lists: Vec<Listed<'_>> = order
@@ -478,20 +432,6 @@ impl RunMap {
         self.listed.get(alias).is_some_and(|ids| !ids.is_empty())
     }
 
-    /// Issue 1302: true when the list reads of every backend of `aliases` show them to be one stage ([`one_stage_read`] with the first; a
-    /// list that no read has named whole is compared by its newest part only).
-    pub fn one_stage_of(&self, aliases: &[String]) -> bool {
-        let empty = std::collections::BTreeSet::new();
-        let ids = |a: &String| self.listed.get(a).unwrap_or(&empty);
-        let whole = |a: &String| self.whole.contains(a);
-        match aliases.split_first() {
-            Some((first, rest)) if !rest.is_empty() => rest
-                .iter()
-                .all(|a| one_stage_read(ids(first), whole(first), ids(a), whole(a))),
-            _ => false,
-        }
-    }
-
     /// [`RunMap::lookup`] for routing a call (issue 1302): an id that several backends hold whose list reads show them to be one stage is
     /// that stage's run, reached through the first of them in `order` (the aliases in config order, [`RunMap::stage_aliases`]). Every other
     /// answer is `lookup`'s.
@@ -519,14 +459,6 @@ impl RunMap {
             Some([one]) => Some(one.as_str()),
             _ => None,
         }
-    }
-
-    pub fn len(&self) -> usize {
-        self.owners.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.owners.is_empty()
     }
 }
 
@@ -694,11 +626,11 @@ pub enum Placement {
 }
 
 /// `a`, `a and b`, `a, b and c`.
-fn and_list(items: &[String]) -> String {
+pub fn and_list<S: Borrow<str>>(items: &[S]) -> String {
     match items {
         [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [one] => one.borrow().to_string(),
+        [rest @ .., last] => format!("{} and {}", rest.join(", "), last.borrow()),
     }
 }
 
@@ -1331,16 +1263,6 @@ pub enum Support {
     UnknownMajor {
         version: String,
     },
-}
-
-impl Support {
-    /// True when a call that changes something is refused.
-    pub fn refuses_writes(&self) -> bool {
-        matches!(
-            self,
-            Support::ReadOnly { .. } | Support::UnknownMajor { .. }
-        )
-    }
 }
 
 /// `5.05` as (5, 5); `None` for anything that is not `digits.dd`.

@@ -17,9 +17,9 @@ use harness_protocol::research::{
     PolicyItem, RepoRequest, ResearchError, ResearchErrorCode, ResearchOp, ResearchProvider,
     ResearchUsage, SEARCH_SCHEMA, SearchRequest, SearchResponse, SearchResult, s3,
 };
+use harness_protocol::research_copy::sha256_hex;
 use serde::Serialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 /// Provider metadata is bounded before it is shown or stored: a publication date to 64 characters, the provider's request id to 128.
@@ -101,6 +101,23 @@ fn stop(fail: Fail, draft: AuditDraft) -> Outcome {
     }
 }
 
+/// The first answer to this request under `key`, or `None` for a key not used before. A repeat spends nothing; the key with another request
+/// is a conflict.
+async fn replayed<T: Table, B, P, I, C>(
+    cx: &Ctx<'_, T, B, P, I, C>,
+    key: &str,
+    req_hash: &str,
+) -> Result<Option<String>, Fail> {
+    match cx.d.table.idem_get(&cx.caller.run, key, req_hash).await? {
+        Idem::Replay(resp) => Ok(Some(resp)),
+        Idem::Conflict => Err(Fail::new(
+            ResearchErrorCode::Conflict,
+            "this idempotencyKey was used with a different request",
+        )),
+        Idem::Fresh => Ok(None),
+    }
+}
+
 /// Parses a strict request body. The failure names the category and the position only: serde's own text echoes the values and the
 /// member names it met, and a refused text must not come back out.
 fn parse<R: serde::de::DeserializeOwned>(body: &str) -> Result<R, Fail> {
@@ -127,13 +144,6 @@ fn parse<R: serde::de::DeserializeOwned>(body: &str) -> Result<R, Fail> {
 /// A provider's request id, cleaned and cut: it is stored in the audit object.
 fn bound_id(id: &str) -> String {
     scan::excerpt(&scan::clean_text(id), UPSTREAM_ID_CHARS)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 fn from_research(e: ResearchError) -> Fail {
@@ -286,23 +296,14 @@ where
     // The request without its key (and the provider, see `search_req_hash`) is what the key is bound to.
     let req_hash = search_req_hash(&req, served.id());
     if let Some(key) = &req.idempotency_key {
-        match cx.d.table.idem_get(&cx.caller.run, key, &req_hash).await {
-            Ok(Idem::Replay(resp)) => {
+        match replayed(cx, key, &req_hash).await {
+            Ok(None) => {}
+            Ok(Some(resp)) => {
                 return Outcome {
                     result: Ok((200, resp)),
                     draft: Some(draft),
                 };
             }
-            Ok(Idem::Conflict) => {
-                return stop(
-                    Fail::new(
-                        ResearchErrorCode::Conflict,
-                        "this idempotencyKey was used with a different request",
-                    ),
-                    draft,
-                );
-            }
-            Ok(Idem::Fresh) => {}
             Err(f) => return stop(f, draft),
         }
     }
@@ -512,23 +513,14 @@ where
         sha256_hex(serde_json::to_string(&bare).unwrap_or_default().as_bytes())
     };
     if let Some(key) = &req.idempotency_key {
-        match cx.d.table.idem_get(&cx.caller.run, key, &req_hash).await {
-            Ok(Idem::Replay(resp)) => {
+        match replayed(cx, key, &req_hash).await {
+            Ok(None) => {}
+            Ok(Some(resp)) => {
                 return Outcome {
                     result: Ok((200, resp)),
                     draft: Some(draft),
                 };
             }
-            Ok(Idem::Conflict) => {
-                return stop(
-                    Fail::new(
-                        ResearchErrorCode::Conflict,
-                        "this idempotencyKey was used with a different request",
-                    ),
-                    draft,
-                );
-            }
-            Ok(Idem::Fresh) => {}
             Err(f) => return stop(f, draft),
         }
     }

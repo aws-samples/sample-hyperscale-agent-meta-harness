@@ -7,7 +7,7 @@ use ham_core::command::{Command, DirectArgs, parse};
 use ham_core::models::ModelPrefs;
 use ham_core::request::{
     DEFAULT_INTERACTIVE_WAIT_MINUTES, DirectInputs, WaitError, WaitPrefs, WaitSource,
-    direct_idempotency_key, direct_run_request, input_wait_minutes, with_input_wait,
+    direct_idempotency_key, direct_run_request_in, input_wait_minutes,
 };
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::DEFAULT_CLIENT_INPUT_WAIT_S;
@@ -22,7 +22,13 @@ fn args(extra: &[&str]) -> DirectArgs {
 }
 
 fn request(a: &DirectArgs) -> StartDirectRunRequest {
-    direct_run_request(a, DirectInputs::default(), &ModelPrefs::default()).unwrap()
+    direct_run_request_in(
+        ham_core::models::builtin(),
+        a,
+        DirectInputs::default(),
+        &ModelPrefs::default(),
+    )
+    .unwrap()
 }
 
 fn prefs(env: Option<&str>, config: Option<u32>, interactive: bool) -> WaitPrefs {
@@ -143,7 +149,14 @@ fn a_request_without_a_wait_is_the_same_bytes_and_the_same_key_as_before_the_fea
         r#"{"prompt":"build it","target":{"mode":"s3-only"},"model":"us.anthropic.claude-opus-5-5","rules":[]}"#
     );
     // Setting a wait of zero through any layer changes nothing either.
-    let zero = with_input_wait(&args(&[]), &prefs(None, Some(0), true)).unwrap();
+    let zero = DirectArgs {
+        input_wait: Some(
+            input_wait_minutes(None, &prefs(None, Some(0), true))
+                .unwrap()
+                .0,
+        ),
+        ..args(&[])
+    };
     let r0 = request(&zero);
     assert_eq!(serde_json::to_string(&r0).unwrap(), bytes);
     assert_eq!(
@@ -156,31 +169,6 @@ fn a_request_without_a_wait_is_the_same_bytes_and_the_same_key_as_before_the_fea
         direct_idempotency_key(&r30, "n"),
         direct_idempotency_key(&r, "n")
     );
-}
-
-#[test]
-fn with_input_wait_applies_the_layers_to_the_arguments() {
-    let a = with_input_wait(&args(&[]), &prefs(None, None, true)).unwrap();
-    assert_eq!(a.input_wait, Some(30));
-    assert_eq!(request(&a).input_wait_s, Some(1800));
-    let a = with_input_wait(&args(&[]), &prefs(None, None, false)).unwrap();
-    assert_eq!(a.input_wait, Some(0));
-    assert_eq!(request(&a).input_wait_s, None);
-    // The flag wins over everything below it.
-    let a = with_input_wait(
-        &args(&["--input-wait", "7"]),
-        &prefs(Some("20"), Some(10), true),
-    )
-    .unwrap();
-    assert_eq!(request(&a).input_wait_s, Some(420));
-    // Nothing else about the arguments changes.
-    let base = args(&["--model", "opus", "--base", "main"]);
-    let a = with_input_wait(&base, &prefs(None, Some(5), true)).unwrap();
-    assert_eq!(
-        (a.model.as_deref(), a.base.as_deref()),
-        (Some("opus"), Some("main"))
-    );
-    assert_eq!(a.prompt, base.prompt);
 }
 
 #[test]

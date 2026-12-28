@@ -12,7 +12,7 @@ use ham::sigv4::Signer;
 use ham::start::{new_nonce, start_direct};
 use ham_core::command::{Command, parse};
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_idempotency_key, direct_run_request};
+use ham_core::request::{DirectInputs, direct_idempotency_key, direct_run_request_in};
 use harness_protocol::api::v1::StartDirectRunRequest;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -43,7 +43,13 @@ fn request(argv: &[&str]) -> StartDirectRunRequest {
     let Command::StartDirect(args) = parse(&full).unwrap().command else {
         panic!("not a direct start: {argv:?}");
     };
-    direct_run_request(&args, DirectInputs::default(), &ModelPrefs::default()).unwrap()
+    direct_run_request_in(
+        ham_core::models::builtin(),
+        &args,
+        DirectInputs::default(),
+        &ModelPrefs::default(),
+    )
+    .unwrap()
 }
 
 #[tokio::test]

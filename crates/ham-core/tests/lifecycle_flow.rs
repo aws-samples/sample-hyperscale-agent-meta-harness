@@ -15,7 +15,7 @@ use ham_core::config::{
 use ham_core::config_write::plan_set;
 use ham_core::pack::{self, History, Installed};
 use ham_core::rules::validate_rule;
-use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -191,9 +191,6 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_final_message_row() {
-    assert_eq!(Key::ALL.len(), 86);
-    assert_eq!(ROWS.len(), 86);
-    assert_eq!(KEYS.len(), 86);
     assert_eq!(Key::ALL[21], Key::RunFinalMessage);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     let row = Key::RunLifecycleFlow.row();
@@ -441,7 +438,7 @@ fn every_text_is_a_valid_rule_of_the_shared_validator() {
         validate_rule(&rule.path, &rule.content).unwrap();
     }
     assert_eq!(
-        pack::contract_rule(),
+        pack::contract_rule_for(ham_core::config::LifecycleFlow::Auto),
         pack::contract_rule_for(LifecycleFlow::Auto)
     );
 }

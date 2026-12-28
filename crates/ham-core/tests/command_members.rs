@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::command::{Command, DirectArgs, parse};
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 use harness_protocol::direct::{Attachment, GoalOptions};
 use harness_protocol::research::{ResearchOptions, ThirdPartyMode};
 
@@ -49,7 +49,7 @@ fn request_of(
     d: &DirectArgs,
     inputs: DirectInputs,
 ) -> harness_protocol::api::v1::StartDirectRunRequest {
-    direct_run_request(d, inputs, &Default::default()).unwrap()
+    direct_run_request_in(ham_core::models::builtin(), d, inputs, &Default::default()).unwrap()
 }
 
 // ---- parsing -----------------------------------------------------------------------------------------------------------------

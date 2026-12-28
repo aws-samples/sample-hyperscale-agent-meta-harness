@@ -4,7 +4,7 @@
 
 use ham_core::download::{
     CHUNK_BYTES, DownloadError, etag_path, lock_path, part_path, plan_ranges, resume_from,
-    sha256_hex, verify,
+    sha256_hex, sha256_of_reader,
 };
 use proptest::prelude::*;
 use std::path::Path;
@@ -51,14 +51,37 @@ fn resume_only_when_the_etag_matches() {
 }
 
 #[test]
-fn verify_compares_sha256() {
-    let data = b"percent_change";
-    let good = sha256_hex(data);
-    assert_eq!(good.len(), 64);
-    assert!(verify(data, &good).is_ok());
-    let err = verify(data, &"0".repeat(64)).expect_err("mismatch");
-    assert!(matches!(err, DownloadError::Sha256Mismatch { .. }));
-    assert!(err.to_string().contains(&good));
+fn a_sha256_mismatch_names_the_digest_that_was_read() {
+    let actual = sha256_hex(b"percent_change");
+    assert_eq!(actual.len(), 64);
+    let err = DownloadError::Sha256Mismatch {
+        expected: "0".repeat(64),
+        actual: actual.clone(),
+    };
+    assert!(err.to_string().contains(&actual));
+}
+
+#[test]
+fn a_reader_is_hashed_to_its_end_and_counted() {
+    // The published digests of no byte and of "abc".
+    for (bytes, want) in [
+        (
+            &b""[..],
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            &b"abc"[..],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        ),
+    ] {
+        let mut r = bytes;
+        let got = sha256_of_reader(&mut r).unwrap();
+        assert_eq!(got, (want.to_string(), bytes.len() as u64));
+    }
+    // More than one piece, and the last one is not full.
+    let long: Vec<u8> = (0..(2 << 20) + 7).map(|i: u32| (i % 251) as u8).collect();
+    let got = sha256_of_reader(&mut long.as_slice()).unwrap();
+    assert_eq!(got, (sha256_hex(&long), long.len() as u64));
 }
 
 proptest! {

@@ -17,13 +17,6 @@ pub enum AgentGroup {
 pub const GROUPS: [AgentGroup; 2] = [AgentGroup::Working, AgentGroup::Completed];
 
 impl AgentGroup {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            AgentGroup::Working => "working",
-            AgentGroup::Completed => "completed",
-        }
-    }
-
     /// The group heading on the dashboard.
     pub fn title(self) -> &'static str {
         match self {

@@ -7,6 +7,7 @@ use crate::leave_out::{
     CommitIgnore, Ignored, IndexEntry, Scan, Scanned, flagged, fresh_name, index_entries,
     scan_entries,
 };
+use harness_protocol::bundle_header::is_object_id;
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, fchmod, fstat, openat, statat};
 use rustix::io::Errno;
 use std::collections::{BTreeSet, HashMap};
@@ -2100,7 +2101,7 @@ pub async fn commit_missed_edits_except(
         .partition(|d| {
             matches!(d.status, b'M' | b'T' | b'A')
                 && matches!(d.mode.as_str(), "100644" | "100755" | "120000")
-                && full_commit_id(&d.object)
+                && is_object_id(&d.object)
         });
     let mut found = MissedEdits {
         commit: None,
@@ -2407,7 +2408,7 @@ pub async fn write_bundle_at(
         write_bundle(wt, out).await?;
         return Ok(BundledHead::OnBranch);
     };
-    if !full_commit_id(head) {
+    if !is_object_id(head) {
         return Err(WsError::Git("bundle: not a full commit id".to_string()));
     }
     check_git_dir(&wt.repo)?;
@@ -2615,19 +2616,11 @@ pub async fn reattach_head(wt: &Worktree) -> Result<HeadPlace, WsError> {
     })
 }
 
-/// Whether `sha` is a full commit id: 40 (SHA-1) or 64 (SHA-256) lower-case hexadecimal digits.
-fn full_commit_id(sha: &str) -> bool {
-    matches!(sha.len(), 40 | 64)
-        && sha
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// The message of commit `sha` (`git show -s --format=%B`), which must be a full commit id: a name, a revision expression or an option is
 /// refused before git is run. The message is the engine's text. The worker reads the flow a run declared from the messages of a range;
 /// this read of one commit is what the tests of that call compare it with.
 pub async fn commit_message(wt: &Worktree, sha: &str) -> Result<String, WsError> {
-    if !full_commit_id(sha) {
+    if !is_object_id(sha) {
         return Err(WsError::Git("show: not a full commit id".to_string()));
     }
     check_git_dir(&wt.repo)?;
@@ -2646,7 +2639,7 @@ pub async fn commit_messages_between(
     base: &str,
     head: &str,
 ) -> Result<Vec<String>, WsError> {
-    if !full_commit_id(base) || !full_commit_id(head) {
+    if !is_object_id(base) || !is_object_id(head) {
         return Err(WsError::Git("rev-list: not a full commit id".to_string()));
     }
     check_git_dir(&wt.repo)?;

@@ -8,7 +8,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use serde_json::{Value, json};
 
@@ -24,11 +23,6 @@ fn parse(extra: Value) -> Result<StartDirectRunRequest, serde_json::Error> {
         v[k] = val.clone();
     }
     serde_json::from_value(v)
-}
-
-#[test]
-fn b841_copy_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]
@@ -87,6 +81,4 @@ fn b841_copy_the_contract_file_describes_the_member() {
         "{}",
         req["snapshotEveryS"]
     );
-    assert_eq!(v1["info"]["version"], "1.93.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.93.0");
 }

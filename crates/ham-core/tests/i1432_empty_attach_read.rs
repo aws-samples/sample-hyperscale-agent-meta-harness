@@ -3,7 +3,7 @@
 //! empty when a fix round changed nothing outside `.ham/`; the start must go ahead.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::attachments::{read_attachments, read_files};
+use ham_core::attachments::read_files;
 use harness_protocol::direct::check_attachments;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,9 +45,9 @@ fn three(t: &Path) -> Vec<String> {
 }
 
 #[test]
-fn i1432_read_attachments_reads_an_empty_file_as_an_item_of_size_0_in_its_place() {
+fn i1432_an_empty_file_is_an_item_of_size_0_in_its_place() {
     let t = tmp();
-    let items = read_attachments(&three(&t)).unwrap();
+    let items = read_files(&three(&t)).unwrap().attachments;
     let names: Vec<&str> = items.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(
         names,

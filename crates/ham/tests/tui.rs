@@ -1054,6 +1054,7 @@ async fn the_event_loop_draws_runs_effects_and_quits() {
     let zip = dir.join(format!("python-calc-{run}-abc1234.zip"));
     let quitter = tokio::spawn({
         let zip = zip.clone();
+        let dir2 = dir.clone();
         async move {
             for _ in 0..500 {
                 if zip.exists() {
@@ -1063,8 +1064,25 @@ async fn the_event_loop_draws_runs_effects_and_quits() {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
             tx.send(crossterm::event::Event::Resize(120, 40)).unwrap();
-            tx.send(crossterm::event::Event::Key(key(KeyCode::Char('q'))))
+            // The loop gives the app the wall clock: an export carries the time in its name.
+            for c in "i/export".chars() {
+                tx.send(crossterm::event::Event::Key(key(KeyCode::Char(c))))
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            tx.send(crossterm::event::Event::Key(key(KeyCode::Enter)))
                 .unwrap();
+            for _ in 0..500 {
+                if exported(&dir2).is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            for c in [KeyCode::Esc, KeyCode::Char('q')] {
+                tx.send(crossterm::event::Event::Key(key(c))).unwrap();
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
             tx
         }
     });
@@ -1083,6 +1101,16 @@ async fn the_event_loop_draws_runs_effects_and_quits() {
     let _tx = quitter.await.unwrap();
     assert_eq!(view.status, Some(GoalStatus::Complete));
     assert!(zip.exists());
+    let name = exported(&dir).expect("the export wrote its file");
+    assert!(name.contains(&format!("{run}-20")), "{name}");
+}
+
+/// The name of the exported chat in `dir`, once there is one.
+fn exported(dir: &std::path::Path) -> Option<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| n.ends_with(".md"))
 }
 
 /// The key reader of the real TUI is a thread that ends when `crossterm::event::read` fails (the terminal is gone). The loop used to keep

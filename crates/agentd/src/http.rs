@@ -7,6 +7,7 @@ use aws_sigv4::http_request::{
 };
 use aws_sigv4::sign::v4;
 use bytes::Bytes;
+use harness_core::throttle::{Tries, asked_to_slow_down};
 use harness_protocol::api::internal::ProcessCredentials;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
@@ -154,7 +155,7 @@ impl HttpResponse {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SignedRequest<'a> {
     pub method: &'a str,
     pub url: &'a str,
@@ -599,6 +600,15 @@ impl Default for SignedHttp {
     }
 }
 
+/// `<what> returned <status>` of a route of the stage's API gateway, which says a throttle with a 429 (issue 1525).
+pub(crate) fn gateway_said(what: &str, status: u16) -> String {
+    let slow = match status {
+        429 => format!("; {}", asked_to_slow_down("the stage's API gateway")),
+        _ => String::new(),
+    };
+    format!("{what} returned {status}{slow}")
+}
+
 impl SignedHttp {
     pub fn new() -> Self {
         Self {
@@ -628,6 +638,28 @@ impl SignedHttp {
         extra: &[(&str, &str)],
     ) -> Result<HttpResponse, HttpError> {
         self.send_timeout_with(r, extra, self.timeout).await
+    }
+
+    /// [`send_with_headers`](Self::send_with_headers) repeated by the one policy while the service asks to slow down (issue 1525), for a call
+    /// whose caller asks once.
+    pub async fn send_repeated(
+        &self,
+        r: SignedRequest<'_>,
+        extra: &[(&str, &str)],
+    ) -> Result<HttpResponse, HttpError> {
+        // The answer of a HEAD has no body to say `SlowDown` in: its 503 alone is asked again. Another 503 may have done its work.
+        let slow = |a: &Result<HttpResponse, HttpError>| {
+            a.as_ref().is_ok_and(|a| {
+                crate::s3::asks_to_slow_down(a.status, &a.body)
+                    || (r.method == "HEAD" && a.status == 503)
+            })
+        };
+        let call = || self.send_with_headers(r.clone(), extra);
+        let now = std::time::Instant::now;
+        Tries::STANDARD
+            .run(now(), now, tokio::time::sleep, slow, call)
+            .await
+            .0
     }
 
     pub async fn send_timeout(

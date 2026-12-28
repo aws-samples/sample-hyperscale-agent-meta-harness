@@ -1,13 +1,12 @@
 //! The client side of message control: the id the client mints, the confirmation of a held message, the words of a
-//! message's status and of a refusal, and the choice between an answer, a message and a follow-up.
+//! message's status and of a refusal.
 
 #![allow(clippy::unwrap_used)]
 
 use ham_core::messages::{
-    ConfirmError, Refusal, SendRoute, confirmation, explain_refusal, is_confirmable,
-    is_withdrawable, plain, route_for, status_line, ulid_from,
+    ConfirmError, confirmation, explain_refusal_for, is_confirmable, is_withdrawable, plain,
+    status_line_for, ulid_from,
 };
-use harness_protocol::api::v1::NeedsInputBrief;
 use harness_protocol::common::is_ulid;
 use harness_protocol::messages::{
     MessageMode, MessageState, MessageView, RejectReason, validate_send,
@@ -130,7 +129,7 @@ fn only_a_pending_or_held_message_can_be_withdrawn() {
 
 #[test]
 fn every_status_has_its_words_and_an_unknown_delivery_is_never_called_not_delivered() {
-    let line = |v: &MessageView, now: u32| status_line(v, now);
+    let line = |v: &MessageView, now: u32| status_line_for(None, v, now);
     assert_eq!(
         line(&view(MessageState::Pending), 2),
         "waiting for Cline to finish its turn"
@@ -196,13 +195,13 @@ fn every_status_has_its_words_and_an_unknown_delivery_is_never_called_not_delive
 fn a_status_line_never_carries_a_control_character_from_the_servers_detail() {
     let mut failed = view(MessageState::Failed);
     failed.detail = Some("bad\u{7} thing\nnext line".into());
-    let l = status_line(&failed, 2);
+    let l = status_line_for(None, &failed, 2);
     assert!(!l.chars().any(|c| c.is_control()), "{l:?}");
 }
 
 #[test]
 fn every_refusal_of_the_send_route_has_words_and_says_what_happens_to_the_text() {
-    let r = |status: u16, code: &str| explain_refusal(status, code, "server words");
+    let r = |status: u16, code: &str| explain_refusal_for(None, status, code, "server words");
     let old = r(409, "no-message-control");
     assert_eq!(
         old.text,
@@ -245,7 +244,7 @@ fn every_refusal_of_the_send_route_has_words_and_says_what_happens_to_the_text()
 #[test]
 fn an_uncertain_send_keeps_its_id_and_does_not_restore_the_text_as_a_fresh_message() {
     for status in [500u16, 502, 503, 504, 0] {
-        let x = explain_refusal(status, "unavailable", "retry");
+        let x = explain_refusal_for(None, status, "unavailable", "retry");
         assert!(!x.definitive, "{status}");
         assert!(
             !x.restore_text,
@@ -254,34 +253,5 @@ fn an_uncertain_send_keeps_its_id_and_does_not_restore_the_text_as_a_fresh_messa
         assert!(x.text.contains("sending"), "{}", x.text);
     }
     // a 429 is a definitive answer: nothing was stored
-    assert!(explain_refusal(429, "rate-limited", "x").definitive);
-}
-
-#[test]
-fn enter_answers_an_open_question_sends_a_message_to_a_working_run_and_prepares_a_follow_up_for_a_finished_one()
- {
-    let q = NeedsInputBrief {
-        request_id: "01M5A2R7K3C9XJ4D8E6FQ0WT2P".into(),
-        reason: "engine_stop".into(),
-        title: "Cline stopped its own prompt".into(),
-        expires_at: None,
-    };
-    assert_eq!(
-        route_for(true, Some(&q)),
-        SendRoute::Answer {
-            request_id: "01M5A2R7K3C9XJ4D8E6FQ0WT2P".into()
-        }
-    );
-    assert_eq!(route_for(true, None), SendRoute::Message);
-    assert_eq!(route_for(false, None), SendRoute::FollowUp);
-    assert_eq!(
-        route_for(false, Some(&q)),
-        SendRoute::FollowUp,
-        "a finished run has no open question"
-    );
-    let _ = Refusal {
-        text: String::new(),
-        restore_text: false,
-        definitive: false,
-    };
+    assert!(explain_refusal_for(None, 429, "rate-limited", "x").definitive);
 }

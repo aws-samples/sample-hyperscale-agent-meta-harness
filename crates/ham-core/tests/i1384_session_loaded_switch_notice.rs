@@ -51,6 +51,18 @@ fn i1384_a_session_loaded_route_switch_line_names_no_failure() {
     );
 }
 
+/// Issue 1538: the model the person picked in the answer to a question (class `user`) was told as "after a failure (user)".
+#[test]
+fn i1538_a_switch_to_the_model_the_person_picked_names_no_failure() {
+    let mut e = serde_json::to_value(loaded_switch("model", SONNET)).unwrap();
+    e["payload"]["value"]["class"] = json!("user");
+    let n = notice_of(&serde_json::from_value(e).unwrap()).unwrap();
+    assert_eq!(
+        n.text,
+        "Switched to another model (switch 1): Claude Opus 5.5 to Claude Sonnet 5.5, as you asked."
+    );
+}
+
 /// The client's class word is the worker's: read from the worker's source.
 #[test]
 fn i1384_the_class_word_is_the_workers() {

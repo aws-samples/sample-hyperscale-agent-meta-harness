@@ -10,19 +10,19 @@
 //! `.part` when the first one died, and ends with `PullError::Busy` when the first one's `.part` has not grown for the idle limit.
 //! A directory that cannot lock files gets a download into its own unique file, from the first byte.
 
-use crate::api::{Api, ApiError};
+use crate::api::{Api, ApiError, ranged_bytes, s3_said};
 use crate::http::{ControlPlane, redact_url};
 use ham_core::command::PullArtifact;
 use ham_core::download::{
     CHUNK_BYTES, DownloadError, etag_path, lock_path, part_path, plan_ranges, resume_from,
+    sha256_of_reader,
 };
 use ham_core::render::{CardUsage, FinalCard};
 use ham_core::state::RunView;
 use harness_protocol::api::v1::{ArtifactView, DownloadUrlResponse, RunDetail};
 use harness_protocol::store::ArtifactKind;
-use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -154,16 +154,7 @@ pub fn local_name(run_id: &str, a: &ArtifactView) -> String {
 
 pub(crate) fn sha256_file(path: &Path) -> Result<String, PullError> {
     let mut f = std::fs::File::open(path).map_err(io)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf).map_err(io)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(sha256_of_reader(&mut f).map_err(io)?.0)
 }
 
 enum RangeError {
@@ -172,7 +163,7 @@ enum RangeError {
     Other(String),
 }
 
-/// One ranged GET with its checks; retried on network errors and 5xx.
+/// One ranged GET with its checks; asked again as [`Api::fetched`] says.
 async fn fetch_range<P: ControlPlane>(
     api: &Api<P>,
     url: &str,
@@ -180,47 +171,13 @@ async fn fetch_range<P: ControlPlane>(
     etag: &str,
     size: u64,
 ) -> Result<Vec<u8>, RangeError> {
-    let retry = api.retry();
-    let mut wait = retry.base;
-    let mut attempt = 1;
-    let what = format!("GET {} bytes={start}-{end}", redact_url(url));
-    loop {
-        let outcome = api.plane().fetch(url, Some((start, end)), Some(etag)).await;
-        let transient = match &outcome {
-            Ok(r) => r.status >= 500,
-            Err(e) => e.is_retryable(),
-        };
-        if transient && attempt < retry.attempts.max(1) {
-            tokio::time::sleep(wait).await;
-            wait = wait.saturating_mul(2);
-            attempt += 1;
-            continue;
-        }
-        let r = outcome.map_err(|e| RangeError::Other(e.to_string()))?;
-        return match r.status {
-            206 => {
-                let want = format!("bytes {start}-{end}/{size}");
-                let got = r.headers.get("content-range").cloned().unwrap_or_default();
-                if got != want {
-                    Err(RangeError::Other(format!(
-                        "{what}: Content-Range {got:?}, expected {want:?}"
-                    )))
-                } else if r.body.len() as u64 != end - start + 1 {
-                    Err(RangeError::Other(format!(
-                        "{what}: {} bytes, expected {}",
-                        r.body.len(),
-                        end - start + 1
-                    )))
-                } else {
-                    Ok(r.body)
-                }
-            }
-            403 => Err(RangeError::Expired),
-            412 => Err(RangeError::Other(format!(
-                "{what}: the object changed during the download; run ham pull again"
-            ))),
-            s => Err(RangeError::Other(format!("{what}: HTTP {s}"))),
-        };
+    let r = api
+        .fetched(url, (start, end), Some(etag))
+        .await
+        .map_err(|e| RangeError::Other(e.to_string()))?;
+    match r.status {
+        403 => Err(RangeError::Expired),
+        _ => ranged_bytes(r, url, (start, end), size).map_err(RangeError::Other),
     }
 }
 
@@ -238,8 +195,7 @@ async fn probe<P: ControlPlane>(
     a: &ArtifactView,
 ) -> Result<Option<Probe>, PullError> {
     let r = api
-        .plane()
-        .fetch(url, Some((0, 0)), None)
+        .fetched(url, (0, 0), None)
         .await
         .map_err(|e| PullError::Fetch(e.to_string()))?;
     let etag = r.headers.get("etag").cloned().unwrap_or_default();
@@ -274,9 +230,10 @@ async fn probe<P: ControlPlane>(
             whole: Some(Vec::new()),
         })),
         403 => Ok(None),
-        s => Err(PullError::Fetch(format!(
-            "GET {}: HTTP {s}",
-            redact_url(url)
+        _ => Err(PullError::Fetch(format!(
+            "GET {}: {}",
+            redact_url(url),
+            s3_said(&r)
         ))),
     }
 }
@@ -553,16 +510,7 @@ fn verified(dest: &Path, a: &ArtifactView) -> Result<bool, PullError> {
 /// The SHA-256 of an open file from its first byte, read through the handle that wrote it.
 fn sha256_open(f: &mut File) -> Result<String, PullError> {
     f.seek(SeekFrom::Start(0)).map_err(io)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf).map_err(io)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(sha256_of_reader(f).map_err(io)?.0)
 }
 
 /// A file that one download made for itself and did not rename into place: removed when dropped.

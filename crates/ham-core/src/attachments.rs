@@ -6,30 +6,26 @@
 //! twice); the checks that need the disk are here:
 //!
 //! - the path must be a regular file (a link the user names is followed to one; a folder, a device or a pipe is refused);
-//! - an attachment has no size of its own and the set has no count, but a file longer than a whole request can be
-//!   (`harness_protocol::direct::MAX_REQUEST_BYTES`), or files that together are, are refused before they are read, with the bound named: they
-//!   could never be sent;
+//! - an attachment has no size of its own and the set has no count, and what does not fit in one request is uploaded (below);
 //! - the item is named by the file's own name, which must be a plain file name (`.env` and `my notes.md` are refused: rename or copy the file).
 //!
 //! A file that does not fit in one request with the files before it, as the request carries it, is uploaded instead (issue 1146, protocol
 //! 1.74.0; [`read_files`]): it is listed as an item of the request's `uploads` with its size and SHA-256 ([`LocalUpload`]), its bytes are read
 //! only to hash them, and `ham` PUTs it into the run's own input before the run starts. One upload holds at most
-//! `harness_protocol::direct::MAX_UPLOAD_BYTES` (5 GiB, S3's single PUT), and a larger file is refused before it is read. [`read_attachments`]
-//! is the reader of a request without uploads: it refuses such a file, as before.
+//! `harness_protocol::direct::MAX_UPLOAD_BYTES` (5 GiB, S3's single PUT), and a larger file is refused before it is read.
 //!
 //! [`read_files`] counts only the files before a file. Once the start has built its request, [`fit_request`] places the files again beside
 //! the prompt, the rules, the skills and every other member when that request is over (issue 1157), with the count of the start's refusal.
 //!
 //! A problem names the path as the user typed it and the rule, never the content of a file.
 
+use crate::download::sha256_of_reader;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{
-    Attachment, AttachmentProblem, MAX_REQUEST_BYTES, Upload, check_attachments, check_request,
-    check_uploads, exceeds_request,
+    Attachment, AttachmentProblem, Upload, check_attachments, check_request, check_uploads,
+    exceeds_request,
 };
-use sha2::{Digest, Sha256};
 use std::fmt;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// A file of `--attach` that does not fit in one request (issue 1146): the item the request lists in `uploads`, and the file it names.
@@ -49,7 +45,7 @@ pub struct Files {
 /// What is wrong with an attachment or the set of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// A rule of the shared validator, or a disk check that uses its words (`NotRegular`, `TooLarge`, `TooLargeTotal`).
+    /// A rule of the shared validator, or a disk check that uses its words (`NotRegular`).
     Invalid(AttachmentProblem),
     /// The operating system's reason.
     Unreadable(String),
@@ -102,32 +98,10 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
-/// The attachments `paths` name, in the order given, validated as a set, for a request without uploads: a file that does not fit is refused.
-/// No path is no attachments.
-pub fn read_attachments(paths: &[String]) -> Result<Vec<Attachment>, AttachmentsError> {
-    read(paths, false).map(|f| f.attachments)
-}
-
-/// The files `paths` name, in the order given (issue 1146): each one in the request while it fits with the files before it, as the request
-/// carries it, and otherwise an upload. Validated as a set: the rules of an attachment's name hold for both kinds, and a name is used once
-/// among them. No path is no files.
-pub fn read_files(paths: &[String]) -> Result<Files, AttachmentsError> {
-    read(paths, true)
-}
-
 /// The lowercase hex SHA-256 of the file at `path`, read in pieces.
 fn hash_file(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(sha256_of_reader(&mut f)?.0)
 }
 
 /// One upload of `path`, whose name is `name` and whose size is `size`: the shared check judges the name and the size (at most
@@ -157,11 +131,13 @@ fn upload(
     })
 }
 
-fn read(paths: &[String], uploads: bool) -> Result<Files, AttachmentsError> {
+/// The files `paths` name, in the order given (issue 1146): each one in the request while it fits with the files before it, as the request
+/// carries it, and otherwise an upload. Validated as a set: the rules of an attachment's name hold for both kinds, and a name is used once
+/// among them. No path is no files.
+pub fn read_files(paths: &[String]) -> Result<Files, AttachmentsError> {
     let mut items = Vec::with_capacity(paths.len());
     let mut sent: Vec<LocalUpload> = Vec::new();
-    // What the attachments in the request take: their bytes for the reader without uploads (as before), and with uploads their content as the
-    // request carries it (a file that is not text as base64, a third longer).
+    // What the attachments in the request take: their content as the request carries it (a file that is not text as base64, a third longer).
     let mut total: u64 = 0;
     for shown in paths {
         let path = Path::new(shown);
@@ -177,31 +153,9 @@ fn read(paths: &[String], uploads: bool) -> Result<Files, AttachmentsError> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if exceeds_request(meta.len()) {
-            if uploads {
-                sent.push(upload(shown, path, &name, meta.len(), None)?);
-                continue;
-            }
-            return Err(error(
-                Some(shown),
-                Why::Invalid(AttachmentProblem::TooLarge {
-                    bytes: usize::try_from(meta.len()).unwrap_or(usize::MAX),
-                    max: MAX_REQUEST_BYTES,
-                }),
-            ));
-        }
         if exceeds_request(total.saturating_add(meta.len())) {
-            if uploads {
-                sent.push(upload(shown, path, &name, meta.len(), None)?);
-                continue;
-            }
-            return Err(error(
-                Some(shown),
-                Why::Invalid(AttachmentProblem::TooLargeTotal {
-                    bytes: usize::try_from(total.saturating_add(meta.len())).unwrap_or(usize::MAX),
-                    max: MAX_REQUEST_BYTES,
-                }),
-            ));
+            sent.push(upload(shown, path, &name, meta.len(), None)?);
+            continue;
         }
         let bytes = std::fs::read(path)
             .map_err(|e| error(Some(shown), Why::Unreadable(e.kind().to_string())))?;
@@ -212,12 +166,8 @@ fn read(paths: &[String], uploads: bool) -> Result<Files, AttachmentsError> {
         check_attachments(std::slice::from_ref(&item))
             .map_err(|e| error(Some(shown), Why::Invalid(e.problem)))?;
         // A file that is not text fits as bytes and may not as base64: it is uploaded, with the hash of the bytes that were read.
-        let carried = if uploads {
-            item.content.len() as u64
-        } else {
-            size
-        };
-        if uploads && exceeds_request(total.saturating_add(carried)) {
+        let carried = item.content.len() as u64;
+        if exceeds_request(total.saturating_add(carried)) {
             sent.push(upload(shown, path, &name, size, Some(item.sha256.clone()))?);
             continue;
         }
@@ -251,7 +201,7 @@ fn check_set(items: &[Attachment], sent: &[LocalUpload]) -> Result<(), Attachmen
 /// `paths`, laid into the request: [`read_files`] counts only the files before a file, so a file that fits there can still leave no room
 /// for the prompt, the rules and the skills.
 ///
-/// A request within [`MAX_REQUEST_BYTES`] by [`check_request`] (the count of the start's own refusal) is returned as it is. Otherwise the
+/// A request within `MAX_REQUEST_BYTES` by [`check_request`] (the count of the start's own refusal) is returned as it is. Otherwise the
 /// files are placed again, in the order given: each one stays in `attachments` while the request with it (the prompt, the rules, the
 /// skills, every other member and the files placed before it) passes [`check_request`], and is an upload otherwise; then, while the items
 /// of `uploads` still push the request over, files leave the request from the end. A file keeps the bytes and the SHA-256 [`read_files`]

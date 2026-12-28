@@ -140,7 +140,11 @@ async fn i1283_the_measured_use_is_one_get_metric_data_in_the_rows_region_and_it
         QuotaRead::Value(0.0),
         "a window with no data is no use"
     );
-    for want in ["AccessDenied", "Throttling", "InternalServiceFault"] {
+    for want in [
+        "AccessDenied",
+        "CloudWatch asked to slow down",
+        "InternalServiceFault",
+    ] {
         match x.tpm_use("us-east-1", MODEL, 15).await {
             QuotaRead::Unread(why) => assert!(why.contains(want), "{want}: {why}"),
             other => panic!("{want}: {other:?}"),
@@ -330,4 +334,34 @@ async fn i1283_no_such_resource_names_both_cases_of_the_reference() {
         assert!(!why.contains("default holds"), "{why}");
     }
     assert!(account.contains("L-3E5722B2"), "{account}");
+}
+
+/// Issue 1525: a throttle that Service Quotas' model does not name is a throttle, no refusal.
+#[tokio::test]
+async fn i1525_a_throttled_account_quota_says_so_whatever_code_names_it() {
+    for (status, body, code) in [
+        (
+            400,
+            r#"{"__type":"ThrottlingException","message":"Rate exceeded"}"#,
+            "ThrottlingException",
+        ),
+        (429, r#"{"message":"Rate exceeded"}"#, "Unknown"),
+    ] {
+        let quotas = replay(vec![(status, "application/x-amz-json-1.1", body.into()); 2]);
+        let metrics = replay(vec![metric_error(status, code)]);
+        let x = execution(&replay(vec![]), &quotas, Some(&metrics));
+        let used = format!("{:?}", x.sessions_in_use(60).await);
+        assert!(
+            used.contains("CloudWatch asked to slow down"),
+            "{status}: {used}"
+        );
+        let account = x.account_quota_of("bedrock-agentcore", "L-3E5722B2").await;
+        let model = x.tpm_quota("us-east-1", "L-3E5722B2").await;
+        for said in [format!("{account:?}"), format!("{model:?}")] {
+            assert!(
+                said.contains("Service Quotas asked to slow down"),
+                "{status}: {said}"
+            );
+        }
+    }
 }

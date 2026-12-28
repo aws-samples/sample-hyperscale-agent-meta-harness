@@ -507,7 +507,8 @@ async fn a_nonce_from_the_environment_makes_the_idempotency_key_reproducible() {
     else {
         panic!()
     };
-    let req = ham_core::request::direct_run_request(
+    let req = ham_core::request::direct_run_request_in(
+        ham_core::models::builtin(),
         &args,
         Default::default(),
         &ham_core::models::ModelPrefs::default(),

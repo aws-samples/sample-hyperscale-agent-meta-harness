@@ -378,6 +378,8 @@ pub struct Inner {
     pub list_copy: Option<BTreeMap<String, RunItem>>,
     /// Issue 1262: the decision items by run (`RUN#<run>` / `DECISIONS#direct`).
     pub decisions: BTreeMap<String, harness_protocol::decisions::DecisionsItem>,
+    /// Issue 1536: the read of this run's decision item fails like a throttled table.
+    pub decisions_down_for: Option<String>,
     /// Issue 1396: the stage's controller roles (`Deps::controllers`); none by default.
     pub controllers: Vec<String>,
     /// Issue 763: the rows of the risk decisions by (run, sort key): the history rows `RISKDEC#...` and the pointers `RISKID#...`.
@@ -630,7 +632,11 @@ impl Store for Mem {
         &self,
         run_id: &str,
     ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
-        Ok(self.inner.lock().unwrap().decisions.get(run_id).cloned())
+        let g = self.inner.lock().unwrap();
+        if g.decisions_down_for.as_deref() == Some(run_id) {
+            return Err(StoreError::Unavailable("decisions read".into()));
+        }
+        Ok(g.decisions.get(run_id).cloned())
     }
     /// Issue 763: the transaction of the history row and the pointer; a pointer that is there writes nothing.
     async fn put_risk_decision(
@@ -1383,32 +1389,13 @@ pub enum HelpScript {
 }
 
 impl Execution for Mem {
-    /// Issue 1393: the repo-gateway's `fetch-branch`: every branch is staged at the message's key.
-    async fn fetch_message_branch(
-        &self,
-        run_id: &str,
-        message_id: &str,
-        _repo: &harness_protocol::target::RepoTarget,
-        branch: &str,
-    ) -> Result<control_api::handler::BranchStage, StoreError> {
-        Ok(control_api::handler::BranchStage::Staged(
-            harness_protocol::messages::StagedMessageBranch {
-                branch: branch.to_string(),
-                git_ref: format!("refs/heads/{branch}"),
-                sha: "0123456789abcdef0123456789abcdef01234567".into(),
-                key: format!("runs/{run_id}/input/fetch/m-{message_id}.bundle"),
-                size_bytes: 321,
-                sha256: "ab".repeat(32),
-            },
-        ))
-    }
     /// Protocol 1.90.0 (issue 1393): with `stage_later`, the stage of a message's branch is handed to the repo-gateway and the answer does
     /// not wait; otherwise it is staged at once, as before.
     async fn stage_message_branch(
         &self,
         run_id: &str,
         message_id: &str,
-        repo: &harness_protocol::target::RepoTarget,
+        _repo: &harness_protocol::target::RepoTarget,
         branch: &str,
         _base: Option<&str>,
     ) -> Result<control_api::handler::BranchStage, StoreError> {
@@ -1431,8 +1418,16 @@ impl Execution for Mem {
         if self.inner.lock().unwrap().stage_later {
             return Ok(control_api::handler::BranchStage::Enqueued);
         }
-        self.fetch_message_branch(run_id, message_id, repo, branch)
-            .await
+        Ok(control_api::handler::BranchStage::Staged(
+            harness_protocol::messages::StagedMessageBranch {
+                branch: branch.to_string(),
+                git_ref: format!("refs/heads/{branch}"),
+                sha: "0123456789abcdef0123456789abcdef01234567".into(),
+                key: format!("runs/{run_id}/input/fetch/m-{message_id}.bundle"),
+                size_bytes: 321,
+                sha256: "ab".repeat(32),
+            },
+        ))
     }
     async fn base_exists(
         &self,

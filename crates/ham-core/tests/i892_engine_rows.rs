@@ -2,7 +2,7 @@
 //! row belongs to, and the `*` of the next run stands on the row of the run's engine only. A list of one engine (`ham models`) prints as before.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::models::{ModelSource, builtin, builtin_catalog, render_models};
+use ham_core::models::{ModelSource, builtin, builtin_catalog, render_models_with};
 use harness_protocol::common::Engine;
 
 const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
@@ -15,7 +15,7 @@ fn rows(text: &str) -> Vec<&str> {
 #[test]
 fn i892_each_row_of_a_list_of_two_engines_names_its_engine() {
     let list = builtin_catalog().list();
-    let text = render_models(&list, None);
+    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT, &[]);
     let header = text.lines().next().unwrap();
     assert!(
         header.contains("engine"),
@@ -34,12 +34,17 @@ fn i892_each_row_of_a_list_of_two_engines_names_its_engine() {
     }
 }
 
-/// The next run of `render_models` is on the default engine: of the two rows of the model, only the default engine's carries the mark. The
+/// The next run of `render_models_with` is on the default engine: of the two rows of the model, only the default engine's carries the mark. The
 /// mark on the row of another engine is pinned through the command (`crates/ham/tests/i892_server_engines.rs`).
 #[test]
 fn i892_the_next_run_mark_stands_on_the_row_of_the_runs_engine_only() {
     let list = builtin_catalog().list();
-    let text = render_models(&list, Some((SONNET, ModelSource::BuiltIn)));
+    let text = render_models_with(
+        &list,
+        Some((SONNET, ModelSource::BuiltIn)),
+        harness_protocol::common::Engine::DEFAULT,
+        &[],
+    );
     let marked: Vec<&str> = rows(&text)
         .into_iter()
         .filter(|l| l.starts_with('*'))
@@ -56,7 +61,7 @@ fn i892_the_next_run_mark_stands_on_the_row_of_the_runs_engine_only() {
 #[test]
 fn i892_the_notes_of_a_list_of_two_engines_name_the_engine() {
     let list = builtin_catalog().list();
-    let text = render_models(&list, None);
+    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT, &[]);
     let notes: Vec<&str> = text
         .split("\nNotes:\n")
         .nth(1)
@@ -79,7 +84,12 @@ fn i892_the_notes_of_a_list_of_two_engines_name_the_engine() {
 
 #[test]
 fn i892_a_list_of_one_engine_prints_as_before() {
-    let text = render_models(&builtin().list(), Some((SONNET, ModelSource::BuiltIn)));
+    let text = render_models_with(
+        &builtin().list(),
+        Some((SONNET, ModelSource::BuiltIn)),
+        harness_protocol::common::Engine::DEFAULT,
+        &[],
+    );
     assert_eq!(
         text.lines().next().unwrap(),
         "  alias    model id                            name                context  notes"

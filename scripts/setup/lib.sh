@@ -270,7 +270,8 @@ AWS_OUT=""
 AWS_ERR=""
 AWS_RC=0
 # aws_run <aws arguments>: runs awsx; the answer goes to AWS_OUT, the error text to AWS_ERR, the exit code to AWS_RC (also the return value). Trailing newlines are cut
-# from both texts. No file is made, because a file needs a name in a folder that other users can write to and a clean-up that no signal can be trusted to run (the helper
+# from both texts. A throttle is told by aws_told. The call is started once: the callers that
+# look again count their looks, and a write may not be safe twice. No file is made, because a file needs a name in a folder that other users can write to and a clean-up that no signal can be trusted to run (the helper
 # files delete nothing). The call's answer is captured by an inner command substitution; its error stream goes straight into the outer one (file descriptor 3 is the outer
 # standard output), and the exit code and the answer follow the error text after a separator that is drawn for this call. The error text comes first and is short, so
 # cutting the pieces apart takes time in proportion to its length, not the answer's.
@@ -286,6 +287,7 @@ aws_run() {
   case $AWS_RC in
     ''|*[!0-9]*) AWS_RC=1 ;;
   esac
+  aws_told "${1:-}"
   return "$AWS_RC"
 }
 
@@ -324,6 +326,37 @@ aws_missing() {
     esac
   fi
   return 1
+}
+
+# setup_retry_pause <attempt>: the pause before a repeat (HAMH_SETUP_RETRY_SECONDS times the attempt, 2 seconds by default; the tests set 0).
+setup_retry_pause() {
+  local n=$1 unit=${HAMH_SETUP_RETRY_SECONDS:-2}
+  sleep "$((n * unit))"
+}
+
+# aws_told <service>: 0 when AWS_ERR is a throttle, which then ends with the sentence that names the service and what to do (issue 1525).
+aws_told() {
+  case $AWS_ERR in
+    *"asked to slow down"*) ;;
+    *Throttl*|*ProvisionedThroughputExceeded*|*"Rate exceeded"*|*RequestLimitExceeded*|*"Too Many Requests"*|*TooManyRequests*|*SlowDown*)
+      AWS_ERR="$AWS_ERR; the AWS service $1 asked to slow down (too many requests at once); wait a minute, then try again" ;;
+    *) return 1 ;;
+  esac
+}
+
+# setup_tried <function> <aws arguments>: the one rule of a repeated AWS CLI call (issue 1525). <function> leaves the error text in AWS_ERR; it is called up to 5 times
+# with a growing pause while the error is a throttle or another one that a repeat can cure (a busy service, a dropped connection). Only for a call that is safe twice.
+setup_tried() {
+  local n=0
+  until "$@"; do
+    n=$((n + 1))
+    aws_told "$2" || case $AWS_ERR in
+      *ServiceUnavailable*|*"Service Unavailable"*|*InternalFailure*|*InternalError*|*"Internal Server Error"*|*RequestTimeout*|*"Could not connect to the endpoint"*|*"Read timeout"*|*"Connect timeout"*|*"Connection reset"*) ;;
+      *) return 1 ;;
+    esac
+    [ "$n" -lt 5 ] || return 1
+    setup_retry_pause "$n"
+  done
 }
 
 # ---- the log of a run ----------------------------------------------------------------------------------------------

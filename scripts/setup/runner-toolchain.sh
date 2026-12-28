@@ -41,13 +41,11 @@ wait_s="${RUNNER_TOOLCHAIN_DOCKER_WAIT:-60}"
 case "$wait_s" in
   '' | *[!0-9]*) echo "runner-toolchain.sh: RUNNER_TOOLCHAIN_DOCKER_WAIT must be a whole number of seconds, not '$wait_s'" >&2; exit 2 ;;
 esac
-# The Go archive is fetched again after a failed transfer or a SHA-256 mismatch, by the rule of images/tools/fetch.sh:
-# HAMH_RETRY_ATTEMPTS attempts in all (default 4), HAMH_RETRY_PAUSES the seconds before attempt 2, 3,... (default "5 15 45"; the last repeats).
-retry_attempts="${HAMH_RETRY_ATTEMPTS:-4}"
-retry_pauses="${HAMH_RETRY_PAUSES-5 15 45}"
-[[ $retry_attempts =~ ^[1-9][0-9]*$ ]] || { echo "runner-toolchain.sh: HAMH_RETRY_ATTEMPTS must be a positive integer, got '$retry_attempts'" >&2; exit 2; }
-retry_re='^[0-9]+(\.[0-9]+)?( [0-9]+(\.[0-9]+)?)*$'
-[[ $retry_pauses =~ $retry_re ]] || { echo "runner-toolchain.sh: HAMH_RETRY_PAUSES must be seconds separated by spaces, got '$retry_pauses'" >&2; exit 2; }
+# The Go archive is fetched by fetch_pinned, which asks again after a failed transfer or a SHA-256 mismatch; a malformed
+# HAMH_RETRY_ATTEMPTS or HAMH_RETRY_PAUSES ends the script here.
+# shellcheck source=../../images/tools/fetch.sh
+. "$ROOT/images/tools/fetch.sh"
+retry_run settings true || exit 2
 # shellcheck source=../lib/python.sh
 . "$ROOT/scripts/lib/python.sh"
 LOCK="$ROOT/tools.lock"
@@ -111,38 +109,14 @@ if [ "$only" != template ]; then
   else
     mkdir -p "$TOOLS/dl" "$TOOLS/unpack.$$"
     archive="$TOOLS/dl/$(basename "$go_url")"
-    # Each attempt downloads to a staging file that takes the archive's name only when its SHA-256 is the pin; a failed transfer or other bytes are
-    # removed and, after a pause, fetched again. After the last attempt the step fails in the words of that attempt.
     rm -f "$archive"
-    attempt=1
-    while :; do
-      rc=0
-      curl -fsSL --retry 5 --retry-all-errors -o "$archive.part" "$go_url" || rc=$?
-      if [ "$rc" -ne 0 ]; then
-        why="download failed (curl exit status $rc)" last="download of $go_url failed"
-      else
-        got=$(sha256sum "$archive.part" | cut -d' ' -f1)
-        if [ "$got" = "$go_sha" ]; then
-          mv -f "$archive.part" "$archive"
-          break
-        fi
-        why="sha256 $got, images/tools/lang/lang.lock pins $go_sha"
-        last="sha256 of $(basename "$go_url") is not the $go_sha that images/tools/lang/lang.lock pins"
-      fi
-      rm -f "$archive.part"
-      [ "$attempt" -lt "$retry_attempts" ] || tfail go "$last"
-      i=0
-      pause=
-      for p in $retry_pauses; do
-        pause=$p
-        i=$((i + 1))
-        [ "$i" -lt "$attempt" ] || break
-      done
-      say "retry: $(basename "$go_url") attempt $attempt of $retry_attempts: $why; fetching again in ${pause}s"
-      sleep "$pause" || :
-      attempt=$((attempt + 1))
-    done
-    printf '%s  %s\n' "$go_sha" "$archive" | sha256sum -c --status - || tfail go "sha256 of $(basename "$go_url") is not the $go_sha that images/tools/lang/lang.lock pins"
+    rc=0
+    fetch_pinned "$go_url" "$go_sha" "$archive" || rc=$?
+    case $rc in
+      0) ;;
+      65) tfail go "sha256 of $(basename "$go_url") is not the $go_sha that images/tools/lang/lang.lock pins" ;;
+      *) tfail go "download of $go_url failed" ;;
+    esac
     tar -xzf "$archive" -C "$TOOLS/unpack.$$" || tfail go "unpacking $(basename "$go_url") failed"
     [ -x "$TOOLS/unpack.$$/go/bin/go" ] || tfail go "the archive holds no go/bin/go"
     if [ -e "$TOOLS/go" ]; then mv "$TOOLS/go" "$TOOLS/go.previous.$$"; fi

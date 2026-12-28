@@ -16,6 +16,10 @@ use ham_core::transcript::{
 };
 use serde_json::{Value, json};
 
+fn blocks(c: &StoredChat, began: Option<i64>) -> Vec<Block> {
+    c.timed_for(began).into_iter().map(|(_, b)| b).collect()
+}
+
 const RUN: &str = "01M4ZHFBV5SDX7J92E6YRH4QTW";
 const INC: &str = "01M5A2R7K3C9XJ4D8E6F000001";
 const INC2: &str = "01M5A2R7K3C9XJ4D8E6F000002";
@@ -85,7 +89,7 @@ fn page(state: TranscriptState, records: Vec<TranscriptRecord>) -> TranscriptPag
 }
 
 fn chat_of(pages: &[TranscriptPage]) -> StoredChat {
-    let mut c = StoredChat::new();
+    let mut c = StoredChat::default();
     for p in pages {
         c.absorb(p, Read::First);
     }
@@ -122,7 +126,7 @@ fn fragments_of_one_message_join_into_one_block_in_order() {
             msg(0, 2, "m2", "Second message."),
         ],
     )]);
-    let blocks = c.blocks();
+    let blocks = blocks(&c, None);
     assert_eq!(texts(&blocks), ["Hello, world.", "Second message."]);
     assert!(blocks.iter().all(|b| b.kind == BlockKind::Message));
     assert_eq!(blocks[0].id, Block::record_id(INC, 0));
@@ -148,7 +152,7 @@ fn a_tool_call_and_its_updates_are_one_block_with_the_final_status_and_the_outpu
             ),
         ],
     )]);
-    let blocks = c.blocks();
+    let blocks = blocks(&c, None);
     assert_eq!(blocks.len(), 2, "{blocks:#?}");
     let tool = &blocks[0];
     assert_eq!(tool.kind, BlockKind::ToolCall);
@@ -174,7 +178,7 @@ fn a_diff_in_a_tool_call_becomes_a_diff_block_after_it() {
             "content": [{"type": "diff", "path": "src/app.py", "oldText": "a\nb\nc\n", "newText": "a\nB\nc\n"}]}),
         )],
     )]);
-    let blocks = c.blocks();
+    let blocks = blocks(&c, None);
     let d = blocks
         .iter()
         .find(|b| b.kind == BlockKind::Diff)
@@ -210,7 +214,7 @@ fn plan_usage_prompt_result_and_cancel_have_blocks() {
             rec(0, 4, "end", json!({"reason": "final"})),
         ],
     )]);
-    let blocks = c.blocks();
+    let blocks = blocks(&c, None);
     let kinds: Vec<&BlockKind> = blocks.iter().map(|b| &b.kind).collect();
     assert_eq!(kinds[0], &BlockKind::Plan);
     assert!(
@@ -241,7 +245,7 @@ fn a_prompt_record_is_a_folded_engine_origin_block_never_the_users() {
             json!({"id": 1, "sessionId": "s", "prompt": [{"type": "text", "text": "Build a todo API"}]}),
         )],
     )]);
-    let b = &c.blocks()[0];
+    let b = &blocks(&c, None)[0];
     assert!(b.folded);
     assert_eq!(b.origin, Origin::Engine);
     assert!(b.body.contains("Build a todo API"));
@@ -274,7 +278,7 @@ fn an_unknown_kind_is_a_collapsed_block_and_is_never_dropped() {
             ),
         ],
     )]);
-    let blocks = c.blocks();
+    let blocks = blocks(&c, None);
     assert_eq!(blocks.len(), 3);
     for b in &blocks {
         assert_eq!(b.kind, BlockKind::Unknown, "{b:?}");
@@ -296,7 +300,7 @@ fn text_in_a_record_is_made_safe_before_a_block_holds_it() {
             "ok\u{1b}[31m red \u{1b}]52;c;AAAA\u{7} done\r\u{202e}x",
         )],
     )]);
-    let b = &c.blocks()[0];
+    let b = &blocks(&c, None)[0];
     assert!(
         !b.body.contains('\u{1b}') && !b.body.contains('\u{7}') && !b.body.contains('\r'),
         "{:?}",
@@ -333,7 +337,7 @@ fn every_record_is_engine_origin_whatever_it_claims() {
             ),
         ],
     )]);
-    let model = ChatModel::from_blocks(Source::FullHistory, "cline", c.blocks());
+    let model = ChatModel::from_blocks(Source::FullHistory, "cline", blocks(&c, None));
     for b in &model.blocks {
         assert_ne!(b.origin, Origin::User, "{b:?}");
         let word = model.role_word(b);
@@ -365,7 +369,7 @@ fn a_gap_of_the_page_is_a_visible_block_between_the_chunks_it_separates() {
         vec![msg(0, 0, "a", "before"), msg(3, 1, "b", "after")],
     );
     p.gaps = vec![TranscriptGap::new(GapCode::MissingChunk, 1, 2)];
-    let blocks = chat_of(&[p]).blocks();
+    let blocks = blocks(&chat_of(&[p]), None);
     assert_eq!(blocks.len(), 3, "{blocks:#?}");
     assert_eq!(blocks[0].body, "before");
     assert!(
@@ -383,16 +387,28 @@ fn a_gap_of_the_page_is_a_visible_block_between_the_chunks_it_separates() {
 
 #[test]
 fn the_writers_own_gap_record_is_a_gap_block_with_its_cause_and_count() {
-    let blocks = chat_of(&[page(
-        TranscriptState::Incomplete,
-        vec![
-            msg(0, 0, "a", "one"),
-            rec(0, 1, "gap", json!({"kind": "shed", "count": 7, "reason": "queue"})),
-            rec(0, 2, "gap", json!({"kind": "tail-unknown", "afterSeq": 0, "reason": "a previous writer ended without a final flush"})),
-            rec(0, 3, "gap", json!({"kind": "something-new", "count": 1})),
-        ],
-    )])
-    .blocks();
+    let blocks = blocks(
+        &chat_of(&[page(
+            TranscriptState::Incomplete,
+            vec![
+                msg(0, 0, "a", "one"),
+                rec(
+                    0,
+                    1,
+                    "gap",
+                    json!({"kind": "shed", "count": 7, "reason": "queue"}),
+                ),
+                rec(
+                    0,
+                    2,
+                    "gap",
+                    json!({"kind": "tail-unknown", "afterSeq": 0, "reason": "a previous writer ended without a final flush"}),
+                ),
+                rec(0, 3, "gap", json!({"kind": "something-new", "count": 1})),
+            ],
+        )]),
+        None,
+    );
     assert!(matches!(blocks[1].kind, BlockKind::Gap(GapCause::Shed)));
     assert!(blocks[1].body.contains('7'), "{}", blocks[1].body);
     assert!(matches!(
@@ -426,7 +442,7 @@ fn a_declared_loss_shows_and_a_declared_exclusion_stays_quiet() {
             count: None,
         },
     ];
-    let blocks = chat_of(&[p]).blocks();
+    let blocks = blocks(&chat_of(&[p]), None);
     let causes: Vec<GapCause> = blocks
         .iter()
         .filter_map(|b| match b.kind {
@@ -453,7 +469,7 @@ fn a_gap_seen_on_two_pages_is_shown_once() {
     let mut a = page(TranscriptState::Live, vec![msg(0, 0, "a", "one")]);
     a.gaps = vec![TranscriptGap::new(GapCode::BadGzip, 1, 1)];
     let b = a.clone();
-    let blocks = chat_of(&[a, b]).blocks();
+    let blocks = blocks(&chat_of(&[a, b]), None);
     assert_eq!(
         blocks
             .iter()
@@ -470,8 +486,11 @@ fn pages_that_overlap_join_without_a_repeat_or_a_hole() {
     let all: Vec<TranscriptRecord> = (0..6)
         .map(|n| msg(n / 2, n, &format!("m{n}"), &format!("text {n}")))
         .collect();
-    let one = chat_of(&[page(TranscriptState::Complete, all.clone())]).blocks();
-    let mut c = StoredChat::new();
+    let one = blocks(
+        &chat_of(&[page(TranscriptState::Complete, all.clone())]),
+        None,
+    );
+    let mut c = StoredChat::default();
     c.absorb(
         &page(TranscriptState::Complete, all[2..].to_vec()),
         Read::First,
@@ -480,7 +499,7 @@ fn pages_that_overlap_join_without_a_repeat_or_a_hole() {
         &page(TranscriptState::Complete, all[..4].to_vec()),
         Read::Older,
     );
-    assert_eq!(c.blocks(), one);
+    assert_eq!(blocks(&c, None), one);
 }
 
 #[test]
@@ -490,14 +509,14 @@ fn the_view_does_not_depend_on_the_order_the_pages_arrived_in() {
         .collect();
     let (a, b, c) = (all[0..3].to_vec(), all[3..6].to_vec(), all[6..].to_vec());
     let order = |ps: [&Vec<TranscriptRecord>; 3]| {
-        let mut s = StoredChat::new();
+        let mut s = StoredChat::default();
         for (i, p) in ps.iter().enumerate() {
             s.absorb(
                 &page(TranscriptState::Complete, (*p).clone()),
                 if i == 0 { Read::First } else { Read::Older },
             );
         }
-        s.blocks()
+        blocks(&s, None)
     };
     assert_eq!(order([&a, &b, &c]), order([&c, &b, &a]));
     assert_eq!(order([&a, &b, &c]), order([&b, &a, &c]));
@@ -514,7 +533,7 @@ fn the_cursors_follow_the_pages() {
     let mut newer = page(TranscriptState::Live, vec![msg(6, 12, "c", "z")]);
     newer.next = Some("cursor-2".into());
     newer.prev = Some(6);
-    let mut c = StoredChat::new();
+    let mut c = StoredChat::default();
     c.absorb(&first, Read::First);
     assert_eq!(
         (c.older(), c.newer().as_deref()),
@@ -553,7 +572,10 @@ fn two_writers_with_the_same_record_numbers_never_share_an_identity() {
         "agent_message_chunk",
         json!({"messageId": "b", "content": {"type": "text", "text": "from the second writer"}}),
     );
-    let blocks = chat_of(&[page(TranscriptState::Complete, vec![a, b])]).blocks();
+    let blocks = blocks(
+        &chat_of(&[page(TranscriptState::Complete, vec![a, b])]),
+        None,
+    );
     assert_eq!(blocks.len(), 2);
     assert_ne!(blocks[0].id, blocks[1].id);
 }
@@ -581,7 +603,7 @@ fn an_older_run_keeps_the_progress_feed_and_its_label() {
     assert_eq!(model.label(), Some(PROGRESS_FEED_LABEL));
     assert_eq!(model.blocks, feed.blocks);
     // Nothing read yet, a purged run and an empty store of a run that ended are the progress feed as well.
-    assert!(!uses_stored(&StoredChat::new()));
+    assert!(!uses_stored(&StoredChat::default()));
     assert!(!uses_stored(&chat_of(&[page(
         TranscriptState::Purged,
         vec![]
@@ -817,7 +839,7 @@ fn the_view_is_a_function_of_the_pages_and_the_events_so_a_reopen_shows_the_same
         "go",
     )]);
     let build = |split: usize| {
-        let mut c = StoredChat::new();
+        let mut c = StoredChat::default();
         c.absorb(
             &page(TranscriptState::Complete, records[split..].to_vec()),
             Read::First,
@@ -867,7 +889,7 @@ fn what_is_shown_equals_what_is_stored() {
         ),
         msg(1, 5, "m2", "gamma"),
     ];
-    let blocks = chat_of(&[page(TranscriptState::Complete, records)]).blocks();
+    let blocks = blocks(&chat_of(&[page(TranscriptState::Complete, records)]), None);
     let said: Vec<&str> = blocks
         .iter()
         .filter(|b| b.kind == BlockKind::Message)

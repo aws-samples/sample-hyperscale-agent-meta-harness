@@ -3,20 +3,13 @@
 //! belongs to root and is read-only to the engine user (files 0444, directories 0555). One file that does not match stops the placing and
 //! nothing is copied: the run then goes on without the goal loop (the module logs why), never with a plugin nobody pinned.
 
-use sha2::{Digest, Sha256};
+use crate::direct::request::sha256_hex;
 use std::path::{Component, Path, PathBuf};
 
 /// What a placing did.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Placed {
     pub files: usize,
-}
-
-fn hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
@@ -60,7 +53,7 @@ pub fn place_plugins(src: &Path, config_dir: &Path, plugins: &[&str]) -> Result<
                 .ok_or_else(|| format!("lock.json: {rel} is not a path inside a plugin folder"))?;
             let bytes =
                 std::fs::read(src.join(&path)).map_err(|e| format!("{rel}: cannot read: {e}"))?;
-            if want.as_str() != Some(hex(&bytes).as_str()) {
+            if want.as_str() != Some(sha256_hex(&bytes).as_str()) {
                 return Err(format!("{rel} does not match lock.json"));
             }
             verified.push((path, bytes));

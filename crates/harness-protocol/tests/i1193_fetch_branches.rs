@@ -8,7 +8,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{
     MAX_FETCH_BRANCHES, check_fetch_branches, check_fetch_target, fetch_ref, read_branch,
@@ -41,14 +40,6 @@ fn docs() -> std::collections::BTreeMap<&'static str, Value> {
     harness_protocol::export::all_schemas()
         .into_iter()
         .collect()
-}
-
-#[test]
-fn i1193_the_protocol_is_1_92_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-    let docs = docs();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.93.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.93.0");
 }
 
 #[test]

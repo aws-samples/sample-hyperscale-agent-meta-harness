@@ -25,7 +25,6 @@ fn i1459_the_lookup_wait_is_a_row_of_the_registry() {
     assert_eq!(ROWS[ROWS.len() - 3].key, key);
     assert_eq!(ROWS.len(), Key::ALL.len());
     assert_eq!(KEYS.len(), Key::ALL.len());
-    assert_eq!(Key::ALL.len(), 86);
     assert_eq!(
         KEYS[KEYS.len() - 3],
         (

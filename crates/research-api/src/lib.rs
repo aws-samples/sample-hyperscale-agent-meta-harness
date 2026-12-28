@@ -41,3 +41,5 @@ pub mod providers;
 pub mod scan;
 pub mod secret;
 pub mod tavily;
+#[path = "../../harness-core/src/throttle.rs"]
+pub mod throttle;

@@ -6,7 +6,7 @@
 
 use ham_core::command::{Command, parse};
 use ham_core::help::unknown_text;
-use ham_core::registry::closest;
+use ham_core::registry::closest_in;
 
 /// Each word and the commands it means.
 const MEANT: [(&str, &[&str]); 6] = [
@@ -92,7 +92,7 @@ fn i1066_ham_help_of_each_word_names_the_same_commands() {
 #[test]
 fn i1066_the_chat_box_suggests_the_same_commands_first() {
     for (word, names) in MEANT {
-        let got = closest(word, 3);
+        let got = closest_in(ham_core::registry::ENTRIES, word, 3);
         for (i, n) in names.iter().enumerate() {
             assert_eq!(got.get(i), Some(n), "{word}: {got:?}");
         }

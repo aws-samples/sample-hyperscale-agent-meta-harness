@@ -111,33 +111,12 @@ fn i578_the_reference_table_lists_run_dox_with_its_type_and_default() {
 }
 
 #[test]
-fn i578_every_count_of_the_registry_rows_in_the_crate_notes_is_the_registry_count() {
-    // crates/ham-core/AGENTS.md names a row by its place, "the 69th of the N registry rows": N is the number of rows wherever it is written.
+fn i578_the_crate_notes_name_a_row_by_its_place_and_not_the_number_of_rows() {
     let notes = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/AGENTS.md")).unwrap();
     let flat = notes.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut seen = 0;
-    for (at, _) in flat.match_indices(" registry rows") {
-        let before = &flat[..at];
-        let Some(word) = before.rsplit(' ').next() else {
-            continue;
-        };
-        let Some(of) = before.strip_suffix(word).and_then(|b| b.strip_suffix(" ")) else {
-            continue;
-        };
-        if !of.ends_with(" of the") {
-            continue;
-        }
-        if let Ok(n) = word.parse::<usize>() {
-            assert_eq!(
-                n,
-                ROWS.len(),
-                "... of the {n} registry rows ... in crates/ham-core/AGENTS.md"
-            );
-            seen += 1;
-        }
-    }
-    assert!(
-        seen > 0,
-        "the notes name a row by its place in the registry"
-    );
+    let counted = |before: &str| {
+        let word = before.rsplit_once(" of the ").map(|(_, word)| word);
+        word.is_some_and(|word| word.parse::<usize>().is_ok())
+    };
+    assert!(!flat.split(" registry row").any(counted));
 }

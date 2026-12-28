@@ -24,6 +24,7 @@ use crate::ops::Deps;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use harness_protocol::api::v1::{Schedule, StartWhen};
 use harness_protocol::common::{parse_utc_unix, rfc3339_of_unix};
+use harness_protocol::direct::sha256_hex;
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
 use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::store::{GoalItem, RunItem, s3};
@@ -90,14 +91,6 @@ fn hold_machine(run_machine_arn: &str) -> Res<String> {
             "the run machine {run_machine_arn} has no hold machine beside it"
         ))
     })
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// The harness event of kind `kind` with `reason` on run `run_id` (`run.waiting`). `at_s` is the time on the series' clock at which the run was

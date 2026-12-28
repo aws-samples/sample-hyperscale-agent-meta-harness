@@ -283,7 +283,7 @@ fn taken() -> MessageView {
 fn i1354_a_message_taken_as_a_check_result_says_so() {
     let m = taken();
     assert_eq!(
-        ham_core::messages::status_line(&m, 1),
+        ham_core::messages::status_line_for(None, &m, 1),
         "taken as the check result of round R-17",
         "TRIGGER: a taken check result has its own words"
     );
@@ -291,13 +291,16 @@ fn i1354_a_message_taken_as_a_check_result_says_so() {
     let mut sent = taken();
     sent.delivered_turn = Some(4);
     assert_eq!(
-        ham_core::messages::status_line(&sent, 1),
+        ham_core::messages::status_line_for(None, &sent, 1),
         "delivered in turn 4"
     );
     // A message with no check keeps its words.
     let mut plain = taken();
     plain.check = None;
-    assert_eq!(ham_core::messages::status_line(&plain, 1), "delivered");
+    assert_eq!(
+        ham_core::messages::status_line_for(None, &plain, 1),
+        "delivered"
+    );
     assert_eq!(
         (plain.state, plain.mode),
         (MessageState::Delivered, MessageMode::Next)

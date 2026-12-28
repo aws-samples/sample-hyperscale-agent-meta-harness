@@ -40,7 +40,7 @@ const NO_PROGRESS: [(&str, &str); 4] = [
 const COMPLETE_RULES: [(&str, &str); 3] = [
     (
         "blocked-twice",
-        "The harness ended the run: Cline ended 2 rounds in a row with the same last line. Its words: \"BLOCKED: the API key is missing\"",
+        "The harness ended the run: Cline reported the same blocker 2 rounds in a row. Its words: \"BLOCKED: the API key is missing\"",
     ),
     (
         "unfinished-claim",

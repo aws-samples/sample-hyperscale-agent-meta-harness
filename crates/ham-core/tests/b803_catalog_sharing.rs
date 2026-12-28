@@ -5,7 +5,8 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::models::{
-    ModelPrefs, ModelSource, Models, ModelsError, SharingRefusal, builtin, render_models, resolve,
+    ModelPrefs, ModelSource, Models, ModelsError, SharingRefusal, builtin, render_models_with,
+    resolve,
 };
 use serde_json::{Value, json};
 
@@ -150,7 +151,12 @@ fn b803_the_list_carries_the_flag_and_leaves_it_off_the_wire_when_false() {
 
 #[test]
 fn b803_the_text_listing_marks_the_model_and_explains_the_setting() {
-    let text = render_models(&builtin().list(), None);
+    let text = render_models_with(
+        &builtin().list(),
+        None,
+        harness_protocol::common::Engine::DEFAULT,
+        &[],
+    );
     let line = text.lines().find(|l| l.contains(FABLE)).unwrap();
     assert!(line.contains("needs AWS data review"), "{line}");
     assert!(
@@ -164,11 +170,13 @@ fn b803_the_text_listing_marks_the_model_and_explains_the_setting() {
     let other = text.lines().find(|l| l.contains(OPUS)).unwrap();
     assert!(!other.contains("AWS data review"), "{other}");
     // A list with no such row prints no sharing paragraph.
-    let plain = render_models(
+    let plain = render_models_with(
         &Models::parse(&doc(json!([entry("a.one", "one", "v", true, false)])))
             .unwrap()
             .list(),
         None,
+        harness_protocol::common::Engine::DEFAULT,
+        &[],
     );
     assert!(!plain.contains("provider_sharing"), "{plain}");
 }

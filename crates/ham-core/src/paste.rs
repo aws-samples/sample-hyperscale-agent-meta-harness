@@ -63,10 +63,6 @@ struct Found {
 }
 
 impl PasteStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn len(&self) -> usize {
         self.items.len()
     }

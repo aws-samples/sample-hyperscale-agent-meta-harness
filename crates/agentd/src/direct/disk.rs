@@ -674,7 +674,7 @@ impl Signal {
 
 /// True when `needle` stands in `haystack` as a whole word: no letter, digit or underscore touches either end (`os error 28` is not in `os
 /// error 280`, and `erofs` is not in `erofs_utils`).
-fn has_word(haystack: &str, needle: &str) -> bool {
+pub fn has_word(haystack: &str, needle: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     haystack.match_indices(needle).any(|(at, _)| {
         haystack[..at].chars().next_back().is_none_or(|c| !word(c))

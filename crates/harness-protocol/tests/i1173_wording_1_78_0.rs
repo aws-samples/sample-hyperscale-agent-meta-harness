@@ -5,7 +5,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -32,14 +31,6 @@ fn folded(text: &str) -> String {
 fn repo_file(rel: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-#[test]
-fn i1173_the_protocol_is_1_92_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-    let d = docs();
-    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.93.0");
-    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.93.0");
 }
 
 #[test]

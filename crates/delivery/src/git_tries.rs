@@ -10,7 +10,7 @@
 //!   or non-fast-forward push, a local path) is answered after one try, as before. A push tried again is safe: it is never forced and
 //!   pushes the same commit to the same ref, so a push that landed before its busy answer is answered "up to date".
 //! - With full jitter and no count of tries: before try `n + 1` a random pause from zero to `first_pause * 2^(n-1)`, at most `max_pause`
-//!   ([`GitTries::STANDARD`]: 1 s doubling to 20 s). No try starts when its pause would end [`GitTries::bound`] or later after the gateway
+//!   ([`GIT_TRIES`]: 1 s doubling to 20 s). No try starts when its pause would end [`Tries::bound`] or later after the gateway
 //!   operation started: `Gateway::handle_by` stamps the start once ([`within_operation`]) for every operation, `push-pr` too, and
 //!   `Gateway::handle`, `Gateway::push_pr` and `lambda::gateway_event_by` all go through such a stamp, so every git call of one operation
 //!   shares the bound, and a call outside an operation counts from its own first try. This layer is the one that tries a git call again: the
@@ -20,6 +20,7 @@
 //!   `gitRemoteTries` and `gitRemoteOutcome` (`answered`, `unavailable` or `refused`), never the URL, the credential or git's own text.
 
 use crate::codecommit_reads::PauseFuture;
+pub use aws_error_text::Tries;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -30,36 +31,16 @@ const FUNCTION_TIMEOUT: Duration = Duration::from_secs(crate::throttle::FUNCTION
 /// request calls and the answer.
 const KEPT_FOR_THE_REST: Duration = Duration::from_secs(300);
 
-/// How a git call that met a busy endpoint is tried again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GitTries {
-    /// The ceiling of the pause before the second try; it doubles for each later try.
-    pub first_pause: Duration,
-    /// The highest ceiling of a pause.
-    pub max_pause: Duration,
-    /// No try starts when its pause would end this long or later after the operation started.
-    pub bound: Duration,
-}
-
-impl GitTries {
-    /// The tries of the Lambda: pauses of up to 1 s doubling to up to 20 s (ceilings 1, 2, 4, 8, 16, 20, 20, ... s), no count of tries,
-    /// and no try whose pause would end 600 s or later after the operation started: the function's 900 s timeout less the 300 s kept for
-    /// the rest of the operation, so one operation never outlasts its function. The remote is signed once per operation step
-    /// (`Remotes::remote`) and CodeCommit accepts a signed git password for about 15 minutes, so every try stays inside the life of the
-    /// signature it carries.
-    pub const STANDARD: GitTries = GitTries {
-        first_pause: Duration::from_secs(1),
-        max_pause: Duration::from_secs(20),
-        bound: FUNCTION_TIMEOUT.saturating_sub(KEPT_FOR_THE_REST),
-    };
-
-    /// The ceiling of the pause after `failed` failed tries (1 or more).
-    pub fn ceiling(&self, failed: u32) -> Duration {
-        self.first_pause
-            .saturating_mul(1u32 << failed.saturating_sub(1).min(16))
-            .min(self.max_pause)
-    }
-}
+/// The tries of the Lambda: pauses of up to 1 s doubling to up to 20 s (ceilings 1, 2, 4, 8, 16, 20, 20, ... s), no count of tries, and no try
+/// whose pause would end 600 s or later after the operation started: the function's 900 s timeout less the 300 s kept for the rest of the
+/// operation. The remote is signed once per operation step (`Remotes::remote`) and CodeCommit accepts a signed git password for about 15
+/// minutes, so every try stays inside the life of the signature it carries.
+pub const GIT_TRIES: Tries = Tries {
+    tries: u32::MAX,
+    first_pause: Duration::from_secs(1),
+    max_pause: Duration::from_secs(20),
+    bound: FUNCTION_TIMEOUT.saturating_sub(KEPT_FOR_THE_REST),
+};
 
 /// The HTTP answers of a busy git endpoint: throttled, or a server error that may pass on a retry.
 const BUSY: [&str; 5] = ["429", "500", "502", "503", "504"];
@@ -124,7 +105,7 @@ type Log = Box<dyn Fn(&str) + Send + Sync>;
 
 /// The tries, the clock, the pause and the log of the git calls that reach a remote.
 pub(crate) struct Policy {
-    pub(crate) tries: GitTries,
+    pub(crate) tries: Tries,
     pub(crate) clock: Clock,
     pub(crate) pause: Pause,
     pub(crate) log: Log,
@@ -139,10 +120,10 @@ impl std::fmt::Debug for Policy {
 }
 
 impl Policy {
-    /// The policy of the Lambda: [`GitTries::STANDARD`], the system clock, `tokio::time::sleep`, the line on standard output.
+    /// The policy of the Lambda: [`GIT_TRIES`], the system clock, `tokio::time::sleep`, the line on standard output.
     pub(crate) fn standard() -> Self {
         Self {
-            tries: GitTries::STANDARD,
+            tries: GIT_TRIES,
             clock: Box::new(Instant::now),
             pause: Box::new(|d: Duration| -> PauseFuture { Box::pin(tokio::time::sleep(d)) }),
             log: Box::new(|line: &str| println!("{line}")),

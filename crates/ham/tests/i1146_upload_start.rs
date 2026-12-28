@@ -751,3 +751,37 @@ async fn i1157_a_start_without_keep_uploads_refused_for_another_member_is_not_se
         "a request without the member is never sent again"
     );
 }
+
+/// Issue 1525: a bucket that throttles every PUT is named, instead of a stage that waits.
+#[tokio::test]
+async fn i1525_an_upload_throttled_to_the_end_names_s3() {
+    let (dir, up) = file("slow", b"launch data");
+    let slow = (503, "<Error><Code>SlowDown</Code></Error>");
+    let stage = Stage::with(vec![waiting("launch.tgz"); 4], vec![slow; 3]);
+    let api = Api::new(stage.clone()).with_retry(quick());
+    let up = std::slice::from_ref(&up);
+    let e = start_direct_with_files(&api, &request(&up[0]), "n1", None, up)
+        .await
+        .unwrap_err()
+        .to_string();
+    let said = "S3 asked to slow down (too many requests at once); wait a minute, then try again";
+    assert!(e.contains(said) && e.contains("launch.tgz"), "{e}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Issue 1525: a throttle that passed is not what a later wait of the stage is told with.
+#[tokio::test]
+async fn i1525_a_throttle_that_passed_is_not_told() {
+    let (dir, up) = file("passed", b"launch data");
+    let slow = (503, "<Error><Code>SlowDown</Code></Error>");
+    let puts = vec![slow, (200, ""), (200, "")];
+    let stage = Stage::with(vec![waiting("launch.tgz"); 4], puts);
+    let api = Api::new(stage.clone()).with_retry(quick());
+    let up = std::slice::from_ref(&up);
+    let e = start_direct_with_files(&api, &request(&up[0]), "n1", None, up)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("3 times; start the run again"), "{e}");
+    let _ = std::fs::remove_dir_all(dir);
+}

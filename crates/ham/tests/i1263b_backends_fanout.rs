@@ -6,12 +6,18 @@
 //! before. The AWS identity is a test-only access key in the process environment; nothing leaves 127.0.0.1.
 #![allow(clippy::unwrap_used)]
 
+use ham::api::Api;
+use ham::backends::{Backends, BoxBuild};
+use ham::http::{ControlPlane, Response, TransportError};
+use ham::output::Output;
+use ham_core::backends::{BackendDef, Health};
 use harness_protocol::common::rfc3339_of_unix;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const H: i64 = 3_600;
@@ -324,6 +330,84 @@ async fn i1263b_decisions_lists_every_backend_each_with_its_backend_and_names_th
         said(&aimed)
     );
     assert!(!aimed.out.contains("W1"), "{}", said(&aimed));
+}
+
+/// A stage whose list of decisions has as many pages as its alias says, each `page_s` seconds after its request.
+struct Paged {
+    pages: usize,
+    page_s: u64,
+}
+
+impl ControlPlane for Paged {
+    async fn call(
+        &self,
+        _method: &str,
+        path: &str,
+        _headers: &[(String, String)],
+        _body: Vec<u8>,
+    ) -> Result<Response, TransportError> {
+        tokio::time::sleep(Duration::from_secs(self.page_s)).await;
+        let n = path
+            .split_once("nextToken=")
+            .map_or(1, |(_, t)| t.parse().unwrap());
+        let mut body = work_decisions();
+        if n < self.pages {
+            body["nextToken"] = json!((n + 1).to_string());
+        }
+        Ok(Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            body: body.to_string().into_bytes(),
+        })
+    }
+
+    async fn fetch(
+        &self,
+        _url: &str,
+        _range: Option<(u64, u64)>,
+        _if_match: Option<&str>,
+    ) -> Result<Response, TransportError> {
+        unreachable!("a list of decisions fetches nothing")
+    }
+}
+
+/// Issue 1536 over several backends: the 15 seconds of a backend are for one page of its list, so a long list ends; a page that takes longer
+/// is still no answer. The clock is paused.
+#[tokio::test(start_paused = true)]
+async fn i1536_the_limit_of_a_backend_counts_for_one_page_of_its_decisions() {
+    let factory = |d: BackendDef| -> BoxBuild<Paged> {
+        Box::pin(async move {
+            let (pages, page_s) = if d.alias == "long" { (4, 10) } else { (1, 16) };
+            Ok(Paged { pages, page_s })
+        })
+    };
+    let def = |alias: &str| BackendDef {
+        alias: alias.into(),
+        api_endpoint: None,
+        region: None,
+        aws_profile: None,
+        customer_content: false,
+    };
+    let plane = Backends::connect(vec![def("long"), def("silent")], None, factory)
+        .await
+        .unwrap();
+    let plane = Arc::new(plane);
+    let out = Output::capture();
+    let code = ham::decisions_cmd::run(&Api::new(plane.clone()), None, true, &out).await;
+    let said = out.finish(code);
+    let texts: Vec<&str> = said.chunks.iter().map(|c| c.text.as_str()).collect();
+    let failed = "long: its decisions could not be read";
+    assert!(!texts.iter().any(|t| t.starts_with(failed)), "{texts:?}");
+    let answer: Value = serde_json::from_str(texts[0]).unwrap();
+    let rows = answer["decisions"].as_array().unwrap();
+    assert_eq!(rows.len(), 4, "every page of `long`: {said:?}");
+    assert_eq!(answer["unread"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(answer["unread"][0]["backend"], "silent", "{answer}");
+    let why = "silent: its decisions could not be read: no answer in 15 s\n";
+    assert_eq!(texts[1..], [why], "the words of before");
+    let view = plane.backend_view().unwrap();
+    let health: Vec<&Health> = view.backends.iter().map(|b| &b.health).collect();
+    assert_eq!(health, [&Health::Up, &Health::Slow]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -855,6 +939,25 @@ async fn d1263bfix_no_runway_still_names_a_backend_whose_run_list_was_not_read()
             .filter(|l| l.starts_with("lab: its run list could not be read: "))
             .count(),
         1,
+        "{}",
+        said(&r)
+    );
+}
+
+/// Issue 1536: a stage that hands out the same page token again ends the list, which then still says that runs were left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1536_a_token_that_comes_back_ends_the_list_of_decisions() {
+    let only = serve(Spec {
+        runs: Some(Vec::new()),
+        decisions: json!({"decisions": [], "partial": true, "nextToken": "t"}),
+    })
+    .await;
+    let h = home("decisions-same-token", &one(&at(only)));
+    let r = ham(&h, &["decisions"]).await;
+    assert_eq!(r.code, 0, "{}", said(&r));
+    assert_eq!(
+        r.out,
+        "no open decisions in your runs\nsome runs could not be read or were left out: ask again for the rest\n",
         "{}",
         said(&r)
     );

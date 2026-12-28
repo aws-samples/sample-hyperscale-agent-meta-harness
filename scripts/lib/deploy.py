@@ -414,8 +414,8 @@ WORKER_BINARIES = (("agentd", "AGENTD_SHA256"),)
 # one binary each, shipped in the hamh-<stage>-delivery image rather than as zip Lambdas.
 DELIVERY_PACKAGE = "delivery"
 DELIVERY_BINS = ("repo-gateway", "bundle-validator", "packager")
-# Delivery image inputs besides the delivery crate closure.
-DELIVERY_IMAGE_PATHS = ("Cargo.toml", "Cargo.lock", "accounts.json", "images/delivery", "images/codebuild/delivery.yml")
+# Delivery image inputs besides the delivery crate closure; throttle.rs is compiled in with #[path], which is no edge of the closure (issue 1525).
+DELIVERY_IMAGE_PATHS = ("Cargo.toml", "Cargo.lock", "accounts.json", "images/delivery", "images/codebuild/delivery.yml", "crates/harness-core/src/throttle.rs")
 
 
 @dataclass(frozen=True)
@@ -1110,23 +1110,25 @@ class Deployer:
 
     def aws(self, *args: str, ok_missing: tuple[str, ...] = (), env: dict | None = None,
             timeout: float | None = None) -> dict | None:
+        def once() -> tuple[int, str, str]:
+            proc = self.run([self.aws_bin, *args, "--region", self.region, "--output", "json"], env=env, timeout=timeout)
+            return proc.returncode, proc.stdout, proc.stderr
+
+        # A read is asked again (issue 1525), but for a caller that sets a time limit and has tries of its own; a write may not be safe twice.
+        again = timeout is None and args[1].startswith(("get-", "list-", "describe-", "head-"))
         try:
-            proc = self.run(
-                [self.aws_bin, *args, "--region", self.region, "--output", "json"],
-                env=env,
-                timeout=timeout,
-            )
+            rc, out, err = aws_target.tried(once, args[0], time.sleep, 5 if again else 1)
         except subprocess.TimeoutExpired:
             raise Fail("aws", "timeout") from None
-        if proc.returncode != 0:
-            if any(m in proc.stderr for m in ok_missing):
+        if rc != 0:
+            if any(m in err for m in ok_missing):
                 return None
-            raise Fail("aws", f"{' '.join(args[:2])}: {proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else proc.returncode}")
+            raise Fail("aws", f"{' '.join(args[:2])}: {err.strip().splitlines()[-1] if err.strip() else rc}")
         return json.loads(
-            proc.stdout,
+            out,
             parse_constant=deploy_preflight._reject_json_constant,
             parse_float=deploy_preflight._finite_json_float,
-        ) if proc.stdout.strip() else {}
+        ) if out.strip() else {}
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True).stdout.strip()  # nosec B603: argument list built here, no shell, program is git, the interpreter or a configured binary; B607: bare name of a standard tool such as git, bash, tar or aws looked up on the PATH of the host running this tool

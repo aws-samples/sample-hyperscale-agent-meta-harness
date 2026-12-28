@@ -31,6 +31,7 @@
 use crate::error::RunSessionError;
 use crate::finalize::stop_agent_machine;
 use crate::ops::{Deps, SessionState};
+use crate::plan_delivery::sha_ok;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::prepare::read_request;
 use crate::recover::{self, RecoveryResult, STATE_ABANDONED, STATE_COPIED, STATE_SKIPPED};
@@ -169,13 +170,10 @@ pub fn start_failure(failure: Option<&crate::ops::StatesFailure>) -> &'static st
         START_NO_CAPACITY
     } else if [
         "(429)",
-        "(http 429)",
+        "asked to slow down",
         "throttl",
         "toomanyrequests",
         "rate exceeded",
-        // Review of issue 1465: DynamoDB's throttle codes, which the short text of a store error keeps whatever its message says.
-        "provisionedthroughputexceeded",
-        "requestlimitexceeded",
     ]
     .iter()
     .any(|w| reason.contains(w))
@@ -788,12 +786,6 @@ pub fn decide(prev: &LoopState, kind: EndKind, progress: bool, time_left: bool) 
             }
         }
     }
-}
-
-fn sha_ok(s: &str) -> bool {
-    s.len() == 40
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn invalid(what: &str, e: impl std::fmt::Display) -> RunSessionError {

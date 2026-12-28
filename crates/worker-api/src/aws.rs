@@ -31,8 +31,8 @@ pub struct DynamoStore {
     pub table: String,
 }
 
-fn unavailable<E: std::fmt::Display>(e: E) -> StoreError {
-    StoreError::Unavailable(e.to_string())
+fn unavailable<E: std::error::Error>(e: E) -> StoreError {
+    StoreError::Unavailable(context_error(e))
 }
 
 fn s(v: impl Into<String>) -> AttributeValue {
@@ -166,24 +166,7 @@ pub(crate) fn now_rfc3339() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let days = secs / 86_400;
-    let rem = secs % 86_400;
-    // Civil-from-days (Howard Hinnant); avoids a date crate for one timestamp.
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60
-    )
+    harness_protocol::common::rfc3339_of_unix(i64::try_from(secs).unwrap_or(i64::MAX))
 }
 
 impl DynamoStore {
@@ -389,11 +372,11 @@ impl DynamoStore {
                     let reasons: Vec<Option<&str>> =
                         t.cancellation_reasons().iter().map(|r| r.code()).collect();
                     match chunk.cancelled(0, &reasons) {
-                        Cancelled::Other => Err(unavailable(sdk_context_error(&e))),
+                        Cancelled::Other => Err(StoreError::Unavailable(sdk_context_error(&e))),
                         c => Ok(Some(c)),
                     }
                 }
-                _ => Err(unavailable(sdk_context_error(&e))),
+                _ => Err(StoreError::Unavailable(sdk_context_error(&e))),
             },
         }
     }
@@ -548,6 +531,7 @@ impl DynamoStore {
     }
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl Store for DynamoStore {
     async fn get_turn(
         &self,

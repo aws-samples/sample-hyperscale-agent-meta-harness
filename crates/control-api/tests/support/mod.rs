@@ -283,6 +283,12 @@ impl Tables {
 }
 
 impl Store for &Tables {
+    async fn decisions_of(
+        &self,
+        _: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
+        Ok(None)
+    }
     async fn claim_idempotency(&self, _c: &IdempotencyItem) -> Result<IdempotencyItem, StoreError> {
         Err(StoreError::Unavailable("not used".into()))
     }

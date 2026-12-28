@@ -219,7 +219,7 @@ async fn the_answers_of_dynamodb_become_the_ledgers_table_errors() {
         (
             400,
             cancelled(r#"{"Code":"ThrottlingError"}"#),
-            TableError::Contended("operation 0: ThrottlingError".into()),
+            TableError::Unavailable("service error: TransactionCanceledException: Transaction cancelled; DynamoDB asked to slow down (too many requests at once); wait a minute, then try again".into()),
         ),
         (
             400,
@@ -236,7 +236,7 @@ async fn the_answers_of_dynamodb_become_the_ledgers_table_errors() {
     let r = replay(vec![(400, r#"{"__type":"com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException","message":"slow down"}"#.to_string())]);
     assert!(matches!(
         table(&r).transact(one.clone()).await,
-        Err(TableError::Contended(_))
+        Err(TableError::Unavailable(_))
     ));
     let r = replay(vec![(400, r#"{"__type":"com.amazon.coral.validate#ValidationException","message":"Item size has exceeded the maximum allowed size"}"#.to_string())]);
     assert!(matches!(

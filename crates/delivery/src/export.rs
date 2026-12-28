@@ -22,6 +22,7 @@ use crate::ports::{Blobs, PutMeta};
 use crate::validator::{
     DeliveryTarget, Rule, SecretScanner, ValidateOutput, ValidateRequest, Validator, Violation,
 };
+use ham_core::delivery_words::merge_sentence;
 use harness_protocol::store::s3::verified_bundle_key;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -113,21 +114,6 @@ pub fn export_message_with(
         "Deliver the work of run {run_id} as one commit\n\nThe harness flattened the run's history: this commit holds the final tree of \
          {source_head} {on}. The secret scan refused content of earlier commits, so those commits do not leave the harness; the run's \
          snapshot keeps them.{merged}\n\n{EXPORT_TRAILER}{source_head}\n"
-    )
-}
-
-/// Issue 1223 (finding 15): the sentence on the merge commits of a flattened run, in the export's message. It says what is counted:
-/// the merges of the judged range ([`ExportRecord::merges`]), which for a follow-up can include earlier runs' merges. The words are
-/// the ones run-session's `finalize` puts on the run card (`crates/run-session/tests/i1223_merge_words.rs` holds the two equal).
-pub fn merge_sentence(merges: u64) -> String {
-    let (commits, their) = if merges == 1 {
-        ("1 merge commit".to_string(), "its")
-    } else {
-        (format!("{merges} merge commits"), "their")
-    };
-    format!(
-        "The commits the export was judged over held {commits}; for a follow-up those of earlier runs judged with it count too. The \
-         export keeps none of {their} ancestry, so the merged changes arrive as changes of this one commit."
     )
 }
 

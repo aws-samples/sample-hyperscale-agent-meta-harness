@@ -4,7 +4,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::internal::PendingControl;
 use harness_protocol::api::v1::{InputAnswer, ListRunsResponse};
 use harness_protocol::direct::{
@@ -62,11 +61,6 @@ fn assert_event_round_trip<T: Serialize + for<'de> Deserialize<'de>>(name: &str)
     let whole: Value = serde_json::from_str(&fixture(name)).unwrap();
     assert_eq!(serde_json::to_value(&e).unwrap(), whole, "{name}");
     typed
-}
-
-#[test]
-fn the_protocol_is_1_38_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

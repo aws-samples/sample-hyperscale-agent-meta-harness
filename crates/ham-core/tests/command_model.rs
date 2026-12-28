@@ -4,7 +4,15 @@
 
 use ham_core::command::{Command, ConfigCommand, DirectArgs, Invocation, SUBCOMMANDS, parse};
 use ham_core::models::{ModelError, ModelPrefs, ModelSource};
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
+
+fn direct_run_request(
+    args: &DirectArgs,
+    inputs: DirectInputs,
+    prefs: &ModelPrefs,
+) -> Result<harness_protocol::api::v1::StartDirectRunRequest, ModelError> {
+    direct_run_request_in(ham_core::models::builtin(), args, inputs, prefs)
+}
 
 const OPUS: &str = "us.anthropic.claude-opus-5-5";
 const SOL: &str = "us.openai.gpt-6.1-sol";

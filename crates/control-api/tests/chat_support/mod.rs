@@ -288,6 +288,8 @@ pub struct World {
     pub decisions: Mutex<BTreeMap<String, harness_protocol::decisions::DecisionsItem>>,
     /// Issue 1262: the reads of a decision item fail for this run.
     pub decisions_down_for: Mutex<Option<String>>,
+    /// Issue 1536: the read of this run's decision item takes this long; every other run answers at once.
+    pub decisions_slow_for: Mutex<Option<(String, Duration)>>,
     /// Issue 21: the Turn items of the runs (`TURN#<agent>#<n>`), which `run_usage` answers with the run's Agent items. Empty by
     /// default: a run then has no usage and no cost, as before.
     pub turns: Mutex<Vec<harness_protocol::store::TurnItem>>,
@@ -581,6 +583,10 @@ impl Store for &World {
         run_id: &str,
     ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
         self.log(format!("decisions_of {run_id}"));
+        let slow = self.decisions_slow_for.lock().unwrap().clone();
+        if let Some((_, nap)) = slow.filter(|(run, _)| run == run_id) {
+            tokio::time::sleep(nap).await;
+        }
         if self.decisions_down_for.lock().unwrap().as_deref() == Some(run_id) {
             return Err(unavailable("decisions read"));
         }
@@ -706,6 +712,16 @@ impl Store for &World {
         let end = start + page.len();
         let token = (end < rows.len()).then(|| format!("{owner}|{end}"));
         Ok((page, token))
+    }
+    fn runs_after(&self, run: &RunItem) -> Option<String> {
+        let key = |r: &RunItem| (r.created_at.clone(), r.run_id.clone());
+        let runs = self.runs.lock().unwrap();
+        let owner = &run.owner_principal_arn;
+        let mine = runs.values().filter(|r| r.owner_principal_arn == *owner);
+        Some(format!(
+            "{owner}|{}",
+            mine.filter(|r| key(r) >= key(run)).count()
+        ))
     }
     /// Issue 1396 (as issue 1361): one Scan of GSI1, `PAGE` Run items of every owner in the index's own order (by owner, not by time),
     /// with a token bound to the caller it was issued to.

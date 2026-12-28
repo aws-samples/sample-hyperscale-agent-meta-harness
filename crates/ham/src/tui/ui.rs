@@ -25,8 +25,10 @@ use crossterm::event::KeyCode;
 use ham_core::history::ReverseSearch;
 use ham_core::input::InputRequest;
 use ham_core::render::{
-    CLONE_LABEL, LINK_LABEL, LinkLine, final_card_shown, link_host, link_line, phase_shown_for,
+    CLONE_LABEL, LINK_LABEL, LinkLine, final_card_shown, link_host, link_line, model_name,
+    phase_shown_for,
 };
+use ham_core::runfilter::enum_text;
 use ham_core::runfilter::position_text;
 use ham_core::sanitize::{display_line, sanitize_line};
 use ham_core::state::RunView;
@@ -56,13 +58,6 @@ const UPDATE_SAID_ROWS: usize = 4;
 
 fn s(text: &str) -> String {
     sanitize_line(text)
-}
-
-fn enum_text<T: serde::Serialize>(t: &T) -> String {
-    serde_json::to_value(t)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| "-".into())
 }
 
 fn target_text(t: &RunTarget) -> String {
@@ -2396,8 +2391,8 @@ impl App {
             (InstructAction::ContinueWithPrompt, _) => {
                 format!("Message to {engine_name}, same session (Enter adds a line)")
             }
-            (InstructAction::TryModel, Some((_, name))) => {
-                format!("Switch to {} (Enter adds a line)", s(name))
+            (InstructAction::TryModel, Some(id)) => {
+                format!("Switch to {} (Enter adds a line)", model_name(id))
             }
             _ => "Fresh session on the same files (Enter adds a line)".to_string(),
         };
@@ -2409,7 +2404,10 @@ impl App {
         }
         let skip = shown.len().saturating_sub(inner_h);
         let lines: Vec<Line> = shown.into_iter().skip(skip).map(Line::from).collect();
-        f.render_widget(Paragraph::new(lines).block(block(&box_title, true)), body);
+        // A title that holds the name and the id is cut at 80 columns, so the id stands on the lower edge.
+        let id = r.model.iter().map(|id| format!(" {id} "));
+        let frame = id.fold(block(&box_title, true), Block::title_bottom);
+        f.render_widget(Paragraph::new(lines).block(frame), body);
         let state = if r.error.as_deref() == Some(super::app::UNSENT_NOTICE) {
             super::app::UNSENT_NOTICE.to_string()
         } else if let Some(why) = r
@@ -2464,7 +2462,6 @@ impl App {
             ),
         );
         let width = usize::from(area.width.saturating_sub(2));
-        let wide = area.width >= 100;
         let mut lines = vec![
             Line::from(cut(
                 &format!(
@@ -2477,14 +2474,11 @@ impl App {
         ];
         for (i, m) in q.models.iter().enumerate() {
             let cursor = if i == self.model_cursor { "›" } else { " " };
-            let id = if wide {
-                format!("{:<36} ", s(&m.id))
-            } else {
-                String::new()
-            };
             let text = format!(
-                "{cursor} {:<20} {id}ctx {:>9}",
-                s(&m.name),
+                "{cursor} {:<20} {:<36} ctx {:>9}",
+                // Issue 1538: the worker reads no catalog and names a model by its id.
+                model_name(&s(&m.id)),
+                s(&m.id),
                 group_digits(u64::from(m.context_tokens))
             );
             let line = Line::from(cut(text.trim_end(), width));

@@ -107,10 +107,7 @@ pub fn status_refusal(run_id: &str, status: GoalStatus) -> Option<(&'static str,
             "run-not-resumable",
             format!(
                 "run {run_id} is {}; the limit that stopped it still holds, and a new run would meet it again",
-                serde_json::to_value(other)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_default()
+                crate::run_index::status_word(other)
             ),
         ),
     })
@@ -287,13 +284,6 @@ pub enum DeliveryRead {
     Unread(String),
 }
 
-/// The lines of `ham resume --dry-run` for a run it would resume: what the run delivered (the pull request, the zip, or that the read
-/// failed), then that it would start a follow-up run, which is a new run billed like any run (issue 1115). The delivered work is named
-/// first, so a person who reads the plan sees that the work is already in a pull request before anything billable starts.
-pub fn dry_run_lines(run_id: &str, read: &DeliveryRead) -> Vec<String> {
-    dry_run_lines_on(run_id, read, None)
-}
-
 /// Issue 1273: where a run of the dry run is, for a client with two backends or more. `None` in place of it is a client with one backend,
 /// whose lines and objects keep the bytes of before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,7 +315,10 @@ fn with_backend(mut v: Value, backend: Option<BackendOf<'_>>) -> Value {
     v
 }
 
-/// [`dry_run_lines`] with the backend of the run after its id in every line (issue 1273); `None` gives the lines of [`dry_run_lines`].
+/// The lines of `ham resume --dry-run` for a run it would resume: what the run delivered (the pull request, the zip, or that the read
+/// failed), then that it would start a follow-up run, which is a new run billed like any run (issue 1115). The delivered work is named
+/// first, so a person who reads the plan sees that the work is already in a pull request before anything billable starts.
+/// With `backend` every line names the backend of the run after its id (issue 1273).
 pub fn dry_run_lines_on(
     run_id: &str,
     read: &DeliveryRead,

@@ -13,8 +13,8 @@
 //! an expression attribute name, so a reserved word can never be read as one.
 //!
 //! The synonym dictionary is one item per owner and tag in the same partition: `SK = TSYN#<sha256 hex of the tag's comparison
-//! key>` ([`synonyms_sk`]), with the tag, its four synonyms and when, by which route and with which prompt they were written
-//! ([`SYNONYM_ATTRIBUTES`]). [`synonyms_put`] writes it once (`attribute_not_exists` on the sort key; nothing overwrites it),
+//! key>` ([`synonyms_sk`]), with the tag, its four synonyms and when, by which route and with which prompt they were written.
+//! [`synonyms_put`] writes it once (`attribute_not_exists` on the sort key; nothing overwrites it),
 //! [`synonyms_lookup_projection`] is what the batch read of `run-session` projects, and [`synonyms_query`] is the page of
 //! `GET /v1/tags/synonyms` ([`synonyms_projection`]).
 //!
@@ -67,8 +67,6 @@ pub const SYN_AT: &str = "synAt";
 pub const SYN_MODEL: &str = "synModel";
 /// `synVer`: the prompt version (`runtag::synonyms::PROMPT_VERSION`).
 pub const SYN_VER: &str = "synVer";
-/// The five attributes of a synonym item beside its key.
-pub const SYNONYM_ATTRIBUTES: [&str; 5] = [SYN_TAG, SYN_LIST, SYN_AT, SYN_MODEL, SYN_VER];
 const RUN_ID: &str = "runId";
 const CREATED_AT: &str = "createdAt";
 
@@ -349,12 +347,8 @@ pub fn vocabulary_query(owner_pk: &str) -> QuerySpec {
 /// The sort key of the synonym item of `tag`: [`SYNONYMS_PREFIX`] and the SHA-256 hex of the tag's comparison key
 /// (`runtag::grammar::key_of`), so two spellings of one tag are one item and the key holds no tag text.
 pub fn synonyms_sk(tag: &str) -> String {
-    use sha2::{Digest, Sha256};
     let key = super::grammar::key_of(tag);
-    let hex: String = Sha256::digest(key.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex = harness_protocol::direct::sha256_hex(key.as_bytes());
     format!("{SYNONYMS_PREFIX}{hex}")
 }
 

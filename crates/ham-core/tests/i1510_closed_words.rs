@@ -1,12 +1,12 @@
 //! Issue 1510: the app shows the service's own words for a run that was closed to messages after a start that missed the message
 //! store, and does not turn them into "the run is ending".
 
-use ham_core::messages::explain_refusal;
+use ham_core::messages::explain_refusal_for;
 
 #[test]
 fn i1510_the_words_for_a_run_closed_after_the_start_are_shown_as_the_service_wrote_them() {
     let words = "the run was closed to messages after this session had started, so it takes none now; if the run's next session starts, it takes them again";
-    let shown = format!("{:?}", explain_refusal(409, "run-sealed", words));
+    let shown = format!("{:?}", explain_refusal_for(None, 409, "run-sealed", words));
     assert!(shown.contains("was closed to messages after"), "{shown}");
     assert!(!shown.contains("the run is ending"), "{shown}");
 }
@@ -25,7 +25,7 @@ fn i1510_each_state_of_a_closed_run_has_its_own_words() {
         (None, CLOSED_NOW_WORDS),
     ] {
         assert_eq!(closed_words(missed, closed_at), words, "{closed_at:?}");
-        let shown = explain_refusal(409, "run-sealed", words);
+        let shown = explain_refusal_for(None, 409, "run-sealed", words);
         assert_eq!(shown.text, words);
     }
 }

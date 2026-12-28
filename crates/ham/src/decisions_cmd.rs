@@ -12,7 +12,7 @@
 //! command then exits 1, as it does when its one backend cannot be read. With one backend, or `--backend`, it prints the bytes of before.
 
 use crate::api::{Api, ApiError};
-use crate::http::ControlPlane;
+use crate::http::{ControlPlane, TransportError};
 use crate::json_error::JsonError;
 use crate::output::Output;
 use ham_core::sanitize::sanitize_line;
@@ -130,13 +130,13 @@ pub fn route_missing(e: &ApiError) -> bool {
 type BackendDecisions = (String, Result<DecisionsResponse, String>);
 
 /// Issue 1263 (issue 1262 over several backends): `GET /v1/decisions` of every backend at once, in config order, each through an `Api`
-/// aimed at that backend ([`Api::on`]) with the deadline of a read the person asked for (`api_multi::MANUAL_DEADLINE`, the one `ham runs`
-/// and `ham costs` give each backend) and the two tries of a list read. `None` when this Api names a backend (`--backend`) or the client
+/// aimed at that backend ([`Api::on`]) with the deadline of a read the person asked for (`api_multi::MANUAL_DEADLINE`) for each page, as
+/// `ham runs` gives it, and the two tries of a list read. `None` when this Api names a backend (`--backend`) or the client
 /// has one: the caller sends the one read of before.
 async fn every_backend<P: ControlPlane>(api: &Api<P>) -> Option<Vec<BackendDecisions>> {
     let aliases = api.multi_aliases()?;
     api.plane.retry_down();
-    let deadline = api.list_deadlines.1;
+    let page_limit = api.list_deadlines.1;
     let mut set = tokio::task::JoinSet::new();
     for (i, alias) in aliases.iter().cloned().enumerate() {
         let one = api.on(&alias).with_retry(crate::api::Retry {
@@ -144,15 +144,14 @@ async fn every_backend<P: ControlPlane>(api: &Api<P>) -> Option<Vec<BackendDecis
             base: std::time::Duration::from_millis(200),
         });
         set.spawn(async move {
-            let r = match tokio::time::timeout(deadline, one.list_decisions()).await {
-                Ok(Ok(a)) => Ok(a),
-                Ok(Err(e)) if route_missing(&e) => Err(PREDATES.to_string()),
-                Ok(Err(e)) => Err(e.to_string()),
-                Err(_) => {
+            let r = one.list_decisions(page_limit).await.map_err(|e| match e {
+                ApiError::Transport(TransportError::Timeout(why)) => {
                     one.plane.note_slow(&alias);
-                    Err(format!("no answer in {} s", deadline.as_secs().max(1)))
+                    why
                 }
-            };
+                e if route_missing(&e) => PREDATES.to_string(),
+                e => e.to_string(),
+            });
             (i, r)
         });
     }
@@ -352,7 +351,7 @@ pub async fn run<P: ControlPlane>(
     if let Some(each) = every_backend(api).await {
         return run_on_backends(each, download, json, out);
     }
-    let answer = match api.list_decisions().await {
+    let answer = match api.list_decisions(std::time::Duration::MAX).await {
         Ok(a) => a,
         Err(e) if route_missing(&e) => {
             return fail_with(out, JsonError::predates_route(&e, PREDATES), PREDATES);

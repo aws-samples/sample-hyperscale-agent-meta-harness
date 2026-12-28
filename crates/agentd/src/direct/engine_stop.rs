@@ -126,6 +126,9 @@ pub struct StageFacts {
     /// The prompt failed with error -32603 while the session disk was short: the cause, with its numbers. The loop stopped at once
     /// (no resume, no switch of route, no further prompt), and the assessment, the classifier and the end sequence read the cause here.
     pub disk_full: Option<crate::direct::disk::DiskFull>,
+    /// The machine's report at the stage's first -32603 that names no cause, logged once. Issue 1428: a disk stop that the same error
+    /// ends in takes it for its audit copy.
+    pub diagnosed: Option<String>,
     /// The stage classifier and the end sequence add them to the detail ([`crate::direct::classify::with_off_list`]).
     pub off_list: Option<String>,
     /// Issue 1397: the stage stopped at a content filter with no model left to move the session to (no next model of the vendor and no step

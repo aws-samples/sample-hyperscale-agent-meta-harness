@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::config::{
-    Config, ConfigError, KEYS, get_key, parse_config, render_config, set_key, unset_key,
+    Config, ConfigError, get_key, parse_config, render_config, set_key, unset_key,
 };
 
 const SONNET: &str = "global.anthropic.claude-sonnet-5-5";
@@ -29,7 +29,6 @@ fn the_config_holds_fifteen_documented_keys_and_default_model_round_trips() {
     let text = render_config(&cfg);
     assert_eq!(parse_config(&text).unwrap(), cfg);
     assert!(text.contains("defaultModel"), "{text}");
-    assert_eq!(KEYS.len(), 86);
     // The owner's spelling is read too.
     let owner = parse_config("default_model = \"us.openai.gpt-6.1-sol\"\n").unwrap();
     assert_eq!(

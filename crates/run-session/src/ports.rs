@@ -145,8 +145,8 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = Res<()>> + Send {
         async { Ok(()) }
     }
-    /// Issues 1507 and 1510: what the end of the run says of each message no engine got ([`crate::messages::undelivered`]): those a seal or
-    /// the close rejected as `run-sealed`, and those whose stored record cannot be read, in the order they were admitted.
+    /// Issues 1507, 1510 and 1525: what the end of the run says of each message no engine is known to have got
+    /// ([`crate::messages::undelivered`]), in the order they were admitted.
     fn sealed_messages(
         &self,
         _run_id: &str,

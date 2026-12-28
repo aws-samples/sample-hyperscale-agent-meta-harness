@@ -16,8 +16,8 @@ use ham_core::models::{
     resolve_with_stage, wants_stage_default,
 };
 use ham_core::request::{
-    DirectInputs, SettingsError, resolve_run_settings, resolve_run_settings_with_stage,
-    resolve_run_settings_with_stage_list, wants_stage_model,
+    DirectInputs, SettingsError, resolve_run_settings, resolve_run_settings_with_stage_list,
+    resolve_run_settings_with_stage_models, wants_stage_model,
 };
 use harness_protocol::common::Engine;
 use harness_protocol::messages::MessageMode;
@@ -489,7 +489,14 @@ fn i518_a_stage_default_that_needs_sharing_is_refused_for_latest_while_sharing_i
     assert!(row.requires_provider_sharing);
     let env = |_: &str| None;
     let args = direct(&["p", "--s3-only", "--direct", "--model", "latest"]);
-    match resolve_run_settings_with_stage(&Config::default(), &env, &args, false, Some(FABLE)) {
+    match resolve_run_settings_with_stage_models(
+        &Config::default(),
+        &env,
+        &args,
+        false,
+        &ham_core::models::StageModels::of_default_engine(Some(FABLE)),
+        None,
+    ) {
         Err(SettingsError::Model(ModelError::NeedsSharing(refusal))) => {
             assert_eq!(refusal.id, FABLE)
         }
@@ -503,7 +510,15 @@ fn i518_a_stage_default_that_needs_sharing_is_refused_for_latest_while_sharing_i
         }),
         ..Config::default()
     };
-    let r = resolve_run_settings_with_stage(&on, &env, &args, false, Some(FABLE)).unwrap();
+    let r = resolve_run_settings_with_stage_models(
+        &on,
+        &env,
+        &args,
+        false,
+        &ham_core::models::StageModels::of_default_engine(Some(FABLE)),
+        None,
+    )
+    .unwrap();
     assert_eq!(
         (r.model.id.as_str(), r.model.source),
         (FABLE, ModelSource::Stage)

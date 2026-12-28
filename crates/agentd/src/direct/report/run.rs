@@ -26,7 +26,7 @@ use harness_protocol::direct::{
     IN_PLACE_PREFIX, LEFT_OUT_PREFIX, LoggedRun, MAX_PLAN_LINE_COMMAND_CHARS, NEEDS_PREFIX,
     NO_STAND_IN_PREFIX, NOT_AS_WRITTEN, NOT_RUN_MARK, NOT_RUN_PREFIX, PLAN_NOTE_COMMAND,
     PLAN_NOTE_PREFIX, RAN_IN_PREFIX, STAND_IN_PREFIX, TestCommandSource, TestStep, TestStepRole,
-    plan_note_line, skipped_for_setup_reason,
+    is_commit_id, plan_note_line, skipped_for_setup_reason,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -196,7 +196,7 @@ pub(crate) async fn base_log_until(
     base: Option<&str>,
     cancel: &Cancel,
 ) -> Option<Option<String>> {
-    let Some(base) = base.filter(|b| is_head(b)) else {
+    let Some(base) = base.filter(|b| is_commit_id(b)) else {
         return Some(None);
     };
     let Some(rel) = crate::direct::records::Records::read(checkout).log() else {
@@ -242,7 +242,7 @@ pub(crate) async fn log_base_until(
     earlier_records_commit: Option<&str>,
     cancel: &Cancel,
 ) -> Option<Option<String>> {
-    if let Some(records) = earlier_records_commit.filter(|c| is_head(c)) {
+    if let Some(records) = earlier_records_commit.filter(|c| is_commit_id(c)) {
         let ancestor = ["merge-base", "--is-ancestor", records, "HEAD"];
         match git_until(Some(checkout), &ancestor, cancel).await {
             Ok(Some(_)) => return Some(Some(records.to_string())),
@@ -251,10 +251,6 @@ pub(crate) async fn log_base_until(
         }
     }
     Some(run_base.map(str::to_string))
-}
-
-fn is_head(head: &str) -> bool {
-    head.len() == 40 && head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 async fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
@@ -344,7 +340,7 @@ pub(crate) async fn checkout_until(
     dest: &Path,
     cancel: &Cancel,
 ) -> Result<Option<()>, String> {
-    if !is_head(head) {
+    if !is_commit_id(head) {
         return Err("the delivered head is not a commit id".into());
     }
     let bundle_arg = bundle.display().to_string();
@@ -377,7 +373,7 @@ pub(crate) async fn checkout_until(
 /// checked out detached: the base leg's clean checkout. Only that commit's objects are fetched (`--depth 1`), so the repository's history and
 /// the work tree's files stay where they are; git runs with no hook, no system or global config and no file monitor.
 pub async fn checkout_commit(repo: &Path, head: &str, dest: &Path) -> Result<(), String> {
-    if !is_head(head) {
+    if !is_commit_id(head) {
         return Err("the base is not a commit id".into());
     }
     let dest_arg = dest.display().to_string();

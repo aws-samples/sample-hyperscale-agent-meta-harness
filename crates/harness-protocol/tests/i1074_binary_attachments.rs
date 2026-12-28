@@ -5,7 +5,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{
     Attachment, AttachmentEncoding, AttachmentProblem, check_attachments,
@@ -29,11 +28,6 @@ fn hex(bytes: &[u8]) -> String {
 
 fn problem(items: &[Attachment]) -> Option<AttachmentProblem> {
     check_attachments(items).err().map(|e| e.problem)
-}
-
-#[test]
-fn i1074_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]
@@ -171,6 +165,4 @@ fn i1074_the_contract_file_describes_the_member() {
     );
     let att = &v1["components"]["schemas"]["Attachment"]["properties"];
     assert!(att.get("encoding").is_some(), "{att}");
-    assert_eq!(v1["info"]["version"], "1.93.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.93.0");
 }

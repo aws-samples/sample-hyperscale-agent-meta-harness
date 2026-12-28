@@ -42,7 +42,6 @@ use harness_protocol::research::{
 use harness_protocol::research_copy::COPY_FLOOR_BYTES;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -477,10 +476,7 @@ fn derived_key(v: &Value) -> String {
         .unwrap_or_default();
     paths.sort();
     let canon = format!("{}\0{}\0{}", text("url"), text("ref"), paths.join("\n"));
-    let hex: String = Sha256::digest(canon.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex = crate::direct::request::sha256_hex(canon.as_bytes());
     format!("r-{}", &hex[..32])
 }
 

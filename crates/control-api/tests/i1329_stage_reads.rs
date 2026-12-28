@@ -372,7 +372,8 @@ async fn i1329_a_read_throttled_past_the_retries_answers_unavailable() {
         assert_eq!(status, 503, "{read}: {v}");
         assert_eq!(v["code"], "unavailable", "{read}: {v}");
         assert_eq!(
-            v["message"], "the harness is unavailable; retry with the same Idempotency-Key",
+            v["message"],
+            "the harness is unavailable: Parameter Store asked to slow down (too many requests at once); wait a minute, then try again; retry with the same Idempotency-Key",
             "{read}: {v}"
         );
         assert!(
@@ -867,21 +868,6 @@ impl Execution for Recorder {
         Ok(false)
     }
 
-    async fn fetch_message_branch(
-        &self,
-        run_id: &str,
-        message_id: &str,
-        repo: &harness_protocol::target::RepoTarget,
-        branch: &str,
-    ) -> Result<control_api::handler::BranchStage, StoreError> {
-        self.called(format!(
-            "fetch_message_branch {run_id} {message_id} {repo} {branch}"
-        ));
-        Ok(control_api::handler::BranchStage::Refused(
-            "branch-answer".into(),
-        ))
-    }
-
     async fn stage_message_branch(
         &self,
         run_id: &str,
@@ -1003,24 +989,7 @@ async fn i1329_every_other_call_reaches_the_inner_client_with_its_arguments_and_
     want.push("base_exists cc:hamh-e2e-hamh release/2".into());
     assert_eq!(recorded(&x), want, "one call each, in order, as sent");
     assert_eq!(want.len(), 16, "every method of the execution client");
-    // Issue 1393 adds a seventeenth, the stage of the branch a message brings in through the repo-gateway: it reaches the inner client the
-    // same way.
-    assert_eq!(
-        x.fetch_message_branch(
-            "run-1393",
-            "m-1",
-            &"cc:hamh-e2e-hamh".parse().unwrap(),
-            "feature"
-        )
-        .await,
-        Ok(control_api::handler::BranchStage::Refused(
-            "branch-answer".into()
-        ))
-    );
-    want.push("fetch_message_branch run-1393 m-1 cc:hamh-e2e-hamh feature".into());
-    assert_eq!(recorded(&x), want, "one call each, in order, as sent");
-    assert_eq!(want.len(), 17, "every method of the execution client");
-    // Protocol 1.90.0 (issue 1393) adds an eighteenth, the stage of a message's branch off the request path: it reaches the inner client the
+    // Protocol 1.90.0 (issue 1393) adds a seventeenth, the stage of a message's branch off the request path: it reaches the inner client the
     // same way, with the base.
     assert_eq!(
         x.stage_message_branch(
@@ -1038,8 +1007,8 @@ async fn i1329_every_other_call_reaches_the_inner_client_with_its_arguments_and_
             .into(),
     );
     assert_eq!(recorded(&x), want, "one call each, in order, as sent");
-    assert_eq!(want.len(), 18, "every method of the execution client");
-    // Issue 1420 adds a nineteenth, the end of a run's pause after its cancel: it reaches the inner client the same way.
+    assert_eq!(want.len(), 17, "every method of the execution client");
+    // Issue 1420 adds an eighteenth, the end of a run's pause after its cancel: it reaches the inner client the same way.
     assert_eq!(
         x.end_pause("token-1420", "RunSessionCancelled", "cancelled")
             .await,
@@ -1047,8 +1016,8 @@ async fn i1329_every_other_call_reaches_the_inner_client_with_its_arguments_and_
     );
     want.push("end_pause token-1420 RunSessionCancelled cancelled".into());
     assert_eq!(recorded(&x), want, "one call each, in order, as sent");
-    assert_eq!(want.len(), 19, "every method of the execution client");
-    // Protocol 1.90.0 (issue 1393) adds a twentieth, the asynchronous invoke alone, for a branch whose ref the caller has read: it reaches the
+    assert_eq!(want.len(), 18, "every method of the execution client");
+    // Protocol 1.90.0 (issue 1393) adds a nineteenth, the asynchronous invoke alone, for a branch whose ref the caller has read: it reaches the
     // inner client the same way, with the base.
     assert_eq!(
         x.enqueue_message_branch(
@@ -1063,8 +1032,8 @@ async fn i1329_every_other_call_reaches_the_inner_client_with_its_arguments_and_
     );
     want.push("enqueue_message_branch run-1393 m-3 cc:hamh-e2e-hamh feature None".into());
     assert_eq!(recorded(&x), want, "one call each, in order, as sent");
-    assert_eq!(want.len(), 20, "every method of the execution client");
-    // Issue 569 adds a twenty-first, the asynchronous request for tag synonyms after a tag edit: it reaches the inner client the same way.
+    assert_eq!(want.len(), 19, "every method of the execution client");
+    // Issue 569 adds a twentieth, the asynchronous request for tag synonyms after a tag edit: it reaches the inner client the same way.
     assert_eq!(
         x.request_tag_synonyms(&["01K5ZQ4T8M3N6P7R9S0V1W2X4Y".to_string()])
             .await,
@@ -1072,14 +1041,14 @@ async fn i1329_every_other_call_reaches_the_inner_client_with_its_arguments_and_
     );
     want.push("request_tag_synonyms 01K5ZQ4T8M3N6P7R9S0V1W2X4Y".into());
     assert_eq!(recorded(&x), want, "one call each, in order, as sent");
-    assert_eq!(want.len(), 21, "every method of the execution client");
-    // Issue 1503 adds a twenty-second, the read of a commit through the repo-gateway for a refused review: it reaches the inner client the
+    assert_eq!(want.len(), 20, "every method of the execution client");
+    // Issue 1503 adds a twenty-first, the read of a commit through the repo-gateway for a refused review: it reaches the inner client the
     // same way.
     let repo = "cc:hamh-e2e-hamh".parse().unwrap();
     assert_eq!(x.commit_exists(&repo, "c-1503", "p-1503").await, Ok(false));
     want.push("commit_exists cc:hamh-e2e-hamh c-1503 p-1503".into());
     assert_eq!(recorded(&x), want, "one call each, in order, as sent");
-    assert_eq!(want.len(), 22, "every method of the execution client");
+    assert_eq!(want.len(), 21, "every method of the execution client");
     let called: std::collections::BTreeSet<String> = want
         .iter()
         .map(|c| c.split(' ').next().unwrap_or_default().to_string())

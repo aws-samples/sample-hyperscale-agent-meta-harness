@@ -159,8 +159,8 @@ fn switch(v: &Value) -> String {
         Some("content_filter") => {
             ", because the model provider's content filter blocked a response".to_string()
         }
-        // Issue 1281: the user asked for the model with `ham say --model`; no failure caused it.
-        Some("requested") => ", as you asked".to_string(),
+        // Issues 1281 and 1538: the user asked for the model, with `ham say --model` or as the answer to a question; no failure caused it.
+        Some("requested" | "user") => ", as you asked".to_string(),
         // Issue 1384: agentd restarted a dead engine, and the restarted engine loaded the saved conversation on this route; no failure caused it.
         Some("session_loaded") => {
             ", because the restarted engine loaded the saved conversation on it".to_string()

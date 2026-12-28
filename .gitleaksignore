@@ -13,13 +13,13 @@ crates/agentd/tests/direct_probe.rs:generic-api-key:134
 crates/harness-core/tests/engine_diagnostic_fuzz.rs:private-key:132
 
 # a made-up key id in a test copy of a credential reply; no cloud account issued it
-crates/harness-protocol/tests/wire_direct_failover.rs:generic-api-key:33
+crates/harness-protocol/tests/wire_direct_failover.rs:generic-api-key:32
 
 # a made-up key id in a test copy of a credential reply; no cloud account issued it
 crates/harness-protocol/tests/wire_direct_input_runtime.rs:generic-api-key:23
 
 # a made-up key id in a test copy of a credential reply; no cloud account issued it
-crates/harness-protocol/tests/wire_direct_runtime.rs:generic-api-key:41
+crates/harness-protocol/tests/wire_direct_runtime.rs:generic-api-key:39
 
 # a made-up key id in a test that the patch adds; the patch is stored byte for byte and pinned by its SHA-256, so it cannot carry a comment
 engine/cline/patches/0006-fix-cli-never-send-the-ACP-placeholder-key-as-a-bear.patch:aws-access-token:72

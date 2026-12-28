@@ -74,7 +74,6 @@ fn b584_the_map_remembers_the_backend_of_a_run_and_refuses_an_id_in_two() {
         None,
         "an id in two backends has no owner"
     );
-    assert_eq!(m.len(), 2);
 }
 
 // ---- the decision after asking every backend about an unknown id
@@ -507,13 +506,7 @@ fn b584_every_local_refusal_names_the_aliases_and_the_way_forward() {
 
 #[test]
 fn b584_small_pieces_of_the_model() {
-    use ham_core::backends::{aliases_of, is_alias, is_write};
-    let mut m = RunMap::default();
-    assert!(m.is_empty());
-    assert_eq!(m.len(), 0);
-    m.learn("a", "R1");
-    assert!(!m.is_empty());
-    assert!(!is_write("GET") && !is_write("get") && is_write("POST") && is_write("DELETE"));
+    use ham_core::backends::{aliases_of, is_alias};
     assert!(
         is_alias("work-2_a")
             && !is_alias("")
@@ -521,20 +514,6 @@ fn b584_small_pieces_of_the_model() {
             && !is_alias("A")
             && !is_alias("a b")
     );
-    assert!(
-        Support::ReadOnly {
-            version: "4.0".into(),
-            min: "5.00".into()
-        }
-        .refuses_writes()
-    );
-    assert!(
-        Support::UnknownMajor {
-            version: "9.00".into()
-        }
-        .refuses_writes()
-    );
-    assert!(!Support::Full.refuses_writes() && !Support::Unknown.refuses_writes());
     let view = BackendView {
         backends: vec![info("a", Health::Up, Some("5.05"))],
     };

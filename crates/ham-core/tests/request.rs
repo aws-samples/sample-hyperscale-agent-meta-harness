@@ -4,7 +4,7 @@
 
 use ham_core::command::{Command, DirectArgs, parse};
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_idempotency_key, direct_run_request};
+use ham_core::request::{DirectInputs, direct_idempotency_key, direct_run_request_in};
 use harness_protocol::api::v1::{RunTarget, StartDirectRunRequest};
 use harness_protocol::target::RepoTarget;
 
@@ -20,7 +20,8 @@ fn start_args(args: &[&str]) -> DirectArgs {
 }
 
 fn request(args: &[&str]) -> StartDirectRunRequest {
-    direct_run_request(
+    direct_run_request_in(
+        ham_core::models::builtin(),
         &start_args(args),
         DirectInputs::default(),
         &ModelPrefs::default(),

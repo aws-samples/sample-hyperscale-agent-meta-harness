@@ -50,16 +50,8 @@ pub struct DirectInputs {
 /// the `--model` flag, `prefs.env` (`HAMH_MODEL`), `prefs.config` (`default_model`) and the built-in default, Claude Opus 5.5
 /// (`crate::models`); an explicit model always wins, and a value that is set and wrong stops the request. The wire always
 /// carries the full model id, so control-api sees an explicit choice either way.
-pub fn direct_run_request(
-    args: &DirectArgs,
-    inputs: DirectInputs,
-    prefs: &ModelPrefs,
-) -> Result<StartDirectRunRequest, ModelError> {
-    direct_run_request_in(models::builtin(), args, inputs, prefs)
-}
-
-/// [`direct_run_request`] over the model list `models`: the list of the run's engine for a run on a preview engine, whose rows are its own.
-fn direct_run_request_in(
+/// `models` is the list of the run's engine: the rows of a run on a preview engine are its own.
+pub fn direct_run_request_in(
     models: &Models,
     args: &DirectArgs,
     inputs: DirectInputs,
@@ -107,7 +99,7 @@ fn direct_run_request_in(
         engine_config: inputs.engine_config,
         // The user's review file as read; `ResolvedRun::request` replaces it with the switch when the setting says `off`.
         review: inputs.review,
-        // Left out here: `ResolvedRun::request` lays the user's `run.compute` in, so a bare `direct_run_request` is the request of an older client.
+        // Left out here: `ResolvedRun::request` lays the user's `run.compute` in, so a bare `direct_run_request_in` is the request of an older client.
         compute: None,
         // Left out here as well: `ResolvedRun::request` lays the user's build switches in.
         build: None,
@@ -115,7 +107,7 @@ fn direct_run_request_in(
         max_run_s: None,
         // Left out here as well: `ResolvedRun::request` lays the user's counts and research budgets in.
         limits: None,
-        // Left out here: `ResolvedRun::request` lays the engine of the choice in, so a bare `direct_run_request` is the request of an older client.
+        // Left out here: `ResolvedRun::request` lays the engine of the choice in, so a bare `direct_run_request_in` is the request of an older client.
         engine: None,
         // Left out here as well: `ResolvedRun::request` lays the user's agreement to AWS data review in, so a bare request is the one of an older client.
         provider_sharing: None,
@@ -252,15 +244,6 @@ pub fn input_wait_minutes(
     Ok((m, WaitSource::Default))
 }
 
-/// `args` with the wait the layers decide, for [`direct_run_request`].
-pub fn with_input_wait(args: &DirectArgs, prefs: &WaitPrefs) -> Result<DirectArgs, WaitError> {
-    let (minutes, _) = input_wait_minutes(args.input_wait, prefs)?;
-    Ok(DirectArgs {
-        input_wait: Some(minutes),
-        ..args.clone()
-    })
-}
-
 /// Where a resolved setting came from, strongest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -330,7 +313,7 @@ pub enum SettingsError {
 pub struct ResolvedRun {
     /// The arguments with the settings applied: the wait, the goal loop, research, and the rules and skills switches.
     pub args: DirectArgs,
-    /// The two weaker layers of the model choice, for [`direct_run_request`].
+    /// The two weaker layers of the model choice, for [`direct_run_request_in`].
     pub prefs: ModelPrefs,
     /// `report_tests` of the file: only `false` reaches the request.
     pub report_tests: Option<bool>,
@@ -572,71 +555,10 @@ pub fn wants_stage_model(
     )
 }
 
-/// Whether the stage's default model of the default engine can decide a run on the engine that `--engine` (`flag`) or `default_engine` (`file`) names
-/// (issue 1065). `ModelList.default` is the default engine's, so only a run on that engine takes it; a run on another engine takes the stage's
-/// default of that engine instead. A word that names no engine is no such run: the start refuses it with its layer named.
-pub fn stage_default_applies(flag: Option<&str>, file: Option<&str>) -> bool {
-    stage_default_applies_with(flag, file, None)
-}
-
-/// [`stage_default_applies`] with the stage's own default engine (`stage`, issue 1065) as the layer after `default_engine`: a stage whose engine is
-/// another than the default one leaves its default model aside for a run whose user names no engine.
-pub fn stage_default_applies_with(
-    flag: Option<&str>,
-    file: Option<&str>,
-    stage: Option<&str>,
-) -> bool {
-    engines::resolve_with_stage(flag, file, stage).is_ok_and(|(engine, _)| engine.is_default())
-}
-
 /// Whether the engine of this start is the stage's to decide (issue 1065): no `--engine` and no `default_engine`. The caller then reads the stage's
-/// default engine (`defaultEngine` of `GET /v1/direct/models`) and passes it to [`resolve_run_settings_with_stage_defaults`].
+/// default engine (`defaultEngine` of `GET /v1/direct/models`) and passes it to [`resolve_run_settings_with_stage_list`].
 pub fn wants_stage_engine_of(cfg: &Config, args: &DirectArgs) -> bool {
     engines::wants_stage_engine(args.engine.as_deref(), cfg.default_engine.as_deref())
-}
-
-/// [`resolve_run_settings`] with the stage's own default model (`stage`, the `default` of `GET /v1/direct/models`; issue 1065) as the layer after
-/// `default_model` and before the built-in default ([`models::resolve_with_stage`]).
-pub fn resolve_run_settings_with_stage(
-    cfg: &Config,
-    env: &dyn Fn(&str) -> Option<String>,
-    args: &DirectArgs,
-    interactive: bool,
-    stage: Option<&str>,
-) -> Result<ResolvedRun, SettingsError> {
-    resolve_run_settings_of(
-        models::builtin(),
-        cfg,
-        env,
-        args,
-        interactive,
-        &StageModels::of_default_engine(stage),
-        None,
-        None,
-    )
-}
-
-/// [`resolve_run_settings_with_stage`] with the stage's own default engine as well (`engine`, the `defaultEngine` of `GET /v1/direct/models`; issue
-/// 1065), the layer after `default_engine` and before the built-in default ([`engines::resolve_with_stage`]). The stage's default model (`model`)
-/// decides only a run that is on the default engine after that choice.
-pub fn resolve_run_settings_with_stage_defaults(
-    cfg: &Config,
-    env: &dyn Fn(&str) -> Option<String>,
-    args: &DirectArgs,
-    interactive: bool,
-    model: Option<&str>,
-    engine: Option<&str>,
-) -> Result<ResolvedRun, SettingsError> {
-    resolve_run_settings_of(
-        models::builtin(),
-        cfg,
-        env,
-        args,
-        interactive,
-        &StageModels::of_default_engine(model),
-        engine,
-        None,
-    )
 }
 
 /// [`resolve_run_settings`] with every default the stage serves in `list` (`GET /v1/direct/models`; `None` when it was not read or could not be):
@@ -1324,15 +1246,6 @@ pub fn with_review_setting(
     request
 }
 
-/// `request` with the machine kind of the run: `microvm` and `instances` become the `compute` member; `auto` and no setting leave it out, so
-/// the request is byte for byte the one an older client sends and the stage's own policy decides.
-pub fn with_compute_setting(
-    request: StartDirectRunRequest,
-    compute: Option<ComputeMode>,
-) -> StartDirectRunRequest {
-    with_compute_choice(request, compute, None)
-}
-
 /// `request` with the machine kind and the user's container signals: the `compute` member is sent for `microvm` and `instances`, and also
 /// for `auto` when a list is set, because the stage must see the list. `auto` with no list leaves the member out.
 pub fn with_compute_choice(
@@ -1718,12 +1631,7 @@ pub const RESEND_LIMIT: &str = "A start with --every without --start-at, or with
 
 /// The line on standard error after a start whose every try ended in an answer the client retries (HTTP 429 or 5xx, a dropped
 /// connection, a timeout), so the stage may have made the run (issue 1370): `nonce` is the value this start used, set or random. It
-/// carries neither the prompt nor a credential.
-pub fn uncertain_start_line(nonce: &str) -> String {
-    uncertain_start_line_pinned(nonce, None)
-}
-
-/// [`uncertain_start_line`] that also names `pins` ([`ResolvedRun::resend_pins`]), the flags that make another `ham` resolve the same
+/// carries neither the prompt nor a credential. It also names `pins` ([`ResolvedRun::resend_pins`]), the flags that make another `ham` resolve the same
 /// model and engine, so the resend sends the same request.
 pub fn uncertain_start_line_pinned(nonce: &str, pins: Option<&str>) -> String {
     let with = match pins {
@@ -1749,7 +1657,7 @@ pub fn unrepeatable_flag(args: &crate::command::DirectArgs) -> Option<&'static s
     }
 }
 
-/// [`uncertain_start_line`] for a start of [`unrepeatable_flag`]: no value is offered, because the resend would be another request.
+/// [`uncertain_start_line_pinned`] for a start of [`unrepeatable_flag`]: no value is offered, because the resend would be another request.
 pub fn uncertain_unrepeatable_line(flag: &str) -> String {
     format!(
         "ham: the stage may have made this run; a start with {flag} is another request each time it is sent, so look for the run with ham runs before you start it again."
@@ -1787,7 +1695,8 @@ pub fn direct_idempotency_key_on(
     hex(&h.finalize())
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
+/// `bytes` in lower-case hex.
+pub fn hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {

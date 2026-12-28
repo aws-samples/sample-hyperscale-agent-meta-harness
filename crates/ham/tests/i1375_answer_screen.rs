@@ -2011,3 +2011,251 @@ fn i1519_a_text_that_the_events_gave_back_is_not_repeated_beside_another_answer(
     let sent: usize = (0..40).map(|_| answers(&tick(&mut app))).sum();
     assert_eq!(sent, 0);
 }
+
+// ---- issue 1533: every answer keeps its own repeat ------------------------------------------------------------------------------------------
+
+/// Plays 60 s of the run. `service` replies to each answer that goes out, by its text; returns the texts that went out.
+fn repeats(app: &mut App, service: fn(&str) -> Option<&'static str>) -> Vec<String> {
+    let mut out = vec![];
+    for _ in 0..60 {
+        for e in tick(app) {
+            let Effect::Answer { answer, .. } = e else {
+                continue;
+            };
+            let text = answer.text.unwrap_or_default();
+            app.update(Msg::Answered {
+                run_id: RUN.into(),
+                request_id: answer.request_id.clone(),
+                result: service(&text).map_or_else(
+                    || {
+                        Ok(InputAccepted {
+                            run_id: RUN.into(),
+                            request_id: answer.request_id,
+                            state: "already-queued".into(),
+                        })
+                    },
+                    |why| Err(why.into()),
+                ),
+            });
+            next_read(app);
+            out.push(text);
+        }
+    }
+    out
+}
+
+/// The reply to the first answer was lost, a session used an answer of its kind, and the newer question is answered and confirmed.
+fn first_lost_then_a_newer_answer(away: bool) -> App {
+    let mut app = opened();
+    type_answer(&mut app, "the first answer", 5);
+    app.update(reply_to(10, Some(LOST[0])));
+    app.update(pages(vec![
+        accepted(),
+        taken(),
+        received(13),
+        newer_question(),
+    ]));
+    type_answer(&mut app, "the second answer", 10);
+    app.update(reply_to(30, None));
+    next_read(&mut app);
+    assert_eq!(app.chat_text().as_deref(), Some(""), "TRIGGER ABSENT");
+    if away {
+        app.open_run(OTHER);
+        app.open_run(RUN);
+        let words = [accepted(), taken(), received(13), newer_question()];
+        app.update(pages(asked().into_iter().chain(words).collect()));
+    }
+    app
+}
+
+/// The answer that was taken is another client's: the service is still asked about the first text, and its refusal gives that text back.
+#[test]
+fn i1533_the_first_text_is_asked_about_after_a_newer_answer() {
+    for away in [false, true] {
+        let mut app = first_lost_then_a_newer_answer(away);
+        let out = repeats(&mut app, |text| {
+            (text == "the first answer").then_some(ALREADY_ANSWERED)
+        });
+        let asked = out.iter().filter(|t| *t == "the first answer").count();
+        assert_eq!(asked, 1, "away {away}: the service is asked once: {out:?}");
+        assert_eq!(app.chat_text().as_deref(), Some("the first answer"));
+    }
+}
+
+/// The answer that was taken is ours: the service says so, and the end of the app warns of nothing.
+#[test]
+fn i1533_the_end_of_the_app_does_not_warn_of_a_used_answer_after_a_newer_one() {
+    for away in [false, true] {
+        let mut app = first_lost_then_a_newer_answer(away);
+        repeats(&mut app, |_| None);
+        let quit = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(
+            quit.contains(&Effect::Quit),
+            "away {away}: {}",
+            screen(&app)
+        );
+        assert_eq!(app.chat_text().as_deref(), Some(""));
+    }
+}
+
+/// The service has the first text. The reply to a second one is lost, and its repeat is refused: the second text is in the box, and the first one goes
+/// on with its repeats.
+#[test]
+fn i1533_the_accepted_text_is_repeated_after_a_lost_and_refused_second_one() {
+    for away in [false, true] {
+        let mut app = opened();
+        type_answer(&mut app, "poll the log", 5);
+        app.update(reply_to(10, None));
+        for _ in 0..20 {
+            tick(&mut app);
+        }
+        type_answer(&mut app, "or stop", 30);
+        app.update(reply_to(10, Some(LOST[0])));
+        app.update(pages(vec![accepted()]));
+        if away {
+            app.open_run(OTHER);
+            app.open_run(RUN);
+            app.update(pages(asked().into_iter().chain([accepted()]).collect()));
+        }
+        let out = repeats(&mut app, |text| {
+            (text == "or stop").then_some(ALREADY_ANSWERED)
+        });
+        let refused = out.iter().position(|t| t == "or stop");
+        let after = &out[refused.expect("TRIGGER ABSENT: the second text is not asked about")..];
+        assert!(
+            after.contains(&"poll the log".to_string()),
+            "away {away}: the accepted text is not sent again: {out:?}"
+        );
+        assert_eq!(app.chat_text().as_deref(), Some("or stop"));
+    }
+}
+
+/// What stays: an answer without text whose reply was lost gives the keys back, goes out again only once the events show that the service has one of
+/// its kind, and a refusal ends its repeats.
+#[test]
+fn i1533_a_lost_finish_is_repeated_once_the_events_show_it() {
+    for (refusal, most) in [(None, 5), (Some(RUN_FINISHED), 1)] {
+        let mut app = opened();
+        assert_eq!(finish(&mut app), 1);
+        app.update(reply_to(10, Some(LOST[0])));
+        next_read(&mut app);
+        assert_eq!(repeats(&mut app, |_| None), Vec::<String>::new());
+        app.update(pages(vec![finish_accepted()]));
+        let service: fn(&str) -> Option<&'static str> = if refusal.is_some() {
+            |_| Some(RUN_FINISHED)
+        } else {
+            |_| None
+        };
+        let sent = repeats(&mut app, service).len();
+        assert!((1..=most).contains(&sent), "{refusal:?}: {sent}");
+        assert_eq!(app.chat_text().as_deref(), Some(""));
+    }
+}
+
+/// What stays: the reply to a text of the typing screen was lost and its repeat is confirmed: the typing screen gives the text up, and the end of the
+/// app warns of nothing.
+#[test]
+fn i1533_a_confirmed_repeat_leaves_no_text_on_the_typing_screen() {
+    let mut app = opened();
+    write_answer(&mut app, "poll the log");
+    app.update(reply_to(10, Some(LOST[0])));
+    next_read(&mut app);
+    assert_eq!(repeats(&mut app, |_| None), ["poll the log"]);
+    let quit = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(quit.contains(&Effect::Quit), "{}", screen(&app));
+}
+
+/// What stays: the events show the accepted first text while the first request of a second one of its kind is out. Neither goes out again before the
+/// reply comes.
+#[test]
+fn i1533_no_repeat_of_a_second_text_whose_first_request_is_out() {
+    let mut app = opened();
+    type_answer(&mut app, "poll the log", 5);
+    app.update(reply_to(10, None));
+    for _ in 0..20 {
+        tick(&mut app);
+    }
+    type_answer(&mut app, "or stop", 30);
+    app.update(pages(vec![accepted()]));
+    let beside: usize = (0..40).map(|_| answers(&tick(&mut app))).sum();
+    assert_eq!(beside, 0);
+    app.update(reply_to(10, Some(ALREADY_ANSWERED)));
+    next_read(&mut app);
+    assert_eq!(app.chat_text().as_deref(), Some("or stop"));
+}
+
+/// What stays: the reply to the first request comes while the repeat is out: the text stands in the conversation from then on.
+#[test]
+fn i1533_a_first_reply_beside_the_repeat_puts_the_text_in_the_conversation() {
+    let mut app = opened();
+    type_answer(&mut app, "poll the log", 5);
+    app.update(pages(vec![accepted()]));
+    let repeated = (0..40).any(|_| answers(&tick(&mut app)) == 1);
+    assert!(repeated, "TRIGGER ABSENT: no repeat");
+    app.update(reply_to(10, None));
+    let s = screen(&app);
+    assert!(s.contains("you      poll the log"), "{s}");
+}
+
+/// A draft for the question stands on the typing screen while another text answers it from the box. The reply is lost and the repeat is confirmed: the
+/// draft was never sent, so it is still there.
+#[test]
+fn i1533_a_confirmed_repeat_keeps_another_draft_of_the_typing_screen() {
+    let mut app = opened();
+    press(&mut app, KeyCode::Char('p'));
+    for c in "a draft".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Esc);
+    type_answer(&mut app, "poll the log", 5);
+    app.update(reply_to(10, Some(LOST[0])));
+    next_read(&mut app);
+    assert_eq!(repeats(&mut app, |_| None), ["poll the log"]);
+    app.update(pages(vec![closed(12, "expired")]));
+    let text = app.chat_text().unwrap();
+    assert!(text.contains("a draft"), "the draft is gone: {text:?}");
+}
+
+/// A finish went out and its reply was lost; then the question closes under an empty typing screen: no text of that screen was sent.
+#[test]
+fn i1533_an_empty_typing_screen_does_not_say_that_its_answer_was_sent() {
+    let mut app = opened();
+    assert_eq!(finish(&mut app), 1);
+    app.update(reply_to(10, Some(LOST[0])));
+    next_read(&mut app);
+    press(&mut app, KeyCode::Char('p'));
+    app.update(pages(vec![closed(12, "expired")]));
+    let s = screen(&app);
+    assert!(s.contains("this question is closed"), "TRIGGER ABSENT: {s}");
+    assert!(!s.contains("your answer was sent"), "{s}");
+}
+
+/// What stays: the service took a second text to the question after the first one, so the first is not sent again beside it.
+#[test]
+fn i1533_the_first_text_is_not_repeated_once_the_service_took_the_second() {
+    let mut app = opened();
+    type_answer(&mut app, "poll the log", 5);
+    app.update(reply_to(10, None));
+    for _ in 0..20 {
+        tick(&mut app);
+    }
+    type_answer(&mut app, "or stop", 30);
+    app.update(reply_to(10, None));
+    app.update(pages(vec![accepted()]));
+    let out = repeats(&mut app, |text| {
+        (text == "poll the log").then_some(ALREADY_ANSWERED)
+    });
+    assert!(!out.is_empty(), "TRIGGER ABSENT: no repeat");
+    assert!(out.iter().all(|t| t == "or stop"), "{out:?}");
+    assert_eq!(app.chat_text().as_deref(), Some(""));
+}
+
+/// What stays: a finish whose reply was lost is not sent again when the events show that an answer of another kind waits.
+#[test]
+fn i1533_a_lost_finish_is_not_repeated_beside_an_answer_of_another_kind() {
+    let mut app = opened();
+    assert_eq!(finish(&mut app), 1);
+    app.update(reply_to(10, Some(LOST[0])));
+    app.update(pages(vec![accepted()]));
+    assert_eq!(repeats(&mut app, |_| None), Vec::<String>::new());
+}

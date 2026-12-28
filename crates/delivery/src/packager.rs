@@ -39,6 +39,8 @@ use crate::git::Git;
 use crate::held_back::HeldBack;
 use crate::ports::{Artifacts, Blobs, PutMeta};
 use crate::validator::{DeliveryTarget, Protected, protected};
+use ham_core::delivery_words::{quote, reason_sentence, wall_time};
+use harness_protocol::bundle_header::is_object_id;
 use harness_protocol::common::Usage;
 use harness_protocol::direct::{
     DirectAttempt, DirectEvidence, DirectGoalRounds, DirectObservation, DirectObservationKind,
@@ -121,16 +123,6 @@ fn cell(s: &str) -> String {
     one_line.join(" ").replace('|', "\\|").trim().to_string()
 }
 
-/// `3731` as `1h 2m 11s`; the units that are zero at the front are left out.
-pub fn wall_time(secs: u64) -> String {
-    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
-    match (h, m) {
-        (0, 0) => format!("{s}s"),
-        (0, _) => format!("{m}m {s}s"),
-        _ => format!("{h}h {m}m {s}s"),
-    }
-}
-
 /// The `Tokens` row: the total, then the four kinds of token it adds up, each by name. `input` counts only the tokens the model read
 /// without a cache, so a run that mostly re-read its prompt cache shows a small input and a large `cache read`. The total is the sum the run
 /// card prints (control-api `total_tokens`) with the saturating addition agentd uses for the same counters. Plain digits: the live gate reads the
@@ -147,28 +139,11 @@ fn tokens_row(u: &Usage) -> String {
     )
 }
 
-/// `text` as a Markdown block quote: every line, an empty one as a bare `>`, so nothing in it starts a heading or a
-/// table of its own.
-fn quote(text: &str) -> String {
-    text.trim_end_matches(['\n', '\r'])
-        .lines()
-        .map(|l| {
-            let l = l.trim_end_matches('\r');
-            if l.is_empty() {
-                ">".to_string()
-            } else {
-                format!("> {l}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// EVIDENCE.md of a direct run, from the request alone (deterministic). It states what Cline reported and what the harness
 /// did, and claims nothing about the work: no word of a check the harness does not make
 /// (`harness_protocol::direct::banned_claim_word`).
 pub fn render_evidence(r: &PackageRequest) -> String {
-    render_evidence_with(r, None)
+    render_evidence_for(r, None, None, &PlanFacts::default())
 }
 
 /// The Detail row: the run's own detail, then what the zip holds that a repository would have refused, as the run card puts the
@@ -184,12 +159,6 @@ fn detail_row(detail: Option<&str>, zip_holds: Option<&str>) -> Option<String> {
         (None, Some(h)) => Some(h.to_string()),
         (None, None) => None,
     }
-}
-
-/// [`render_evidence`] with the sentence on what the zip holds that a repository would have refused,
-/// which the packager reads from the bundle it packages. The sentence ends the Detail row, as it ends the Detail of the run card.
-pub fn render_evidence_with(r: &PackageRequest, zip_holds: Option<&str>) -> String {
-    render_evidence_for(r, zip_holds, None, &PlanFacts::default())
 }
 
 /// What EVIDENCE.md takes from the plan's own record ([`PLAN_RECORD`], written by run-session's `plan-delivery` before the packager runs,
@@ -209,13 +178,6 @@ pub struct PlanFacts {
     pub earlier: Option<crate::earlier::EarlierMessages>,
 }
 
-/// A commit id: 40 or 64 lowercase hexadecimal characters.
-fn is_commit(s: &str) -> bool {
-    matches!(s.len(), 40 | 64)
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 impl PlanFacts {
     /// The facts of `record`, the bytes of the plan's record, for run `run_id`.
     pub fn from_record(record: &[u8], run_id: &str) -> PlanFacts {
@@ -230,7 +192,7 @@ impl PlanFacts {
             measured_from: v
                 .pointer("/summary/git/baseSha")
                 .and_then(serde_json::Value::as_str)
-                .filter(|s| is_commit(s))
+                .filter(|s| is_object_id(s))
                 .map(str::to_string),
             objective: v
                 .get("objective")
@@ -242,17 +204,17 @@ impl PlanFacts {
     }
 }
 
-/// [`render_evidence_with`] with the section on a delivered copy of the work tree: which of its files differ from the
-/// engine's last commit, as the packager read it from the bundle it packages ([`CopyDiffers`]). The section stands before "What the
-/// harness did". Without `copy` (every run that is delivered from its final bundle) the file is the one [`render_evidence_with`] writes.
-/// `plan` holds what the plan's own record says ([`PlanFacts`]).
+/// [`render_evidence_lockfiles`] of a source zip that holds nothing but what the arguments say: the entry the tests of the texts use.
 pub fn render_evidence_for(
     r: &PackageRequest,
     zip_holds: Option<&str>,
     copy: Option<&CopyDiffers>,
     plan: &PlanFacts,
 ) -> String {
-    render_evidence_all(r, zip_holds, copy, plan, None, ZipKind::Source)
+    let zip = ZipKind::Source;
+    render_evidence_lockfiles(
+        r, zip_holds, copy, plan, None, zip, None, None, false, false, None, None,
+    )
 }
 
 /// Which of the two zips an EVIDENCE.md is written for (issue 1116): its `## Contents` lists what that zip holds.
@@ -262,34 +224,6 @@ pub enum ZipKind {
     Source,
     /// `<top>-evidence.zip`: EVIDENCE.md, `evidence/` and the manifest, no source; the list names the source zip.
     Evidence,
-}
-
-/// [`render_evidence_for`] with what the zip's own copy of the plan's record says about the session ([`RecordFacts`], issue 1112), as the
-/// packager read it: the sentence of "What the harness did" names a commit of the harness's own only when the summary says the end of the
-/// session made one. `None` (no record the packager could read, and a caller that read none) names no commit there; the rest of the file
-/// is the one [`render_evidence_for`] always wrote. `zip` is the zip the file goes into (issue 1116): the list under `## Contents` names what that zip holds, and the
-/// session summary only when the record holds one.
-pub fn render_evidence_read(
-    r: &PackageRequest,
-    zip_holds: Option<&str>,
-    copy: Option<&CopyDiffers>,
-    record: Option<&RecordFacts>,
-    zip: ZipKind,
-) -> String {
-    render_evidence_all(r, zip_holds, copy, &PlanFacts::default(), record, zip)
-}
-
-/// [`render_evidence_read`] with what the plan's own record says as well ([`PlanFacts`], as [`render_evidence_for`] takes it): the
-/// packager reads both from the zip's copy of the record, so its EVIDENCE.md keeps the facts of each.
-pub fn render_evidence_all(
-    r: &PackageRequest,
-    zip_holds: Option<&str>,
-    copy: Option<&CopyDiffers>,
-    plan: &PlanFacts,
-    record: Option<&RecordFacts>,
-    zip: ZipKind,
-) -> String {
-    render_evidence_flat(r, zip_holds, copy, plan, record, zip, None, None, false)
 }
 
 /// Issue 1223 (first review, finding 14): what EVIDENCE.md says of a flattened export, which the packager read from the
@@ -440,76 +374,25 @@ fn flattened_lines(r: &PackageRequest, f: &Flattened) -> Vec<String> {
             // Issue 1340: why the run's commits were not kept, when the delivery record names a reason.
             f.not_kept
                 .as_deref()
-                .map(|w| format!(" {}", crate::rewrite::reason_sentence(w)))
+                .map(|w| format!(" {}", reason_sentence(w)))
                 .unwrap_or_default()
         ),
     ]
 }
 
-/// [`render_evidence_all`] with the section on a flattened export ([`Flattened`], issue 1223), which stands before "What the harness did",
-/// and the section on what the end commit took in ([`EndCommit`], issue 1259), which stands after it. The packager passes `end` only when
-/// the zip's record says the end of the session made the delivered head ([`Packager::end_commit`]); `None` adds nothing. `links` says that
-/// the zip holds [`LINKS_FILE`], which `## Contents` then names.
-#[allow(clippy::too_many_arguments)] // the request and each fact the packager read are named by the callers; a struct would only rename them
-pub fn render_evidence_flat(
-    r: &PackageRequest,
-    zip_holds: Option<&str>,
-    copy: Option<&CopyDiffers>,
-    plan: &PlanFacts,
-    record: Option<&RecordFacts>,
-    zip: ZipKind,
-    flat: Option<&Flattened>,
-    end: Option<&EndCommit>,
-    links: bool,
-) -> String {
-    render_evidence_risk(
-        r, zip_holds, copy, plan, record, zip, flat, end, links, false,
-    )
-}
-
-/// [`render_evidence_flat`] for a zip that holds the risk report: `risk` adds the two lines of `RISK.md` and
-/// `evidence/risk.json` to `## Contents`, before the manifest line, after the `LINKS.json` line that `links` adds. Nothing else of the file changes.
-#[allow(clippy::too_many_arguments)] // the request and each fact the packager read are named by the callers; a struct would only rename them
-pub fn render_evidence_risk(
-    r: &PackageRequest,
-    zip_holds: Option<&str>,
-    copy: Option<&CopyDiffers>,
-    plan: &PlanFacts,
-    record: Option<&RecordFacts>,
-    zip: ZipKind,
-    flat: Option<&Flattened>,
-    end: Option<&EndCommit>,
-    links: bool,
-    risk: bool,
-) -> String {
-    render_evidence_held(
-        r, zip_holds, copy, plan, record, zip, flat, end, links, risk, None,
-    )
-}
-
-/// [`render_evidence_risk`] with what the run kept under `.ham/held-back/` (issue 1319, [`HeldBack`]): the section
-/// [`crate::held_back::HEADING`] stands after the engine's last message, before the clean-checkout test report. `None` adds nothing.
-#[allow(clippy::too_many_arguments)] // the request and each fact the packager read are named by the callers; a struct would only rename them
-pub fn render_evidence_held(
-    r: &PackageRequest,
-    zip_holds: Option<&str>,
-    copy: Option<&CopyDiffers>,
-    plan: &PlanFacts,
-    record: Option<&RecordFacts>,
-    zip: ZipKind,
-    flat: Option<&Flattened>,
-    end: Option<&EndCommit>,
-    links: bool,
-    risk: bool,
-    held_back: Option<&HeldBack>,
-) -> String {
-    render_evidence_lockfiles(
-        r, zip_holds, copy, plan, record, zip, flat, end, links, risk, held_back, None,
-    )
-}
-
-/// [`render_evidence_held`] with the lockfiles of the head that name the session's package proxy:
-/// the section [`crate::proxy_lockfiles::HEADING`] stands after the held-back section. `None` adds nothing.
+/// EVIDENCE.md with what the packager read from the bundle and the record it packages. `None` or `false` leaves a part out:
+/// - `zip_holds`: what the zip holds that a repository would have refused (`harness_protocol::direct::zip_holds`); it ends the Detail row.
+/// - `copy`: which files of a delivered copy of the work tree differ from the engine's last commit, before "What the harness did".
+/// - `plan`: what the plan's own record says ([`PlanFacts`]).
+/// - `record` (issue 1112): what the zip's own copy of that record says about the session. "What the harness did" names a commit of the
+///   harness's own only when the summary says the end of the session made one.
+/// - `zip` (issue 1116): the zip the file goes into; `## Contents` names what that zip holds.
+/// - `flat` (issue 1223): the section on a flattened export, before "What the harness did".
+/// - `end` (issue 1259): the section on what the end commit took in, after it; the packager passes it only when the zip's record says the end
+///   of the session made the delivered head ([`Packager::end_commit`]).
+/// - `links` and `risk`: the zip holds [`LINKS_FILE`], and the risk report; `## Contents` names them.
+/// - `held_back` (issue 1319): what the run kept under `.ham/held-back/`, after the engine's last message.
+/// - `lockfiles`: the lockfiles of the head that name the session's package proxy, after the held-back section.
 #[allow(clippy::too_many_arguments)] // the request and each fact the packager read are named by the callers; a struct would only rename them
 pub fn render_evidence_lockfiles(
     r: &PackageRequest,

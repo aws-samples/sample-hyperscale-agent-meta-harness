@@ -63,10 +63,10 @@ impl DiskProbe for RoomyDisk {
     }
 }
 
-/// The small test request of a route: every answer is the one scripted, and the routes asked are kept.
+/// The small test request of a route: the scripted answers in turn, the last one from then on, and the routes asked are kept.
 #[derive(Debug)]
 struct Answers {
-    answer: ProbeAnswer,
+    answers: Vec<ProbeAnswer>,
     asked: Mutex<Vec<String>>,
 }
 
@@ -76,8 +76,9 @@ impl RouteProbe for Answers {
         route: &'a Route,
     ) -> Pin<Box<dyn Future<Output = ProbeAnswer> + Send + 'a>> {
         Box::pin(async move {
-            self.asked.lock().unwrap().push(route.id.clone());
-            self.answer.clone()
+            let mut asked = self.asked.lock().unwrap();
+            asked.push(route.id.clone());
+            self.answers[asked.len().min(self.answers.len()) - 1].clone()
         })
     }
 }
@@ -231,6 +232,14 @@ struct Run {
 
 /// One run: three routes, a probe that answers `answer` for every route, a disk with room.
 async fn run(refuse_switch: bool, prompt_error: (&'static str, Value), answer: ProbeAnswer) -> Run {
+    run_answered(refuse_switch, prompt_error, vec![answer]).await
+}
+
+async fn run_answered(
+    refuse_switch: bool,
+    prompt_error: (&'static str, Value),
+    answers: Vec<ProbeAnswer>,
+) -> Run {
     let p0 = spawn_engine(refuse_switch, prompt_error);
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let (_tx, rx) = mpsc::channel::<Instruct>(16);
@@ -240,7 +249,7 @@ async fn run(refuse_switch: bool, prompt_error: (&'static str, Value), answer: P
         .with_activity(activity.clone())
         .with_cancel(cancel_rx.clone(), Duration::from_secs(10));
     let probes = Arc::new(Answers {
-        answer,
+        answers,
         asked: Mutex::default(),
     });
     let disk = Arc::new(RoomyDisk(AtomicU32::new(0)));
@@ -410,6 +419,25 @@ async fn a_probe_that_does_not_answer_is_not_the_signature() {
         r.end.disk_full
     );
     assert_eq!(count(&r.received, "session/set_config_option"), 0);
+}
+
+/// Issue 1524: one route of the walk does not answer, or is refused, and the other refuses the switch the bare way: the failed test request counts, so
+/// the walk is no local fault and the run waits.
+#[tokio::test(start_paused = true)]
+async fn i1524_one_failed_test_request_in_the_walk_is_not_the_signature() {
+    for failed in [
+        ProbeAnswer::Down("503".into()),
+        ProbeAnswer::Refused("403".into()),
+    ] {
+        let answers = vec![failed.clone(), ProbeAnswer::Healthy];
+        let r = run_answered(true, ("Internal error", Value::Null), answers).await;
+        assert_eq!(r.asked[..2], [MODEL_B, MODEL_C], "{failed:?}");
+        assert!(
+            kinds(&r.events).contains(&"provider-wait".to_string()),
+            "{failed:?}: {:?}",
+            r.events
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

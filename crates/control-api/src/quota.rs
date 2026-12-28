@@ -15,6 +15,7 @@
 //! - [`QuotaRead::NotAsked`] is an execution client that reads no quota (the default of the trait): the start logs nothing and the list leaves the member out.
 
 use crate::handler::{Execution, Reply, error};
+use ham_core::models::zero_message;
 use harness_protocol::api::v1::{ModelList, ModelQuota, QuotaState};
 use std::time::Duration;
 
@@ -123,15 +124,6 @@ pub async fn read<E: Execution>(
         )),
         QuotaRead::Unread(why) => Some(quota(QuotaState::Unread, None, Some(why))),
     }
-}
-
-/// The words of the refusal of a start on the model `name` (`id`) whose quota `q` is 0.
-pub fn zero_message(name: &str, id: &str, q: &ModelQuota) -> String {
-    format!(
-        "{name} ({id}) cannot run on this stage: its tokens-per-minute quota {} is 0 in account {} ({}), so every call of the model would be throttled. \
-         The run was not started. The account owner can raise the quota in Service Quotas (service Amazon Bedrock, quota code {}), or you can pick another model.",
-        q.code, q.account, q.region, q.code
-    )
 }
 
 /// The one log line of a read at a start.

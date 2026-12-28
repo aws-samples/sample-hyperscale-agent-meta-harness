@@ -356,7 +356,7 @@ pub fn encoded_forms(value: &str) -> Vec<String> {
 }
 
 /// `bytes` with every byte outside RFC 3986's unreserved characters written `%XX` (upper-case hex).
-fn percent_encode(bytes: &[u8]) -> String {
+pub(crate) fn percent_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 3);
     for &b in bytes {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {

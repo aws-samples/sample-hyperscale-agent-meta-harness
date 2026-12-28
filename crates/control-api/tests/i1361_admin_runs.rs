@@ -109,6 +109,12 @@ impl Stage {
 }
 
 impl Store for &Stage {
+    async fn decisions_of(
+        &self,
+        _: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
+        Ok(None)
+    }
     async fn claim_idempotency(&self, c: &IdempotencyItem) -> Result<IdempotencyItem, StoreError> {
         self.log("claim_idempotency");
         Ok(c.clone())

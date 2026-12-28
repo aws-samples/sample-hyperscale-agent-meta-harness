@@ -89,7 +89,7 @@ pub enum TableError {
     /// The table refused the request itself (an item over 400 KB, two operations on one item, a bad key).
     #[error("the table refused the write: {0}")]
     Invalid(String),
-    /// The table is busy with a conflicting write or throttling; the same request may succeed in a moment.
+    /// The table is busy with a conflicting write; the same request may succeed in a moment.
     #[error("the table is busy: {0}")]
     Contended(String),
     #[error("the table is unavailable: {0}")]

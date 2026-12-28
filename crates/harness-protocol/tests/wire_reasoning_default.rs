@@ -5,7 +5,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::direct::{
     CLINE_KEYS, DirectInvocationError, DirectInvocationRequest, DirectSummary, EngineConfig,
     KeyKind, REASONING_LEVELS, check_engine_config, table_problems, validate_direct_invocation,
@@ -58,11 +57,6 @@ fn cfg(settings: Value) -> EngineConfig {
         schema: 1,
         settings: settings.as_object().unwrap().clone(),
     }
-}
-
-#[test]
-fn the_protocol_is_1_46_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 // ---- the user's key ---------------------------------------------------------------------------------------------------------

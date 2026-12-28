@@ -887,12 +887,6 @@ fn flatten(table: &toml::Table, prefix: &mut Vec<String>, out: &mut BTreeMap<Vec
     }
 }
 
-/// Test hook: the proof on a given pair of texts and edit. Not part of the interface.
-#[doc(hidden)]
-pub fn prove_pair(old: &str, new: &str, edit: &Edit) -> Result<(), Refusal> {
-    prove(old, new, edit)
-}
-
 fn flat_of(text: &str) -> Result<BTreeMap<Vec<String>, Flat>, Refusal> {
     let table = toml::from_str::<toml::Table>(text).map_err(|_| Refusal::NotProvable)?;
     let mut out = BTreeMap::new();
@@ -902,7 +896,7 @@ fn flat_of(text: &str) -> Result<BTreeMap<Vec<String>, Flat>, Refusal> {
 
 /// Requires that `new` reads as `old` with exactly the intended key changed. A table above the edited key may appear or vanish with it
 /// (an emptied table goes, a new table comes), so an empty table there is left out of the comparison; a value there is not.
-fn prove(old: &str, new: &str, edit: &Edit) -> Result<(), Refusal> {
+pub fn prove(old: &str, new: &str, edit: &Edit) -> Result<(), Refusal> {
     let mut want = flat_of(old)?;
     let mut got = flat_of(new)?;
     let path = match edit {

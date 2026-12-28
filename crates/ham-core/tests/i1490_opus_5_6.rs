@@ -442,7 +442,7 @@ fn i1490_the_failover_lists_of_opus_5_6_start_with_its_other_profile_then_opus_5
     assert_eq!(by_engine(Engine::DEFAULT, OPUS_56_GL), strs(&by_alt));
     assert_eq!(by_engine(Engine::OPENCODE, OPUS_56), strs(&opencode_list));
     // The routes carry the row's limits, and the Cline row's reasoning level.
-    let specs = row(cline(), OPUS_56).route_specs();
+    let specs = ham_core::models::routes_of(row(cline(), OPUS_56));
     assert_eq!(
         specs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
         [OPUS_56, OPUS_56_GL]
@@ -470,7 +470,7 @@ fn i1490_the_failover_lists_of_opus_5_6_start_with_its_other_profile_then_opus_5
         (on_56.context_tokens, on_56.max_output_tokens),
         (990_000, 128_000)
     );
-    let specs = row(opencode(), OPUS_56).route_specs();
+    let specs = ham_core::models::routes_of(row(opencode(), OPUS_56));
     assert_eq!(specs.len(), 1, "the OpenCode row has one route");
     assert_eq!(
         (
@@ -563,8 +563,14 @@ fn i1490_the_content_filter_chain_of_opus_5_6_is_gpt_6_2_sol() {
 fn i1490_glm_5_3_and_opus_5_6_are_an_unmeasured_pair_that_moves_no_shipped_list() {
     let glm = row(cline(), GLM);
     let opus = row(cline(), OPUS_56);
-    assert!(glm.unmeasured_with(opus), "GLM 5.3 to Opus 5.6");
-    assert!(opus.unmeasured_with(glm), "Opus 5.6 to GLM 5.3");
+    assert!(
+        ham_core::models::switch_unmeasured(&glm.id, &opus.id),
+        "GLM 5.3 to Opus 5.6"
+    );
+    assert!(
+        ham_core::models::switch_unmeasured(&opus.id, &glm.id),
+        "Opus 5.6 to GLM 5.3"
+    );
     // The seven other models of the switch record passed with Opus 5.6 in both directions.
     for other in [
         OPUS_US,
@@ -577,7 +583,8 @@ fn i1490_glm_5_3_and_opus_5_6_are_an_unmeasured_pair_that_moves_no_shipped_list(
     ] {
         let o = row(cline(), other);
         assert!(
-            !opus.unmeasured_with(o) && !o.unmeasured_with(opus),
+            !ham_core::models::switch_unmeasured(&opus.id, &o.id)
+                && !ham_core::models::switch_unmeasured(&o.id, &opus.id),
             "{other}"
         );
     }

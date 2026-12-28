@@ -927,6 +927,22 @@ async fn i1188_a_503_is_tried_again_and_the_200_after_it_is_used() {
     assert!(tc_dir(&d).join(&t.sha).join("bin/tool").is_file());
 }
 
+/// Issue 1525: S3 says a throttle with a 503; the store's operator can do nothing about it.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1525_a_store_that_stays_throttled_says_so_and_sends_nobody_to_the_operator() {
+    let store = Store::start().await;
+    let t = good();
+    store.hold(&t);
+    store.answer(&record_path(&t.sha), vec![Answer::status(503)]);
+    let d = Direct::start(opts_with(list_of(&[&t.sha]))).await;
+    let resp = run(&d, settings(&store)).await;
+    let detail = stopped(&d, &resp);
+    assert!(
+        detail.contains("the toolchain store asked to slow down") && !detail.contains("operator"),
+        "{detail}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn i1188_a_redirect_is_not_followed() {
     let store = Store::start().await;

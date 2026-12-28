@@ -155,7 +155,7 @@ fn b846_the_guide_says_the_keys_of_the_retry_offer_stay_in_view_on_a_short_scree
     // The line the guide quotes is the last line of the offer as the product words it.
     let keys = "Enter starts it · Esc cancels";
     assert_eq!(
-        ham_core::retry::confirmation(RUN, None, false)
+        ham_core::retry::confirmation_for(None, RUN, None, false, None)
             .lines()
             .last(),
         Some(keys)

@@ -75,15 +75,18 @@ impl ObjectStore for S3Store {
                 .map_err(|e| StoreError::Unavailable(e.to_string()))?;
             let resp = self
                 .http
-                .send(SignedRequest {
-                    method: "GET",
-                    url: &url,
-                    service: "s3",
-                    region: &self.region,
-                    creds: &creds,
-                    content_type: None,
-                    body: vec![],
-                })
+                .send_repeated(
+                    SignedRequest {
+                        method: "GET",
+                        url: &url,
+                        service: "s3",
+                        region: &self.region,
+                        creds: &creds,
+                        content_type: None,
+                        body: vec![],
+                    },
+                    &[],
+                )
                 .await
                 .map_err(|e| StoreError::Unavailable(e.to_string()))?;
             match resp.status {

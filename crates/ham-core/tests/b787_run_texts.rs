@@ -5,7 +5,7 @@
 
 use ham_core::alert::{notification_bytes, notification_bytes_for};
 use ham_core::chat::{ChatInputs, ChatModel};
-use ham_core::messages::{explain_refusal, explain_refusal_for, status_line, status_line_for};
+use ham_core::messages::{explain_refusal_for, status_line_for};
 use ham_core::state::{RunState, RunView};
 use harness_protocol::envelope::Envelope;
 use harness_protocol::messages::{MessageMode, MessageState, MessageView};
@@ -103,13 +103,12 @@ fn b787_a_message_row_names_the_engine_of_the_run_and_the_old_call_names_the_def
     );
     for m in [&now, &next, &taking] {
         assert_eq!(
-            status_line(m, 2),
+            status_line_for(None, m, 2),
             status_line_for(Some("cline"), m, 2),
             "Cline's words are unchanged"
         );
-        assert_eq!(status_line(m, 2), status_line_for(None, m, 2));
     }
-    assert_eq!(status_line(&now, 2), "waiting to interrupt Cline");
+    assert_eq!(status_line_for(None, &now, 2), "waiting to interrupt Cline");
 }
 
 #[test]
@@ -134,7 +133,7 @@ fn b787_a_refusal_names_the_engine_of_the_run() {
     );
     for code in ["no-message-control", "question-open", "too-many-pending"] {
         assert_eq!(
-            explain_refusal(409, code, ""),
+            explain_refusal_for(None, 409, code, ""),
             explain_refusal_for(Some("cline"), 409, code, ""),
             "{code}: the default engine's words are unchanged"
         );

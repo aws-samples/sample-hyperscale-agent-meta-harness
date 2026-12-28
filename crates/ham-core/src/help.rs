@@ -326,8 +326,7 @@ const OPT_RULES_NO_SKILLS: &str = "Install the pack's rule file without its skil
 const OPT_RULES_SHOW_RULES: &str =
     "Show rules from this folder or file instead of the default folder.";
 const OPT_RULES_SHOW_CONTINUE: &str = "Show this nudge file instead of the default one.";
-const OPT_RULES_SHOW_NO_RULES: &str =
-    "Show what a run started with --no-rules sends: no rule file and no skill.";
+const OPT_RULES_SHOW_NO_RULES: &str = "Show what a run started with --no-rules sends: no rule file, and no skill unless --skills names a folder.";
 const OPT_RULES_SHOW_SKILLS: &str =
     "Show the skills of this folder of skill folders instead of ~/.config/ham/skills/.";
 const OPT_RULES_SHOW_NO_SKILLS: &str = "Show what a run started with --no-skills sends: no skill.";

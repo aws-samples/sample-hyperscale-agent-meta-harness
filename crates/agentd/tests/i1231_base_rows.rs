@@ -339,6 +339,25 @@ async fn i1231_a_records_commit_the_head_does_not_hold_leaves_the_run_base() {
     );
 }
 
+/// `HEAD` names a commit the checkout has, so git would take it: only a full id is read as a base, a records commit or a head.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_git_would_resolve_is_no_commit_id() {
+    use agentd::direct::report::run::{base_log, checkout, checkout_commit, log_base};
+    use agentd::direct::review::{GitRepo, ReviewRepo};
+    let (tree, base) = checked_out("i1231-names", &row("pytest -q", 0, 6)).await;
+    assert_eq!(base_log(&tree, Some("HEAD")).await, None);
+    let at = log_base(&tree, Some(&base), Some("HEAD")).await;
+    assert_eq!(at.as_deref(), Some(base.as_str()));
+    assert!(GitRepo::new(&tree, &base).base_top_level().await.is_some());
+    assert_eq!(GitRepo::new(&tree, "HEAD").base_top_level().await, None);
+    let dest = tree.with_file_name("other");
+    let bundle = tree.with_file_name("repo.bundle");
+    let head = checkout(&bundle, "HEAD", &dest).await.unwrap_err();
+    assert_eq!(head, "the delivered head is not a commit id");
+    let head = checkout_commit(&tree, "HEAD", &dest).await.unwrap_err();
+    assert_eq!(head, "the base is not a commit id");
+}
+
 // ---- the whole run: the report module in the agent, the fake engine --------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]

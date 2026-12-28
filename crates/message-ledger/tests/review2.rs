@@ -397,6 +397,29 @@ async fn a_read_that_raced_a_transition_is_retried_not_reported_as_corruption() 
     assert_eq!(v.state, MessageState::DeliveryUnknown);
 }
 
+/// Issue 1525: the same for a claim: the owner withdraws the message between the claim's two reads, and the claim says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn i1525_a_claim_that_raced_a_withdrawal_reads_again() {
+    let table = MemTable::new();
+    let clock = ManualClock::at(T0);
+    let rival = Arc::new(Ledger::with_clock(table.clone(), clock.clone()));
+    rival.report_session(RUN, &gen_(1), "s1", 1).await.unwrap();
+    rival.admit(RUN, OWNER, &send(1, "a")).await.unwrap();
+    let r2 = rival.clone();
+    let hook: Hook = Box::new(move || {
+        block(async move { r2.withdraw(RUN, &mid(1)).await.unwrap() });
+    });
+    let racy = Racy {
+        inner: table.clone(),
+        hook: Arc::new(Mutex::new(Some(hook))),
+    };
+    let ledger = Ledger::with_clock(racy, clock);
+    let g = gen_(1);
+    let got = ledger.claim(RUN, &g, "s1", Some(&mid(1)), 1, false).await;
+    let state = MessageState::Withdrawn;
+    assert_eq!(got, Ok(ClaimResponse::NotPending { state }));
+}
+
 // ---- a finalize settles a run whose control item lost track of a message -----------------------------------------------------
 
 #[tokio::test]

@@ -340,7 +340,13 @@ async fn the_card_the_json_and_pull_show_the_tokens_and_cost_the_stage_reported(
     assert_eq!(last["tokens"], 1_200_000);
     assert_eq!(last["usd"], 1.4);
 
-    // `ham pull` prints the same numbers, plain and as JSON.
+    // `ham pull` prints the same numbers, plain and as JSON, and the notes of the run's end (issue 1539).
+    let notes = json!([{"kind": "a_kind", "text": "A fact of the end."}]);
+    fake.mem.harness(
+        &run,
+        harness_protocol::envelope::EventType::RunCompleted,
+        json!({"status": "complete", "observations": notes}),
+    );
     let h = home(&fake, "direct-card-usage-bin");
     let o = ham(&h, &["pull", &run]).await;
     assert_eq!(o.status.code(), Some(0), "{}", text_of(&o.stderr));
@@ -350,6 +356,7 @@ async fn the_card_the_json_and_pull_show_the_tokens_and_cost_the_stage_reported(
     );
     let o = ham(&h, &["pull", &run, "--json"]).await;
     let v: Value = serde_json::from_str(text_of(&o.stdout).trim()).unwrap();
+    assert_eq!(v["observations"], notes, "{v}");
     assert_eq!((&v["tokens"], &v["usd"]), (&json!(1_200_000), &json!(1.4)));
 }
 

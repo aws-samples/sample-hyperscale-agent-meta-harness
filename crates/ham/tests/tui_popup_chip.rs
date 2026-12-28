@@ -184,7 +184,7 @@ fn listed(text: &str) -> Vec<String> {
 }
 
 fn names(prefix: &str) -> Vec<String> {
-    registry::popup(prefix)
+    registry::popup_with(prefix, &|_| true)
         .into_iter()
         .map(|e| e.name.to_string())
         .collect()
@@ -273,7 +273,7 @@ fn up_and_down_move_the_marker_and_tab_completes_the_marked_entry() {
     press(&mut app, &mut clock, KeyCode::Down, 50);
     // Tab writes the marked word into the box; an entry with arguments gets a blank after it.
     assert!(press(&mut app, &mut clock, KeyCode::Tab, 50).is_empty());
-    let entry = registry::popup("pu")[1];
+    let entry = registry::popup_with("pu", &|_| true)[1];
     let want = format!("/{}{}", entry.name, if entry.has_args() { " " } else { "" });
     assert_eq!(app.chat_text().as_deref(), Some(want.as_str()));
 }

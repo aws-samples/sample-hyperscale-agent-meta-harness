@@ -78,6 +78,12 @@ impl Fake {
 }
 
 impl Store for &Fake {
+    async fn decisions_of(
+        &self,
+        _: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
+        Ok(None)
+    }
     async fn claim_idempotency(&self, c: &IdempotencyItem) -> Result<IdempotencyItem, StoreError> {
         let mut g = self.idem.lock().unwrap();
         Ok(g.entry(c.key().pk).or_insert_with(|| c.clone()).clone())

@@ -23,6 +23,7 @@
 //! variable and its deploy lock from the harness table item, with no Parameter Store call; without it the start's Parameter Store reads are
 //! tried again and kept briefly, as before. The header's release label follows the same rule (`stage_values::StageLabel`).
 
+use aws_error_text::client;
 use control_api::aws::{DynamoStore, S3Blobs};
 use control_api::handler::Deps;
 use control_api::lambda::{controllers_setting, operators_setting, serve};
@@ -37,7 +38,10 @@ fn env(name: &str) -> Result<String, Error> {
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let config = aws_config::load_from_env().await;
+    let config = aws_config::from_env()
+        .retry_config(aws_error_text::retry())
+        .load()
+        .await;
     // Issue 1329, part c: the stage's reads and the header's label store, built once for the life of this container (`stage_start`).
     let reads = start_reads(
         &config,
@@ -56,11 +60,11 @@ async fn main() -> Result<(), Error> {
     let account = env("ACCOUNT_ID")?;
     let deps = Deps {
         store: DynamoStore {
-            client: aws_sdk_dynamodb::Client::new(&config),
+            client: client!(aws_sdk_dynamodb, &config),
             table: env("TABLE_NAME")?,
         },
         blobs: S3Blobs {
-            client: aws_sdk_s3::Client::new(&config),
+            client: client!(aws_sdk_s3, &config),
             bucket: env("BUCKET_NAME")?,
             credentials: config.credentials_provider(),
             signer,

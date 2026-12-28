@@ -35,8 +35,7 @@ use harness_protocol::common::is_lower_hex;
 use harness_protocol::research::{
     DroppedEntry, LicenceEvidence, MAX_PATH_CHARS, ManifestFile, ResearchErrorCode, ResearchLimits,
 };
-use harness_protocol::research_copy::normalised_sha256_hex;
-use sha2::{Digest, Sha256};
+use harness_protocol::research_copy::{normalised_sha256_hex, sha256_hex};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -446,13 +445,6 @@ impl Write for CappedWriter {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 fn write_output(kept: &BTreeMap<String, Vec<u8>>, cap: u64) -> Result<Vec<u8>, Fail> {

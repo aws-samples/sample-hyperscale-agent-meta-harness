@@ -209,7 +209,10 @@ fn the_word_is_a_subcommand_with_one_registry_entry_and_the_effects_of_its_forms
 
 #[test]
 fn the_word_is_in_the_popup_and_the_help_and_names_no_engine() {
-    let popup: Vec<&str> = registry::popup("eng").iter().map(|e| e.name).collect();
+    let popup: Vec<&str> = registry::popup_with("eng", &|_| true)
+        .iter()
+        .map(|e| e.name)
+        .collect();
     assert!(popup.contains(&"engine"), "{popup:?}");
     assert!(registry::help_text().contains("/engine "));
     let e = registry::subcommand("engine").unwrap();

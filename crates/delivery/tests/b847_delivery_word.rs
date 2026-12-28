@@ -10,7 +10,7 @@
 
 use delivery::git::{Change, TreeEntry};
 use delivery::validator::{
-    DeliveryTarget, EngineConfigMode, Limits, Protected, Rule, evaluate_for, protected_in,
+    DeliveryTarget, EngineConfigMode, Limits, Protected, Rule, evaluate_with, protected_in,
 };
 use harness_protocol::direct::REPOSITORY_REFUSES;
 use std::collections::BTreeMap;
@@ -50,8 +50,9 @@ fn judge(target: DeliveryTarget, path: &str, status: char) -> delivery::validato
     let (changes, tree) = world(path, status);
     // The globs and the engine-configuration mode run-session sends for every direct run (`plan_delivery`).
     let globs = vec!["**".to_string(), "!.git/**".to_string()];
-    evaluate_for(
+    evaluate_with(
         target,
+        false,
         EngineConfigMode::ExecutableOnly,
         &changes,
         &tree,

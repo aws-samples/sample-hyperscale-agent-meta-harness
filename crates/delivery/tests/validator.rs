@@ -14,8 +14,8 @@ use common::*;
 use delivery::error::DeliveryError;
 use delivery::git::{Change, Git, TreeEntry};
 use delivery::validator::{
-    Gitleaks, Limits, Protected, Rule, ValidateRequest, Validator, evaluate, path_allowed,
-    protected,
+    DeliveryTarget, EngineConfigMode, Gitleaks, Limits, Protected, Rule, ValidateRequest,
+    Validator, evaluate_with, path_allowed, protected,
 };
 use harness_protocol::store::s3::verified_bundle_key;
 use serde_json::json;
@@ -221,7 +221,8 @@ fn evaluate_reports_each_rule_with_its_path() {
         max_file_bytes: 1_000,
         ..Limits::default()
     };
-    let v = evaluate(&changes, &tree, &globs, &limits);
+    let (target, mode) = (DeliveryTarget::PullRequest, EngineConfigMode::All);
+    let v = evaluate_with(target, false, mode, &changes, &tree, &globs, &limits).violations;
     let got: Vec<(Rule, Option<String>)> = v.iter().map(|x| (x.rule, x.path.clone())).collect();
     assert_eq!(
         got,

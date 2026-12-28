@@ -12,7 +12,6 @@
 //! `mouse` says whether the TUI asks the terminal for mouse reports: `true` (the default), `false` or `"auto"` (a
 //! list of verified terminals decides). A bare boolean is what the file holds for the first two.
 
-pub use crate::command::MAX_INPUT_WAIT_MINUTES;
 use crate::settings::{
     CONFIG_VERSION, Code, Finding, Findings, Key, Kind, MAX_CONFIG_BYTES, MAX_NESTING, ROWS, Row,
     Severity, Slot, TABLES, table_of_key,
@@ -1312,26 +1311,9 @@ fn review_mode(word: &str) -> Option<ReviewMode> {
     ReviewMode::parse(&word.trim().to_ascii_lowercase())
 }
 
-/// The review round setting in force: `run.review_round` of the file, else `auto`. No environment variable and no flag takes part.
-pub fn review_round(cfg: &Config) -> ReviewMode {
-    cfg.run
-        .as_ref()
-        .and_then(|r| r.review_round)
-        .unwrap_or(ReviewMode::Auto)
-}
-
 /// The word of `run.compute`: `auto`, `microvm` or `instances`, any case, surrounding space ignored. No other word is one.
 pub fn compute_word(word: &str) -> Option<ComputeMode> {
     ComputeMode::parse(&word.trim().to_ascii_lowercase())
-}
-
-/// The compute setting in force: `run.compute` of the file, else `auto`. The flag `--compute` is applied on top of it by `request::resolve_run_settings`;
-/// no environment variable takes part.
-pub fn compute_mode(cfg: &Config) -> ComputeMode {
-    cfg.run
-        .as_ref()
-        .and_then(|r| r.compute)
-        .unwrap_or(ComputeMode::Auto)
 }
 
 /// The mascot setting in force: `HAMH_NO_MASCOT` set to `1`, `true`, `yes` or `on` (any case) is `Off` whatever the file says; any other

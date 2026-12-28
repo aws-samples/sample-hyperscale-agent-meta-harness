@@ -203,12 +203,13 @@ async fn i1465_a_header_that_names_validation_makes_no_invalid() {
     assert!(!words(&e).contains("ValidationException"), "{e:?}");
 }
 
+/// Issue 1525: a throttle is no contention: the client has repeated it, so the ledger makes no further round.
 #[tokio::test]
-async fn i1465_a_contended_write_stays_contended() {
-    for code in [
-        "ProvisionedThroughputExceededException",
-        "RequestLimitExceeded",
-        "TransactionInProgressException",
+async fn i1465_a_contended_write_stays_contended_and_a_throttled_one_is_unavailable() {
+    for (code, contended) in [
+        ("ProvisionedThroughputExceededException", false),
+        ("RequestLimitExceeded", false),
+        ("TransactionInProgressException", true),
     ] {
         let reply = body(
             &format!("com.amazonaws.dynamodb.v20120810#{code}"),
@@ -216,9 +217,14 @@ async fn i1465_a_contended_write_stays_contended() {
         );
         let r = replay(400, &[], &reply);
         let e = table(&r).transact(one_put()).await.unwrap_err();
-        assert!(matches!(e, TableError::Contended(_)), "{code}: {e:?}");
+        assert_eq!(
+            matches!(e, TableError::Contended(_)),
+            contended,
+            "{code}: {e:?}"
+        );
         let text = words(&e);
         assert!(text.contains(code), "{text}");
+        assert_eq!(text.contains("asked to slow down"), !contended, "{text}");
         assert_short(&text);
     }
 }
@@ -236,7 +242,7 @@ async fn i1465_child_fails_a_get_a_write_and_a_contended_write() {
     let r = replay(500, &[], &fault);
     assert!(table(&r).transact(one_put()).await.is_err());
     let busy = body(
-        "com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException",
+        "com.amazonaws.dynamodb.v20120810#TransactionInProgressException",
         "slow down",
     );
     let r = replay(400, &[], &busy);

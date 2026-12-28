@@ -8,7 +8,7 @@ use crate::job_support;
 
 use job_support::{MIT_BODY, sha256_hex};
 use research_api::licence::{
-    LicenceCandidate, MAX_SPDX_BYTES, detect, is_candidate_name, select_candidates, signature_ids,
+    LicenceCandidate, MAX_SPDX_BYTES, detect, is_candidate_name, signature_ids,
 };
 
 fn cand(path: &str, text: &str) -> LicenceCandidate {
@@ -414,20 +414,4 @@ fn candidate_names_are_licence_files_and_declaration_files_at_the_root() {
     ] {
         assert!(!is_candidate_name(no), "{no}");
     }
-}
-
-#[test]
-fn select_candidates_takes_root_files_in_path_order() {
-    let mit = MIT_BODY.as_bytes();
-    let files: Vec<(&str, &[u8])> = vec![
-        ("src/main.rs", b"fn main() {}"),
-        ("package.json", b"{}"),
-        ("LICENSE", mit),
-        ("docs/LICENSE", b"other"),
-        ("Cargo.toml", b"[package]"),
-    ];
-    let got = select_candidates(files);
-    let paths: Vec<&str> = got.iter().map(|c| c.path.as_str()).collect();
-    assert_eq!(paths, ["Cargo.toml", "LICENSE", "package.json"]);
-    assert_eq!(got[1].bytes, mit);
 }

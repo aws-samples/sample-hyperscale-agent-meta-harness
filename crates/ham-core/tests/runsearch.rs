@@ -3,17 +3,26 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::redact::redact_tokens;
+use ham_core::runsearch::SearchBody;
 use ham_core::runsearch::{
     ANSWER_MAX_BYTES, ANSWERS_MAX_BYTES, BODY_MAX_BYTES, BodyBuilder, Coverage, GAP_MARKER,
     HEAD_BYTES, HitField, OBJECTIVE_MAX_BYTES, PIECE_MAX_BYTES, Piece, QueryError, SEGS_MAX,
     SearchHit, SearchItem, SearchQuery, SearchResponse, Seg, Source, TAIL_BYTES, chat_ceiling,
-    chat_floor, chat_sk, find_match, find_match_redacted, owner_pk, parse_query, parse_response,
-    pieces_of_chunk, search_sk, segs_from_str, segs_to_string, sk_floor,
+    chat_floor, chat_sk, find_match_redacted, owner_pk, parse_query, pieces_of_chunk, search_sk,
+    segs_from_str, segs_to_string, sk_floor,
 };
 use ham_core::transcript::{Chunk, ChunkHeader, ChunkRecord, Dir, decode_chunk};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::path::PathBuf;
+
+fn finish(b: BodyBuilder, all_read: bool) -> SearchBody {
+    b.finish_with(all_read, &|s: &str| s.to_string())
+}
+
+fn find_match(item: &SearchItem, terms: &[Vec<char>]) -> Option<ham_core::runsearch::Match> {
+    find_match_redacted(item, terms, &|s: &str| s.to_string())
+}
 
 const INC: &str = "01K83DA0A0A0A0A0A0A0A0A0A0";
 
@@ -299,7 +308,7 @@ fn a_short_run_makes_a_full_body_in_order_with_the_place_of_each_piece() {
     for seq in 0..=2 {
         b.head_chunk(seq, pieces_of_chunk(&good(seq)));
     }
-    let body = b.finish(true);
+    let body = finish(b, true);
     let lines: Vec<&str> = body.body.lines().collect();
     assert_eq!(
         lines,
@@ -363,7 +372,7 @@ fn a_long_run_keeps_the_start_and_the_end_marks_the_middle_and_stays_inside_the_
         }
     }
     assert!(!b.head_open() && !b.tail_open());
-    let body = b.finish(true);
+    let body = finish(b, true);
     assert!(
         body.body.len() <= BODY_MAX_BYTES,
         "{} bytes",
@@ -403,7 +412,7 @@ fn a_piece_longer_than_the_limit_is_cut_and_the_body_says_it_is_partial() {
             engine(0, 1, &format!("{}tail", "x".repeat(10_000_000)), None),
         ],
     );
-    let body = b.finish(true);
+    let body = finish(b, true);
     assert_eq!(body.coverage, Coverage::Partial);
     let lines: Vec<&str> = body.body.lines().collect();
     assert_eq!(lines.len(), 2);
@@ -422,7 +431,7 @@ fn the_users_own_words_have_their_own_limits() {
     for i in 0..6 {
         b.add_answer(&format!("{i}{}", "a".repeat(1500)));
     }
-    let body = b.finish(true);
+    let body = finish(b, true);
     let lines: Vec<&str> = body.body.lines().collect();
     assert!(
         lines[0].len() <= OBJECTIVE_MAX_BYTES && lines[0].chars().all(|c| c == 'é'),
@@ -437,7 +446,7 @@ fn the_users_own_words_have_their_own_limits() {
     let mut b = BodyBuilder::new();
     b.add_answer("later");
     b.add_objective("first");
-    assert!(b.finish(true).body.starts_with("first\nlater\n"));
+    assert!(finish(b, true).body.starts_with("first\nlater\n"));
 }
 
 #[test]
@@ -459,7 +468,7 @@ fn fragments_of_one_message_join_as_written_in_the_head_and_across_chunks_in_the
             engine(1, 2, "other", Some("m2")),
         ],
     );
-    let body = b.finish(true);
+    let body = finish(b, true);
     assert_eq!(body.body, "expected foo bar\nother\n");
     assert_eq!(
         (body.segs[0].seq, body.segs[0].rec, body.segs[1].seq),
@@ -475,7 +484,7 @@ fn fragments_of_one_message_join_as_written_in_the_head_and_across_chunks_in_the
         ],
     );
     b.tail_chunk(4, vec![engine(4, 0, "hello wor", Some("m9"))]);
-    let body = b.finish(true);
+    let body = finish(b, true);
     assert_eq!(body.body, "hello world of text\ndone\n");
     assert_eq!((body.segs[0].seq, body.segs[0].rec), (Some(4), 0));
 }
@@ -498,18 +507,18 @@ fn a_tool_line_that_repeats_adds_nothing() {
             engine(1, 1, "final", None),
         ],
     );
-    assert_eq!(b.finish(true).body, "Edit src/a.rs\nRun tests\nfinal\n");
+    assert_eq!(finish(b, true).body, "Edit src/a.rs\nRun tests\nfinal\n");
 }
 
 #[test]
 fn a_run_with_a_failed_chunk_or_a_gap_between_head_and_tail_is_partial() {
     let mut b = BodyBuilder::new();
     b.head_chunk(0, vec![engine(0, 0, "a", None)]);
-    assert_eq!(b.finish(false).coverage, Coverage::Partial);
+    assert_eq!(finish(b, false).coverage, Coverage::Partial);
     let mut b = BodyBuilder::new();
     b.head_chunk(0, vec![engine(0, 0, "a", None)]);
     b.tail_chunk(7, vec![engine(7, 0, "z", None)]);
-    let body = b.finish(true);
+    let body = finish(b, true);
     assert_eq!(body.coverage, Coverage::Partial);
     assert_eq!(body.body, format!("a\n{GAP_MARKER}\nz\n"));
     assert_eq!(body.segs.len(), 3);
@@ -518,9 +527,9 @@ fn a_run_with_a_failed_chunk_or_a_gap_between_head_and_tail_is_partial() {
     let mut b = BodyBuilder::new();
     b.head_chunk(0, vec![engine(0, 0, "a", None)]);
     b.tail_chunk(1, vec![engine(1, 0, "z", None)]);
-    assert_eq!(b.finish(true).coverage, Coverage::Full);
+    assert_eq!(finish(b, true).coverage, Coverage::Full);
     // An empty run has an empty body.
-    let body = BodyBuilder::new().finish(true);
+    let body = finish(BodyBuilder::new(), true);
     assert_eq!(
         (body.body.as_str(), body.through, body.coverage),
         ("", None, Coverage::Full)
@@ -534,7 +543,7 @@ fn only_the_first_places_are_recorded_when_there_are_very_many_pieces() {
         .map(|i| engine(0, i, &format!("p{i}"), None))
         .collect();
     b.head_chunk(0, pieces);
-    let body = b.finish(true);
+    let body = finish(b, true);
     assert_eq!(body.segs.len(), SEGS_MAX);
     assert!(body.body.lines().count() > SEGS_MAX);
     let wire = segs_to_string(&body.segs);
@@ -556,7 +565,7 @@ proptest! {
         let (a, z) = pieces.split_at(pieces.len() / 2);
         b.head_chunk(0, a.to_vec());
         b.tail_chunk(9, z.to_vec());
-        let body = b.finish(true);
+        let body = finish(b, true);
         prop_assert!(body.body.len() <= BODY_MAX_BYTES);
         prop_assert!(body.segs.len() <= SEGS_MAX);
         let mut last = 0u32;
@@ -588,7 +597,7 @@ fn built() -> SearchItem {
     for seq in 0..=2 {
         b.head_chunk(seq, pieces_of_chunk(&good(seq)));
     }
-    let body = b.finish(true);
+    let body = finish(b, true);
     item(&body.body, &body.segs)
 }
 
@@ -773,10 +782,18 @@ fn a_search_response_has_fixed_member_names() {
             "searched": 40, "partial": true, "more": true, "next": "tok", "partialCoverage": 3
         })
     );
-    assert_eq!(parse_response(&serde_json::to_vec(&r).unwrap()).unwrap(), r);
-    let bare = parse_response(b"{\"hits\":[],\"newer\":1}").unwrap();
+    assert_eq!(
+        serde_json::from_slice::<ham_core::runsearch::SearchResponse>(
+            &serde_json::to_vec(&r).unwrap()
+        )
+        .unwrap(),
+        r
+    );
+    let bare =
+        serde_json::from_slice::<ham_core::runsearch::SearchResponse>(b"{\"hits\":[],\"newer\":1}")
+            .unwrap();
     assert_eq!(bare, SearchResponse::default());
-    assert!(parse_response(b"nope").is_err());
+    assert!(serde_json::from_slice::<ham_core::runsearch::SearchResponse>(b"nope").is_err());
 }
 
 #[test]
@@ -883,7 +900,7 @@ fn a_line_the_budget_dropped_is_still_welcome_where_there_is_room() {
     assert!(b.head_chunk(0, filler));
     assert!(b.head_chunk(1, vec![piece_in(1, 0, "LATE-LINE")]));
     b.tail_chunk(2, vec![piece_in(2, 0, "LATE-LINE")]);
-    let body = b.finish(true);
+    let body = finish(b, true);
     assert_eq!(body.body.matches("LATE-LINE").count(), 1);
     assert!(
         body.body.ends_with("LATE-LINE\n"),
@@ -908,7 +925,7 @@ fn a_secret_split_across_the_fragments_of_one_message_is_redacted_after_they_are
         );
         b
     };
-    let plain = build().finish(true);
+    let plain = finish(build(), true);
     assert!(
         plain.body.contains(&secret),
         "joined text holds what the fragments held: {}",
@@ -970,7 +987,7 @@ fn one_chunk_larger_than_the_tail_is_shared_by_head_and_tail_without_overlap() {
         "and it left out the start of this chunk"
     );
     b.head_chunk(0, pieces);
-    let body = b.finish(true);
+    let body = finish(b, true);
     for i in 0..30 {
         assert_eq!(
             body.body.matches(&format!("piece-{i:02} ")).count(),
@@ -993,7 +1010,7 @@ fn one_chunk_larger_than_the_tail_is_shared_by_head_and_tail_without_overlap() {
     let mut b = BodyBuilder::new();
     b.tail_chunk(0, pieces.clone());
     b.head_chunk(0, pieces);
-    let body = b.finish(true);
+    let body = finish(b, true);
     assert!(
         body.body.contains("piece-00 ")
             && body.body.contains("piece-69 ")
@@ -1103,7 +1120,7 @@ fn a_cut_never_ends_inside_a_word_when_there_is_a_space_to_fall_back_on() {
     assert!(text.len() > PIECE_MAX_BYTES && text.len() - word.len() < PIECE_MAX_BYTES);
     let mut b = BodyBuilder::new();
     b.head_chunk(0, vec![engine(0, 0, &text, None)]);
-    let body = b.finish(true);
+    let body = finish(b, true);
     assert_eq!(body.coverage, Coverage::Partial);
     assert!(
         !body.body.contains("SECRE"),
@@ -1119,7 +1136,7 @@ fn a_cut_never_ends_inside_a_word_when_there_is_a_space_to_fall_back_on() {
     assert!(text.len() > PIECE_MAX_BYTES && text.len() - word.len() < PIECE_MAX_BYTES);
     let mut b = BodyBuilder::new();
     b.tail_chunk(0, vec![engine(0, 0, &text, None)]);
-    let body = b.finish(true);
+    let body = finish(b, true);
     assert_eq!(body.coverage, Coverage::Partial);
     assert!(
         !body.body.contains("TOKEN0123456789"),
@@ -1136,5 +1153,5 @@ fn a_cut_never_ends_inside_a_word_when_there_is_a_space_to_fall_back_on() {
         0,
         vec![engine(0, 0, &"x".repeat(PIECE_MAX_BYTES + 10), None)],
     );
-    assert_eq!(b.finish(true).body.trim_end().len(), PIECE_MAX_BYTES);
+    assert_eq!(finish(b, true).body.trim_end().len(), PIECE_MAX_BYTES);
 }

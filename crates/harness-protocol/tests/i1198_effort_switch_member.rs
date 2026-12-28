@@ -5,7 +5,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{DirectSwitch, DirectSwitchKind};
 use serde_json::{Value, json};
@@ -16,11 +15,6 @@ fn start(extra: Value) -> Result<StartDirectRunRequest, serde_json::Error> {
         v[k] = x.clone();
     }
     serde_json::from_value(v)
-}
-
-#[test]
-fn i1198_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

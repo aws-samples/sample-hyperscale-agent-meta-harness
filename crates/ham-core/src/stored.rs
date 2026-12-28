@@ -2,7 +2,7 @@
 //!
 //! Pages of records from `GET /v1/runs/{id}/transcript` ([`crate::transcript::TranscriptPage`]) are collected in a [`StoredChat`]: records
 //! by chunk number and record number, each identified by its writer's incarnation and number so a page that overlaps another adds nothing
-//! twice, and the holes the route named, so a missing or unreadable chunk is a visible line and never silence. [`StoredChat::blocks`]
+//! twice, and the holes the route named, so a missing or unreadable chunk is a visible line and never silence. [`StoredChat::timed_for`]
 //! turns the records into the blocks of [`crate::chat`]: a message's fragments join, a tool call and its updates are one block, a diff in
 //! a tool call is a diff block, and a kind this client has no name for is kept collapsed under its label.
 //!
@@ -65,10 +65,6 @@ fn range_words(from: u64, to: u64) -> String {
 }
 
 impl StoredChat {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Adds a page. Records already held (same incarnation and number) are not added again; gaps already held are not added again; the
     /// state and the declared completeness are those of the newest page read.
     pub fn absorb(&mut self, page: &crate::transcript::TranscriptPage, how: Read) {
@@ -180,28 +176,9 @@ impl StoredChat {
         self.newer.clone()
     }
 
-    /// The blocks of the engine track in order, with the holes in place. Nothing is known here about the run's sessions
-    /// ([`StoredChat::blocks_for`]).
-    pub fn blocks(&self) -> Vec<Block> {
-        self.blocks_for(None)
-    }
-
-    /// [`StoredChat::blocks`] for a run whose events say when its last session began ([`StoredChat::timed_for`]).
-    pub fn blocks_for(&self, last_session_began: Option<i64>) -> Vec<Block> {
-        self.timed_for(last_session_began)
-            .into_iter()
-            .map(|(_, b)| b)
-            .collect()
-    }
-
-    /// The blocks with the time (Unix seconds) of the record each began at, when it has one. Nothing is known here about the run's
-    /// sessions ([`StoredChat::timed_for`]).
-    pub fn timed(&self) -> Vec<(Option<i64>, Block)> {
-        self.timed_for(None)
-    }
-
-    /// [`StoredChat::timed`] for a run whose events say when its last session began (`last_session_began`, Unix seconds:
-    /// `RunView::last_session_began`). The notice of an open tail at the end of the run is left out only when the record that
+    /// The blocks of the engine track in order, with the holes in place, each with the time (Unix seconds) of the record it began at, when it has one.
+    /// `last_session_began` is when the run's events say its last session began (Unix seconds:
+    /// `RunView::last_session_began`; `None` when nothing is known). The notice of an open tail at the end of the run is left out only when the record that
     /// closes the conversation is the last session's own, which the records alone cannot say: a later session that stored nothing
     /// leaves no record. Without that time the notice stays.
     pub fn timed_for(&self, last_session_began: Option<i64>) -> Vec<(Option<i64>, Block)> {
@@ -381,17 +358,6 @@ fn scalar_or_json(v: &Value) -> String {
     }
 }
 
-fn hash_of(parts: &[&str]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for p in parts {
-        for b in p.bytes().chain(std::iter::once(0x1f)) {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    h
-}
-
 /// A small line diff of `old` against `new` for the diff block: `---` and `+++` lines, then each line marked ` `, `-` or `+`; runs of
 /// unchanged lines far from a change are replaced by one `@@` line. Text too large for the table is shown as a count.
 pub fn line_diff(path: &str, old: &str, new: &str) -> String {
@@ -521,11 +487,11 @@ impl Projector {
         for e in entries {
             match e.kind {
                 GapKind::Excluded => {}
-                // An open tail that names its chunk is an earlier session's, said in place (`StoredChat::timed`); only the one
+                // An open tail that names its chunk is an earlier session's, said in place (`StoredChat::timed_for`); only the one
                 // without a chunk is the end of the run's last session.
                 GapKind::TailUnknown if e.from_seq.is_some() => {}
                 GapKind::TailUnknown => tail_unknown = true,
-                // A ranged loss is placed among the chunks (`StoredChat::timed`).
+                // A ranged loss is placed among the chunks (`StoredChat::timed_for`).
                 _ if e.from_seq.is_some() && e.to_seq.is_some() => {}
                 _ => counted.push(e),
             }
@@ -879,7 +845,7 @@ impl Projector {
             self.out[tool.index].1 = block;
         }
         for (path, old, new) in diffs {
-            let h = hash_of(&[&path, &old, &new]);
+            let h = crate::chat::fnv(&[&path, &old, &new]);
             if tool.diffs.insert(h) {
                 let did = format!("{}:d{}", tool.id, tool.diffs.len());
                 let text = line_diff(&path, &old, &new);

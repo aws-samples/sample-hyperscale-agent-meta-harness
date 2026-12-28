@@ -83,7 +83,7 @@ impl Read {
             return Read::Denied;
         }
         if !(200..300).contains(&status) {
-            return Read::Failed(format!("HTTP {status}"));
+            return Read::Failed(summary(status, b""));
         }
         match serde_json::from_slice::<Value>(body)
             .ok()
@@ -278,8 +278,12 @@ pub enum Put {
     Unsure(String),
 }
 
-/// Status, error code and message of an error answer, never the raw body.
-fn summary(status: u16, body: &[u8]) -> String {
+/// Status, error code and message of an error answer, never the raw body; a throttle says that Bedrock asked to slow down.
+pub fn summary(status: u16, body: &[u8]) -> String {
+    if status == 429 {
+        let slow = crate::throttle::asked_to_slow_down("Bedrock");
+        return format!("HTTP 429: {slow}");
+    }
     let Ok(v) = serde_json::from_slice::<Value>(body) else {
         return format!("HTTP {status}");
     };

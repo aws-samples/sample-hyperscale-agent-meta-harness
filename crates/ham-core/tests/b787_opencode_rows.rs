@@ -271,7 +271,7 @@ fn b787_the_pair_check_accepts_the_five_models_and_refuses_glm_with_the_pair_nam
             row.id
         );
         // A switch after a failure stays inside the engine: another OpenCode row, never GLM 5.3, which only the default engine lists.
-        for spec in catalog.failover_routes(Engine::OPENCODE, &row.id) {
+        for spec in catalog.failover_routes_for(Engine::OPENCODE, &row.id, false) {
             assert!(
                 opencode_rows().iter().any(|m| m.id == spec.id),
                 "{}",

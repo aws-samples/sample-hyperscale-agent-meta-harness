@@ -86,14 +86,11 @@ async fn b847_the_first_prompt_of_a_zip_only_run_says_that_the_run_delivers_only
     );
     assert!(p.starts_with(HEADING), "{p}");
     assert!(p.contains("this run delivers only a zip"), "{p}");
-    assert!(p.contains("A zip takes files under"), "{p}");
+    assert!(p.contains("is not refused;"), "{p}");
     for path in REPOSITORY_REFUSES {
         assert!(p.contains(&format!("`{path}`")), "{path} in: {p}");
     }
-    assert!(
-        p.contains("name each one you add in your last message"),
-        "{p}"
-    );
+    assert!(p.contains("name each you add in your last message"), "{p}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

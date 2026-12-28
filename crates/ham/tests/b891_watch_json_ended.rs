@@ -220,3 +220,39 @@ async fn b891_an_ended_run_carries_a_copy_notice_only_when_no_copy_was_stored_af
     let text = printed(&fake, &late, false).await;
     assert_eq!(text.matches(COPY_NOT_SAVED).count(), 1, "{text}");
 }
+
+/// Issue 1539: the card and the JSON of one run hold the same notes of its end, in order, whatever their kind and also for a run without a
+/// label, so a later note cannot be in one of them alone.
+#[tokio::test]
+async fn i1539_the_json_holds_every_note_the_card_shows() {
+    let fake = Fake::start().await;
+    let notes = json!([
+        {"kind": "last_log_entry_red", "text": "The last test run in the run log is red."},
+        {"kind": "message_not_delivered", "text": "A message was not delivered."},
+        {"kind": "a_later_kind", "text": "A fact of a later release."},
+    ]);
+    for (status, label) in [("complete", Some("Cline reported done")), ("blocked", None)] {
+        let run = start(&fake, &format!("A run that ends {status}")).await;
+        working(&fake, &run);
+        let end = json!({"status": status, "outcome": label.map(|_| "reported_done"), "label": label, "observations": notes});
+        fake.mem.harness(&run, EventType::RunCompleted, end);
+        let card = printed(&fake, &run, false).await;
+        let shown: Vec<&str> = card
+            .lines()
+            .filter_map(|l| l.strip_prefix("Observed  "))
+            .collect();
+        assert_eq!(shown.len(), 3, "TRIGGER PRESENT: {card}");
+        let mut once = Vec::new();
+        ham::watch::watch_once(&api(&fake), &run, true, &mut once)
+            .await
+            .unwrap();
+        let mut lines = json_lines(&fake, &run).await;
+        lines.push(serde_json::from_slice(&once).unwrap());
+        for line in lines {
+            assert_eq!(line["run"]["observations"], notes, "{line}");
+            let texts = line["run"]["observations"].as_array().unwrap().iter();
+            let texts: Vec<&str> = texts.map(|n| n["text"].as_str().unwrap()).collect();
+            assert_eq!(texts, shown);
+        }
+    }
+}

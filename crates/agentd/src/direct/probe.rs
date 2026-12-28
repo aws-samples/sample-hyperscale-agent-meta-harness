@@ -7,9 +7,10 @@
 //! The call is signed with the session credentials (the same ones the engine gets through `credential_process`) and goes to the same
 //! `bedrock-runtime` endpoint the engine uses, so the network path and the identity are the engine's own.
 
-use super::creds_fn::{CredsFn, encode_segment};
+use super::creds_fn::CredsFn;
 use crate::direct::failover::{ProbeAnswer, Route, RouteProbe};
 use crate::http::{HttpError, SignedHttp, SignedRequest};
+use crate::secrets::percent_encode;
 use serde_json::json;
 use std::future::Future;
 use std::pin::Pin;
@@ -58,7 +59,7 @@ impl BedrockProbe {
         format!(
             "{}/model/{}/converse",
             base.trim_end_matches('/'),
-            encode_segment(&route.id)
+            percent_encode(route.id.as_bytes())
         )
     }
 }

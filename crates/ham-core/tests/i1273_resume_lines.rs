@@ -42,10 +42,6 @@ fn skipped() -> Skipped {
 fn i1273_without_a_backend_the_dry_run_builders_give_the_bytes_of_before() {
     for r in reads() {
         assert_eq!(
-            resume::dry_run_lines_on(A, &r, None),
-            resume::dry_run_lines(A, &r)
-        );
-        assert_eq!(
             resume::dry_run_json_on(A, &r, None),
             resume::dry_run_json(A, &r)
         );
@@ -64,7 +60,7 @@ fn i1273_without_a_backend_the_dry_run_builders_give_the_bytes_of_before() {
 fn i1273_with_a_backend_every_dry_run_line_names_it_after_the_run_id() {
     let on = Some(BackendOf::Known("work"));
     for r in reads() {
-        let before = resume::dry_run_lines(A, &r);
+        let before = resume::dry_run_lines_on(A, &r, None);
         let now = resume::dry_run_lines_on(A, &r, on);
         assert_eq!(now.len(), before.len(), "{now:?}");
         for (b, n) in before.iter().zip(&now) {

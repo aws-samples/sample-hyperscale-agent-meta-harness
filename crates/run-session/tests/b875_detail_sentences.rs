@@ -215,7 +215,7 @@ fn plan_details(outcome: DirectOutcome) -> Vec<Option<String>> {
                 ),
                 // The engine's quoted words after the rule.
                 format!(
-                    "{HARNESS_STOP_PREFIX} Cline ended 3 rounds in a row with the same last line. Its words: \"BLOCKED: which database?\""
+                    "{HARNESS_STOP_PREFIX} Cline reported the same blocker 3 rounds in a row. Its words: \"BLOCKED: which database?\""
                 ),
                 // One sentence with no period, with a question mark and with an exclamation mark: none is written today, and the label
                 // must not depend on that.

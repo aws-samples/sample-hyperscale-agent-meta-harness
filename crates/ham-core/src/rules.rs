@@ -22,10 +22,10 @@
 
 use crate::config::config_path;
 use harness_protocol::api::v1::{ContinueSettings, RuleFile};
+use harness_protocol::direct::sha256_hex;
 use harness_protocol::direct::{
     DEFAULT_REVIEW_PROMPT, REVIEW_GUARD_S, ReviewOptions, bound_words, check_review,
 };
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 /// The most rule files in one run, and the longest rule file name in bytes (`.md` included): one definition for `ham`, control-api and agentd, in
@@ -192,20 +192,11 @@ impl RuleError {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// SHA-256 of `text` as lowercase hex.
-pub fn sha256_hex(text: &str) -> String {
-    hex(&Sha256::digest(text.as_bytes()))
-}
-
 /// The wire form of a rule file, its sha256 computed.
 pub fn rule_file(name: &str, content: &str) -> RuleFile {
     RuleFile {
         path: name.to_string(),
-        sha256: sha256_hex(content),
+        sha256: sha256_hex(content.as_bytes()),
         content: content.to_string(),
     }
 }
@@ -318,7 +309,10 @@ pub fn validate_rule_files(files: &[RuleFile]) -> Result<(), RuleError> {
         std::collections::HashSet::with_capacity(files.len());
     for f in files {
         validate_rule(&f.path, &f.content)?;
-        if !f.sha256.eq_ignore_ascii_case(&sha256_hex(&f.content)) {
+        if !f
+            .sha256
+            .eq_ignore_ascii_case(&sha256_hex(f.content.as_bytes()))
+        {
             return Err(RuleError::new(&f.path, Problem::ShaMismatch));
         }
         if !seen.insert(f.path.to_ascii_lowercase()) {
@@ -367,7 +361,7 @@ pub fn parse_continue(text: &str) -> Result<ContinueSettings, RuleError> {
         None => DEFAULT_MAX_NUDGES,
     };
     let settings = ContinueSettings {
-        sha256: sha256_hex(&body),
+        sha256: sha256_hex(body.as_bytes()),
         text: body,
         max_nudges,
     };
@@ -385,7 +379,10 @@ pub fn validate_continue(c: &ContinueSettings) -> Result<(), RuleError> {
     if c.text.contains('\0') {
         return Err(wrap(Problem::Nul));
     }
-    if !c.sha256.eq_ignore_ascii_case(&sha256_hex(&c.text)) {
+    if !c
+        .sha256
+        .eq_ignore_ascii_case(&sha256_hex(c.text.as_bytes()))
+    {
         return Err(wrap(Problem::ShaMismatch));
     }
     Ok(())

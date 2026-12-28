@@ -248,7 +248,7 @@ async fn i1465_cloudwatchs_arms_keep_their_verdict_and_no_answer_reads_the_short
     );
     assert_eq!(
         unread(x.tpm_use("us-east-1", "m", 15).await),
-        "the read was throttled (Throttling)"
+        "CloudWatch asked to slow down (too many requests at once); wait a minute, then try again"
     );
     assert_eq!(
         unread(x.tpm_use("us-east-1", "m", 15).await),

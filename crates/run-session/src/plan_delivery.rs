@@ -28,6 +28,7 @@ use crate::text::{self, Continues, OBJECTIVE_MAX_CHARS, PrFacts, StartedFrom, St
 use harness_protocol::api::internal::TurnCompleteRequest;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::common::{Engine, parse_utc_unix};
+pub(crate) use harness_protocol::direct::is_commit_id as sha_ok;
 use harness_protocol::direct::{
     DIRECT_AGENT_ID, DirectEvidence, DirectGoalStop, DirectLeftOut, DirectObservation,
     DirectObservationKind, DirectOutcome, DirectRuleRef, DirectSummary, GOAL_NO_PROGRESS_RULES,
@@ -36,20 +37,18 @@ use harness_protocol::direct::{
     MAX_STATE_MESSAGE_BYTES, REPORT_SKIPPED_NO_TIME, TestReport, TestReportStatus,
     TestReportSummary, banned_claim_word, head_chars, message_preview, s3,
 };
-use harness_protocol::output_pins::OutputPins;
+use harness_protocol::output_pins::{OutputPin, OutputPins};
 use harness_protocol::research::ThirdPartyMode;
 use harness_protocol::runtime::TurnOutcome;
-use harness_protocol::target::RunTarget;
+use harness_protocol::store::RunItem;
+use harness_protocol::target::{RepoTarget, RunTarget};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use worker_api::handler::Minter;
 
-/// The 40 lowercase hex characters of a git object id.
-pub(crate) fn sha_ok(s: &str) -> bool {
-    s.len() == 40
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+mod decision;
+mod pull_request;
+mod report;
 
 /// `TimeoutSeconds` of the `StartSession` task in `statemachines/direct.asl.json`: the longest the machine waits for the session.
 /// `tests/session_lost.rs` holds it to the file.
@@ -269,8 +268,8 @@ pub struct EvidenceFile {
 }
 
 impl EvidenceFile {
-    /// Issue 1515: the plan of the delivery as far as the stored decision holds it, for an end that is written without the machine's state. What
-    /// only that state held (the pull request, the packager's answer, the number of sessions, the goal loop's stop) is left out.
+    /// The plan of the delivery as far as the stored decision holds it. [`plan_delivery`] adds the rest; an end that is written without the
+    /// machine's state (issue 1515) goes without it: the pull request, the packager's answer, the number of sessions, the goal loop's stop.
     pub(crate) fn known_plan(&self) -> PlannedDelivery {
         PlannedDelivery {
             deliver: true,
@@ -402,6 +401,15 @@ fn cancel_detail(at: Option<&str>, started_after: Option<(u32, bool)>) -> String
     }
 }
 
+/// Review of the fix of issue 1402 (finding B): the detail of a run whose later session `slice` was refused its start after an earlier one
+/// ran. The engine did start, so this is no start that failed before the prompt: the harness ended the run, and its label names the session
+/// whose start was refused, in the refusal's own words `r`.
+fn refused_later_start(slice: u32, r: &str) -> String {
+    cut(&format!(
+        "{HARNESS_STOP_PREFIX} the start of session {slice} was refused. {r}"
+    ))
+}
+
 /// Whether `detail` is one [`cancel_detail`] made: how a decision that is read back says that no session answered the cancel.
 fn is_cancel_detail(detail: Option<&str>) -> bool {
     detail.is_some_and(|d| d.starts_with(CANCEL_DETAIL_HEAD))
@@ -426,6 +434,12 @@ fn cancel_no_copy_reason(at: Option<&str>) -> String {
     }
 }
 
+/// Whether session `n` of the run was invoked, as its Turn item says.
+async fn invoked<S: Store>(store: &S, run_id: &str, n: u32) -> Res<bool> {
+    let turn = store.get_turn(run_id, DIRECT_AGENT_ID, n).await?;
+    Ok(turn.is_some_and(|t| t.invoked_at.is_some()))
+}
+
 /// Whether a session of the run ran in slices 1 to `upto`: a Turn item that says it was invoked, or an end record of the slice
 /// (`<k>-end.json`) that holds the session's own record that it ran, a heartbeat (`lastHeartbeatAt`) or the worker's notice of its end
 /// (`endedAt`). `invokedAt` is written only after the invoke was accepted, so a session that ran unrecorded leaves only the end record.
@@ -440,12 +454,7 @@ where
     B: Blobs,
 {
     for k in 1..=upto {
-        if deps
-            .store
-            .get_turn(run_id, DIRECT_AGENT_ID, k)
-            .await?
-            .is_some_and(|t| t.invoked_at.is_some())
-        {
+        if invoked(&deps.store, run_id, k).await? {
             return Ok(true);
         }
         if slices::read_end(&deps.blobs, run_id, k)
@@ -596,12 +605,12 @@ fn observations_of(summary: Option<&DirectSummary>, run_id: &str) -> Vec<DirectO
 /// summary was stored (the clean-checkout report's create-only conflict, a hard failure) reaches run-session as a `failed` turn-complete.
 fn goal_stop_of(
     summary: Option<&DirectSummary>,
-    delivered: Option<(&str, HeadSource)>,
+    (head, source): (&str, HeadSource),
     turn: Option<&TurnCompleteRequest>,
 ) -> Option<DirectGoalStop> {
     let s = summary?;
     let counted = s.git.head_sha.as_deref()?;
-    let same_tree = matches!(delivered, Some((head, HeadSource::Final)) if head == counted);
+    let same_tree = source == HeadSource::Final && head == counted;
     let kept = turn.is_none_or(|t| t.outcome != Some(TurnOutcome::Failed));
     s.goal_stop
         .clone()
@@ -720,12 +729,6 @@ fn outcome_without_summary(
     turn: Option<&TurnCompleteRequest>,
     session_age_s: Option<u64>,
 ) -> (DirectOutcome, Option<String>) {
-    let lost = || {
-        (
-            DirectOutcome::StoppedSessionLost,
-            Some(format!("no heartbeat for {SESSION_HEARTBEAT_S} s")),
-        )
-    };
     // The wait for the session ended on the worker's notice. That is no result of the session: it is a lost session, and the
     // detail says what was known.
     if session.ended().is_some() {
@@ -735,12 +738,10 @@ fn outcome_without_summary(
         );
     }
     match session.failure.as_ref().and_then(|f| f.error.as_deref()) {
-        Some("States.HeartbeatTimeout") => lost(),
-        Some("States.Timeout")
-            if session_age_s.is_some_and(|a| a + TIMEOUT_SLACK_S < SESSION_TASK_TIMEOUT_S) =>
-        {
-            lost()
-        }
+        _ if heartbeat_stopped(session, session_age_s) => (
+            DirectOutcome::StoppedSessionLost,
+            Some(format!("no heartbeat for {SESSION_HEARTBEAT_S} s")),
+        ),
         Some("States.Timeout") => (
             DirectOutcome::StoppedTimeout,
             Some("the session state reached its time limit".into()),
@@ -762,292 +763,6 @@ fn outcome_without_summary(
             }),
         ),
     }
-}
-
-/// The summary of the slice. A run that requires version records reads the version agentd recorded and checks its digest; the object at
-/// the key is never read for such a run, so a newer version written with the session's credentials changes nothing.
-async fn read_summary<B: Blobs>(
-    blobs: &B,
-    run_id: &str,
-    slice: u32,
-    trust: &Trust,
-) -> Res<Read<DirectSummary>> {
-    let key = s3::summary_key_t(run_id, slice);
-    let bytes = match trust {
-        Trust::Legacy => match blobs.get(&key).await? {
-            Some(b) => b,
-            None => return Ok(Read::Absent),
-        },
-        Trust::Unattested => return Ok(Read::Absent),
-        Trust::Pinned(p) => {
-            match pinned::read(
-                blobs,
-                &key,
-                p.summary.as_ref(),
-                "summary.json",
-                MAX_DIRECT_SUMMARY_BYTES,
-            )
-            .await?
-            {
-                Read::Found(b) => b,
-                Read::Absent => return Ok(Read::Absent),
-                Read::Refused(o) => return Ok(Read::Refused(o)),
-            }
-        }
-    };
-    Ok(
-        match serde_json::from_slice::<DirectSummary>(&bytes)
-            .ok()
-            .filter(|s| s.validate().is_ok() && s.run_id == run_id)
-        {
-            Some(s) => Read::Found(s),
-            None => Read::Absent,
-        },
-    )
-}
-
-/// The final bundle's key and head, when the session reported one that is the pinned key and exists.
-async fn final_head<B: Blobs>(
-    blobs: &B,
-    bucket: &str,
-    run_id: &str,
-    slice: u32,
-    turn: Option<&TurnCompleteRequest>,
-    summary: Option<&DirectSummary>,
-    trust: &Trust,
-) -> Res<Read<String>> {
-    let key = s3::bundle_key_t(run_id, slice);
-    let want_uri = s3::uri(bucket, &key);
-    let from_turn = turn.and_then(|t| Some((t.bundle_uri.clone()?, t.last_commit_sha.clone()?)));
-    let from_summary =
-        summary.and_then(|s| Some((s.git.bundle_uri.clone()?, s.git.head_sha.clone()?)));
-    for (uri, sha) in [from_turn, from_summary].into_iter().flatten() {
-        if uri != want_uri || !sha_ok(&sha) {
-            continue;
-        }
-        // A run that requires version records finds the bundle by its record: the version agentd wrote, with the digest S3 stored for it.
-        let there = match trust {
-            Trust::Legacy => blobs.exists(&key).await?,
-            Trust::Unattested => false,
-            Trust::Pinned(p) => {
-                match pinned::check(blobs, &key, p.bundle.as_ref(), "bundle").await? {
-                    Read::Found(()) => true,
-                    Read::Absent => false,
-                    Read::Refused(o) => return Ok(Read::Refused(o)),
-                }
-            }
-        };
-        if there {
-            return Ok(Read::Found(sha));
-        }
-    }
-    Ok(Read::Absent)
-}
-
-/// Said in the detail of `run.completed` when the checked copy could not be written.
-const NOTE_COPY: &str = "the test report could not be saved to the run's evidence";
-/// Said when the worker's own report could not be read (an error, not an absent object).
-const NOTE_READ: &str = "the test report could not be read from storage";
-/// Said when the report object is not the one agentd recorded: it was not used.
-const NOTE_UNMATCHED: &str =
-    "the test report did not match the harness's record of it and was not used";
-/// Said in the detail of a run whose final files do not match the harness's record; `HARNESS_STOP_PREFIX` makes it the reason in the label.
-fn unmatched_detail(object: &str) -> String {
-    format!(
-        "{HARNESS_STOP_PREFIX} the {object} saved at the end of the run does not match the harness's record of it. It was not used"
-    )
-}
-/// Said when a run that requires version records sent none with its end.
-const NOTE_NO_RECORD: &str = "The harness ended the run: the session sent no record of the files it saved at its end. They were not used";
-/// Issue 1286: said in place of [`NOTE_NO_RECORD`] when the turn's error holds the words of a full disk ([`DiskWords::Full`]). The first
-/// sentence is the reason in the label.
-const NOTE_NO_RECORD_DISK: &str = "The harness ended the run: the session sent no record of the files it saved at its end, and its error says the session's disk was full. They were not used";
-/// Issue 1428: said in place of [`NOTE_NO_RECORD`] when the turn's error says the disk refused writes ([`DiskWords::Refused`]). The first
-/// sentence is the reason in the label.
-const NOTE_NO_RECORD_REFUSED: &str = "The harness ended the run: the session sent no record of the files it saved at its end, and its error says the session's disk refused writes. They were not used";
-/// Issue 1286: added after [`NOTE_NO_RECORD_DISK`] (and, issue 1428, [`NOTE_NO_RECORD_REFUSED`]) for a run on the microVM, whose checkout
-/// sits on about 1 GB of session storage.
-const NOTE_LARGER_DISK: &str = "A microVM session keeps the checkout on about 1 GB of storage; --compute instances has a larger disk.";
-
-/// Issues 1286 and 1428: which disk fault a turn's error names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DiskWords {
-    /// No space was left: `no space left on device`, `os error 28`, `ENOSPC`, or agentd's titles of a full disk.
-    Full,
-    /// The disk refused writes: `Read-only file system`, `os error 30`, `EROFS`, `Input/output error`, `os error 5`, `EIO`, or agentd's
-    /// titles of a read-only disk and of storage that refused a write.
-    Refused,
-}
-
-/// True when `needle` stands in `haystack` as a whole word: no letter, digit or underscore touches either end (`os error 5` is not in
-/// `os error 50`, and `eio` is not in `eiomap`). The same test as agentd's own for its codes.
-fn has_word(haystack: &str, needle: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    haystack.match_indices(needle).any(|(at, _)| {
-        haystack[..at].chars().next_back().is_none_or(|c| !word(c))
-            && haystack[at + needle.len()..]
-                .chars()
-                .next()
-                .is_none_or(|c| !word(c))
-    })
-}
-
-/// Issues 1286 and 1428: which disk fault a turn's error names, in any letter case, by agentd's own words (`agentd::direct::disk::signal_of`
-/// and its disk-stop titles). An error that names both is [`DiskWords::Full`], as `signal_of` decides: a mount that is read-only because it
-/// is full is full. `TITLE_ENGINE_FAULT` names no disk and matches nothing here.
-fn disk_words(error: &str) -> Option<DiskWords> {
-    use agentd::direct::disk::{self, Signal};
-    let t = error.to_lowercase();
-    let signal = disk::signal_of(error);
-    let has = |title: &str| t.contains(&title.to_lowercase());
-    // `signal_of` holds the words of issue 1286 (`no space left on device`, `os error 28`), each code as a whole word (not `os error 280`),
-    // and so also reads `TITLE_ENGINE_NO_SPACE`, which holds `no space left on device`.
-    if signal == Some(Signal::NoSpace) || has(disk::TITLE) {
-        return Some(DiskWords::Full);
-    }
-    (signal == Some(Signal::ReadOnly)
-        || t.contains("input/output error")
-        || has_word(&t, "os error 5")
-        || has_word(&t, "eio")
-        || has(disk::TITLE_READ_ONLY)
-        || has(disk::TITLE_STORAGE_REFUSED))
-    .then_some(DiskWords::Refused)
-}
-
-/// A fault of the report's storage is logged with the store's own words (the Lambda log) and told to the run's events in a fixed sentence
-/// that carries none of them. The line is a JSON object, like the other warnings of this crate.
-fn report_fault(run_id: &str, step: &str, why: &RunSessionError, note: &'static str) -> String {
-    println!(
-        "{}",
-        json!({ "warning": "test-report", "runId": run_id, "step": step, "reason": why.to_string() })
-    );
-    note.to_string()
-}
-
-/// The clean-checkout test report of the run: what the package and the pull request say about it, and the checked copy in the
-/// evidence. It never changes the label, the outcome or whether the run is delivered: a report that is missing, about another run or head,
-/// or over a bound gives `None` and the run goes on as it would without one. So does a report whose storage failed (a copy that cannot be
-/// written, a worker object that cannot be read), and then the second answer is a fault note: `finalize` puts it in the detail of
-/// `run.completed`, so a missing grant is visible in the run's events. The checked copy once failed silently in a deployed stage.
-/// The summary is computed here from the steps; a summary the worker wrote is not read. `worker` is the protocol of the run's worker, as the
-/// session's summary names it: an older one does not list its whole plan, and then no line counts it (issue 1516).
-#[allow(clippy::too_many_arguments)]
-async fn test_report_summary<B: Blobs>(
-    blobs: &B,
-    run_id: &str,
-    slice: u32,
-    head_sha: &str,
-    request: &StartDirectRunRequest,
-    trust: &Trust,
-    owed_skip: Option<TestReport>,
-    one: Res<Option<(TestReport, Option<String>)>>,
-    worker: Option<&str>,
-) -> (Option<TestReportSummary>, Option<String>) {
-    if request.report_tests == Some(false) {
-        return (Some(TestReportSummary::off()), None);
-    }
-    let key = s3::test_report_key_t(run_id, slice);
-    let read_fault = |e: &RunSessionError| {
-        let note = report_fault(run_id, "read-report", e, NOTE_READ);
-        (None, Some(note))
-    };
-    // Issue 1339: a report that went on over sessions is made already; every other one is the object of the last session. A store that does
-    // not give one of its parts is said as any report that could not be read: half a report is not delivered. Each report is held once: the
-    // bytes of a stored one are dropped when it is parsed, and one that is made already is never written out to be parsed again.
-    let (made, made_in) = match one {
-        Ok(Some((r, note))) => (Some(r), note),
-        Ok(None) => (None, None),
-        Err(e) => return read_fault(&e),
-    };
-    let report = if made.is_some() {
-        made
-    } else {
-        let stored = match trust {
-            Trust::Legacy => match blobs.get(&key).await {
-                Ok(bytes) => bytes,
-                Err(e) => return read_fault(&e),
-            },
-            // Issue 1339: no record of the report session's objects (it was lost): the engine session's owed report is said as skipped.
-            Trust::Unattested => None,
-            Trust::Pinned(p) => {
-                let pin = p.test_report.as_ref();
-                match pinned::read(blobs, &key, pin, "test-report.json", MAX_REPORT_BYTES).await {
-                    Ok(Read::Found(bytes)) => Some(bytes),
-                    Ok(Read::Absent) => None,
-                    Ok(Read::Refused(_)) => return (None, Some(NOTE_UNMATCHED.to_string())),
-                    Err(e) => return read_fault(&e),
-                }
-            }
-        };
-        match stored {
-            Some(bytes) if bytes.len() <= MAX_REPORT_BYTES => serde_json::from_slice(&bytes).ok(),
-            Some(_) => None,
-            // A session that owed the report and stored none, and got no report session, is delivered with a report that says why, so the
-            // detail and the pull request say it too.
-            None => owed_skip,
-        }
-    };
-    let Some(report) = report.filter(|r: &TestReport| r.validate(run_id, head_sha).is_ok()) else {
-        return (None, None);
-    };
-    let mut report = report.bounded();
-    // A report agentd skipped for lack of time before the session's deadline is said in the run's detail in agentd's own words; so is a
-    // report that a report session ended before it made (review of issue 1339, finding 5) and one that no report session could make. `finalize` begins them with a capital letter
-    // when a sentence stands before them in the detail.
-    let skipped = (report.status == TestReportStatus::NotRun
-        && report.reason.as_deref().is_some_and(|r| {
-            r == REPORT_SKIPPED_NO_TIME || r.starts_with(crate::report_session::REPORT_NOT_MADE)
-        }))
-    .then(|| report.reason.clone().unwrap_or_default());
-    let summary = report.summary_of_worker(worker);
-    report.summary = Some(summary.clone());
-    // Issue 1488: the copy is never over the bound `ham pull` reads from the zip.
-    let Some((summary, body)) = encode_copy(report, summary, worker) else {
-        return (None, None);
-    };
-    let key = s3::evidence_test_report_key(run_id);
-    // Issue 470 review, finding 9: the checked copy is keyed by the head it describes. It is written once per head; a copy of another
-    // head (the refused head of a run whose repair attempt ran) is replaced, so the zip holds the report of the head it delivers. The
-    // role's grant on this one key allows the write; the bucket keeps the earlier version.
-    let other_head = matches!(blobs.get(&key).await, Ok(Some(old))
-        if serde_json::from_slice::<TestReport>(&old).is_ok_and(|o| o.head_sha != head_sha));
-    let written = if other_head {
-        blobs.put(&key, &body).await.map(|()| true)
-    } else {
-        blobs.put_if_absent(&key, &body).await
-    };
-    match written {
-        Ok(_) => (Some(summary), skipped.or(made_in)),
-        Err(e) => (None, Some(report_fault(run_id, "save-copy", &e, NOTE_COPY))),
-    }
-}
-
-/// The bytes of the checked copy of the report (issue 1488), with its summary set, and that summary: pretty JSON when the bytes are within
-/// [`MAX_REPORT_BYTES`], else compact JSON, measured again; when the compact bytes are still over the bound (the summary added bytes after
-/// [`TestReport::bounded`]), the report is bounded again, its summary set again, and encoded once more. The bytes written are the bytes
-/// measured, so the copy in the zip is never over the 16 MiB that `ham pull` reads. `None` when even those are over the bound.
-fn encode_copy(
-    report: TestReport,
-    summary: TestReportSummary,
-    worker: Option<&str>,
-) -> Option<(TestReportSummary, Vec<u8>)> {
-    if let Ok(pretty) = serde_json::to_vec_pretty(&report)
-        && pretty.len() <= MAX_REPORT_BYTES
-    {
-        return Some((summary, pretty));
-    }
-    if let Ok(compact) = serde_json::to_vec(&report)
-        && compact.len() <= MAX_REPORT_BYTES
-    {
-        return Some((summary, compact));
-    }
-    let mut again = report.bounded();
-    let summary = again.summary_of_worker(worker);
-    again.summary = Some(summary.clone());
-    serde_json::to_vec(&again)
-        .ok()
-        .filter(|b| b.len() <= MAX_REPORT_BYTES)
-        .map(|b| (summary, b))
 }
 
 /// What the snapshot bundle of a session says of itself.
@@ -1146,7 +861,7 @@ pub(crate) async fn newest_snapshot<B: Blobs>(
     Ok(None)
 }
 
-/// Whether a session that ended with no result ended because its heartbeat stopped, read as [`outcome_without_summary`] reads it:
+/// Whether a session that ended with no result ended because its heartbeat stopped, which [`outcome_without_summary`] asks too:
 /// `States.HeartbeatTimeout`, or `States.Timeout` well before the limit of the task. Every other end without a result (a start that
 /// failed, a state that failed) is no silence.
 pub(crate) fn heartbeat_stopped(session: &SessionState, session_age_s: Option<u64>) -> bool {
@@ -1208,31 +923,28 @@ fn rule_refs(request: &StartDirectRunRequest) -> Vec<DirectRuleRef> {
 
 /// What the packager renders: agentd's summary when there is one, else what the state and the request tell.
 fn evidence(
-    summary: Option<&DirectSummary>,
+    asked: &Asked<'_>,
+    decision: &EvidenceFile,
     head_source: HeadSource,
-    outcome: DirectOutcome,
-    detail: Option<&String>,
-    request: &StartDirectRunRequest,
     turn: Option<&TurnCompleteRequest>,
 ) -> DirectEvidence {
-    // The engine of the run is the request's; a run that named none is a Cline run.
-    let engine = Engine::or_default(request.engine);
-    match summary {
+    let mut ev = match &decision.summary {
         Some(s) => s.to_evidence(head_source),
         None => DirectEvidence {
             refused_storage_writes: 0,
             message_before_review: None,
             copies: None,
-            // Set by `plan_delivery` from the Run item (issue 1135).
             backend_version: None,
-            outcome,
-            label: outcome.label_for_engine(engine, detail.map(String::as_str)),
-            detail: detail.cloned(),
+            outcome: decision.outcome,
+            label: decision
+                .outcome
+                .label_for_engine(asked.engine(), decision.detail.as_deref()),
+            detail: decision.detail.clone(),
             stop_reason: turn.map(|t| t.finish_reason.clone()),
             cline_message: turn.and_then(|t| t.summary.clone()),
-            model_id: request.model.clone(),
+            model_id: asked.request.model.clone(),
             engine_version: None,
-            rules: rule_refs(request),
+            rules: rule_refs(&asked.request),
             usage: turn.and_then(|t| t.usage),
             wall_s: None,
             head_source,
@@ -1241,48 +953,538 @@ fn evidence(
             test_report: None,
             review: None,
             flow: None,
-            engine: request.engine.filter(|e| *e != Engine::DEFAULT),
+            engine: asked.request.engine.filter(|e| *e != Engine::DEFAULT),
             // What the engine was told about the delivery is the worker's record; a run with no summary has none.
             delivery_note: None,
             placed_attachments: Vec::new(),
         },
+    };
+    if head_source == HeadSource::Snapshot {
+        // agentd's own detail, with the sentence about the snapshot after it.
+        ev.detail = decision.detail.clone();
+    }
+    ev.backend_version = asked.backend_version();
+    // The message sits in the state twice (the turn result and the evidence the packager gets), so the package carries a preview inside the state
+    // budget. The whole message is in `evidence/direct.json`, which the zip holds.
+    // A run whose summary kept the message before the review round (protocol 1.69.0) carries two messages: they share the budget of one, so
+    // the state holds no more than it held before.
+    let len = |m: &Option<String>| m.as_deref().map_or(0, harness_protocol::direct::json_len);
+    let (room_last, room_before) = text::share_room(
+        len(&ev.cline_message),
+        len(&ev.message_before_review),
+        MAX_STATE_MESSAGE_BYTES,
+    );
+    let preview = |m: String, room| message_preview(&m, room, STATE_PREVIEW_NOTE);
+    ev.cline_message = ev.cline_message.map(|m| preview(m, room_last));
+    ev.message_before_review = ev.message_before_review.map(|m| preview(m, room_before));
+    ev
+}
+
+/// The run as it was asked for and staged. Every step of the plan reads it and none changes it.
+struct Asked<'a> {
+    run_id: &'a str,
+    run: RunItem,
+    request: StartDirectRunRequest,
+    staged: &'a Value,
+}
+
+impl<'a> Asked<'a> {
+    async fn read<S: Store, T, M, R, B: Blobs, P>(
+        deps: &Deps<S, T, M, R, B, P>,
+        run_id: &'a str,
+        staged: &'a Value,
+    ) -> Res<Self> {
+        let run = deps
+            .store
+            .get_run(run_id)
+            .await?
+            .ok_or_else(|| RunSessionError::Invalid(format!("run {run_id} has no Run item")))?;
+        let (request, _) = read_request(&deps.store, &deps.blobs, run_id).await?;
+        Ok(Asked {
+            run_id,
+            run,
+            request,
+            staged,
+        })
+    }
+
+    /// The engine of the run is the request's; a request that named none is a Cline run.
+    fn engine(&self) -> Engine {
+        Engine::or_default(self.request.engine)
+    }
+
+    /// When the user's keep-the-work cancel was recorded. It is read from the Run item and not taken from the loop state, so a run
+    /// whose `next-slice` failed (the machine then comes here with the loop state of a slice that was never decided) still ends as a
+    /// cancelled run.
+    fn cancel_at(&self) -> Option<&str> {
+        self.run.cancel_requested_at.as_deref()
+    }
+
+    /// Issue 1135: the backend version the stage reported when it created the run; a value of another form is not carried.
+    fn backend_version(&self) -> Option<String> {
+        let version = self.run.backend_version.clone();
+        version.filter(|v| harness_protocol::store::backend_version_ok(v))
+    }
+
+    /// The commit the run was staged on.
+    fn base_sha(&self) -> Option<&str> {
+        let sha = self.staged.get("baseSha").and_then(Value::as_str);
+        sha.filter(|s| sha_ok(s))
+    }
+
+    /// Issue 1114: the branch the run started from, when it is not the branch every pull request that is no follow-up targets.
+    fn started_branch(&self) -> Option<&str> {
+        self.staged
+            .get("baseRef")
+            .and_then(Value::as_str)
+            .map(|r| r.strip_prefix("refs/heads/").unwrap_or(r))
+            .filter(|b| !b.is_empty() && *b != text::PR_DESTINATION_BRANCH)
+    }
+
+    /// The run delivers a zip and no pull request.
+    fn zip(&self) -> bool {
+        matches!(self.run.target, RunTarget::S3Only)
+    }
+
+    /// Issue 1319: a repository run whose stored request takes workflow files.
+    fn workflow_files(&self) -> bool {
+        self.request.delivery_workflow_files == Some(true) && !self.zip()
     }
 }
 
-/// What `plan-delivery` decided, as `evidence/direct.json` stores it.
-struct Decision {
-    outcome: DirectOutcome,
-    detail: Option<String>,
-    head_sha: Option<String>,
-    head_source: Option<HeadSource>,
-    summary: Option<DirectSummary>,
-    snapshot_at: Option<String>,
-    planned_at_ms: u64,
-    source_key: Option<String>,
-    integrity_refusal: Option<String>,
-    cancel_requested_at: Option<String>,
-    /// Issue 1122: the head is a copy the service read back ([`EvidenceFile::read_back`]).
-    read_back: bool,
+/// One session of the run as it ended: its number, its turn-complete and how far its end-of-run objects can be trusted (a run that
+/// requires version records reads only the versions agentd wrote).
+#[derive(Clone)]
+struct Ended {
+    slice: u32,
+    turn: Option<TurnCompleteRequest>,
+    trust: Trust,
 }
 
-impl From<EvidenceFile> for Decision {
-    fn from(e: EvidenceFile) -> Self {
-        Decision {
-            outcome: e.outcome,
-            detail: e.detail,
-            head_sha: e.head_sha,
-            head_source: e.head_source,
-            summary: e.summary,
-            snapshot_at: e.snapshot_at,
-            planned_at_ms: e.planned_at_ms,
-            source_key: e.source_key,
-            integrity_refusal: e.integrity_refusal,
-            cancel_requested_at: e.cancel_requested_at,
-            read_back: e.read_back,
+/// The head that is delivered and the stored bundle that holds it.
+struct Delivered<'a> {
+    sha: &'a str,
+    source: HeadSource,
+    /// The key of the bundle.
+    bundle: String,
+    /// The pin of the final bundle: the validator is told it, and the artifact-ready event names it.
+    pin: Option<&'a OutputPin>,
+}
+
+impl<'a> Delivered<'a> {
+    /// The head of `decision`, taken from the session `work`; `None` when nothing is delivered.
+    fn of(run_id: &str, decision: &'a EvidenceFile, work: &'a Ended) -> Option<Self> {
+        let source = decision.head_source?;
+        let slice = work.slice;
+        Some(Delivered {
+            sha: decision.head_sha.as_deref()?,
+            source,
+            bundle: match (source, &decision.source_key) {
+                (_, Some(key)) => key.clone(),
+                (HeadSource::Final, None) => s3::bundle_key_t(run_id, slice),
+                (HeadSource::Snapshot, None) => s3::snapshot_bundle_key_t(run_id, slice),
+            },
+            pin: match (&work.trust, source) {
+                (Trust::Pinned(p), HeadSource::Final) => p.bundle.as_ref(),
+                _ => None,
+            },
+        })
+    }
+}
+
+/// What the records say of the run's last start, when it failed with no turn-complete and no recorded cancel (a cancel keeps its own end).
+#[derive(Default)]
+struct FailedStart {
+    /// The start was refused for good; the refusal's words.
+    refused: Option<String>,
+    /// Issue 1420 (the review of the fix of issue 1402, finding 3): a session of the run ran before the slice whose start was refused
+    /// ([`any_session_invoked`]). Only then did the engine start; a run whose earlier starts never ran (throttled, paused) is a start that
+    /// failed before the prompt, whatever the slice's number.
+    ran_before: bool,
+    /// The start of the repair slice was refused because the run's worker does not read the findings.
+    older_worker: bool,
+    never_started: Option<NeverStarted>,
+}
+
+/// Closes what still waits for the run and stops the machine of its last session, so nothing changes under the plan.
+async fn close_last_session<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    session: &SessionState,
+    last: &Ended,
+) -> Res<()>
+where
+    S: Store,
+    R: Sessions,
+{
+    // Issue 1507: a session that handed over sealed nothing, and neither did one that could not restore the work. The run is delivered, so
+    // no session takes what waits: it is closed here when `next-slice` failed before it could. A failed session may have sealed nothing
+    // either. Issue 1510: a ledger that fails keeps no finished work back.
+    let failed = session.failure.as_ref().is_some_and(StatesFailure::is_set);
+    let handed_over = last.turn.as_ref().and_then(|t| t.handoff) == Some(true);
+    if failed || last.slice > 1 || handed_over {
+        crate::messages::close_before_delivery(&deps.store, run_id).await;
+    }
+    // A session whose state failed (a lost heartbeat, the time limit) may still be running Cline: stop it before its
+    // bucket is read, so the head chosen below is the last one it will ever write and the validator reads the same
+    // bundle (review S2). A stop that fails fails the op; the machine retries it.
+    if failed {
+        crate::finalize::end_closed_session(deps, run_id).await?;
+    }
+    Ok(())
+}
+
+/// Asks the records why the last start failed; nothing is asked when it did not fail, ended with a turn-complete or was cancelled.
+async fn failed_start<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    asked: &Asked<'_>,
+    session: &SessionState,
+    last: &Ended,
+) -> Res<FailedStart>
+where
+    S: Store,
+    B: Blobs,
+{
+    let (run_id, slice) = (asked.run_id, last.slice);
+    let f = match &session.failure {
+        Some(f) if last.turn.is_none() && asked.cancel_at().is_none() => f,
+        _ => return Ok(FailedStart::default()),
+    };
+    // Issue 1206: a start refused for its machine before anything of the session was written (the stored request, the stage's policy
+    // and the staged check give the same refusal again). No session ran. Issue 1404: a first start the invocation check refused
+    // (`slices::invocation_refused`) ran no session either, and ends the same way with the refusal's words.
+    let agent = deps.store.get_agent(run_id, DIRECT_AGENT_ID).await?;
+    let mut refused = crate::compute::refused_start(
+        f.error.as_deref(),
+        &crate::ops::failure_reason(f),
+        agent.is_some(),
+        asked.request.compute.as_ref(),
+        deps.cfg.compute.policy,
+        asked.staged,
+    )
+    .or(slices::invocation_refused(deps, run_id, slice, f).await?);
+    let older_worker = slice > 1 && repair_refused(deps, run_id, slice, f).await?;
+    if refused.is_none() && !older_worker {
+        refused = refused_before_invoke(deps, run_id, slice, f).await?;
+    }
+    let ran_before = refused.is_some() && any_session_invoked(deps, run_id, slice - 1).await?;
+    let never_started = if refused.is_none() && !older_worker && session.ended().is_none() {
+        never_started(deps, run_id, slice, f).await?
+    } else {
+        None
+    };
+    Ok(FailedStart {
+        refused,
+        ran_before,
+        older_worker,
+        never_started,
+    })
+}
+
+/// Review of issue 1247 part B (finding 2): whether the start of the repair slice was refused because the run's worker does not read the
+/// findings (`slices::older_worker_refused`). Issue 1339: a report session refused the same way is delivered by the path of the report
+/// session ([`work_session`]: the engine session's work and the skip sentence), not by the one that brings back the decision a repair set
+/// aside.
+async fn repair_refused<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    slice: u32,
+    f: &StatesFailure,
+) -> Res<bool>
+where
+    S: Store,
+    B: Blobs,
+{
+    let plan = slices::read_plan(&deps.blobs, run_id, slice).await?;
+    Ok(!plan.as_ref().is_some_and(|p| p.report_only)
+        && slices::older_worker_refused(deps, run_id, slice, f, plan.as_ref())
+            .await?
+            .is_some())
+}
+
+/// Review of issue 1402 (finding 1): a start refused before any invoke (`slices::never_invoked_refusal`) ends the run as the refusal of
+/// issue 1206 does, with its own words; the run delivers what the loop left (the work the refused slice was to restore). The stored
+/// decision of `next-slice` says so (`refusedStart`), so a plan after a `next-slice` that failed keeps the end of a lost session.
+async fn refused_before_invoke<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    slice: u32,
+    f: &StatesFailure,
+) -> Res<Option<String>>
+where
+    S: Store,
+    B: Blobs,
+{
+    let end = slices::read_end(&deps.blobs, run_id, slice).await?;
+    let plan = slices::read_plan(&deps.blobs, run_id, slice).await?;
+    if !end.is_some_and(|e| e.refused_start) {
+        return Ok(None);
+    }
+    slices::never_invoked_refusal(deps, run_id, slice, f, plan.as_ref()).await
+}
+
+/// Issue 1464: a run whose starts never ran (each failed before the runtime was invoked: throttled, no EC2 capacity, the vCPU limit)
+/// until the loop itself ended it at the run's time or its session cap. No session ran and the engine never got the prompt, so it is
+/// a start that failed before the prompt, never a lost session. Only the loop's own end record says so: a direct call of the op without
+/// a loop decision, a missed heartbeat or the task's time limit (names that come only after the invoke) keep their old path. A heartbeat
+/// or the worker's notice of its end in that record is the session's own record that it ran,
+/// so such a slice keeps its old path too.
+async fn never_started<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    slice: u32,
+    f: &StatesFailure,
+) -> Res<Option<NeverStarted>>
+where
+    S: Store,
+    B: Blobs,
+{
+    use ham_core::lost_session::{END_SESSION_CAP, END_TIME};
+    if matches!(
+        f.error.as_deref(),
+        None | Some("States.HeartbeatTimeout" | "States.Timeout")
+    ) {
+        return Ok(None);
+    }
+    let end = slices::read_end(&deps.blobs, run_id, slice)
+        .await?
+        .filter(|e| {
+            e.kind == slices::EndKind::Lost
+                && !e.cont
+                && !e.refused_start
+                && e.last_heartbeat_at.is_none()
+                && e.ended_at.is_none()
+                && matches!(e.loop_end.as_deref(), Some(END_TIME | END_SESSION_CAP))
+        });
+    Ok(match end {
+        Some(e) if !any_session_invoked(deps, run_id, slice).await? => Some(NeverStarted {
+            slice,
+            cap: e.loop_end.as_deref() == Some(END_SESSION_CAP),
+            cause: slices::start_failure(Some(f)),
+        }),
+        _ => None,
+    })
+}
+
+/// The session before the refused repair of `last` ([`FailedStart::older_worker`]). No repair session ran, so the run is delivered as it was
+/// before the attempt: the decision the attempt set aside comes back (written once, so a retry finds the same), and the plan is of the slice
+/// before the repair, with the trust of that decision.
+async fn before_repair<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    last: Ended,
+) -> Res<Ended>
+where
+    S: Store,
+    B: Blobs,
+{
+    let (aside, key) = (
+        crate::repair::before_repair_key(run_id),
+        s3::evidence_key(run_id),
+    );
+    if let Some(bytes) = deps.blobs.get(&aside).await? {
+        deps.blobs.put_if_absent(&key, &bytes).await?;
+    }
+    let decision = deps.blobs.get(&key).await?;
+    let pins = decision
+        .and_then(|b| serde_json::from_slice::<EvidenceFile>(&b).ok())
+        .and_then(|e| e.output_pins);
+    Ok(Ended {
+        slice: last.slice - 1,
+        turn: last.turn,
+        trust: match pins {
+            Some(p) => Trust::Pinned(p),
+            None => pinned::trust_of(&deps.store, run_id, None).await?,
+        },
+    })
+}
+
+/// The session whose work is delivered, and whether `last` is a report session that ran.
+///
+/// Issue 1339: the run's last session is the report session. The run delivers the work, the outcome, the label and the summary of the
+/// engine session before it, read with the version records of that session's turn-complete (kept in the decision); the clean-checkout
+/// test report is the report session's, of the same head. The last slice stays the one `finalize` and the session count read.
+/// Review finding 5: a report that a report session which ran (its Turn item was invoked) left none of is said with its end reason, not as
+/// a skip for time.
+async fn work_session<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    run_id: &str,
+    last: &Ended,
+) -> Res<(Ended, bool)>
+where
+    S: Store,
+    B: Blobs,
+{
+    let Some(d) = crate::report_session::delivered(&deps.blobs, run_id, last.slice).await? else {
+        return Ok((last.clone(), false));
+    };
+    let report_ran = invoked(&deps.store, run_id, last.slice).await?;
+    let trust = pinned::trust_of(&deps.store, run_id, d.engine_turn.as_ref()).await?;
+    let work = Ended {
+        slice: d.engine_slice,
+        turn: d.engine_turn,
+        trust,
+    };
+    Ok((work, report_ran))
+}
+
+/// Why the loop ended, as `finalize` reads it. A decision (new or read back) that holds the time of a cancel ends the run for
+/// the cancel, whatever the loop state says: the state of a failed `next-slice` names no reason. The run's total time and a run that
+/// someone else ended keep their own reason.
+fn end_reason(loop_state: &LoopState, decision: &EvidenceFile) -> Option<EndReason> {
+    match loop_state.end_reason {
+        Some(EndReason::TotalTime | EndReason::RunEnded) => loop_state.end_reason,
+        _ if decision.cancel_requested_at.is_some() => Some(EndReason::Cancelled),
+        other => other,
+    }
+}
+
+/// Why nothing is delivered.
+fn no_head_reason(decision: &EvidenceFile, start: &FailedStart) -> String {
+    let setup_failed = decision.outcome == DirectOutcome::StoppedSetupFailed;
+    let cancel_at = decision.cancel_requested_at.as_deref();
+    match &decision.integrity_refusal {
+        Some(object) => format!(
+            "the {object} saved at the end of the run does not match the harness's record of it; nothing was delivered"
+        ),
+        // No session answered the cancel and no copy had been saved.
+        None if cancel_at.is_some() && is_cancel_detail(decision.detail.as_deref()) => {
+            cancel_no_copy_reason(cancel_at)
+        }
+        // Issue 1206: no session ran, so none ended.
+        None if setup_failed && start.refused.is_some() => REFUSED_START_REASON.into(),
+        // Issue 1464: no session started, so none ended before its work was saved.
+        None if setup_failed && let Some(n) = &start.never_started => n.reason(),
+        None => "the session ended before any work was saved".into(),
+    }
+}
+
+/// Tells the run that its head is stored and that it is being delivered.
+async fn tell_delivering<S: Store>(
+    store: &S,
+    run_id: &str,
+    slice: u32,
+    planned_at_ms: u64,
+    head: &Delivered<'_>,
+) -> Res<()> {
+    // Issue 1350: the head that is delivered is stored. One harness event, before the run is delivering, so a coordinator can start its own
+    // checks of the head while the run's delivery goes on; it is no delivery, and the validator can still refuse it.
+    let ready = ham_core::artifact_ready::ArtifactReady {
+        kind: ham_core::artifact_ready::KIND.to_string(),
+        session: slice,
+        head_sha: head.sha.to_string(),
+        source: match head.source {
+            HeadSource::Final => ham_core::artifact_ready::SOURCE_FINAL,
+            HeadSource::Snapshot => ham_core::artifact_ready::SOURCE_SNAPSHOT,
+        }
+        .to_string(),
+        object: head.bundle.clone(),
+        sha256: head.pin.map(|p| p.sha256.clone()),
+        version_id: head.pin.and_then(|p| p.version_id.clone()),
+    };
+    // From here the machine delivers. Both words hold only while the run is active (issue 1515): a plan that comes after the run's end, because
+    // another op ended it meanwhile, tells nobody that the run is at work. The ops behind this one read the end.
+    let words = [
+        events::artifact_ready(run_id, planned_at_ms, slice, &ready),
+        events::goal_delivering(run_id, planned_at_ms),
+    ];
+    store.set_delivering(run_id, &words).await?;
+    Ok(())
+}
+
+/// The bundle validator's payload.
+async fn validator_payload<S, T, M, R, B, P>(
+    deps: &Deps<S, T, M, R, B, P>,
+    asked: &Asked<'_>,
+    head: &Delivered<'_>,
+    judged: &Judged,
+) -> Res<Value>
+where
+    S: Store,
+    B: Blobs,
+{
+    let run_id = asked.run_id;
+    let mut validate = json!({
+        "runId": run_id, "headSha": head.sha, "allowedGlobs": ["**", "!.git/**"],
+        "sourceBundleUri": s3::uri(&deps.cfg.bucket, &head.bundle),
+        "engineConfig": "executable-only",
+    });
+    if let Some(b) = &judged.base {
+        validate["baseSha"] = json!(b);
+    }
+    // The runs whose commits are judged with this run's. The validator reads the items they stored for the copy rule; a run judged
+    // from its own base names none, and the member stays off the payload.
+    if !judged.sources.is_empty() {
+        validate["sourceRunIds"] = json!(judged.sources);
+    }
+    // A run that delivers a zip alone says so, and the validator then delivers a workflow file or a root build specification
+    // and reports it. A repository run sends no member, which the validator reads as a pull request, as it reads an earlier release.
+    if asked.zip() {
+        validate["target"] = json!("zip");
+    }
+    // Issue 1319: a repository run whose stored request takes workflow files says so, and the validator then delivers a change under
+    // `.github/workflows/` and reports it; the root build specification stays refused. A run without the member sends the payload it had.
+    if asked.workflow_files() {
+        validate["workflowFiles"] = json!(true);
+    }
+    // The validator reads the version agentd recorded for the bundle and checks its digest, not the object at the key.
+    if let Some(pin) = head.pin {
+        validate["sourceBundleSha256"] = json!(pin.sha256);
+        if let Some(v) = &pin.version_id {
+            validate["sourceBundleVersionId"] = json!(v);
         }
     }
+    // The user's per-run setting: a delivered copy of a stored third-party file is reported as
+    // a finding and the run passes. The default (`block`, or no member) stays off the payload.
+    if asked.request.third_party == Some(ThirdPartyMode::Allow) {
+        validate["thirdParty"] = json!("allow");
+    }
+    // Issue 470 (design record 0280 item 2): after the run's repair attempt, and for a follow-up of a run the delivery gate refused for
+    // secret findings alone, the validator builds the export itself from the final tree and judges exactly that export: content that
+    // only an earlier commit held does not leave with it.
+    if crate::repair::attempted(&deps.store, &deps.blobs, run_id).await?
+        || crate::repair::continues_secret_block(&deps.blobs, &judged.sources).await?
+    {
+        validate["flatten"] = json!(true);
+    }
+    Ok(validate)
 }
 
+/// The packager's payload.
+fn package_payload(
+    asked: &Asked<'_>,
+    head: &Delivered<'_>,
+    judged: &Judged,
+    ev: &DirectEvidence,
+) -> Value {
+    let mut package = json!({
+        "runId": asked.run_id, "repo": repo_name(&asked.run.target), "headSha": head.sha,
+        "objective": head_chars(&asked.request.prompt, OBJECTIVE_MAX_CHARS),
+        "direct": ev,
+    });
+    if let Some(b) = asked.base_sha() {
+        package["baseSha"] = json!(b);
+    }
+    // A run that delivers a zip alone says so to the packager as it does to the validator. The packager then names in EVIDENCE.md
+    // a workflow file or a root build specification the zip holds, in the words the run card shows. It reads the changes from the commit
+    // the validator judges from, so both name
+    // the same files; without one both read every file of the head. A repository run sends no `target`.
+    // Issue 1319: the packager names each workflow file a repository run's pull request holds, read from that same commit (as push-pr reads
+    // it from `workflowBase`).
+    if asked.zip() {
+        package["target"] = json!("zip");
+    } else if asked.workflow_files() {
+        package["workflowFiles"] = json!(true);
+    }
+    if (asked.zip() || asked.workflow_files())
+        && let Some(b) = &judged.base
+    {
+        package["judgedBaseSha"] = json!(b);
+    }
+    package
+}
+
+/// The op `plan-delivery`: what the run delivers and in what words, step by step. Each step reads the stored records in the order written here.
 pub async fn plan_delivery<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
     run_id: &str,
@@ -1298,1028 +1500,86 @@ where
     B: Blobs,
     P: PackageTokens,
 {
-    let bucket = deps.cfg.bucket.as_str();
     let slice = loop_state.slice.max(1);
-    let run = deps
-        .store
-        .get_run(run_id)
-        .await?
-        .ok_or_else(|| RunSessionError::Invalid(format!("run {run_id} has no Run item")))?;
-    // The record of the user's keep-the-work cancel. It is read here and not taken from the loop state, so a run whose `next-slice`
-    // failed (the machine then comes here with the loop state of a slice that was never decided) still ends as a cancelled run.
-    let cancel_at = run.cancel_requested_at.clone();
-    // Issue 1135: the backend version the stage reported when it created the run, for the evidence; a value of another form is not carried.
-    let started_on = run
-        .backend_version
-        .clone()
-        .filter(|v| harness_protocol::store::backend_version_ok(v));
-    let (request, _) = read_request(&deps.store, &deps.blobs, run_id).await?;
-    // The engine of the run is the request's; a request that named none is a Cline run.
-    let engine = Engine::or_default(request.engine);
-    let base_sha = staged
-        .get("baseSha")
-        .and_then(Value::as_str)
-        .filter(|s| sha_ok(s))
-        .map(str::to_string);
+    let asked = Asked::read(deps, run_id, staged).await?;
     let turn: Option<TurnCompleteRequest> = session
         .turn
         .as_ref()
         .and_then(|v| serde_json::from_value(v.clone()).ok());
-    // How far the end-of-run objects of the slice can be trusted. A run that requires version records reads only the versions agentd wrote.
     let trust = pinned::trust_of(&deps.store, run_id, turn.as_ref()).await?;
-
-    // Issue 1507: a session that handed over sealed nothing, and neither did one that could not restore the work. The run is delivered, so
-    // no session takes what waits: it is closed here when `next-slice` failed before it could. A failed session may have sealed nothing
-    // either. Issue 1510: a ledger that fails keeps no finished work back.
-    let failed = session.failure.as_ref().is_some_and(StatesFailure::is_set);
-    let several_sessions = slice > 1 || turn.as_ref().is_some_and(|t| t.handoff == Some(true));
-    if failed || several_sessions {
-        crate::messages::close_before_delivery(&deps.store, run_id).await;
+    let mut last = Ended { slice, turn, trust };
+    close_last_session(deps, run_id, session, &last).await?;
+    let start = failed_start(deps, &asked, session, &last).await?;
+    if start.older_worker {
+        last = before_repair(deps, run_id, last).await?;
     }
-    // A session whose state failed (a lost heartbeat, the time limit) may still be running Cline: stop it before its
-    // bucket is read, so the head chosen below is the last one it will ever write and the validator reads the same
-    // bundle (review S2). A stop that fails fails the op; the machine retries it.
-    if failed {
-        crate::finalize::end_closed_session(deps, run_id).await?;
-    }
-
-    // Issue 1206: a start refused for its machine before anything of the session was written (the stored request, the stage's policy
-    // and the staged check give the same refusal again). No session ran. A recorded cancel keeps its own end. Issue 1404: a first start the
-    // invocation check refused (`slices::invocation_refused`) ran no session either, and ends the same way with the refusal's words.
-    let refused = match session.failure.as_ref() {
-        Some(f) if turn.is_none() && cancel_at.is_none() => crate::compute::refused_start(
-            f.error.as_deref(),
-            &crate::ops::failure_reason(f),
-            deps.store
-                .get_agent(run_id, DIRECT_AGENT_ID)
-                .await?
-                .is_some(),
-            request.compute.as_ref(),
-            deps.cfg.compute.policy,
-            staged,
-        )
-        .or(slices::invocation_refused(deps, run_id, slice, f).await?),
-        _ => None,
-    };
-    // Review of issue 1247 part B (finding 2): the start of the repair slice was refused because the run's worker does not read the findings
-    // (`slices::older_worker_refused`). No repair session ran, so the run is delivered as it was before the attempt: the decision the attempt set
-    // aside comes back (written once, so a retry finds the same), and the plan is of the slice before the repair, with the trust of that decision.
-    let older = match session.failure.as_ref() {
-        // Issue 1339: a report session refused the same way is delivered by the path of the report session below (the engine session's
-        // work and the skip sentence), not by this one, which brings back the decision a repair set aside.
-        Some(f) if turn.is_none() && cancel_at.is_none() && slice > 1 => {
-            let plan = slices::read_plan(&deps.blobs, run_id, slice).await?;
-            !plan.as_ref().is_some_and(|p| p.report_only)
-                && slices::older_worker_refused(deps, run_id, slice, f, plan.as_ref())
-                    .await?
-                    .is_some()
-        }
-        _ => false,
-    };
-    // Review of issue 1402 (finding 1): a start refused before any invoke (`slices::never_invoked_refusal`) ends the run as the refusal of
-    // issue 1206 does, with its own words; the run delivers what the loop left (the work the refused slice was to restore). The stored
-    // decision of `next-slice` says so (`refusedStart`), so a plan after a `next-slice` that failed keeps the end of a lost session. The
-    // refusal of an older worker above keeps its own path.
-    let refused = match (refused, session.failure.as_ref()) {
-        (Some(r), _) => Some(r),
-        (None, Some(f)) if !older && turn.is_none() && cancel_at.is_none() => {
-            let decided = slices::read_end(&deps.blobs, run_id, slice)
-                .await?
-                .is_some_and(|e| e.refused_start);
-            let plan = slices::read_plan(&deps.blobs, run_id, slice).await?;
-            if decided {
-                slices::never_invoked_refusal(deps, run_id, slice, f, plan.as_ref()).await?
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
-    // Issue 1420 (the review of the fix of issue 1402, finding 3): whether a session of the run ran before the slice whose start was
-    // refused: an earlier slice whose Turn item says that it was invoked, or whose end record holds a heartbeat or an end notice (issue
-    // 1464, `any_session_invoked`). Only then did the engine start; a run whose earlier starts never ran (throttled, paused) is a start that
-    // failed before the prompt, whatever the slice's number.
-    let ran_before = match refused.as_ref() {
-        Some(_) => any_session_invoked(deps, run_id, slice - 1).await?,
-        None => false,
-    };
-    // Issue 1464: a run whose starts never ran (each failed before the runtime was invoked: throttled, no EC2 capacity, the vCPU limit)
-    // until the loop itself ended it at the run's time or its session cap. No session ran and the engine never got the prompt, so it is
-    // a start that failed before the prompt, never a lost session. Only the loop's own end record says so: a direct call of the op without
-    // a loop decision, a missed heartbeat or the task's time limit (names that come only after the invoke) keep their old path. A heartbeat
-    // or the worker's notice of its end in that record is the session's own record that it ran,
-    // so such a slice keeps its old path too.
-    let never_started = match session.failure.as_ref() {
-        Some(f)
-            if refused.is_none()
-                && !older
-                && turn.is_none()
-                && cancel_at.is_none()
-                && session.ended().is_none()
-                && f.error
-                    .as_deref()
-                    .is_some_and(|e| e != "States.HeartbeatTimeout" && e != "States.Timeout") =>
-        {
-            let end = slices::read_end(&deps.blobs, run_id, slice)
-                .await?
-                .filter(|e| {
-                    e.kind == slices::EndKind::Lost
-                        && !e.cont
-                        && !e.refused_start
-                        && e.last_heartbeat_at.is_none()
-                        && e.ended_at.is_none()
-                        && matches!(
-                            e.loop_end.as_deref(),
-                            Some(
-                                ham_core::lost_session::END_TIME
-                                    | ham_core::lost_session::END_SESSION_CAP
-                            )
-                        )
-                });
-            match end {
-                Some(e) if !any_session_invoked(deps, run_id, slice).await? => Some(NeverStarted {
-                    slice,
-                    cap: e.loop_end.as_deref() == Some(ham_core::lost_session::END_SESSION_CAP),
-                    cause: slices::start_failure(Some(f)),
-                }),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    let (slice, trust) = if older {
-        if let Some(bytes) = deps
-            .blobs
-            .get(&crate::repair::before_repair_key(run_id))
-            .await?
-        {
-            deps.blobs
-                .put_if_absent(&s3::evidence_key(run_id), &bytes)
-                .await?;
-        }
-        let pins = deps
-            .blobs
-            .get(&s3::evidence_key(run_id))
-            .await?
-            .and_then(|b| serde_json::from_slice::<EvidenceFile>(&b).ok())
-            .and_then(|e| e.output_pins);
-        let trust = match pins {
-            Some(p) => Trust::Pinned(p),
-            None => pinned::trust_of(&deps.store, run_id, None).await?,
-        };
-        (slice - 1, trust)
-    } else {
-        (slice, trust)
-    };
-    // Issue 1339: the run's last session is the report session. The run delivers the work, the outcome, the label and the summary of the
-    // engine session before it, read with the version records of that session's turn-complete (kept in the decision); the clean-checkout
-    // test report is the report session's, of the same head. The last slice stays the one `finalize` and the session count read.
-    let last_slice = slice;
-    let report_trust = trust.clone();
-    // Review of issue 1339 (finding 5): the turn-complete of the report session, when the last session is one that ran (its Turn item
-    // was invoked): a report it left none of is said with its end reason, not as a skip for time.
-    let mut report_session_turn: Option<Option<TurnCompleteRequest>> = None;
-    let report_turn = turn.clone();
-    let (slice, turn, trust) =
-        match crate::report_session::delivered(&deps.blobs, run_id, slice).await? {
-            Some(d) => {
-                let invoked = deps
-                    .store
-                    .get_turn(run_id, DIRECT_AGENT_ID, slice)
-                    .await?
-                    .is_some_and(|t| t.invoked_at.is_some());
-                if invoked {
-                    report_session_turn = Some(turn.clone());
-                }
-                let trust = pinned::trust_of(&deps.store, run_id, d.engine_turn.as_ref()).await?;
-                (d.engine_slice, d.engine_turn, trust)
-            }
-            None => (slice, turn, trust),
-        };
-    let report_slice = last_slice;
-    // Issue 1339: the turn-complete of the last session, from which the one report of a report that went on is made.
-    let last_turn = report_turn;
-
-    // The decision is made once and written once: a retry (or a second attempt that raced this one) returns the stored
-    // head, outcome, label and time, whatever the session wrote to the bucket in between.
-    let key = s3::evidence_key(run_id);
-    let stored = |bytes: Vec<u8>| {
-        serde_json::from_slice::<EvidenceFile>(&bytes)
-            .ok()
-            .filter(|e| e.run_id == run_id)
-            .map(Decision::from)
-    };
-    let existing = deps.blobs.get(&key).await?.and_then(stored);
-    let Decision {
-        outcome,
-        detail,
-        head_sha,
-        head_source,
-        summary,
-        snapshot_at,
-        planned_at_ms,
-        source_key,
-        integrity_refusal,
-        cancel_requested_at,
-        read_back,
-    } = match existing {
-        Some(d) => d,
-        None => {
-            // An end-of-run object that is not the one agentd recorded is not used, and the run's final files are not delivered.
-            let mut refusal: Option<&'static str> = None;
-            let summary = match read_summary(&deps.blobs, run_id, slice, &trust).await? {
-                Read::Found(s) => Some(s),
-                Read::Absent => None,
-                Read::Refused(o) => {
-                    refusal = Some(o);
-                    None
-                }
-            };
-            let found = if refusal.is_some() {
-                Read::Absent
-            } else {
-                final_head(
-                    &deps.blobs,
-                    bucket,
-                    run_id,
-                    slice,
-                    turn.as_ref(),
-                    summary.as_ref(),
-                    &trust,
-                )
-                .await?
-            };
-            let found = match found {
-                Read::Found(sha) => Some(sha),
-                Read::Absent => None,
-                Read::Refused(o) => {
-                    refusal = Some(o);
-                    None
-                }
-            };
-            // The head: the final bundle, else the copy the service read back from this slice's storage when next-slice chose it,
-            // else the last snapshot, else (a slice after the first that left nothing of its own) the work it restored from an earlier
-            // slice: the read-back copy its plan named, or the bundle or snapshot. `read_back` says that the work is a copy read back.
-            // Issue 864: the session whose read-back copy this choice skipped because its object was written over after the read's check.
-            let mut written_over: Option<u32> = None;
-            let (head_sha, head_source, snapshot_at, source_key, read_back) = if refusal.is_some() {
-                (None, None, None, None, false)
-            } else {
-                match found {
-                    Some(sha) => (Some(sha), Some(HeadSource::Final), None, None, false),
-                    None => match noted(
-                        read_back_pick(&deps.blobs, run_id, slice).await?,
-                        &mut written_over,
-                    ) {
-                        Some(r) => (
-                            Some(r.head),
-                            Some(HeadSource::Snapshot),
-                            None,
-                            Some(r.key),
-                            true,
-                        ),
-                        None => match snapshot_head(&deps.blobs, run_id, slice).await? {
-                            Some(s) => (
-                                Some(s.head_sha),
-                                Some(HeadSource::Snapshot),
-                                s.at,
-                                None,
-                                false,
-                            ),
-                            None => match restored_or_went_on_from(
-                                &deps.blobs,
-                                run_id,
-                                slice,
-                                run.recovered_copy.as_deref().map(|c| c.session),
-                                &mut written_over,
-                            )
-                            .await?
-                            {
-                                Some(r) => (
-                                    Some(r.head),
-                                    Some(HeadSource::Snapshot),
-                                    None,
-                                    Some(r.key),
-                                    true,
-                                ),
-                                None => match restored_head(&deps.blobs, run_id, slice).await? {
-                                    Some(r) => {
-                                        // When the restored work is the snapshot of an earlier session, its record names the
-                                        // time, and the detail says it as for a snapshot of the last session.
-                                        let at = slices::copy_time(
-                                            &deps.blobs,
-                                            run_id,
-                                            slice.saturating_sub(1),
-                                            &r,
-                                        )
-                                        .await?;
-                                        (r.head, Some(HeadSource::Snapshot), at, Some(r.key), false)
-                                    }
-                                    None => (None, None, None, None, false),
-                                },
-                            },
-                        },
-                    },
-                }
-            };
-            let ms = deps.cfg.now_ms();
-            // The outcome and label: agentd's, else from how the state ended. The age of the session is read only when the name of
-            // the failure needs it.
-            let timed_out = session
-                .failure
-                .as_ref()
-                .and_then(|f| f.error.as_deref())
-                .is_some_and(|e| e == "States.Timeout");
-            let age_s = if summary.is_none() && timed_out {
-                session_age_s(deps, run_id, slice, ms).await?
-            } else {
-                None
-            };
-            let by_loop = loop_state.end_reason == Some(EndReason::Cancelled);
-            let mut unanswered_cancel = false;
-            let (outcome, detail) = match (&summary, refusal) {
-                (_, Some(object)) => (DirectOutcome::StoppedOther, Some(unmatched_detail(object))),
-                // Review of the fix of issue 1402 (finding B): the start of a later session was refused after an earlier one ran. The
-                // engine did start, so this is no start that failed before the prompt: the harness ended the run, and its label names
-                // the session whose start was refused, in the refusal's own words. Issue 1420: "an earlier one ran" is a record of an
-                // invoked slice, never the slice's number alone.
-                (None, None) if refused.is_some() && ran_before => (
-                    DirectOutcome::StoppedOther,
-                    refused.as_deref().map(|r| {
-                        cut(&format!(
-                            "{HARNESS_STOP_PREFIX} the start of session {slice} was refused. {r}"
-                        ))
-                    }),
-                ),
-                // Issue 1206: a start refused for its machine: no session ran, so the outcome is the one of a start that failed
-                // before the prompt, in the refusal's own words.
-                (None, None) if refused.is_some() => (
-                    DirectOutcome::StoppedSetupFailed,
-                    refused.as_deref().map(cut),
-                ),
-                // A session that left a summary and got no successor because the cancel was recorded keeps its outcome and
-                // detail, and one sentence says why no further session was started.
-                (Some(s), None) if by_loop => (
-                    s.outcome,
-                    Some(with_cancel_sentence(
-                        s.detail.as_deref(),
-                        cancel_at.as_deref(),
-                    )),
-                ),
-                (Some(s), None) => (s.outcome, s.detail.clone()),
-                // The session ended with a turn-complete, but a run that requires version records got none: its files are not the harness's.
-                // Issue 1286: when the turn's error names a full disk, the first sentence says so, and a microVM run is told of the larger disk.
-                // Issue 1428: a disk that refused writes (read-only, I/O error) is named the same way in its own words.
-                (None, None) if turn.is_some() && trust == Trust::Unattested => {
-                    let disk = turn
-                        .as_ref()
-                        .and_then(|t| t.error.as_deref())
-                        .and_then(disk_words)
-                        .map(|w| match w {
-                            DiskWords::Full => NOTE_NO_RECORD_DISK,
-                            DiskWords::Refused => NOTE_NO_RECORD_REFUSED,
-                        });
-                    let detail = if let Some(head) = disk {
-                        let microvm = deps
-                            .store
-                            .get_agent(run_id, DIRECT_AGENT_ID)
-                            .await?
-                            .is_some_and(|a| {
-                                crate::compute::recorded(&a)
-                                    == Some(crate::compute::Compute::Microvm)
-                            });
-                        if microvm {
-                            format!("{head}. {NOTE_LARGER_DISK}")
-                        } else {
-                            head.to_string()
-                        }
-                    } else {
-                        NOTE_NO_RECORD.to_string()
-                    };
-                    (DirectOutcome::StoppedOther, Some(detail))
-                }
-                // The cancel is recorded and the session left no result. No engine stop was observed, so the outcome is the
-                // harness's own end of the run, and the detail says what the user did and what became of the sessions.
-                (None, None) if cancel_at.is_some() => {
-                    unanswered_cancel = true;
-                    let started_after =
-                        started_after_cancel(deps, run_id, slice, cancel_at.as_deref()).await?;
-                    (
-                        DirectOutcome::StoppedOther,
-                        Some(cancel_detail(cancel_at.as_deref(), started_after)),
-                    )
-                }
-                // Issue 1464: every start of the run failed before the runtime was invoked until the loop ended it: no session ran, so
-                // the outcome is the one of a start that failed before the prompt, with what ended the run and the cause.
-                (None, None) if never_started.is_some() => (
-                    DirectOutcome::StoppedSetupFailed,
-                    never_started.as_ref().map(|n| cut(&n.detail())),
-                ),
-                (None, None) => outcome_without_summary(session, turn.as_ref(), age_s),
-            };
-            // A delivery from a snapshot says so in the detail, which the card, `run.completed` and EVIDENCE.md carry.
-            let detail = match head_source {
-                // A copy read back is not worded as a saved snapshot. Issue 864: when the read-back copy of the ending session
-                // was skipped because its object was written over, and the files delivered were read back from an earlier session, the
-                // detail says both, before the sentence of a copy read back.
-                Some(HeadSource::Snapshot) if read_back => {
-                    let from = source_key.as_deref().and_then(|key| {
-                        (1..=slice).find(|k| s3::recovery_bundle_key(run_id, *k) == key)
-                    });
-                    let sentence = match written_over.zip(from) {
-                        Some((n, m)) => format!(
-                            "{} {READ_BACK_SENTENCE}",
-                            written_over_read_back_sentence(n, m)
-                        ),
-                        None => READ_BACK_SENTENCE.to_string(),
-                    };
-                    Some(with_snapshot_sentence(detail.as_deref(), &sentence))
-                }
-                Some(HeadSource::Snapshot) => {
-                    let sentence = snapshot_sentence(snapshot_at.as_deref());
-                    // Issue 864: a read-back copy that was skipped because its object was written over is said, before what was delivered.
-                    let sentence = match written_over {
-                        Some(n) => format!("{} {sentence}", written_over_sentence(n)),
-                        None => sentence,
-                    };
-                    Some(with_snapshot_sentence(detail.as_deref(), &sentence))
-                }
-                // Issue 864: nothing is delivered, and the one copy there was is a read-back copy written over after its check.
-                None => match written_over {
-                    Some(n) => Some(with_snapshot_sentence(
-                        detail.as_deref(),
-                        &written_over_nothing_sentence(run_id, n),
-                    )),
-                    None => detail,
-                },
-                _ => detail,
-            };
-            // Issue 470 review, finding 7: the session of the repair attempt was told only to remove what the scan flagged; its outcome
-            // is the run's label, and the detail says so. Second review, N5: so is a session that replaced a lost repair session (the
-            // repair session is the run's last, so a later slice is only ever its replacement). Issue 1226 (F1): only when that session
-            // was invoked; a repair slice whose start was refused ran nothing.
-            let detail = if crate::repair::repair_slice(&deps.blobs, run_id)
-                .await?
-                .is_some_and(|r| slice >= r)
-                && crate::repair::attempted(&deps.store, &deps.blobs, run_id).await?
-            {
-                Some(with_snapshot_sentence(
-                    detail.as_deref(),
-                    crate::repair::REPAIR_OUTCOME_SENTENCE,
-                ))
-            } else {
-                detail
-            };
-            let file = EvidenceFile {
-                schema_version: 1,
-                run_id: run_id.to_string(),
-                outcome,
-                label: outcome.label_for_engine(engine, detail.as_deref()),
-                detail: detail.clone(),
-                head_source,
-                head_sha: head_sha.clone(),
-                base_sha: base_sha.clone(),
-                planned_at: dispatcher::items::rfc3339(ms / 1000),
-                planned_at_ms: ms,
-                failure: session.failure.clone().filter(StatesFailure::is_set),
-                summary: summary.clone(),
-                snapshot_at: snapshot_at.clone(),
-                source_key: source_key.clone(),
-                slice: Some(slice),
-                output_pins: match &trust {
-                    Trust::Pinned(p) => Some(p.clone()),
-                    Trust::Legacy | Trust::Unattested => None,
-                },
-                integrity_refusal: refusal.map(str::to_string),
-                // The time of the cancel is part of the decision when the run ends because of it.
-                cancel_requested_at: cancel_at.clone().filter(|_| unanswered_cancel || by_loop),
-                backend_version: started_on.clone(),
-                read_back: read_back && head_source == Some(HeadSource::Snapshot),
-                objective: Some(
-                    harness_protocol::direct::head_json_bytes(
-                        &request.prompt,
-                        text::OBJECTIVE_RECORD_MAX_BYTES,
-                    )
-                    .to_string(),
-                ),
-                objective_chars: Some(
-                    u64::try_from(request.prompt.chars().count()).unwrap_or(u64::MAX),
-                ),
-                earlier_messages: crate::earlier::best_effort(
-                    deps,
-                    run_id,
-                    &crate::earlier::quoted(summary.as_ref(), turn.as_ref()),
-                )
-                .await,
-            };
-            let body = serde_json::to_vec_pretty(&file)
-                .map_err(|e| RunSessionError::Invalid(format!("evidence/direct.json: {e}")))?;
-            if deps.blobs.put_if_absent(&key, &body).await? {
-                Decision::from(file)
-            } else {
-                // Another attempt wrote it between our read and our write: its decision stands.
-                match deps.blobs.get(&key).await?.and_then(stored) {
-                    Some(winner) => winner,
-                    None => Decision::from(file),
-                }
-            }
-        }
-    };
-
-    // Why the loop ended, as `finalize` reads it. A decision (new or read back) that holds the time of a cancel ends the run for
-    // the cancel, whatever the loop state says: the state of a failed `next-slice` names no reason. The run's total time and a run that
-    // someone else ended keep their own reason.
-    let end_reason = match loop_state.end_reason {
-        Some(EndReason::TotalTime | EndReason::RunEnded) => loop_state.end_reason,
-        _ if cancel_requested_at.is_some() => Some(EndReason::Cancelled),
-        other => other,
-    };
+    let (work, report_ran) = work_session(deps, run_id, &last).await?;
+    let by_loop = loop_state.end_reason == Some(EndReason::Cancelled);
+    let decision = decision::decide(deps, &asked, session, &start, &work, by_loop).await?;
+    let summary = decision.summary.as_ref();
+    let detail = decision.detail.as_deref();
+    let Ended { slice, turn, trust } = &work;
+    // The label is worded again, so a decision that is read back shows the words of this release.
+    let mut plan = decision.known_plan();
+    plan.label = decision.outcome.label_for_engine(asked.engine(), detail);
+    plan.slice = last.slice;
+    plan.end_reason = end_reason(loop_state, &decision);
     // The sessions that were invoked. A slice whose start was refused never ran and is not counted.
-    let sessions = if deps
-        .store
-        .get_turn(run_id, DIRECT_AGENT_ID, last_slice)
-        .await?
-        .is_some_and(|t| t.invoked_at.is_some())
-    {
-        last_slice
-    } else {
-        last_slice.saturating_sub(1)
-    };
+    let last_ran = invoked(&deps.store, run_id, last.slice).await?;
+    let sessions = last.slice - u32::from(!last_ran);
+    plan.sessions = Some(sessions);
 
     // Issue 1286: the typed fact of a session that ended with a turn-complete and no record of its end-of-run files, on a run that requires
     // them. It is read from the same inputs on a retry (the turn decides the trust, and such a run reads no summary), never from the detail.
     // The review of issue 1286: a cancel the Run item records wins, also when the loop ended for another reason (`finalize` would otherwise
     // end the run `stalled` with `no_end_record`, as if the user had not cancelled it).
-    let no_end_record = turn.is_some()
-        && trust == Trust::Unattested
+    plan.no_end_record = turn.is_some()
+        && *trust == Trust::Unattested
         && summary.is_none()
-        && integrity_refusal.is_none()
-        && cancel_at.is_none();
+        && decision.integrity_refusal.is_none()
+        && asked.cancel_at().is_none();
     // Issue 1507: the run names every message its end rejected: the summary speaks of its own session only, and of the messages that
     // session had been told of.
-    let named = observations_of(summary.as_ref(), run_id);
-    let observations = crate::messages::not_delivered(&deps.store, run_id, named).await;
+    plan.observations =
+        crate::messages::not_delivered(&deps.store, run_id, plan.observations).await;
 
-    let (Some(head_sha), Some(head_source)) = (head_sha, head_source) else {
-        return Ok(PlannedDelivery {
-            sessions: Some(sessions),
-            deliver: false,
-            reason: Some(match &integrity_refusal {
-                Some(object) => format!(
-                    "the {object} saved at the end of the run does not match the harness's record of it; nothing was delivered"
-                ),
-                // No session answered the cancel and no copy had been saved.
-                None if cancel_requested_at.is_some() && is_cancel_detail(detail.as_deref()) => {
-                    cancel_no_copy_reason(cancel_requested_at.as_deref())
-                }
-                // Issue 1206: no session ran, so none ended.
-                None if refused.is_some() && outcome == DirectOutcome::StoppedSetupFailed => {
-                    REFUSED_START_REASON.into()
-                }
-                // Issue 1464: no session started, so none ended before its work was saved.
-                None if outcome == DirectOutcome::StoppedSetupFailed && never_started.is_some() => {
-                    never_started
-                        .as_ref()
-                        .map(NeverStarted::reason)
-                        .unwrap_or_default()
-                }
-                None => "the session ended before any work was saved".into(),
-            }),
-            outcome,
-            label: outcome.label_for_engine(engine, detail.as_deref()),
-            detail,
-            observations,
-            head_sha: None,
-            head_source: None,
-            validate: None,
-            push_pr: None,
-            package: None,
-            no_pr_reason: None,
-            report_note: None,
-            planned_at_ms,
-            slice: last_slice,
-            end_reason,
-            // No head is delivered, so no count describes what the user receives.
-            goal_stop: None,
-            rounds_clause: None,
-            no_end_record,
-            // Issue 1362: the summary still says which model the session ended on.
-            ended_on: ended_on_of(summary.as_ref()),
-        });
+    let Some(head) = Delivered::of(run_id, &decision, &work) else {
+        // No head is delivered, so no count describes what the user receives; the summary still says which model the session ended on (issue 1362).
+        plan.deliver = false;
+        (plan.head_sha, plan.head_source) = (None, None);
+        plan.reason = Some(no_head_reason(&decision, &start));
+        return Ok(plan);
     };
 
-    let source_bundle = match (head_source, source_key) {
-        (_, Some(key)) => key,
-        (HeadSource::Final, None) => s3::bundle_key_t(run_id, slice),
-        (HeadSource::Snapshot, None) => s3::snapshot_bundle_key_t(run_id, slice),
-    };
-    // The pin of the final bundle: the validator is told it below, and the artifact-ready event names it.
-    let bundle_pin = match (&trust, head_source) {
-        (Trust::Pinned(p), HeadSource::Final) => p.bundle.as_ref(),
-        _ => None,
-    };
-    // Issue 1350: the head that is delivered is stored. One harness event, before the run is delivering, so a coordinator can start its own
-    // checks of the head while the run's delivery goes on; it is no delivery, and the validator can still refuse it.
-    let ready = ham_core::artifact_ready::ArtifactReady {
-        kind: ham_core::artifact_ready::KIND.to_string(),
-        session: slice,
-        head_sha: head_sha.clone(),
-        source: match head_source {
-            HeadSource::Final => ham_core::artifact_ready::SOURCE_FINAL,
-            HeadSource::Snapshot => ham_core::artifact_ready::SOURCE_SNAPSHOT,
-        }
-        .to_string(),
-        object: source_bundle.clone(),
-        sha256: bundle_pin.map(|p| p.sha256.clone()),
-        version_id: bundle_pin.and_then(|p| p.version_id.clone()),
-    };
-    // From here the machine delivers. Both words hold only while the run is active (issue 1515): a plan that comes after the run's end, because
-    // another op ended it meanwhile, tells nobody that the run is at work. The ops behind this one read the end.
-    let words = [
-        events::artifact_ready(run_id, planned_at_ms, slice, &ready),
-        events::goal_delivering(run_id, planned_at_ms),
-    ];
-    deps.store.set_delivering(run_id, &words).await?;
-    let mut validate = json!({
-        "runId": run_id, "headSha": head_sha, "allowedGlobs": ["**", "!.git/**"],
-        "sourceBundleUri": s3::uri(bucket, &source_bundle),
-        "engineConfig": "executable-only",
-    });
+    tell_delivering(&deps.store, run_id, *slice, decision.planned_at_ms, &head).await?;
     // The commit the validator judges from. For a follow-up of a run whose head no delivery check passed, that is further back
     // than the staged base; without one the validator judges every file of the head.
-    let judged = judged_base(deps, &run.target, &request, base_sha.as_deref()).await?;
-    if let Some(b) = &judged.base {
-        validate["baseSha"] = json!(b);
-    }
-    // The runs whose commits are judged with this run's. The validator reads the items they stored for the copy rule; a run judged
-    // from its own base names none, and the member stays off the payload.
-    if !judged.sources.is_empty() {
-        validate["sourceRunIds"] = json!(judged.sources);
-    }
-    // A run that delivers a zip alone says so, and the validator then delivers a workflow file or a root build specification
-    // and reports it. A repository run sends no member, which the validator reads as a pull request, as it reads an earlier release.
-    if matches!(run.target, RunTarget::S3Only) {
-        validate["target"] = json!("zip");
-    }
-    // Issue 1319: a repository run whose stored request takes workflow files says so, and the validator then delivers a change under
-    // `.github/workflows/` and reports it; the root build specification stays refused. A run without the member sends the payload it had.
-    let workflow_files =
-        request.delivery_workflow_files == Some(true) && !matches!(run.target, RunTarget::S3Only);
-    if workflow_files {
-        validate["workflowFiles"] = json!(true);
-    }
-    // The validator reads the version agentd recorded for the bundle and checks its digest, not the object at the key.
-    if let Some(pin) = bundle_pin {
-        validate["sourceBundleSha256"] = json!(pin.sha256);
-        if let Some(v) = &pin.version_id {
-            validate["sourceBundleVersionId"] = json!(v);
-        }
-    }
-    // The user's per-run setting: a delivered copy of a stored third-party file is reported as
-    // a finding and the run passes. The default (`block`, or no member) stays off the payload.
-    if request.third_party == Some(ThirdPartyMode::Allow) {
-        validate["thirdParty"] = json!("allow");
-    }
-    // Issue 470 (design record 0280 item 2): after the run's repair attempt, and for a follow-up of a run the delivery gate refused for
-    // secret findings alone, the validator builds the export itself from the final tree and judges exactly that export: content that
-    // only an earlier commit held does not leave with it.
-    if crate::repair::attempted(&deps.store, &deps.blobs, run_id).await?
-        || crate::repair::continues_secret_block(&deps.blobs, &judged.sources).await?
-    {
-        validate["flatten"] = json!(true);
-    }
-
-    let mut ev = evidence(
-        summary.as_ref(),
-        head_source,
-        outcome,
-        detail.as_ref(),
-        &request,
-        turn.as_ref(),
-    );
-    if head_source == HeadSource::Snapshot {
-        // agentd's own detail, with the sentence about the snapshot after it.
-        ev.detail = detail.clone();
-    }
-    ev.backend_version = started_on.clone();
+    let judged = judged_base(deps, &asked).await?;
+    let validate = validator_payload(deps, &asked, &head, &judged).await?;
+    let mut ev = evidence(&asked, &decision, head.source, turn.as_ref());
     // Issue 1359: a run of more than one session shows the whole run's time (EVIDENCE.md's Wall time row reads `wallS`); the last
     // session's own time stays beside it in the pull request, labelled as such. A run of one session keeps the session's time.
-    let last_session_s = ev.wall_s;
-    let whole_s = if sessions > 1 {
-        whole_wall_s(deps, run_id, planned_at_ms).await?
-    } else {
-        None
-    };
-    if whole_s.is_some() {
-        ev.wall_s = whole_s;
-    }
-    // The message sits in the state twice (the turn result and the evidence the packager gets), so the package carries a preview inside the state
-    // budget. The whole message is in `evidence/direct.json`, which the zip holds.
-    // A run whose summary kept the message before the review round (protocol 1.69.0) carries two messages: they share the budget of one, so
-    // the state holds no more than it held before.
-    let (room_last, room_before) = text::share_room(
-        ev.cline_message
-            .as_deref()
-            .map_or(0, harness_protocol::direct::json_len),
-        ev.message_before_review
-            .as_deref()
-            .map_or(0, harness_protocol::direct::json_len),
-        MAX_STATE_MESSAGE_BYTES,
-    );
-    ev.cline_message = ev
-        .cline_message
-        .take()
-        .map(|m| message_preview(&m, room_last, STATE_PREVIEW_NOTE));
-    ev.message_before_review = ev
-        .message_before_review
-        .take()
-        .map(|m| message_preview(&m, room_before, STATE_PREVIEW_NOTE));
-    // The clean-checkout test report: a summary beside the label, never a part of it.
-    // Issue 1339: the report is the report session's when one ran; a session that owed the report and got no report session (the user's
-    // cancel, the run's own time) is delivered with today's sentence, and one for another cause (an image that cannot make one, a bundle that did
-    // not match) with that cause. `turn` is the engine
-    // session's turn-complete. Review finding 5: a report session that ran and left no report of its own (it refused its head, was lost,
-    // or stored none) is delivered with a reason that names its end, never as a skip for time.
-    // A report session the user's recorded cancel ended keeps today's sentence (it stays for the time and the cancel).
-    let owed_skip = match &report_session_turn {
-        Some(rt) if cancel_at.is_none() => {
-            crate::report_session::not_made_report(run_id, &head_sha, turn.as_ref(), rt.as_ref())
-        }
-        _ => {
-            // A report session that was planned and whose start was refused has its own cause.
-            let refused = if report_session_turn.is_none() && report_slice != slice {
-                crate::report_session::cause_of(&deps.blobs, run_id, report_slice).await?
-            } else {
-                None
-            };
-            let cause = match refused {
-                Some(cause) => Some(cause),
-                None => crate::report_session::cause_of(&deps.blobs, run_id, slice).await?,
-            };
-            crate::report_session::skipped_report(run_id, &head_sha, turn.as_ref(), cause)
-        }
-    };
-    // Only a report whose engine session owed it can have gone on; every other delivery reads the one object below, as before.
-    let one = if request.report_tests == Some(false) || !crate::report_session::owed(turn.as_ref())
+    let mut several = None;
+    if sessions > 1
+        && let Some(whole_s) = whole_wall_s(deps, run_id, decision.planned_at_ms).await?
     {
-        Ok(None)
-    } else {
-        let chain = crate::report_session::Chain {
-            run_id,
-            head_sha: &head_sha,
-            engine: (slice, turn.as_ref()),
-            last: (report_slice, last_turn.as_ref()),
-            invoked: report_session_turn.is_some(),
-            cancelled: cancel_at.is_some(),
-        };
-        crate::report_session::one_report(&deps.store, &deps.blobs, &chain).await
-    };
-    let (test_report, report_note) = test_report_summary(
-        &deps.blobs,
-        run_id,
-        report_slice,
-        &head_sha,
-        &request,
-        &report_trust,
-        owed_skip,
-        one,
-        summary.as_ref().map(|s| s.versions.protocol.as_str()),
-    )
-    .await;
-    ev.test_report = test_report;
-    let report_sentence = ev
-        .test_report
-        .as_ref()
-        .filter(|s| s.status != TestReportStatus::Off)
-        .map(TestReportSummary::sentence);
-    // Issue 1373: whether the report was made, not made, or is not named, for the description and the comments alike.
-    let report_case = text::ReportCase::of(ev.test_report.as_ref());
-    let mut package = json!({
-        "runId": run_id, "repo": repo_name(&run.target), "headSha": head_sha,
-        "objective": head_chars(&request.prompt, OBJECTIVE_MAX_CHARS),
-        "direct": ev,
-    });
-    if let Some(b) = &base_sha {
-        package["baseSha"] = json!(b);
+        several = Some((sessions, ev.wall_s.replace(whole_s)));
     }
-    // A run that delivers a zip alone says so to the packager as it does to the validator. The packager then names in EVIDENCE.md
-    // a workflow file or a root build specification the zip holds, in the words the run card shows. It reads the changes from the commit
-    // the validator judges from, so both name
-    // the same files; without one both read every file of the head. A repository run sends neither member.
-    if matches!(run.target, RunTarget::S3Only) {
-        package["target"] = json!("zip");
-        if let Some(b) = &judged.base {
-            package["judgedBaseSha"] = json!(b);
-        }
-    }
-    // Issue 1319: the packager names each workflow file such a pull request holds, read from the commit the validator judges from (as
-    // push-pr reads it from `workflowBase`), which can be further back than the staged base.
-    if workflow_files {
-        package["workflowFiles"] = json!(true);
-        if let Some(b) = &judged.base {
-            package["judgedBaseSha"] = json!(b);
-        }
-    }
-
-    // Agentd measures a run from the DOX starter commit it made on the head the repository had, and records that commit as `summary.git.baseSha`.
-    // A run that ended on it changed nothing of its own, so it opens no pull request, as a run that ended on the original head never did. The record of
-    // the delivery (`validate.baseSha`, `package.baseSha`) keeps naming the original head: the zip and a pull request hold the starter files against it.
-    let measured_from = summary
-        .as_ref()
-        .and_then(|s| s.git.base_sha.as_deref())
-        .filter(|b| sha_ok(b));
-    let (push_pr, no_pr_reason) = match &run.target {
-        RunTarget::S3Only => (None, None),
-        RunTarget::Repo { repo } | RunTarget::NewRepo { repo } => {
-            if base_sha.as_deref() == Some(head_sha.as_str())
-                || measured_from == Some(head_sha.as_str())
-            {
-                (
-                    None,
-                    Some(format!(
-                        "{} left the repository unchanged",
-                        engine.display_name()
-                    )),
-                )
-            } else {
-                let message = ev.cline_message.as_deref();
-                let snapshot_words = snapshot_at.as_deref().and_then(utc_words);
-                // A follow-up run hands the gateway the run it continues, the commit that run delivered and the link of
-                // its pull request, read from its `delivery.pr` event. A store that cannot answer fails the op, which the machine retries:
-                // a missing link is never guessed.
-                let follow_up = match &request.continue_from {
-                    Some(c) if c.head_sha.is_some() => {
-                        let old_url = deps.store.delivery_pr_url(&c.run_id).await?;
-                        Some((c, old_url))
-                    }
-                    _ => None,
-                };
-                // Issue 1114: the branch the run started from, when it is not the branch every pull request that is no follow-up targets.
-                let started_branch = staged
-                    .get("baseRef")
-                    .and_then(Value::as_str)
-                    .map(|r| r.strip_prefix("refs/heads/").unwrap_or(r))
-                    .filter(|b| !b.is_empty() && *b != text::PR_DESTINATION_BRANCH);
-                // Issue 1114: the pull request targets that branch unless the request keeps it on main (`run.pr_into_base = false`).
-                let aimed = request.pr_into_base != Some(false);
-                // Issue 1161: a branch `harness/<runId>` is an earlier run's. The link of that run's pull request, from its `delivery.pr`
-                // event, lets the gateway see a merge that left the branch in place (a squash). Only a run of the same principal on the
-                // same repository: the gateway refuses the link of any other pull request, and the run would then open none, where without
-                // the link it opens one into the branch. A store that cannot answer fails the op, which the machine retries.
-                let earlier_pr_url = match (&follow_up, started_branch, aimed) {
-                    (None, Some(branch), true) => match branch
-                        .strip_prefix("harness/")
-                        .filter(|id| harness_protocol::common::is_ulid(id))
-                    {
-                        Some(earlier) => match deps.store.get_run(earlier).await? {
-                            Some(e)
-                                if e.owner_principal_arn == run.owner_principal_arn
-                                    && repo_name(&e.target) == repo_name(&run.target) =>
-                            {
-                                deps.store.delivery_pr_url(earlier).await?
-                            }
-                            _ => None,
-                        },
-                        None => None,
-                    },
-                    _ => None,
-                };
-                let facts = PrFacts {
-                    run_id,
-                    engine,
-                    outcome,
-                    model_id: &request.model,
-                    wall_s: ev.wall_s,
-                    sessions: whole_s.map(|_| sessions),
-                    last_session_s: whole_s.and(last_session_s),
-                    message,
-                    message_before_review: ev.message_before_review.as_deref(),
-                    detail: detail.as_deref(),
-                    from_snapshot: head_source == HeadSource::Snapshot,
-                    read_back: read_back && head_source == HeadSource::Snapshot,
-                    snapshot_at: snapshot_words.as_deref(),
-                    continues: follow_up.as_ref().map(|(c, url)| Continues {
-                        run_id: &c.run_id,
-                        pull_request_url: url.as_deref(),
-                    }),
-                    // Issue 1095: a first request that agentd measured from another commit than the staged base was measured from the DOX
-                    // starter commit; the other commit of a follow-up is the one that took the earlier records out: `records_commit`.
-                    starter: match (&request.continue_from, measured_from, base_sha.as_deref()) {
-                        (None, Some(commit), Some(base)) if commit != base => {
-                            Some(StarterCommit { commit, base })
-                        }
-                        _ => None,
-                    },
-                    // Issue 1114: a pull request that is no follow-up targets the branch the run started from, or `main` with the switch off.
-                    started_from: match (&follow_up, started_branch, base_sha.as_deref()) {
-                        (None, Some(branch), Some(commit)) => Some(StartedFrom {
-                            branch,
-                            commit,
-                            aimed,
-                            earlier_pr: earlier_pr_url.is_some(),
-                        }),
-                        _ => None,
-                    },
-                    // Issue 1111: a follow-up that agentd measured from another commit than the staged base was measured from the commit that
-                    // took the earlier request's records out of the work tree.
-                    records_commit: match (
-                        &request.continue_from,
-                        measured_from,
-                        base_sha.as_deref(),
-                    ) {
-                        (Some(_), Some(commit), Some(base)) if commit != base => {
-                            Some(StarterCommit { commit, base })
-                        }
-                        _ => None,
-                    },
-                    review: ev.review.as_ref(),
-                    // Issue 1131: the switches the summary records name the model the run ended on in the run line.
-                    switched: summary.as_ref().and_then(text::switched),
-                    committed_by_harness: summary
-                        .as_ref()
-                        .is_some_and(|s| s.git.committed_by_harness),
-                };
-                let target = serde_json::to_value(repo)
-                    .map_err(|e| RunSessionError::Invalid(e.to_string()))?;
-                let mut comments = text::comments_for_case(
-                    engine,
-                    ev.message_before_review.as_deref(),
-                    message,
-                    report_sentence.as_deref(),
-                    report_case,
-                );
-                // Issue 1196: a description cut for length keeps the whole failure of the last switch in a comment of its own.
-                comments.extend(text::switch_comment_for(&facts, report_case));
-                let mut push = json!({
-                    "operation": "push-pr", "runId": run_id, "target": target, "headSha": head_sha,
-                    "title": text::title_for(&request.prompt, outcome),
-                    "description": text::description_for(&facts, report_case),
-                    "comments": comments,
-                });
-                if let Some((c, old_url)) = &follow_up {
-                    let mut member = json!({"runId": c.run_id, "headSha": c.head_sha});
-                    if let Some(u) = old_url {
-                        member["pullRequestUrl"] = json!(u);
-                    }
-                    push["followUp"] = member;
-                }
-                // Issue 1319: the description names each workflow file the pull request holds, the changes from the base the validator
-                // judged the run from.
-                if workflow_files {
-                    push["workflowFiles"] = json!(true);
-                    if let Some(b) = &judged.base {
-                        push["workflowBase"] = json!(b);
-                    }
-                }
-                // Issue 1114: the gateway aims the pull request at the branch the run started from while that branch holds the commit it had.
-                if let (None, Some(branch), Some(commit), true) =
-                    (&follow_up, started_branch, base_sha.as_deref(), aimed)
-                {
-                    push["aimBase"] = json!({"ref": format!("refs/heads/{branch}"), "sha": commit});
-                    if let Some(u) = &earlier_pr_url {
-                        push["aimBase"]["pullRequestUrl"] = json!(u);
-                    }
-                }
-                (Some(push), None)
-            }
-        }
-    };
-
-    // Issue 1174: read before the head moves into the plan.
-    let goal_stop = goal_stop_of(
-        summary.as_ref(),
-        Some((head_sha.as_str(), head_source)),
-        turn.as_ref(),
-    );
+    (ev.test_report, plan.report_note) =
+        report::test_report(deps, &asked, head.sha, summary, &last, &work, report_ran).await?;
+    (plan.push_pr, plan.no_pr_reason) =
+        pull_request::pull_request(deps, &asked, &decision, &head, &judged, &ev, several).await?;
+    plan.goal_stop = goal_stop_of(summary, (head.sha, head.source), turn.as_ref());
     // Issue 1390: the rounds and the last line, for the reason of a stop for no progress that the plan keeps.
-    let rounds_clause = goal_stop
+    plan.rounds_clause = plan
+        .goal_stop
         .as_ref()
         .filter(|g| GOAL_NO_PROGRESS_RULES.contains(&g.rule.as_str()))
-        .and(summary.as_ref())
-        .and_then(|s| goal_rounds_clause(s, engine.display_name()));
-    Ok(PlannedDelivery {
-        sessions: Some(sessions),
-        deliver: true,
-        reason: None,
-        outcome,
-        label: outcome.label_for_engine(engine, detail.as_deref()),
-        detail,
-        observations,
-        head_sha: Some(head_sha),
-        head_source: Some(head_source),
-        validate: Some(validate),
-        push_pr,
-        package: Some(package),
-        no_pr_reason,
-        report_note,
-        planned_at_ms,
-        slice: last_slice,
-        end_reason,
-        goal_stop,
-        rounds_clause,
-        no_end_record,
-        ended_on: ended_on_of(summary.as_ref()),
-    })
+        .and(summary)
+        .and_then(|s| goal_rounds_clause(s, asked.engine().display_name()));
+    plan.validate = Some(validate);
+    plan.package = Some(package_payload(&asked, &head, &judged, &ev));
+    Ok(plan)
 }
 
 /// The most runs [`judged_base`] follows back from a follow-up run. A chain that is longer is judged from the empty tree. It is also the
@@ -2356,18 +1616,19 @@ struct Judged {
 /// store that cannot answer fails the op, which the machine retries: a base is never guessed.
 async fn judged_base<S, T, M, R, B, P>(
     deps: &Deps<S, T, M, R, B, P>,
-    target: &RunTarget,
-    request: &StartDirectRunRequest,
-    staged_base: Option<&str>,
+    asked: &Asked<'_>,
 ) -> Res<Judged>
 where
     S: Store,
     B: Blobs,
 {
-    let repository_run = !matches!(target, RunTarget::S3Only);
-    let mut base = staged_base.map(str::to_string);
+    let mut base = asked.base_sha().map(str::to_string);
     let mut sources: Vec<String> = Vec::new();
-    let mut next = request.continue_from.as_ref().map(|c| c.run_id.clone());
+    let mut next = asked
+        .request
+        .continue_from
+        .as_ref()
+        .map(|c| c.run_id.clone());
     let empty_tree = |sources: Vec<String>| Judged {
         base: None,
         sources,
@@ -2381,7 +1642,7 @@ where
             return Ok(empty_tree(sources));
         };
         let delivered = run.status.is_delivered();
-        let same_rules = !repository_run || !matches!(run.target, RunTarget::S3Only);
+        let same_rules = asked.zip() || !matches!(run.target, RunTarget::S3Only);
         if delivered && same_rules {
             return Ok(Judged { base, sources });
         }

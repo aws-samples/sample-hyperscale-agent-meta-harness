@@ -29,6 +29,7 @@
 //! * The bytes are an estimate (allocated blocks of the files whose only link was removed), not the space the volume gained.
 
 use crate::config::DirectConfig;
+use harness_protocol::common::is_lower_hex;
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, FlockOperation, Mode, OFlags, flock, fstat, openat, statat,
     unlinkat,
@@ -297,12 +298,7 @@ fn writable_at(parent: &impl AsFd, name: &OsStr, dev: u64, depth: u32) {
 /// `<name>-<16 lower-case hexadecimal digits>`: the name of a fingerprint folder and of a `build/` folder. Returns the name and the hash.
 fn split_hash(entry: &str) -> Option<(&str, &str)> {
     let (name, hash) = entry.rsplit_once('-')?;
-    (!name.is_empty()
-        && hash.len() == 16
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    .then_some((name, hash))
+    (!name.is_empty() && is_lower_hex(hash, 16)).then_some((name, hash))
 }
 
 /// Whether the file `name` of `deps/` belongs to the unit with `hash`: its name up to the first dot ends in `-<hash>`, and what follows the dot, if

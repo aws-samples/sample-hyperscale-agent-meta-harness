@@ -140,6 +140,7 @@ class Rig:
             for arch in ("x86_64", "aarch64"):
                 rows += f"go {GO} {arch} {sha} file://{self.archive_path}\n"
         (self.tree / "images" / "tools" / "lang").mkdir(parents=True)
+        shutil.copyfile(sup.REPO / "images" / "tools" / "fetch.sh", self.tree / "images" / "tools" / "fetch.sh")
         (self.tree / "images" / "tools" / "lang" / "lang.lock").write_text("# made-up lock\njdk 21 x86_64 " + "1" * 64 + " https://example.invalid/jdk.tgz\n" + rows)
         for name, body in (("docker", FAKE_DOCKER), ("dockerd", FAKE_DOCKERD)):
             p = self.bin / name

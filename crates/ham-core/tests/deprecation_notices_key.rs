@@ -8,7 +8,7 @@ use ham_core::config::{
     Config, KEYS, deprecation_notices_on, get_key, parse_config, read_config, render_config,
     set_key, unset_key,
 };
-use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order};
 
 fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
     move |key| {
@@ -21,9 +21,6 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 
 #[test]
 fn the_registry_has_one_row_for_it_before_the_last() {
-    assert_eq!(Key::ALL.len(), 86);
-    assert_eq!(ROWS.len(), 86);
-    assert_eq!(KEYS.len(), 86);
     assert_eq!(Key::ALL[30], Key::UiDeprecationNotices);
     let row = Key::UiDeprecationNotices.row();
     assert_eq!(row.name, "ui.deprecation_notices");

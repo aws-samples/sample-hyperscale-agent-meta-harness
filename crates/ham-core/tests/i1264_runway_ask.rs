@@ -89,9 +89,6 @@ fn one_working(ago: i64) -> Vec<RunRow> {
 #[test]
 fn i1264_the_ask_setting_is_the_last_row_of_the_registry() {
     let key = Key::lookup("run.runway_ask_hours").expect("the registry knows run.runway_ask_hours");
-    assert_eq!(Key::ALL.len(), 86);
-    assert_eq!(ROWS.len(), 86);
-    assert_eq!(KEYS.len(), 86);
     // The row of the same ticket follows it, then the row of the watch session (issue 1304), the row of the approved model list
     // (issue 1281) and the row of the workflow files (issue 1319), the newest.
     assert_eq!(
@@ -239,7 +236,7 @@ fn i1264_below_the_setting_the_ask_names_the_run_that_ends_last() {
     assert_eq!(r.tenths(), 10);
     let a = runway::ask(&r, 24).expect("1.0 h is below 24 h");
     assert_eq!(
-        a.line_for(None),
+        a.line_for_aliases(&[]),
         format!(
             "runway below 24 h: queue more work (ham \"<prompt>\" <target> --direct --after {ID_A} to start when it ends)"
         )
@@ -302,7 +299,7 @@ fn i1264_nothing_queued_at_24_asks_for_work_with_no_run_to_start_behind() {
     let r = runway_of(&hour_history());
     let a = runway::ask(&r, 24).expect("nothing queued is below 24 h");
     assert_eq!(
-        a.line_for(None),
+        a.line_for_aliases(&[]),
         "runway below 24 h: nothing queued: queue work (ham \"<prompt>\" <target> --direct)"
     );
     assert_eq!(a.json(), json!({"belowHours": 24, "hours": 0.0}));
@@ -317,7 +314,7 @@ fn i1264_counted_runs_past_their_time_still_name_the_run_that_ends_last() {
     let r = runway_of(&rows);
     assert_eq!(r.tenths(), 0);
     assert!(
-        r.line(|_| String::new())
+        r.line_for(None, |_| String::new())
             .ends_with("the queue runs out now")
     );
     let a = runway::ask(&r, 24).unwrap();
@@ -326,7 +323,7 @@ fn i1264_counted_runs_past_their_time_still_name_the_run_that_ends_last() {
         json!({"belowHours": 24, "hours": 0.0, "after": ID_B})
     );
     assert_eq!(
-        a.line_for(None),
+        a.line_for_aliases(&[]),
         format!(
             "runway below 24 h: queue more work (ham \"<prompt>\" <target> --direct --after {ID_B} to start when it ends)"
         )
@@ -337,18 +334,18 @@ fn i1264_counted_runs_past_their_time_still_name_the_run_that_ends_last() {
 fn i1264_the_words_with_a_backend_alias_name_the_backend() {
     let a = runway::ask(&runway_of(&one_working(0)), 12).unwrap();
     assert_eq!(
-        a.line_for(Some("spare")),
+        a.line_for_aliases(&["spare"]),
         format!(
             "runway spare below 12 h: queue more work (ham \"<prompt>\" <target> --direct --backend spare --after {ID_A} to start when it ends)"
         )
     );
     let none = runway::ask(&runway_of(&hour_history()), 12).unwrap();
     assert_eq!(
-        none.line_for(Some("spare")),
+        none.line_for_aliases(&["spare"]),
         "runway spare below 12 h: nothing queued: queue work (ham \"<prompt>\" <target> --direct --backend spare)"
     );
     assert_eq!(
-        none.line_for(None),
+        none.line_for_aliases(&[]),
         "runway below 12 h: nothing queued: queue work (ham \"<prompt>\" <target> --direct)"
     );
 }
@@ -357,9 +354,9 @@ fn i1264_the_words_with_a_backend_alias_name_the_backend() {
 fn i1264_every_ask_line_starts_with_its_first_words_and_never_with_a_run_id() {
     for r in [runway_of(&one_working(0)), runway_of(&hour_history())] {
         let a = runway::ask(&r, 24).unwrap();
-        assert!(a.line_for(None).starts_with("runway below 24 h: "));
+        assert!(a.line_for_aliases(&[]).starts_with("runway below 24 h: "));
         assert!(
-            a.line_for(Some("lab"))
+            a.line_for_aliases(&["lab"])
                 .starts_with("runway lab below 24 h: ")
         );
     }

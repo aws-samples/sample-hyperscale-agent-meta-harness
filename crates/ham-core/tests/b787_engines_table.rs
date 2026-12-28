@@ -172,7 +172,7 @@ fn b787_the_last_message_sits_under_one_heading_per_engine_and_both_parse() {
 #[test]
 fn b787_the_panel_marks_the_engine_of_the_run_selected_and_lists_the_others_by_state() {
     let opencode = engines::find("opencode").unwrap();
-    let rows = engines::panel_rows(&Capabilities::unknown(), opencode);
+    let rows = engines::panel_rows_with(&Capabilities::unknown(), opencode, &[]);
     let row = |id: &str| {
         rows.iter()
             .find(|r| r.starts_with(id))
@@ -186,7 +186,7 @@ fn b787_the_panel_marks_the_engine_of_the_run_selected_and_lists_the_others_by_s
     );
     assert!(row("pi").contains(engines::NOT_AVAILABLE), "{rows:?}");
     // For a run on the default engine the other available engine reads "available".
-    let rows = engines::panel_rows(&Capabilities::unknown(), engines::default_engine());
+    let rows = engines::panel_rows_with(&Capabilities::unknown(), engines::default_engine(), &[]);
     assert!(
         rows.iter()
             .any(|r| r.starts_with("cline") && r.contains("selected")),

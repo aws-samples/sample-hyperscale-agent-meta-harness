@@ -7,7 +7,7 @@ second user: the engine runs in a Landlock domain and agentd is non-dumpable (`l
 
 ## Ownership
 
-`crates/agentd/AGENTS.md` owns the crate contract. This directory owns the mode, the policy, the installer and the launcher. The wiring is in `crates/agentd/src/engine/mod.rs` (`LaunchSpec.sandbox`, `command_argv`), `crates/agentd/src/direct/mod.rs` (mode check, policy,
+`crates/agentd/AGENTS.md` owns the crate contract. This directory owns the mode, the policy, the installer and the launcher. The wiring is in `crates/agentd/src/engine/mod.rs` (`LaunchSpec.sandbox`, `command_argv`), `crates/agentd/src/direct/session/setup.rs` and `crates/agentd/src/direct/session/launch.rs` (mode check, policy,
 launch specs), `crates/agentd/src/direct/hooks.rs` (`StartupCtx.sandbox`, `CleanLaunch`), `crates/agentd/src/direct/report/` (the report's steps start in a sandbox of their own folder) and `crates/agentd/src/direct/goal/` (the evidence of a running command below the engine's process).
 
 ## Local Contracts

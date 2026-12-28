@@ -6,7 +6,7 @@
 use ham_core::snapshot::{
     BundleError, HEADER_BYTES, MAX_RECORD_BYTES, SNAPSHOT_REF, SNAPSHOT_TRUST_NOTE,
     STALE_RECORD_AFTER_S, SnapshotDownload, SnapshotError, SnapshotRecord, bundle_head,
-    verify_download,
+    verify_object,
 };
 use harness_protocol::goal::GoalStatus;
 use serde_json::json;
@@ -204,21 +204,25 @@ fn what_a_worker_wrote_in_a_bad_header_line_is_not_echoed_in_the_error() {
 fn a_download_is_checked_against_what_the_route_said() {
     let bytes = bundle(&[(HEAD, SNAPSHOT_REF)]);
     let size = bytes.len() as u64;
-    verify_download(&bytes, &download(size)).unwrap();
+    verify_object(&bytes, bytes.len() as u64, &download(size)).unwrap();
     // The size is the stored object's.
     assert!(matches!(
-        verify_download(&bytes, &download(size + 1)),
+        verify_object(&bytes, bytes.len() as u64, &download(size + 1)),
         Err(SnapshotError::Size { expected, actual }) if expected == size + 1 && actual == size
     ));
     // The commit is the route's.
     let other = bundle(&[(BASE, SNAPSHOT_REF)]);
     let osize = other.len() as u64;
     assert!(matches!(
-        verify_download(&other, &download(osize)),
+        verify_object(&other, other.len() as u64, &download(osize)),
         Err(SnapshotError::Head { expected, actual }) if expected == HEAD && actual == BASE
     ));
     assert!(matches!(
-        verify_download(b"garbage garbage garbage", &download(23)),
+        verify_object(
+            b"garbage garbage garbage",
+            b"garbage garbage garbage".len() as u64,
+            &download(23)
+        ),
         Err(SnapshotError::Bundle(BundleError::NotABundle))
     ));
 }

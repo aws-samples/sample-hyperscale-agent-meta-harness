@@ -194,8 +194,8 @@ fn goto(app: &mut App, clock: &mut Clock, label: &str) {
     panic!("the mark never reached {label}:\n{}", screen(app));
 }
 
-/// The fixture that holds the whole list: 86 client rows, 7 engine rows, 6 headings, a locked row, and a title, notice and footer.
-const WHOLE_LIST_ROWS: u16 = 103;
+/// The fixture that holds the whole list: the client rows, 7 engine rows, 6 headings, a locked row, and a title, notice and footer.
+const WHOLE_LIST_ROWS: u16 = ham_core::settings::Key::ALL.len() as u16 + 17;
 
 /// The screen at 120 columns and [`WHOLE_LIST_ROWS`] rows.
 fn screen(app: &App) -> String {
@@ -555,8 +555,6 @@ fn the_locked_line_text_equals_the_harness_protocol_table() {
     for (client, table) in LOCKED.iter().zip(DENIED) {
         assert_eq!((client.label, client.reason), (table.label, table.reason));
     }
-    // The screen's registry rows are untouched by the new group.
-    assert_eq!(ROWS.len(), 86);
 }
 
 // ---- the OpenCode group -------------------------------------------------------------------------------------------------------

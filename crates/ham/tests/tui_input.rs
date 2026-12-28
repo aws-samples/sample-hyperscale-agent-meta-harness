@@ -686,6 +686,38 @@ fn m_lists_the_models_of_the_question_and_the_choice_goes_to_the_typing_screen()
     );
 }
 
+/// Issue 1538: the worker reads no catalog, so its question names a model by the id alone. The list shows the catalog's name with the id at
+/// every width, as the typing screen of the picked model does, and the answer still sends the id.
+#[test]
+fn i1538_the_model_list_and_the_typing_screen_show_the_catalog_name_with_the_id() {
+    let mut events = working();
+    events.push(question(json!({"models": [
+        {"id": SONNET, "name": SONNET, "contextTokens": 1_000_000},
+        {"id": "us.example.new-model", "name": "us.example.new-model", "contextTokens": 1}
+    ]})));
+    let mut app = app_with(events);
+    ch(&mut app, 'm');
+    for (w, h) in SIZES {
+        let text = screen_text(&app, w, h);
+        let row = text.lines().find(|l| l.contains(SONNET)).unwrap();
+        assert!(row.contains("Claude Sonnet 5.5"), "{w}: {text}");
+        assert!(text.contains("us.example.new-model"), "{w}: {text}");
+    }
+    press(&mut app, KeyCode::Enter);
+    for (w, h) in SIZES {
+        let text = screen_text(&app, w, h);
+        assert!(
+            text.contains("Switch to Claude Sonnet 5.5 (Enter adds a line)"),
+            "{w}: {text}"
+        );
+        assert!(text.contains(SONNET), "{w}: {text}");
+    }
+    assert_eq!(
+        app.handle_key(ctrl_s()),
+        vec![answer(InstructAction::TryModel, None, Some(SONNET))]
+    );
+}
+
 #[test]
 fn the_model_list_stops_at_its_ends_and_esc_goes_back_to_the_card() {
     let mut app = waiting();

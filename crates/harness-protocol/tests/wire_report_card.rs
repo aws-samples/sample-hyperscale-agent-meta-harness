@@ -5,7 +5,6 @@
 //!
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{
     DEFAULT_REPORT_STEP_S, MAX_REPORT_STEP_S, PROGRESS_REPORT, ReportProgress, ReportProgressState,
@@ -50,15 +49,6 @@ fn report(status: TestReportStatus, steps: Vec<TestStep>) -> TestReport {
 
 fn request_json() -> Value {
     json!({"prompt": "p", "target": {"mode": "s3-only"}, "model": "global.anthropic.claude-sonnet-5-5"})
-}
-
-// ---- the version ------------------------------------------------------------------------------------------------------------
-
-#[test]
-fn this_change_is_in_the_protocol_line_of_1_42_0() {
-    // The report card came in with 1.41.0; the stall limits of the goal loop (1.42.0) follow it on the same line, so the test names the
-    // version the crate has now. A bump changes this literal like the one of every other wire test.
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 // ---- the request member -----------------------------------------------------------------------------------------------------

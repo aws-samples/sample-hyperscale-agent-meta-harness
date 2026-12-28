@@ -291,7 +291,7 @@ fn b823_the_retry_panel_and_the_hint_say_where_the_work_of_a_blocked_run_is() {
         final_copy: true,
     };
     // The run's events show a copy: the panel says that the work stays saved and how to get it.
-    let panel = retry::confirmation_with(RUN, Some("zip only"), false, Some(&saved));
+    let panel = retry::confirmation_for(None, RUN, Some("zip only"), false, Some(&saved));
     assert!(
         panel.contains(&format!(
             "This run's work stays saved: ham pull {RUN} --snapshot downloads it."
@@ -303,7 +303,7 @@ fn b823_the_retry_panel_and_the_hint_say_where_the_work_of_a_blocked_run_is() {
         "{panel}"
     );
     // No copy in the events (an older service, or a run that saved none): the panel says what the command does and promises nothing.
-    let panel = retry::confirmation_with(RUN, None, true, None);
+    let panel = retry::confirmation_for(None, RUN, None, true, None);
     assert!(
         panel.contains(&format!(
             "ham pull {RUN} --snapshot downloads this run's last saved copy, if it saved one."
@@ -416,7 +416,7 @@ fn b823_the_retry_panel_promises_no_more_than_a_copy_made_while_the_run_worked()
     let words = format!(
         "ham pull {RUN} --snapshot downloads the copy of this run's work saved at 2026-11-12 00:47 UTC; work done after that is not in it."
     );
-    let panel = retry::confirmation_with(RUN, Some("zip only"), false, Some(&saved));
+    let panel = retry::confirmation_for(None, RUN, Some("zip only"), false, Some(&saved));
     assert!(
         !panel.contains("stays saved"),
         "TRIGGER PRESENT: the copy of the end was not saved and the panel says the work stays saved: {panel}"

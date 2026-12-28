@@ -386,7 +386,8 @@ pub struct Machine {
     starts: u64,
     ends: u64,
     last_end: Option<(RoundEnd, Instant)>,
-    blocked: Option<(String, String, u32)>,
+    /// The `BLOCKED:` line the last round ended with and how many rounds in a row did; a person's message clears it (issue 1528).
+    pub blocked: Option<(String, String, u32)>,
     text_only: u32,
     /// Completed rounds in a row with no change and nothing new.
     idle: u32,
@@ -642,8 +643,8 @@ impl Machine {
     /// Issue 1390: a person's message that could not wait (`ham say --now`) cancelled the engine's prompt at `at`. The round it ended and
     /// the continues before it count toward no brake: the counts of rounds and continues with no change (`kicks`, `idle`, `text_only`)
     /// and the pending continue start again. A round still open now is the one the message ended; its end, read later from the rounds log,
-    /// adds to no count either, so the result is the same whichever the module learns first. The count of the same `BLOCKED:` line is left
-    /// as it is, and so is the brake once it fired.
+    /// adds to no count either, so the result is the same whichever the module learns first. Issue 1528: a person's message clears the
+    /// count of the same `BLOCKED:` line too. A brake that fired stays.
     pub fn person_interrupted(&mut self, _at: Instant) {
         // Issue 1439: the message is the cause of the round it ended, when that round ends (or ended) aborted, unless the module's own cancel
         // of a stalled wait for helper agents was told for the same prompt (its turn end reaches this branch when the engine is not told).
@@ -654,6 +655,7 @@ impl Machine {
                 .is_some_and(|a| a.round == self.ends && a.cancels.contains(&Cancel::Helpers));
         if !helpers {
             self.cancel_seen(Cancel::Person);
+            self.blocked = None;
         }
         self.kicks = 0;
         self.end_idle_row();
@@ -840,7 +842,7 @@ impl Machine {
             && *n >= self.limits.blocked_rounds
         {
             let first = format!(
-                "The harness ended the run: {} ended {n} rounds in a row with the same last line.",
+                "The harness ended the run: {} reported the same blocker {n} rounds in a row.",
                 self.limits.who
             );
             let shown = shown.clone();

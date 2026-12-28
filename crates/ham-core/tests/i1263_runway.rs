@@ -266,10 +266,10 @@ fn i1263_nothing_queued_is_none_and_still_reports_the_basis() {
         (r.basis, r.basis_runs, r.basis_seconds),
         (Basis::Median, 3, 2 * H)
     );
-    assert_eq!(r.line(clock), "runway: none queued");
+    assert_eq!(r.line_for(None, clock), "runway: none queued");
     let r = runway::of(&[], NOW);
     assert_eq!((r.basis, r.basis_runs), (Basis::Ceiling, 0));
-    assert_eq!(r.line(clock), "runway: none queued");
+    assert_eq!(r.line_for(None, clock), "runway: none queued");
 }
 
 #[test]
@@ -312,8 +312,8 @@ fn i1263_text_members_that_hold_estimate_lines_change_nothing() {
     assert_eq!(noisy[0].name.as_deref(), texts["name"].as_str());
     assert_eq!(runway::of(&plain, NOW), runway::of(&noisy, NOW));
     assert_eq!(
-        runway::of(&plain, NOW).line(clock),
-        runway::of(&noisy, NOW).line(clock)
+        runway::of(&plain, NOW).line_for(None, clock),
+        runway::of(&noisy, NOW).line_for(None, clock)
     );
 }
 
@@ -329,7 +329,7 @@ fn i1263_the_line_of_a_median_says_the_hours_the_runs_the_measured_median_its_co
     let r = runway::of(&rows, NOW);
     assert_eq!(r.tenths(), 65);
     assert_eq!(
-        r.line(clock),
+        r.line_for(None, clock),
         format!(
             "runway: about 6.5 h (4 queued and working runs, each counted at 1.6 h, the measured median of the last 12 delivered runs from start request to end); the queue runs out at about <{}>",
             t(4 * H + 54 * 60 + 5_760)
@@ -337,14 +337,14 @@ fn i1263_the_line_of_a_median_says_the_hours_the_runs_the_measured_median_its_co
     );
     assert_eq!(
         r.line_for(Some("spare"), clock),
-        r.line(clock).replacen("runway:", "runway spare:", 1)
+        r.line_for(None, clock)
+            .replacen("runway:", "runway spare:", 1)
     );
-    assert_eq!(r.line_for(None, clock), r.line(clock));
 
     // One run measured, one run counted.
     let rows = vec![done("D1", "complete", 5 * H, H), working("W1", 0)];
     assert_eq!(
-        runway::of(&rows, NOW).line(clock),
+        runway::of(&rows, NOW).line_for(None, clock),
         format!(
             "runway: about 1.0 h (1 queued and working run, counted at 1.0 h, the measured time of 1 delivered run from start request to end); the queue runs out at about <{}>",
             t(H)
@@ -356,14 +356,14 @@ fn i1263_the_line_of_a_median_says_the_hours_the_runs_the_measured_median_its_co
 fn i1263_the_line_of_the_ceiling_says_it_counts_the_limit_of_a_run() {
     let r = runway::of(&[working("W1", 0)], NOW);
     assert_eq!(
-        r.line(clock),
+        r.line_for(None, clock),
         format!(
             "runway: about 24.0 h (1 queued and working run, counted at the 24 h limit of a run: no delivered run to measure); the queue runs out at about <{}>",
             t(24 * H)
         )
     );
     let r = runway::of(&[working("W1", 0), working("W2", 0)], NOW);
-    let line = r.line(clock);
+    let line = r.line_for(None, clock);
     assert!(
         line.starts_with("runway: about 24.0 h (2 queued and working runs, each counted at the 24 h limit of a run: no delivered run to measure); "),
         "{line}"
@@ -375,7 +375,7 @@ fn i1263_a_runway_of_zero_says_the_queue_runs_out_now_with_no_clock() {
     let mut rows = history3();
     rows.push(working("W1", 5 * H));
     assert_eq!(
-        runway::of(&rows, NOW).line(clock),
+        runway::of(&rows, NOW).line_for(None, clock),
         "runway: about 0.0 h (1 queued and working run, counted at 2.0 h, the measured median of the last 3 delivered runs from start request to end); the queue runs out now"
     );
 }

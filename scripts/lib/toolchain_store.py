@@ -114,11 +114,6 @@ NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 KEY = re.compile(r"^archives/([0-9a-f]{64})\.(tar\.zst|json)$")
 PREFIX = "archives/"
-# The passing errors of gomod_store without ConditionalRequestConflict: a 409 is tried again here, at most CONFLICT_RETRIES times.
-TRANSIENT = re.compile(
-    r"Could not connect to the endpoint URL|Connection was closed|Read timeout|Connect timeout|SlowDown|Throttling|RequestLimitExceeded|"
-    r"RequestTimeout|ServiceUnavailable|InternalError|Error when retrieving credentials|credential_process|unsupported protocol scheme",
-    re.IGNORECASE)
 NO_ZSTD = "no zstd program: install zstd, for example dnf install zstd, or pass --zstd"
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"   # the zstd frame magic; agentd's decoder takes nothing else
 NO_TMPDIR = "TMPDIR is not set: scratch goes only under the folder TMPDIR names; set TMPDIR to a folder of your own"
@@ -694,19 +689,13 @@ class Aws(gs.Aws):
     script's own list of passing errors: a 409 ConditionalRequestConflict is not tried again here, the put loop tries it at most 3 times.
     An answer that is not JSON is one Fail line."""
 
-    def call(self, args: Sequence[str], attempts: int = 5) -> Tuple[int, str, str]:
-        self._refresh()
-        rc, out, err = 1, "", ""
-        for i in range(attempts):
-            try:
-                p = subprocess.run([self.aws_bin, "--output", "json", "--region", self.region, *args], capture_output=True, text=True, env=self._env())  # nosec B603: argument list built here, no shell, program is the configured aws binary  # nosemgrep: dangerous-subprocess-use-audit -- argument list built here from its own options and paths, no shell
-            except OSError as e:
-                raise Fail(f"the AWS CLI {self.aws_bin} cannot start: {e.strerror or e}") from None
-            rc, out, err = p.returncode, p.stdout, p.stderr
-            if rc == 0 or not TRANSIENT.search(err) or i == attempts - 1:
-                break
-            self.sleep(min(30.0, (2 ** i) + 0.5))
-        return rc, out, err
+    also = ""
+
+    def _once(self, args: Sequence[str]) -> Tuple[int, str, str]:
+        try:
+            return super()._once(args)
+        except OSError as e:
+            raise Fail(f"the AWS CLI {self.aws_bin} cannot start: {e.strerror or e}") from None
 
     def assume(self, role_arn: str) -> None:
         self.role_arn = role_arn

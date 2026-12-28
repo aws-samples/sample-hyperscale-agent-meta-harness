@@ -16,6 +16,7 @@
 use crate::copy_differs::{MOST_COMMITS, SUBJECT_CHARS, is_copy, is_start};
 use crate::error::DeliveryError;
 use crate::git::{Change, Git};
+use ham_core::runname::capitalise;
 use harness_protocol::direct::shown_path;
 use std::path::Path;
 
@@ -115,7 +116,7 @@ impl EndCommit {
         } else {
             format!(
                 "{} made no commit in this run. When it stopped, the harness committed what the work tree held into the delivered head on top of `{sha7}`, the commit the run started from: {counts}:",
-                capital(engine)
+                capitalise(engine)
             )
         };
         let mut lines = vec![intro, String::new()];
@@ -169,15 +170,6 @@ fn counts(changes: &[Change]) -> String {
     }
 }
 
-/// `engine` with its first letter in capitals, for the start of a sentence.
-fn capital(engine: &str) -> String {
-    let mut chars = engine.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,9 +191,9 @@ mod tests {
             counts(&[change('D'), change('A'), change('A'), change('M')]),
             "2 new files, 1 changed file and 1 removed file"
         );
-        assert_eq!(capital(""), "");
-        assert_eq!(capital("the engine"), "The engine");
-        assert_eq!(capital("Cline"), "Cline");
-        assert_eq!(capital("ßtage"), "SStage");
+        assert_eq!(capitalise(""), "");
+        assert_eq!(capitalise("the engine"), "The engine");
+        assert_eq!(capitalise("Cline"), "Cline");
+        assert_eq!(capitalise("ßtage"), "SStage");
     }
 }

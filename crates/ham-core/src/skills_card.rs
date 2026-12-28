@@ -14,6 +14,7 @@ use crate::notice::{NOTICE_MAX_CHARS, cut};
 use crate::redact::redact_tokens;
 use crate::sanitize::{display_line, sanitize_block};
 use crate::tables::group_digits;
+use harness_protocol::common::is_lower_hex;
 use harness_protocol::envelope::{Envelope, EventType, Payload};
 use serde_json::Value;
 
@@ -70,10 +71,6 @@ fn clean(text: &str) -> String {
     redact_tokens(&display_line(text)).trim().to_string()
 }
 
-fn is_digest(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// The skills an event's payload names, how many it named, and the preflight; `None` for a payload that has no usable list.
 fn parse(v: &Value) -> Option<(usize, Vec<SkillRow>, Option<u64>)> {
     let list = v.get("skills")?.as_array()?;
@@ -93,7 +90,7 @@ fn parse(v: &Value) -> Option<(usize, Vec<SkillRow>, Option<u64>)> {
             let digest = item
                 .get("digest")
                 .and_then(Value::as_str)
-                .filter(|d| is_digest(d))
+                .filter(|d| is_lower_hex(d, 64))
                 .unwrap_or_default();
             rows.push(SkillRow {
                 name,

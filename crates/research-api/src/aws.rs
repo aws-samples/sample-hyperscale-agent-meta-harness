@@ -5,6 +5,11 @@ use crate::ports::{
     Blobs, Clock, Delta, Fail, IdKind, Idem, Invoker, JobEvent, JobRecord, PutOutcome, SystemClock,
     Table,
 };
+use crate::throttle::{Tries, asked_to_slow_down, is_throttle_code};
+use aws_sdk_dynamodb::config::interceptors::InterceptorContext;
+use aws_sdk_dynamodb::config::retry::{ClassifyRetry, RetryAction};
+use aws_sdk_dynamodb::error::{ProvideErrorMetadata, SdkError};
+use aws_sdk_dynamodb::operation::update_item::builders::UpdateItemFluentBuilder;
 use aws_sdk_dynamodb::types::{AttributeValue, PutRequest, ReturnValue, WriteRequest};
 use harness_protocol::research::{
     ItemRef, JobState, PolicyItem, ResearchError, ResearchErrorCode, ResearchLimits, ResearchUsage,
@@ -25,8 +30,104 @@ fn run_pk(run: &str) -> String {
     PolicyItem::pk_for(run)
 }
 
-fn unavailable(what: &str) -> Fail {
+/// The shared configuration of both functions, with the retries of the one policy (issue 1525).
+pub async fn sdk_config() -> aws_config::SdkConfig {
+    let t = Tries::STANDARD;
+    let retry = aws_config::retry::RetryConfig::standard()
+        .with_max_attempts(t.tries)
+        .with_initial_backoff(t.first_pause)
+        .with_max_backoff(t.max_pause);
+    aws_config::from_env().retry_config(retry).load().await
+}
+
+/// The client of the SDK crate `$sdk` from the shared configuration `$config`, which also repeats an HTTP 429 whose code the SDK does not know.
+/// `aws_error_text::client!` is the same for the other crates; a dependency on it would change `Cargo.lock`.
+#[macro_export]
+macro_rules! client {
+    ($sdk:ident, $config:expr) => {
+        $sdk::Client::from_conf(
+            $sdk::config::Builder::from($config)
+                .retry_classifier($crate::aws::Throttles)
+                .build(),
+        )
+    };
+}
+
+/// The classifier of [`client!`](crate::client): a 429 is a throttle. A verdict of the SDK stays, with the delay the service asked for.
+#[derive(Debug)]
+pub struct Throttles;
+
+impl ClassifyRetry for Throttles {
+    fn classify_retry(&self, ctx: &InterceptorContext) -> RetryAction {
+        match ctx.response() {
+            Some(r) if r.status().as_u16() == 429 => RetryAction::throttling_error(),
+            _ => RetryAction::NoActionIndicated,
+        }
+    }
+
+    fn classify_retry_v2(&self, ctx: &InterceptorContext, before: &RetryAction) -> RetryAction {
+        match before {
+            RetryAction::NoActionIndicated => self.classify_retry(ctx),
+            _ => before.clone(),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        "the throttles of issue 1525"
+    }
+}
+
+fn unavailable<E: ProvideErrorMetadata>(what: &str, e: SdkError<E>) -> Fail {
+    if is_throttle(&e) {
+        return throttled(what);
+    }
     Fail::internal(format!("the research table could not {what}"))
+}
+
+fn throttled(what: &str) -> Fail {
+    let slow = asked_to_slow_down("DynamoDB");
+    Fail::internal(format!("the research table could not {what}; {slow}"))
+}
+
+/// `what`, and for a throttle that `service` asked to slow down.
+pub(crate) fn told<E: ProvideErrorMetadata>(service: &str, what: &str, e: &SdkError<E>) -> String {
+    match is_throttle(e) {
+        true => format!("{what}; {}", asked_to_slow_down(service)),
+        false => what.into(),
+    }
+}
+
+/// Sends an update that counts and answers the attributes it asked for; `None` when its condition does not hold. It is not safe twice, so it is repeated after a throttle, which
+/// counted nothing, and after no fault.
+async fn count(update: UpdateItemFluentBuilder, what: &str) -> Result<Option<Item>, Fail> {
+    let once = aws_sdk_dynamodb::config::retry::RetryConfig::disabled();
+    let once = aws_sdk_dynamodb::config::Builder::default().retry_config(once);
+    let call = || {
+        let one = update.clone().customize().config_override(once.clone());
+        one.send()
+    };
+    let now = std::time::Instant::now;
+    let slow = |r: &Result<_, _>| r.as_ref().is_err_and(is_throttle);
+    let (r, _) = Tries::STANDARD
+        .run(now(), now, tokio::time::sleep, slow, call)
+        .await;
+    match r {
+        Ok(out) => Ok(Some(out.attributes.unwrap_or_default())),
+        Err(e) if e.code() == Some("ConditionalCheckFailedException") => Ok(None),
+        Err(e) => Err(unavailable(what, e)),
+    }
+}
+
+fn is_throttle<E: ProvideErrorMetadata>(e: &SdkError<E>) -> bool {
+    e.code().is_some_and(is_throttle_code)
+        || e.raw_response().is_some_and(|r| r.status().as_u16() == 429)
+}
+
+/// The pause before the keys a throttled batch left are sent again, `since` the first try; past the policy the call ends.
+async fn pause(failed: u32, since: std::time::Instant, what: &str) -> Result<(), Fail> {
+    let pause = Tries::STANDARD.pause(failed, since.elapsed());
+    tokio::time::sleep(pause.ok_or_else(|| throttled(what))?).await;
+    Ok(())
 }
 
 /// Seconds a counter or rate item is kept: DynamoDB's TTL removes it later.
@@ -176,7 +277,7 @@ impl DynamoTable {
             .consistent_read(true)
             .send()
             .await
-            .map_err(|_| unavailable("read an item"))?;
+            .map_err(|e| unavailable("read an item", e))?;
         Ok(out.item)
     }
 
@@ -194,22 +295,14 @@ impl DynamoTable {
             .expression_attribute_names("#ttl", "ttl")
             .expression_attribute_values(":one", n(1))
             .expression_attribute_values(":cap", n(u64::from(cap)))
-            .expression_attribute_values(":ttl", n(ttl))
-            .send()
-            .await;
-        match r {
-            Ok(_) => Ok(()),
-            Err(e)
-                if e.as_service_error()
-                    .is_some_and(|se| se.is_conditional_check_failed_exception()) =>
-            {
-                Err(Fail::new(
-                    ResearchErrorCode::LimitRate,
-                    format!("{cap} calls a minute"),
-                )
-                .with_retry_after(30))
-            }
-            Err(_) => Err(unavailable("count a call")),
+            .expression_attribute_values(":ttl", n(ttl));
+        match count(r, "count a call").await? {
+            Some(_) => Ok(()),
+            None => Err(Fail::new(
+                ResearchErrorCode::LimitRate,
+                format!("{cap} calls a minute"),
+            )
+            .with_retry_after(30)),
         }
     }
 }
@@ -247,12 +340,9 @@ impl Table for DynamoTable {
         for (name, v) in &plan.values {
             req = req.expression_attribute_values(name, n(*v));
         }
-        match req.send().await {
-            Ok(out) => Ok(usage_of(&out.attributes.unwrap_or_default())),
-            Err(e)
-                if e.as_service_error()
-                    .is_some_and(|se| se.is_conditional_check_failed_exception()) =>
-            {
+        match count(req, "reserve a count").await? {
+            Some(out) => Ok(usage_of(&out)),
+            None => {
                 // Read the counters to say which cap held the call.
                 let now = self.get(&run_pk(run), "ctr").await?.unwrap_or_default();
                 let used = usage_of(&now);
@@ -298,7 +388,6 @@ impl Table for DynamoTable {
                     });
                 Err(Fail::new(code, format!("{what} is used up for this run")))
             }
-            Err(_) => Err(unavailable("reserve a count")),
         }
     }
 
@@ -344,12 +433,9 @@ impl Table for DynamoTable {
             .expression_attribute_names("#ttl", "ttl")
             .expression_attribute_values(":one", n(1))
             .expression_attribute_values(":ttl", n(ttl))
-            .return_values(ReturnValue::UpdatedNew)
-            .send()
-            .await
-            .map_err(|_| unavailable("number an item"))?;
-        u32::try_from(num(&out.attributes.unwrap_or_default(), attr))
-            .map_err(|_| Fail::internal("sequence overflow"))
+            .return_values(ReturnValue::UpdatedNew);
+        let out = count(out, "number an item").await?.unwrap_or_default();
+        u32::try_from(num(&out, attr)).map_err(|_| Fail::internal("sequence overflow"))
     }
 
     async fn idem_get(&self, run: &str, key: &str, req_hash: &str) -> Result<Idem, Fail> {
@@ -405,7 +491,7 @@ impl Table for DynamoTable {
             {
                 Ok(())
             }
-            Err(_) => Err(unavailable("store an answer")),
+            Err(e) => Err(unavailable("store an answer", e)),
         }
     }
 
@@ -433,14 +519,15 @@ impl Table for DynamoTable {
                     }
                 })
                 .collect::<Result<_, _>>()?;
-            for attempt in 0..4u64 {
+            let began = std::time::Instant::now();
+            for failed in 1.. {
                 let out = self
                     .client
                     .batch_write_item()
                     .request_items(&self.table, writes.clone())
                     .send()
                     .await
-                    .map_err(|_| unavailable("record seen addresses"))?;
+                    .map_err(|e| unavailable("record seen addresses", e))?;
                 writes = out
                     .unprocessed_items
                     .and_then(|mut m| m.remove(&self.table))
@@ -448,10 +535,7 @@ impl Table for DynamoTable {
                 if writes.is_empty() {
                     break;
                 }
-                if attempt == 3 {
-                    return Err(unavailable("record every seen address"));
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50 << attempt)).await;
+                pause(failed, began, "record every seen address").await?;
             }
         }
         Ok(())
@@ -477,8 +561,9 @@ impl Table for DynamoTable {
                     ])
                 })
                 .collect();
-            // A throttled batch comes back partly answered with the keys it left: those are asked again, a few times.
-            for attempt in 0..4u64 {
+            // A throttled batch comes back partly answered with the keys it left: those are asked again by the policy.
+            let began = std::time::Instant::now();
+            for failed in 1.. {
                 let keys = KeysAndAttributes::builder()
                     .consistent_read(true)
                     .set_keys(Some(pending.clone()))
@@ -490,7 +575,7 @@ impl Table for DynamoTable {
                     .request_items(&self.table, keys)
                     .send()
                     .await
-                    .map_err(|_| unavailable("read seen addresses"))?;
+                    .map_err(|e| unavailable("read seen addresses", e))?;
                 for item in out
                     .responses
                     .and_then(|mut m| m.remove(&self.table))
@@ -512,10 +597,7 @@ impl Table for DynamoTable {
                 if pending.is_empty() {
                     break;
                 }
-                if attempt == 3 {
-                    return Err(unavailable("read every seen address"));
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50 << attempt)).await;
+                pause(failed, began, "read every seen address").await?;
             }
         }
         Ok(found)
@@ -542,7 +624,7 @@ impl Table for DynamoTable {
             {
                 Ok(false)
             }
-            Err(_) => Err(unavailable("create a job")),
+            Err(e) => Err(unavailable("create a job", e)),
         }
     }
 
@@ -627,7 +709,7 @@ impl Table for DynamoTable {
             {
                 Ok(false)
             }
-            Err(_) => Err(unavailable("move a job")),
+            Err(e) => Err(unavailable("move a job", e)),
         }
     }
 }
@@ -671,7 +753,13 @@ impl Blobs for S3Blobs {
                             tokio::time::sleep(std::time::Duration::from_millis(100 << attempt))
                                 .await;
                         }
-                        _ => return Err(Fail::internal("the bucket refused a write")),
+                        _ => {
+                            return Err(Fail::internal(told(
+                                "S3",
+                                "the bucket refused a write",
+                                &e,
+                            )));
+                        }
                     }
                 }
             }
@@ -695,7 +783,7 @@ impl Blobs for S3Blobs {
                 .map(|b| Some(b.into_bytes().to_vec()))
                 .map_err(|_| Fail::internal("the bucket read failed")),
             Err(e) if e.as_service_error().is_some_and(|se| se.is_no_such_key()) => Ok(None),
-            Err(_) => Err(Fail::internal("the bucket read failed")),
+            Err(e) => Err(Fail::internal(told("S3", "the bucket read failed", &e))),
         }
     }
 }
@@ -718,7 +806,9 @@ impl Invoker for LambdaInvoker {
             .payload(aws_sdk_lambda::primitives::Blob::new(payload))
             .send()
             .await
-            .map_err(|_| Fail::internal("the job function could not be invoked"))?;
+            .map_err(|e| {
+                Fail::internal(told("Lambda", "the job function could not be invoked", &e))
+            })?;
         if out.status_code() == 202 {
             Ok(())
         } else {

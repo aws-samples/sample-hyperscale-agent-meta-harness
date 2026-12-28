@@ -6,7 +6,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::INTERNAL_ROUTES;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::export::all_schemas;
@@ -45,11 +44,6 @@ fn item_ref() -> Value {
 }
 
 // ---- version, routes, schemas --------------------------------------------------------------------------------------------
-
-#[test]
-fn the_protocol_is_at_its_research_version() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-}
 
 #[test]
 fn the_five_research_routes_are_internal_post_routes_with_their_operation_ids() {

@@ -210,6 +210,18 @@ fn text_from_the_event_is_made_safe_before_it_reaches_a_screen() {
         all.contains("sha256 ?"),
         "a digest that is not hex is shown as unknown: {all}"
     );
+    // The digest is kept only as 64 lower-case hex digits.
+    for (text, want) in [
+        (digest('a'), digest('a')),
+        (digest('A'), String::new()),
+        ("a".repeat(63), String::new()),
+    ] {
+        let v = view_of(vec![event(
+            1,
+            json!({"turn": 1, "kind": "skills", "skills": [{"name": "s", "digest": text}]}),
+        )]);
+        assert_eq!(v.skills.unwrap().rows[0].digest, want, "{text}");
+    }
 }
 
 #[test]

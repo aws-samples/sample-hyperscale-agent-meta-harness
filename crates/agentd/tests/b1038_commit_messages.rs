@@ -165,6 +165,7 @@ async fn b1038_a_name_that_is_no_full_commit_id_is_refused_and_an_unknown_commit
             ),
             "head {bad:?}"
         );
+        assert!(commit_message(&wt, bad).await.is_err(), "{bad:?}");
     }
     // A commit the repository does not have is an error, never an empty list.
     let unknown = "1".repeat(40);

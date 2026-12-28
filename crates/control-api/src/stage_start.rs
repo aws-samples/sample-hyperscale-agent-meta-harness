@@ -12,6 +12,7 @@
 use crate::aws::{RepoGatewayReader, RunSessionHelper, SfnExecution, SsmReleaseLabel};
 use crate::stage_reads::StageReads;
 use crate::stage_values::{DynamoLockItem, StageDeployed, StageLabel, StageValues};
+use aws_error_text::client;
 
 /// The execution client of the Lambda.
 pub type LambdaExecution = StageReads<StageValues<SfnExecution, DynamoLockItem>>;
@@ -49,14 +50,14 @@ pub fn start_reads(
     let prefix = required(&lookup, "DEPLOYMENT_PARAMETER_PREFIX")?;
     let table = required(&lookup, "TABLE_NAME")?;
     let inner = SfnExecution {
-        client: aws_sdk_sfn::Client::new(config),
+        client: client!(aws_sdk_sfn, config),
         state_machine_arn: required(&lookup, "RUN_STATE_MACHINE_ARN")?,
         // One attempt per call, so `StageReads` alone decides the tries of the start's Parameter Store reads.
         ssm: crate::stage_reads::ssm_client(config),
         // Issue 1212: the quota read of a run's model; each call names the row's Region.
-        quotas: aws_sdk_servicequotas::Client::new(config),
+        quotas: client!(aws_sdk_servicequotas, config),
         // Issue 1283: the measured use of each model's quota; each call names the row's Region.
-        metrics: Some(aws_sdk_cloudwatch::Client::new(config)),
+        metrics: Some(client!(aws_sdk_cloudwatch, config)),
         deployment_prefix: prefix.clone(),
         helper: RunSessionHelper::from_lookup(config, &lookup),
         // Issue 1336: the repo-gateway of the start check's base read, when REPO_GATEWAY_FUNCTION names it.
@@ -72,7 +73,7 @@ pub fn start_reads(
     let label = StageLabel::new(
         deployed,
         SsmReleaseLabel {
-            client: aws_sdk_ssm::Client::new(config),
+            client: client!(aws_sdk_ssm, config),
             prefix,
         },
     );

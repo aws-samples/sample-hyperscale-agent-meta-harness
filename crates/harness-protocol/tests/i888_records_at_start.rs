@@ -8,7 +8,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::direct::{ContinueFrom, removes_earlier_records, removes_records_at_start};
 use serde_json::Value;
 
@@ -23,16 +22,6 @@ fn description() -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-#[test]
-fn i888_the_protocol_is_1_92_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-    let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
-        .into_iter()
-        .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.93.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.93.0");
 }
 
 #[test]

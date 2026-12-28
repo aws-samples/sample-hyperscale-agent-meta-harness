@@ -23,7 +23,7 @@ pub struct PromptDone {
 }
 
 /// How the one prompt ended, as the driver saw it.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct RawEnd {
     pub watched: Watched<Result<PromptDone, AcpError>>,
     /// agentd wrote `session/cancel` for the prompt (`Activity::cancel_sent`), or the user's cancel was up when it ended (issue 1512).

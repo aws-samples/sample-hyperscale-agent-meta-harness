@@ -54,13 +54,6 @@ pub fn valid_name(name: &str) -> bool {
         })
 }
 
-/// 64 lowercase hex digits.
-pub fn valid_digest(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
 /// A plain relative path of a directory: the archive's path rules, with no "./", no trailing slash and no empty segment. ASCII only, as the
 /// fill writes it: `json.dumps` writes any other character as an escape that is not [`Record::line`].
 pub fn valid_bin(path: &str) -> bool {

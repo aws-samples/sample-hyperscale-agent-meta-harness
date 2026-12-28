@@ -89,25 +89,16 @@ impl Sum {
     }
 }
 
-/// The totals of `runs`, each with its cost, in the order given (newest first): one row per run, one per model (in model order) and one
-/// per UTC day of creation (oldest first), with the low end of every row that is a range in `ranges` and the sessions without usage of
-/// these runs counted. `partial` is set when a model has no price. Issue 1335: every row that holds a run whose `active` flag is set is
-/// marked `active` ([`active_run`]).
-pub fn totals(runs: &[(RunItem, RunCost)], prices_version: &str) -> CostsAnswer {
-    let marked: Vec<(RunItem, RunCost, bool)> = runs
-        .iter()
-        .map(|(r, c)| (r.clone(), c.clone(), false))
-        .collect();
-    totals_marked(&marked, prices_version)
-}
-
 /// Issue 1335: the run is still working and its tokens are a live figure: its status is `active` and one of its Turn items is open with a
 /// live figure ([`crate::cost::live_open`]).
 pub fn active_run(run: &RunItem, turns: &[harness_protocol::store::TurnItem]) -> bool {
     crate::cost::live_open(turns) && run.status == GoalStatus::Active
 }
 
-/// [`totals`] with each run's `active` flag ([`active_run`]).
+/// The totals of `runs`, each with its cost and its `active` flag ([`active_run`]), in the order given (newest first): one row per run, one
+/// per model (in model order) and one per UTC day of creation (oldest first), with the low end of every row that is a range in `ranges` and
+/// the sessions without usage of these runs counted. `partial` is set when a model has no price. Issue 1335: every row that holds a run
+/// whose `active` flag is set is marked `active`.
 pub fn totals_marked(runs: &[(RunItem, RunCost, bool)], prices_version: &str) -> CostsAnswer {
     let prices = pinned();
     let mut out = CostsAnswer {

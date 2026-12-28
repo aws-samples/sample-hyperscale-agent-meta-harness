@@ -136,7 +136,7 @@ async fn i1465_an_unmodeled_429_and_503_keep_their_status() {
     let e = json_error(429, "SlowDown", "please slow down").await;
     assert_eq!(
         sdk_error_text(&e),
-        "service error (HTTP 429): unhandled error (SlowDown): please slow down"
+        "service error (HTTP 429): unhandled error (SlowDown): please slow down; DynamoDB asked to slow down (too many requests at once); wait a minute, then try again"
     );
     let e = json_error(503, "BackendBusy", "try again soon").await;
     let text = sdk_error_text(&e);

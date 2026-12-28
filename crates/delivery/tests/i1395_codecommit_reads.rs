@@ -133,7 +133,7 @@ fn unavailable_text<T: std::fmt::Debug>(r: Result<T, DeliveryError>) -> String {
 
 // ---- the reads of the gateway, tried again ------------------------------------------------
 
-use delivery::codecommit_reads::{CodeCommitReads, PauseFuture, Tries};
+use delivery::codecommit_reads::{CodeCommitReads, PauseFuture, READ_TRIES, Tries};
 use delivery::gateway::{Created, FolderListing, PullRequestInfo, RepoMeta};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -197,7 +197,7 @@ fn under_ceilings(tries: &Tries, pauses: &[Duration]) {
 
 #[test]
 fn i1395_the_standard_tries_are_8_with_pauses_from_0_2_s_doubling_to_5_s_inside_30_s() {
-    let t = Tries::STANDARD;
+    let t = READ_TRIES;
     assert_eq!(t.tries, 8);
     let ceilings: Vec<u128> = (1..t.tries).map(|n| t.ceiling(n).as_millis()).collect();
     assert_eq!(ceilings, [200, 400, 800, 1_600, 3_200, 5_000, 5_000]);
@@ -211,7 +211,7 @@ fn i1395_the_standard_tries_are_8_with_pauses_from_0_2_s_doubling_to_5_s_inside_
 async fn i1395_get_repository_throttled_twice_is_answered_on_the_third_request() {
     let r = replay(vec![throttle(), throttle(), repository()]);
     let t = Time::new(Duration::ZERO);
-    let tries = Tries::STANDARD;
+    let tries = READ_TRIES;
     let api = reads(cc(&r), tries, &t);
     let meta = api.get_repository(REPO).await.unwrap().unwrap();
     assert_eq!(meta.name, REPO);
@@ -236,7 +236,7 @@ async fn i1395_a_throttle_on_every_try_stops_at_the_bound_and_answers_unavailabl
     // Each read of the clock moves it on by 10 s: the pause after the third try would end past the bound of 30 s, so no fourth try starts.
     let r = replay(vec![throttle(); 8]);
     let t = Time::new(Duration::from_secs(10));
-    let tries = Tries::STANDARD;
+    let tries = READ_TRIES;
     let api = reads(cc(&r), tries, &t);
     let text = unavailable_text(api.get_repository(REPO).await);
     assert!(text.contains("CodeCommit GetRepository"), "{text}");
@@ -261,7 +261,7 @@ async fn i1395_a_throttle_on_every_try_stops_at_the_bound_and_answers_unavailabl
 async fn i1395_a_throttle_on_all_8_tries_inside_the_bound_answers_the_last_error() {
     let r = replay(vec![throttle(); 9]);
     let t = Time::new(Duration::ZERO);
-    let tries = Tries::STANDARD;
+    let tries = READ_TRIES;
     let api = reads(cc(&r), tries, &t);
     let text = unavailable_text(api.get_repository(REPO).await);
     assert!(text.starts_with("CodeCommit GetRepository: "), "{text}");
@@ -281,7 +281,7 @@ async fn i1395_a_missing_repository_and_an_invalid_name_are_asked_once() {
         service_error("InvalidRepositoryNameException"),
     ]);
     let t = Time::new(Duration::ZERO);
-    let api = reads(cc(&r), Tries::STANDARD, &t);
+    let api = reads(cc(&r), READ_TRIES, &t);
     assert_eq!(api.get_repository(REPO).await.unwrap(), None);
     assert_eq!(targets(&r).len(), 1);
     let got = api.get_repository(REPO).await;
@@ -300,7 +300,7 @@ async fn i1395_under_the_sdks_standard_retries_a_throttle_is_one_request_per_try
     let t = Time::new(Duration::ZERO);
     let tries = Tries {
         tries: 2,
-        ..Tries::STANDARD
+        ..READ_TRIES
     };
     let api = reads(cc_with(&r, standard()), tries, &t);
     let text = unavailable_text(api.get_repository(REPO).await);
@@ -537,7 +537,7 @@ async fn i1395_every_other_codecommit_call_passes_through_once_with_its_argument
                 throttled,
                 ..Recorder::default()
             },
-            Tries::STANDARD,
+            READ_TRIES,
             &t,
         );
         assert_eq!(every_other_call(&api).await, want, "throttled {throttled}");
@@ -564,7 +564,7 @@ async fn i1395_close_pull_request_passes_through_once_with_its_argument_and_its_
                 throttled,
                 ..Recorder::default()
             },
-            Tries::STANDARD,
+            READ_TRIES,
             &t,
         );
         assert_eq!(
@@ -705,7 +705,7 @@ async fn i1395_a_stage_with_8_reads_whose_first_get_repository_is_throttled_is_s
                 inner: FakeCodeCommit::new(&remotes_dir),
                 first: Mutex::new(true),
             },
-            Tries::STANDARD,
+            READ_TRIES,
             &t,
         ),
         allowlist: FakeAllowlist::with(&allowed),
@@ -786,7 +786,7 @@ async fn i1395_the_pauses_are_drawn_under_their_ceilings_not_set_to_them() {
     // Full jitter: 7 pauses drawn from zero to their ceilings in nanoseconds are not all at their ceilings, and not all alike.
     let r = replay(vec![throttle(); 8]);
     let t = Time::new(Duration::ZERO);
-    let tries = Tries::STANDARD;
+    let tries = READ_TRIES;
     let api = reads(cc(&r), tries, &t);
     assert!(api.get_repository(REPO).await.is_err());
     let pauses = t.pauses();
@@ -805,7 +805,7 @@ async fn i1395_a_refusal_after_a_throttle_is_answered_at_once_and_logged_as_refu
         repository(),
     ]);
     let t = Time::new(Duration::ZERO);
-    let api = reads(cc(&r), Tries::STANDARD, &t);
+    let api = reads(cc(&r), READ_TRIES, &t);
     let got = api.get_repository(REPO).await;
     assert!(matches!(&got, Err(DeliveryError::Invalid(_))), "{got:?}");
     assert_eq!(targets(&r).len(), 2);
@@ -850,7 +850,7 @@ fn lambda_sdk(r: &StaticReplayClient) -> aws_config::SdkConfig {
 #[tokio::test]
 async fn i1395_the_lambdas_gateway_tries_a_throttled_get_repository_again() {
     // `lambda::gateway` puts the reads over the real adapter: GetRepository throttled twice is answered on the third request, one request
-    // per try, with the pauses of `Tries::STANDARD` (at most 0.2 s and 0.4 s here).
+    // per try, with the pauses of `READ_TRIES` (at most 0.2 s and 0.4 s here).
     let t = tmp();
     let env = [
         ("BUCKET_NAME", "hamh-reads-harness"),
@@ -877,8 +877,8 @@ async fn i1395_the_lambdas_gateway_tries_a_throttled_get_repository_again() {
 
 #[test]
 fn i1395_the_standard_pauses_are_at_most_16_2_s_in_all() {
-    // The sum of the ceilings that `Tries::STANDARD` documents: 0.2 + 0.4 + 0.8 + 1.6 + 3.2 + 5 + 5 s.
-    let t = Tries::STANDARD;
+    // The sum of the ceilings that `READ_TRIES` documents: 0.2 + 0.4 + 0.8 + 1.6 + 3.2 + 5 + 5 s.
+    let t = READ_TRIES;
     let sum: Duration = (1..t.tries).map(|n| t.ceiling(n)).sum();
     assert_eq!(sum, Duration::from_millis(16_200));
     assert!(sum < t.bound);

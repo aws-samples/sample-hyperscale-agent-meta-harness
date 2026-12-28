@@ -37,7 +37,6 @@ tokio.workspace = true
 aws-smithy-http-client = { workspace = true, features = ["test-util"] }
 aws-smithy-types.workspace = true
 http.workspace = true
-proptest.workspace = true
 
 [[test]]
 name = "all"

@@ -40,12 +40,12 @@ fn a_stop_by_the_harness_names_the_harness_and_the_rule() {
 #[test]
 fn the_engines_own_quoted_words_are_not_in_the_label() {
     let d = harness(
-        "the engine ended 2 rounds in a row with the same last line. Its words: \"BLOCKED: waiting for the key\"",
+        "the engine reported the same blocker 2 rounds in a row. Its words: \"BLOCKED: waiting for the key\"",
     );
     let label = DirectOutcome::StoppedOther.label_for(Some(&d));
     assert_eq!(
         label,
-        "Cline stopped: the harness ended the run (the engine ended 2 rounds in a row with the same last line)"
+        "Cline stopped: the harness ended the run (the engine reported the same blocker 2 rounds in a row)"
     );
     assert!(!label.contains("BLOCKED"), "{label}");
 }

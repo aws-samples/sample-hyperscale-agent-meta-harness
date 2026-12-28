@@ -452,7 +452,7 @@ impl DirectHook for StopsOnAChoice {
             )
             .unwrap();
             TurnVote::StopUnlessAsked {
-                detail: "Cline ended 2 rounds in a row with the same last line.".to_string(),
+                detail: "Cline reported the same blocker 2 rounds in a row.".to_string(),
             }
         };
         Box::pin(std::future::ready(vote))

@@ -25,66 +25,24 @@ use crate::error::DeliveryError;
 use crate::gateway::{
     CodeCommit, Created, FolderListing, NewComment, NewPullRequest, PullRequestInfo, RepoMeta,
 };
+pub use aws_error_text::Tries;
 use std::future::Future;
-use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-
-/// How a read that may pass on a retry is tried again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tries {
-    /// Tries in all, the first included.
-    pub tries: u32,
-    /// The ceiling of the pause before the second try; it doubles for each later try.
-    pub first_pause: Duration,
-    /// The highest ceiling of a pause.
-    pub max_pause: Duration,
-    /// No pause ends this long or later after the first try started.
-    pub bound: Duration,
-}
 
 /// The operation names of the reads this module tries again.
 const GET_REPOSITORY: &str = "GetRepository";
 const GET_FOLDER: &str = "GetFolder";
 
-impl Tries {
-    /// The tries of the Lambda: 8 tries, pauses of up to 0.2 s doubling to up to 5 s (ceilings 0.2, 0.4, 0.8, 1.6, 3.2, 5 and 5 s: 16.2 s at
-    /// most in all), within 30 s of the first try. A burst that a fixed retry would meet again at the same moment is spread over up to
-    /// half a minute. A `stage` reads its repositories one after another (its own and its `--read` ones): with the eight reads of the issue,
-    /// nine reads throttled to the end pause for at most 9 x 16.2 s (about 146 s) besides their requests, inside the function's 900 s with
-    /// the git work.
-    pub const STANDARD: Tries = Tries {
-        tries: 8,
-        first_pause: Duration::from_millis(200),
-        max_pause: Duration::from_secs(5),
-        bound: Duration::from_secs(30),
-    };
-
-    /// The ceiling of the pause after `failed` failed tries (1 or more).
-    pub fn ceiling(&self, failed: u32) -> Duration {
-        self.first_pause
-            .saturating_mul(1u32 << failed.saturating_sub(1).min(16))
-            .min(self.max_pause)
-    }
-}
-
-/// A full-jitter pause under `ceiling`: a random length from zero to the ceiling. When no length can be drawn the pause is the ceiling.
-/// The git calls that reach a remote draw their pauses here too (`git_tries`, issue 1430).
-pub(crate) fn jittered(ceiling: Duration) -> Duration {
-    let nanos = u64::try_from(ceiling.as_nanos()).unwrap_or(u64::MAX);
-    if nanos == u64::MAX {
-        return ceiling;
-    }
-    Duration::from_nanos(random_u64() % (nanos + 1))
-}
-
-/// A random number from the standard library: the hash of a counter under the random keys of a [`RandomState`], which the standard library
-/// seeds from the system's randomness. The counter makes each draw differ within one process.
-fn random_u64() -> u64 {
-    static DRAWS: AtomicU64 = AtomicU64::new(0);
-    RandomState::new().hash_one(DRAWS.fetch_add(1, Ordering::Relaxed))
-}
+/// The tries of the Lambda: 8 tries, pauses of up to 0.2 s doubling to up to 5 s (ceilings 0.2, 0.4, 0.8, 1.6, 3.2, 5 and 5 s: 16.2 s at
+/// most in all), within 30 s of the first try, so a burst is spread over up to half a minute. A `stage` reads its repositories one after
+/// another: nine reads throttled to the end pause for at most 9 x 16.2 s, inside the function's 900 s with the git work.
+pub const READ_TRIES: Tries = Tries {
+    tries: 8,
+    first_pause: Duration::from_millis(200),
+    max_pause: Duration::from_secs(5),
+    bound: Duration::from_secs(30),
+};
 
 /// A pause of the reads: `tokio::time::sleep` in the Lambda, a recorded length in the tests.
 pub type PauseFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -110,11 +68,11 @@ impl<C> std::fmt::Debug for CodeCommitReads<C> {
 }
 
 impl<C: CodeCommit> CodeCommitReads<C> {
-    /// The reads of the Lambda: [`Tries::STANDARD`], the system clock, `tokio::time::sleep`, the line on standard output.
+    /// The reads of the Lambda: [`READ_TRIES`], the system clock, `tokio::time::sleep`, the line on standard output.
     pub fn new(inner: C) -> Self {
         Self::with(
             inner,
-            Tries::STANDARD,
+            READ_TRIES,
             Instant::now,
             |d: Duration| -> PauseFuture { Box::pin(tokio::time::sleep(d)) },
             |line: &str| println!("{line}"),
@@ -161,30 +119,15 @@ impl<C: CodeCommit> CodeCommitReads<C> {
         Fut: Future<Output = Result<T, DeliveryError>>,
     {
         let first = (self.clock)();
-        let mut tries = 0u32;
-        loop {
-            tries += 1;
-            let res = read().await;
-            let pause = match &res {
-                Err(DeliveryError::Unavailable(_)) if tries < self.tries.tries => {
-                    let pause = jittered(self.tries.ceiling(tries));
-                    let since = (self.clock)().saturating_duration_since(first);
-                    // A pause too long to add to the time already spent ends the tries too.
-                    since
-                        .checked_add(pause)
-                        .is_some_and(|end| end < self.tries.bound)
-                        .then_some(pause)
-                }
-                _ => None,
-            };
-            let Some(pause) = pause else {
-                if tries > 1 {
-                    self.said(call, name, tries, &res);
-                }
-                return res;
-            };
-            (self.pause)(pause).await;
+        let again = |r: &Result<T, DeliveryError>| matches!(r, Err(DeliveryError::Unavailable(_)));
+        let (res, tries) = self
+            .tries
+            .run(first, &self.clock, &self.pause, again, read)
+            .await;
+        if tries > 1 {
+            self.said(call, name, tries, &res);
         }
+        res
     }
 
     /// The one line of a read tried more than once: the operation, the repository, the tries and the outcome, never the service's text.

@@ -2,11 +2,11 @@
 //! loop. The message module's interrupt ends the engine's turn (`TurnEnd.interrupted`, answered last by the goal module); the module then
 //! tells the machine (`Machine::person_interrupted`), and its no-change counts (`kicks`, `idle`, `text_only` and the pending continue)
 //! start again. The round the interrupt ended may reach the machine from the rounds log before or after that turn end: the result is the
-//! same either way. Without the interrupt the same rounds still brake, and the count of the same `BLOCKED:` line is left as it is.
+//! same either way. Without the interrupt the same rounds still brake. Issue 1528: the count of the same `BLOCKED:` line starts again too.
 //! Pure: no file, no engine, the tests move time by hand.
 #![allow(clippy::unwrap_used)]
 
-use agentd::direct::goal::machine::{Brake, Decision, Fp, Limits, Machine, Obs, Rule};
+use agentd::direct::goal::machine::{Brake, Cancel, Decision, Fp, Limits, Machine, Obs, Rule};
 use agentd::direct::goal::rounds::RoundEnd;
 use std::time::{Duration, Instant};
 
@@ -228,8 +228,9 @@ fn i1390_text_only_rounds_start_again_after_the_interrupt() {
 }
 
 #[test]
-fn i1390_the_blocked_count_is_left_as_it_is() {
-    // The same `BLOCKED:` line before and after the person's message still ends the run: the interrupt resets no count of that rule.
+fn i1528_a_now_message_clears_the_blocked_count_and_the_rule_counts_from_there() {
+    // Issue 1528 changed this rule on purpose: until then the same `BLOCKED:` line before and after the person's message ended the run, so
+    // the run stopped on the answer to the person's own words. Now the engine gets a round to act on them.
     let blocked = |n| Obs::End {
         end: end(n, "completed", 4, "BLOCKED: the registry cannot be reached"),
         fp: Fp::Same,
@@ -250,8 +251,36 @@ fn i1390_the_blocked_count_is_left_as_it_is() {
                 m.observe(c.at(3), blocked(2));
             }
         }
-        assert_eq!(brake(m.decide(c.at(4))).rule, Rule::Blocked, "{order:?}");
+        no_brake(&m.decide(c.at(4)), &format!("{order:?}: the message"));
+        // The rule holds after it: the same line in the rounds that follow ends the run.
+        for n in 3..5 {
+            m.observe(c.at(n), Obs::Start { n });
+            m.observe(c.at(n), blocked(n));
+        }
+        assert_eq!(brake(m.decide(c.at(5))).rule, Rule::Blocked, "{order:?}");
     }
+}
+
+#[test]
+fn i1528_the_modules_own_cancel_of_a_wait_for_helpers_leaves_the_blocked_count() {
+    // No person wrote: that turn end reaches `person_interrupted` too when the engine is not told, and it clears nothing.
+    let c = Clock::new();
+    let mut m = machine();
+    for n in 1..3 {
+        m.observe(c.at(n), Obs::Start { n });
+        if n == 2 {
+            m.cancel_seen(Cancel::Helpers);
+            m.person_interrupted(c.at(n));
+        }
+        m.observe(
+            c.at(n),
+            Obs::End {
+                end: end(n, "completed", 4, "BLOCKED: the registry cannot be reached"),
+                fp: Fp::Same,
+            },
+        );
+    }
+    assert_eq!(brake(m.decide(c.at(3))).rule, Rule::Blocked);
 }
 
 // ---- the module's call: the turn end of an interrupt reaches the machine ----------------------------------------------------------

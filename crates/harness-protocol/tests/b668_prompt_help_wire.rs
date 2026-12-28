@@ -4,7 +4,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::V1_ROUTES;
 use harness_protocol::api::v1::{PromptHelpRequest, PromptHelpResponse};
 use harness_protocol::export::all_schemas;
@@ -16,13 +15,6 @@ fn doc(name: &str) -> Value {
         .find(|(n, _)| *n == name)
         .unwrap()
         .1
-}
-
-#[test]
-fn b668_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-    assert_eq!(doc("openapi-v1.json")["info"]["version"], "1.93.0");
-    assert_eq!(doc("openapi-internal.json")["info"]["version"], "1.93.0");
 }
 
 #[test]

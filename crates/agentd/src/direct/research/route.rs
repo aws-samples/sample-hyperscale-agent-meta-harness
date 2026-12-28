@@ -124,7 +124,7 @@ fn classify(status: u16, body: &[u8]) -> RouteFailure {
         403..=405 => RouteFailure::absent(),
         429 => RouteFailure::new(
             ResearchErrorCode::LimitRate,
-            "the route asked for a pause",
+            harness_core::throttle::asked_to_slow_down("the research service"),
             FailureKind::Transient,
         ),
         500..=599 => RouteFailure::transient(format!("the route answered {status}")),

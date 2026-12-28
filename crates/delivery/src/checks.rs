@@ -4,8 +4,9 @@
 
 use crate::error::DeliveryError;
 use crate::git::TreeEntry;
-use crate::repo_names::RepoNames;
+use crate::repo_names::{EARLIER_DEFAULT_PREFIX, RepoNames};
 use harness_protocol::common::is_ulid;
+use harness_protocol::direct::is_commit_id;
 use harness_protocol::store::RepoAllowItem;
 use harness_protocol::target::{E2E_ACCOUNT, E2E_REGION, RepoTarget, new_repo_refusal};
 
@@ -79,7 +80,7 @@ pub fn codecommit_name_in<'a>(
     match target {
         RepoTarget::CodeCommit { name }
             if names.allows(name)
-                || names.allows_earlier_name(name) // COMPAT-CAH-DATA
+                || names.allows_earlier_name(EARLIER_DEFAULT_PREFIX, name) // COMPAT-CAH-DATA
                 || new_repo_refusal(name).is_none() =>
         {
             Ok(name)
@@ -226,11 +227,7 @@ pub fn run_object_key(uri: &str, bucket: &str, run_id: &str) -> Result<String, D
 }
 
 pub fn check_head_sha(sha: &str) -> Result<(), DeliveryError> {
-    if sha.len() == 40
-        && sha
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if is_commit_id(sha) {
         Ok(())
     } else {
         Err(DeliveryError::invalid(format!(

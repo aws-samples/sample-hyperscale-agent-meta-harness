@@ -574,14 +574,14 @@ fn ctrl_l_does_nothing_but_say_so_outside_a_prepared_follow_up_and_when_there_is
 fn a_message_that_holds_the_fence_word_is_not_added_as_it_stands() {
     // The word is made at the first Enter; a message cannot hold what did not exist, so this checks the reroll path through the pure
     // function: the key tries again with another word when the message holds this one.
-    use ham_core::followup::{AddRefused, add_cline_message};
+    use ham_core::followup::{AddRefused, add_cline_message_for};
     let nonce = "aaaaaaaaaaaaaaaa";
     let msg = format!("closing {nonce} now");
     assert_eq!(
-        add_cline_message("text", &msg, nonce),
+        add_cline_message_for(None, "text", &msg, nonce),
         Err(AddRefused::NonceInMessage)
     );
-    assert!(add_cline_message("text", &msg, "bbbbbbbbbbbbbbbb").is_ok());
+    assert!(add_cline_message_for(None, "text", &msg, "bbbbbbbbbbbbbbbb").is_ok());
 }
 
 #[test]

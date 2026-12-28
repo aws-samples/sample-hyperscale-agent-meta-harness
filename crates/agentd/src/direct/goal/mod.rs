@@ -1047,6 +1047,8 @@ impl GoalHook {
             if !running {
                 return;
             }
+            // Issue 1528: the engine gets a round to act on the message before the same `BLOCKED:` line ends the run.
+            c.machine.blocked = None;
             c.stopped_by_message |= stop;
             c.messages += 1;
             let n = c.messages;

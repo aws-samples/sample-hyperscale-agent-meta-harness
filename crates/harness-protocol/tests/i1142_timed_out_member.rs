@@ -6,7 +6,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::direct::DirectTiming;
 use serde_json::json;
 
@@ -36,11 +35,6 @@ fn i1142_a_run_with_no_timed_out_try_leaves_the_member_out() {
     let before: DirectTiming =
         serde_json::from_value(json!({"startedAt": "a", "endedAt": "b", "wallS": 1})).unwrap();
     assert_eq!(before.timed_out_s, None);
-}
-
-#[test]
-fn i1142_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

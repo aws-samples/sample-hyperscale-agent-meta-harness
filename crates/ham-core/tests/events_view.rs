@@ -107,9 +107,15 @@ fn the_server_refuses_what_the_contract_refuses() {
 
 #[test]
 fn a_query_survives_the_trip_through_its_own_text() {
+    let forward = |shard: u8, after: Option<&str>| EventsQuery {
+        shard,
+        read: EventsRead::Forward {
+            after: after.map(str::to_string),
+        },
+    };
     let all = [
-        EventsQuery::forward(0, None),
-        EventsQuery::forward(31, Some(ID_A)),
+        forward(0, None),
+        forward(31, Some(ID_A)),
         EventsQuery::tail(28, 50),
         EventsQuery::tail(28, MAX_TAIL),
         EventsQuery::older(28, ID_B, 20),
@@ -125,7 +131,7 @@ fn a_query_survives_the_trip_through_its_own_text() {
             .collect();
         assert_eq!(EventsQuery::from_params(&map).unwrap(), q, "{text}");
     }
-    assert_eq!(EventsQuery::forward(3, None).to_path_query(), "shard=3");
+    assert_eq!(forward(3, None).to_path_query(), "shard=3");
     assert_eq!(
         EventsQuery::older(28, ID_B, 20).to_path_query(),
         format!("shard=28&tail=20&before={ID_B}")

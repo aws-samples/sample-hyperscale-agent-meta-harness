@@ -17,6 +17,8 @@ mod engine_diagnostic_plant;
 
 mod engine_profile;
 
+mod i1525_throttle;
+
 mod i524_codex_pin;
 
 mod i524c_codex_profile;

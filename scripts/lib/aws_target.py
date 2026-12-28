@@ -71,11 +71,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
 SELECTOR = "HAMH_AWS_PROFILE"
@@ -546,6 +547,30 @@ def field(t: Target, name: str) -> str:
         # Issue 1168: a stage the file names no AZs for has those of the default stage.
         return ",".join(stage_azs(t, stage)[0 if kind == "azs" else 1])
     raise TargetError(f"unknown field {name}")
+
+
+# The errors of the AWS CLI that a later call may not meet: a throttle (not the word in a setting's name, HAMH_DELIVERY_THROTTLE_WAIT_S), a fault of the service, a connection, a credential refresh over the network.
+THROTTLED = re.compile(r"Throttl(?:ing|ed)|ProvisionedThroughputExceeded|TooManyRequests|Too Many Requests|RequestLimitExceeded|SlowDown|Rate exceeded",
+                       re.IGNORECASE)
+PASSING = re.compile(
+    THROTTLED.pattern + r"|Could not connect to the endpoint URL|Connection was closed|Read timeout|Connect timeout|TLS handshake timeout|RequestTimeout|"
+    r"ServiceUnavailable|InternalError|InternalServer|retrieving credentials|credential_process|unsupported protocol scheme", re.IGNORECASE)
+SERVICES = {"s3api": "S3", "sts": "STS", "ec2": "EC2", "ssm": "Parameter Store", "cloudformation": "CloudFormation", "dynamodb": "DynamoDB"}
+
+
+def tried(call: Callable[[], Tuple[int, str, str]], service: str, sleep: Callable[[float], None], attempts: int = 5,
+          also: str = "") -> Tuple[int, str, str]:
+    """The one rule of a repeated AWS CLI call (issue 1525): `call` gives (exit code, output, error text) and is made up to `attempts` times, with
+    2**n + jitter seconds between, while the error may pass or holds `also`. A throttle that lasts names the service and what to do."""
+    for n in range(attempts):
+        rc, out, err = call()
+        if rc == 0 or not (PASSING.search(err) or (also and also in err)):
+            return rc, out, err
+        if n < attempts - 1:
+            sleep(min(30.0, 2 ** n + random.uniform(0, 1)))  # nosec B311: random jitter on a retry delay, not a secret
+    if THROTTLED.search(err):
+        err = f"{err.rstrip()}; {SERVICES.get(service, service)} asked to slow down (too many requests at once); wait a minute, then try again"
+    return rc, out, err
 
 
 def main(argv: List[str]) -> int:

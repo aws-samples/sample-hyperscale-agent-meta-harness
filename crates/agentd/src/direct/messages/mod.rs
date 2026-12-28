@@ -537,9 +537,6 @@ struct Run {
     voted: Option<Message>,
     /// Issue 1507: the other messages the prompt of `voted` carries (the first prompt of a later session), delivered with it.
     riders: Vec<Message>,
-    /// Issue 1507: a prompt that begins with the voted one went out and was not known as its delivery: the engine may have the message, so a
-    /// hand-over does not give it back. The driver adds its own notes on the wire only (issue 1511), so none does today.
-    voted_maybe_sent: bool,
     /// Issue 1507: the driver said that its engine session is over ([`Event::SessionEnded`]): no prompt goes out any more.
     driver_ended: bool,
     /// Issue 1507: the close is a hand-over, so a not-read says that the session ended and not the run.
@@ -547,6 +544,9 @@ struct Run {
     /// Issue 1233: the whole prompt `voted` goes out in when it is not its text alone: the resume of the retry ladder that carries it
     /// ([`crate::direct::hooks::resume_with`]). The acknowledgement compares the prompt that went out with this.
     voted_prompt: Option<String>,
+    /// Issue 1525: by message id, the text it goes out with when that is not its own alone. A message whose prompt was not sent goes out with it
+    /// again: its branch is not fetched, and its check result is not judged and told, a second time.
+    made: HashMap<String, String>,
     /// What the poll said about the engine when `voted` was voted (`TurnEnd.engine_working`).
     voted_working: bool,
     sent: Option<Sent>,
@@ -675,6 +675,23 @@ impl Run {
         all.append(&mut self.riders);
         all.sort_by_key(|m| m.seq);
         all
+    }
+
+    /// Issue 1525: a module that is asked again knows that the prompt of its vote did not go out. The engine never got the messages of that
+    /// vote, so they wait in `ready` again, claimed, before every other one but a `now` message.
+    fn unvote(&mut self) {
+        for m in self.take_voted().into_iter().rev() {
+            self.handled.remove(&m.id);
+            let first = |r: &&Message| r.mode == Mode::Now && m.mode == Mode::Next;
+            let at = self.ready.iter().take_while(first).count();
+            self.ready.insert(at, m);
+        }
+    }
+
+    /// A turn end or a seal asks for the next message, with this deadline of the run.
+    fn asked_until(&mut self, until: Instant) {
+        self.unvote();
+        self.deadline = Some(until);
     }
 
     /// Issue 1493: message `id` goes out now (voted, or taken as a check result). Two claims can return one message (the second question
@@ -1112,10 +1129,10 @@ impl MessagesHook {
                     ready: VecDeque::new(),
                     voted: None,
                     riders: Vec::new(),
-                    voted_maybe_sent: false,
                     driver_ended: false,
                     hands_over: false,
                     voted_prompt: None,
+                    made: HashMap::new(),
                     voted_working: false,
                     sent: None,
                     prompt_at: None,
@@ -1721,20 +1738,12 @@ impl Inner {
     /// said the engine works by itself (`TurnEnd.engine_working`); it is kept with the vote for the answer of the prompt (the tripwire).
     async fn dispatch(&self, m: Message, until: Instant, working: bool) -> Option<TurnVote> {
         let (text, changed) = self.prepare(&m, until, &mut Downloads::new()).await?;
-        // A vote the driver never sent is given back before this one replaces it.
-        let older = {
-            let mut st = self.lock();
-            let older = st.take_voted();
-            st.take_over(&m.id);
-            st.voted_maybe_sent = false;
-            st.voted_working = working;
-            st.voted_prompt = changed.then(|| text.clone());
-            st.voted = Some(m);
-            older
-        };
-        for old in older {
-            self.give_back(&old.id).await;
-        }
+        let mut st = self.lock();
+        st.unvote();
+        st.take_over(&m.id);
+        st.voted_working = working;
+        st.voted_prompt = changed.then(|| text.clone());
+        st.voted = Some(m);
         Some(TurnVote::Prompt(text))
     }
 
@@ -1771,6 +1780,10 @@ impl Inner {
             }
             self.log(&format!("message {} not sent: {verdict:?}", m.id));
             return None;
+        }
+        let again = self.lock().made.get(&m.id).cloned();
+        if let Some(text) = again {
+            return Some((text, true));
         }
         // Issue 1354: the one place a claimed message that carries a check result is decided, whichever path claimed it (a turn end, the
         // seal, a resume, the first prompt, a held message). A pass, or a result for another head, sends no prompt and is taken as the
@@ -1828,7 +1841,11 @@ impl Inner {
             Some(l) => format!("{l}\n\n{body}"),
             None => body,
         };
-        Some((text, line.is_some() || made))
+        let made = line.is_some() || made;
+        if made {
+            self.lock().made.insert(m.id.clone(), text.clone());
+        }
+        Some((text, made))
     }
 
     /// Issue 1393: downloads the bundle of message `id`'s branch with the run's credentials into agentd's private folder and fetches it into
@@ -2777,7 +2794,6 @@ impl Inner {
             st.take_over(&m.id);
         }
         st.voted_working = false;
-        st.voted_maybe_sent = false;
         st.voted_prompt = Some(first_prompt_with(prompt, &words));
         st.voted = Some(first);
         st.riders = carried;
@@ -3643,10 +3659,8 @@ impl Inner {
         let unsent: Vec<(Message, bool)> = {
             let mut st = self.lock();
             let back = hands_over && st.driver_ended;
-            let voted_back = back && !st.voted_maybe_sent;
-            let mut v: Vec<_> = st.ready.drain(..).map(|m| (m, back)).collect();
-            v.extend(st.take_voted().into_iter().map(|m| (m, voted_back)));
-            v
+            st.unvote();
+            st.ready.drain(..).map(|m| (m, back)).collect()
         };
         let why = if hands_over {
             FailReason::SessionChanged
@@ -4090,12 +4104,6 @@ impl DirectHook for MessagesHook {
                     .voted_prompt
                     .clone()
                     .or_else(|| st.voted.as_ref().map(|m| m.text.clone()));
-                if wanted
-                    .as_deref()
-                    .is_some_and(|w| w != p.text && p.text.starts_with(w))
-                {
-                    st.voted_maybe_sent = true;
-                }
                 if st
                     .voted
                     .as_ref()
@@ -4356,7 +4364,7 @@ impl DirectHook for MessagesHook {
             {
                 return v;
             }
-            i.lock().deadline = Some(until);
+            i.lock().asked_until(until);
             if let Some(v) = i.next_message(until, end.engine_working).await {
                 return v;
             }
@@ -4395,7 +4403,7 @@ impl DirectHook for MessagesHook {
                 return v;
             }
             // A message claimed after the last turn end (an interrupt that lost the race) is sent before anything is sealed.
-            i.lock().deadline = Some(until);
+            i.lock().asked_until(until);
             if !i.lock().ready.is_empty()
                 && let Some(v) = i.next_message(until, false).await
             {

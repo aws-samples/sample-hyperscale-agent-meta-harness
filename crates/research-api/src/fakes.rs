@@ -42,11 +42,6 @@ impl MemTable {
         self.lock().policies.insert(run, item);
     }
 
-    /// The run's policy row as stored.
-    pub fn policy(&self, run: &str) -> Option<PolicyItem> {
-        self.lock().policies.get(run).cloned()
-    }
-
     /// Switches research off for a run (what the owner's kill switch does mid-run).
     pub fn switch_off(&self, run: &str) {
         if let Some(p) = self.lock().policies.get_mut(run) {
@@ -62,13 +57,6 @@ impl MemTable {
             .filter(|((r, _), _)| r == run)
             .map(|(_, j)| j.clone())
             .collect()
-    }
-
-    /// Rewrites a job in place (a test moves a job's clock).
-    pub fn set_job(&self, job: JobRecord) {
-        self.lock()
-            .jobs
-            .insert((job.run.clone(), job.job_id.clone()), job);
     }
 
     /// The answer stored under an idempotency key, as the table holds it (a test reads what the route kept).

@@ -116,14 +116,15 @@ const UNMEASURED_SWITCH_PAIRS: [(&str, &str); 6] = [
 ];
 
 /// Whether the switch between the rows `a` and `b` is one of [`UNMEASURED_SWITCH_PAIRS`], in either direction.
-fn switch_unmeasured(a: &str, b: &str) -> bool {
+pub fn switch_unmeasured(a: &str, b: &str) -> bool {
     UNMEASURED_SWITCH_PAIRS
         .iter()
         .any(|&(x, y)| (x == a && y == b) || (x == b && y == a))
 }
 
 /// Prefixes of cross-Region inference profile ids (`dispatcher::policy`, `agentd::direct::failover`).
-const GEO_PREFIXES: [&str; 8] = ["us", "us-gov", "eu", "apac", "jp", "au", "ca", "global"];
+pub(crate) const GEO_PREFIXES: [&str; 8] =
+    ["us", "us-gov", "eu", "apac", "jp", "au", "ca", "global"];
 
 /// Words of an alias that name a model family of a vendor: an alias of a row of an engine that serves only some families
 /// ([`crate::engines::models_only_of`]) may not hold the word of another vendor's family, so `claude-opus` is no alias of a GPT row.
@@ -157,7 +158,7 @@ pub fn names_mantle_route(id: &str) -> bool {
 }
 
 /// The model an id names without its profile type.
-pub(crate) fn base_model(id: &str) -> &str {
+pub fn base_model(id: &str) -> &str {
     match id.split_once('.') {
         Some((p, rest)) if GEO_PREFIXES.contains(&p) => rest,
         _ => id,
@@ -244,23 +245,6 @@ impl Model {
             .as_ref()
             .filter(|_| self.selectable())
             .map(|r| r.default.as_str())
-    }
-
-    /// The row lists `level` as accepted.
-    pub fn accepts_reasoning(&self, level: &str) -> bool {
-        self.reasoning
-            .as_ref()
-            .is_some_and(|r| r.accepted.iter().any(|a| a == level))
-    }
-
-    /// Issue 277: the routes of this row as the invocation names them: its own route, then its other profiles.
-    pub fn route_specs(&self) -> Vec<DirectModelSpec> {
-        routes_of(self)
-    }
-
-    /// Issue 277: whether the switch between this row and `other` was not measured ([`UNMEASURED_SWITCH_PAIRS`]).
-    pub fn unmeasured_with(&self, other: &Model) -> bool {
-        switch_unmeasured(&self.id, &other.id)
     }
 
     /// A passing smoke record exists, so the model may be chosen.
@@ -1095,14 +1079,9 @@ impl Catalog {
         out
     }
 
-    /// The routes agentd may switch to when the run's own route fails, for a run of `engine`: [`Models::failover_routes`] of that engine's list, so a
-    /// switch never goes to a pair that engine has no smoke record for. Empty for an engine with no rows.
-    pub fn failover_routes(&self, engine: Engine, chosen: &str) -> Vec<DirectModelSpec> {
-        self.failover_routes_for(engine, chosen, false)
-    }
-
-    /// [`Catalog::failover_routes`] for a run whose request carries AWS data review `sharing`: [`Models::failover_routes_for`] of the engine's list,
-    /// so a model that needs sharing is a route only for a run that is on such a model itself and has sharing on.
+    /// The routes agentd may switch to when the run's own route fails, for a run of `engine` whose request carries AWS data review `sharing`:
+    /// [`Models::failover_routes_for`] of that engine's list, so a switch never goes to a pair that engine has no smoke record for, and a model that
+    /// needs sharing is a route only for a run that is on such a model itself and has sharing on. Empty for an engine with no rows.
     pub fn failover_routes_for(
         &self,
         engine: Engine,
@@ -1534,23 +1513,9 @@ fn engine_column(list: &ModelList) -> Option<usize> {
 /// The text of `ham models`: one line per model with its alias, id, name, window and notes, the default marked, the model the
 /// next run uses marked with `*` (`selected` is its id and where the choice came from), and the ways to change the choice. A list whose rows
 /// belong to more than one engine (the list a stage serves) gets an engine column first and names the engine on each line under `Notes:`.
-/// The next run is one of the default engine; [`render_models_on`] names another.
-pub fn render_models(list: &ModelList, selected: Option<(&str, ModelSource)>) -> String {
-    render_models_on(list, selected, Engine::DEFAULT)
-}
-
-/// [`render_models`] for a next run on `engine`: the same model id can have one row for each engine, so the `*` and `next run` stand only on the
-/// row of `engine`.
-pub fn render_models_on(
-    list: &ModelList,
-    selected: Option<(&str, ModelSource)>,
-    engine: Engine,
-) -> String {
-    render_models_with(list, selected, engine, &[])
-}
-
-/// [`render_models_on`] with the engines `engine.preview` turns on: a row of such an engine is listed as a row a person can pick, with the
-/// note `preview` ([`crate::engines::PREVIEW_NOTE`]); a row of an engine on its way that the list does not turn on says it is not available yet.
+/// The next run is one of `engine`: the same model id can have one row for each engine, so the mark stands only on that engine's.
+/// A row of an engine that `preview` turns on is listed as a row a person can pick, with the note `preview`
+/// ([`crate::engines::PREVIEW_NOTE`]); a row of an engine on its way that the list does not turn on says it is not available yet.
 pub fn render_models_with(
     list: &ModelList,
     selected: Option<(&str, ModelSource)>,
@@ -1703,7 +1668,7 @@ pub fn quota_block(list: &ModelList) -> String {
 }
 
 /// A model's own route followed by its alternate routes, as the session needs them. A model without a smoke record has none.
-fn routes_of(m: &Model) -> Vec<DirectModelSpec> {
+pub fn routes_of(m: &Model) -> Vec<DirectModelSpec> {
     if !m.selectable() {
         return Vec::new();
     }
@@ -1718,4 +1683,13 @@ fn routes_of(m: &Model) -> Vec<DirectModelSpec> {
     let mut v = vec![spec(&m.id, &m.region)];
     v.extend(m.alternate_routes.iter().map(|a| spec(&a.id, &a.region)));
     v
+}
+
+/// The words of the refusal of a start on the model `name` (`id`) whose quota `q` is 0.
+pub fn zero_message(name: &str, id: &str, q: &ModelQuota) -> String {
+    format!(
+        "{name} ({id}) cannot run on this stage: its tokens-per-minute quota {} is 0 in account {} ({}), so every call of the model would be throttled. \
+         The run was not started. The account owner can raise the quota in Service Quotas (service Amazon Bedrock, quota code {}), or you can pick another model.",
+        q.code, q.account, q.region, q.code
+    )
 }

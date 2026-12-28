@@ -33,37 +33,9 @@ impl AuditDraft {
     }
 }
 
-/// Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
-fn parts(ms: u64) -> (i64, u32, u32, u64, u64, u64) {
-    let s = ms / 1000;
-    let (y, m, d) = civil((s / 86_400) as i64);
-    let rem = s % 86_400;
-    (y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
-}
-
 /// `2026-10-16T15:00:00Z`
 pub fn rfc3339(ms: u64) -> String {
-    let (y, m, d, hh, mm, ss) = parts(ms);
-    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
-}
-
-/// `20261016T150000Z`, the time part of an audit key.
-pub fn stamp(ms: u64) -> String {
-    let (y, m, d, hh, mm, ss) = parts(ms);
-    format!("{y:04}{m:02}{d:02}T{hh:02}{mm:02}{ss:02}Z")
+    harness_protocol::common::rfc3339_of_unix(i64::try_from(ms / 1000).unwrap_or(i64::MAX))
 }
 
 /// A request id made safe for a key: letters, digits, `.`, `_`, `-`, at most 64 characters.

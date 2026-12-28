@@ -379,7 +379,11 @@ async fn i1271_tui_form_models_the_model_box_marks_what_the_backend_refuses_and_
     press(&mut s.app, KeyCode::Up);
     let effects = ctrl_s(&mut s.app);
     assert!(effects.is_empty(), "{effects:?}");
-    let zero = control_api::quota::zero_message("GPT-6 Astra", ASTRA6, &zero_quota());
+    let zero = format!(
+        "GPT-6 Astra ({ASTRA6}) cannot run on this stage: its tokens-per-minute quota L-53A144CD is 0 in account 222233334444 (us-east-1), so every call of \
+         the model would be throttled. The run was not started. The account owner can raise the quota in Service Quotas (service Amazon Bedrock, quota \
+         code L-53A144CD), or you can pick another model."
+    );
     assert!(
         flat(&s.app).contains(&format!("error: {zero}")),
         "{}",

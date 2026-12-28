@@ -3,7 +3,6 @@
 //! a row of 1.91.0. The same raise corrects two descriptions that said that content goes to the model's provider.
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::ModelRow;
 use serde_json::{Value, json};
 
@@ -37,8 +36,7 @@ fn member(schema: &str, name: &str) -> Value {
 }
 
 #[test]
-fn i1490d_the_schema_names_the_member_and_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
+fn i1490d_the_schema_names_the_member() {
     let m = member("ModelRow", "defaultWithReview");
     assert_eq!(m["type"], "boolean", "{m}");
     let words = m["description"].as_str().unwrap();

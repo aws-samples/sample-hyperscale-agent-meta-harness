@@ -97,7 +97,7 @@ async fn i1463_a_429_without_an_error_code_still_reads_throttled() {
     // Review of issue 1463: the exact form, one pair of brackets.
     assert_eq!(
         text,
-        "InvokeAgentRuntime: service error (HTTP 429): unhandled error"
+        "InvokeAgentRuntime: service error (HTTP 429): unhandled error; Bedrock AgentCore asked to slow down (too many requests at once); wait a minute, then try again"
     );
     assert_eq!(markers(&text), Vec::<&str>::new(), "{text}");
     assert_eq!(e.error_type(), "RunSessionUnavailable", "{e}");
@@ -119,7 +119,7 @@ async fn i1463fix_a_429_status_reads_throttled_in_the_plain_form() {
     let text = e.to_string();
     assert_eq!(
         text,
-        "InvokeAgentRuntime: service error (HTTP 429): unhandled error"
+        "InvokeAgentRuntime: service error (HTTP 429): unhandled error; Bedrock AgentCore asked to slow down (too many requests at once); wait a minute, then try again"
     );
     assert_eq!(
         run_session::slices::start_failure(Some(&machine_failure(&e))),
@@ -136,7 +136,7 @@ async fn i1463fix_a_429_with_an_unmodeled_code_reads_throttled() {
     let text = e.to_string();
     assert_eq!(
         text,
-        "InvokeAgentRuntime: service error (HTTP 429): unhandled error (SlowDown): please slow down"
+        "InvokeAgentRuntime: service error (HTTP 429): unhandled error (SlowDown): please slow down; Bedrock AgentCore asked to slow down (too many requests at once); wait a minute, then try again"
     );
     assert_eq!(markers(&text), Vec::<&str>::new(), "{text}");
     assert_eq!(
@@ -198,7 +198,7 @@ async fn i1463fix_an_endpoint_read_keeps_the_status_of_an_unmodeled_code() {
     let text = e.to_string();
     assert_eq!(
         text,
-        "service error (HTTP 429): unhandled error (SlowDown): please slow down"
+        "service error (HTTP 429): unhandled error (SlowDown): please slow down; Bedrock AgentCore asked to slow down (too many requests at once); wait a minute, then try again"
     );
     assert_eq!(markers(&text), Vec::<&str>::new(), "{text}");
 }

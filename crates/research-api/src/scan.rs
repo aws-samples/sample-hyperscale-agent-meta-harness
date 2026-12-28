@@ -9,7 +9,6 @@
 
 use crate::ports::{Fail, GithubRepo};
 use harness_protocol::research::ResearchErrorCode;
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 // ---- the scanner ------------------------------------------------------------------------------------------------------------------------
@@ -498,10 +497,7 @@ pub fn canonical_url(raw: &str) -> Option<String> {
 
 /// 64 lower-case hex characters: SHA-256 of a canonical URL.
 pub fn url_hash(canonical: &str) -> String {
-    Sha256::digest(canonical.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    harness_protocol::direct::sha256_hex(canonical.as_bytes())
 }
 
 /// The longest link [`extract_links`] considers.

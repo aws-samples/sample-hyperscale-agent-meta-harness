@@ -55,86 +55,10 @@ use control_api::handler::{DeployLock, StoreError};
 pub use control_api::stage_reads::{DEPLOYMENT_KEEP, LOCK_KEEP, Tries};
 use control_api::stage_values::{DynamoLockItem, LOCK_ITEM_READ, LockItem as _};
 use dispatcher::endpoints::EndpointState;
+use ham_core::command::now_epoch_s;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
-
-/// The codes with which AWS services answer a request they will not take now but may take later (control-api's list in `control_api::aws`,
-/// which keeps it private; `d1429fix_the_code_lists_are_control_apis` fails when the two differ).
-const THROTTLE_CODES: [&str; 6] = [
-    "ThrottlingException",
-    "Throttling",
-    "ThrottledException",
-    "RequestThrottledException",
-    "TooManyRequestsException",
-    "RequestLimitExceeded",
-];
-
-/// The codes of a credential or a clock that was wrong for a moment; the next attempt signs afresh (control-api's list, held equal to it by
-/// the same test).
-const CREDENTIAL_CODES: [&str; 6] = [
-    "ExpiredTokenException",
-    "ExpiredToken",
-    "RequestExpired",
-    "InvalidSignatureException",
-    "SignatureDoesNotMatch",
-    "UnrecognizedClientException",
-];
-
-/// Whether a GetParameter that failed may pass on a retry: a throttle, a fault of the service (HTTP 429 or 5xx), a credential or clock
-/// failure of the moment, or a call that got no answer (timeout, connection, a reply that could not be read). A refusal of the call itself
-/// (not found, AccessDenied, a name SSM does not accept) comes back the same every time, and so does a request that could not be built.
-pub(crate) fn may_pass(read: &SsmRead) -> bool {
-    use aws_sdk_ssm::error::{ProvideErrorMetadata as _, SdkError};
-    let Err(e) = read else {
-        return false;
-    };
-    match e.as_ref() {
-        SdkError::ConstructionFailure(_) => false,
-        SdkError::ServiceError(se) => {
-            let status = se.raw().status().as_u16();
-            status >= 500
-                || status == 429
-                || se
-                    .err()
-                    .code()
-                    .is_some_and(|c| THROTTLE_CODES.contains(&c) || CREDENTIAL_CODES.contains(&c))
-        }
-        _ => true,
-    }
-}
-
-/// The ceiling of the pause after `failed` failed tries (1 or more): `first_pause` doubling, at most `max_pause`.
-pub fn ceiling(tries: &Tries, failed: u32) -> Duration {
-    tries
-        .first_pause
-        .saturating_mul(1u32 << failed.saturating_sub(1).min(16))
-        .min(tries.max_pause)
-}
-
-/// A full-jitter pause under `ceiling`: a length from zero to the ceiling, spread by the clock's nanoseconds and a count of the draws (this
-/// crate has no source of randomness; the spread only has to keep the tries of copies of the function apart). A ceiling too long to draw
-/// from (`u64::MAX` nanoseconds or more) is the pause itself.
-pub fn jittered(ceiling: Duration) -> Duration {
-    static DRAWS: AtomicU64 = AtomicU64::new(0);
-    let nanos = u64::try_from(ceiling.as_nanos()).unwrap_or(u64::MAX);
-    if nanos == u64::MAX {
-        return ceiling;
-    }
-    let clock = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::from(d.subsec_nanos()));
-    // The finalizer of splitmix64 over the clock and the count of draws.
-    let mut z = clock
-        ^ DRAWS
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
-    Duration::from_nanos(z % (nanos + 1))
-}
+use std::time::Instant;
 
 /// The name of a parameter without its `/hamh/<stage>/` prefix, for the log line; a name of another form as it is.
 pub fn short_name(name: &str) -> &str {
@@ -145,12 +69,10 @@ pub fn short_name(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-fn now_epoch_s() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
+/// Whether a GetParameter failed in a way that may pass on a retry.
+fn may_pass(read: &SsmRead) -> bool {
+    read.as_ref()
+        .is_err_and(|e| aws_error_text::may_pass(e.as_ref()))
 }
 
 /// Which kept runtime ARN.
@@ -275,37 +197,38 @@ impl StageReads {
     /// no answer, a credential or clock failure, an item that holds no lock this function can judge), at once for anything else. A read tried more
     /// than once writes control-api's line of the item (`stageRead` `deploy-lock-item`).
     async fn tried_item(&self, item: &DynamoLockItem) -> Result<Option<DeployLock>, StoreError> {
-        let first = (self.clock)();
-        let mut tries = 0u32;
-        loop {
-            tries += 1;
-            let read = item.read().await;
-            let pause = (matches!(read, Err(StoreError::Unavailable(_)))
-                && tries < self.tries.tries)
-                .then(|| jittered(ceiling(&self.tries, tries)))
-                .filter(|pause| {
-                    (self.clock)().saturating_duration_since(first) + *pause < self.tries.bound
-                });
-            let Some(pause) = pause else {
-                if tries > 1 {
-                    let outcome = match &read {
-                        Ok(_) => "answered",
-                        Err(StoreError::Unavailable(_)) => "unavailable",
-                        Err(_) => "refused",
-                    };
-                    let line = serde_json::json!({
-                        "diagnostic": format!("the deploy lock item read of run-session was tried {tries} times: {outcome}"),
-                        "stageRead": LOCK_ITEM_READ,
-                        "stageReadStore": "dynamodb",
-                        "stageReadTries": tries,
-                        "stageReadOutcome": outcome,
-                    });
-                    (self.log)(&line.to_string());
-                }
-                return read;
+        let again = |r: &Result<Option<DeployLock>, StoreError>| {
+            matches!(r, Err(StoreError::Unavailable(_)))
+        };
+        let (read, tries) = self.repeated(again, || item.read()).await;
+        if tries > 1 {
+            let outcome = match &read {
+                Ok(_) => "answered",
+                Err(StoreError::Unavailable(_)) => "unavailable",
+                Err(_) => "refused",
             };
-            tokio::time::sleep(pause).await;
+            let line = serde_json::json!({
+                "diagnostic": format!("the deploy lock item read of run-session was tried {tries} times: {outcome}"),
+                "stageRead": LOCK_ITEM_READ,
+                "stageReadStore": "dynamodb",
+                "stageReadTries": tries,
+                "stageReadOutcome": outcome,
+            });
+            (self.log)(&line.to_string());
         }
+        read
+    }
+
+    /// `call` repeated by [`Tries`] while `again` says so, and the count of tries.
+    async fn repeated<T, F: Future<Output = T>>(
+        &self,
+        again: impl Fn(&T) -> bool,
+        call: impl FnMut() -> F,
+    ) -> (T, u32) {
+        let first = (self.clock)();
+        self.tries
+            .run(first, &self.clock, tokio::time::sleep, again, call)
+            .await
     }
 
     /// Issue 1436: the lock as the item holds it: no item is no lock, a table that does not exist the stage's own setup (`Unreadable`, which leaves
@@ -332,24 +255,13 @@ impl StageReads {
     /// One GetParameter of `name`, tried by [`Tries`]: again after a failure that may pass, answered at once for anything else. A read tried
     /// more than once writes its line.
     async fn tried(&self, p: &RuntimeParameter, name: &str) -> SsmRead {
-        let first = (self.clock)();
-        let mut tries = 0u32;
-        loop {
-            tries += 1;
-            let read = get_parameter(&p.client, name).await;
-            let pause = (may_pass(&read) && tries < self.tries.tries)
-                .then(|| jittered(ceiling(&self.tries, tries)))
-                .filter(|pause| {
-                    (self.clock)().saturating_duration_since(first) + *pause < self.tries.bound
-                });
-            let Some(pause) = pause else {
-                if tries > 1 {
-                    self.said(name, tries, &read);
-                }
-                return read;
-            };
-            tokio::time::sleep(pause).await;
+        let (read, tries) = self
+            .repeated(may_pass, || get_parameter(&p.client, name))
+            .await;
+        if tries > 1 {
+            self.said(name, tries, &read);
         }
+        read
     }
 
     fn said(&self, name: &str, tries: u32, read: &SsmRead) {
@@ -403,6 +315,7 @@ impl StageReads {
     }
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl Sessions for StageReads {
     async fn runtime_arn(&self) -> Res<Option<String>> {
         match &self.inner.runtime_parameter {
@@ -559,73 +472,6 @@ impl Sessions for StageReads {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The quoted words of the list `const <name>: [&str; N] = [ ... ];` of a Rust source.
-    fn list_of(source: &str, name: &str) -> Vec<String> {
-        let head = format!("const {name}: [&str; ");
-        let start = source
-            .find(&head)
-            .unwrap_or_else(|| panic!("no list {name}"));
-        let body = &source[start..];
-        let body = &body[..body
-            .find("];")
-            .unwrap_or_else(|| panic!("{name} has no end"))];
-        body.split('"')
-            .skip(1)
-            .step_by(2)
-            .map(str::to_string)
-            .collect()
-    }
-
-    #[test]
-    fn d1429fix_the_code_lists_are_control_apis() {
-        // control-api keeps its lists private (`control_api::aws`); these copies must answer the same codes as may pass on a retry.
-        let control_api = include_str!("../../control-api/src/aws.rs");
-        let here = include_str!("stage_reads.rs");
-        for (name, ours) in [
-            ("THROTTLE_CODES", &THROTTLE_CODES[..]),
-            ("CREDENTIAL_CODES", &CREDENTIAL_CODES[..]),
-        ] {
-            let theirs = list_of(control_api, name);
-            assert!(
-                !theirs.is_empty(),
-                "{name}: the reader finds control-api's list"
-            );
-            assert_eq!(
-                list_of(here, name),
-                ours,
-                "{name}: the reader reads this file as the compiler does"
-            );
-            assert_eq!(theirs, ours, "{name} is control-api's list");
-        }
-    }
-
-    #[test]
-    fn i1429_the_ceiling_doubles_up_to_its_highest_and_a_pause_stays_under_it() {
-        let t = Tries::STANDARD;
-        let ceilings: Vec<u128> = (1..t.tries).map(|n| ceiling(&t, n).as_millis()).collect();
-        assert_eq!(ceilings, [100, 200, 400, 800, 1_600]);
-        assert!(ceilings.iter().sum::<u128>() < t.bound.as_millis());
-        assert_eq!(ceiling(&t, 40), t.max_pause);
-        let draws: Vec<Duration> = (0..200)
-            .map(|_| jittered(Duration::from_millis(400)))
-            .collect();
-        assert!(draws.iter().all(|d| *d <= Duration::from_millis(400)));
-        assert!(
-            draws.iter().any(|d| *d != draws[0]),
-            "the pauses are spread"
-        );
-        assert_eq!(jittered(Duration::ZERO), Duration::ZERO);
-    }
-
-    #[test]
-    fn i1429_a_ceiling_too_long_to_draw_a_pause_from_is_the_pause_itself() {
-        assert_eq!(jittered(Duration::MAX), Duration::MAX);
-        let at_the_edge = Duration::from_nanos(u64::MAX);
-        assert_eq!(jittered(at_the_edge), at_the_edge);
-        let under = Duration::from_nanos(u64::MAX - 1);
-        assert!(jittered(under) <= under);
-    }
 
     #[test]
     fn i1429_the_log_line_names_a_parameter_without_its_stage_prefix() {

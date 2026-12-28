@@ -26,11 +26,11 @@
 
 use super::repos::ReadCopy;
 use crate::direct::context::ContextDir;
+use crate::direct::request::sha256_hex;
 use harness_protocol::direct::{
     Attachment, Upload, is_reserved_attachment_name, valid_attachment_name,
 };
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -101,13 +101,6 @@ fn retire(dir: &Path) -> Result<(), String> {
 /// The day of an RFC 3339 time (`YYYY-MM-DD`).
 fn day_of(now: &str) -> &str {
     now.get(..10).unwrap_or(now)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// Places `items` read-only in the context directory; `now` is an RFC 3339 time for the "Date read" column of the index.

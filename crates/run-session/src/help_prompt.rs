@@ -17,11 +17,11 @@
 
 use crate::ops::Deps;
 use crate::ports::Res;
-use crate::utility::UtilityCall;
+use crate::utility::{Attempts, ask};
 use ham_core::prompthelp;
-use ham_core::utility::{UtilityFault, UtilityPurpose, request_body};
+use ham_core::utility::{UtilityPurpose, request_body};
 use serde_json::{Map, Value, json};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The state words of the answer.
 pub mod state {
@@ -58,10 +58,6 @@ impl Default for HelpBudget {
     fn default() -> Self {
         Self::production()
     }
-}
-
-fn millis(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// What happened, for the answer and for the log line.
@@ -187,21 +183,18 @@ async fn flow<S, T, M, R, B, P>(
         &[],
     );
     report.route = Some(model.id.clone());
-    report.attempts = 1;
-    let call = UtilityCall {
-        route: &model.id,
-        region: &model.region,
-        body: &body,
-        timeout: budget.attempt,
-    };
     // One attempt, cut at the shorter of its own time and the operation's.
-    let limit = budget.attempt.min(budget.op);
-    let started = Instant::now();
-    let result = match tokio::time::timeout(limit, client.converse(&call)).await {
-        Ok(r) => r,
-        Err(_) => Err(UtilityFault::Timeout),
+    let attempts = Attempts {
+        max: 1,
+        attempt: budget.attempt,
+        op: budget.op,
+        pause: Default::default(),
     };
-    report.call_ms = Some(millis(started.elapsed()));
+    let result = ask(client, model, &body, attempts, |made, ms| {
+        report.attempts = made;
+        report.call_ms = ms;
+    })
+    .await;
     let reply = match result {
         Ok(reply) => reply,
         Err(fault) => {

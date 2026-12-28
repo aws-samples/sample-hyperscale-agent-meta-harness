@@ -342,7 +342,7 @@ fn b862_the_rule_holds_inside_another_engines_list() {
     let catalog = Catalog::parse(&fixture_text()).unwrap();
     let ids = |chosen: &str| -> Vec<String> {
         catalog
-            .failover_routes(Engine::OPENCODE, chosen)
+            .failover_routes_for(Engine::OPENCODE, chosen, false)
             .into_iter()
             .map(|r| r.id)
             .collect()
@@ -363,7 +363,7 @@ fn b862_the_rule_holds_inside_another_engines_list() {
     );
     let shipped = Catalog::parse(&earlier_text()).unwrap();
     let before: Vec<String> = shipped
-        .failover_routes(Engine::OPENCODE, OPUS_US)
+        .failover_routes_for(Engine::OPENCODE, OPUS_US, false)
         .into_iter()
         .map(|r| r.id)
         .collect();

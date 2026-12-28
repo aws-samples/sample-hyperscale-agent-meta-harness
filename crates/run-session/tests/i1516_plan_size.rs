@@ -74,6 +74,6 @@ async fn i1516_p3_the_report_of_an_older_worker_is_delivered_without_a_count() {
 /// A guard, green before the change too.
 #[tokio::test]
 async fn i1516_guard_the_report_of_this_worker_keeps_its_count() {
-    let line = delivered("1.93.0").await;
+    let line = delivered(harness_protocol::PROTOCOL_VERSION).await;
     assert!(line.contains(COUNT), "{line}");
 }

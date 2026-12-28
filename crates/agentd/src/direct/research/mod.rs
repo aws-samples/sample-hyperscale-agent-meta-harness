@@ -428,27 +428,17 @@ async fn upload_listing(env: &HookEnv, placer: Arc<Placer>) {
     };
     let objects = S3Objects::new(env.region.clone(), env.s3_endpoint.clone());
     let uri = s3::uri(&env.bucket, &s3::context_listing_key(&env.run_id));
-    let mut wait = env.cfg.direct.upload_retry_pause;
-    let mut last = String::new();
-    for attempt in 0..3 {
-        if attempt > 0 {
-            tokio::time::sleep(wait).await;
-            wait *= 2;
+    let pause = env.cfg.direct.upload_retry_pause;
+    let put = objects.put_file_retrying(&uri, &creds, &file, 2, pause);
+    env.log.line(&match put.await {
+        Ok(()) => {
+            "direct research listing uploaded: what agentd placed, hashed from the disk".to_string()
         }
-        match objects.put_file(&uri, &creds, &file).await {
-            Ok(()) => {
-                env.log.line(
-                    "direct research listing uploaded: what agentd placed, hashed from the disk",
-                );
-                return;
-            }
-            Err(e) => last = e,
-        }
-    }
-    env.log.line(&format!(
-        "direct research listing not uploaded: {}",
-        crate::direct::classify::upload_detail(&last)
-    ));
+        Err(e) => format!(
+            "direct research listing not uploaded: {}",
+            crate::direct::classify::upload_detail(&e)
+        ),
+    });
 }
 
 /// The counts of the note: agentd's own counters and the bytes placed so far.

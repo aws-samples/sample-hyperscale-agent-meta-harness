@@ -7,8 +7,8 @@
 
 use ham_core::chat::{Block, ChatModel, Origin, Role, Source};
 use ham_core::search::{
-    ChatSearch, Effect, Key, MAX_MATCHES, MAX_QUERY_CHARS, Part, Phase, ScrollMark, find_ranges,
-    find_ranges_counted, fold, search_blocks,
+    ChatSearch, Effect, Hit, Key, MAX_MATCHES, MAX_QUERY_CHARS, Part, Phase, ScrollMark,
+    find_ranges, find_ranges_counted, fold,
 };
 use proptest::prelude::*;
 
@@ -205,6 +205,14 @@ proptest! {
 }
 
 // ---- hits over a chat model ---------------------------------------------------------------------------------------------------------
+
+/// The hits of a search for `query`, typed into the bar.
+fn search_blocks(m: &ChatModel, query: &str) -> Vec<Hit> {
+    let mut s = ChatSearch::new();
+    s.open(ScrollMark::default());
+    type_str(&mut s, m, query);
+    s.hits().to_vec()
+}
 
 #[test]
 fn hits_cover_each_blocks_head_and_body_in_order() {

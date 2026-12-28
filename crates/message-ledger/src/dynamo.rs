@@ -1,5 +1,5 @@
 //! DynamoDB behind [`Table`]. Reads are consistent. A transaction is one `TransactWriteItems` call; a failed condition comes back as
-//! [`TableError::ConditionFailed`] with the index of the first operation whose condition failed, a conflicting transaction or throttling as
+//! [`TableError::ConditionFailed`] with the index of the first operation whose condition failed, a conflicting transaction as
 //! [`TableError::Contended`], and a request DynamoDB refuses (an item over 400 KB) as [`TableError::Invalid`].
 //!
 //! IAM: a `Put` needs `dynamodb:PutItem` and an `Update` needs `dynamodb:UpdateItem` on the item; there is no separate permission for the
@@ -187,12 +187,9 @@ impl Table for DynamoTable {
             Err(e) => {
                 if let Some(se) = e.as_service_error() {
                     if se.is_transaction_canceled_exception() {
-                        return Err(canceled(se));
+                        return Err(canceled(se).unwrap_or_else(|| sdk_unavailable(&e)));
                     }
-                    if se.is_provisioned_throughput_exceeded_exception()
-                        || se.is_request_limit_exceeded()
-                        || se.is_transaction_in_progress_exception()
-                    {
+                    if se.is_transaction_in_progress_exception() {
                         return Err(TableError::Contended(aws_error_text::sdk_error_text(&e)));
                     }
                 }
@@ -212,30 +209,25 @@ impl Table for DynamoTable {
     }
 }
 
-/// The reasons of a cancelled transaction: one per operation, in order. A failed condition is the answer the ledger acts on; a
-/// conflict with another transaction or throttling is worth a retry; a validation error is the request's fault.
+/// The reasons of a cancelled transaction: one per operation, in order. A failed condition is the answer the ledger acts on; a conflict with
+/// another transaction is worth a new round; a validation error is the request's fault. Anything else is `None`: a throttle too, because the
+/// client has repeated it by the one policy (issue 1525) and another round would multiply the tries.
 fn canceled(
     e: &aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError,
-) -> TableError {
+) -> Option<TableError> {
     use aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError as E;
     let E::TransactionCanceledException(t) = e else {
-        return unavailable("a transaction was cancelled");
+        return None;
     };
-    let reasons = t.cancellation_reasons();
-    for (index, r) in reasons.iter().enumerate() {
-        match r.code() {
-            Some("ConditionalCheckFailed") => return TableError::ConditionFailed { index },
-            Some("TransactionConflict" | "ThrottlingError" | "ProvisionedThroughputExceeded") => {
-                return TableError::Contended(format!(
-                    "operation {index}: {}",
-                    r.code().unwrap_or_default()
-                ));
-            }
-            Some("ValidationError") => {
-                return TableError::Invalid(r.message().unwrap_or("validation error").to_string());
-            }
-            _ => {}
+    let mut reasons = t.cancellation_reasons().iter().enumerate();
+    reasons.find_map(|(index, r)| match r.code()? {
+        "ConditionalCheckFailed" => Some(TableError::ConditionFailed { index }),
+        code @ "TransactionConflict" => {
+            Some(TableError::Contended(format!("operation {index}: {code}")))
         }
-    }
-    unavailable(format!("a transaction was cancelled: {t}"))
+        "ValidationError" => Some(TableError::Invalid(
+            r.message().unwrap_or("validation error").to_string(),
+        )),
+        _ => None,
+    })
 }

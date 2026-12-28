@@ -35,7 +35,7 @@ use support::fakes::*;
 
 const SLICE_S: u32 = 600;
 
-fn mid(n: u32) -> String {
+pub(crate) fn mid(n: u32) -> String {
     format!("01M5A2R7K3C9XJ4D8E6F{n:06}")
 }
 
@@ -112,14 +112,14 @@ impl Transport for Routes {
 }
 
 /// The worker of one session: the real message module, wired from the invocation run-session sent.
-struct Worker {
-    hook: Arc<MessagesHook>,
+pub(crate) struct Worker {
+    pub(crate) hook: Arc<MessagesHook>,
     env: HookEnv,
-    epoch: String,
+    pub(crate) epoch: String,
     log: Arc<MemoryLog>,
 }
 
-fn raw(watched: Watched<Result<PromptDone, agentd::acp::AcpError>>) -> RawEnd {
+pub(crate) fn raw(watched: Watched<Result<PromptDone, agentd::acp::AcpError>>) -> RawEnd {
     RawEnd {
         watched,
         cancel_sent: false,
@@ -128,11 +128,11 @@ fn raw(watched: Watched<Result<PromptDone, agentd::acp::AcpError>>) -> RawEnd {
     }
 }
 
-fn timed_out() -> Classified {
+pub(crate) fn timed_out() -> Classified {
     classify(&raw(Watched::TimedOut))
 }
 
-fn done_raw() -> RawEnd {
+pub(crate) fn done_raw() -> RawEnd {
     raw(Watched::Done(Ok(PromptDone {
         stop_reason: "end_turn".into(),
         usage: None,
@@ -141,7 +141,7 @@ fn done_raw() -> RawEnd {
 
 impl Worker {
     /// The worker the newest invocation starts, with its engine's session reported.
-    async fn start(mem: &Mem) -> Worker {
+    pub(crate) async fn start(mem: &Mem) -> Worker {
         let routes = Arc::new(Routes(mem.0.msgs.clone()));
         Self::start_over(mem, routes, Settings::for_tests()).await
     }
@@ -177,7 +177,7 @@ impl Worker {
     }
 
     /// The events answer: the notices of the pending messages.
-    async fn hand_out(&self, mem: &Mem) {
+    pub(crate) async fn hand_out(&self, mem: &Mem) {
         let notices = mem.ledger().notices(RUN).await.unwrap();
         self.hook.offer(
             notices
@@ -208,7 +208,7 @@ impl Worker {
     }
 
     /// The prompt with `text` went out as prompt `no`.
-    async fn sent(&self, no: u32, text: &str) {
+    pub(crate) async fn sent(&self, no: u32, text: &str) {
         self.hook.on_event(&Event::PromptSent(PromptSent {
             no,
             session_id: &self.epoch,
@@ -219,7 +219,7 @@ impl Worker {
     }
 
     /// The end sequence: the module is told how the session ended.
-    async fn end(&self, classified: &Classified) {
+    pub(crate) async fn end(&self, classified: &Classified) {
         let end = Shutdown {
             env: &self.env,
             classified,
@@ -228,7 +228,7 @@ impl Worker {
     }
 }
 
-fn seeded(max_run_s: u32) -> Mem {
+pub(crate) fn seeded(max_run_s: u32) -> Mem {
     let mem = Mem::default();
     mem.set_now_ms(T0);
     mem.set_slice_deadline(SLICE_S);
@@ -241,12 +241,12 @@ fn seeded(max_run_s: u32) -> Mem {
     mem
 }
 
-async fn op(mem: &Mem, v: Value) -> Value {
+pub(crate) async fn op(mem: &Mem, v: Value) -> Value {
     let op: Op = serde_json::from_value(v).unwrap();
     handle(&mem.deps(), &op).await.unwrap()
 }
 
-async fn start_session(mem: &Mem, slice: u32) {
+pub(crate) async fn start_session(mem: &Mem, slice: u32) {
     op(
         mem,
         json!({"op": "start-session", "runId": RUN, "taskToken": format!("t{slice}"), "staged": staged(), "slice": slice}),
@@ -255,7 +255,7 @@ async fn start_session(mem: &Mem, slice: u32) {
 }
 
 /// What the session limit leaves: the work of session `n` at a head of its own, its summary and its turn-complete with `handoff`.
-fn handed_over(mem: &Mem, n: u32) -> Value {
+pub(crate) fn handed_over(mem: &Mem, n: u32) -> Value {
     let head = format!("{n:x}").repeat(40);
     mem.set_now_ms(mem.now_ms() + u64::from(SLICE_S) * 1000);
     mem.put_bundle_t(n);
@@ -272,11 +272,11 @@ fn handed_over(mem: &Mem, n: u32) -> Value {
     }, "failure": {}})
 }
 
-fn lost() -> Value {
+pub(crate) fn lost() -> Value {
     json!({"turn": {}, "failure": {"Error": "States.HeartbeatTimeout", "Cause": ""}})
 }
 
-async fn next_slice(mem: &Mem, n: u32, session: Value) -> Value {
+pub(crate) async fn next_slice(mem: &Mem, n: u32, session: Value) -> Value {
     op(
         mem,
         json!({"op": "next-slice", "runId": RUN, "staged": staged(), "session": session,
@@ -285,7 +285,12 @@ async fn next_slice(mem: &Mem, n: u32, session: Value) -> Value {
     .await
 }
 
-async fn send(mem: &Mem, n: u32, text: &str, mode: MessageMode) -> Result<(), LedgerError> {
+pub(crate) async fn send(
+    mem: &Mem,
+    n: u32,
+    text: &str,
+    mode: MessageMode,
+) -> Result<(), LedgerError> {
     let sent = mem
         .ledger()
         .admit(RUN, OWNER, &message(n, text, mode))
@@ -455,7 +460,7 @@ async fn i1507_a_lost_session_with_no_time_left_closes_the_run_with_the_decision
     assert_eq!(admission(&mem).await, Admission::Closed);
 }
 
-async fn plan(mem: &Mem, slice: u32, session: Value) -> Value {
+pub(crate) async fn plan(mem: &Mem, slice: u32, session: Value) -> Value {
     op(
         mem,
         json!({"op": "plan-delivery", "runId": RUN, "staged": staged(), "session": session,
@@ -706,7 +711,7 @@ async fn i1507_the_end_of_a_run_of_one_session_names_a_message_its_summary_does_
 
 impl Worker {
     /// The driver asks what the session's first prompt carries: the whole prompt as it goes out, or `None` for the harness's own alone.
-    async fn first_prompt(&self) -> Option<String> {
+    pub(crate) async fn first_prompt(&self) -> Option<String> {
         let ask = FirstPromptAsk {
             prompt: HAND_OVER_PROMPT,
             time_left: Duration::from_secs(10_000),
@@ -716,7 +721,7 @@ impl Worker {
     }
 
     /// The driver's word that its engine session is over: no prompt goes out after it.
-    fn driver_ended(&self) {
+    pub(crate) fn driver_ended(&self) {
         self.hook.on_event(&Event::SessionEnded(SessionEnded {
             session_id: &self.epoch,
             number: 1,

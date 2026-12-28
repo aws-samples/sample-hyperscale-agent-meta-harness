@@ -34,7 +34,7 @@ fn dispatch() -> Dispatch {
 #[test]
 fn hashes_and_timestamps_have_the_store_formats() {
     assert_eq!(
-        sha256_hex("add percent_change"),
+        sha256_hex(b"add percent_change"),
         "e84d609829b3f702c357e166ff37cd3cba20f9a6bb25714c03c666f1b26660ea"
     );
     assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
@@ -70,7 +70,7 @@ fn the_agent_item_binds_the_nonce_hash_the_tags_and_the_session_policy() {
 
     assert_eq!(agent.key().pk, format!("RUN#{RUN}"));
     let stored = serde_json::to_value(&agent).unwrap();
-    assert_eq!(stored["creds"]["nonceSha256"], sha256_hex(&nonce));
+    assert_eq!(stored["creds"]["nonceSha256"], sha256_hex(nonce.as_bytes()));
     assert_eq!(stored["creds"]["revoked"], false);
     // The nonce itself is never stored.
     assert!(!stored.to_string().contains(&nonce));

@@ -25,6 +25,7 @@ use crate::handler::{
 };
 use crate::ids::{new_ulid, now_rfc3339, rfc3339};
 use crate::input;
+use ham_core::run_index::status_word;
 use harness_protocol::api::internal::PendingControl;
 use harness_protocol::api::v1::{CancelRecorded, InputAccepted, InputAnswer, RunControlResponse};
 use harness_protocol::common::{Engine, parse_utc_unix};
@@ -37,20 +38,13 @@ use harness_protocol::goal::{GoalPhase, GoalStatus};
 use harness_protocol::orchestration::GoalStatusPayload;
 use harness_protocol::store::{AgentItem, AgentStatus, ControlItem, RunItem};
 
-fn word(s: GoalStatus) -> String {
-    serde_json::to_value(s)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
 /// The status a cancel moves `from` to, `Ok(None)` when the run is cleared already, or the refusal.
 fn transition(run_id: &str, from: GoalStatus) -> Result<Option<GoalStatus>, Reply> {
     match from {
         GoalStatus::Complete | GoalStatus::Paused | GoalStatus::Stalled => Err(error(
             409,
             "run-finished",
-            &format!("run {run_id} is {}; it cannot change", word(from)),
+            &format!("run {run_id} is {}; it cannot change", status_word(from)),
         )),
         GoalStatus::Cleared => Ok(None),
         _ => Ok(Some(GoalStatus::Cleared)),
@@ -718,7 +712,7 @@ async fn queue_answer<S: Store, B: Blobs, E: Execution>(
             "run-finished",
             &format!(
                 "run {run_id} is {}; it is not waiting for you, and no session can take an answer. {}",
-                word(run.status),
+                status_word(run.status),
                 ham_core::input::way_on_ended(run_id, run.status)
             ),
         ));

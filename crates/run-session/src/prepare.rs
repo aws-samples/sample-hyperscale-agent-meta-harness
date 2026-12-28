@@ -127,7 +127,7 @@ where
         .get(&key)
         .await?
         .ok_or_else(|| RunSessionError::Invalid(format!("run {run_id} has no {key}")))?;
-    let sha = sha256_bytes(&body);
+    let sha = sha256_hex(&body);
     match store.run_created_request_sha256(run_id).await? {
         Some(want) if want == sha => {}
         Some(_) => {
@@ -144,14 +144,6 @@ where
     let request: StartDirectRunRequest = serde_json::from_slice(&body)
         .map_err(|e| RunSessionError::Invalid(format!("{key}: {e}")))?;
     Ok((request, sha))
-}
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// The model row of `models.json` for the request's model on Cline, as the session needs it.
@@ -423,7 +415,7 @@ where
         )));
     }
     let (request, _sha) = read_request(&deps.store, &deps.blobs, run_id).await?;
-    if sha256_hex(&request.prompt) != run.prompt_sha256 {
+    if sha256_hex(request.prompt.as_bytes()) != run.prompt_sha256 {
         return Err(RunSessionError::Invalid(format!(
             "the stored request's prompt differs from the Run item of {run_id}"
         )));
@@ -545,7 +537,7 @@ where
                     &body,
                 )
                 .await?;
-            Some((list.len(), harness_protocol::direct::sha256_hex(&body)))
+            Some((list.len(), sha256_hex(&body)))
         }
     };
     let stage_of = |target: Value| {

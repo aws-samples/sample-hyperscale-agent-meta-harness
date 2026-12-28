@@ -6,7 +6,7 @@
 
 use ham_core::command::{Command, DirectArgs, WatchAck, WatchSessionArgs, parse};
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 use ham_core::session_watch::{Counts, Kind, Printed, oldest_of, outstanding, transitions};
 use harness_protocol::api::v1::RunSummary;
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload, SCHEMA_VERSION};
@@ -45,12 +45,24 @@ fn direct(args: &[&str]) -> DirectArgs {
 fn i1245_session_on_a_start_and_a_follow_up_becomes_watch_session() {
     let d = direct(&["Write one file", "--s3-only", "--direct", "--session", "s1"]);
     assert_eq!(d.watch_session.as_deref(), Some("s1"));
-    let r = direct_run_request(&d, inputs(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &d,
+        inputs(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     assert_eq!(r.watch_session.as_deref(), Some("s1"));
     let v = serde_json::to_value(&r).unwrap();
     assert_eq!(v["watchSession"], json!("s1"));
     let plain = direct(&["Write one file", "--s3-only", "--direct"]);
-    let r = direct_run_request(&plain, inputs(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &plain,
+        inputs(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     assert!(!serde_json::to_string(&r).unwrap().contains("watchSession"));
     // The argv the terminal app rebuilds carries it.
     let inv = parse(&["Write one file", "--s3-only", "--direct", "--session", "s1"]).unwrap();
@@ -306,12 +318,12 @@ fn i1245_a_complete_run_gives_one_transition_with_its_zip_and_its_pull_request()
     assert!(t.missing.is_empty(), "{:?}", t.missing);
     assert_eq!(t.next, format!("ham pull {RUN}"));
     // The JSON line carries the reference and never a download link.
-    let line = t.json("s1");
+    let line = t.json_at("s1", None, false);
     assert_eq!(line["session"], json!("s1"));
     assert_eq!(line["transition"]["zip"]["sha256"], json!(SHA), "{line}");
     assert_eq!(line["transition"]["transitionId"], json!(id(4)), "{line}");
     assert!(!line.to_string().contains("X-Amz"), "{line}");
-    let plain = t.plain("s1");
+    let plain = t.plain_at("s1", None, false);
     assert!(
         plain.contains(&id(4)) && plain.contains(SHA) && plain.contains("complete"),
         "{plain}"
@@ -466,9 +478,9 @@ fn i1245_acknowledged_ids_are_left_out_and_a_process_prints_each_id_once() {
     let open = outstanding(&s, all);
     assert_eq!(open.len(), 1);
     let mut printed = Printed::default();
-    assert!(printed.first(&open[0]));
+    assert!(printed.offer(&open[0]));
     assert!(
-        !printed.first(&open[0]),
+        !printed.offer(&open[0]),
         "the same run and id is printed once"
     );
     let c = Counts {

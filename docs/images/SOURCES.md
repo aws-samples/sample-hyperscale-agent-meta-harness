@@ -76,7 +76,7 @@ node node_modules/@resvg/resvg-js-cli/bin/resvg-js-cli.mjs --no-system-font --fo
 
 | File | Bytes | sha256 |
 | --- | --- | --- |
-| `architecture.svg` (1100 x 864 viewBox, `<title>` and `<desc>` inside) | 95171 | `546ca8316c0aeb9fd76ba7a838ef9025edf7248dbb5e94baca7c662dbf59b9fe` |
-| `architecture.png` (1600 x 1257) | 306487 | `a824b1a182e28a668a89f11bb91c151d811c9c0641bc772586a808dbc9c654cf` |
+| `architecture.svg` (1100 x 864 viewBox, `<title>` and `<desc>` inside) | 95170 | `857889b367b1025038f764005157d70b67c0d92c6ca46e667dc41bbca79947d5` |
+| `architecture.png` (1600 x 1257) | 306831 | `113e27581c6e4a8a3c0cf4632b891e59fbd7383c5f1bd98838ab9c791b8e78e3` |
 
 The SVG uses only plain shapes, text, `<image>` data URIs and markers, with no external file. The PNG is the fallback for viewers that do not draw the SVG.

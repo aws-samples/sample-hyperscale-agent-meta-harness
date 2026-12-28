@@ -22,6 +22,13 @@ fn i135_the_profile_kind_is_read_from_the_id() {
         profile_kind("anthropic.claude-opus-5-5"),
         "in-Region model id"
     );
+    // Every geo prefix, so the one list of the crate loses none.
+    for p in ["us", "us-gov", "eu", "apac", "jp", "au", "ca"] {
+        assert_eq!(
+            profile_kind(&format!("{p}.anthropic.claude-opus-5-5")),
+            format!("{p}. profile")
+        );
+    }
 }
 
 #[test]

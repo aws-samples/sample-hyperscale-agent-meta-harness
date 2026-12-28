@@ -4,12 +4,50 @@
 
 #![allow(clippy::unwrap_used)]
 
+use ham_core::tagexplore::Table;
 use ham_core::tagexplore::{
-    Held, TagIndex, TagStat, View, age_text, batches, find_matches, note_text, remove_plan,
+    Held, TagIndex, TagStat, View, age, batches, find_matches_with, query_note, remove_plan,
 };
+use ham_core::tagexplore::{Shape, Synonyms, TagQuery};
 use harness_protocol::common::parse_utc_unix;
 use proptest::prelude::*;
 use std::time::{Duration, Instant};
+
+fn age_text(now: &str, created: &str) -> String {
+    age(parse_utc_unix(now), parse_utc_unix(created))
+}
+
+fn find_matches(tag: &str, find: &str) -> bool {
+    find_matches_with(tag, &[], find)
+}
+
+/// The overlay's note of a view with these picks, all of them asked for.
+fn note_text(view: &View, picks: &[String]) -> String {
+    let table = Table {
+        view: view.clone(),
+        hidden: 0,
+        shape: Shape::default(),
+    };
+    query_note(&table, &TagQuery::picks_only(picks.to_vec()))
+}
+
+fn view_with(
+    index: &TagIndex,
+    picks: &[String],
+    find: &str,
+    now: &str,
+    synonyms: &Synonyms,
+) -> View {
+    index
+        .table_with(
+            &TagQuery::picks_only(picks.to_vec()),
+            Shape::default(),
+            find,
+            now,
+            synonyms,
+        )
+        .view
+}
 
 const NOW: &str = "2026-10-20T12:00:00Z";
 
@@ -97,7 +135,7 @@ fn counts_over_all_rows_with_no_picks() {
         held("r4", 7 * DAY, &[]),
     ];
     let index = TagIndex::build(&rows);
-    let v = index.view(&[], "", NOW);
+    let v = view_with(&index, &[], "", NOW, &Synonyms::new());
     // runs descending, then the newest run first, then the tag text.
     assert_eq!(
         summary(&v),
@@ -112,7 +150,10 @@ fn counts_over_all_rows_with_no_picks() {
     assert_eq!(v.held, 4);
     assert_eq!(v.tag_count, 4);
     assert_eq!(v.untagged, 1);
-    assert_eq!(index.matching(&[]), ["r1", "r2", "r3", "r4"]);
+    assert_eq!(
+        index.matching_query(&TagQuery::picks_only(Vec::new())),
+        ["r1", "r2", "r3", "r4"]
+    );
 }
 
 #[test]
@@ -132,7 +173,7 @@ fn order_is_runs_then_recency_then_text() {
         held("z1", 10 * MIN, &["tech:p"]),
         held("z2", 20 * MIN, &["tech:o"]),
     ];
-    let v = TagIndex::build(&rows).view(&[], "", NOW);
+    let v = view_with(&TagIndex::build(&rows), &[], "", NOW, &Synonyms::new());
     assert_eq!(
         tag_names(&v),
         [
@@ -150,7 +191,10 @@ fn order_is_runs_then_recency_then_text() {
     // a second build of the same rows in another order gives the same view.
     let mut shuffled = rows.to_vec();
     shuffled.reverse();
-    assert_eq!(TagIndex::build(&shuffled).view(&[], "", NOW), v);
+    assert_eq!(
+        view_with(&TagIndex::build(&shuffled), &[], "", NOW, &Synonyms::new()),
+        v
+    );
 }
 
 #[test]
@@ -164,7 +208,7 @@ fn picks_are_and_and_counts_are_faceted() {
     ];
     let index = TagIndex::build(&rows);
 
-    let none = index.view(&[], "", NOW);
+    let none = view_with(&index, &[], "", NOW, &Synonyms::new());
     assert_eq!(
         summary(&none),
         [
@@ -176,29 +220,49 @@ fn picks_are_and_and_counts_are_faceted() {
     );
 
     let p = picks(&["x"]);
-    let v = index.view(&p, "", NOW);
+    let v = view_with(&index, &p, "", NOW, &Synonyms::new());
     // x is picked, so it leads; y and z count only inside the runs that hold x; w is in none of them and is hidden.
     assert_eq!(
         summary(&v),
         [stat("x", 3, "5m"), stat("y", 2, "5m"), stat("z", 2, "2h"),]
     );
     assert_eq!((v.matched, v.held, v.tag_count, v.untagged), (3, 5, 3, 0));
-    assert_eq!(v.matched, index.matching(&p).len());
-    assert_eq!(index.matching(&p), ["a", "b", "d"]);
+    assert_eq!(
+        v.matched,
+        index
+            .matching_query(&TagQuery::picks_only(p.to_vec()))
+            .len()
+    );
+    assert_eq!(
+        index.matching_query(&TagQuery::picks_only(p.to_vec())),
+        ["a", "b", "d"]
+    );
 
     let p = picks(&["x", "y"]);
-    let v = index.view(&p, "", NOW);
+    let v = view_with(&index, &p, "", NOW, &Synonyms::new());
     assert_eq!(
         summary(&v),
         [stat("x", 2, "5m"), stat("y", 2, "5m"), stat("z", 1, "4h"),]
     );
-    assert_eq!(index.matching(&p), ["a", "d"]);
+    assert_eq!(
+        index.matching_query(&TagQuery::picks_only(p.to_vec())),
+        ["a", "d"]
+    );
     assert_eq!(v.matched, 2);
 
     // the order of the picks does not matter, and a pick named twice is one pick.
-    assert_eq!(index.view(&picks(&["y", "x"]), "", NOW), v);
-    assert_eq!(index.view(&picks(&["x", "y", "x"]), "", NOW), v);
-    assert_eq!(index.matching(&picks(&["y", "x", "y"])), ["a", "d"]);
+    assert_eq!(
+        view_with(&index, &picks(&["y", "x"]), "", NOW, &Synonyms::new()),
+        v
+    );
+    assert_eq!(
+        view_with(&index, &picks(&["x", "y", "x"]), "", NOW, &Synonyms::new()),
+        v
+    );
+    assert_eq!(
+        index.matching_query(&TagQuery::picks_only(picks(&["y", "x", "y"]).to_vec())),
+        ["a", "d"]
+    );
 }
 
 #[test]
@@ -210,7 +274,7 @@ fn a_picked_tag_leads_even_when_others_have_more_runs() {
         held("d", HOUR, &["tech:small", "tech:big"]),
     ];
     let index = TagIndex::build(&rows);
-    let v = index.view(&picks(&["tech:small"]), "", NOW);
+    let v = view_with(&index, &picks(&["tech:small"]), "", NOW, &Synonyms::new());
     assert_eq!(tag_names(&v), ["tech:small", "tech:big"]);
     assert_eq!(v.rows[0].runs, 2);
     assert_eq!(v.rows[1].runs, 2);
@@ -222,17 +286,25 @@ fn a_pick_that_matches_nothing_stays_visible_so_it_can_be_dropped() {
     let index = TagIndex::build(&rows);
     // x and w never meet: no run matches, and the other tags are hidden, but both picks stay.
     let p = picks(&["x", "w"]);
-    let v = index.view(&p, "", NOW);
+    let v = view_with(&index, &p, "", NOW, &Synonyms::new());
     assert_eq!(v.matched, 0);
-    assert!(index.matching(&p).is_empty());
+    assert!(
+        index
+            .matching_query(&TagQuery::picks_only(p.to_vec()))
+            .is_empty()
+    );
     assert_eq!(summary(&v), [stat("w", 0, ""), stat("x", 0, "")]);
     assert_eq!(v.tag_count, 2);
     // a pick that no row holds at all (a tag removed everywhere while it was picked) is shown the same way.
     let p = picks(&["tech:gone"]);
-    let v = index.view(&p, "", NOW);
+    let v = view_with(&index, &p, "", NOW, &Synonyms::new());
     assert_eq!(v.matched, 0);
     assert_eq!(summary(&v), [stat("tech:gone", 0, "")]);
-    assert!(index.matching(&p).is_empty());
+    assert!(
+        index
+            .matching_query(&TagQuery::picks_only(p.to_vec()))
+            .is_empty()
+    );
 }
 
 #[test]
@@ -243,8 +315,8 @@ fn find_does_not_change_the_runs_or_the_counts() {
         held("c", 3 * HOUR, &["tech:python"]),
     ];
     let index = TagIndex::build(&rows);
-    let all = index.view(&[], "", NOW);
-    let found = index.view(&[], "csv", NOW);
+    let all = view_with(&index, &[], "", NOW, &Synonyms::new());
+    let found = view_with(&index, &[], "csv", NOW, &Synonyms::new());
     assert_eq!(summary(&found), [stat("topic:csv-export", 2, "1h")]);
     assert_eq!(found.matched, all.matched);
     assert_eq!(found.held, all.held);
@@ -252,7 +324,7 @@ fn find_does_not_change_the_runs_or_the_counts() {
     // the tag count is the count before the find narrowed the table, so the note does not jump while someone types.
     assert_eq!(found.tag_count, all.tag_count);
     let p = picks(&["tech:python"]);
-    let faceted = index.view(&p, "csv", NOW);
+    let faceted = view_with(&index, &p, "csv", NOW, &Synonyms::new());
     assert_eq!(
         summary(&faceted),
         [
@@ -260,7 +332,10 @@ fn find_does_not_change_the_runs_or_the_counts() {
             stat("topic:csv-export", 1, "1h")
         ]
     );
-    assert_eq!(index.view(&p, "nomatch", NOW).matched, 2);
+    assert_eq!(
+        view_with(&index, &p, "nomatch", NOW, &Synonyms::new()).matched,
+        2
+    );
 }
 
 // ---- find ---------------------------------------------------------------------------------------------------------------------------
@@ -277,8 +352,7 @@ fn find_words_prefix_and_kind() {
     ];
     let index = TagIndex::build(&rows);
     let names = |find: &str| {
-        let mut n: Vec<String> = index
-            .view(&[], find, NOW)
+        let mut n: Vec<String> = view_with(&index, &[], find, NOW, &Synonyms::new())
             .rows
             .into_iter()
             .map(|r| r.tag)
@@ -340,10 +414,10 @@ fn a_picked_tag_the_find_would_hide_stays_at_the_top() {
     ];
     let index = TagIndex::build(&rows);
     let p = picks(&["tech:python"]);
-    let v = index.view(&p, "csv", NOW);
+    let v = view_with(&index, &p, "csv", NOW, &Synonyms::new());
     // python does not hold "csv", yet it is picked, so it stays first; go is hidden by the find and by the pick's facet.
     assert_eq!(tag_names(&v), ["tech:python", "topic:csv-export"]);
-    let v = index.view(&p, "zzz", NOW);
+    let v = view_with(&index, &p, "zzz", NOW, &Synonyms::new());
     assert_eq!(tag_names(&v), ["tech:python"]);
     assert_eq!(v.matched, 2);
 }
@@ -390,7 +464,7 @@ fn last_is_the_age_of_the_newest_run_holding_the_tag() {
         held("mid", HOUR, &["tech:z", "tech:w"]),
     ];
     let index = TagIndex::build(&rows);
-    let v = index.view(&[], "", NOW);
+    let v = view_with(&index, &[], "", NOW, &Synonyms::new());
     assert_eq!(
         summary(&v),
         [
@@ -399,13 +473,13 @@ fn last_is_the_age_of_the_newest_run_holding_the_tag() {
             stat("tech:x", 1, "3d"),
         ]
     );
-    let v = index.view(&picks(&["tech:x"]), "", NOW);
+    let v = view_with(&index, &picks(&["tech:x"]), "", NOW, &Synonyms::new());
     assert_eq!(
         summary(&v),
         [stat("tech:x", 1, "3d"), stat("tech:z", 1, "3d")]
     );
     // a clock that cannot be read leaves a dash in every cell and the order alone.
-    let v = index.view(&[], "", "not a time");
+    let v = view_with(&index, &[], "", "not a time", &Synonyms::new());
     assert_eq!(
         v.rows.iter().map(|r| r.last.as_str()).collect::<Vec<_>>(),
         ["-", "-", "-"]
@@ -418,7 +492,7 @@ fn a_run_whose_time_cannot_be_read_is_the_oldest() {
     let mut odd = held("odd", 0, &["tech:a"]);
     odd.created_at = "sometime".to_string();
     let rows = [odd, held("ok", 9 * DAY, &["tech:b"])];
-    let v = TagIndex::build(&rows).view(&[], "", NOW);
+    let v = view_with(&TagIndex::build(&rows), &[], "", NOW, &Synonyms::new());
     assert_eq!(
         summary(&v),
         [stat("tech:b", 1, "9d"), stat("tech:a", 1, "-")]
@@ -517,7 +591,7 @@ fn note_text_matches_the_runs_summary_style() {
         .collect();
     rows.extend((182..212).map(|i| held(&format!("r{i:04}"), i64::from(i) * MIN, &[])));
     let index = TagIndex::build(&rows);
-    let v = index.view(&[], "", NOW);
+    let v = view_with(&index, &[], "", NOW, &Synonyms::new());
     assert_eq!((v.held, v.untagged, v.tag_count), (212, 30, 41));
     assert_eq!(
         note_text(&v, &[]),
@@ -525,7 +599,7 @@ fn note_text_matches_the_runs_summary_style() {
     );
 
     let p = picks(&["project:billing-export"]);
-    let v = index.view(&p, "", NOW);
+    let v = view_with(&index, &p, "", NOW, &Synonyms::new());
     assert_eq!((v.matched, v.tag_count), (1, 2));
     assert_eq!(
         note_text(&v, &p),
@@ -546,7 +620,7 @@ fn note_text_for_the_design_examples() {
     rows.extend((0..200).map(|i| held(&format!("o{i:03}"), i64::from(i) * MIN, &["tech:go"])));
     let index = TagIndex::build(&rows);
     let p = picks(&["project:billing-export"]);
-    let v = index.view(&p, "", NOW);
+    let v = view_with(&index, &p, "", NOW, &Synonyms::new());
     assert_eq!((v.matched, v.held, v.tag_count), (12, 212, 10));
     assert_eq!(
         note_text(&v, &p),
@@ -554,14 +628,14 @@ fn note_text_for_the_design_examples() {
     );
     // two picks are listed in the order given; one pick and no match.
     let two = picks(&["project:billing-export", "tech:t1"]);
-    let v = index.view(&two, "", NOW);
+    let v = view_with(&index, &two, "", NOW, &Synonyms::new());
     assert_eq!(v.matched, 2);
     assert_eq!(
         note_text(&v, &two),
         "2 of 212 runs match +project:billing-export +tech:t1 \u{b7} 2 tags"
     );
     let none = picks(&["tech:go", "tech:t1"]);
-    let v = index.view(&none, "", NOW);
+    let v = view_with(&index, &none, "", NOW, &Synonyms::new());
     assert_eq!(v.matched, 0);
     assert_eq!(
         note_text(&v, &none),
@@ -582,10 +656,10 @@ fn note_text_for_one_pick_and_no_match() {
     let rows = lots(212, 10);
     let index = TagIndex::build(&rows);
     let p = picks(&["tech:rust"]);
-    let v = index.view(&p, "", NOW);
+    let v = view_with(&index, &p, "", NOW, &Synonyms::new());
     assert_eq!(note_text(&v, &p), "no run matches +tech:rust (212 runs)");
     let p = picks(&["tech:go"]);
-    let v = index.view(&p, "", NOW);
+    let v = view_with(&index, &p, "", NOW, &Synonyms::new());
     assert_eq!(
         note_text(&v, &p),
         "10 of 212 runs match +tech:go \u{b7} 1 tag"
@@ -595,33 +669,33 @@ fn note_text_for_one_pick_and_no_match() {
 #[test]
 fn note_text_singular_empty_and_untrusted() {
     let one = TagIndex::build(&[held("only", MIN, &["tech:go"])]);
-    let v = one.view(&[], "", NOW);
+    let v = view_with(&one, &[], "", NOW, &Synonyms::new());
     assert_eq!(note_text(&v, &[]), "1 run \u{b7} 1 tag");
     let p = picks(&["tech:rust"]);
     assert_eq!(
-        note_text(&one.view(&p, "", NOW), &p),
+        note_text(&view_with(&one, &p, "", NOW, &Synonyms::new()), &p),
         "no run matches +tech:rust (1 run)"
     );
     // one run without tags, no tags anywhere: the empty state of the overlay.
     let bare = TagIndex::build(&[held("only", MIN, &[])]);
     assert_eq!(
-        note_text(&bare.view(&[], "", NOW), &[]),
+        note_text(&view_with(&bare, &[], "", NOW, &Synonyms::new()), &[]),
         "1 run \u{b7} 0 tags \u{b7} 1 has no tags"
     );
     let bare = TagIndex::build(&lots(212, 0));
     assert_eq!(
-        note_text(&bare.view(&[], "", NOW), &[]),
+        note_text(&view_with(&bare, &[], "", NOW, &Synonyms::new()), &[]),
         "212 runs \u{b7} 0 tags \u{b7} 212 have no tags"
     );
     // nothing held at all.
     let empty = TagIndex::build(&[]);
-    let v = empty.view(&[], "", NOW);
+    let v = view_with(&empty, &[], "", NOW, &Synonyms::new());
     assert_eq!((v.held, v.matched, v.tag_count, v.untagged), (0, 0, 0, 0));
     assert!(v.rows.is_empty());
     assert_eq!(note_text(&v, &[]), "0 runs \u{b7} 0 tags");
     // a pick with an escape byte or a line break in it is cleaned before the note shows it.
     let hostile = vec!["tech:\u{1b}[31mred\u{1b}[0m\nx".to_string()];
-    let v = one.view(&hostile, "", NOW);
+    let v = view_with(&one, &hostile, "", NOW, &Synonyms::new());
     let note = note_text(&v, &hostile);
     // it is not a tag the table can show, so it is not a pick: the note is the note without picks.
     assert_eq!(note, "1 run \u{b7} 1 tag");
@@ -637,15 +711,21 @@ fn a_run_listed_twice_counts_once_and_a_tag_twice_on_a_run_counts_once() {
         held("b", 2 * HOUR, &["tech:x"]),
     ];
     let index = TagIndex::build(&rows);
-    let v = index.view(&[], "", NOW);
+    let v = view_with(&index, &[], "", NOW, &Synonyms::new());
     // the first listing of a run is the one that counts.
     assert_eq!(
         summary(&v),
         [stat("tech:x", 2, "1h"), stat("tech:y", 1, "1h"),]
     );
     assert_eq!(v.held, 2);
-    assert_eq!(index.matching(&[]), ["a", "b"]);
-    assert_eq!(index.matching(&picks(&["tech:x"])), ["a", "b"]);
+    assert_eq!(
+        index.matching_query(&TagQuery::picks_only(Vec::new())),
+        ["a", "b"]
+    );
+    assert_eq!(
+        index.matching_query(&TagQuery::picks_only(picks(&["tech:x"]).to_vec())),
+        ["a", "b"]
+    );
 }
 
 #[test]
@@ -694,18 +774,26 @@ fn a_tag_that_is_not_text_a_person_can_read_is_never_counted_or_drawn() {
         },
     ];
     let index = TagIndex::build(&rows);
-    let v = index.view(&[], "", NOW);
+    let v = view_with(&index, &[], "", NOW, &Synonyms::new());
     assert_eq!(summary(&v), [stat("tech:fine", 1, "1h")], "{v:?}");
     // run b held only tags that cannot be shown: it is a run without tags. The drop is counted.
     assert_eq!((v.held, v.untagged, v.tag_count), (2, 1, 1));
     assert_eq!(index.dropped(), 2 * bad.len());
     // none can be picked into a match either, and none is drawn as a pick.
     // none of them can be picked: a pick of that text is ignored, so it neither narrows the runs nor adds a row.
-    let plain = index.view(&[], "", NOW);
+    let plain = view_with(&index, &[], "", NOW, &Synonyms::new());
     for b in &bad {
         let p = vec![b.clone()];
-        assert_eq!(index.matching(&p), ["a", "b"], "{b:?}");
-        assert_eq!(index.view(&p, "", NOW), plain, "{b:?}");
+        assert_eq!(
+            index.matching_query(&TagQuery::picks_only(p.to_vec())),
+            ["a", "b"],
+            "{b:?}"
+        );
+        assert_eq!(
+            view_with(&index, &p, "", NOW, &Synonyms::new()),
+            plain,
+            "{b:?}"
+        );
     }
     // real tags a person has: kinds, digits, long repository slugs and the shapes of the design all stay.
     let real = [
@@ -727,7 +815,7 @@ fn a_tag_that_is_not_text_a_person_can_read_is_never_counted_or_drawn() {
         created_at: ago(MIN),
         tags: real.iter().map(ToString::to_string).collect(),
     }];
-    let v = TagIndex::build(&rows).view(&[], "", NOW);
+    let v = view_with(&TagIndex::build(&rows), &[], "", NOW, &Synonyms::new());
     let mut names: Vec<&str> = tag_names(&v);
     names.sort_unstable();
     let mut want = real.to_vec();
@@ -742,7 +830,7 @@ fn a_pick_that_is_not_readable_text_is_ignored_by_the_table_the_runs_and_the_not
         held("b", MIN, &["tech:go"]),
     ];
     let index = TagIndex::build(&rows);
-    let plain = index.view(&[], "", NOW);
+    let plain = view_with(&index, &[], "", NOW, &Synonyms::new());
     // a pick no row could show must not filter the runs behind the person's back, nor forge the note.
     for bad in [
         "project:billing \u{b7} 999 tags",
@@ -754,16 +842,27 @@ fn a_pick_that_is_not_readable_text_is_ignored_by_the_table_the_runs_and_the_not
         "   ",
     ] {
         let p = vec![bad.to_string()];
-        assert_eq!(index.view(&p, "", NOW), plain, "{bad:?}");
-        assert_eq!(index.matching(&p), ["a", "b"], "{bad:?}");
+        assert_eq!(
+            view_with(&index, &p, "", NOW, &Synonyms::new()),
+            plain,
+            "{bad:?}"
+        );
+        assert_eq!(
+            index.matching_query(&TagQuery::picks_only(p.to_vec())),
+            ["a", "b"],
+            "{bad:?}"
+        );
         assert_eq!(note_text(&plain, &p), note_text(&plain, &[]), "{bad:?}");
     }
     // next to a real pick it changes nothing either, and the note names the real pick once.
     let real = picks(&["project:billing"]);
     let mixed = picks(&["project:billing", "x y", "project:billing"]);
-    let v = index.view(&mixed, "", NOW);
-    assert_eq!(v, index.view(&real, "", NOW));
-    assert_eq!(index.matching(&mixed), ["a"]);
+    let v = view_with(&index, &mixed, "", NOW, &Synonyms::new());
+    assert_eq!(v, view_with(&index, &real, "", NOW, &Synonyms::new()));
+    assert_eq!(
+        index.matching_query(&TagQuery::picks_only(mixed.to_vec())),
+        ["a"]
+    );
     assert_eq!(note_text(&v, &mixed), note_text(&v, &real));
     assert_eq!(
         note_text(&v, &mixed),
@@ -771,7 +870,7 @@ fn a_pick_that_is_not_readable_text_is_ignored_by_the_table_the_runs_and_the_not
     );
     // an absent pick named twice is one row and one name.
     let twice = picks(&["tech:gone", "tech:gone"]);
-    let v = index.view(&twice, "", NOW);
+    let v = view_with(&index, &twice, "", NOW, &Synonyms::new());
     assert_eq!(summary(&v), [stat("tech:gone", 0, "")]);
     assert_eq!(note_text(&v, &twice), "no run matches +tech:gone (2 runs)");
 }
@@ -791,16 +890,20 @@ fn a_huge_find_line_is_cut_and_cheap() {
     let index = TagIndex::build(&rows);
     let many = "a ".repeat(500_000);
     let t = Instant::now();
-    let v = index.view(&[], &many, NOW);
+    let v = view_with(&index, &[], &many, NOW, &Synonyms::new());
     let took = t.elapsed();
-    assert_eq!(v, index.view(&[], "a", NOW));
+    assert_eq!(v, view_with(&index, &[], "a", NOW, &Synonyms::new()));
     assert_eq!(v.rows.len(), 1_000);
     assert!(
         took < Duration::from_millis(500),
         "a 1 MB find line took {took:?}"
     );
     let long = "z".repeat(1_000_000);
-    assert!(index.view(&[], &long, NOW).rows.is_empty());
+    assert!(
+        view_with(&index, &[], &long, NOW, &Synonyms::new())
+            .rows
+            .is_empty()
+    );
     assert!(!find_matches("topic:alpha", &long));
 }
 
@@ -851,16 +954,19 @@ fn ten_thousand_rows_build_and_view_fast() {
     let build = t.elapsed();
 
     let t = Instant::now();
-    let all = index.view(&[], "", NOW);
+    let all = view_with(&index, &[], "", NOW, &Synonyms::new());
     let view_all = t.elapsed();
 
     let p = picks(&["topic:tag-000"]);
     let t = Instant::now();
-    let faceted = index.view(&p, "tag-1 4", NOW);
+    let faceted = view_with(&index, &p, "tag-1 4", NOW, &Synonyms::new());
     let view_faceted = t.elapsed();
 
     let t = Instant::now();
-    let matched = index.matching(&picks(&["topic:tag-000", "tech:tag-001"]));
+    let matched = index.matching_query(&TagQuery::picks_only(picks(&[
+        "topic:tag-000",
+        "tech:tag-001",
+    ])));
     let matching = t.elapsed();
 
     println!(
@@ -1014,10 +1120,10 @@ proptest! {
     fn the_view_equals_a_plain_recount(rows in arb_rows(), p in arb_picks(), find in arb_find()) {
         let index = TagIndex::build(&rows);
         let (want, want_ids) = oracle(&rows, &p, &find);
-        let got = index.view(&p, &find, NOW);
+        let got = view_with(&index, &p, &find, NOW, &Synonyms::new());
         prop_assert_eq!(&got, &want);
-        prop_assert_eq!(index.matching(&p), want_ids);
-        prop_assert_eq!(got.matched, index.matching(&p).len());
+        prop_assert_eq!(index.matching_query(&TagQuery::picks_only(p.to_vec())), want_ids);
+        prop_assert_eq!(got.matched, index.matching_query(&TagQuery::picks_only(p.to_vec())).len());
         if find.trim().is_empty() {
             prop_assert_eq!(got.rows.len(), got.tag_count);
         } else {
@@ -1056,7 +1162,7 @@ proptest! {
         let _ = find_matches(&text, &find);
         let rows = [Held { run_id: "r".into(), created_at: text.clone(), tags: vec![text.clone()] }];
         let index = TagIndex::build(&rows);
-        let v = index.view(std::slice::from_ref(&text), &find, &text);
+        let v = view_with(&index, std::slice::from_ref(&text), &find, &text, &Synonyms::new());
         let _ = note_text(&v, &[text]);
     }
 }

@@ -187,7 +187,10 @@ impl SessionEnded {
 fn reason_words(e: &SessionEnded) -> String {
     match (e.reason.as_str(), e.limit_s) {
         (REASON_TIME_LIMIT, Some(limit)) => {
-            format!("the session time limit ({} s)", thousands(u64::from(limit)))
+            format!(
+                "the session time limit ({} s)",
+                crate::tables::group_digits(u64::from(limit))
+            )
         }
         (REASON_TIME_LIMIT, None) => "the session time limit".to_string(),
         (REASON_ENGINE_STOP, _) => "the engine ended the run".to_string(),
@@ -207,7 +210,7 @@ fn reason_words(e: &SessionEnded) -> String {
 
 /// `27,900 seconds (7 hours 45 minutes)`: the number as the service wrote it, and its hours and minutes.
 fn limit_words(s: u32) -> String {
-    let secs = format!("{} seconds", thousands(u64::from(s)));
+    let secs = format!("{} seconds", crate::tables::group_digits(u64::from(s)));
     let (h, m) = (s / 3600, s % 3600 / 60);
     let unit = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let words = match (h, m) {
@@ -221,19 +224,6 @@ fn limit_words(s: u32) -> String {
         ),
     };
     format!("{secs} ({words})")
-}
-
-/// `27,900`.
-fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// `19:45` for an RFC 3339 UTC time.

@@ -76,6 +76,9 @@ import time
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aws_target  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_APPROVED = REPO / "engine" / "rules" / "deps" / "go-approved-modules.txt"
 MANIFEST_PREFIX = "_manifests/"
@@ -101,10 +104,6 @@ MODULE_PATH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]*(/[A-Za-z0-9._~-]+)+$")
 SEMVER = re.compile(  # nosemgrep: regex_dos -- anchored version pattern whose repeated parts are separated by a literal dot, no ambiguous match
     r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$")
 PSEUDO_TAIL = re.compile(r"(?:^|[-.])[0-9]{14}-[0-9a-f]{12}(?:\+[0-9A-Za-z.-]+)?$")
-TRANSIENT = re.compile(
-    r"Could not connect to the endpoint URL|Connection was closed|Read timeout|Connect timeout|SlowDown|Throttling|RequestLimitExceeded|"
-    r"RequestTimeout|ServiceUnavailable|InternalError|ConditionalRequestConflict|Error when retrieving credentials|"
-    r"credential_process|unsupported protocol scheme", re.IGNORECASE)
 
 
 class ListError(Exception):
@@ -622,16 +621,16 @@ class Aws:
                        AWS_SESSION_TOKEN=self.creds["SessionToken"])
         return env
 
+    # The error text beside `aws_target.PASSING` that this store's calls are repeated for.
+    also = "ConditionalRequestConflict"
+
     def call(self, args: Sequence[str], attempts: int = 5) -> Tuple[int, str, str]:
         self._refresh()
-        rc, out, err = 1, "", ""
-        for i in range(attempts):
-            p = subprocess.run([self.aws_bin, "--output", "json", "--region", self.region, *args], capture_output=True, text=True, env=self._env())  # nosec B603: argument list built here, no shell, program is git, the interpreter or a configured binary  # nosemgrep: dangerous-subprocess-use-audit -- argument list built here from its own options and paths, no shell
-            rc, out, err = p.returncode, p.stdout, p.stderr
-            if rc == 0 or not TRANSIENT.search(err) or i == attempts - 1:
-                break
-            self.sleep(min(30.0, (2 ** i) + 0.5))
-        return rc, out, err
+        return aws_target.tried(lambda: self._once(args), args[0], self.sleep, attempts, self.also)
+
+    def _once(self, args: Sequence[str]) -> Tuple[int, str, str]:
+        p = subprocess.run([self.aws_bin, "--output", "json", "--region", self.region, *args], capture_output=True, text=True, env=self._env())  # nosec B603: argument list built here, no shell, program is git, the interpreter or a configured binary  # nosemgrep: dangerous-subprocess-use-audit -- argument list built here from its own options and paths, no shell
+        return p.returncode, p.stdout, p.stderr
 
     def assume(self, role_arn: str) -> None:
         self.role_arn = role_arn
@@ -1088,7 +1087,6 @@ def cmd_check(args: argparse.Namespace, env: Dict[str, str]) -> int:
 
 def _stage_word(text: str) -> str:
     """A `--stage` word: direct, live, drill or another stage name (scripts/lib/aws_target.py STAGE_NAME)."""
-    import aws_target  # noqa: PLC0415  the script's own folder is on the path when it runs, as for its other helpers
     if not aws_target.is_stage_name(text):
         raise argparse.ArgumentTypeError(f"{text!r} is not a stage name (direct, or a lowercase letter and at most 10 lowercase letters or digits)")
     return text

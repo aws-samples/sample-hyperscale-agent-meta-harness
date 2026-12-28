@@ -6,6 +6,38 @@ The root `VERSION` file supplies the version shown on every terminal screen as `
 
 ## [Unreleased]
 
+## [5.82] - 2026-12-28
+
+### Added
+
+- `ham watch --json` and `ham pull --json` include `observations` when the run has notes. Each observation has `kind` and `text`.
+
+- `ham say <runId> --status` now lists questions without a stored answer. In JSON, those questions have `answer: null`.
+
+- A finished run's card now also names messages that could not be sent or that a session took but never answered for. It does not name messages still waiting when you cancelled the run.
+
+### Changed
+
+- When a message you send with `--next` or `--now` reaches the engine during the goal loop, the count of identical `BLOCKED:` lines starts again. The stop now reads, for example, `Cline reported the same blocker 2 rounds in a row.` Update scripts that match the old wording: `Cline ended 2 rounds in a row with the same last line.`
+
+- For zip runs and pull request runs with `run.delivery_workflow_files` enabled, the delivery note now tells the engine that files go where the request or project wants them before it names the workflow folder.
+
+- The stage now tries most throttled AWS calls up to six times within a few seconds. If it gives up, it names the service and tells you to wait a minute before trying again. Downloads by `ham pull` and `ham clone` now also retry after HTTP 429. For operators, `scripts/teardown.sh` and deploy reads try throttled AWS calls up to five times in all.
+
+### Fixed
+
+- `ham decisions` now lists open decisions on a deployed stage, where the list was always empty before. Update the stage to see the list, and `ham` too to see all of a long one.
+
+- `--skills <dir>` now sends the specified skills even with `--no-rules` or when `run.rules` is off. Previously, the folder was dropped without a word.
+
+- In the terminal app, sending a follow-up clears its text from the message box and restores it if the follow-up does not start. A switch to a model you picked in answer to a question now reads as requested, not as a failure. The pull request description says so too when the last switch was one you asked for.
+
+- After a timeout or server error, the terminal app retries each typed answer on its own every 15 seconds until the service replies, even after you submit a newer answer. Retries continue while the run is on screen and you are signed in.
+
+- Follow-ups now send the full pasted block instead of sometimes sending only a label such as `[Pasted 12 lines]`.
+
+- A draft now keeps the full pasted block when it moves to a retried run. Previously, only the label moved.
+
 ## [5.81] - 2026-12-26
 
 ### Added

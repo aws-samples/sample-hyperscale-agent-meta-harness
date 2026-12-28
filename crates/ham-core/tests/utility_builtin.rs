@@ -4,9 +4,16 @@
 
 use ham_core::config::{Config, set_key};
 use ham_core::models::{self, ModelPrefs};
-use ham_core::utility::{UtilityChoice, UtilityModels};
+use ham_core::utility::{UtilityChoice, UtilityModels, UtilityPurpose};
 use harness_protocol::common::Protocol;
 use serde_json::json;
+
+/// The row's own route and its alternates, in that order.
+fn route_ids(u: &ham_core::utility::UtilityModel) -> Vec<&str> {
+    std::iter::once(u.id.as_str())
+        .chain(u.alternate_routes.iter().map(|a| a.id.as_str()))
+        .collect()
+}
 
 #[test]
 fn built_in_default_is_haiku_us_profile() {
@@ -43,7 +50,10 @@ fn built_in_default_is_haiku_us_profile() {
         "{record}"
     );
     assert!(row.smoked_at.as_deref().is_some_and(|t| t.ends_with('Z')));
-    assert_eq!(catalog.choices(), vec![format!("haiku = {}", row.id)]);
+    assert_eq!(
+        catalog.choices_for(UtilityPurpose::RunName),
+        vec![format!("haiku = {}", row.id)]
+    );
 }
 
 #[test]
@@ -51,7 +61,7 @@ fn utility_ids_are_disjoint_from_the_five_models() {
     let utility = UtilityModels::builtin();
     let coding = models::builtin();
     for u in utility.models() {
-        let mut names: Vec<&str> = u.route_ids();
+        let mut names: Vec<&str> = route_ids(u);
         names.push(&u.alias);
         for n in names {
             assert!(
@@ -112,11 +122,7 @@ fn model_flag_haiku_is_still_unknown_model() {
 fn failover_routes_never_yield_a_utility_id() {
     let coding = models::builtin();
     let utility = UtilityModels::builtin();
-    let utility_ids: Vec<&str> = utility
-        .models()
-        .iter()
-        .flat_map(|u| u.route_ids())
-        .collect();
+    let utility_ids: Vec<&str> = utility.models().iter().flat_map(|u| route_ids(u)).collect();
     assert!(!utility_ids.is_empty());
     for m in coding.models() {
         let mut starts: Vec<&str> = vec![m.id.as_str()];
@@ -136,25 +142,31 @@ fn failover_routes_never_yield_a_utility_id() {
 #[test]
 fn resolve_off_and_unknown_with_the_built_in_file() {
     let catalog = UtilityModels::builtin();
-    assert_eq!(catalog.resolve(Some("off")), Ok(UtilityChoice::Disabled));
-    assert_eq!(catalog.resolve(Some("OFF")), Ok(UtilityChoice::Disabled));
+    assert_eq!(
+        catalog.resolve_for_named(UtilityPurpose::RunName, Some("off"), "HAMH_UTILITY_MODEL"),
+        Ok(UtilityChoice::Disabled)
+    );
+    assert_eq!(
+        catalog.resolve_for_named(UtilityPurpose::RunName, Some("OFF"), "HAMH_UTILITY_MODEL"),
+        Ok(UtilityChoice::Disabled)
+    );
     for unset in [None, Some(""), Some("   ")] {
         assert_eq!(
-            catalog.resolve(unset),
+            catalog.resolve_for_named(UtilityPurpose::RunName, unset, "HAMH_UTILITY_MODEL"),
             Ok(UtilityChoice::Model(catalog.default_model())),
             "{unset:?}"
         );
     }
     for named in ["HAIKU", "haiku", " haiku ", "us.anthropic.claude-haiku-5-5"] {
         assert_eq!(
-            catalog.resolve(Some(named)),
+            catalog.resolve_for_named(UtilityPurpose::RunName, Some(named), "HAMH_UTILITY_MODEL"),
             Ok(UtilityChoice::Model(catalog.default_model())),
             "{named:?}"
         );
     }
     for wrong in ["sonnet", "nope", "global.anthropic.claude-haiku-5-5"] {
         let e = catalog
-            .resolve(Some(wrong))
+            .resolve_for_named(UtilityPurpose::RunName, Some(wrong), "HAMH_UTILITY_MODEL")
             .expect_err("a setting that names no row never falls through");
         let text = e.to_string();
         assert!(text.contains("HAMH_UTILITY_MODEL"), "{text}");

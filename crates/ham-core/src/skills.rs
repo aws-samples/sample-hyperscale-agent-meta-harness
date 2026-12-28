@@ -20,7 +20,7 @@ use crate::config::config_path;
 use crate::pack;
 use harness_protocol::direct::{
     MAX_REQUEST_BYTES, MAX_SKILL_PATH_BYTES, SKILL_ENTRY, Skill, SkillFile, SkillProblem,
-    check_skills, exceeds_request, skill_sha256,
+    check_skills, exceeds_request,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -263,21 +263,4 @@ fn walk(
         }
     }
     Ok(())
-}
-
-/// One line per skill for the start of a run: name, the first 12 digits of its digest, files and bytes.
-pub fn describe(skills: &[Skill]) -> Vec<String> {
-    skills
-        .iter()
-        .map(|s| {
-            let bytes: u64 = s.files.iter().map(|f| f.size).sum();
-            let n = s.files.len();
-            format!(
-                "{} sha256 {} ({n} file{}, {bytes} bytes)",
-                s.name,
-                &skill_sha256(s)[..12],
-                if n == 1 { "" } else { "s" }
-            )
-        })
-        .collect()
 }

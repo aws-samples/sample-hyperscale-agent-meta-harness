@@ -231,12 +231,8 @@ impl Runway {
         tenths_of(self.seconds)
     }
 
-    /// The `ham runs` line, with the end written by `clock` (Unix seconds to a local date and time). The line holds no time now.
-    pub fn line(&self, clock: impl Fn(i64) -> String) -> String {
-        self.line_for(None, clock)
-    }
-
-    /// [`Runway::line`] for the backend `alias` (`runway <alias>: ...`), for a client with several backends.
+    /// The `ham runs` line, with the end written by `clock` (Unix seconds to a local date and time). The line holds no time now. `alias` names the
+    /// backend (`runway <alias>: ...`), for a client with several.
     pub fn line_for(&self, alias: Option<&str>, clock: impl Fn(i64) -> String) -> String {
         let head = alias.map_or_else(|| "runway:".to_string(), |a| format!("runway {a}:"));
         let Some(end) = self.end else {
@@ -330,18 +326,9 @@ pub fn ask(runway: &Runway, below_hours: u32) -> Option<Ask> {
 }
 
 impl Ask {
-    /// The line `ham runs` prints on standard error right after the runway line, for the backend `alias` when the client has several:
-    /// `runway below <N> h: ...` or `runway <alias> below <N> h: ...`. It holds no clock and no time now.
-    pub fn line_for(&self, alias: Option<&str>) -> String {
-        match alias {
-            Some(a) => self.line_for_aliases(&[a]),
-            None => self.line_for_aliases(&[]),
-        }
-    }
-
-    /// [`Ask::line_for`] for one deployment that the client reaches under several aliases (issue 1263): the head names every alias,
-    /// `runway work, spare below <N> h: ...`, and the command names the first, `--backend work`, as one start goes to one backend. No alias
-    /// is the line of a client with one backend.
+    /// The line `ham runs` prints on standard error right after the runway line: `runway below <N> h: ...`. It holds no clock and no time now. For a
+    /// client with several backends the head names every alias of the deployment (issue 1263), `runway work, spare below <N> h: ...`, and the command
+    /// names the first, `--backend work`, as one start goes to one backend. No alias is the line of a client with one backend.
     pub fn line_for_aliases(&self, aliases: &[&str]) -> String {
         let (head, backend) = match aliases.first() {
             Some(first) => (

@@ -14,7 +14,7 @@
 //! before the engine can print it.
 
 use crate::BoxFuture;
-use crate::http::{HttpError, SignedHttp, SignedRequest};
+use crate::http::{HttpError, SignedHttp, SignedRequest, gateway_said};
 use crate::secrets::SecretSet;
 use crate::time::{Clock, parse_rfc3339};
 use harness_protocol::api::internal::{CredsRequest, CredsResponse, ProcessCredentials};
@@ -253,15 +253,18 @@ impl Refresher for HttpRefresher {
             let body = serde_json::to_vec(&req).map_err(|e| RefreshFailure::from(e.to_string()))?;
             let resp = self
                 .http
-                .send(SignedRequest {
-                    method: "POST",
-                    url: &url,
-                    service: "execute-api",
-                    region: &ctx.region,
-                    creds: current,
-                    content_type: Some("application/json"),
-                    body,
-                })
+                .send_repeated(
+                    SignedRequest {
+                        method: "POST",
+                        url: &url,
+                        service: "execute-api",
+                        region: &ctx.region,
+                        creds: current,
+                        content_type: Some("application/json"),
+                        body,
+                    },
+                    &[],
+                )
                 .await
                 .map_err(|e| RefreshFailure {
                     temporary: matches!(e, HttpError::Transport(_)),
@@ -269,8 +272,8 @@ impl Refresher for HttpRefresher {
                 })?;
             if resp.status != 200 {
                 return Err(RefreshFailure {
-                    sentence: format!("creds refresh returned {}", resp.status),
-                    temporary: resp.status >= 500 || resp.status == 429,
+                    sentence: gateway_said("creds refresh", resp.status),
+                    temporary: harness_core::throttle::later_status(resp.status),
                 });
             }
             serde_json::from_slice::<CredsResponse>(&resp.body).map_err(|e| {

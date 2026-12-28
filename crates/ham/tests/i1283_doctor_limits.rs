@@ -116,7 +116,7 @@ fn limits(throttled: bool) -> String {
          "state": "read", "value": 5000, "inUse": {"state": "read", "count": 3,
          "source": "CloudWatch AWS/Bedrock-AgentCore ActiveSessionCount (Service AgentCore.Runtime), highest minute of the last 5 min"}},
         {"kind": "session-starts", "service": "bedrock-agentcore", "code": "L-8EE2AEA2", "account": ACCOUNT,
-         "region": "us-west-2", "state": "unread", "reason": "the read was throttled (TooManyRequestsException)"}
+         "region": "us-west-2", "state": "unread", "reason": "Service Quotas asked to slow down (too many requests at once); wait a minute, then try again"}
     ], "throttled": runs})
     .to_string()
 }
@@ -173,7 +173,7 @@ async fn i1283_doctor_names_each_limit_its_use_and_its_source_and_exits_0() {
         "L-3E5722B2",
         "ActiveSessionCount",
         "L-8EE2AEA2",
-        "TooManyRequestsException",
+        "Service Quotas asked to slow down",
     ] {
         assert!(
             sessions[0].contains(word),

@@ -9,7 +9,7 @@
 use ham_core::command::{Command, DirectArgs, SUBCOMMANDS, parse};
 use ham_core::config::Config;
 use ham_core::help::{command_text, top_text};
-use ham_core::models::{SharingRefusal, builtin, render_models};
+use ham_core::models::{SharingRefusal, builtin, render_models_with};
 use ham_core::request::{DirectInputs, resolve_run_settings};
 use ham_core::settings::{DefaultValue, Key, ROWS};
 use ham_core::sharing::{
@@ -182,7 +182,12 @@ fn i1495_the_setting_is_called_aws_data_review_and_its_help_carries_the_meaning(
 
 #[test]
 fn i1495_ham_models_marks_the_model_and_says_what_the_review_means() {
-    let text = render_models(&builtin().list(), None);
+    let text = render_models_with(
+        &builtin().list(),
+        None,
+        harness_protocol::common::Engine::DEFAULT,
+        &[],
+    );
     let line = text.lines().find(|l| l.contains(ID)).unwrap();
     assert!(line.contains("needs AWS data review"), "{line}");
     assert!(text.contains("\nAWS data review:\n"), "{text}");
@@ -203,7 +208,15 @@ fn i1495_no_text_a_user_reads_says_that_content_goes_to_the_provider() {
             texts.push((format!("ham {c} --help"), t));
         }
     }
-    texts.push(("ham models".into(), render_models(&builtin().list(), None)));
+    texts.push((
+        "ham models".into(),
+        render_models_with(
+            &builtin().list(),
+            None,
+            harness_protocol::common::Engine::DEFAULT,
+            &[],
+        ),
+    ));
     texts.push(("refusal of ham".into(), refusal().to_string()));
     texts.push(("refusal of the service".into(), refusal().server_message()));
     let s = survey("default");

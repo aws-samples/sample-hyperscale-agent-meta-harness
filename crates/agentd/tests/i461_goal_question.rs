@@ -584,8 +584,8 @@ async fn i461_with_no_window_the_end_and_the_events_are_the_bases() {
     let base: [(&str, &str, &str, &str, &[&str]); 4] = [
         (
             "goal_question_blocked",
-            "The harness ended the run: Cline ended 2 rounds in a row with the same last line. Rule: blocked-twice. Its words: \"BLOCKED: should percent_change return a fraction or a percent?\"",
-            "Cline stopped: the harness ended the run (Cline ended 2 rounds in a row with the same last line)",
+            "The harness ended the run: Cline reported the same blocker 2 rounds in a row. Rule: blocked-twice. Its words: \"BLOCKED: should percent_change return a fraction or a percent?\"",
+            "Cline stopped: the harness ended the run (Cline reported the same blocker 2 rounds in a row)",
             "blocked-twice",
             &["on", "brake"],
         ),

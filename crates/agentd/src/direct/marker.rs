@@ -17,7 +17,7 @@
 //! does not name the newest saved copy, so the run goes on from the saved copy.
 
 use crate::direct::snapshot::TREE_ANSWER_LIMIT;
-use harness_protocol::direct::CopyMarker;
+use harness_protocol::direct::{CopyMarker, is_commit_id};
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -139,10 +139,6 @@ pub fn read(workspace_root: &Path, run: &str, owner: u32) -> Option<CopyMarker> 
         .read_to_end(&mut bytes)
         .ok()?;
     let marker: CopyMarker = serde_json::from_slice(&bytes).ok()?;
-    let commit = marker.head_sha.len() == 40
-        && marker
-            .head_sha
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let commit = is_commit_id(&marker.head_sha);
     (marker.schema_version == SCHEMA_VERSION && marker.session >= 1 && commit).then_some(marker)
 }

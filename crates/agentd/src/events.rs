@@ -4,7 +4,7 @@
 use crate::BoxFuture;
 use crate::acp::{Activity, HeldFor};
 use crate::creds::CredStore;
-use crate::http::{SignedHttp, SignedRequest};
+use crate::http::{SignedHttp, SignedRequest, gateway_said};
 use crate::logging::LogSink;
 use crate::time::{format_rfc3339, new_ulid, now_millis, now_unix, seed_ulid, ulid_millis};
 use harness_protocol::api::internal::{
@@ -119,7 +119,7 @@ impl HttpEventSink {
             return Err(BEHIND_SHARD_POST_ERROR.to_string());
         }
         if resp.status != 200 {
-            return Err(format!("{path} returned {}", resp.status));
+            return Err(gateway_said(path, resp.status));
         }
         Ok(resp.body)
     }

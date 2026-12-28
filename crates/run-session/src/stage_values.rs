@@ -31,6 +31,7 @@
 //! reads the parameters. While a look at the lock finds a deploy at work, `crate::stage_reads::StageReads` also reads the runtime ARNs and the
 //! capacity provider id from their parameters, so a session is ended against the provider that started it.
 
+use control_api::stage_values::text_or_null;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -52,15 +53,6 @@ pub struct StageDeployed {
     pub capacity_provider: Option<String>,
     /// The protocol of the image of the version each runtime's `live` serves, by the name of its protocol parameter.
     pub protocols: BTreeMap<String, String>,
-}
-
-/// A member that is a string or null: `Some(Some(_))` or `Some(None)`; `None` for a member that is absent or of another type.
-fn text_or_null(v: &Value, name: &str) -> Option<Option<String>> {
-    match v.get(name)? {
-        Value::Null => Some(None),
-        Value::String(s) => Some(Some(s.clone())),
-        _ => None,
-    }
 }
 
 impl StageDeployed {

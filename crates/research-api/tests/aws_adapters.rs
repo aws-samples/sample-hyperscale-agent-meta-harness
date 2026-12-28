@@ -597,3 +597,130 @@ async fn keys_a_busy_table_left_unprocessed_are_asked_again_and_every_answer_is_
         "only the unprocessed key is asked again"
     );
 }
+
+/// Issue 1525: a count is not safe twice. A throttled one did nothing and is sent again; one that met a fault may have counted, so it is
+/// sent once, also by a client that repeats faults.
+#[tokio::test]
+async fn i1525_a_count_is_sent_again_after_a_throttle_and_never_after_a_fault() {
+    let slow =
+        r#"{"__type": "com.amazonaws.dynamodb.v20120810#ThrottlingException", "message": "slow"}"#;
+    let fault =
+        r#"{"__type": "com.amazonaws.dynamodb.v20120810#InternalServerError", "message": "boom"}"#;
+    let done = r#"{"Attributes": {"itemSeq": {"N": "1"}}}"#;
+    for (first, status, sent, ends_well) in [(slow, 400, 2, true), (fault, 500, 1, false)] {
+        let client = replay(vec![(status, first), (200, done)]);
+        let mut table = ddb(&client);
+        let retry = aws_sdk_dynamodb::config::retry::RetryConfig::standard();
+        let conf = table.client.config().to_builder().retry_config(retry);
+        table.client = aws_sdk_dynamodb::Client::from_conf(conf.build());
+        let got = table.next_id(RUN, research_api::ports::IdKind::Item).await;
+        assert_eq!(got.is_ok(), ends_well, "{got:?}");
+        assert_eq!(client.actual_requests().count(), sent, "{first}");
+    }
+}
+
+/// Issue 1525: a throttle of the bucket that lasts names the service and what to do, for a read and for a write.
+#[tokio::test]
+async fn i1525_a_bucket_that_stays_throttled_says_s3_asked_to_slow_down() {
+    let slow = r#"<Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message></Error>"#;
+    let read = s3(&replay(vec![(503, slow); 3])).get("runs/r/x").await;
+    let write = s3(&replay(vec![(503, slow); 3]))
+        .put_new("runs/r/x", b"{}".to_vec(), "application/json")
+        .await;
+    for said in [format!("{read:?}"), format!("{write:?}")] {
+        assert!(
+            said.contains(
+                "S3 asked to slow down (too many requests at once); wait a minute, then try again"
+            ),
+            "{said}"
+        );
+    }
+}
+
+/// Issue 1525: a 429 whose code the SDK does not know is a throttle too: each client of the functions repeats it, a count included, and one that
+/// lasts names the service.
+#[tokio::test]
+async fn i1525_a_429_that_names_no_code_is_a_throttle_for_every_client() {
+    const NO_CODE: &str = r#"{"message":"Rate exceeded"}"#;
+    let shared = |r: &StaticReplayClient| {
+        aws_config::SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .region(aws_config::Region::new("us-east-1"))
+            .credentials_provider(
+                aws_credential_types::provider::SharedCredentialsProvider::new(
+                    aws_sdk_s3::config::Credentials::for_tests(),
+                ),
+            )
+            .retry_config(
+                aws_config::retry::RetryConfig::standard()
+                    .with_initial_backoff(std::time::Duration::from_millis(1)),
+            )
+            .http_client(r.clone())
+            .build()
+    };
+    let table = |r: &StaticReplayClient| DynamoTable {
+        client: research_api::client!(aws_sdk_dynamodb, &shared(r)),
+        table: "t".into(),
+    };
+    let blobs = |r: &StaticReplayClient| S3Blobs {
+        client: research_api::client!(aws_sdk_s3, &shared(r)),
+        bucket: "b".into(),
+    };
+    let mut wrong = Vec::new();
+
+    let r = replay(vec![(429, NO_CODE), (200, "{}")]);
+    let got = table(&r).job_get(RUN, "j").await;
+    if got.is_err() || r.actual_requests().count() != 2 {
+        wrong.push(format!("a read of the table: {got:?}"));
+    }
+    let r = replay(vec![
+        (429, NO_CODE),
+        (200, r#"{"Attributes": {"itemSeq": {"N": "1"}}}"#),
+    ]);
+    let got = table(&r)
+        .next_id(RUN, research_api::ports::IdKind::Item)
+        .await;
+    if got.is_err() || r.actual_requests().count() != 2 {
+        wrong.push(format!("a count: {got:?}"));
+    }
+    let r = replay(vec![(429, NO_CODE), (200, "x")]);
+    let got = blobs(&r).get("runs/r/x").await;
+    if got.is_err() || r.actual_requests().count() != 2 {
+        wrong.push(format!("a read of the bucket: {got:?}"));
+    }
+    let said = format!(
+        "{:?}",
+        blobs(&replay(vec![(429, NO_CODE); 3]))
+            .get("runs/r/x")
+            .await
+    );
+    if !said.contains("S3 asked to slow down") {
+        wrong.push(format!("the words: {said}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Issue 1525: a job start that stays throttled names Lambda; one that met a fault does not.
+#[tokio::test]
+async fn i1525_a_throttled_job_start_names_lambda() {
+    let slow = r#"{"Reason":"ConcurrentInvocationLimitExceeded","message":"Rate Exceeded."}"#;
+    for (status, body, told) in [(429, slow, true), (400, "{}", false)] {
+        let conf = aws_sdk_lambda::Config::builder()
+            .behavior_version_latest()
+            .region(aws_sdk_lambda::config::Region::new("us-east-1"))
+            .credentials_provider(aws_sdk_lambda::config::Credentials::for_tests())
+            .http_client(replay(vec![(status, body)]))
+            .build();
+        let inv = LambdaInvoker {
+            client: aws_sdk_lambda::Client::from_conf(conf),
+            function: "f".into(),
+        };
+        let event = JobEvent {
+            run: RUN.into(),
+            agent: "direct".into(),
+            job_id: "j".into(),
+        };
+        let said = format!("{:?}", inv.start_job(&event).await);
+        assert_eq!(said.contains("Lambda asked to slow down"), told, "{said}");
+    }
+}

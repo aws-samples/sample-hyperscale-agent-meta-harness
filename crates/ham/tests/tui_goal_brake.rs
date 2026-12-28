@@ -125,7 +125,7 @@ fn on_screen(events: Vec<Envelope>) -> App {
     app
 }
 
-const BLOCKED: &str = "The harness ended the run: Cline ended 2 rounds in a row with the same last line. Its words: \"BLOCKED: the API key is missing\"";
+const BLOCKED: &str = "The harness ended the run: Cline reported the same blocker 2 rounds in a row. Its words: \"BLOCKED: the API key is missing\"";
 
 fn braked() -> Vec<Envelope> {
     vec![
@@ -141,7 +141,7 @@ fn braked() -> Vec<Envelope> {
             EventType::RunCompleted,
             None,
             json!({"outcome": "stopped_other",
-                   "label": "Cline stopped: the harness ended the run (Cline ended 2 rounds in a row with the same last line)",
+                   "label": "Cline stopped: the harness ended the run (Cline reported the same blocker 2 rounds in a row)",
                    "detail": BLOCKED}),
         ),
     ]
@@ -156,7 +156,7 @@ fn a_brake_shows_a_card_with_the_rule_the_rounds_the_engines_line_and_the_follow
         "no card title:\n{text}"
     );
     assert!(
-        text.contains("Cline ended 2 rounds in a row with the same last line."),
+        text.contains("Cline reported the same blocker 2 rounds in a row."),
         "{text}"
     );
     assert!(

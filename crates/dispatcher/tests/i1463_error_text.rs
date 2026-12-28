@@ -163,7 +163,7 @@ async fn i1463_a_reply_without_an_error_code_keeps_its_http_status() {
     let modeled = invoke_error(429, &[], &body("ThrottlingException", "Rate exceeded")).await;
     assert_eq!(
         modeled.to_string(),
-        "InvokeAgentRuntime: service error: ThrottlingException: Rate exceeded"
+        "InvokeAgentRuntime: service error: ThrottlingException: Rate exceeded; Bedrock AgentCore asked to slow down (too many requests at once); wait a minute, then try again"
     );
 }
 
@@ -173,7 +173,7 @@ async fn i1463fix_a_reply_without_an_error_code_reads_its_status_in_the_plain_fo
     let e = invoke_error(429, &[("x-amzn-requestid", REQUEST_ID)], "").await;
     assert_eq!(
         e.to_string(),
-        "InvokeAgentRuntime: service error (HTTP 429): unhandled error"
+        "InvokeAgentRuntime: service error (HTTP 429): unhandled error; Bedrock AgentCore asked to slow down (too many requests at once); wait a minute, then try again"
     );
     let e = invoke_error(503, &[], "").await;
     assert_eq!(
@@ -189,7 +189,7 @@ async fn i1463fix_an_unmodeled_code_keeps_the_http_status() {
     let text = e.to_string();
     assert_eq!(
         text,
-        "InvokeAgentRuntime: service error (HTTP 429): unhandled error (SlowDown): please slow down"
+        "InvokeAgentRuntime: service error (HTTP 429): unhandled error (SlowDown): please slow down; Bedrock AgentCore asked to slow down (too many requests at once); wait a minute, then try again"
     );
     assert_eq!(debug_markers(&text), Vec::<&str>::new(), "{text}");
     // A modeled code still says no status.

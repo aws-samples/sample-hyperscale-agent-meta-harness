@@ -268,7 +268,7 @@ pub fn sharing_check_of(
         );
     }
     if !(200..300).contains(&response.status) {
-        return unknown(format!("HTTP {}", response.status));
+        return unknown(ham_core::sharing::summary(response.status, b""));
     }
     let mode = serde_json::from_slice::<serde_json::Value>(&response.body)
         .ok()
@@ -346,7 +346,7 @@ pub fn default_model_check(
 
 /// The `provider-data-sharing` line for the backend `api` talks to, or `None` for a plane with no credentials of its own.
 pub async fn sharing_check<P: ControlPlane>(api: &Api<P>, setting_on: bool) -> Option<Check> {
-    let answer = api.plane().data_retention(api.target()).await?;
+    let answer = api.data_retention().await?;
     Some(match &answer {
         Ok(a) => sharing_check_of(&a.region, setting_on, Ok(&a.response)),
         Err(e) => sharing_check_of("the stage's Region", setting_on, Err(e)),

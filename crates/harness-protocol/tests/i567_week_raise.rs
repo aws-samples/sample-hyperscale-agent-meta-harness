@@ -10,7 +10,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::{CostLine, RunSummary, StartDirectRunRequest};
 use harness_protocol::direct::DirectEvidence;
 use serde_json::{Value, json};
@@ -55,14 +54,6 @@ fn docs() -> std::collections::BTreeMap<&'static str, Value> {
     harness_protocol::export::all_schemas()
         .into_iter()
         .collect()
-}
-
-#[test]
-fn i567_the_protocol_is_1_92_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-    let d = docs();
-    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.93.0");
-    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.93.0");
 }
 
 #[test]

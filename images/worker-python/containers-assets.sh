@@ -43,7 +43,7 @@ done < <(awk -v a="$arch" '$1 == "member" && $3 == a' "$lock")
 
 while read -r _ ref _ source image_id; do
   base=$(printf '%s' "${ref##*/}" | tr ':' '-')
-  docker pull --platform linux/arm64 "$source" >/dev/null
+  retry_run "pull of $ref" docker pull --platform linux/arm64 "$source" >/dev/null
   got=$(docker image inspect "$source" --format '{{.Id}}')
   [ "$got" = "$image_id" ] || { echo "containers-assets.sh: $source has image id $got, the pin is $image_id" >&2; exit 1; }
   digests=$(docker image inspect "$source" --format '{{json .RepoDigests}}')

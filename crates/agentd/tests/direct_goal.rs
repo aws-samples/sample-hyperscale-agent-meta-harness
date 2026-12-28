@@ -356,12 +356,12 @@ async fn two_identical_blocked_replies_end_the_run_and_the_engines_loop_is_stopp
     );
     let detail = detail(&d);
     assert!(
-        detail.starts_with("The harness ended the run: Cline ended "),
+        detail.starts_with("The harness ended the run: Cline reported the same blocker "),
         "{detail}"
     );
     assert!(
         detail.ends_with(
-            " rounds in a row with the same last line. Rule: blocked-twice. Its words: \"BLOCKED: need the API key\""
+            " rounds in a row. Rule: blocked-twice. Its words: \"BLOCKED: need the API key\""
         ),
         "{detail}"
     );
@@ -396,8 +396,9 @@ async fn two_identical_blocked_replies_end_the_run_and_the_engines_loop_is_stopp
     // the label of the card says the harness ended the run, from the outcome and the detail alone
     assert_eq!(s.label, s.outcome.label_for(s.detail.as_deref()));
     assert!(
-        s.label
-            .starts_with("Cline stopped: the harness ended the run (Cline ended "),
+        s.label.starts_with(
+            "Cline stopped: the harness ended the run (Cline reported the same blocker "
+        ),
         "{}",
         s.label
     );

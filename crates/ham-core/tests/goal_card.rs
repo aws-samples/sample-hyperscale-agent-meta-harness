@@ -48,7 +48,7 @@ fn view_of(events: Vec<Envelope>) -> RunView {
     s.view()
 }
 
-const BLOCKED_TEXT: &str = "The harness ended the run: Cline ended 2 rounds in a row with the same last line. Its words: \"BLOCKED: the API key is missing\"";
+const BLOCKED_TEXT: &str = "The harness ended the run: Cline reported the same blocker 2 rounds in a row. Its words: \"BLOCKED: the API key is missing\"";
 const RULES: [(&str, &str); 7] = [
     ("blocked-twice", BLOCKED_TEXT),
     (
@@ -113,7 +113,7 @@ fn a_blocked_twice_brake_gives_the_rule_the_rounds_and_the_engines_own_line() {
     );
     assert_eq!(
         c.headline,
-        "The harness ended the run: Cline ended 2 rounds in a row with the same last line."
+        "The harness ended the run: Cline reported the same blocker 2 rounds in a row."
     );
     assert_eq!(
         c.blocked_line.as_deref(),
@@ -327,6 +327,16 @@ fn i876_the_counter_never_says_fewer_rounds_than_the_stop_sentence_counts_in_a_r
         lines.contains("The goal loop ran at least 3 rounds"),
         "{lines}"
     );
+    // Issue 1528: the stop on a repeated `BLOCKED:` line, in the words of today and in those of an earlier worker.
+    let old = "The harness ended the run: Cline ended 2 rounds in a row with the same last line.";
+    for text in [BLOCKED_TEXT, old] {
+        let v = view_of(vec![
+            round(2, 1, "completed"),
+            brake(3, "blocked-twice", text),
+        ]);
+        let lines = v.goal_brake.unwrap().lines(RUN, 120).join("\n");
+        assert!(lines.contains("ran at least 2 rounds"), "{lines}");
+    }
     // A counter at or above the sentence's count is left as the round events give it.
     let v = view_of(vec![
         round(2, 6, "completed"),

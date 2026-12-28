@@ -8,7 +8,7 @@ use ham_core::command::{
     Command, DirectArgs, Invocation, RulesCommand, SUBCOMMANDS, TargetArg, parse,
 };
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_idempotency_key, direct_run_request};
+use ham_core::request::{DirectInputs, direct_idempotency_key, direct_run_request_in};
 use harness_protocol::api::v1::{ContinueSettings, RuleFile, RunTarget};
 
 const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
@@ -284,7 +284,8 @@ fn the_request_carries_the_prompt_unchanged_the_model_and_the_inputs() {
         sha256: "b".repeat(64),
         max_nudges: 3,
     };
-    let r = direct_run_request(
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
         &d,
         DirectInputs {
             rules: rules.clone(),
@@ -315,7 +316,8 @@ fn the_idempotency_key_repeats_for_a_retry_and_changes_with_the_rules_or_the_lau
         sha256: format!("{:0>64}", c.len()),
         content: c.into(),
     };
-    let one = direct_run_request(
+    let one = direct_run_request_in(
+        ham_core::models::builtin(),
         &d,
         DirectInputs {
             rules: vec![rule("A\n")],
@@ -330,7 +332,8 @@ fn the_idempotency_key_repeats_for_a_retry_and_changes_with_the_rules_or_the_lau
         &ModelPrefs::default(),
     )
     .unwrap();
-    let edited = direct_run_request(
+    let edited = direct_run_request_in(
+        ham_core::models::builtin(),
         &d,
         DirectInputs {
             rules: vec![rule("AB\n")],

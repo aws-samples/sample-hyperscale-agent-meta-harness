@@ -4,7 +4,7 @@
 //! that run, and a run that ends early, or is cut at its time limit, used to leave no docs tree. So the harness writes the starter first and the
 //! engine loads the DOX rules from its first request. The harness adds no check, no gate and no setting: the engine and the model keep the docs.
 //! The user's way out stays: `DOX off` as the first line of their copy of the starter, a request that says to write
-//! no AGENTS.md, and a run with no skills (`--no-skills`, `--no-rules`) has no starter to write.
+//! no AGENTS.md, and a run with no skills (`--no-skills`, or `--no-rules` without `--skills`) has no starter to write.
 //!
 //! What is written is the user's own file: `references/dox-root.md` of the skill `lifecycle-delivery`, which `ham` sends in the request's `skills`
 //! member, and, when the starter holds the DOX framework, its notice `references/dox-notice.md` as `THIRD-PARTY-NOTICES.md`. The text is never

@@ -23,6 +23,7 @@ use crate::index::{self, IndexLimits};
 use crate::ops::Deps;
 use crate::ports::{Blobs, Res, Store};
 use agentd::direct::classify::clean_message;
+use ham_core::runsearch::text_of_content;
 use ham_core::transcript::{Chunk, Dir, Edge, boundary_hole, chunk_edge, record_hole_before};
 use harness_core::refusal::redact;
 use harness_protocol::api::internal::TurnCompleteRequest;
@@ -229,7 +230,7 @@ impl Gather {
             }
             match (rec.kind.as_str(), rec.dir) {
                 ("agent_message_chunk", Dir::In) => {
-                    if let Some(t) = message_text(&rec.data) {
+                    if let Some(t) = text_of_content(&rec.data) {
                         self.fragment(t);
                     }
                 }
@@ -245,15 +246,6 @@ impl Gather {
             }
         }
         shed
-    }
-}
-
-/// The text of a message fragment: `content.text` of a text block (or of a block that names no type).
-fn message_text(data: &Value) -> Option<&str> {
-    let content = data.get("content")?;
-    match content.get("type").and_then(Value::as_str) {
-        Some("text") | None => content.get("text").and_then(Value::as_str),
-        Some(_) => None,
     }
 }
 

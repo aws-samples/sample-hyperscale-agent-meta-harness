@@ -136,7 +136,7 @@ impl Store {
             sink.reset().await?;
             let again = match self.once(url, limit, sink).await {
                 Ok(200) => return Ok(()),
-                Ok(s) if s == 429 || (500..=599).contains(&s) => {
+                Ok(s) if harness_core::throttle::later_status(s) => {
                     last = GetError::Status(s);
                     true
                 }

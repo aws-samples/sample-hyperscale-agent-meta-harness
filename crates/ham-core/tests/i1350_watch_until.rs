@@ -239,7 +239,7 @@ fn i1350_a_harness_artifact_ready_event_is_a_ready_transition_and_an_agent_copy_
         .unwrap_or_else(|| panic!("TRIGGER: an artifact_ready transition: {all:?}"));
     assert_eq!(t.transition_id, READY);
     assert_eq!(t.next, format!("ham pull {RUN} --snapshot"));
-    let v = t.json("s1");
+    let v = t.json_at("s1", None, false);
     assert_eq!(v["transition"]["kind"], json!("artifact_ready"), "{v}");
     assert_eq!(
         v["transition"]["notice"]["readiness"],
@@ -261,7 +261,7 @@ fn i1350_a_harness_artifact_ready_event_is_a_ready_transition_and_an_agent_copy_
     for w in ["verified", "tested"] {
         assert!(!text.to_lowercase().contains(w), "{text}");
     }
-    let plain = t.plain("s1");
+    let plain = t.plain_at("s1", None, false);
     assert!(
         plain.contains("artifact_ready") && plain.contains("ready:"),
         "{plain}"
@@ -313,7 +313,7 @@ fn i1350_a_payload_that_fails_the_checks_is_no_artifact() {
         got[0].reason.as_deref(),
         Some("session 2 stored head 9d2f1a7c4b8e (last saved copy)")
     );
-    let v = got[0].json("s1");
+    let v = got[0].json_at("s1", None, false);
     assert!(v["transition"]["artifact"].get("sha256").is_none(), "{v}");
 }
 
@@ -354,7 +354,7 @@ fn i1350_no_progress_comes_only_with_a_threshold_and_an_old_enough_event() {
     for w in ["lost", "verified", "tested"] {
         assert!(!n.text.contains(w), "the notice never says {w}: {}", n.text);
     }
-    let v = t.json("s1");
+    let v = t.json_at("s1", None, false);
     assert_eq!(v["transition"]["kind"], json!("no_progress"));
     assert_eq!(
         v["transition"]["progress"],
@@ -371,7 +371,7 @@ fn i1350_no_progress_comes_only_with_a_threshold_and_an_old_enough_event() {
             "no event from the run's session for 66 min; the stage calls the session silent since 09:05 UTC"
         )
     );
-    let v = t.json("s1");
+    let v = t.json_at("s1", None, false);
     assert_eq!(
         v["transition"]["sessionSilentSince"],
         json!("2026-12-16T09:05:00Z"),
@@ -380,7 +380,7 @@ fn i1350_no_progress_comes_only_with_a_threshold_and_an_old_enough_event() {
     assert!(!t.notice(false).text.contains("lost"));
     // A summary without the member gives nothing, whatever the threshold.
     assert!(progress_transition(&summary(), Some(Duration::from_secs(60))).is_none());
-    let plain = t.plain("s1");
+    let plain = t.plain_at("s1", None, false);
     assert!(
         plain.contains("no_progress") && plain.contains("blocker:"),
         "{plain}"

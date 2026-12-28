@@ -68,6 +68,7 @@ use ham_core::router::{
     ConfirmKey, ConfirmStep, RouteContext, RouteOutcome, Wait, complete, is_command_attempt,
     prepare_argv, route, route_with_file,
 };
+use ham_core::run_index::status_word;
 use ham_core::runfilter::{
     IndexEntry, IndexedRead, Refresh, RunRow, RunsFilter, RunsRead, select_after,
 };
@@ -856,8 +857,8 @@ pub struct Reply {
     pub action: InstructAction,
     pub request_id: String,
     pub text: String,
-    /// `try_model`: the route id and its display name.
-    pub model: Option<(String, String)>,
+    /// `try_model`: the route id.
+    pub model: Option<String>,
     /// The question's title and last words, kept so the screen still shows them after the question closes.
     pub title: String,
     pub last_words: Option<String>,
@@ -868,85 +869,12 @@ pub struct Reply {
     pub closed: Option<String>,
 }
 
-/// An answer the server queued: the card says it waits for Cline until the question closes or [`ACK_WAIT`] passes.
-#[derive(Clone, Debug)]
-struct Sent {
-    request_id: String,
-    /// When it was sent last.
-    at: Duration,
-    /// The answer, while it is this app's to send again ([`RESEND_EVERY`]).
-    answer: Option<InputAnswer>,
-    /// The repeat on its way is the only one ([`Repeat::Once`]): once the service has answered it, no other follows.
-    last: bool,
-}
-
-impl Sent {
-    /// `answer`, which is this app's to send again from `at` on.
-    fn new(answer: InputAnswer, at: Duration) -> Self {
-        Self {
-            request_id: answer.request_id.clone(),
-            at,
-            answer: Some(answer),
-            last: false,
-        }
-    }
-}
-
-/// The answer to a question of a run that is not on screen now, kept until the person opens that run again: see `App::sent` and `App::sending`.
+/// The answers of a run that is not on screen now, kept until the person opens that run again.
 #[derive(Clone, Debug, Default)]
 struct Held {
-    sent: Option<Sent>,
-    sending: Option<InputAnswer>,
-    /// The action of a first send that has no reply yet.
-    inflight: Option<InstructAction>,
-    /// Why the service refused it while another run was on screen: the notice of its own run.
-    refused: Option<String>,
-    /// The typed answers whose text can still come back, an earlier question's too (issue 1519).
     rows: Vec<send::AnswerRow>,
-}
-
-impl Held {
-    /// The reply to the first send of a kept answer to `request_id`. Returns the typed text of an answer that was refused.
-    fn answered(
-        &mut self,
-        request_id: &str,
-        result: Result<InputAccepted, String>,
-        at: Duration,
-    ) -> Option<String> {
-        let text = send::reply_to_row(&mut self.rows, &mut self.sent, request_id, None, &result);
-        if self
-            .sending
-            .as_ref()
-            .is_none_or(|s| s.request_id != request_id)
-        {
-            if text.is_some() {
-                self.refused = result.err();
-            }
-            return text;
-        }
-        self.inflight = None;
-        match result {
-            Ok(_) => {
-                self.sent = self.sending.take().map(|a| Sent::new(a, at));
-            }
-            Err(e) => {
-                // An answer whose reply was lost may be stored: it stays this app's to send again.
-                let refused = refused_for_good(status_of(&e));
-                if !refused && self.rows.iter().any(|a| a.is_unsure_of(request_id)) {
-                    self.sent = self.sending.take().map(|a| Sent::new(a, at));
-                    self.refused = Some(unsure_notice(&e));
-                    return text;
-                }
-                // With an earlier answer to the question, the service took none of this one.
-                let earlier = |s: &Sent| s.request_id == request_id;
-                if refused || self.sent.as_ref().is_some_and(earlier) {
-                    self.sending = None;
-                }
-                self.refused = Some(e);
-            }
-        }
-        text
-    }
+    /// What the service said of one while another run was on screen: the notice of its own run.
+    notice: Option<String>,
 }
 
 /// Which of `o` and `d` act on the focused run.
@@ -1213,6 +1141,8 @@ pub struct App {
     /// Why a retry, a follow-up or a resume did not start, keyed by the run it was started from. The run screen keeps it as a card of that
     /// run, wrapped to the width, because the notice row holds one row; a later start from the run that succeeds takes it away.
     pub(crate) start_refusals: HashMap<String, Refusal>,
+    /// Issue 1538: the text a follow-up took from the message box of the run it follows, until the start is answered: a refusal gives it back.
+    pub(crate) follow_ups_out: HashMap<String, String>,
     /// Issue 876: the runs whose resume this app started, each with the run that continues it when the answer named it (empty when it
     /// came from the report of `ham resume`). Until a read of the list shows the later run, the held list still has such a run as paused
     /// or stalled with no later run, so without this `R` would offer it again (the live proof saw the offer for over a minute); once the
@@ -1296,15 +1226,11 @@ pub struct App {
     /// The highlighted line of the model list.
     pub(crate) model_cursor: usize,
     confirm_finish: bool,
-    sent: Option<Sent>,
-    /// The action of the answer on its way (Ctrl-S or the second `f` went out, no reply yet).
-    inflight: Option<InstructAction>,
     /// The question the last poll showed, to see it close or be replaced.
     open_id: Option<String>,
     /// Issue 1375: the answered question on screen that is not closed, and what was last said of where its answer is.
     answer_said: Option<(String, String)>,
-    /// Issue 1375: the answer on its way to the service, kept for [`Sent::answer`], and the repeat that is on its way.
-    sending: Option<InputAnswer>,
+    /// Issue 1375: the repeat that is on its way.
     resending: Option<InputAnswer>,
     /// The answers of the runs the person looked at before, by run id.
     kept_answers: HashMap<String, Held>,
@@ -1460,6 +1386,7 @@ impl App {
             sharing_room: std::cell::Cell::new((0, 0)),
             sharing_first: 0,
             start_refusals: HashMap::new(),
+            follow_ups_out: HashMap::new(),
             resumed_here: HashMap::new(),
             sink: pass_sink,
             armed: None,
@@ -1504,11 +1431,8 @@ impl App {
             reply: None,
             model_cursor: 0,
             confirm_finish: false,
-            sent: None,
-            inflight: None,
             open_id: None,
             answer_said: None,
-            sending: None,
             resending: None,
             kept_answers: HashMap::new(),
             next_look_at: Duration::ZERO,
@@ -1936,10 +1860,7 @@ impl App {
             self.model_cursor = 0;
             self.confirm_finish = false;
             let held = self.kept_answers.remove(run_id).unwrap_or_default();
-            self.sent = held.sent;
-            self.sending = held.sending;
-            self.inflight = held.inflight;
-            self.notice = held.refused;
+            self.notice = held.notice;
             answer_rows = held.rows;
             self.open_id = None;
             self.answer_said = None;
@@ -1973,7 +1894,7 @@ impl App {
             // The newest chunks of the stored conversation and the run's messages.
             effects.extend(self.hist_open(run_id));
             effects.extend(self.send_open(run_id));
-            self.send_answers_back(answer_rows);
+            self.send.answers = answer_rows;
         }
         effects
     }
@@ -3119,8 +3040,9 @@ impl App {
             || !c.options.is_empty()
             || (!repo.is_empty() && repo != prefilled)
             || self.drafts.values().any(|b| !b.text().trim().is_empty())
+            || !self.follow_ups_out.is_empty()
             // Issue 1519: this app alone holds an answer that the service has not confirmed, also while the first request with it is out.
-            || self.has_answer_without_reply()
+            || self.send.answers.iter().any(send::AnswerRow::has_no_reply)
             || self.kept_answers.values().any(|h| h.rows.iter().any(send::AnswerRow::has_no_reply))
             || self
                 .reply
@@ -5602,11 +5524,7 @@ impl App {
             self.say(&why);
             return vec![];
         }
-        let run_id = self.focused_run().unwrap_or_default().to_string();
-        self.inflight = Some(InstructAction::ContinueWithPrompt);
         // The answer is a sent message: a pending row shows it, and the conversation holds it once the service has taken it.
-        let action = InstructAction::ContinueWithPrompt;
-        self.send_answer_started(&q.request_id, action, line, true);
         self.clear_chat();
         let answer = InputAnswer {
             request_id: q.request_id,
@@ -5614,8 +5532,7 @@ impl App {
             text: Some(line.to_string()),
             model: None,
         };
-        self.sending = Some(answer.clone());
-        vec![Effect::Answer { run_id, answer }]
+        self.send_answer(answer, true)
     }
 
     /// The pastes of the focused run's draft, made on first use.
@@ -7249,25 +7166,14 @@ pub(crate) fn refusal(q: &InputRequest, action: InstructAction) -> Option<String
 }
 
 /// What the notice says once the server has queued an answer. Queued is not applied: Cline takes it at its next step.
-fn sent_notice(engine: &str, action: Option<InstructAction>) -> String {
+fn sent_notice(engine: &str, action: InstructAction) -> String {
     let what = match action {
-        Some(InstructAction::ContinueWithPrompt) => "Your message",
-        Some(InstructAction::NewSessionWithPrompt) => "Your request for a fresh session",
-        Some(InstructAction::TryModel) => "Your model choice",
-        Some(InstructAction::Finish) => "Your request to finish",
-        None => "Your answer",
+        InstructAction::ContinueWithPrompt => "Your message",
+        InstructAction::NewSessionWithPrompt => "Your request for a fresh session",
+        InstructAction::TryModel => "Your model choice",
+        InstructAction::Finish => "Your request to finish",
     };
     format!("{what} was sent to the run; waiting for {engine} to take it.")
-}
-
-/// The notice of a typed answer whose reply was the failure `e` (issue 1519).
-fn unsure_notice(e: &str) -> String {
-    format!("{} and is sent again: {e}", send::UNSURE_NOTICE)
-}
-
-/// How the run's events name the question that `answer` answered.
-fn how_of(answer: &InputAnswer) -> String {
-    format!("answered:{}", answer.action.as_str())
 }
 
 /// The notice that keeps the end of a question on the dashboard after its card is gone. `engine` is the display name of the run's
@@ -7304,19 +7210,18 @@ impl App {
 
     /// True (with a notice) while an answer is on its way: the server has it, and the run's events do not show Cline took it yet.
     fn answer_pending(&mut self) -> bool {
-        if self.inflight.is_some() || self.resending.is_some() {
+        let open = self.question().map(|q| q.request_id.clone());
+        let out = |a: &send::AnswerRow| a.is_out() && Some(&a.answer.request_id) == open.as_ref();
+        if self.resending.is_some() || self.send.answers.iter().any(out) {
             self.notice = Some("Your answer is being sent.".into());
             return true;
         }
-        let open = self.question().map(|q| q.request_id.clone());
         // Issue 1519: the service may hold it, and a question takes one answer.
         if open.as_ref().is_some_and(|id| self.answer_is_unsure(id)) {
             self.notice = Some(format!("Your answer is {}.", send::ON_ITS_WAY));
             return true;
         }
-        let waiting = self.sent.as_ref().is_some_and(|s| {
-            Some(&s.request_id) == open.as_ref() && self.clock.saturating_sub(s.at) < ACK_WAIT
-        });
+        let waiting = self.answer_waiting();
         if waiting {
             // The notice names the engine of the run.
             let engine = self.question().map_or_else(
@@ -7338,8 +7243,10 @@ impl App {
     /// True while an answer was queued and Cline has not shown it took it.
     pub(crate) fn answer_waiting(&self) -> bool {
         let open = self.question().map(|q| &q.request_id);
-        self.sent.as_ref().is_some_and(|s| {
-            Some(&s.request_id) == open && self.clock.saturating_sub(s.at) < ACK_WAIT
+        self.send.answers.iter().any(|a| {
+            Some(&a.answer.request_id) == open
+                && a.phase == send::AnswerPhase::Taken
+                && self.clock.saturating_sub(a.sent) < ACK_WAIT
         })
     }
 
@@ -7372,12 +7279,7 @@ impl App {
     }
 
     /// Opens the typing screen for `request_id`; the text of the same question and action is kept.
-    fn begin_reply(
-        &mut self,
-        q: &InputRequest,
-        action: InstructAction,
-        model: Option<(String, String)>,
-    ) {
+    fn begin_reply(&mut self, q: &InputRequest, action: InstructAction, model: Option<String>) {
         let request_id = q.request_id.as_str();
         let keep = self.reply.as_ref().is_some_and(|r| {
             r.request_id == request_id
@@ -7524,7 +7426,7 @@ impl App {
             }
             KeyCode::Enter => {
                 if let Some(m) = q.models.get(self.model_cursor) {
-                    let pick = Some((m.id.clone(), m.name.clone()));
+                    let pick = Some(m.id.clone());
                     self.begin_reply(&q, InstructAction::TryModel, pick);
                 }
             }
@@ -7590,7 +7492,6 @@ impl App {
             return vec![];
         }
         let open = self.question().map(|q| q.request_id.clone());
-        let run_id = self.focused_run().unwrap_or_default().to_string();
         // The refusal of a text names the engine the run is on.
         let engine = self.run_engine().id;
         let Some(r) = self.reply.as_mut() else {
@@ -7618,14 +7519,9 @@ impl App {
             request_id: r.request_id.clone(),
             action: r.action,
             text: (!text.is_empty()).then_some(text),
-            model: r.model.as_ref().map(|(id, _)| id.clone()),
+            model: r.model.clone(),
         };
-        self.inflight = Some(answer.action);
-        self.sending = Some(answer.clone());
-        if let Some(text) = &answer.text {
-            self.send_answer_started(&answer.request_id, answer.action, text, false);
-        }
-        vec![Effect::Answer { run_id, answer }]
+        self.send_answer(answer, false)
     }
 
     /// The first `f`: asks for the second, like `c` before a cancel.
@@ -7645,8 +7541,6 @@ impl App {
         let Some(q) = self.prelude(InstructAction::Finish) else {
             return vec![];
         };
-        let run_id = self.focused_run().unwrap_or_default().to_string();
-        self.inflight = Some(InstructAction::Finish);
         self.notice = None;
         let answer = InputAnswer {
             request_id: q.request_id,
@@ -7654,158 +7548,74 @@ impl App {
             text: None,
             model: None,
         };
-        self.sending = Some(answer.clone());
-        vec![Effect::Answer { run_id, answer }]
+        self.send_answer(answer, false)
     }
 
-    /// The reply to the repeat `answer`: the run's events say what came of an answer that the service has. The text of one it
-    /// refused goes back into the box of its run, with the reason (issue 1519).
-    fn repeat_answered(
-        &mut self,
-        run_id: &str,
-        answer: &InputAnswer,
-        result: Result<InputAccepted, String>,
-    ) -> Vec<Effect> {
-        let request_id = answer.request_id.as_str();
-        let here = self.focused_run() == Some(run_id);
-        let unsure = here && self.answer_is_unsure(request_id);
-        let is_it = |s: &Option<Sent>| s.as_ref().is_some_and(|s| s.request_id == request_id);
-        let slot = if is_it(&self.sent) {
-            Some(&mut self.sent)
-        } else {
-            let kept = self.kept_answers.values_mut().map(|h| &mut h.sent);
-            kept.into_iter().find(|s| is_it(s))
-        };
-        let mut confirmed = None;
-        match (slot, &result) {
-            (Some(slot), Err(e)) if refused_for_good(status_of(e)) => *slot = None,
-            (Some(Some(sent)), Ok(_)) => {
-                if unsure {
-                    sent.at = self.clock;
-                    confirmed = sent.answer.as_ref().map(|a| a.action);
-                }
-                if sent.last {
-                    sent.answer = None;
-                }
-            }
-            _ => {}
-        }
-        if !here {
-            if let Some(held) = self.kept_answers.get_mut(run_id)
-                && let Some(text) = send::reply_to_row(
-                    &mut held.rows,
-                    &mut held.sent,
-                    request_id,
-                    Some(answer),
-                    &result,
-                )
-            {
-                held.refused = result.err();
-                self.restore_text_of(run_id, &text);
-            }
-            return vec![];
-        }
-        let came_back = self.send_answer_done(request_id, Some(answer), &result);
-        if let Err(e) = result {
-            if came_back {
-                if let Some(r) = self.reply.as_mut().filter(|r| r.request_id == request_id) {
-                    r.error = Some(e.clone());
-                }
-                self.notice = Some(e);
-            }
-            return vec![];
-        }
-        if confirmed.is_none() {
-            return vec![];
-        }
-        // The first word of the service about this answer: what follows is what follows a first reply.
-        if self.reply.take_if(|r| r.request_id == request_id).is_some()
-            && self.screen == Screen::Reply
-        {
-            self.screen = Screen::Dashboard;
-        }
-        self.notice = Some(sent_notice(self.run_engine().name, confirmed));
-        self.next_poll_at = self.clock;
-        self.poll_effect()
-    }
-
-    /// The server's answer to [`Effect::Answer`]. A refusal gives the typed text back and shows the server's plain message; after any other failure the
-    /// typed answer stays on its way (issue 1519). Every outcome asks for a poll at once, so the card shows what really happened.
-    /// `run_id` and `request_id` name what was sent: another run, or another question, can be on screen by now.
+    /// The server's reply to [`Effect::Answer`], the first one or that to a repeat (the same answer once more is one answer). A refusal gives the typed
+    /// text back, into the box of its run, and shows the server's plain message; after any other failure the typed answer stays on its way (issue
+    /// 1519). News asks for a poll at once, so the card shows what really happened. `run_id` and `request_id` name what was sent: another run, or
+    /// another question, can be on screen by now.
     fn answered(
         &mut self,
         run_id: &str,
         request_id: &str,
         result: Result<InputAccepted, String>,
     ) -> Vec<Effect> {
-        // Issue 1375: the same answer sent once more is one answer: the run's events say what came of it.
-        if let Some(answer) = self.resending.take_if(|a| a.request_id == request_id) {
-            return self.repeat_answered(run_id, &answer, result);
-        }
-        // The answer of a run that is not on screen any more.
-        if self.focused_run() != Some(run_id) {
-            let at = self.clock;
-            let held = self.kept_answers.get_mut(run_id);
-            if let Some(text) = held.and_then(|h| h.answered(request_id, result, at)) {
-                self.restore_text_of(run_id, &text);
-            }
+        let repeated = self.resending.take_if(|a| a.request_id == request_id);
+        let of_it = |a: &send::AnswerRow| a.answer.request_id == request_id;
+        let newest = self.send.answers.last().is_some_and(of_it);
+        let held = self.kept_answers.get_mut(run_id);
+        let row = send::reply_to_row(
+            held.map_or(&mut self.send.answers, |h| &mut h.rows),
+            (self.clock, self.now),
+            request_id,
+            repeated.as_ref(),
+            &result,
+        );
+        self.rebuild_chat();
+        let Some(row) = row else {
             return vec![];
+        };
+        let notice = match &result {
+            Ok(_) => sent_notice(self.run_engine().name, row.answer.action),
+            Err(e) if row.is_unsure() => format!("{} and is sent again: {e}", send::UNSURE_NOTICE),
+            Err(e) => e.clone(),
+        };
+        if send::is_refusal(&result)
+            && let Some(text) = &row.answer.text
+        {
+            self.answer_comes_back(run_id, request_id, text);
         }
-        self.send_answer_done(request_id, None, &result);
-        // A late reply to an earlier question, while the answer to a newer one is on its way or waits for its session.
-        let sending = self.sending.as_ref().map(|s| &s.request_id);
-        let newest = sending.or(self.sent.as_ref().map(|s| &s.request_id));
-        if newest.is_some_and(|id| id != request_id) {
-            if let Err(e) = result {
-                self.notice = Some(e);
+        if self.focused_run() != Some(run_id) {
+            if let Some(held) = self.kept_answers.get_mut(run_id)
+                && result.is_err()
+            {
+                held.notice = Some(notice);
             }
             return vec![];
         }
         // The typing screen can hold the answer to a newer question by now.
-        let mut typed = self.reply.take_if(|r| r.request_id == request_id);
-        let typing_this = self.reply.is_none();
-        let inflight = self.inflight.take();
-        match result {
-            Ok(a) => {
-                // A reply that came after the run's events told of the answer: the answer is held for its repeats already.
-                let held = self.sent.take().filter(|s| s.request_id == a.request_id);
-                let held = held.and_then(|s| s.answer);
-                let sending = self.sending.take();
-                self.sent = Some(Sent {
-                    answer: sending.filter(|s| s.request_id == a.request_id).or(held),
-                    request_id: a.request_id,
-                    at: self.clock,
-                    last: false,
-                });
-                if let Some(r) = &mut typed {
-                    r.sending = false;
-                    r.error = None;
-                }
-                self.notice = Some(sent_notice(self.run_engine().name, inflight));
-                if self.screen == Screen::Reply && typing_this {
-                    self.screen = Screen::Dashboard;
-                }
+        let mut typed = self.reply.as_mut();
+        if let Some(r) = typed.as_mut().filter(|r| r.request_id == request_id) {
+            // Issue 1519: a typed answer that the service may hold stays sent.
+            r.sending = row.is_unsure() && r.closed.is_none();
+            r.error = result.as_ref().err().cloned();
+        }
+        let this = typed.is_none_or(|r| r.request_id == request_id);
+        if this && result.is_ok() {
+            if self.screen == Screen::Reply {
+                self.screen = Screen::Dashboard;
             }
-            Err(e) => {
-                // An answer whose reply was lost may be stored: it stays this app's to send again.
-                let refused = refused_for_good(status_of(&e));
-                let unsure = !refused && self.answer_is_unsure(request_id);
-                // With an earlier answer to the question, the service took none of this one.
-                let earlier = |s: &Sent| s.request_id == request_id;
-                if unsure && let Some(answer) = self.sending.take() {
-                    self.sent = Some(Sent::new(answer, self.clock));
-                } else if refused || self.sent.as_ref().is_some_and(earlier) {
-                    self.sending = None;
-                }
-                if let Some(r) = &mut typed {
-                    // Issue 1519: a typed answer that the service may hold stays sent.
-                    r.sending = unsure && r.closed.is_none();
-                    r.error = Some(e.clone());
-                }
-                self.notice = Some(if unsure { unsure_notice(&e) } else { e });
+            // The text was on its way until now, so nothing was added to it. Another draft was never sent.
+            if repeated.is_some() {
+                let sent = |r: &mut Reply| row.answer.text.as_deref() == Some(r.text.trim());
+                self.reply.take_if(sent);
             }
         }
-        self.reply = typed.or(self.reply.take());
+        // A late yes to an earlier answer says nothing of the newest one.
+        if newest || result.is_err() {
+            self.notice = Some(notice);
+        }
         self.next_poll_at = self.clock;
         self.poll_effect()
     }
@@ -7867,52 +7677,31 @@ impl App {
         }
     }
 
-    /// Issue 1375: the answer this app sent, again, every [`RESEND_EVERY`] by the rule of `ham say` ([`Repeat`]): the question takes no key while its
+    /// Issue 1375: each answer this app sent, again, every [`RESEND_EVERY`] by the rule of `ham say` ([`Repeat`]): the question takes no key while its
     /// answer waits, and only the same answer again makes the service queue one that never reached its session. The service tells the repeats
     /// apart by the question's id, so they are one answer. On whichever screen the person is, a repeat goes out only from a view of the run
     /// that was just read; a repeat that is due asks for that read first. Issue 1519: a typed answer that the service has not confirmed goes out until
     /// the service replies, also while its question is open or closed.
     fn resend_answer(&mut self) -> Vec<Effect> {
-        if self.inflight.is_some() || self.resending.is_some() {
+        if self.resending.is_some() {
             return vec![];
         }
-        let answered = self.cached.as_ref().and_then(|v| {
-            let h = v.input.answered()?;
-            let repeat = repeat_of(v, &h.request_id);
-            (repeat != Repeat::No).then(|| (h.request_id.clone(), h.how.clone(), repeat))
-        });
-        // Issue 1519: the service has not confirmed the answer: it may never have got it.
-        let unsure = self.sent.as_ref().and_then(|s| {
-            let answer = s.answer.as_ref()?;
-            if !self.send.is_unconfirmed(&s.request_id) {
-                return None;
-            }
-            Some((s.request_id.clone(), how_of(answer), Repeat::Again))
-        });
-        let Some((waits, how, repeat)) = unsure.or(answered) else {
-            return vec![];
-        };
         let clock = self.clock;
-        // The reply to the first send was lost, and the events show that the service has the answer: an earlier one to the question, if there is one.
-        let earlier = self.sent.as_ref().is_some_and(|s| s.request_id == waits);
-        if let Some(answer) = self
-            .sending
-            .take_if(|s| !earlier && s.request_id == waits && how == how_of(s))
-        {
-            self.sent = Some(Sent::new(answer, clock));
-        }
+        let rows = &self.send.answers;
         // The reply to another answer to the question would be taken for the reply to the repeat.
-        if self.sending.as_ref().is_some_and(|s| s.request_id == waits) {
-            return vec![];
-        }
-        let due = |s: &Sent| {
-            s.request_id == waits
-                && s.answer.is_some()
-                && clock.saturating_sub(s.at) >= RESEND_EVERY
+        let beside = |a: &InputAnswer| {
+            let same = |b: &&send::AnswerRow| b.answer.request_id == a.request_id;
+            let mut same = rows.iter().filter(same);
+            same.clone().count() > 1 && same.any(send::AnswerRow::is_out)
         };
-        if !self.sent.as_ref().is_some_and(due) {
+        let due = rows.iter().enumerate().find_map(|(n, a)| {
+            let repeat = a.repeats(self.cached.as_ref());
+            let late = clock.saturating_sub(a.sent) >= RESEND_EVERY;
+            (late && repeat != Repeat::No && !beside(&a.answer)).then_some((n, repeat))
+        });
+        let Some((n, repeat)) = due else {
             return vec![];
-        }
+        };
         if !self.just_read() {
             if clock < self.next_look_at {
                 return vec![];
@@ -7923,37 +7712,23 @@ impl App {
             }
             return look;
         }
-        let run_id = self.focused_run().map(str::to_string);
-        let (Some(run_id), Some(sent)) = (run_id, self.sent.as_mut()) else {
-            return vec![];
-        };
-        let Some(answer) = sent.answer.clone() else {
-            return vec![];
-        };
-        sent.at = clock;
-        sent.last = repeat == Repeat::Once;
+        let row = &mut self.send.answers[n];
+        row.sent = clock;
+        row.repeat = repeat;
+        let answer = row.answer.clone();
         self.resending = Some(answer.clone());
+        let run_id = self.focused_run().unwrap_or_default().to_string();
         vec![Effect::Answer { run_id, answer }]
     }
 
-    /// Keeps the answer of the run on screen for its repeats before another run takes the screen, or the same one is built again.
+    /// Keeps the answers of the run on screen for their repeats before another run takes the screen, or the same one is built again.
     pub(super) fn keep_answer(&mut self) {
         self.leave_reply();
-        let sent = self.sent.take().filter(|s| s.answer.is_some());
-        let sending = self.sending.take();
-        let inflight = self.inflight.take().filter(|_| sending.is_some());
-        let rows = self.take_answers_on_their_way();
+        let rows = self.take_answers();
         if let Some(run) = self.focused_run().map(str::to_string)
-            && (sent.is_some() || sending.is_some() || !rows.is_empty())
+            && !rows.is_empty()
         {
-            let held = Held {
-                sent,
-                sending,
-                inflight,
-                refused: None,
-                rows,
-            };
-            self.kept_answers.insert(run, held);
+            self.kept_answers.insert(run, Held { rows, notice: None });
         }
     }
 
@@ -7995,17 +7770,6 @@ impl App {
 
     /// The question `prev` is no longer the open one: it was answered, expired, replaced or ended.
     fn close_input(&mut self, prev: &str) {
-        // Issue 1375: an answered question is not over: the answer is still this app's to send once more.
-        let answered = self
-            .cached
-            .as_ref()
-            .and_then(|v| v.input.answered())
-            .is_some_and(|h| h.request_id == prev);
-        if !answered {
-            self.sent
-                .take_if(|s| !self.send.is_unconfirmed(&s.request_id));
-        }
-        self.inflight = None;
         self.confirm_finish = false;
         let words = self.closed_words(prev);
         if let Some(words) = &words {
@@ -8343,13 +8107,6 @@ fn value_hint(flag: &str) -> &'static str {
         "--context" => "a positive whole number or max, or <model>=<n|max> for the run's model",
         _ => "whole minutes from 0 to 43200",
     }
-}
-
-fn status_word(s: harness_protocol::goal::GoalStatus) -> String {
-    serde_json::to_value(s)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
 }
 
 /// Unix seconds as UTC civil time: year, month, day, hour, minute, second (days to a date by the civil-from-days algorithm).

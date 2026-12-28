@@ -7,6 +7,7 @@
 
 pub mod dynamo;
 pub mod error;
+mod fate;
 pub mod ledger;
 pub mod mem;
 pub mod table;

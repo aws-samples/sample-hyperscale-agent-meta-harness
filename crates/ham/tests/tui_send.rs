@@ -978,6 +978,74 @@ fn a_follow_up_that_did_not_start_keeps_the_text_and_says_why() {
     assert!(text.contains("your text is kept"), "{text}");
 }
 
+/// Prepares a follow-up from `line` and starts it: the text it took.
+fn start_follow_up(app: &mut App, clock: &mut Clock, line: &str) -> String {
+    send(app, clock, line);
+    enter(app, clock, 400);
+    let found = app.update(Msg::Ext(Done::FollowUpFound {
+        run_id: RUN.into(),
+        result: Ok(None),
+    }));
+    starts(&found).remove(0).1
+}
+
+fn follow_up_answer(app: &mut App, result: Result<String, String>) -> Vec<Effect> {
+    app.update(Msg::Ext(Done::FollowUpStarted {
+        run_id: RUN.into(),
+        result,
+    }))
+}
+
+/// Issue 1538: the box of the ended run kept the text a follow-up took, so the next follow-up sent it again.
+#[test]
+fn i1538_the_box_gives_up_the_text_a_follow_up_took_and_keeps_what_was_typed_since() {
+    const NEW: &str = "01M5A2R7K3C9XJ4D8E6FNEWRUN";
+    let mut app = finished();
+    let mut clock = Clock::new();
+    let sent = start_follow_up(&mut app, &mut clock, "now add the docs");
+    assert!(sent.starts_with("now add the docs"), "{sent}");
+    assert_eq!(app.chat_text().as_deref(), Some(""), "the text was sent");
+    type_text(&mut app, &mut clock, "and a changelog");
+    follow_up_answer(&mut app, Ok(NEW.into()));
+    app.open_run(RUN);
+    assert_eq!(app.chat_text().as_deref(), Some("and a changelog"));
+}
+
+#[test]
+fn i1538_a_refused_follow_up_gives_its_text_back_before_what_was_typed_since() {
+    let mut app = finished();
+    let mut clock = Clock::new();
+    send(&mut app, &mut clock, "now add the docs");
+    // A block pasted into the prepared text comes back as the text it stands for.
+    app.handle_paste(
+        "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve".into(),
+    );
+    enter(&mut app, &mut clock, 400);
+    let found = app.update(Msg::Ext(Done::FollowUpFound {
+        run_id: RUN.into(),
+        result: Ok(None),
+    }));
+    // Issue 1540: the start carried the label "[Pasted 12 lines]" in place of the block.
+    let sent = starts(&found).remove(0).1;
+    assert!(sent.starts_with("now add the docs"), "{sent}");
+    assert!(
+        sent.contains("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve"),
+        "{sent}"
+    );
+    assert_eq!(app.chat_text().as_deref(), Some(""), "the text was sent");
+    // The app alone holds the text now: a request to quit warns first, and a second start waits for the answer.
+    let quit = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(!quit.contains(&Effect::Quit), "{quit:?}");
+    type_text(&mut app, &mut clock, "and a changelog");
+    enter(&mut app, &mut clock, 400);
+    assert_eq!(app.chat_text().as_deref(), Some("and a changelog"));
+    follow_up_answer(&mut app, Err("409 no-delivered-head: no code".into()));
+    let back = app.chat_text().unwrap();
+    assert!(back.starts_with("now add the docs"), "{back}");
+    assert!(back.ends_with("eleven\ntwelve\nand a changelog"), "{back}");
+    assert!(screen(&app, 140, 40).contains("your text is kept"));
+}
+
 // ---- the conversation shows what was said ------------------------------------------------------------------------------
 
 #[test]

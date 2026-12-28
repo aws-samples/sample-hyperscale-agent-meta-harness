@@ -11,7 +11,6 @@
 //!   and the types that carry them take members they do not know.
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::internal::HeartbeatRequest;
 use harness_protocol::api::v1::{RunControlResponse, RunSummary, StartDirectRunRequest};
 use harness_protocol::direct::{DirectInvocationRequest, validate_direct_invocation};
@@ -43,11 +42,7 @@ fn has(doc: &Value, name: &str, member: &str) -> bool {
 /// One version carries the members of every change, each where its reader finds it.
 #[test]
 fn b853_b854_one_protocol_version_carries_the_read_the_cancel_and_the_session_facts() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
     let docs = docs();
-    for file in ["openapi-v1.json", "openapi-internal.json"] {
-        assert_eq!(docs[file]["info"]["version"], "1.93.0", "{file}");
-    }
     for (file, name, member) in [
         // reading a stopped session's storage back
         (

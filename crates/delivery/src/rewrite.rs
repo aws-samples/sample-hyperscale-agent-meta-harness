@@ -133,12 +133,6 @@ impl Budget {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 /// The record of a refusal for secret findings: the run, the range it judged, the wall time of its secret scan and where each finding's
 /// value is. It holds no value, no line and no match.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,33 +208,6 @@ impl NotKept {
             NotKept::Interrupted => "interrupted",
         }
     }
-}
-
-/// The sentence that says why the run's commits were not kept, for a reason word of [`NotKept`]: EVIDENCE.md's `## Flattened history`
-/// ends with it, and run-session's run card says the same words (`crates/run-session/tests/i1340_rewritten_notice.rs` holds them
-/// equal). An unknown word gets the sentence without a reason.
-pub fn reason_sentence(word: &str) -> String {
-    let why = match word {
-        "setting" => "the stage's setting HAMH_SECRET_REPAIR_HISTORY is flatten",
-        "no-record" => {
-            "it had no record of where the scan found the flagged strings in this run's commits"
-        }
-        "merges" => "the run's commits hold a merge commit",
-        "spans" => "it could not find the exact bytes of every flagged string",
-        "time" => "too little time was left to rewrite the commits and scan them again",
-        "message" => {
-            "a commit message or author line holds a flagged string or a trailer line that the harness writes"
-        }
-        "tree-differs" => {
-            "replacing the flagged strings would change the final tree the run tested, or a flagged string is in a path"
-        }
-        "scan" => "the rewritten commits did not pass the delivery checks again",
-        "error" => "an error stopped the rewrite of the commits",
-        "bundle-size" => "the rewritten commits made a bundle over the size limit",
-        "interrupted" => "an earlier attempt to rewrite the commits did not finish",
-        _ => return "The harness did not keep the run's commits.".to_string(),
-    };
-    format!("The harness did not keep the run's commits because {why}.")
 }
 
 /// One finding resolved to the blob its value is in and the value's byte interval there.
@@ -758,7 +725,7 @@ async fn finish_attempt<B: Blobs, S: SecretScanner>(
     let Some(mut attempt) = attempt else {
         return;
     };
-    attempt.finished_at = Some(now_ms());
+    attempt.finished_at = Some(crate::throttle::unix_ms());
     attempt.interrupted |= interrupted;
     if let Err(e) = put_attempt(v, work, r, &attempt).await {
         eprintln!(
@@ -916,7 +883,7 @@ async fn keep<B: Blobs, S: SecretScanner>(
     // The marker goes before the rewrite, whose cost grows with the trees it reads: a process that does not finish leaves it behind.
     let started = KeepAttempt {
         head_sha: r.head_sha.clone(),
-        started_at: now_ms(),
+        started_at: crate::throttle::unix_ms(),
         finished_at: None,
         interrupted: false,
     };

@@ -14,7 +14,7 @@ use delivery::error::DeliveryError;
 use delivery::follow_up::FollowUp;
 use delivery::gateway::{Gateway, GatewayRequest, PushPrRequest};
 use delivery::git::Git;
-use delivery::git_tries::GitTries;
+use delivery::git_tries::GIT_TRIES;
 use delivery::lambda::{Config, gateway_event_by};
 use delivery::throttle::{
     Budget, DEFAULT_THROTTLE_WAIT_S, Step, ThrottleWait, Where, admits, ceiling_ms, is_throttled,
@@ -467,7 +467,7 @@ fn git_of(bin: PathBuf, home: &Path, seen: &GitSeen) -> Git {
     Git::with(
         bin,
         home,
-        GitTries::STANDARD,
+        GIT_TRIES,
         move || {
             let mut now = c.lock().unwrap();
             let at = start + Duration::from_millis(*now);

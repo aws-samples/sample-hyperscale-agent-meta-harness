@@ -14,6 +14,7 @@
 use crate::notice::{NOTICE_MAX_CHARS, cut};
 use crate::redact::redact_tokens;
 use crate::sanitize::display_line;
+use harness_protocol::common::is_lower_hex;
 use harness_protocol::envelope::{Envelope, EventType, Payload};
 use serde_json::Value;
 
@@ -54,10 +55,6 @@ fn clean(text: &str) -> String {
     redact_tokens(&display_line(text)).trim().to_string()
 }
 
-fn is_digest(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// The card an event's payload makes; `None` for a payload that places nothing or whose read-back is not `ok`.
 fn parse(request_id: &str, v: &Value) -> Option<EngineConfigCard> {
     if v.get("readBack")?.as_str()? != "ok" {
@@ -76,7 +73,7 @@ fn parse(request_id: &str, v: &Value) -> Option<EngineConfigCard> {
     let sha256 = v
         .get("sha256")
         .and_then(Value::as_str)
-        .filter(|h| is_digest(h))
+        .filter(|h| is_lower_hex(h, 64))
         .unwrap_or_default()
         .to_string();
     let rows = v

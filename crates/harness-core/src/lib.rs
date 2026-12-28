@@ -9,3 +9,4 @@ pub mod engine_diagnostic;
 pub mod engine_profile;
 pub mod redact;
 pub mod refusal;
+pub mod throttle;

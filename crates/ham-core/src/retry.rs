@@ -56,25 +56,9 @@ pub fn header(run_id: &str) -> String {
 
 /// The confirmation of the second Enter: what starts (a new billable run with the same request, linked to this one), the target as the blocked
 /// run's summary spells it when it is known, and that the text in the box, if any, is kept and not sent. The words must match the call the
-/// second Enter makes (`ham::tui::send`).
-pub fn confirmation(run_id: &str, target: Option<&str>, has_text: bool) -> String {
-    confirmation_with(run_id, target, has_text, None)
-}
-
-/// [`confirmation`] with where the work of the blocked run is: a retry starts from the request alone, so the panel says that this
-/// run's work stays saved (when the run's events show the copy of the end; for an earlier copy, its time) and names the command that
-/// downloads it.
-pub fn confirmation_with(
-    run_id: &str,
-    target: Option<&str>,
-    has_text: bool,
-    saved: Option<&crate::saved_copy::SavedCopy>,
-) -> String {
-    confirmation_for(None, run_id, target, has_text, saved)
-}
-
-/// [`confirmation_with`] for a blocked run on the engine `engine` names (its id): the retry starts the same request again, so the new run
-/// is on the blocked run's engine, and "The new <engine> receives" names it.
+/// second Enter makes (`ham::tui::send`). The retry starts the same request again, so "The new <engine> receives" names the blocked run's engine.
+/// A retry starts from the request alone, so the panel says that this run's work stays saved
+/// and names the command that downloads it.
 pub fn confirmation_for(
     engine: Option<&str>,
     run_id: &str,

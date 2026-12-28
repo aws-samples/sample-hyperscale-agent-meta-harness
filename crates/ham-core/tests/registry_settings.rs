@@ -3,7 +3,9 @@
 //! popup and in `/help`, and the router hands it to the app as a screen word.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::registry::{self, Availability, EffectClass, Effects, Kind, RunArg, find, popup};
+use ham_core::registry::{
+    self, Availability, EffectClass, Effects, Kind, RunArg, find, popup_with,
+};
 use ham_core::router::{RouteContext, RouteOutcome, route};
 
 #[test]
@@ -26,9 +28,16 @@ fn settings_is_a_built_terminal_word_with_no_effect_of_its_own() {
 
 #[test]
 fn the_popup_and_help_list_it_and_the_router_hands_it_to_the_app() {
-    let names: Vec<&str> = popup("sett").iter().map(|e| e.name).collect();
+    let names: Vec<&str> = popup_with("sett", &|_| true)
+        .iter()
+        .map(|e| e.name)
+        .collect();
     assert_eq!(names, vec!["settings"]);
-    assert!(popup("s").iter().any(|e| e.name == "settings"));
+    assert!(
+        popup_with("s", &|_| true)
+            .iter()
+            .any(|e| e.name == "settings")
+    );
     let help = registry::help_text();
     assert!(help.contains("/settings"), "{help}");
     assert!(

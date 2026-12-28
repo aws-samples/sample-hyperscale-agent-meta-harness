@@ -135,7 +135,7 @@ fn i277v_no_list_of_either_engine_holds_both_models_of_an_unmeasured_pair_after_
                         let left_out = step.leaves_out.contains(&r.id);
                         assert_eq!(
                             left_out,
-                            of.unmeasured_with(member),
+                            ham_core::models::switch_unmeasured(&of.id, &member.id),
                             "{engine}: {} then {}: {}",
                             home.id,
                             member.id,
@@ -289,7 +289,7 @@ fn i277v_a_member_that_needs_provider_sharing_is_skipped_unless_the_run_may_use_
 fn i277v_the_failover_lists_hold_no_chain_route_the_lists_stay() {
     let catalog = builtin_catalog();
     let ids: Vec<String> = catalog
-        .failover_routes(Engine::CLINE, OPUS_US)
+        .failover_routes_for(Engine::CLINE, OPUS_US, false)
         .into_iter()
         .map(|r| r.id)
         .collect();

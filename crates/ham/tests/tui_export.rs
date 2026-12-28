@@ -372,7 +372,7 @@ fn route_page(chunks: Vec<Vec<ChunkRecord>>) -> TranscriptPage {
 /// user sent while the run worked, placed by the time the server accepted it (between the stored records 3 and 4).
 fn composed_from_the_store() -> (ChatModel, TranscriptPage) {
     let page = route_page(stored_conversation());
-    let mut stored = StoredChat::new();
+    let mut stored = StoredChat::default();
     stored.absorb(&page, StoredRead::First);
     assert!(uses_stored(&stored));
     let ulid = |secs: u64| {
@@ -677,7 +677,7 @@ fn the_pages_of_a_stored_conversation_export_the_same_when_read_in_two_halves() 
         p.records.retain(|r| r.seq == 1);
         p
     });
-    let mut stored = StoredChat::new();
+    let mut stored = StoredChat::default();
     stored.absorb(&newer, StoredRead::First);
     stored.absorb(&older, StoredRead::Older);
     let progress = ChatModel::from_blocks(

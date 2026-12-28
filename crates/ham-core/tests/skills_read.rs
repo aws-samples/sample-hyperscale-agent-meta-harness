@@ -3,7 +3,7 @@
 //! frontmatter of `SKILL.md`) live here; everything else is `harness_protocol::direct::check_skills`.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::skills::{Why, describe, read_default, read_skills_path, skills_dir};
+use ham_core::skills::{Why, read_default, read_skills_path, skills_dir};
 use harness_protocol::direct::{SkillProblem, check_skills};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -232,21 +232,4 @@ fn a_missing_folder_is_an_error_but_the_default_folder_may_be_absent() {
     let none = |_: &str| None;
     assert_eq!(skills_dir(&none), None);
     assert_eq!(read_default(&none).unwrap(), vec![]);
-}
-
-#[test]
-fn the_summary_lines_name_each_skill_with_its_digest() {
-    let t = tmp();
-    write(t.path(), "alpha/SKILL.md", &entry("alpha", "A."));
-    write(t.path(), "alpha/scripts/run.py", "print(1)\n");
-    let skills = read_skills_path(t.path()).unwrap();
-    let lines = describe(&skills);
-    assert_eq!(lines.len(), 1);
-    let digest = harness_protocol::direct::skill_sha256(&skills[0]);
-    assert!(lines[0].starts_with("alpha "), "{lines:?}");
-    assert!(
-        lines[0].contains(&digest[..12]) && lines[0].contains("2 files"),
-        "{lines:?}"
-    );
-    assert!(!lines[0].contains(&digest), "the line shows 12 hex digits");
 }

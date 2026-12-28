@@ -10,7 +10,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::{CancelRecorded, RunControlResponse, RunSummary};
 use harness_protocol::direct_input::{CANCEL_RECORDED_KIND, SESSION_LOST_KIND};
 use harness_protocol::goal::GoalStatus;
@@ -39,8 +38,6 @@ fn summary_1_62() -> Value {
 
 #[test]
 fn b853_wire_cancel_and_session_members() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-
     // The Run item: absent reads as no cancel and is left out again; present round-trips under the name `cancelRequestedAt`.
     let old: RunItem = serde_json::from_value(run_item_1_62()).unwrap();
     assert_eq!(old.cancel_requested_at, None);

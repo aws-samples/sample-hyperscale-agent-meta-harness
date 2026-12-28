@@ -1,5 +1,5 @@
 //! Module `engine_config`: the user's settings for the engine, from the `engineConfig`
-//! member of the start request. The driver applies them where it writes the engine's configuration (`direct/mod.rs` startup steps 7 and 9:
+//! member of the start request. The driver applies them where it writes the engine's configuration (`direct/session/launch.rs`, startup steps 7 and 9:
 //! the compaction block of the provider file, the `--thinking` argument, the command time limit variable and the union of the tools switched off,
 //! all through `crate::engine::user_settings`, which holds the engine's words). This module is the seam's part: it proves the placement, tells the
 //! card, and fills the summary.

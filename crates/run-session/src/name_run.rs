@@ -24,16 +24,14 @@ use crate::ops::Deps;
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::tag_run::{TagBudget, TagDeps, TagReport, tag_run};
 use crate::tag_synonyms::{SynonymBudget, SynonymDeps, SynonymReport, fill_synonyms, run_tags};
-use crate::utility::{UtilityCall, UtilityClient};
+use crate::utility::{Attempts, UtilityClient, ask};
 use ham_core::runname::{self, Reason};
-use ham_core::utility::{
-    self, UtilityFault, UtilityModel, UtilityPurpose, UtilityReply, request_body,
-};
+use ham_core::utility::{self, UtilityModel, UtilityPurpose, request_body};
 use harness_protocol::store::{GoalItem, RunItem};
 use serde_json::{Map, Value, json};
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use worker_api::handler::Minter;
 
 /// Where the op's JSON line goes: the Lambda's standard output, or a collector in a test.
@@ -147,10 +145,6 @@ pub fn age_seconds(created_at: &str, now_ms: u64) -> Option<u64> {
     Some((now_ms / 1000).saturating_sub(created))
 }
 
-fn millis(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
 /// What happened, for the answer and for the log line.
 #[derive(Debug)]
 struct Report {
@@ -226,60 +220,6 @@ impl Report {
             m.insert("ageS".into(), json!(age));
         }
         Value::Object(m).to_string()
-    }
-}
-
-/// What the attempts left behind, kept outside the future that makes them so the operation's limit can cut it off and the numbers it had
-/// reached are still there.
-#[derive(Debug, Default)]
-struct Attempts {
-    made: u32,
-    last_call_ms: Option<u64>,
-}
-
-/// The pause before the second attempt: between the budget's two bounds, spread by the clock's nanoseconds.
-fn backoff(b: &NameBudget) -> Duration {
-    let span = millis(b.backoff_max.saturating_sub(b.backoff_min));
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::from(d.subsec_nanos()))
-        .unwrap_or(0);
-    b.backoff_min + Duration::from_millis(nanos % (span + 1))
-}
-
-/// Up to the purpose's attempts at the one route: a transient fault (a timeout, a throttle, a 5xx) is worth another, a refusal or an empty
-/// answer is not.
-async fn ask(
-    client: &dyn UtilityClient,
-    model: &UtilityModel,
-    body: &Value,
-    budget: NameBudget,
-    seen: &mut Attempts,
-) -> Result<UtilityReply, UtilityFault> {
-    let max = UtilityPurpose::RunName.attempts();
-    let mut attempt = 1;
-    loop {
-        seen.made = attempt;
-        let started = Instant::now();
-        let call = UtilityCall {
-            route: &model.id,
-            region: &model.region,
-            body,
-            timeout: budget.attempt,
-        };
-        let result = match tokio::time::timeout(budget.attempt, client.converse(&call)).await {
-            Ok(r) => r,
-            Err(_) => Err(UtilityFault::Timeout),
-        };
-        seen.last_call_ms = Some(millis(started.elapsed()));
-        match result {
-            Ok(reply) => return Ok(reply),
-            Err(fault) if fault.retryable() && attempt < max => {
-                tokio::time::sleep(backoff(&budget)).await;
-                attempt += 1;
-            }
-            Err(fault) => return Err(fault),
-        }
     }
 }
 
@@ -501,10 +441,17 @@ where
         &[runname::STOP],
     );
     report.route = Some(model.id.clone());
-    let mut seen = Attempts::default();
-    let asked = tokio::time::timeout(budget.op, ask(client, model, &body, budget, &mut seen)).await;
-    report.attempts = seen.made;
-    report.call_ms = seen.last_call_ms;
+    let attempts = Attempts {
+        max: UtilityPurpose::RunName.attempts(),
+        attempt: budget.attempt,
+        op: Duration::MAX,
+        pause: (budget.backoff_min, budget.backoff_max),
+    };
+    let asked = ask(client, model, &body, attempts, |made, ms| {
+        report.attempts = made;
+        report.call_ms = ms.or(report.call_ms);
+    });
+    let asked = tokio::time::timeout(budget.op, asked).await;
     let reply = match asked {
         Err(_) => {
             report.end(named::SEED, Reason::OpDeadline.as_str());

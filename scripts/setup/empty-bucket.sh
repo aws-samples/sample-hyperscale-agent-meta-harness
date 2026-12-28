@@ -88,9 +88,11 @@ case "$KIND" in
   *) not_ours ;;
 esac
 
+# shellcheck source=scripts/setup/lib.sh
+. "$(dirname "$0")/lib.sh" || { echo "EMPTY-BUCKET FAIL cannot read lib.sh beside this script"; exit 1; }
 AWS=${AWS_CLI_PROG:-aws}
 work=$(mktemp -d "${TMPDIR:-/tmp}/ham-empty-bucket.XXXXXX") || { echo "EMPTY-BUCKET FAIL cannot make a work folder"; exit 1; }
-trap 'rm -f "$work/payload.json" "$work/previous.json" "$work/answer.txt" "$work/error.txt"; rmdir "$work" 2>/dev/null' EXIT
+trap 'rm -f "$work/payload.json" "$work/previous.json" "$work/answer.txt"; rmdir "$work" 2>/dev/null' EXIT
 
 # aws_call <aws arguments>: the AWS CLI with the Region of the bucket and, when the caller named one, the profile of its run.
 aws_call() {
@@ -101,23 +103,16 @@ aws_call() {
   fi
 }
 
-# call_to <file> <aws arguments>: aws_call with the answer in <file> and the error text in $work/error.txt; a throttled or interrupted call is repeated up to 5 times.
+# call_to <file> <aws arguments>: aws_call with the answer in <file> and the error text in AWS_ERR, repeated by setup_tried (lib.sh).
+call_once() { AWS_ERR=$(aws_call "$@" 2>&1 >"$answer"); }
 call_to() {
-  local file=$1 tries=0 unit
+  answer=$1
   shift
-  while :; do
-    if aws_call "$@" >"$file" 2>"$work/error.txt"; then return 0; fi
-    tries=$((tries + 1))
-    if [ "$tries" -ge 5 ] || ! grep -Eqi 'SlowDown|Throttl|RequestLimitExceeded|ServiceUnavailable|InternalError|RequestTimeout|Could not connect|Read timeout|Too Many Requests|Connection reset' "$work/error.txt"; then
-      return 1
-    fi
-    unit=${HAMH_SETUP_RETRY_SECONDS:-2}
-    sleep "$((tries * unit))"
-  done
+  setup_tried call_once "$@"
 }
 
 fail() { echo "EMPTY-BUCKET FAIL $*"; exit 1; }
-last_error() { tail -n 1 "$work/error.txt" | cut -c1-300; }
+last_error() { printf '%s\n' "$AWS_ERR" | tail -n 1 | cut -c1-300; }
 
 if ! call_to "$work/answer.txt" sts get-caller-identity --query Arn --output text; then
   fail "cannot read the identity of the credentials: $(last_error)"
@@ -141,7 +136,7 @@ while :; do
   # one page, exactly as S3 answers it: at most 1,000 entries, versions and delete markers together
   if ! call_to "$work/payload.json" s3api list-object-versions --bucket "$BUCKET" --expected-bucket-owner "$OWNER" --no-paginate --max-keys 1000 --output json \
       --query '{Objects: [Versions[].{Key: Key, VersionId: VersionId}, DeleteMarkers[].{Key: Key, VersionId: VersionId}][]}'; then
-    if grep -q 'An error occurred (NoSuchBucket)' "$work/error.txt"; then
+    if grep -q 'An error occurred (NoSuchBucket)' <<<"$AWS_ERR"; then
       echo "EMPTY-BUCKET GONE bucket=$BUCKET"
       exit 0
     fi

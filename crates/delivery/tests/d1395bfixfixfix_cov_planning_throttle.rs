@@ -1,7 +1,8 @@
-//! A `--fetch-branch` branch and a `--read` repository whose git fetch the CodeCommit git endpoint throttles answer `Throttled` naming the
-//! fetch and the repository, and write no bundle for it; a git's remote tries are what the `GitTries` of `Git::with` (the one retry layer
-//! `git_tries` of issue 1430) allow; and a git's debug text names its program, home and tries but no pause. The git endpoint's throttle is
-//! a small script in front of git; its pauses pass through a pause the test drives by hand, on a clock the test moves. No network.
+//! A `--fetch-branch` branch and a `--read` repository whose git fetch the CodeCommit git endpoint throttles answer `Throttled` naming
+//! the fetch and the repository, and write no bundle for it; a git's remote tries are what the `Tries` of `Git::with` (the one retry
+//! layer `git_tries` of issue 1430) allow; and a git's debug text names its program, home and tries but no pause. The git endpoint's
+//! throttle is a small script in front of git; its pauses pass through a pause the test drives by hand, on a clock the test moves. No
+//! network.
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
 #[allow(unused_imports)]
@@ -12,7 +13,7 @@ use delivery::codecommit_reads::PauseFuture;
 use delivery::error::DeliveryError;
 use delivery::gateway::{Gateway, GatewayRequest, StageTarget};
 use delivery::git::{Git, Remote};
-use delivery::git_tries::GitTries;
+use delivery::git_tries::{GIT_TRIES, Tries};
 use harness_protocol::direct::ReadRepo;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -52,13 +53,13 @@ fn throttled_fetches(root: &Path) -> u32 {
 }
 
 /// A try of a call the endpoint keeps busy takes this long on the hand-moved clock of [`hand_driven_git`]: under
-/// [`GitTries::STANDARD`] (no try whose pause would end 600 s after the start) a call busy on every try is tried
+/// [`GIT_TRIES`] (no try whose pause would end 600 s after the start) a call busy on every try is tried
 /// [`BUSY_TRIES`] times, as `i1430_no_try_starts_past_the_bound_and_the_last_text_is_answered` counts.
 const TRY_TAKES: Duration = Duration::from_secs(100);
 /// The tries `git_tries` (issue 1430) makes of a call busy on every try, under [`TRY_TAKES`].
 const BUSY_TRIES: u32 = 6;
 
-/// A git over `bin` with the one retry layer of issue 1430 (`Git::with`: [`GitTries::STANDARD`]): each read of its clock moves it
+/// A git over `bin` with the one retry layer of issue 1430 (`Git::with`: [`GIT_TRIES`]): each read of its clock moves it
 /// on by [`TRY_TAKES`], each pause is recorded in the returned list and moves the clock by its length, and no pause takes time.
 fn hand_driven_git(
     bin: impl Into<PathBuf>,
@@ -71,7 +72,7 @@ fn hand_driven_git(
     let git = Git::with(
         bin,
         home,
-        GitTries::STANDARD,
+        GIT_TRIES,
         move || {
             let mut now = c.lock().unwrap();
             let at = start + *now;
@@ -230,7 +231,8 @@ async fn d1395bfixfixfix_cov_with_remote_tries_sets_how_often_a_throttled_fetch_
     std::fs::create_dir_all(root.join("home")).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
-    let two = GitTries {
+    let two = Tries {
+        tries: u32::MAX,
         first_pause: Duration::ZERO,
         max_pause: Duration::ZERO,
         bound: Duration::from_secs(150),
@@ -272,7 +274,8 @@ async fn d1395bfixfixfix_cov_with_remote_tries_sets_how_often_a_throttled_fetch_
 
 #[test]
 fn d1395bfixfixfix_cov_a_gits_debug_text_names_its_program_home_and_tries_and_no_pause() {
-    let two = GitTries {
+    let two = Tries {
+        tries: u32::MAX,
         first_pause: Duration::ZERO,
         max_pause: Duration::ZERO,
         bound: Duration::from_secs(150),

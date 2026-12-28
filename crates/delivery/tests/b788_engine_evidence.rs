@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)] // test assertions unwrap by design
 
 use delivery::packager::{
-    PackageRequest, RecordFacts, ZipKind, render_evidence, render_evidence_read,
+    PackageRequest, PlanFacts, RecordFacts, ZipKind, render_evidence, render_evidence_lockfiles,
 };
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{
@@ -100,7 +100,20 @@ fn b788_the_rows_and_the_heading_of_an_opencode_run_name_opencode() {
         not_delivered: Vec::new(),
         ..Default::default()
     };
-    let read = render_evidence_read(&request(d), None, None, Some(&facts), ZipKind::Source);
+    let read = render_evidence_lockfiles(
+        &request(d),
+        None,
+        None,
+        &PlanFacts::default(),
+        Some(&facts),
+        ZipKind::Source,
+        None,
+        None,
+        false,
+        false,
+        None,
+        None,
+    );
     assert!(
         read.contains("committed what OpenCode left in the tree"),
         "{read}"

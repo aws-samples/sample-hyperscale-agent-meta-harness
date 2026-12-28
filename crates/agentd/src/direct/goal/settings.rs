@@ -65,12 +65,7 @@ fn persons_prompt(prompt: &str) -> &str {
 /// The first 16 characters of the SHA-256 of a goal text, in hex. The worker's line of the armed goal names it in the text's
 /// place, so a reader of the log can tell which text a run was armed with and the log holds no word of it.
 pub fn goal_checksum(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::direct::request::sha256_hex(text.as_bytes())[..16].to_string()
 }
 
 /// The goal text of a run whose own first prompt is the goal: the person's prompt, an empty line and the tail.

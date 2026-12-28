@@ -320,8 +320,3 @@ where
         tainted: true,
     })
 }
-
-/// [`edit_with`] with the child started the plain way, inheriting the terminal.
-pub fn edit(editor: &Editor, draft: &str, dir: &Path) -> Result<Outcome, EditError> {
-    edit_with(editor, draft, dir, |c| c.status())
-}

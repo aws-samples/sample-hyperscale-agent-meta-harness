@@ -190,6 +190,12 @@ impl Fake {
 }
 
 impl Store for &Fake {
+    async fn decisions_of(
+        &self,
+        _: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
+        Ok(None)
+    }
     async fn claim_idempotency(&self, c: &IdempotencyItem) -> Result<IdempotencyItem, StoreError> {
         Ok(c.clone())
     }
@@ -1050,6 +1056,12 @@ async fn a_control_of_another_kind_at_the_request_id_is_another_answer() {
 struct Bare;
 
 impl Store for &Bare {
+    async fn decisions_of(
+        &self,
+        _: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
+        Ok(None)
+    }
     async fn claim_idempotency(&self, c: &IdempotencyItem) -> Result<IdempotencyItem, StoreError> {
         Ok(c.clone())
     }

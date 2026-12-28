@@ -13,12 +13,12 @@
 //!   machine's Retry tries again; a refusal (access denied, no such commit or repository) answers `fail`.
 //! - After a failed build (`failure` = the `{Error, Cause}` the machine's Catch wrote): the op answers `pause` only when (a) the Cause holds a
 //!   build whose DOWNLOAD_SOURCE phase FAILED with a context message that shows a busy endpoint ([`crate::git_tries::endpoint_busy`]: HTTP
-//!   429, 500, 502, 503 or 504 in curl's or git's words), or (b) the Cause holds no build and the Error name ends in `ThrottlingException` or
-//!   `TooManyRequestsException` (a rate throttle of StartBuild). The busy words count only inside the failed DOWNLOAD_SOURCE phase. The Cause
+//!   429, 500, 502, 503 or 504 in curl's or git's words), or (b) the Cause holds no build and the Error name ends in a
+//!   throttle code of the one policy (a rate throttle of StartBuild). The busy words count only inside the failed DOWNLOAD_SOURCE phase. The Cause
 //!   is read as JSON with its keys in either case (`Build` or `build`, `Phases` or `phases`, ...), with or without the `Build` wrapper; a
 //!   Cause the op cannot read fails. Every other failure (a failed test, YAML_FILE_ERROR, a 401 or 403 at the fetch, a timeout, a stopped
 //!   build, an account limit) answers `fail` at once.
-//! - The pause is full jitter: a whole number of seconds from 1 to `GitTries::STANDARD.ceiling(tries)` (1 s doubling to 20 s), drawn by the
+//! - The pause is full jitter: a whole number of seconds from 1 to `GIT_TRIES.ceiling(tries)` (1 s doubling to 20 s), drawn by the
 //!   gateway's jitter ([`ThrottleWait`], which a test fixes) and rounded up to whole seconds. It is made only while
 //!   `pausedS + pause <= budgetS` (the stage setting [`THROTTLE_WAIT_SETTING`]) and `tries < MAX_PR_CHECK_TRIES`; else the answer is
 //!   `fail` and its message names the bound that ended the check. Every try starts the same pinned commit and revision; a newer head has
@@ -34,7 +34,7 @@ use crate::credential::repo_url;
 use crate::error::DeliveryError;
 use crate::gateway::{CodeCommit, FolderListing};
 use crate::git::TreeEntry;
-use crate::git_tries::{GitTries, endpoint_busy};
+use crate::git_tries::{GIT_TRIES, endpoint_busy};
 use crate::repo_names::RepoNames;
 use crate::throttle::ThrottleWait;
 use harness_protocol::target::{E2E_REGION, RepoTarget};
@@ -170,9 +170,11 @@ fn busy(failure: &BuildFailure) -> Option<Busy> {
     let parsed: Option<Value> = serde_json::from_str(cause).ok();
     match parsed.as_ref().and_then(build_of) {
         Some(build) => source_fetch_busy(build).then_some(Busy::SourceFetch),
-        None => ["ThrottlingException", "TooManyRequestsException"]
-            .iter()
-            .any(|s| failure.error.ends_with(s))
+        None => failure
+            .error
+            .rsplit('.')
+            .next()
+            .is_some_and(aws_error_text::is_throttle_code)
             .then_some(Busy::StartBuild),
     }
 }
@@ -332,24 +334,30 @@ fn after_failure(wait: &ThrottleWait, r: &PrCheckRequest, failure: &BuildFailure
             }
         ));
     };
-    let what = match why {
-        Busy::SourceFetch => "the source fetch of the build met a busy CodeCommit endpoint",
-        Busy::StartBuild => "CodeBuild throttled the start of the build",
+    // The sentence that says what to do is for a check that stopped; one that pauses goes on by itself.
+    let (what, told) = match why {
+        Busy::SourceFetch => (
+            "the source fetch of the build met a busy CodeCommit endpoint",
+            String::new(),
+        ),
+        Busy::StartBuild => (
+            "CodeBuild throttled the start of the build",
+            format!("; {}", aws_error_text::asked_to_slow_down("CodeBuild")),
+        ),
     };
     if tries >= MAX_PR_CHECK_TRIES {
         return fail(format!(
-            "The pull request check stopped after {tries} tries, the most one execution holds ({MAX_PR_CHECK_TRIES}): {what}."
+            "The pull request check stopped after {tries} tries, the most one execution holds ({MAX_PR_CHECK_TRIES}): {what}{told}."
         ));
     }
     // Full jitter in whole seconds from 1 to the ceiling: the gateway's jitter draws milliseconds from zero to the ceiling, rounded up.
-    let ceiling_ms =
-        u64::try_from(GitTries::STANDARD.ceiling(tries.max(1)).as_millis()).unwrap_or(u64::MAX);
+    let ceiling_ms = u64::try_from(GIT_TRIES.ceiling(tries.max(1)).as_millis()).unwrap_or(u64::MAX);
     let drawn = (wait.jitter)(ceiling_ms).min(ceiling_ms);
     let pause_s = drawn.div_ceil(1_000).max(1);
     let paused = r.paused_s.saturating_add(pause_s);
     if paused > r.budget_s {
         return fail(format!(
-            "The pull request check stopped after {tries} tries and {} s of pauses: {what}, and a pause of {pause_s} s more would pass {THROTTLE_WAIT_SETTING} ({} s).",
+            "The pull request check stopped after {tries} tries and {} s of pauses: {what}, and a pause of {pause_s} s more would pass {THROTTLE_WAIT_SETTING} ({} s){told}.",
             r.paused_s, r.budget_s
         ));
     }

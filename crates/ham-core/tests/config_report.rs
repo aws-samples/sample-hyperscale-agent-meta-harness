@@ -9,13 +9,19 @@ use ham_core::config::{
     Config, ConfigError, KEYS, get_key, parse_config, render_config, set_key, unset_key,
 };
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request, with_report_setting};
+use ham_core::request::{DirectInputs, direct_run_request_in, with_report_setting};
 
 fn request() -> harness_protocol::api::v1::StartDirectRunRequest {
     let Command::StartDirect(args) = parse(&["p", "--s3-only", "--direct"]).unwrap().command else {
         panic!("a direct start was expected");
     };
-    direct_run_request(&args, DirectInputs::default(), &ModelPrefs::default()).unwrap()
+    direct_run_request_in(
+        ham_core::models::builtin(),
+        &args,
+        DirectInputs::default(),
+        &ModelPrefs::default(),
+    )
+    .unwrap()
 }
 
 #[test]

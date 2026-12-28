@@ -9,7 +9,10 @@ use serde_json::Value;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let config = aws_config::load_from_env().await;
+    let config = aws_config::from_env()
+        .retry_config(aws_error_text::retry())
+        .load()
+        .await;
     let deps = run_session::wiring::wire(&config, |k| std::env::var(k).ok())
         .await
         .map_err(Error::from)?;

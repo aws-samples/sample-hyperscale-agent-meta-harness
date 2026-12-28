@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::input::{
-    InputRequest, check_text, ignored_phrase, left_text, outcome_phrase, resolve_offered,
+    InputRequest, check_text_for, ignored_phrase, left_text, outcome_phrase, resolve_offered,
 };
 use ham_core::render::status_line;
 use ham_core::state::{RunState, RunView};
@@ -519,22 +519,36 @@ fn a_typed_model_is_matched_to_a_route_the_question_offers() {
     );
 }
 
+/// Issue 1538: the worker names a model by its id; the refusal of a wrong model shows the catalog's name with the id, as the list does.
+#[test]
+fn i1538_the_refusal_of_a_wrong_model_shows_the_catalog_name_with_the_id() {
+    let mut q = request_with(&["try_model", "finish"], true);
+    for m in &mut q.models {
+        m.name = m.id.clone();
+    }
+    let e = resolve_offered("gpt-9", &q.models).unwrap_err();
+    assert!(
+        e.contains("opus: Claude Opus 5.5 (us.anthropic.claude-opus-5-5)"),
+        "{e}"
+    );
+}
+
 #[test]
 fn the_text_of_an_answer_follows_the_servers_limits() {
-    assert!(check_text("go on").is_ok());
+    assert!(check_text_for(None, "go on").is_ok());
     // The old limits were 8,000 characters and 32,000 bytes; the text now has a limit in bytes only: 262,144.
-    assert!(check_text(&"x".repeat(8_001)).is_ok());
-    assert!(check_text(&"x".repeat(262_144)).is_ok());
+    assert!(check_text_for(None, &"x".repeat(8_001)).is_ok());
+    assert!(check_text_for(None, &"x".repeat(262_144)).is_ok());
     assert!(
-        check_text(&"x".repeat(262_145))
+        check_text_for(None, &"x".repeat(262_145))
             .unwrap_err()
             .contains("262,145 bytes")
     );
-    assert!(check_text("   ").unwrap_err().contains("empty"));
+    assert!(check_text_for(None, "   ").unwrap_err().contains("empty"));
     // 4 bytes per character: 65,536 characters are 262,144 bytes, and one more byte is over.
-    assert!(check_text(&"\u{1f600}".repeat(65_536)).is_ok());
-    assert!(check_text(&format!("{}a", "\u{1f600}".repeat(65_536))).is_err());
-    assert!(check_text(&"\u{1f600}".repeat(65_537)).is_err());
+    assert!(check_text_for(None, &"\u{1f600}".repeat(65_536)).is_ok());
+    assert!(check_text_for(None, &format!("{}a", "\u{1f600}".repeat(65_536))).is_err());
+    assert!(check_text_for(None, &"\u{1f600}".repeat(65_537)).is_err());
 }
 
 #[test]

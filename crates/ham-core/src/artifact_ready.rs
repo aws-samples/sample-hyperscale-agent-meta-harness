@@ -11,6 +11,7 @@
 //! still refuse the delivery afterwards. Only the run's completion record says how the run ended.
 
 use crate::sanitize::sanitize_line;
+use harness_protocol::common::is_lower_hex;
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,12 +45,6 @@ pub struct ArtifactReady {
     pub version_id: Option<String>,
 }
 
-fn hex(s: &str, len: usize) -> bool {
-    s.len() == len
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 impl ArtifactReady {
     /// The payload of a harness `run.waiting` event of kind [`KIND`]; `None` for every other event, for an event of another authority, and
     /// for a payload whose head is not 40 lowercase hex characters, whose source is neither word, whose object is not under `runs/<runId>/` of the
@@ -70,10 +65,10 @@ impl ArtifactReady {
             && a.object.len() > under.len()
             && !a.object.contains("..")
             && a.object == sanitize_line(&a.object);
-        if !hex(&a.head_sha, 40)
+        if !is_lower_hex(&a.head_sha, 40)
             || ![SOURCE_FINAL, SOURCE_SNAPSHOT].contains(&a.source.as_str())
             || !object_ok
-            || a.sha256.as_deref().is_some_and(|s| !hex(s, 64))
+            || a.sha256.as_deref().is_some_and(|s| !is_lower_hex(s, 64))
         {
             return None;
         }

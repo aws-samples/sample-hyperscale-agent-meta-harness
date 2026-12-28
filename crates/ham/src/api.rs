@@ -3,12 +3,14 @@
 //! one of them because every retry carries the same `Idempotency-Key`. Event reads are
 //! single attempts: the polling loop is itself the retry.
 
-use crate::http::{ControlPlane, TransportError};
+use crate::http::{ControlPlane, Response, RetentionAnswer, TransportError};
 use ham_core::poll::PollPlan;
+use ham_core::run_index::percent_encode;
 use ham_core::runfilter::{IndexEntry, IndexedRead, Pages, Refresh, RunsRead};
 use ham_core::runtag::wire::{TagEditRequest, TagEditResponse};
 use ham_core::settings::Key;
 use ham_core::state::RunState;
+use ham_core::throttle::{Tries, asked_to_slow_down, later_status};
 use harness_protocol::api::ApiError as WireError;
 use harness_protocol::api::v1::{
     ArtifactView, DownloadUrlResponse, EventsPage, InputAccepted, InputAnswer,
@@ -28,41 +30,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-/// `text` for a query value: every byte but an unreserved one (letters, digits, `-` `.` `_` `~`) as `%XX`.
-fn percent_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 /// How far back the name read looks for the run's row (ten minutes): a run the screen follows is seconds old.
 const NAME_WINDOW_SECS: i64 = 600;
 
-/// Unix seconds as an RFC 3339 UTC time (`2030-01-01T00:00:00Z`), by the civil-from-days algorithm; a time before 1970 reads as 1970.
+/// Unix seconds as an RFC 3339 UTC time (`2030-01-01T00:00:00Z`); a time before 1970 reads as 1970.
 pub(crate) fn utc_rfc3339(unix: i64) -> String {
-    let secs = unix.max(0);
-    let (days, rest) = (secs / 86_400, secs % 86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60
-    )
+    harness_protocol::common::rfc3339_of_unix(unix.max(0))
 }
 
 /// An events page as the server sent it, each event still JSON. `EventType` has no catch-all, so an
@@ -135,6 +108,14 @@ impl Default for Retry {
             attempts: 5,
             base: Duration::from_millis(500),
         }
+    }
+}
+
+/// Whether the next start settles this answer to a PUT: the object is stored, was there already, or the URL expired.
+fn put_settled(r: &Response) -> bool {
+    match r.status {
+        403 => String::from_utf8_lossy(&r.body).contains("expired"),
+        s => (200..300).contains(&s) || s == 412,
     }
 }
 
@@ -525,6 +506,35 @@ fn s3_code(body: &[u8]) -> Option<String> {
     Some(text[start..end].to_string())
 }
 
+/// How S3's answer `r` failed, for a person: the sentence of a throttle (HTTP 429, or `SlowDown` whatever status carries it), else its status.
+pub(crate) fn s3_said(r: &Response) -> String {
+    match r.status == 429 || s3_code(&r.body).as_deref() == Some("SlowDown") {
+        true => asked_to_slow_down("S3"),
+        false => format!("HTTP {}", r.status),
+    }
+}
+
+/// The bytes `start` to `end` of the object of `size` bytes at `url`, from S3's answer `r` to the GET of that range; else why it is not them.
+pub(crate) fn ranged_bytes(
+    r: Response,
+    url: &str,
+    (start, end): (u64, u64),
+    size: u64,
+) -> Result<Vec<u8>, String> {
+    let want = format!("bytes {start}-{end}/{size}");
+    let got = r.headers.get("content-range").cloned().unwrap_or_default();
+    let (len, all) = (r.body.len() as u64, end - start + 1);
+    let why = match r.status {
+        206 if got != want => format!("Content-Range {got:?}, expected {want:?}"),
+        206 if len != all => format!("{len} bytes, expected {all}"),
+        206 => return Ok(r.body),
+        412 => "the object changed during the download; run the command again".into(),
+        _ => s3_said(&r),
+    };
+    let url = crate::http::redact_url(url);
+    Err(format!("GET {url} bytes={start}-{end}: {why}"))
+}
+
 /// The keys of the file behind the members of a request's `memoryGuard`, in registry order.
 fn memory_guard_keys(m: &harness_protocol::direct::MemoryGuardOptions) -> Vec<&'static str> {
     [
@@ -622,7 +632,7 @@ pub enum ApiError {
 impl ApiError {
     pub fn is_retryable(&self) -> bool {
         match self {
-            ApiError::Http { status, .. } => *status == 429 || *status >= 500,
+            ApiError::Http { status, .. } => later_status(*status),
             ApiError::Transport(t) => t.is_retryable(),
             ApiError::Decode { .. } => false,
         }
@@ -1086,6 +1096,58 @@ impl<P: ControlPlane> Api<P> {
         &self.plane
     }
 
+    /// `call`, asked again while `again` says so: the tries and the first pause of [`Api::retry`], in the loop and with the jitter of the one
+    /// policy (issue 1525).
+    async fn asked<T, C: Future<Output = T>>(
+        &self,
+        again: impl Fn(&T) -> bool,
+        call: impl FnMut() -> C,
+    ) -> T {
+        let now = std::time::Instant::now;
+        let sleep = tokio::time::sleep;
+        self.tries().run(now(), now, sleep, again, call).await.0
+    }
+
+    fn tries(&self) -> Tries {
+        Tries {
+            tries: self.retry.attempts,
+            first_pause: self.retry.base,
+            max_pause: Duration::MAX,
+            bound: Duration::MAX,
+        }
+    }
+
+    /// A ranged GET of a presigned URL, asked again after a network error, a throttle and a 5xx. Its waits are whole (0.5, 1, 2 and 4 s by
+    /// default) and not drawn: one person waits for one file, so there is no crowd to spread, and a fault of up to 7.5 s costs no download.
+    pub(crate) async fn fetched(
+        &self,
+        url: &str,
+        range: (u64, u64),
+        etag: Option<&str>,
+    ) -> Result<Response, TransportError> {
+        let tries = self.tries();
+        let mut failed = 0;
+        loop {
+            let answer = self.plane.fetch(url, Some(range), etag).await;
+            let later = match &answer {
+                Ok(r) => later_status(r.status),
+                Err(e) => e.is_retryable(),
+            };
+            failed += 1;
+            if !later || failed >= tries.tries {
+                return answer;
+            }
+            tokio::time::sleep(tries.ceiling(failed)).await;
+        }
+    }
+
+    /// The read of Bedrock's data retention mode ([`ControlPlane::data_retention`]), asked again while Bedrock throttles it.
+    pub(crate) async fn data_retention(&self) -> Option<Result<RetentionAnswer, TransportError>> {
+        let slow = |a: &Option<Result<RetentionAnswer, _>>| matches!(a, Some(Ok(a)) if a.response.status == 429);
+        self.asked(slow, || self.plane.data_retention(self.target()))
+            .await
+    }
+
     pub(crate) async fn once<T: DeserializeOwned>(
         &self,
         what: &str,
@@ -1295,6 +1357,8 @@ impl<P: ControlPlane> Api<P> {
         files: &[ham_core::attachments::LocalUpload],
     ) -> Result<StartRunResponse, ApiError> {
         let mut asked: BTreeMap<String, u32> = BTreeMap::new();
+        // How S3 answered the last PUT that a later one may change.
+        let mut said = String::new();
         // Issue 1157: a stage that predates `keepUploads` keeps every upload until its teardown, which is what the member asks for, so a start
         // it refuses for that member alone goes again without it, with the same key (the refusal comes before any claim).
         let without_keep: StartDirectRunRequest;
@@ -1329,7 +1393,7 @@ impl<P: ControlPlane> Api<P> {
                     202,
                     "upload-not-taken",
                     format!(
-                        "the stage still waits for the file {} after ham uploaded it {} times; start the run again",
+                        "the stage still waits for the file {} after ham uploaded it {} times{said}; start the run again",
                         target.name,
                         *tries - 1
                     ),
@@ -1345,15 +1409,14 @@ impl<P: ControlPlane> Api<P> {
                     ),
                 ));
             };
+            said.clear();
             match self
                 .plane
                 .put_file(&target.url, &target.headers, &file.path)
                 .await
             {
-                Ok(r) if (200..300).contains(&r.status) || r.status == 412 => {}
-                Ok(r)
-                    if r.status == 403 && String::from_utf8_lossy(&r.body).contains("expired") => {}
-                Ok(r) if r.status >= 500 => {}
+                Ok(r) if put_settled(&r) => {}
+                Ok(r) if later_status(r.status) => said = format!(" ({})", s3_said(&r)),
                 Ok(r) if s3_code(&r.body).as_deref() == Some("BadDigest") => {
                     return Err(upload_end(
                         r.status,
@@ -2841,12 +2904,35 @@ impl<P: ControlPlane> Api<P> {
     }
 
     /// `GET /v1/decisions` (issue 1262, `ham decisions`): the open decision records of the caller's runs. A read, retried like the others. A stage
-    /// that predates the route answers 404 `no such route` ([`check_route_missing`]).
+    /// that predates the route answers 404 `no such route` ([`check_route_missing`]). Every `nextToken` is followed (issue 1536), so what stays
+    /// `partial` is a run whose records could not be read, or what a stage without the token left out. Each page has `page_limit`, its tries
+    /// included.
     pub async fn list_decisions(
         &self,
+        page_limit: Duration,
     ) -> Result<harness_protocol::decisions::DecisionsResponse, ApiError> {
-        self.retried("DecisionsResponse", "GET", "/v1/decisions", &[], &[])
-            .await
+        let mut all = harness_protocol::decisions::DecisionsResponse::default();
+        let mut path = "/v1/decisions".to_string();
+        loop {
+            let read = self.retried("DecisionsResponse", "GET", &path, &[], &[]);
+            let page: ham_core::decisions::DecisionsAnswer =
+                tokio::time::timeout(page_limit, read).await.map_err(|_| {
+                    TransportError::Timeout(format!("no answer in {} s", page_limit.as_secs()))
+                })??;
+            all.decisions.extend(page.rows.decisions);
+            let next = page
+                .next_token
+                .map(|t| format!("/v1/decisions?nextToken={}", percent_encode(&t)));
+            match next {
+                Some(next) if next != path => path = next,
+                _ => {
+                    all.partial |= page.rows.partial;
+                    harness_protocol::decisions::sort_rows(&mut all.decisions);
+                    return Ok(all);
+                }
+            }
+            all.partial |= page.runs_unread;
+        }
     }
 
     /// `GET /v1/limits` (issue 1283, `ham doctor` and the terminal app): the session quotas of the stage's account with the sessions in use, and
@@ -3015,6 +3101,13 @@ impl<P: ControlPlane> Api<P> {
 fn wire_error(status: u16, body: &[u8]) -> WireError {
     if let Ok(e) = serde_json::from_slice::<WireError>(body) {
         return e;
+    }
+    if status == 429 {
+        return WireError {
+            code: "http".into(),
+            message: asked_to_slow_down("the stage's API gateway"),
+            request_id: None,
+        };
     }
     let gateway = serde_json::from_slice::<serde_json::Value>(body)
         .ok()

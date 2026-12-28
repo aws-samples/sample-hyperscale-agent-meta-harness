@@ -302,6 +302,12 @@ fn a_short_output_is_returned_whole_and_not_marked_truncated() {
     assert_eq!(done.tail, "hello\nworld\n");
     assert!(!done.truncated);
     assert_eq!(done.counts, None);
+    // An output of exactly the cap loses nothing either.
+    let mut scan = OutputScan::new(12);
+    scan.feed(b"hello\nworld\n");
+    let done = scan.finish("true");
+    assert_eq!(done.tail, "hello\nworld\n");
+    assert!(!done.truncated);
 }
 
 // ---- a shell's "program not found" line --------------------------------------------------------------------------------------

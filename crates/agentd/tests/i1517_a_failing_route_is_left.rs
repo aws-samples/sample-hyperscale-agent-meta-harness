@@ -189,7 +189,11 @@ async fn i1517_the_carried_count_is_of_the_runs_model_alone() {
 
 async fn stays_on_the_asked_model(first: Vec<Step>) {
     let mut p = plan(four());
-    p.retry = p.retry.with_resumes_used(3);
+    p.retry = p.retry.with_spent(Spent {
+        since_answer: 3,
+        on_route: 3,
+        idle: 0,
+    });
     p.failover = p.failover.map(|f| {
         f.preferring(Some(OPUS_GLOBAL))
             .starting_on(Some(OPUS_GLOBAL))

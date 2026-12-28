@@ -4,10 +4,12 @@
 //! environment variables of that one child, so it is never in a URL, a file or an argument.
 
 use crate::checks::{HARNESS_REF_PREFIX, HarnessRef};
-use crate::codecommit_reads::{PauseFuture, jittered};
+use crate::codecommit_reads::PauseFuture;
 use crate::credential::GitCredential;
 use crate::error::DeliveryError;
-use crate::git_tries::{GitTries, Policy, endpoint_busy, line, operation_start};
+use crate::git_tries::{Policy, Tries, endpoint_busy, line, operation_start};
+use aws_error_text::asked_to_slow_down;
+use harness_protocol::common::is_lower_hex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -115,11 +117,6 @@ fn tail(bytes: &[u8]) -> String {
     lines[lines.len().saturating_sub(5)..].join(" | ")
 }
 
-/// A full object id (SHA-1: 40 lowercase hexadecimal characters).
-fn is_object_id(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// Reads the answer of `git cat-file --batch` for `count` blobs: `<id> blob <size>\n<size bytes>\n` per object. Every record is
 /// read at a checked offset; a missing object, another type, a size that is not a number or runs past the end, a missing line break
 /// and any byte left over are errors, so a cut-off answer is never taken for the content of a file.
@@ -210,7 +207,7 @@ pub fn parse_hunk_starts(patch: &[u8]) -> BTreeMap<String, Vec<u64>> {
 }
 
 impl Git {
-    /// The git of the Lambda: [`GitTries::STANDARD`], the system clock, `tokio::time::sleep` and the log line on standard output.
+    /// The git of the Lambda: `git_tries::GIT_TRIES`, the system clock, `tokio::time::sleep` and the log line on standard output.
     pub fn new(bin: impl Into<PathBuf>, home: impl Into<PathBuf>) -> Self {
         Git {
             bin: bin.into(),
@@ -224,7 +221,7 @@ impl Git {
     pub fn with(
         bin: impl Into<PathBuf>,
         home: impl Into<PathBuf>,
-        tries: GitTries,
+        tries: Tries,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
         pause: impl Fn(Duration) -> PauseFuture + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
@@ -308,7 +305,7 @@ impl Git {
     }
 
     /// `run` of a call that reaches `remote` (`call` is `fetch`, `ls-remote` or `push`), tried again while git's error text shows a busy
-    /// endpoint and the bound of [`GitTries`] allows another try (issue 1430, `git_tries`). Any other answer is answered after its try.
+    /// endpoint and the bound of [`Tries`] allows another try (issue 1430, `git_tries`). Any other answer is answered after its try.
     async fn run_remote(
         &self,
         call: &str,
@@ -330,9 +327,7 @@ impl Git {
     ) -> Result<String, DeliveryError> {
         let policy = &self.tries;
         let first = operation_start().unwrap_or_else(|| (policy.clock)());
-        let mut tries = 0u32;
-        loop {
-            tries += 1;
+        let one = || async {
             let out = match input {
                 None => self.output(dir, Some(remote), args, &[]).await,
                 Some(bytes) => {
@@ -340,45 +335,38 @@ impl Git {
                         .await
                 }
             };
-            let (res, busy, started) = match out {
-                // git did not start: no answer to try again, but a call tried before still writes its line.
-                Err(e) => (Err(e), false, false),
+            // The outcome of a failure: `refused` when git answered with a failure no try changes, `unavailable` when the endpoint is
+            // busy or git did not start (which is not tried again).
+            match out {
+                Err(e) => (Err(e), false, "unavailable"),
                 Ok(out) if out.status.success() => {
                     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    (Ok(stdout), false, true)
+                    (Ok(stdout), false, "answered")
                 }
                 Ok(out) => {
                     let busy = endpoint_busy(&String::from_utf8_lossy(&out.stderr));
-                    let e =
-                        DeliveryError::unavailable(format!("git {call}: {}", tail(&out.stderr)));
-                    (Err(e), busy, true)
+                    let why = format!("git {call}: {}", tail(&out.stderr));
+                    let mut e = DeliveryError::unavailable(why);
+                    if crate::throttle::is_throttled(&e) {
+                        e = DeliveryError::Unavailable(format!(
+                            "git {call}: {}; {}",
+                            tail(&out.stderr),
+                            asked_to_slow_down("CodeCommit")
+                        ));
+                    }
+                    let outcome = if busy { "unavailable" } else { "refused" };
+                    (Err(e), busy, outcome)
                 }
-            };
-            let pause = busy
-                .then(|| {
-                    let pause = jittered(policy.tries.ceiling(tries));
-                    let since = (policy.clock)().saturating_duration_since(first);
-                    // A pause too long to add to the time the operation already spent ends the tries too.
-                    since
-                        .checked_add(pause)
-                        .is_some_and(|end| end < policy.tries.bound)
-                        .then_some(pause)
-                })
-                .flatten();
-            let Some(pause) = pause else {
-                if tries > 1 {
-                    // `refused`: git answered with a failure no try changes; `unavailable`: still busy at the bound, or git did not start.
-                    let outcome = match (&res, busy || !started) {
-                        (Ok(_), _) => "answered",
-                        (Err(_), true) => "unavailable",
-                        (Err(_), false) => "refused",
-                    };
-                    (policy.log)(&line(call, &remote.url, tries, outcome));
-                }
-                return res;
-            };
-            (policy.pause)(pause).await;
+            }
+        };
+        let ((res, _, outcome), tries) = policy
+            .tries
+            .run(first, &policy.clock, &policy.pause, |a| a.1, one)
+            .await;
+        if tries > 1 {
+            (policy.log)(&line(call, &remote.url, tries, outcome));
         }
+        res
     }
 
     /// `run` with extra environment variables (no remote).
@@ -617,60 +605,6 @@ impl Git {
             )));
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    }
-
-    /// A commit by the harness identity at `unix` seconds whose tree is `parent`'s plus `files`
-    /// (path, content; regular files), with `parent` its only parent. Returns the commit and each
-    /// file's blob id, in order. A temporary index keeps the bare repository untouched otherwise.
-    pub async fn commit_files(
-        &self,
-        repo: &Path,
-        parent: &str,
-        files: &[(&str, &str)],
-        message: &str,
-        unix: u64,
-    ) -> Result<(String, Vec<String>), DeliveryError> {
-        let scratch_dir = crate::files::scratch(repo.parent().unwrap_or(repo), "index-")?;
-        let index = [(
-            "GIT_INDEX_FILE",
-            scratch_dir.path().join("index").display().to_string(),
-        )];
-        self.run_env(repo, &["read-tree", parent], &index).await?;
-        let mut blobs = Vec::new();
-        for (i, (path, body)) in files.iter().enumerate() {
-            let f = scratch_dir.path().join(format!("blob-{i}"));
-            std::fs::write(&f, body)?;
-            let f = f.display().to_string();
-            let blob = self
-                .run(repo, None, &["hash-object", "-w", "--no-filters", &f])
-                .await?;
-            let info = format!("100644,{blob},{path}");
-            self.run_env(
-                repo,
-                &["update-index", "--add", "--cacheinfo", &info],
-                &index,
-            )
-            .await?;
-            blobs.push(blob);
-        }
-        let tree = self.run_env(repo, &["write-tree"], &index).await?;
-        let date = format!("@{unix} +0000");
-        let envs = [
-            ("GIT_AUTHOR_NAME", HARNESS_NAME.to_string()),
-            ("GIT_AUTHOR_EMAIL", HARNESS_EMAIL.to_string()),
-            ("GIT_AUTHOR_DATE", date.clone()),
-            ("GIT_COMMITTER_NAME", HARNESS_NAME.to_string()),
-            ("GIT_COMMITTER_EMAIL", HARNESS_EMAIL.to_string()),
-            ("GIT_COMMITTER_DATE", date),
-        ];
-        let commit = self
-            .run_env(
-                repo,
-                &["commit-tree", &tree, "-p", parent, "-m", message],
-                &envs,
-            )
-            .await?;
-        Ok((commit, blobs))
     }
 
     pub async fn update_ref(
@@ -962,20 +896,6 @@ impl Git {
         Ok(out.stdout)
     }
 
-    /// The bytes of the blob `sha`.
-    pub async fn cat_blob(&self, repo: &Path, sha: &str) -> Result<Vec<u8>, DeliveryError> {
-        let out = self
-            .output(repo, None, &["cat-file", "blob", sha], &[])
-            .await?;
-        if !out.status.success() {
-            return Err(DeliveryError::unavailable(format!(
-                "git cat-file: {}",
-                tail(&out.stderr)
-            )));
-        }
-        Ok(out.stdout)
-    }
-
     /// `git` with `input` on its standard input; the output is read while the input is written, so neither side can block the other.
     async fn output_with_input(
         &self,
@@ -1039,7 +959,7 @@ impl Git {
         let mut named: Vec<(&str, &str)> = Vec::new();
         for line in listing.lines() {
             let (sha, path) = line.split_once(' ').unwrap_or((line, ""));
-            if is_object_id(sha) && !path.is_empty() {
+            if is_lower_hex(sha, 40) && !path.is_empty() {
                 named.push((sha, path));
             }
         }
@@ -1101,7 +1021,7 @@ impl Git {
         }
         let mut input = Vec::new();
         for sha in shas {
-            if !is_object_id(sha) {
+            if !is_lower_hex(sha, 40) {
                 return Err(DeliveryError::unavailable("git cat-file: not an object id"));
             }
             input.extend_from_slice(sha.as_bytes());
@@ -1229,7 +1149,7 @@ impl Git {
             .filter(|entry| !entry.is_empty())
             .map(|entry| {
                 let (commit, subject) = entry.split_once('\t').unwrap_or((entry, ""));
-                if is_object_id(commit) {
+                if is_lower_hex(commit, 40) {
                     Ok((commit.to_string(), subject.trim_end().to_string()))
                 } else {
                     Err(DeliveryError::unavailable(
@@ -1251,7 +1171,7 @@ impl Git {
             .output(repo, None, &["rev-parse", "--verify", "-q", spec], &[])
             .await?;
         let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        Ok((out.status.success() && is_object_id(&id)).then_some(id))
+        Ok((out.status.success() && is_lower_hex(&id, 40)).then_some(id))
     }
 
     /// Issue 1340: the raw bytes of each object of `ids`, in the same order, each of type `kind` (`blob`, `tree` or `commit`), read with
@@ -1267,7 +1187,7 @@ impl Git {
         }
         let mut input = Vec::new();
         for id in ids {
-            if !is_object_id(id) {
+            if !is_lower_hex(id, 40) {
                 return Err(DeliveryError::unavailable("git cat-file: not an object id"));
             }
             input.extend_from_slice(id.as_bytes());
@@ -1302,7 +1222,7 @@ impl Git {
         });
         let out = self.output_with_input(repo, &args, bytes).await?;
         let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !out.status.success() || !is_object_id(&id) {
+        if !out.status.success() || !is_lower_hex(&id, 40) {
             return Err(DeliveryError::unavailable(format!(
                 "git hash-object: {}",
                 tail(&out.stderr)

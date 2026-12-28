@@ -35,11 +35,11 @@ pub fn new_nonce() -> String {
     let mut b = [0u8; 16];
     // getrandom fails only when the OS has no entropy source.
     getrandom::fill(&mut b).unwrap_or_else(|e| panic!("no OS entropy: {e}"));
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    ham_core::request::hex(&b)
 }
 
 /// One `POST /v1/direct/runs`, retried with the same key on a transient failure. `request` comes from
-/// `ham_core::request::direct_run_request`, which has already chosen the model (`--model`, `HAMH_MODEL`, `default_model`, else
+/// `ham_core::request::direct_run_request_in`, which has already chosen the model (`--model`, `HAMH_MODEL`, `default_model`, else
 /// the default model) and sent nothing when the choice names no selectable model. The prompt is sent as typed.
 pub async fn start_direct<P: ControlPlane>(
     api: &Api<P>,

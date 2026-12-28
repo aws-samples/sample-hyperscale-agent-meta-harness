@@ -172,7 +172,7 @@ fn the_delivery_skill_has_three_files_and_the_references_are_the_pack_bytes() {
 
 #[test]
 fn the_contract_rule_is_10_lifecycle_md_with_the_contracts_bytes_and_passes_the_rules_validator() {
-    let r = pack::contract_rule();
+    let r = pack::contract_rule_for(ham_core::config::LifecycleFlow::Auto);
     assert_eq!(r.path, "10-lifecycle.md");
     assert_eq!(r.content, pack::CONTRACT);
     assert_eq!(r.sha256, sha(pack::CONTRACT.as_bytes()));
@@ -368,7 +368,9 @@ fn the_eight_rendered_rules_are_valid_rules_in_step_order_with_numbered_names() 
     }
     // With the contract and the user's own file, the set stays under the file limit.
     assert!(rendered.len() + 2 <= MAX_RULE_FILES);
-    let mut all = vec![pack::contract_rule()];
+    let mut all = vec![pack::contract_rule_for(
+        ham_core::config::LifecycleFlow::Auto,
+    )];
     all.extend(rendered);
     rules::validate_rule_files(&all).unwrap();
 }
@@ -390,26 +392,6 @@ fn skill_rule_names_map_the_pack_skills_and_refuse_others() {
     assert_eq!(pack::skill_rule_name("lifecycle-unknown"), None);
     assert_eq!(pack::skill_rule_name("tdd"), None);
     assert_eq!(pack::skill_rule_name(""), None);
-}
-
-#[test]
-fn the_pack_rule_names_are_recognized_and_the_users_own_names_are_not() {
-    for n in [
-        "10-lifecycle.md",
-        "21-lifecycle-research.md",
-        "27-lifecycle-check.md",
-    ] {
-        assert!(pack::is_pack_rule_name(n), "{n}");
-    }
-    for n in [
-        "00-my-rules.md",
-        "AGENTS.md",
-        "11-lifecycle.md",
-        "21-lifecycle-tdd.md",
-        "10-LIFECYCLE.md",
-    ] {
-        assert!(!pack::is_pack_rule_name(n), "{n}");
-    }
 }
 
 #[test]

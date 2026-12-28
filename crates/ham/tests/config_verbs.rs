@@ -496,12 +496,12 @@ async fn list_and_json_shapes_and_exit_codes_are_unchanged_except_for_the_new_li
         )
     );
     let o = ham(&h, &["config", "get"]).await;
-    assert_eq!(out(&o).lines().count(), 86);
-    // The JSON object: the eighty-six names in snake case with the value or null, and `path`: 87 members. Issue 1472 added `aws_env_credentials`.
+    assert_eq!(out(&o).lines().count(), ham_core::config::KEYS.len());
+    // The JSON object: every name in snake case with the value or null, and `path`.
     let o = ham(&h, &["config", "--json"]).await;
     let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
     let obj = v.as_object().unwrap();
-    assert_eq!(obj.len(), 87);
+    assert_eq!(obj.len(), ham_core::config::KEYS.len() + 1);
     assert_eq!(v["region"], "us-east-1");
     assert!(v["run.goal"].is_null() && v["default_repo"].is_null());
     assert_eq!(v["default_model"], OPUS);
@@ -652,7 +652,7 @@ async fn show_prints_origin_and_applies_for_every_key_then_the_locked_rows() {
     let o = ham_env(&h, &["config", "show", "--json"], &env).await;
     let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
     let keys = v["settings"].as_array().unwrap();
-    assert_eq!(keys.len(), 86);
+    assert_eq!(keys.len(), ham_core::config::KEYS.len());
     assert_eq!(keys[0]["key"], "api_endpoint");
     assert_eq!(keys[5]["key"], "default_model");
     assert_eq!(keys[5]["origin"], "env HAMH_MODEL");
@@ -841,8 +841,8 @@ async fn docs_prints_the_reference_table_of_the_registry() {
     assert_eq!(out(&o), ham_core::settings::reference_markdown());
     assert_eq!(
         out(&o).lines().count(),
-        90,
-        "a header, a rule, eighty-six client rows and two engine rows"
+        ham_core::config::KEYS.len() + 4,
+        "a header, a rule, the client rows and two engine rows"
     );
     assert!(!path(&h).exists());
 }

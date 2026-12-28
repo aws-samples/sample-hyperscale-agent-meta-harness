@@ -160,13 +160,8 @@ fn parse_run(line: &str) -> Option<RunLine<'_>> {
 }
 
 /// The end of the run log of the work tree `wt`, as [`parse_last_entry`] reads it. `None` when the records are off, or the file is missing,
-/// is no regular file, or is reached through a link.
-pub fn last_log_observation(wt: &Path) -> Option<DirectObservation> {
-    last_log_observation_for(wt, &Records::read(wt))
-}
-
-/// [`last_log_observation`] with the records the run chose when it started (COMPAT-CAH-DATA: the folder is chosen once per run), so a folder the engine
-/// made later in the other place cannot move the observation.
+/// is no regular file, or is reached through a link. `records` are those the run chose when it started (COMPAT-CAH-DATA: the folder is chosen once
+/// per run), so a folder the engine made later in the other place cannot move the observation.
 pub fn last_log_observation_for(wt: &Path, records: &Records) -> Option<DirectObservation> {
     parse_last_entry(&log_tail(wt, records)?)
 }

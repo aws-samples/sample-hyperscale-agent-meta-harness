@@ -160,6 +160,8 @@ mod i1193_fetch_branches;
 
 mod i1198_lower_effort_switch;
 
+mod i1525_throttled_calls;
+
 mod i277v_other_vendor_switch;
 
 mod i1201_start_check;

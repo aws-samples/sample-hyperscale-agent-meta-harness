@@ -679,13 +679,6 @@ pub fn interactive_wait(
         .map_err(|e| e.to_string())
 }
 
-/// The wall clock in Unix seconds (the app does no I/O, so the loop reads it for the card's minutes left).
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
 /// [`submit_msg_with_env`] as a result: the start's answer, or the words the composer shows (the question of AWS data review is shown as the
 /// refusal it replaces). The composer's start as a test drives it against a config file of its own (`tests/report_call_sites.rs`).
 pub async fn submit_direct_with_env<P: ControlPlane>(
@@ -1169,7 +1162,7 @@ pub async fn event_loop_timed<P: ControlPlane, B: Backend>(
             && !behind
             && let Some(frame) = place.frame()
         {
-            app.set_now(unix_now());
+            app.set_now(crate::commands::now_unix());
             // The terminal may have lost part of its picture (focus back, Ctrl-L, a continue): the clear and the draw that follows it are one
             // pass, however many such events were queued.
             if app.take_repaint() {

@@ -5,13 +5,19 @@
 
 use ham_core::command::{Command, parse};
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 
 fn request_body(words: &[&str]) -> String {
     let Command::StartDirect(args) = parse(words).unwrap().command else {
         panic!("not a start");
     };
-    let r = direct_run_request(&args, DirectInputs::default(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &args,
+        DirectInputs::default(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     serde_json::to_string(&r).unwrap()
 }
 

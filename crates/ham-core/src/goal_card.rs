@@ -96,7 +96,8 @@ fn names_uploads(sentence: &str) -> bool {
 }
 
 /// The number in "<n> rounds in a row" of a stop sentence (agentd's `goal::machine` words: "3 rounds in a row had no tool call",
-/// "ended 2 rounds in a row with the same last line"), or `None` for a sentence without it.
+/// "reported the same blocker 2 rounds in a row", before issue 1528 "ended 2 rounds in a row with the same last line"), or `None` for a
+/// sentence without it.
 fn rounds_in_a_row(sentence: &str) -> Option<u64> {
     let (before, _) = sentence.split_once(" rounds in a row")?;
     let digits: String = before

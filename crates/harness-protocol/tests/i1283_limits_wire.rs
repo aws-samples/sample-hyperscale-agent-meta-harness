@@ -3,7 +3,6 @@
 //! writes byte for byte; the frozen line of 1.85.0 follows the line of 1.84.0, which stays as it was.
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::V1_ROUTES;
 use harness_protocol::api::v1::ModelRow;
 use harness_protocol::limits::{
@@ -25,14 +24,6 @@ fn row_1_84() -> Value {
         "contextTokens": 1_048_576, "maxOutputTokens": 128_000, "selectable": true, "default": false,
         "tpmQuota": {"code": "L-4A544964", "account": "123456789012", "region": "us-east-1", "state": "available", "value": 2_000_000u64}
     })
-}
-
-#[test]
-fn i1283_the_protocol_is_1_92_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-    let docs = docs();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.93.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.93.0");
 }
 
 #[test]
@@ -68,7 +59,7 @@ fn i1283_the_limits_answer_names_each_limit_its_use_and_the_throttled_runs() {
              "region": "us-west-2", "state": "read", "value": 5000,
              "inUse": {"state": "read", "count": 3, "source": "CloudWatch AWS/Bedrock-AgentCore ActiveSessionCount (Service AgentCore.Runtime)"}},
             {"kind": "session-starts", "service": AGENTCORE_SERVICE_CODE, "code": SESSION_RATE_QUOTA_CODE,
-             "account": "123456789012", "region": "us-west-2", "state": "unread", "reason": "the read was throttled (TooManyRequestsException)"}
+             "account": "123456789012", "region": "us-west-2", "state": "unread", "reason": "Service Quotas asked to slow down (too many requests at once); wait a minute, then try again"}
         ],
         "throttled": [{"runId": "01M9HJ4MXA2C2HD88HD7G2MC0K", "model": "us.anthropic.claude-opus-5-5", "retries": 2, "session": 1,
                        "lastAt": "2026-12-11T05:03:00Z"}],

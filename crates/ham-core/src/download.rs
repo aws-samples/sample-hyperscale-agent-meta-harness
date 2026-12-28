@@ -2,7 +2,9 @@
 //! ETag sidecar, SHA-256 verified before the rename. The I/O lives in the client.
 
 use crate::request::hex;
+pub use harness_protocol::direct::sha256_hex;
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const CHUNK_BYTES: u64 = 16 * 1024 * 1024;
@@ -11,6 +13,21 @@ pub const CHUNK_BYTES: u64 = 16 * 1024 * 1024;
 pub enum DownloadError {
     #[error("sha256 mismatch: downloaded {actual}, object metadata says {expected}")]
     Sha256Mismatch { expected: String, actual: String },
+}
+
+/// The SHA-256 (lower-case hex) and the count of the bytes `r` yields from where it stands to its end, read in pieces of 1 MiB.
+pub fn sha256_of_reader(r: &mut impl Read) -> std::io::Result<(String, u64)> {
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut size = 0u64;
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            return Ok((hex(&h.finalize()), size));
+        }
+        h.update(&buf[..n]);
+        size += n as u64;
+    }
 }
 
 /// Inclusive byte ranges from `from` to the end of an object of `size` bytes.
@@ -51,21 +68,5 @@ pub fn resume_from(part_len: u64, saved_etag: Option<&str>, remote_etag: &str, s
     match saved_etag {
         Some(e) if e == remote_etag && part_len <= size => part_len,
         _ => 0,
-    }
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
-pub fn verify(bytes: &[u8], expected_sha256: &str) -> Result<(), DownloadError> {
-    let actual = sha256_hex(bytes);
-    if actual == expected_sha256 {
-        Ok(())
-    } else {
-        Err(DownloadError::Sha256Mismatch {
-            expected: expected_sha256.to_string(),
-            actual,
-        })
     }
 }

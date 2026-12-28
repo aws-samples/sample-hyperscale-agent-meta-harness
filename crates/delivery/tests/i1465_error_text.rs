@@ -189,7 +189,7 @@ async fn i1465_codecommits_permanent_and_throttle_arms_are_as_before() {
         .unwrap_err();
     assert_eq!(
         text_of(&e),
-        "CodeCommit GetRepository: ThrottlingException: Rate exceeded"
+        "CodeCommit GetRepository: ThrottlingException: Rate exceeded; CodeCommit asked to slow down (too many requests at once); wait a minute, then try again"
     );
     assert!(is_throttle(&e));
 }

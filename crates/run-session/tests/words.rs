@@ -670,6 +670,51 @@ fn i1131_singular_words_a_switch_without_detail_and_attempts_without_models() {
     );
 }
 
+/// A model the user picked, with a message (`requested`) or as the answer to a question (`user`), followed no failure.
+#[test]
+fn i1538_a_switch_the_user_asked_for_was_at_their_request() {
+    for class in ["requested", "user"] {
+        let mut switch = i1131_switch(
+            1,
+            I1131_OPUS_US,
+            I1131_SONNET,
+            DirectSwitchKind::Model,
+            None,
+        );
+        switch.class = class.into();
+        let p = text::switch_paragraph(&text::Switched {
+            final_model: I1131_SONNET,
+            switches: &[switch],
+            attempts: &[],
+        });
+        assert_eq!(
+            p,
+            format!(
+                "The last switch, from {I1131_OPUS_US} to {I1131_SONNET}, was at your request."
+            )
+        );
+    }
+}
+
+/// The comment that holds the whole paragraph of a cut description names no failure either when the user picked the model.
+#[test]
+fn i1538_the_comment_of_a_cut_description_names_no_failure_for_a_picked_model() {
+    let long = format!("us.vendor.{}", "m".repeat(9_000));
+    let mut switch = i1131_switch(1, &long, I1131_SONNET, DirectSwitchKind::Model, None);
+    switch.class = "requested".into();
+    let switches = [switch];
+    let message = "w".repeat(9_000);
+    let mut f = facts(Some(&message), None);
+    f.switched = Some(text::Switched {
+        final_model: I1131_SONNET,
+        switches: &switches,
+        attempts: &[],
+    });
+    let c = text::switch_comment(&f, false).expect("TRIGGER PRESENT: the paragraph is cut");
+    assert!(c.ends_with(", was at your request."), "{c}");
+    assert!(!c.contains("failure"), "{c}");
+}
+
 /// The longest paragraph the record allows (96 attempts over nine models, 95 switches, a detail of the protocol's longest) beside the longest
 /// review line, message and follow-up sentence: the paragraph gives up its end, and the closing sentence stays.
 #[test]

@@ -32,7 +32,7 @@
 
 use crate::BoxFuture;
 use crate::direct::classify::scrub_detail;
-use crate::direct::input::{ChangedFiles, DigestSources, TreeSource};
+use crate::direct::input::{ChangedFiles, DigestSources, TreeSource, head_bytes};
 use crate::logging::LogSink;
 use crate::s3::FileDigest;
 use crate::time::now_unix;
@@ -1086,15 +1086,6 @@ pub fn progress_file(repo: &Path) -> Option<String> {
     let text = String::from_utf8_lossy(&bytes).replace('\0', "");
     let kept = head_bytes(&text, MAX_PROGRESS_BYTES);
     (!kept.trim().is_empty()).then(|| kept.to_string())
-}
-
-/// The longest prefix of `s` that is at most `max` bytes and ends on a character boundary.
-fn head_bytes(s: &str, max: usize) -> &str {
-    let mut end = max.min(s.len());
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 /// `lines` joined with newlines, whole lines only, at most `budget` bytes in all; `last` (a summary line) is always kept and counted.

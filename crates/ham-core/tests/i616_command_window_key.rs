@@ -8,7 +8,7 @@
 use ham_core::command::{Command, parse};
 use ham_core::config::{Config, parse_config};
 use ham_core::request::{DirectInputs, resolve_run_settings};
-use ham_core::settings::{DefaultValue, Group, Key, Kind, ROWS};
+use ham_core::settings::{DefaultValue, Group, Key, Kind};
 use serde_json::Value;
 
 const PROMPT: &str = "Run the slow suite and fix what fails";
@@ -86,8 +86,6 @@ fn i616_the_row_is_a_limit_of_the_file_on_the_wire_member() {
 
 #[test]
 fn i616_the_key_is_the_74th_after_engine_preview() {
-    assert_eq!(Key::ALL.len(), 86);
-    assert_eq!(ROWS.len(), 86);
     assert_eq!(Key::ALL[75], Key::EnginePreview);
     assert_eq!(Key::ALL.get(79).copied(), Key::lookup(KEY));
     assert_eq!(ham_core::config::KEYS.get(79).copied(), Some((KEY, KEY)));

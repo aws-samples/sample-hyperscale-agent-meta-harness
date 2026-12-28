@@ -5,7 +5,7 @@
 //!   run list's `q` gets; [`TicketRef::matches`] is the exact match on a row's `externalRef` (the key ignoring case, the tracker when it is
 //!   named), so a key that is a part of another key matches nothing.
 //! - [`SameTicket`]: the words of the setting `run.same_ticket` (`allow`, `warn`, `refuse`); [`same_ticket`] reads it, `warn` by default.
-//! - [`earlier_runs_file`]: the file `earlier-runs.md` a start of a key carries as an attachment when earlier runs of the key exist.
+//! - [`earlier_runs_file_named`]: the file `earlier-runs.md` a start of a key carries as an attachment when earlier runs of the key exist.
 
 use crate::config::Config;
 use crate::run_index::RunRow;
@@ -203,14 +203,10 @@ fn line(text: &str) -> String {
     display_line(text).trim().to_string()
 }
 
-/// The file `earlier-runs.md` for a start of `ticket` (`<kind>:<key>` as the person named it): how many earlier runs the list holds, then
-/// the newest [`EARLIER_RUNS_SHOWN`] of `runs` (in any order on the way in), each with its status, its stop, its target, its base and
-/// delivered commits and its last message cut to [`EARLIER_MESSAGE_CHARS`] characters. The texts are cleaned; the message keeps its lines.
-pub fn earlier_runs_file(ticket: &str, runs: &[Earlier]) -> Attachment {
-    earlier_runs_file_named(EARLIER_RUNS_FILE, ticket, runs)
-}
-
-/// [`earlier_runs_file`] under the name `name` ([`earlier_file_name`]: another name when a file of `--attach` takes this one).
+/// The file `name` for a start of `ticket` (`<kind>:<key>` as the person named it); the name is [`EARLIER_RUNS_FILE`], or the one
+/// [`earlier_file_name`] picks when a file of `--attach` takes that. It says how many earlier runs the list holds, then the newest
+/// [`EARLIER_RUNS_SHOWN`] of `runs` (in any order on the way in), each with its status, its stop, its target, its base and delivered
+/// commits and its last message cut to [`EARLIER_MESSAGE_CHARS`] characters. The texts are cleaned; the message keeps its lines.
 pub fn earlier_runs_file_named(name: &str, ticket: &str, runs: &[Earlier]) -> Attachment {
     let mut newest: Vec<&Earlier> = runs.iter().collect();
     newest.sort_by(|a, b| (&b.created_at, &b.run_id).cmp(&(&a.created_at, &a.run_id)));

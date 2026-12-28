@@ -54,9 +54,6 @@ fn b668_the_registry_has_the_key_as_a_switch_that_is_on_by_default() {
     assert!(!row.help.contains("300"), "prompt help has no length rule");
     // The row is the fourth from the end, after the row of the prompt as
     // the goal.
-    assert_eq!(Key::ALL.len(), 86);
-    assert_eq!(ROWS.len(), 86);
-    assert_eq!(KEYS.len(), 86);
     assert_eq!(Key::ALL[Key::ALL.len() - 32], Key::RunPromptHelp);
     assert_eq!(Key::ALL[Key::ALL.len() - 33], Key::RunPromptAsGoal);
     assert_eq!(ROWS[ROWS.len() - 32].key, Key::RunPromptHelp);

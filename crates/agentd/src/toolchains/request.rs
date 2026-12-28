@@ -7,8 +7,8 @@
 //! other text after a digest is refused. A symlink, a tree or a submodule at the path is refused. A refusal names the line by its number
 //! and never repeats its text.
 
-use crate::toolchains::record::valid_digest;
 use crate::workspace::git_bytes_with_env;
+use harness_protocol::common::is_lower_hex;
 use std::path::Path;
 
 /// The path of the file in the repository.
@@ -56,7 +56,7 @@ fn digest_of(line: &str) -> Option<&str> {
         None => (line, ""),
     };
     let comment = rest.is_empty() || rest.trim_start_matches([' ', '\t']).starts_with('#');
-    (valid_digest(digest) && comment).then_some(digest)
+    (is_lower_hex(digest, 64) && comment).then_some(digest)
 }
 
 /// The digests `.ham/toolchains` names at `base` in the repository `repo`: empty when the commit has no such path.

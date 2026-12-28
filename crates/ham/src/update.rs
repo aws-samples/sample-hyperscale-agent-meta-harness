@@ -32,10 +32,12 @@
 use crate::api::{Api, ApiError};
 use crate::http::ControlPlane;
 use crate::output::Output;
+use ham_core::backends::and_list;
+use ham_core::download::sha256_of_reader;
 use ham_core::update::{Change, Parts, Plan, Refusal, changes_between, newest_heading, plan};
 use harness_protocol::api::v1::RunSummary;
+use harness_protocol::direct::is_commit_id;
 use harness_protocol::goal::GoalStatus;
-use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -250,10 +252,6 @@ fn first_line(text: &str) -> &str {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("no message")
-}
-
-fn is_commit_id(text: &str) -> bool {
-    text.len() == 40 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The null device, which stands for "no file" in git's configuration variables.
@@ -997,16 +995,7 @@ pub fn minutes_left(limit: Duration, elapsed: Duration) -> u64 {
 /// The SHA-256 of a file, in lower-case hex.
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(sha256_of_reader(&mut f)?.0)
 }
 
 /// What the installed client says about itself after the update.
@@ -2291,15 +2280,6 @@ fn step_of(
             &backend_options(&read.def, ctx),
         )),
         (Ok(v), _) => Step::Current(v.clone().unwrap_or_default()),
-    }
-}
-
-/// The words of a list of aliases: `work`, `work and spare`, `work, spare and lab`.
-fn and_list(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 

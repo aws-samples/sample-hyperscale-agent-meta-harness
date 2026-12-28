@@ -16,7 +16,7 @@
 
 use delivery::credential::{
     AwsKeys, canonical_request, codecommit_host, git_credential, repo_path, repo_url,
-    string_to_sign, timestamp, yyyymmdd,
+    string_to_sign, timestamp,
 };
 
 const ACCESS_KEY: &str = "AKIDEXAMPLE";
@@ -41,7 +41,6 @@ fn the_timestamp_is_the_sigv4_basic_format_in_utc() {
     assert_eq!(timestamp(AT), "20260925T120000");
     assert_eq!(timestamp(0), "19700101T000000");
     assert_eq!(timestamp(951_782_400), "20000229T000000");
-    assert_eq!(yyyymmdd(AT), "20260925");
 }
 
 #[test]

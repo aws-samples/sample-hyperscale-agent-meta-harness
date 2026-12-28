@@ -280,6 +280,96 @@ async fn i1375_a_status_that_cannot_read_the_answers_says_so() {
     }
 }
 
+/// Issue 1538: the service refused an answer that came after the window and stores nothing of it. `ham say --status` said "has no message";
+/// it says how the question closed, that the service holds no answer, and where the run's events are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1538_a_status_after_a_refused_answer_says_that_the_service_holds_none() {
+    let fake = Fake::start().await;
+    let run = new_run(&fake, "i1538-refused").await;
+    fake.mem.add_agent(&run, "direct", "root", "running");
+    let q = fake.mem.needs_input_with(&run, "engine_stop", |p| {
+        p.expires_at = Some("2026-10-15T13:42:00Z".into());
+    });
+    let h = home(&fake, "i1538-refused");
+    let o = ham(&h, &["say", &run, "poll the log", "--no-wait"]).await;
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stdout));
+    assert!(
+        text(&o.stderr).contains("the answer window closed at"),
+        "{}",
+        text(&o.stderr)
+    );
+    assert!(fake.mem.controls_of(&run).is_empty(), "nothing is stored");
+    fake.mem
+        .input_event(&run, "input-closed", &q, json!({"how": "expired"}));
+
+    let words = format!(
+        "closed when nobody answered in time; the run's events hold no answer to it and the service keeps none it refused; see ham watch {run} --events"
+    );
+    let o = ham(&h, &["say", &run, "--status"]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert_eq!(
+        text(&o.stdout).trim(),
+        format!("question 1 of run {run} was {words}")
+    );
+    let o = ham(&h, &["say", &run, "--status", "--json"]).await;
+    assert_eq!(
+        json_lines(&o),
+        vec![
+            json!({"runId": run, "requestId": q, "n": 1, "answer": null, "how": "expired", "status": words})
+        ]
+    );
+}
+
+/// The window has passed and no event closed the question yet, as when its session died: the status names the question all the same and says
+/// that its time is over, as every answer is refused. Inside its window the question is still open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1538_a_status_names_a_question_past_its_window_that_nothing_closed() {
+    let fake = Fake::start().await;
+    let run = new_run(&fake, "i1538-unclosed").await;
+    fake.mem.add_agent(&run, "direct", "root", "running");
+    let q = fake.mem.needs_input_with(&run, "engine_stop", |p| {
+        p.expires_at = Some("2026-10-15T13:42:00Z".into());
+    });
+    let h = home(&fake, "i1538-unclosed");
+    let o = ham(&h, &["say", &run, "poll the log", "--no-wait"]).await;
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stdout));
+    let words = format!(
+        "open, but its time is over; the run's events hold no answer to it and the service keeps none it refused; see ham watch {run} --events"
+    );
+    let o = ham(&h, &["say", &run, "--status"]).await;
+    assert_eq!(
+        text(&o.stdout).trim(),
+        format!("question 1 of run {run} was {words}")
+    );
+    let o = ham(&h, &["say", &run, "--status", "--json"]).await;
+    assert_eq!(
+        json_lines(&o),
+        vec![json!({"runId": run, "requestId": q, "n": 1, "answer": null, "status": words})]
+    );
+    let run = new_run(&fake, "i1538-in-time").await;
+    fake.mem.needs_input_with(&run, "engine_stop", |_| {});
+    let o = ham(&h, &["say", &run, "--status"]).await;
+    let said = format!("question 1 of run {run} was still open; ");
+    assert!(text(&o.stdout).starts_with(&said), "{}", text(&o.stdout));
+}
+
+/// The outage notice asks nothing, so its close is no question without an answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1538_a_closed_outage_notice_is_no_question_of_the_status() {
+    let fake = Fake::start().await;
+    let run = new_run(&fake, "i1538-outage").await;
+    fake.mem.add_agent(&run, "direct", "root", "running");
+    let q = fake.mem.needs_input_with(&run, "provider_outage", |p| {
+        p.blocking = false;
+        p.options = vec![];
+    });
+    fake.mem
+        .input_event(&run, "input-closed", &q, json!({"how": "recovered"}));
+    let h = home(&fake, "i1538-outage");
+    let o = ham(&h, &["say", &run, "--status"]).await;
+    assert_eq!(text(&o.stdout).trim(), format!("run {run} has no message"));
+}
+
 /// The service's word that session 1 was lost: a new session follows, or the run ends with it.
 fn lost(fake: &Fake, run: &str, then: &str) {
     let mut v = json!({"kind": "session-lost", "session": 1, "decidedAt": "2026-10-15T13:52:00Z", "cause": "no-heartbeat",

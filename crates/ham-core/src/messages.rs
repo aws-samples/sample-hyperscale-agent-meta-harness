@@ -1,11 +1,10 @@
 //! The client side of message control: what `ham` needs to send a message to a running Cline and to show what became of
 //! it. The wire types are `harness_protocol::messages`; the calls are `ham::message_routes`. This module is pure: the id the client mints, the
-//! confirmation of a held message, the words of a status and of a refusal, and the choice between an answer, a message and a follow-up.
+//! confirmation of a held message, the words of a status and of a refusal.
 //!
 //! The words never say "not delivered" of a message whose delivery is unknown, and they never repeat a control character the server sent.
 
 use crate::sanitize::display_line;
-use harness_protocol::api::v1::NeedsInputBrief;
 use harness_protocol::messages::{
     ConfirmHeld, MessageMode, MessageState, MessageView, RejectReason, SendMessageRequest,
 };
@@ -229,13 +228,9 @@ pub fn held_status_line(engine: Option<&str>, m: &MessageView, current_epoch_no:
     status_line_for(engine, m, current_epoch_no)
 }
 
-/// What the pending row says of a message. `current_epoch_no` is the number of the run's current session (`MessagesPage::epoch_no`), for
-/// the words of a held message. The words name the default engine; a run on another engine goes through [`status_line_for`].
-pub fn status_line(m: &MessageView, current_epoch_no: u32) -> String {
-    status_line_for(None, m, current_epoch_no)
-}
-
-/// [`status_line`] for a run on the engine `engine` names (an id of `crate::engines`; `None` and an id this build lacks name the default engine).
+/// What the pending row says of a message for a run on the engine `engine` names (an id of `crate::engines`; `None` and an id this build lacks
+/// name the default engine). `current_epoch_no` is the number of the run's current session (`MessagesPage::epoch_no`), for the words of a held
+/// message.
 pub fn status_line_for(engine: Option<&str>, m: &MessageView, current_epoch_no: u32) -> String {
     let say = |t: &str| crate::engines::say_for(engine, t);
     match m.state {
@@ -284,18 +279,6 @@ pub fn retry_chain_words(attempt: u32, of: u32) -> String {
     )
 }
 
-/// Issue 1233: [`status_line_for`], and for a pending `next` message while the run view shows a retry (`retry`, the run view's
-/// `RouteStatus::retry`) the same words followed by [`retry_chain_words`]. With no retry, and in every other state or mode, the words are
-/// [`status_line_for`]'s, byte for byte.
-pub fn status_line_during_retry(
-    engine: Option<&str>,
-    m: &MessageView,
-    current_epoch_no: u32,
-    retry: Option<(u32, u32)>,
-) -> String {
-    status_line_during_retry_for(engine, m, current_epoch_no, retry, false)
-}
-
 /// Issue 1281: the words after those of a waiting `next` message that names a model while the run's turn retries after a provider failure.
 /// Such a message never rides the next try (agentd keeps it off the resume, whose model is the retry's): it goes out when the turn ends, as
 /// a turn of its own on the model it asks for.
@@ -305,8 +288,10 @@ pub fn retry_chain_words_for_model(attempt: u32, of: u32) -> String {
     )
 }
 
-/// [`status_line_during_retry`] for a message that names a model (`asks_model`, `ham say --model`): during a retry its words end with
-/// [`retry_chain_words_for_model`] in place of [`retry_chain_words`]. With `asks_model` false the words are [`status_line_during_retry`]'s.
+/// Issue 1233: [`status_line_for`], and for a pending `next` message while the run view shows a retry (`retry`, the run view's
+/// `RouteStatus::retry`) the same words followed by [`retry_chain_words`]; for a message that names a model (`asks_model`, `ham say --model`)
+/// [`retry_chain_words_for_model`] stands in their place. With no retry, and in every other state or mode, the words are [`status_line_for`]'s,
+/// byte for byte.
 pub fn status_line_during_retry_for(
     engine: Option<&str>,
     m: &MessageView,
@@ -540,13 +525,8 @@ pub struct Refusal {
     pub definitive: bool,
 }
 
-/// The words of an HTTP answer to a send (`status` 0 stands for no answer at all). `message` is the server's own text, used for the codes
-/// this client has no name for.
-pub fn explain_refusal(status: u16, code: &str, message: &str) -> Refusal {
-    explain_refusal_for(None, status, code, message)
-}
-
-/// [`explain_refusal`] for a run on the engine `engine` names (`None` and an id this build lacks name the default engine).
+/// The words of an HTTP answer to a send (`status` 0 stands for no answer at all), for a run on the engine `engine` names (`None` and an id this
+/// build lacks name the default engine). `message` is the server's own text, used for the codes this client has no name for.
 pub fn explain_refusal_for(
     engine: Option<&str>,
     status: u16,
@@ -610,27 +590,5 @@ pub fn explain_refusal_for(
         ),
         "not-found" if status == 404 => definitive("that run or message is no longer there"),
         _ => definitive(&display_line(message)),
-    }
-}
-
-/// Where Enter goes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SendRoute {
-    /// A question waits: the text is its answer (`POST /v1/runs/{runId}/input`, `continue_with_prompt`).
-    Answer { request_id: String },
-    /// Cline is working: the text is a message (`POST /v1/runs/{runId}/messages`).
-    Message,
-    /// The run is finished: the text prepares a follow-up run.
-    FollowUp,
-}
-
-/// The route Enter takes for a run that is `active` (not complete or cleared) with `open_question` (the run list row's `needsInput`).
-pub fn route_for(active: bool, open_question: Option<&NeedsInputBrief>) -> SendRoute {
-    match (active, open_question) {
-        (false, _) => SendRoute::FollowUp,
-        (true, Some(q)) => SendRoute::Answer {
-            request_id: q.request_id.clone(),
-        },
-        (true, None) => SendRoute::Message,
     }
 }

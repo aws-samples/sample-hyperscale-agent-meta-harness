@@ -29,9 +29,6 @@ pub enum CostsBy {
 }
 
 impl CostsBy {
-    /// The three words of `--by`, in the order the help lists them.
-    pub const WORDS: [&'static str; 3] = ["run", "model", "day"];
-
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "run" => Some(Self::Run),
@@ -268,17 +265,6 @@ fn count_line(n: u32, one: &str, many: &str) -> Option<String> {
         1 => Some(format!("1 {one}")),
         n => Some(format!("{n} {many}")),
     }
-}
-
-/// The lines `ham costs` prints for `answer`, grouped `by`: a stage's answer without the members beside the totals.
-pub fn lines(answer: &CostsResponse, by: CostsBy) -> Vec<String> {
-    answer_lines(
-        &CostsAnswer {
-            totals: answer.clone(),
-            ..CostsAnswer::default()
-        },
-        by,
-    )
 }
 
 /// The lines `ham costs` prints for `answer`, grouped `by`: the table (a range reads `<low> to <high>`, and so does the total of a table

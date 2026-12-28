@@ -128,8 +128,7 @@ fn all_set() -> Config {
 fn unset_of_each_new_key_leaves_the_other_sixteen_alone() {
     let full = all_set();
     // `run.copy_every_seconds` is not in the list: it cannot be set beside `run.copy_every_minutes` (tests/b823_copy_seconds_key.rs).
-    assert_eq!(non_defaults().len(), 85);
-    assert_eq!(KEYS.len(), 86);
+    assert_eq!(non_defaults().len(), KEYS.len() - 1);
     for (key, _, printed) in non_defaults() {
         assert_eq!(
             get_key(&full, key).unwrap().as_deref(),

@@ -7,8 +7,9 @@
 
 use ham_core::runfilter::{
     FIRST_PAGE, Gutter, IndexEntry, Pages, Refresh, RunRow, RunsFilter, RunsRead, Scope, lay_read,
-    merge_first_page, newly_needing_you, select_after,
+    merge_first_page, select_after,
 };
+use ham_core::tagexplore::TagQuery;
 use harness_protocol::api::v1::RunSummary;
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -274,11 +275,7 @@ fn the_gutter_marks_running_needing_you_and_failed() {
 }
 
 #[test]
-fn each_gutter_has_a_glyph_and_a_word() {
-    assert_eq!(Gutter::Running.word(), "running");
-    assert_eq!(Gutter::NeedsYou.word(), "needs you");
-    assert_eq!(Gutter::Failed.word(), "failed");
-    assert_eq!(Gutter::None.word(), "");
+fn each_gutter_has_a_glyph() {
     let glyphs = [
         Gutter::Running,
         Gutter::NeedsYou,
@@ -688,56 +685,6 @@ fn a_row_that_left_the_newest_page_is_dropped_and_the_older_rows_are_kept() {
 }
 
 #[test]
-fn a_run_that_starts_needing_you_is_found_by_comparing_two_lists() {
-    let before = vec![
-        plain("A", "active", "x"),
-        plain("B", "active", "x"),
-        run(
-            "C",
-            "active",
-            repo("x"),
-            "2026-10-16T08:00:00Z",
-            needs_input(),
-        ),
-    ];
-    let after = vec![
-        run(
-            "A",
-            "active",
-            repo("x"),
-            "2026-10-16T08:00:00Z",
-            needs_input(),
-        ),
-        plain("B", "active", "x"),
-        run(
-            "C",
-            "active",
-            repo("x"),
-            "2026-10-16T08:00:00Z",
-            needs_input(),
-        ),
-        run(
-            "D",
-            "active",
-            repo("x"),
-            "2026-10-16T08:00:00Z",
-            needs_input(),
-        ),
-    ];
-    assert_eq!(
-        newly_needing_you(&before, &after),
-        vec!["A".to_string(), "D".to_string()]
-    );
-    assert!(newly_needing_you(&after, &after).is_empty());
-    assert!(
-        newly_needing_you(&after, &before).is_empty(),
-        "answered runs are not new"
-    );
-    // The first list ever read has no 'before': every run that waits counts.
-    assert_eq!(newly_needing_you(&[], &after).len(), 3);
-}
-
-#[test]
 fn the_router_names_command_attempts_by_the_grammar_of_decision_0178() {
     use ham_core::router::is_command_attempt;
     for yes in [
@@ -769,28 +716,6 @@ fn running_is_a_word_for_the_runs_the_gutter_marks_running() {
     let mut f = RunsFilter::new();
     f.set_text("running");
     assert_eq!(f.visible(&rows), vec![0]);
-}
-
-#[test]
-fn a_run_that_waited_while_finished_and_waits_again_counts_as_new() {
-    // The held list carried a stale question on a finished run; the new list has the run active and waiting.
-    let before = vec![run(
-        "A",
-        "complete",
-        repo("x"),
-        "2026-10-16T08:00:00Z",
-        needs_input(),
-    )];
-    let after = vec![run(
-        "A",
-        "active",
-        repo("x"),
-        "2026-10-16T08:00:00Z",
-        needs_input(),
-    )];
-    assert_eq!(newly_needing_you(&before, &after), vec!["A".to_string()]);
-    // And a finished run that still carries one is never new.
-    assert!(newly_needing_you(&after, &before).is_empty());
 }
 
 #[test]
@@ -977,54 +902,54 @@ fn picked_tags_are_and_and_clear_with_the_other_filters() {
     let rows = vec![a, b, c.clone()];
     let mut f = RunsFilter::new();
     assert!(!f.is_narrowed());
-    f.set_tags(tags(&["topic:a"]));
-    assert_eq!(f.tags(), ["topic:a"]);
+    f.set_query(TagQuery::picks_only(tags(&["topic:a"])));
+    assert_eq!(f.query().picks(), ["topic:a"]);
     assert!(f.is_narrowed(), "a pick narrows the list");
     assert!(!f.is_filtering(), "words only: a pick is not a word");
     assert_eq!(f.visible(&rows), [0, 1]);
     // Picks are AND.
-    f.set_tags(tags(&["topic:a", "topic:b"]));
+    f.set_query(TagQuery::picks_only(tags(&["topic:a", "topic:b"])));
     assert_eq!(f.visible(&rows), [0]);
-    f.set_tags(tags(&["topic:b"]));
+    f.set_query(TagQuery::picks_only(tags(&["topic:b"])));
     assert_eq!(f.visible(&rows), [0, 2]);
     // A pick is an exact tag: a part of it, or another case, is a different tag.
-    f.set_tags(tags(&["topic"]));
+    f.set_query(TagQuery::picks_only(tags(&["topic"])));
     assert!(f.visible(&rows).is_empty());
-    f.set_tags(tags(&["TOPIC:B"]));
+    f.set_query(TagQuery::picks_only(tags(&["TOPIC:B"])));
     assert!(f.visible(&rows).is_empty());
     // Words, the scope and the picks all apply.
-    f.set_tags(tags(&["topic:b"]));
+    f.set_query(TagQuery::picks_only(tags(&["topic:b"])));
     f.set_text("calc");
     assert_eq!(f.visible(&rows), [0], "calc finds A and B, topic:b keeps A");
     f.set_text("");
     f.toggle_scope(Some(&c));
     assert_eq!(f.visible(&rows), [2], "the web project and topic:b");
-    f.set_tags(tags(&["topic:a"]));
+    f.set_query(TagQuery::picks_only(tags(&["topic:a"])));
     assert!(
         f.visible(&rows).is_empty(),
         "no run of the web project holds topic:a"
     );
     // Clearing empties all three.
     f.set_text("calc");
-    f.clear();
+    f = RunsFilter::default();
     assert!(!f.is_narrowed());
-    assert_eq!((f.text(), f.tags().len()), ("", 0));
+    assert_eq!((f.text(), f.query().picks().len()), ("", 0));
     assert_eq!(f.scope(), &Scope::All);
     assert_eq!(f.visible(&rows), [0, 1, 2]);
     // The Esc of the screen builds a fresh filter: the same thing.
     let fresh = RunsFilter::new();
-    assert!(!fresh.is_narrowed() && fresh.tags().is_empty());
+    assert!(!fresh.is_narrowed() && fresh.query().picks().is_empty());
     // A pick listed twice counts once.
-    f.set_tags(tags(&["topic:a", "topic:a"]));
-    assert_eq!(f.tags(), ["topic:a"]);
+    f.set_query(TagQuery::picks_only(tags(&["topic:a", "topic:a"])));
+    assert_eq!(f.query().picks(), ["topic:a"]);
 }
 
 #[test]
 fn the_summary_reads_the_picks_as_plus_tokens() {
     let mut f = RunsFilter::new();
-    f.set_tags(tags(&["topic:a", "tech:b"]));
+    f.set_query(TagQuery::picks_only(tags(&["topic:a", "tech:b"])));
     assert_eq!(f.summary(12, 212), "12 of 212 runs match +topic:a +tech:b");
-    f.set_tags(tags(&["tech:go"]));
+    f.set_query(TagQuery::picks_only(tags(&["tech:go"])));
     assert_eq!(f.summary(0, 212), "no run matches +tech:go (212 runs)");
     assert_eq!(f.summary(1, 1), "1 of 1 run match +tech:go");
     // With words and a scope: the scope first, the words quoted, then the picks.
@@ -1042,7 +967,7 @@ fn the_summary_reads_the_picks_as_plus_tokens() {
     // A tag drawn in the line is cleaned like any other text.
     let esc = format!("topic:{}x", '\u{1b}');
     let mut g = RunsFilter::new();
-    g.set_tags(vec![esc]);
+    g.set_query(TagQuery::picks_only(vec![esc]));
     assert!(!g.summary(1, 5).contains('\u{1b}'));
     // No pick, no word, no scope: the plain count.
     assert_eq!(RunsFilter::new().summary(300, 300), "300 runs");
@@ -1087,9 +1012,7 @@ fn index_entry_keeps_tags_and_the_newest_page_refresh_overwrites_them() {
 }
 
 #[test]
-fn b689_paused_and_stalled_runs_have_their_words_and_the_filter_finds_the_ones_r_resumes() {
-    assert_eq!(Gutter::Paused.word(), "paused");
-    assert_eq!(Gutter::Stalled.word(), "stalled");
+fn b689_the_filter_finds_the_paused_and_stalled_runs_r_resumes() {
     let stopped = |id: &str, status: &str, mode: &str| {
         RunRow::from_summary(&run(
             id,

@@ -1,6 +1,6 @@
 //! Issues 1430 and 1413 together, once both landed branches are merged: one retry bound per gateway operation and one retry layer for git
 //! calls. `push-pr` runs inside `git_tries::within_operation` whichever entry point the Lambda uses (`handle`, `handle_by`,
-//! `gateway_event_by`), so every git call of one `push-pr` shares the bound of `GitTries::STANDARD` and the call ends inside the delivery
+//! `gateway_event_by`), so every git call of one `push-pr` shares the bound of `GIT_TRIES` and the call ends inside the delivery
 //! function's timeout (`DELIVERY_TIMEOUT_S` of `infra/lib/config.ts`, read here). `git_tries` is the one layer that retries a busy git
 //! endpoint; `ThrottleWait` (`HAMH_DELIVERY_THROTTLE_WAIT_S`) tries only CreatePullRequest again and never wraps the push. Real git runs
 //! through a stand-in program written under TMPDIR at run time; the remotes are local bare repositories; the clocks move by hand and the
@@ -15,7 +15,7 @@ use delivery::codecommit_reads::PauseFuture;
 use delivery::error::DeliveryError;
 use delivery::gateway::{Gateway, GatewayRequest};
 use delivery::git::Git;
-use delivery::git_tries::GitTries;
+use delivery::git_tries::GIT_TRIES;
 use delivery::lambda::gateway_event_by;
 use delivery::throttle::{FUNCTION_TIMEOUT_S, ThrottleWait};
 use harness_protocol::store::s3::verified_bundle_key;
@@ -121,7 +121,7 @@ fn git_of(bin: &Path, home: &Path, t: &Arc<Time>) -> Git {
     Git::with(
         bin,
         home,
-        GitTries::STANDARD,
+        GIT_TRIES,
         move || {
             let mut now = c.now.lock().unwrap();
             let at = c.start + *now;
@@ -348,7 +348,7 @@ async fn push_pr_through(
 }
 
 /// The bundle fetch of a push-pr (its remote call 1) answered busy five times while each try takes 100 s: it passes on its sixth try,
-/// when the operation is about 600 s old, the bound of `GitTries::STANDARD`.
+/// when the operation is about 600 s old, the bound of `GIT_TRIES`.
 fn fetch_busy_to_the_bound(w: &World) {
     for n in 1..=5 {
         w.stand_in.answer(n, BUSY_429);
@@ -494,7 +494,7 @@ fn d1430m_the_gateway_timeout_is_the_delivery_timeout_of_infra() {
     let timeout = delivery_timeout_s();
     assert_eq!(FUNCTION_TIMEOUT_S, timeout);
     assert_eq!(
-        GitTries::STANDARD.bound,
+        GIT_TRIES.bound,
         Duration::from_secs(timeout - KEPT_FOR_THE_REST_S),
         "the git bound is the delivery timeout less the time kept for the rest of the operation"
     );

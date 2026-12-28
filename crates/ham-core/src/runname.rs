@@ -39,14 +39,10 @@ pub const MAX_NAME_COLUMNS: usize = 64;
 pub const MAX_NAME_BYTES: usize = 256;
 /// The most characters of the user turn: 3,007 characters of excerpt, every `<` and `>` made four characters, and the wrapper.
 pub const MAX_USER_TEXT_CHARS: usize = 12_100;
-/// A prompt of this many characters or fewer goes to the model whole (the shared excerpt of `utility`).
-pub const WHOLE_CHARS: usize = utility::EXCERPT_WHOLE_CHARS;
 /// The head of a longer prompt that the model sees ...
 pub const HEAD_CHARS: usize = 2000;
 /// ... and its tail.
 pub const TAIL_CHARS: usize = 1000;
-/// What stands where the middle of a long prompt was left out.
-pub const CUT_MARK: &str = utility::EXCERPT_CUT_MARK;
 const _: () = assert!(HEAD_CHARS == utility::EXCERPT_HEAD_CHARS);
 const _: () = assert!(TAIL_CHARS == utility::EXCERPT_TAIL_CHARS);
 /// A reply longer than this is not a name.
@@ -480,7 +476,7 @@ pub struct Plan {
 }
 
 /// Builds the user turn for `prompt` from the shared [`utility::excerpt`]: the redacted text, whole up to 3,000 characters and otherwise
-/// its first 2,000 and last 1,000 around [`CUT_MARK`], escaped and wrapped. At most [`MAX_USER_TEXT_CHARS`] characters whatever the size
+/// its first 2,000 and last 1,000 around [`utility::EXCERPT_CUT_MARK`], escaped and wrapped. At most [`MAX_USER_TEXT_CHARS`] characters whatever the size
 /// of the prompt. Issue 1191: when the prompt holds exactly one `Task:` line ([`own_task`]), the excerpt is of that line's task alone, so a
 /// shared header or a line that lists sibling tasks does not name the run, and a task of fewer than 4 words asks no model. The run tags
 /// build their user turn from the excerpt of the whole prompt.
@@ -771,7 +767,8 @@ fn is_all_caps(s: &str) -> bool {
     lower == 0 && upper > 4
 }
 
-fn capitalise(s: &str) -> String {
+/// `s` with its first letter in capitals.
+pub fn capitalise(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),

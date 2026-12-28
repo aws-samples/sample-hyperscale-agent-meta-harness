@@ -9,10 +9,17 @@
 use crate::common;
 
 use agentd::direct::observe::{
-    LOG_FILE, is_test_run, last_log_observation, note_says_pass, parse_last_entry,
+    LOG_FILE, is_test_run, last_log_observation_for, note_says_pass, parse_last_entry,
 };
+use agentd::direct::records::Records;
 use common::scratch;
-use harness_protocol::direct::{DirectObservationKind, banned_claim_word};
+use harness_protocol::direct::{DirectObservation, DirectObservationKind, banned_claim_word};
+use std::path::Path;
+
+/// The observation with the records of the tree as it is.
+fn last_log_observation(wt: &Path) -> Option<DirectObservation> {
+    last_log_observation_for(wt, &Records::read(wt))
+}
 
 fn red(text: &str) -> Option<(String, String, Option<String>)> {
     parse_last_entry(text).map(|o| {

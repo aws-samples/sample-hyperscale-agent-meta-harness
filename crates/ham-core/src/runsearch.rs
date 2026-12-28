@@ -261,7 +261,8 @@ fn normal_text(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn text_of_content(data: &Value) -> Option<&str> {
+/// The text of a message fragment: `content.text` of a text block (or of a block that names no type).
+pub fn text_of_content(data: &Value) -> Option<&str> {
     let content = data.get("content")?;
     match content.get("type").and_then(Value::as_str) {
         Some("text") | None => content.get("text").and_then(Value::as_str),
@@ -618,11 +619,6 @@ impl BodyBuilder {
         !self.tail_full
     }
 
-    /// The body, unredacted; see [`BodyBuilder::finish_with`].
-    pub fn finish(self, all_read: bool) -> SearchBody {
-        self.finish_with(all_read, &|s: &str| s.to_string())
-    }
-
     /// The body. `all_read` says every chunk of the run was read without a fault; the body is [`Coverage::Full`] only then and
     /// only if nothing was cut to a limit and nothing lies between the head and the tail that neither holds.
     ///
@@ -854,12 +850,6 @@ fn snippet_of(text: &str, at: usize) -> String {
     single_line(&s)
 }
 
-/// Matches `item` against the folded `terms`: every term must occur in the body, the prompt, the repository or the model. The match
-/// is reported in the chat body when the first term occurs there (with the place of its piece), else in the first field that has it.
-pub fn find_match(item: &SearchItem, terms: &[Vec<char>]) -> Option<Match> {
-    find_match_redacted(item, terms, &|s: &str| s.to_string())
-}
-
 /// The char index in `text` where the earliest of `terms` starts; 0 when none occurs (a match that exists only inside text the
 /// redaction replaced).
 fn locate(text: &str, terms: &[&Vec<char>]) -> usize {
@@ -871,7 +861,10 @@ fn locate(text: &str, terms: &[&Vec<char>]) -> usize {
         .unwrap_or(0)
 }
 
-/// [`find_match`] with the snippet taken from `redact`ed text: the piece (or field) that holds the match is redacted whole before
+/// Matches `item` against the folded `terms`: every term must occur in the body, the prompt, the repository or the model. The match
+/// is reported in the chat body when the first term occurs there (with the place of its piece), else in the first field that has it.
+///
+/// The snippet is taken from `redact`ed text: the piece (or field) that holds the match is redacted whole before
 /// the snippet is clipped, so a secret stored in a body can never be shown in part. The run matches on the stored text; when the
 /// match lay inside text the redaction replaced, the snippet starts at the beginning of the piece.
 pub fn find_match_redacted(
@@ -1022,24 +1015,16 @@ pub struct SearchQuery {
 impl SearchQuery {
     /// The request path with its query string.
     pub fn path(&self) -> String {
-        let mut parts = vec![format!(
-            "q={}",
-            crate::transcript::encode_component(&self.q)
-        )];
+        let mut parts = vec![format!("q={}", crate::run_index::percent_encode(&self.q))];
         if let Some(s) = &self.since {
-            parts.push(format!("since={}", crate::transcript::encode_component(s)));
+            parts.push(format!("since={}", crate::run_index::percent_encode(s)));
         }
         if let Some(l) = self.limit {
             parts.push(format!("limit={l}"));
         }
         if let Some(a) = &self.after {
-            parts.push(format!("after={}", crate::transcript::encode_component(a)));
+            parts.push(format!("after={}", crate::run_index::percent_encode(a)));
         }
         format!("/v1/search?{}", parts.join("&"))
     }
-}
-
-/// Reads a response body.
-pub fn parse_response(body: &[u8]) -> Result<SearchResponse, String> {
-    serde_json::from_slice(body).map_err(|e| e.to_string())
 }

@@ -326,7 +326,7 @@ fn i1470_with_uploads_never_changes_whether_a_card_can_be_resumed() {
 #[test]
 fn i1470_a_next_sentence_inside_the_engines_quoted_words_is_not_the_next_step() {
     let quoted = format!(
-        "The harness ended the run: Cline ended 2 rounds in a row with the same last line. Rule: blocked-twice. Its words: \"BLOCKED: {} CPU idle.\"",
+        "The harness ended the run: Cline reported the same blocker 2 rounds in a row. Rule: blocked-twice. Its words: \"BLOCKED: {} CPU idle.\"",
         upload_sentence()
     );
     assert_eq!(next_step_sentence(&quoted), None, "{quoted}");

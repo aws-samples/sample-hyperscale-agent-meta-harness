@@ -187,7 +187,7 @@ fn capped_body(text: &str) -> (String, bool) {
 }
 
 /// FNV-1a over the parts, with a separator byte between them.
-fn fnv(parts: &[&str]) -> u64 {
+pub(crate) fn fnv(parts: &[&str]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for p in parts {
         for b in p.bytes().chain(std::iter::once(0x1f)) {

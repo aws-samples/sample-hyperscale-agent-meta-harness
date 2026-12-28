@@ -9,7 +9,7 @@
 use ham_core::command::{Command, DirectArgs, parse};
 use ham_core::help;
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 
 const RUN: &str = "01K6A0000000000000000000T4";
 const FLAG: &str = "--allow-attached-secrets";
@@ -44,7 +44,13 @@ fn follow_up(extra: &[&str]) -> DirectArgs {
 }
 
 fn wire(d: &DirectArgs) -> serde_json::Value {
-    let r = direct_run_request(d, DirectInputs::default(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        d,
+        DirectInputs::default(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     serde_json::to_value(&r).unwrap()
 }
 

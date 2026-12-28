@@ -15,7 +15,7 @@
 //! the commits it needs. The route answers such a copy with a second object, [`SnapshotBase`] (the member `base`), for a client that
 //! asked for the copy in parts, and tells a client that takes one file to update.
 //!
-//! `control-api` runs [`bundle_head`] on the stored bundle's first [`HEADER_BYTES`] bytes; `ham` runs [`verify_download`] on what it
+//! `control-api` runs [`bundle_head`] on the stored bundle's first [`HEADER_BYTES`] bytes; `ham` runs [`verify_object`] on what it
 //! downloaded. A presigned URL is a bearer capability: [`SnapshotDownload`] hides it from `Debug`, and nothing logs it.
 
 use harness_protocol::common::is_utc_timestamp;
@@ -228,9 +228,4 @@ pub fn verify_object(prefix: &[u8], size: u64, d: &SnapshotDownload) -> Result<(
         });
     }
     Ok(())
-}
-
-/// [`verify_object`] for the whole object in memory.
-pub fn verify_download(bytes: &[u8], d: &SnapshotDownload) -> Result<(), SnapshotError> {
-    verify_object(bytes, bytes.len() as u64, d)
 }

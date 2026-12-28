@@ -1420,7 +1420,11 @@ fn i1512_an_answer_gives_the_resumes_and_the_wait_schedule_back() {
     // Two were spent by the session before. Issue 1517: an answer alone gives them back only in a run with no other route.
     for (routes, left) in [(routes(&[OPUS_US]), 3), (five(), 1)] {
         let mut l = ladder(routes);
-        l.count_resumes(2);
+        l.count_resumes(agentd::direct::slice::Spent {
+            since_answer: 2,
+            on_route: 2,
+            idle: 0,
+        });
         l.answered();
         assert_eq!(resumes_left(&mut l, t), left);
     }

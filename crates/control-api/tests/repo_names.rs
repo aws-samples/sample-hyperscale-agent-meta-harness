@@ -1,7 +1,6 @@
-//! The repository-name rule of a stage (`control_api::repo_names`): which CodeCommit repository names an operator may allow. The rule is the list in
+//! The repository-name rule of a stage (`ham_core::repo_names`): which CodeCommit repository names an operator may allow. The rule is the list in
 //! `HAMH_REPO_NAMES` (the CDK app sets it from the `repoNames` of the account-file entry); without it the rule is the default `hamh-e2e-*`. The words are one table,
-//! `infra/test/fixtures/repo-names.json`, which the TypeScript rules (`infra/lib/repo-names.ts`), `scripts/lib/aws_target.py` and the copy of this matcher in the
-//! `delivery` crate run as well.
+//! `infra/test/fixtures/repo-names.json`, which the TypeScript rules (`infra/lib/repo-names.ts`) and `scripts/lib/aws_target.py` run as well.
 #![allow(clippy::unwrap_used)]
 
 use control_api::repo_names::{EARLIER_DEFAULT_PREFIX, RepoNames};
@@ -148,7 +147,10 @@ fn the_default_rule_also_covers_the_repositories_made_under_the_earlier_names() 
     let d = RepoNames::default();
     for rest in ["python-calc", "new-20260925", "ntier-web-20261001", "x"] {
         let name = format!("{EARLIER_DEFAULT_PREFIX}{rest}");
-        assert!(d.allows_earlier_name(&name), "{name}");
+        assert!(
+            d.allows_earlier_name(EARLIER_DEFAULT_PREFIX, &name),
+            "{name}"
+        );
         assert!(
             !d.allows(&name),
             "the rule lists the new prefix only: {name}"
@@ -169,7 +171,10 @@ fn only_the_exact_earlier_prefix_at_the_start_of_a_name_is_covered() {
         "python-calc".to_string(),
         "hamh-e2e-x".to_string(),
     ] {
-        assert!(!d.allows_earlier_name(&name), "{name}");
+        assert!(
+            !d.allows_earlier_name(EARLIER_DEFAULT_PREFIX, &name),
+            "{name}"
+        );
     }
 }
 
@@ -180,7 +185,10 @@ fn a_rule_covers_the_earlier_prefix_only_when_it_lists_the_default_entry() {
     let name = format!("{EARLIER_DEFAULT_PREFIX}python-calc");
     for rule in ["hamh-e2e-*", "my-app,hamh-e2e-*", "hamh-e2e-*,team-*"] {
         let r = RepoNames::parse(rule).unwrap();
-        assert!(r.allows_earlier_name(&name), "{rule}");
+        assert!(
+            r.allows_earlier_name(EARLIER_DEFAULT_PREFIX, &name),
+            "{rule}"
+        );
         assert!(
             !r.allows(&name),
             "{rule}: the entries list the new prefix only"
@@ -188,7 +196,10 @@ fn a_rule_covers_the_earlier_prefix_only_when_it_lists_the_default_entry() {
     }
     for rule in ["my-app", "team-*", "hamh-e2e-new-*", "hamh-e2e-python-calc"] {
         let r = RepoNames::parse(rule).unwrap();
-        assert!(!r.allows_earlier_name(&name), "{rule}");
+        assert!(
+            !r.allows_earlier_name(EARLIER_DEFAULT_PREFIX, &name),
+            "{rule}"
+        );
     }
     // A rule that lists the earlier prefix itself, or `*`, covers it as any entry does.
     assert!(

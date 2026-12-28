@@ -362,3 +362,37 @@ async fn i1262_an_older_clients_reader_skips_the_new_event_and_reads_the_events_
     );
     let _ = (Path::new("."), PathBuf::new());
 }
+
+/// Issue 1536: the list reads every run, however many calls that takes, and says that some runs could not be read only when a read
+/// failed; the same command again then lists what was missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1536_the_list_reaches_every_run_and_asking_again_reads_the_one_that_failed() {
+    const LEFT_OUT: &str = "some runs could not be read or were left out: ask again for the rest";
+    let fake = Fake::start_with(false).await;
+    // Pages of one run: the stage reads ten a call, so the oldest run is beyond the first call.
+    fake.mem.runs_page.store(1, Ordering::SeqCst);
+    let ids: Vec<String> = (0..12)
+        .map(|n| format!("01K5ZQ4T8M3N6P7R9S0V1W{n:04}"))
+        .collect();
+    for id in &ids {
+        seed(&fake, id, ME, "active", &[]);
+    }
+    let (oldest, newest) = (&ids[0], &ids[11]);
+    for (id, by) in [(oldest, "2026-12-10T08:00Z"), (newest, "2026-12-11T08:00Z")] {
+        let files = [(".ham/decisions/a.md", record("Which market?", by))];
+        seed(&fake, id, ME, "active", &files);
+    }
+    fake.mem.inner.lock().unwrap().decisions_down_for = Some(newest.clone());
+    let root = home(&fake, "i1536-rest");
+    let first = ham(&root, &["decisions"]).await;
+    let out = stdout(&first);
+    assert!(out.contains(oldest.as_str()), "{}", said(&first));
+    assert!(!out.contains(newest.as_str()), "{}", said(&first));
+    assert!(out.trim_end().ends_with(LEFT_OUT), "{}", said(&first));
+    fake.mem.inner.lock().unwrap().decisions_down_for = None;
+    let again = ham(&root, &["decisions"]).await;
+    let out = stdout(&again);
+    let at = |id: &String| out.find(id.as_str()).expect("the run is listed");
+    assert!(at(oldest) < at(newest), "needed-by order\n{}", said(&again));
+    assert!(!out.contains(LEFT_OUT), "{}", said(&again));
+}

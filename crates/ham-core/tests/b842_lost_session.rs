@@ -5,6 +5,7 @@
 //! that the age of the newest event tells a session that stopped answering from one that runs a long command.
 #![allow(clippy::unwrap_used)]
 
+use ham_core::chat::Block;
 use ham_core::chat::{BlockKind, ChatInputs, ChatModel, GapCause};
 use ham_core::lost_session::{
     self, CAUSE_NO_HEARTBEAT, CAUSE_NO_RESULT, FROM_COPY, FROM_START, KIND, SessionLost, THEN_END,
@@ -23,6 +24,10 @@ use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
 use harness_protocol::store::event_shard;
 use serde_json::{Value, json};
 use std::time::Duration;
+
+fn blocks(c: &StoredChat, began: Option<i64>) -> Vec<Block> {
+    c.timed_for(began).into_iter().map(|(_, b)| b).collect()
+}
 
 const RUN: &str = "01JABCDEFGHJKMNPQRSTVWXYZ0";
 /// 2026-11-14T07:00:00Z in Unix seconds.
@@ -512,9 +517,9 @@ fn tail(from: Option<u64>) -> CompletenessEntry {
 }
 
 fn bodies(p: TranscriptPage) -> Vec<String> {
-    let mut c = StoredChat::new();
+    let mut c = StoredChat::default();
     c.absorb(&p, Read::First);
-    c.blocks().into_iter().map(|b| b.body).collect()
+    blocks(&c, None).into_iter().map(|b| b.body).collect()
 }
 
 const EARLIER: &str =

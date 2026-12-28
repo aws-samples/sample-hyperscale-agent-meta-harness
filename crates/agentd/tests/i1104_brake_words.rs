@@ -133,7 +133,7 @@ fn i1104_the_blocked_detail_names_its_rule_word_before_the_quote() {
     let b = blocked("BLOCKED: need the API key");
     assert_eq!(
         b.detail,
-        "The harness ended the run: Cline ended 2 rounds in a row with the same last line. Rule: blocked-twice. Its words: \"BLOCKED: need the API key\""
+        "The harness ended the run: Cline reported the same blocker 2 rounds in a row. Rule: blocked-twice. Its words: \"BLOCKED: need the API key\""
     );
 }
 
@@ -142,7 +142,7 @@ fn i1104_the_label_keeps_the_first_sentence_only() {
     let b = blocked(&long_line());
     assert_eq!(
         DirectOutcome::StoppedOther.label_for(Some(&b.detail)),
-        "Cline stopped: the harness ended the run (Cline ended 2 rounds in a row with the same last line)"
+        "Cline stopped: the harness ended the run (Cline reported the same blocker 2 rounds in a row)"
     );
 }
 

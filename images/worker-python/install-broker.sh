@@ -37,7 +37,7 @@ fetch() {
 version() { row "$1" | cut -d' ' -f1; }
 
 rpm_file=$(fetch erlang)
-dnf install -y --setopt=install_weak_deps=False "$rpm_file" >/dev/null
+retry_run "dnf install erlang" dnf install -y --setopt=install_weak_deps=False "$rpm_file" >/dev/null
 dnf clean all >/dev/null
 otp=$(erl -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().')
 [ "$otp" = "$(version erlang | cut -d. -f1)" ] || { echo "install-broker.sh: OTP $otp is not the pinned $(version erlang)" >&2; exit 1; }

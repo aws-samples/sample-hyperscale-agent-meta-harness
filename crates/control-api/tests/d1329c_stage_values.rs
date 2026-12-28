@@ -716,9 +716,12 @@ async fn d1329c_the_lock_item_is_read_once_with_a_consistent_read() {
 #[tokio::test]
 async fn d1329c_a_lock_item_read_still_failing_answers_the_503_with_the_retry_words() {
     let tries = Tries::STANDARD.tries as usize;
-    for kind in [
-        "com.amazonaws.dynamodb.v20120810#ThrottlingException",
-        "com.amazon.coral.service#AccessDeniedException",
+    for (kind, said) in [
+        (
+            "com.amazonaws.dynamodb.v20120810#ThrottlingException",
+            ": DynamoDB asked to slow down (too many requests at once); wait a minute, then try again",
+        ),
+        ("com.amazon.coral.service#AccessDeniedException", ""),
     ] {
         let w = World::new();
         let ssm = replay(vec![]);
@@ -737,7 +740,8 @@ async fn d1329c_a_lock_item_read_still_failing_answers_the_503_with_the_retry_wo
         assert_eq!(status, 503, "{kind}: {v}");
         assert_eq!(v["code"], "unavailable", "{kind}: {v}");
         assert_eq!(
-            v["message"], "the harness is unavailable; retry with the same Idempotency-Key",
+            v["message"],
+            format!("the harness is unavailable{said}; retry with the same Idempotency-Key"),
             "{kind}: {v}"
         );
         assert_eq!(

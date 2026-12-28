@@ -10,7 +10,7 @@
 //!
 //! Three ways the pack reaches a run (`lifecycle/AGENTS.md`, routes T0a, T0b, T1, T2 of the pack design):
 //!
-//! - T0a, [`contract_rule`] and [`contract_rule_for`]: the contract as the user rule [`CONTRACT_RULE`] (`10-lifecycle.md`), beside `00-my-rules.md`.
+//! - T0a, [`contract_rule_for`]: the contract as the user rule [`CONTRACT_RULE`] (`10-lifecycle.md`), beside `00-my-rules.md`.
 //! - T0b, [`skills_as_rules`]: each skill body, frontmatter removed, as an always-on rule `2n-lifecycle-<step>.md` (for measuring the pack
 //!   before real skills; about 2,000 to 3,500 more tokens on every turn).
 //! - T1, [`skills`]: the skills as the `skills` member of the start request, which agentd writes beside the rules.
@@ -24,11 +24,12 @@
 //! `assets/default-continue.history.json`, [`refresh_default_continue`]; issue 1301).
 
 use crate::config::{DoxMode, LifecycleFlow};
+use crate::download::sha256_hex;
 use crate::rules::{self, RuleError, rule_file, validate_rule};
 use harness_protocol::api::v1::RuleFile;
+use harness_protocol::common::is_lower_hex;
 use harness_protocol::direct::{Skill, SkillFile};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Component, Path};
@@ -151,14 +152,6 @@ pub fn repo_files(mode: DoxMode) -> &'static [PackFile] {
     }
 }
 
-/// SHA-256 of `bytes` as lowercase hex.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// The pack's version, from the lock (`1.0.0`).
 pub fn version() -> String {
     serde_json::from_str::<serde_json::Value>(LOCK)
@@ -220,11 +213,6 @@ pub fn skills_for(mode: DoxMode) -> Vec<Skill> {
         }
     }
     all
-}
-
-/// The contract as the user rule [`CONTRACT_RULE`] (route T0a), in its `auto` text.
-pub fn contract_rule() -> RuleFile {
-    contract_rule_for(LifecycleFlow::Auto)
 }
 
 /// The contract as the user rule [`CONTRACT_RULE`] in the text a flow names (route T0a, `run.lifecycle_flow`).
@@ -352,12 +340,6 @@ pub fn skills_as_rules() -> Vec<RuleFile> {
         .collect()
 }
 
-/// Whether `name` is a rule name this module writes: the contract or a rendered skill.
-pub fn is_pack_rule_name(name: &str) -> bool {
-    name == CONTRACT_RULE
-        || rules::validate_rule_name(name).is_ok() && skill_rule_names().iter().any(|n| n == name)
-}
-
 /// The names [`skills_as_rules`] writes.
 pub fn skill_rule_names() -> Vec<String> {
     STEPS
@@ -389,10 +371,6 @@ fn is_version(text: &str) -> bool {
         && parts
             .iter()
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn is_digest(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `YYYY-MM-DD`: four digits, a month 01 to 12 and a day 01 to 31, each with its zero.
@@ -451,7 +429,7 @@ impl<'a> History<'a> {
             serde_json::from_str(text).map_err(|e| format!("{}: {e}", labels.file))?;
         for (path, hashes) in &raw.files {
             for (digest, label) in hashes {
-                if !is_digest(digest) {
+                if !is_lower_hex(digest, 64) {
                     return Err(format!(
                         "{}: {path}: {digest:?} is not a lower-case SHA-256",
                         labels.file

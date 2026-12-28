@@ -5,7 +5,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::internal::TurnCompleteRequest;
 use harness_protocol::direct::s3 as keys;
 use harness_protocol::envelope::{
@@ -51,11 +50,6 @@ fn entry(
         to_seq: to,
         count: n,
     }
-}
-
-#[test]
-fn the_protocol_is_1_38_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

@@ -8,7 +8,7 @@
 
 use ham_core::command::{Command, DirectArgs, parse};
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 
 const SHA: &str = "9d2f1a7c4b8e03d56a1f7c9e2b4d6a8c0e1f3a5b";
 
@@ -41,7 +41,13 @@ fn usage(argv: &[String]) -> String {
 #[test]
 fn i1365_a_pinned_base_sends_the_branch_and_the_required_commit() {
     let d = direct(&repo(&format!("main@{SHA}")));
-    let r = direct_run_request(&d, DirectInputs::default(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &d,
+        DirectInputs::default(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     assert_eq!(r.base_ref.as_deref(), Some("main"));
     assert_eq!(r.required_base_sha.as_deref(), Some(SHA));
     let wire = serde_json::to_value(&r).unwrap();
@@ -55,7 +61,13 @@ fn i1365_a_pinned_base_sends_the_branch_and_the_required_commit() {
 #[test]
 fn i1365_an_upper_case_commit_is_sent_in_lower_case() {
     let d = direct(&repo(&format!("release/5.72@{}", SHA.to_uppercase())));
-    let r = direct_run_request(&d, DirectInputs::default(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &d,
+        DirectInputs::default(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     assert_eq!(r.base_ref.as_deref(), Some("release/5.72"));
     assert_eq!(r.required_base_sha.as_deref(), Some(SHA));
 }
@@ -64,7 +76,13 @@ fn i1365_an_upper_case_commit_is_sent_in_lower_case() {
 fn i1365_a_base_without_a_full_commit_is_a_branch_as_before() {
     for base in ["main", "feature@x", "team@abc"] {
         let d = direct(&repo(base));
-        let r = direct_run_request(&d, DirectInputs::default(), &ModelPrefs::default()).unwrap();
+        let r = direct_run_request_in(
+            ham_core::models::builtin(),
+            &d,
+            DirectInputs::default(),
+            &ModelPrefs::default(),
+        )
+        .unwrap();
         assert_eq!(r.base_ref.as_deref(), Some(base));
         assert_eq!(r.required_base_sha, None);
         let wire = serde_json::to_string(&r).unwrap();

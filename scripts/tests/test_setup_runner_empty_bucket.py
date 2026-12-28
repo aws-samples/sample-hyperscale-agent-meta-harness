@@ -232,6 +232,7 @@ class ShapesCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, old, True)
         text = SCRIPT.read_text()
         self.assertIn("--no-paginate --max-keys 1000", text, "the script lists one page at a time")
+        shutil.copy(SCRIPT.parent / "lib.sh", old)
         earlier = old / "empty-bucket-earlier.sh"
         earlier.write_text(text.replace("--no-paginate --max-keys 1000", "--max-items 1000"))
         for versions, markers, layout in ((500, 600, "markers-first"), (999, 2, "markers-first"), (10, 1500, "markers-first"), (0, 2500, "markers-first"), (300, 1500, "versions-first")):

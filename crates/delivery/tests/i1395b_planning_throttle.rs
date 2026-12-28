@@ -20,7 +20,7 @@ use delivery::gateway::{
     NewRepoRequest, PullRequestInfo, RepoMeta, StageRequest, StageTarget,
 };
 use delivery::git::Git;
-use delivery::git_tries::GitTries;
+use delivery::git_tries::GIT_TRIES;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -168,13 +168,13 @@ fn world(throttled: Vec<&'static str>, git: Option<&dyn Fn(&Path) -> PathBuf>) -
 }
 
 /// A try of a call the endpoint keeps busy takes this long on the hand-moved clock of [`hand_driven_git`]: under
-/// [`GitTries::STANDARD`] (no try whose pause would end 600 s after the start) a call busy on every try is tried
+/// [`GIT_TRIES`] (no try whose pause would end 600 s after the start) a call busy on every try is tried
 /// [`BUSY_TRIES`] times, as `i1430_no_try_starts_past_the_bound_and_the_last_text_is_answered` counts.
 const TRY_TAKES: Duration = Duration::from_secs(100);
 /// The tries `git_tries` (issue 1430) makes of a call busy on every try, under [`TRY_TAKES`].
 const BUSY_TRIES: u32 = 6;
 
-/// A git over `bin` with the one retry layer of issue 1430 (`Git::with`: [`GitTries::STANDARD`]): each read of its clock moves it
+/// A git over `bin` with the one retry layer of issue 1430 (`Git::with`: [`GIT_TRIES`]): each read of its clock moves it
 /// on by [`TRY_TAKES`], each pause is recorded in the returned list and moves the clock by its length, and no pause takes time.
 fn hand_driven_git(
     bin: impl Into<PathBuf>,
@@ -187,7 +187,7 @@ fn hand_driven_git(
     let git = Git::with(
         bin,
         home,
-        GitTries::STANDARD,
+        GIT_TRIES,
         move || {
             let mut now = c.lock().unwrap();
             let at = start + *now;
@@ -285,11 +285,11 @@ async fn i1395b_a_git_fetch_answered_429_twice_then_served_stages_the_run() {
         3,
         "two throttled fetches, then the one that served"
     );
-    // The tries inside the call paused once before each try again, each under its ceiling of 1 s and 2 s (`GitTries::STANDARD`).
+    // The tries inside the call paused once before each try again, each under its ceiling of 1 s and 2 s (`GIT_TRIES`).
     let p = w.pauses.lock().unwrap().clone();
     assert_eq!(p.len(), 2, "{p:?}");
     assert!(
-        p[0] <= GitTries::STANDARD.ceiling(1) && p[1] <= GitTries::STANDARD.ceiling(2),
+        p[0] <= GIT_TRIES.ceiling(1) && p[1] <= GIT_TRIES.ceiling(2),
         "{p:?}"
     );
     assert!(

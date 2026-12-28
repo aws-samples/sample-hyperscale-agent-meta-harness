@@ -13,7 +13,7 @@ use control_api::ids::rfc3339;
 use control_api::search::{SearchLimits, default_since, search_with};
 use ham_core::runsearch::{
     BodyBuilder, Coverage, HitField, Piece, SearchItem, SearchResponse, Source, owner_pk,
-    parse_response, search_sk, segs_to_string, sk_floor,
+    search_sk, segs_to_string, sk_floor,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -51,7 +51,7 @@ fn item(n: u32, minutes_ago: u64, lines: &[&str]) -> SearchItem {
         })
         .collect();
     b.head_chunk(u64::from(n % 7), pieces);
-    let body = b.finish(true);
+    let body = b.finish_with(true, &|s: &str| s.to_string());
     SearchItem {
         sk: search_sk(&created, &run_id(n)),
         run_id: run_id(n),
@@ -115,7 +115,7 @@ async fn call(t: &Tables, caller: &str, query: &[(&str, &str)]) -> (u16, String,
 async fn search(t: &Tables, caller: &str, query: &[(&str, &str)]) -> SearchResponse {
     let (status, body, _) = call(t, caller, query).await;
     assert_eq!(status, 200, "{body}");
-    parse_response(body.as_bytes()).unwrap()
+    serde_json::from_slice::<ham_core::runsearch::SearchResponse>(body.as_bytes()).unwrap()
 }
 
 // ---- finding ---------------------------------------------------------------------------------------------------------
@@ -309,7 +309,9 @@ async fn a_snippet_and_the_response_hold_no_token_the_body_kept() {
     assert!(!body.contains(&token), "{body}");
     assert!(diag.iter().all(|d| !d.contains(&token)));
     assert!(
-        parse_response(body.as_bytes()).unwrap().hits[0]
+        serde_json::from_slice::<ham_core::runsearch::SearchResponse>(body.as_bytes())
+            .unwrap()
+            .hits[0]
             .snippet
             .starts_with("deploy with")
     );
@@ -530,7 +532,8 @@ async fn the_deadline_ends_the_search_partial_and_the_token_continues_it() {
         }
         let (resp, _) = search_with(&request(ME, &q), ME, &deps(&t, &b), &limits).await;
         assert_eq!(resp.status, 200);
-        let r = parse_response(resp.body.as_bytes()).unwrap();
+        let r = serde_json::from_slice::<ham_core::runsearch::SearchResponse>(resp.body.as_bytes())
+            .unwrap();
         partial_seen |= r.partial;
         seen.extend(r.hits.iter().map(|h| h.run_id.clone()));
         rounds += 1;
@@ -572,7 +575,8 @@ async fn the_deadline_ends_the_search_partial_and_the_token_continues_it() {
         &limits,
     )
     .await;
-    let r = parse_response(resp.body.as_bytes()).unwrap();
+    let r = serde_json::from_slice::<ham_core::runsearch::SearchResponse>(resp.body.as_bytes())
+        .unwrap();
     assert_eq!(
         (r.searched, r.more, r.partial, r.next.is_some()),
         (10, true, false, true)
@@ -782,7 +786,8 @@ async fn an_early_stop_hands_back_the_position_it_was_given() {
         &limits,
     )
     .await;
-    let r = parse_response(resp.body.as_bytes()).unwrap();
+    let r = serde_json::from_slice::<ham_core::runsearch::SearchResponse>(resp.body.as_bytes())
+        .unwrap();
     assert_eq!(
         (r.searched, r.partial, r.more, r.next.as_deref()),
         (0, true, true, Some(token.as_str())),
@@ -796,7 +801,8 @@ async fn an_early_stop_hands_back_the_position_it_was_given() {
         &limits,
     )
     .await;
-    let r = parse_response(resp.body.as_bytes()).unwrap();
+    let r = serde_json::from_slice::<ham_core::runsearch::SearchResponse>(resp.body.as_bytes())
+        .unwrap();
     assert_eq!(
         (r.searched, r.partial, r.more, r.next),
         (0, true, true, None)
@@ -830,7 +836,8 @@ async fn a_query_that_outlasts_the_deadline_is_cut_off_and_reported_partial() {
         started.elapsed()
     );
     assert_eq!(resp.status, 200, "{}", resp.body);
-    let r = parse_response(resp.body.as_bytes()).unwrap();
+    let r = serde_json::from_slice::<ham_core::runsearch::SearchResponse>(resp.body.as_bytes())
+        .unwrap();
     assert_eq!((r.partial, r.more, r.hits.len()), (true, true, 0));
 }
 

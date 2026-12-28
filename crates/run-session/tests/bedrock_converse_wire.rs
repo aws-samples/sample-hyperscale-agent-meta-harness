@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 const HAIKU: &str = "us.anthropic.claude-haiku-5-5";
 
@@ -90,7 +89,7 @@ impl Seen {
 
 /// A stub that answers each request with the next of `answers` (the last one repeats).
 async fn stub(answers: Vec<Answer>) -> (String, Arc<Mutex<Vec<Seen>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable_listener().await;
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let log = seen.clone();

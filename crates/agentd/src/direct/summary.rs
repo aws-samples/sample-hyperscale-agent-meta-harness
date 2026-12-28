@@ -302,7 +302,7 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
         goal_rounds: None,
         // Issue 1174: the goal hook writes the loop's stop in `on_summary` when its brake ended the run.
         goal_stop: None,
-        // Issue 1240: set by the end sequence (`direct/mod.rs`) once the summary is built, for a run the time limit ended before the self-check.
+        // Issue 1240: set by the end sequence (`direct/session/end.rs`) once the summary is built, for a run the time limit ended before the self-check.
         self_check_not_run: None,
         schema_version: SUMMARY_SCHEMA_VERSION,
         run_id: i.run_id,
@@ -368,11 +368,11 @@ pub fn build_summary_with(i: SummaryInputs, extra: SummaryExtras) -> DirectSumma
         engine_config: None,
         // The tools module fills it through the `on_summary` hook; a run on a stage or a profile without the layer has none.
         tools: None,
-        // The driver's record of the review round is set by the end sequence (`direct/mod.rs`) once the summary is built.
+        // The driver's record of the review round is set by the end sequence (`direct/session/end.rs`) once the summary is built.
         review: None,
-        // The flow the run declared is read from the commits by the end sequence (`direct/mod.rs`) once the summary is built.
+        // The flow the run declared is read from the commits by the end sequence (`direct/session/end.rs`) once the summary is built.
         flow: None,
-        // What the engine was told about the delivery is set by the end sequence (`direct/mod.rs`) once the summary is built.
+        // What the engine was told about the delivery is set by the end sequence (`direct/session/end.rs`) once the summary is built.
         delivery_note: None,
         left_out: None,
         placed_attachments: Vec::new(),

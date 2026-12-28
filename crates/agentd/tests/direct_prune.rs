@@ -339,6 +339,38 @@ fn files_of_other_hashes_and_unknown_names_in_deps_are_not_touched() {
     assert!(p.join("libdep.rlib").exists());
 }
 
+/// A folder beside cargo's own whose name does not end in 16 lower-case hexadecimal digits is no unit, whatever files it holds.
+#[test]
+fn a_folder_whose_name_ends_in_no_hash_is_never_a_unit() {
+    let now = SystemTime::now();
+    let t = target("no-hash");
+    let p = profile(&t, "debug");
+    let fp = p.join(".fingerprint");
+    for (n, end) in [
+        (1, "main"),
+        (2, "00000000000000AB"),
+        (3, "00000000000000003"),
+    ] {
+        let h = unit(
+            &p,
+            "notes",
+            n,
+            "lib-notes",
+            now,
+            Duration::from_secs(90 * MIN),
+        );
+        std::fs::rename(
+            fp.join(format!("notes-{h}")),
+            fp.join(format!("notes-{end}")),
+        )
+        .unwrap();
+    }
+    assert_eq!(prune_target(&t, now, KEEP, &always), Pruned::default());
+    for end in ["main", "00000000000000AB", "00000000000000003"] {
+        assert!(fp.join(format!("notes-{end}")).is_dir(), "{end}");
+    }
+}
+
 // ---- links are not followed ---------------------------------------------------------------------------------------------------
 
 #[test]

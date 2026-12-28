@@ -8,7 +8,7 @@
 
 use ham_core::command::{Command, DirectArgs, parse, value_positions};
 use ham_core::models::{DEFAULT_MODEL_ID, ModelPrefs};
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 use ham_core::runtag::grammar::Reason;
 
 const RUN: &str = "01K6A0000000000000000000S7";
@@ -37,7 +37,13 @@ fn names(list: &[&str]) -> Vec<String> {
 }
 
 fn request_of(d: &DirectArgs) -> serde_json::Value {
-    let r = direct_run_request(d, DirectInputs::default(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        d,
+        DirectInputs::default(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     serde_json::to_value(r).unwrap()
 }
 
@@ -144,7 +150,8 @@ fn i567b_the_request_carries_the_tags_and_leaves_the_member_out_without_them() {
 /// Guard (green on the base too): a start without `--tag` builds the request of before, byte for byte.
 #[test]
 fn i567b_a_start_without_tag_builds_the_body_of_before_byte_for_byte() {
-    let r = direct_run_request(
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
         &direct(&START),
         DirectInputs::default(),
         &ModelPrefs::default(),

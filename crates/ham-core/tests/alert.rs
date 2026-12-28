@@ -97,10 +97,6 @@ fn the_notification_needs_the_option_and_an_unfocused_window() {
     let got = al.observe(&[A]);
     assert!(got[0].notify);
     assert_eq!(
-        got[0].notification_text().as_deref(),
-        Some("ham: Cline needs you (run 01M5287J)")
-    );
-    assert_eq!(
         bytes(&got[0]),
         b"\x07\x1b]9;ham: Cline needs you (run 01M5287J)\x07"
     );
@@ -157,10 +153,6 @@ fn an_alert_built_by_hand_still_writes_only_fixed_words_and_a_checked_id() {
         tmux: false,
     };
     assert_eq!(bytes(&a), b"\x1b]9;ham: Cline needs you\x07");
-    assert_eq!(
-        a.notification_text().as_deref(),
-        Some("ham: Cline needs you")
-    );
     let none = Alert {
         run_id: A.into(),
         bell: false,
@@ -168,7 +160,6 @@ fn an_alert_built_by_hand_still_writes_only_fixed_words_and_a_checked_id() {
         tmux: false,
     };
     assert!(bytes(&none).is_empty());
-    assert_eq!(none.notification_text(), None);
 }
 
 proptest! {

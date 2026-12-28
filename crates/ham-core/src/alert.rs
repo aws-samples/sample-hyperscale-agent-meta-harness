@@ -66,11 +66,6 @@ pub struct Alert {
 }
 
 impl Alert {
-    /// The notification's words: fixed text and, for a valid run id, its first eight characters. `None` when none is to be sent.
-    pub fn notification_text(&self) -> Option<String> {
-        self.notify.then(|| notification_text(None, &self.run_id))
-    }
-
     /// Writes what this alert sounds: the bell, then the notification. The bytes are built here from fixed words and the run id, never
     /// from text handed in.
     pub fn write_to(&self, w: &mut impl Write) -> io::Result<()> {

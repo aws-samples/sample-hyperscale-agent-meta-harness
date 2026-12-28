@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 /// Made-up run ids (the form of a real one, no real run): the held run and the run it waited for.
 const RUN: &str = "01K6A0000000000000000000S7";
 const BEFORE: &str = "01K6A0000000000000000000S8";
-const WHY: &str = "did not start: run 01K6A0000000000000000000S8 ended with the outcome Cline stopped: the harness ended the run (Cline ended 2 rounds in a row with the same last line)";
+const WHY: &str = "did not start: run 01K6A0000000000000000000S8 ended with the outcome Cline stopped: the harness ended the run (Cline reported the same blocker 2 rounds in a row)";
 
 fn summary_json() -> Value {
     json!({

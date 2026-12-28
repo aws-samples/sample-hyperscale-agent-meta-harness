@@ -307,7 +307,7 @@ async fn a_429_and_a_plan_limit_keep_their_words_and_the_gateway_is_never_asked(
     let w = world(STORED);
     w.tavily.push_search(Err(Fail::new(
         ResearchErrorCode::UpstreamRateLimited,
-        "Tavily is limiting the rate of calls",
+        "Tavily asked to slow down (too many requests at once); wait a minute, then try again",
     )
     .with_retry_after(7)));
     w.tavily

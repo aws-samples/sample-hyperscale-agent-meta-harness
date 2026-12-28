@@ -2,7 +2,7 @@
 //! words with no retry under way are as they were, byte for byte.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::messages::{status_line_during_retry, status_line_for};
+use ham_core::messages::{status_line_during_retry_for, status_line_for};
 use harness_protocol::messages::{MessageMode, MessageState, MessageView};
 
 fn view(state: MessageState, mode: MessageMode) -> MessageView {
@@ -32,16 +32,13 @@ fn view(state: MessageState, mode: MessageMode) -> MessageView {
 fn i1233_a_next_message_that_waits_during_a_retry_names_the_retry_chain() {
     let m = view(MessageState::Pending, MessageMode::Next);
     assert_eq!(
-        status_line_during_retry(Some("cline"), &m, 1, Some((2, 4))),
+        status_line_during_retry_for(Some("cline"), &m, 1, Some((2, 4)), false),
         "waiting for Cline to finish its turn; the turn retries after a provider failure (try 2 of 4), and the message goes out with the next try"
     );
     // The words begin with those of a message with no retry under way.
     assert!(
-        status_line_during_retry(Some("cline"), &m, 1, Some((2, 4))).starts_with(&status_line_for(
-            Some("cline"),
-            &m,
-            1
-        ))
+        status_line_during_retry_for(Some("cline"), &m, 1, Some((2, 4)), false)
+            .starts_with(&status_line_for(Some("cline"), &m, 1))
     );
 }
 
@@ -49,7 +46,7 @@ fn i1233_a_next_message_that_waits_during_a_retry_names_the_retry_chain() {
 fn with_no_retry_and_in_every_other_state_the_words_are_as_before() {
     let next = view(MessageState::Pending, MessageMode::Next);
     assert_eq!(
-        status_line_during_retry(Some("cline"), &next, 1, None),
+        status_line_during_retry_for(Some("cline"), &next, 1, None, false),
         "waiting for Cline to finish its turn"
     );
     // A `now` message and every state but pending keep their words, retry or not.
@@ -62,7 +59,7 @@ fn with_no_retry_and_in_every_other_state_the_words_are_as_before() {
     ] {
         let m = view(state, mode);
         assert_eq!(
-            status_line_during_retry(Some("cline"), &m, 1, Some((2, 4))),
+            status_line_during_retry_for(Some("cline"), &m, 1, Some((2, 4)), false),
             status_line_for(Some("cline"), &m, 1),
             "{state:?} {mode:?}"
         );
@@ -79,10 +76,6 @@ fn dnew_r45bfixfixfix_a_model_message_during_a_retry_waits_for_the_turn_end() {
     assert_eq!(
         status_line_during_retry_for(Some("cline"), &m, 1, Some((2, 4)), true),
         "waiting for Cline to finish its turn; the turn retries after a provider failure (try 2 of 4), and the message waits for the turn to end, then goes out as a turn of its own on the model it asks for"
-    );
-    assert_eq!(
-        status_line_during_retry_for(Some("cline"), &m, 1, Some((2, 4)), false),
-        status_line_during_retry(Some("cline"), &m, 1, Some((2, 4)))
     );
     // With no retry under way the words are those of any waiting message.
     assert_eq!(

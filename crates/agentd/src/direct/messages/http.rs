@@ -37,7 +37,7 @@ use crate::direct::messages::types::{
     ClaimOutcome, Delivered, FailReason, Held, History, HistoryError, Message, Mode, Notice,
     Refusal, RejectReason, SealMode, SealOutcome, StoreError,
 };
-use crate::http::{SignedHttp, SignedRequest};
+use crate::http::{SignedHttp, SignedRequest, gateway_said};
 use harness_protocol::api::ApiError;
 use harness_protocol::api::internal::PendingControl;
 use harness_protocol::messages as wire;
@@ -295,7 +295,7 @@ impl HttpMessageStore {
         let api: Option<ApiError> = serde_json::from_slice(&bytes).ok();
         let (code, message) = match api {
             Some(a) => (Some(a.code), a.message),
-            None => (None, format!("{path} returned {status}")),
+            None => (None, gateway_said(path, status)),
         };
         // The route does not exist on this plane: 404, 405 (the path belongs to something else) or the gateway's answer to an unknown
         // resource (403, "Missing Authentication Token"). Another 403 is the caller's credentials and may pass.
@@ -316,7 +316,7 @@ impl HttpMessageStore {
         Err(Failure {
             code,
             detail: message,
-            retryable: status == 429 || status >= 500,
+            retryable: harness_core::throttle::later_status(status),
         })
     }
 
@@ -740,7 +740,7 @@ impl MessageStore for HttpMessageStore {
             let code = api.map(|a| a.code);
             Err(HistoryError::Failed(match code {
                 Some(c) => format!("{PATH} returned {status} {c}"),
-                None => format!("{PATH} returned {status}"),
+                None => gateway_said(PATH, status),
             }))
         })
     }

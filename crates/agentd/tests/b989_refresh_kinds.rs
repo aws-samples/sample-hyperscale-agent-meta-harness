@@ -198,15 +198,20 @@ async fn failure_at(base: &str) -> CredError {
 #[tokio::test]
 async fn b989_a_refresh_answered_with_a_5xx_or_a_429_may_be_another_answer_a_moment_later() {
     for status in [500_u16, 502, 503, 504, 429] {
+        // Issue 1525: a throttle names the service and what to do.
+        let slow = match status {
+            429 => {
+                "; the stage's API gateway asked to slow down (too many requests at once); wait a minute, then try again"
+            }
+            _ => "",
+        };
+        let said = format!("creds refresh returned {status}{slow}");
         let failed = failure_at(&service(status, "{}").await).await;
-        assert_eq!(
-            failed,
-            CredError::RefreshFailedForNow(format!("creds refresh returned {status}"))
-        );
+        assert_eq!(failed, CredError::RefreshFailedForNow(said.clone()));
         assert!(failed.temporary(), "{status}");
         assert_eq!(
             failed.to_string(),
-            format!("credential refresh failed: creds refresh returned {status}")
+            format!("credential refresh failed: {said}")
         );
     }
 }

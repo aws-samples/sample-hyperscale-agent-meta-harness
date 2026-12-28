@@ -6,7 +6,7 @@
 
 use ham_core::command::{Command, DirectArgs, parse};
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 use harness_protocol::direct::{MAX_REQUEST_BYTES, bound_words, check_request};
 
 fn inputs() -> DirectInputs {
@@ -56,7 +56,13 @@ fn i1479_nine_and_eighteen_fetch_branches_go_into_the_request_in_order() {
         let list = packages(n);
         let d = direct(&argv(&list));
         assert_eq!(d.fetch_branches, list, "{n}");
-        let r = direct_run_request(&d, inputs(), &ModelPrefs::default()).unwrap();
+        let r = direct_run_request_in(
+            ham_core::models::builtin(),
+            &d,
+            inputs(),
+            &ModelPrefs::default(),
+        )
+        .unwrap();
         assert_eq!(r.fetch_branches, list, "{n}");
         assert!(check_request(&r).is_ok(), "{n}");
         // The command line the run is shown with holds every branch again.
@@ -72,7 +78,13 @@ fn i1479_a_list_too_long_for_the_request_is_refused_by_the_request_size_in_its_w
     let list: Vec<String> = (0..25_000).map(|i| format!("b{i:05}-{pad}")).collect();
     let d = direct(&argv(&list));
     assert_eq!(d.fetch_branches.len(), 25_000);
-    let r = direct_run_request(&d, inputs(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &d,
+        inputs(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     assert_eq!(r.fetch_branches, list);
     let e = check_request(&r).unwrap_err();
     assert!(e.bytes > MAX_REQUEST_BYTES, "{e}");

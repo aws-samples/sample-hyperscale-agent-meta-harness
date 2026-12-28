@@ -4,7 +4,7 @@
 //! is lost: the service starts a new session from the last saved copy of the work and the run goes on. Issue 1402: a lost session is
 //! always followed by a new session while the run has time left, however many were lost in a row; the run ends after a lost session only
 //! when no time is left, when its storage was read back nearly full, or when the user had stopped it, and it then delivers that copy. A
-//! service of an earlier release ended a run after [`MAX_LOST_SLICES`] lost sessions in a row and wrote that count into its event as
+//! service of an earlier release ended a run after [`harness_protocol::direct::MAX_LOST_SLICES`] lost sessions in a row and wrote that count into its event as
 //! [`SessionLost::limit`]; such an event keeps its words. The client predicts no end from a count. This module holds what the client says
 //! about it, read from the run's events alone:
 //!
@@ -32,7 +32,7 @@ use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use harness_protocol::direct::{MAX_LOST_SLICES, RECOVERY_LIMIT_S, SESSION_LOST_AFTER_S};
+use harness_protocol::direct::{RECOVERY_LIMIT_S, SESSION_LOST_AFTER_S};
 
 /// The `kind` of the payload of the `run.waiting` event that announces a lost session.
 pub const KIND: &str = harness_protocol::direct_input::SESSION_LOST_KIND;
@@ -98,7 +98,7 @@ pub struct SessionLost {
     pub silence_s: u64,
     /// The lost sessions in a row, this one included.
     pub lost_in_a_row: u32,
-    /// Issue 1402: the number of lost sessions in a row at which a run of an earlier release ended ([`MAX_LOST_SLICES`]), in an event of
+    /// Issue 1402: the number of lost sessions in a row at which a run of an earlier release ended ([`harness_protocol::direct::MAX_LOST_SLICES`]), in an event of
     /// a service of that release. A service of this release leaves it out: absent means that no count ends the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,

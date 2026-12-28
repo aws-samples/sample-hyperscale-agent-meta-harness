@@ -6,8 +6,8 @@ ham · Run 01K6A0000000000000000000R1 · choose another…
 ┌ ▶ Other model (↑↓ select · Enter choose) ────────────────────────────────────┐
 │Cline keeps its conversation and continues on the model you choose.           │
 │                                                                              │
-│› Claude Opus 5.5      ctx 1,000,000                                          │
-│  Claude Sonnet 5.5    ctx 1,000,000                                          │
+│› Claude Opus 5.5      us.anthropic.claude-opus-5-5         ctx 1,000,000     │
+│  Claude Sonnet 5.5    global.anthropic.claude-sonnet-5-5   ctx 1,000,000     │
 │                                                                              │
 │                                                                              │
 │                                                                              │

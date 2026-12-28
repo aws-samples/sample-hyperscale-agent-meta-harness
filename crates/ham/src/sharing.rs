@@ -125,7 +125,7 @@ fn untouched<P: ControlPlane>(api: &Api<P>) -> Cleared<P> {
 /// What ham knows before it decides, on a client aimed at the backend the run starts on; `None` for a plane with no AWS account behind it (a
 /// stand-in stage), which is never read or changed.
 pub async fn survey<P: ControlPlane>(api: &Api<P>) -> Option<Survey> {
-    let answer = api.plane().data_retention(api.target()).await?;
+    let answer = api.data_retention().await?;
     let (region, read) = read_of(Some(answer));
     let (caller_arn, stage_account) = match api.whoami().await {
         Ok(w) => (Some(w.principal_arn), Some(w.account)),
@@ -175,7 +175,7 @@ async fn read_back<P: ControlPlane>(api: &Api<P>) -> Read {
         if i > 0 {
             tokio::time::sleep(READ_BACK_PAUSE).await;
         }
-        last = read_of(api.plane().data_retention(api.target()).await).1;
+        last = read_of(api.data_retention().await).1;
         match &last {
             Read::Mode(m) if !sharing::mode_runs(m) => {}
             _ => break,

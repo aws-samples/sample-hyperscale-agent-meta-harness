@@ -3,9 +3,7 @@
 #![allow(clippy::unwrap_used)] // Test helpers outside #[test] fns may unwrap.
 
 use ham_core::runtag::grammar::{Origin, Reason, check_stored, key_of};
-use ham_core::runtag::judge::{
-    compose_auto, compose_auto_carried, judge, named_in_request, parse_reply,
-};
+use ham_core::runtag::judge::{compose_auto_carried, judge, named_in_request, parse_reply};
 use ham_core::runtag::vocab::{VocabItem, Vocabulary};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -393,9 +391,12 @@ fn compose_auto_orders_the_models_tags_then_the_parents_up_to_six() {
     );
     let model = v(&[a, b, c]);
     let parent = v(&[b, d, e, f, g]);
-    assert_eq!(compose_auto(&model, &parent, &[]), v(&[a, b, c, d, e, f]));
     assert_eq!(
-        compose_auto(&model, &parent, &v(&[d])),
+        compose_auto_carried(&model, &parent, &[]).tags,
+        v(&[a, b, c, d, e, f])
+    );
+    assert_eq!(
+        compose_auto_carried(&model, &parent, &v(&[d])).tags,
         v(&[a, b, c, e, f, g])
     );
     // A follow-up with no model answer takes the parent's list, up to six.
@@ -403,22 +404,25 @@ fn compose_auto_orders_the_models_tags_then_the_parents_up_to_six() {
         "tech:a-1", "tech:b-2", "tech:c-3", "tech:d-4", "tech:e-5", "tech:f-6", "tech:g-7",
         "tech:h-8",
     ]);
-    assert_eq!(compose_auto(&[], &long, &[]), long[..6].to_vec());
+    assert_eq!(
+        compose_auto_carried(&[], &long, &[]).tags,
+        long[..6].to_vec()
+    );
     // The off list is compared by key, and spellings of one key count once.
     assert_eq!(
-        compose_auto(&v(&["tech:s3"]), &v(&["tech:aws-s3", "tech:go"]), &[]),
+        compose_auto_carried(&v(&["tech:s3"]), &v(&["tech:aws-s3", "tech:go"]), &[]).tags,
         v(&["tech:s3", "tech:go"])
     );
     assert_eq!(
-        compose_auto(&[], &v(&["tech:aws-s3", "tech:go"]), &v(&["tech:S3"])),
+        compose_auto_carried(&[], &v(&["tech:aws-s3", "tech:go"]), &v(&["tech:S3"])).tags,
         v(&["tech:go"])
     );
     // An inherited generic word or a project is not an automatic tag.
     assert_eq!(
-        compose_auto(&[], &v(&["topic:testing", "project:x", "tech:go"]), &[]),
+        compose_auto_carried(&[], &v(&["topic:testing", "project:x", "tech:go"]), &[]).tags,
         v(&["tech:go"])
     );
-    assert!(compose_auto(&[], &[], &[]).is_empty());
+    assert!(compose_auto_carried(&[], &[], &[]).tags.is_empty());
 }
 
 fn assert_safe(kept: &[String], context: &str) {
@@ -574,7 +578,7 @@ fn i1099_compose_auto_names_the_tags_carried_from_the_parent() {
     ]);
     let parent = v(&["topic:test-order-dependency", "tech:pytest", "tech:shell"]);
     let c = compose_auto_carried(&model, &parent, &[]);
-    assert_eq!(c.tags, compose_auto(&model, &parent, &[]));
+    assert_eq!(c.tags, compose_auto_carried(&model, &parent, &[]).tags);
     assert_eq!(c.tags.len(), 6);
     assert_eq!(c.carried, v(&["topic:test-order-dependency"]));
     let own: Vec<&String> = c.tags.iter().filter(|t| !c.carried.contains(t)).collect();

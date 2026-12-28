@@ -46,7 +46,7 @@
 //! so that the end commit takes it into the saved copy, the branch and the zip, and the delivery lists it. A patch the engine left in its
 //! session's own temporary folder was gone with the session. The sentence stands in [`pushed_sentence`], after its first sentence, and
 //! names the setting that lets a pull request take workflow files. A run whose stored request holds `deliveryWorkflowFiles: true`
-//! ([`takes_workflow_files`]) reads [`block_for`]: its pull request takes files under `.github/workflows/`, and a root `buildspec.yml`
+//! ([`takes_workflow_files`]) reads [`block_for`]: its pull request refuses no file under `.github/workflows/`, and a root `buildspec.yml`
 //! stays refused.
 
 use crate::direct::dox::{Made, short};
@@ -58,6 +58,9 @@ use harness_protocol::direct::{
 
 /// The first words of the block: the harness names itself as the writer.
 pub const HEADING: &str = "How this run delivers (written by the harness):";
+
+/// Issue 1537: said before a sentence names the workflow folder, which an engine took for the place where files go.
+const WHERE: &str = "Files go where the request or project wants them.";
 
 /// The block for `delivery`. `None` for an unknown delivery, and for a member the protocol's own check refuses: such a value is never
 /// written into a prompt.
@@ -73,18 +76,18 @@ pub fn takes_workflow_files(request: &StartDirectRunRequest) -> bool {
 }
 
 /// [`block`] for a pull request that takes workflow files when `workflow_files` is set (issue 1319, [`takes_workflow_files`]): the block
-/// says that the pull request takes files under `.github/workflows/` and refuses a root `buildspec.yml`. A zip run reads its own block.
+/// says that a file under `.github/workflows/` is not refused and a root `buildspec.yml` is. A zip run reads its own block.
 pub fn block_for(delivery: Option<&DirectDelivery>, workflow_files: bool) -> Option<String> {
     let d = delivery.filter(|d| check_delivery(d))?;
     let [workflows, buildspec] = REPOSITORY_REFUSES;
     match (d.kind, d.repo.as_deref()) {
         (DirectDeliveryKind::Zip, _) => Some(format!(
-            "{HEADING} this run delivers only a zip. A zip takes files under `{workflows}` and a root `{buildspec}`, so add such a file \
-             when the task asks for it, and name each one you add in your last message."
+            "{HEADING} this run delivers only a zip. {WHERE} One under `{workflows}` or a root `{buildspec}` is not refused; name each you add \
+             in your last message."
         )),
         (DirectDeliveryKind::PullRequest, Some(repo)) if workflow_files => Some(format!(
-            "{HEADING} this run delivers a pull request to {repo}. This pull request takes files under `{workflows}`; name each you add \
-             in your last message. It refuses a run that adds, changes or removes a root `{buildspec}`: the run ends blocked."
+            "{HEADING} this run delivers a pull request to {repo}. {WHERE} One under `{workflows}` is not refused; name \
+             each you add in your last message. It refuses a run that adds, changes or removes a root `{buildspec}`: the run ends blocked."
         )),
         (DirectDeliveryKind::PullRequest, Some(repo)) => Some(format!(
             "{HEADING} this run delivers a pull request to {repo}. Such a delivery refuses a run that adds, changes or removes a file \
@@ -196,7 +199,7 @@ pub fn pushed_sentence(delivery: &DirectDelivery, pushed: &Pushed) -> Option<Str
     );
     // Issue 1319: where a change held back from the delivery is kept, so that the end commit takes it and nothing is lost with the session.
     s.push_str(&format!(
-        " Keep a change you hold back under `{HELD_BACK_FOLDER}` (own path or one patch), never outside the work tree, so the branch and \
+        " Only a change you hold back goes under `{HELD_BACK_FOLDER}` (own path or a patch), never outside the work tree, so the branch and \
          zip hold it; `run.delivery_workflow_files` or `HAMH_DELIVERY_WORKFLOW_FILES` lets a pull request take workflow files."
     ));
     if let Some(old) = &pushed.follows {
@@ -310,11 +313,8 @@ mod tests {
         for path in REPOSITORY_REFUSES {
             assert!(b.contains(&format!("`{path}`")), "{path} in: {b}");
         }
-        assert!(b.contains("A zip takes files under"), "{b}");
-        assert!(
-            b.contains("name each one you add in your last message"),
-            "{b}"
-        );
+        assert!(b.contains("is not refused;"), "{b}");
+        assert!(b.contains("name each you add in your last message"), "{b}");
         assert!(
             !b.contains("pull request") && !b.contains("blocked"),
             "a zip run reads nothing about the other kind: {b}"

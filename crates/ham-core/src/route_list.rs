@@ -5,15 +5,12 @@
 //! record (`selectable`). It does not hold the model's other profiles, which a run may switch to; this module shows what the answer has and
 //! names that gap ([`ROUTES_GAP`]). The profile kind is read from the id. Pure: no I/O.
 
-use crate::models::{ModelList, builtin_catalog};
+use crate::models::{GEO_PREFIXES, ModelList, builtin_catalog};
 use harness_protocol::common::Engine;
 use serde_json::{Value, json};
 
 /// What the stage's list of models does not hold, said under the Routes block and in `routesGap`.
 pub const ROUTES_GAP: &str = "The stage's list holds each model's own route only: the other profiles a run may switch to when that route fails are not in it.";
-
-/// Prefixes of cross-Region inference profile ids, as `crate::models` reads them.
-const GEO_PREFIXES: [&str; 8] = ["us", "us-gov", "eu", "apac", "jp", "au", "ca", "global"];
 
 /// The kind of route an id names: `us. profile` (a geo inference profile), `global. profile, may serve from any Region`, `Mantle route`
 /// or `in-Region model id`.

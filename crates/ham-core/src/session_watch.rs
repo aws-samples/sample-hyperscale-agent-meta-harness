@@ -396,16 +396,6 @@ pub fn oldest_of(open: &[Transition]) -> Option<&Transition> {
 pub struct Printed(BTreeMap<(String, String), bool>);
 
 impl Printed {
-    /// True the first time `t` is offered.
-    pub fn first(&mut self, t: &Transition) -> bool {
-        let key = (t.run_id.clone(), t.transition_id.clone());
-        if self.0.contains_key(&key) {
-            return false;
-        }
-        self.0.insert(key, t.missing.is_empty());
-        true
-    }
-
     /// True when `t` is to be printed: the first time, and once more when it was printed with `missing` and now has every record.
     pub fn offer(&mut self, t: &Transition) -> bool {
         let key = (t.run_id.clone(), t.transition_id.clone());
@@ -631,7 +621,8 @@ impl Transition {
         Notice { readiness, text }
     }
 
-    /// [`Transition::json_on`] with the notice of `late` (issue 1304).
+    /// `{"session": <name>, "transition": {...}}`, with the key and the notice of a status; `late` when it was recorded longer ago than its settle time
+    /// (issue 1304). `backend`, of a watch over several backends, adds the member `backend` (issue 1271).
     pub fn json_at(&self, session: &str, backend: Option<&str>, late: bool) -> Value {
         let mut v = self.bare_json(session);
         if let Some(alias) = backend {
@@ -642,14 +633,10 @@ impl Transition {
         v
     }
 
-    /// [`Transition::plain_on`] with the notice of `late` (issue 1304).
+    /// One plain line: the session, the run, the kind and the id, then what the records say, the notice of `late` (issue 1304) and the next command.
+    /// `backend`, of a watch over several backends, adds ` on <alias>` after the run id (issue 1271).
     pub fn plain_at(&self, session: &str, backend: Option<&str>, late: bool) -> String {
         self.line_of(session, backend, late)
-    }
-
-    /// `{"session": <name>, "transition": {...}}`, with the key and the notice of a status recorded within its settle time.
-    pub fn json(&self, session: &str) -> Value {
-        self.json_at(session, None, false)
     }
 
     fn bare_json(&self, session: &str) -> Value {
@@ -701,22 +688,6 @@ impl Transition {
     /// The command that acknowledges it.
     pub fn ack_command(&self, session: &str) -> String {
         format!("ham watch --session {session} --ack {}", self.key())
-    }
-
-    /// One plain line: the session, the run, the kind and the id, then what the records say and the next command.
-    pub fn plain(&self, session: &str) -> String {
-        self.plain_on(session, None)
-    }
-
-    /// [`Transition::json`] of a watch over several backends (issue 1271): `backend` adds the member `backend`; `None` gives the same bytes.
-    pub fn json_on(&self, session: &str, backend: Option<&str>) -> Value {
-        self.json_at(session, backend, false)
-    }
-
-    /// [`Transition::plain`] of a watch over several backends (issue 1271): `backend` adds ` on <alias>` after the run id; `None` gives the
-    /// same bytes.
-    pub fn plain_on(&self, session: &str, backend: Option<&str>) -> String {
-        self.plain_at(session, backend, false)
     }
 
     fn line_of(&self, session: &str, backend: Option<&str>, late: bool) -> String {
@@ -910,10 +881,6 @@ pub fn ack_json(session: &str, a: &harness_protocol::session_watch::WatchAckResp
     )
 }
 
-pub fn ack_plain(session: &str, a: &harness_protocol::session_watch::WatchAckResponse) -> String {
-    ack_plain_on(session, a, None)
-}
-
 /// [`ack_json`] of a watch over several backends (issue 1271): `backend` adds the member `backend`; `None` gives the same bytes.
 pub fn ack_json_on(
     session: &str,
@@ -923,7 +890,7 @@ pub fn ack_json_on(
     with_backend(ack_json(session, a), "ack", backend)
 }
 
-/// [`ack_plain`] of a watch over several backends: `backend` adds ` on <alias>` after the run id.
+/// The plain line of an acknowledgement. `backend`, of a watch over several backends, adds ` on <alias>` after the run id.
 pub fn ack_plain_on(
     session: &str,
     a: &harness_protocol::session_watch::WatchAckResponse,

@@ -9,7 +9,7 @@ use crate::common;
 use common::{tmp, work_repo};
 use delivery::codecommit_reads::PauseFuture;
 use delivery::git::{Git, Remote};
-use delivery::git_tries::GitTries;
+use delivery::git_tries::GIT_TRIES;
 use delivery::throttle::is_throttle;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,13 +33,13 @@ fn throttling_git(root: &Path, fails: u32) -> PathBuf {
 }
 
 /// A try of a call the endpoint keeps busy takes this long on the hand-moved clock of [`hand_driven_git`]: under
-/// [`GitTries::STANDARD`] (no try whose pause would end 600 s after the start) a call busy on every try is tried
+/// [`GIT_TRIES`] (no try whose pause would end 600 s after the start) a call busy on every try is tried
 /// [`BUSY_TRIES`] times, as `i1430_no_try_starts_past_the_bound_and_the_last_text_is_answered` counts.
 const TRY_TAKES: Duration = Duration::from_secs(100);
 /// The tries `git_tries` (issue 1430) makes of a call busy on every try, under [`TRY_TAKES`].
 const BUSY_TRIES: u32 = 6;
 
-/// A git over `bin` with the one retry layer of issue 1430 (`Git::with`: [`GitTries::STANDARD`]): each read of its clock moves it
+/// A git over `bin` with the one retry layer of issue 1430 (`Git::with`: [`GIT_TRIES`]): each read of its clock moves it
 /// on by [`TRY_TAKES`], each pause is recorded in the returned list and moves the clock by its length, and no pause takes time.
 fn hand_driven_git(
     bin: impl Into<PathBuf>,
@@ -52,7 +52,7 @@ fn hand_driven_git(
     let git = Git::with(
         bin,
         home,
-        GitTries::STANDARD,
+        GIT_TRIES,
         move || {
             let mut now = c.lock().unwrap();
             let at = start + *now;
@@ -89,7 +89,7 @@ async fn d1395bfix_a_throttled_fetch_pauses_through_the_given_pause_and_each_pau
     // Two throttled fetches, two pauses, then the fetch that served; no wall clock was asked.
     let p = seen.lock().unwrap().clone();
     assert_eq!(p.len(), 2, "{p:?}");
-    let std_tries = GitTries::STANDARD;
+    let std_tries = GIT_TRIES;
     for (k, d) in p.iter().enumerate() {
         assert!(
             *d <= std_tries.ceiling(u32::try_from(k).unwrap() + 1),

@@ -24,15 +24,13 @@
 //! `CODEX_HOME` decides what the next one reads; a restart takes the repository's `AGENTS.md` from the copy the session's start kept
 //! ([`kept_repository_agents_path`]), not from the work tree the session has been writing.
 
+use crate::direct::failover::GEO_PREFIXES;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// The prefix of the catalog's Mantle route of a model (`aws-mantle/<Mantle id>`), the form for which the session policy grants Mantle.
 pub const MANTLE_PREFIX: &str = "aws-mantle/";
-
-/// The Region prefixes of an inference profile id (`us.`, `global.`, ...): such an id is no bare Mantle id.
-const GEO_PREFIXES: [&str; 8] = ["us", "us-gov", "eu", "apac", "jp", "au", "ca", "global"];
 
 /// The value Codex's ACP `model` option takes for a catalog id: the bare Mantle id. An id that is not of the Mantle route passes as it is.
 pub fn model_value(model: &str) -> String {

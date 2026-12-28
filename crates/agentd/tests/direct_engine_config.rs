@@ -161,8 +161,7 @@ fn goldens() -> Vec<(String, String)> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_without_the_member_leaves_the_13_golden_streams_unchanged() {
-    // The streams: 13 of them, each with the one protocol line the latest bumps changed and nothing of
-    // the engine settings. The byte-for-byte comparison with a fresh run is `direct_golden.rs`; this test pins what may NOT appear in them.
+    // Each stream holds one protocol line, the version of this tree, and nothing of the engine settings. The byte-for-byte comparison with a fresh run is `direct_golden.rs`; this test pins what may NOT appear in them.
     let all = goldens();
     assert_eq!(
         all.len(),
@@ -172,7 +171,11 @@ async fn a_run_without_the_member_leaves_the_13_golden_streams_unchanged() {
     );
     for (name, text) in &all {
         assert_eq!(
-            text.matches("\"protocol\": \"1.93.0\"").count(),
+            text.matches(&format!(
+                "\"protocol\": \"{}\"",
+                harness_protocol::PROTOCOL_VERSION
+            ))
+            .count(),
             1,
             "{name}: one protocol line, the one the latest bump changed"
         );

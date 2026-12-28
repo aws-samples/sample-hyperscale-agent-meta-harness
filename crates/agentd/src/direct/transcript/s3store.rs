@@ -9,13 +9,15 @@
 use crate::BoxFuture;
 use crate::creds::CredStore;
 use crate::direct::transcript::store::{ChunkStore, PutOutcome};
-use crate::s3::{object_url, s3_error};
+use crate::s3::{asks_to_slow_down, object_url, s3_error};
+use crate::secrets::percent_encode;
 use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{
     PayloadChecksumKind, SignableBody, SignableRequest, SigningSettings, sign,
 };
 use aws_sigv4::sign::v4;
 use bytes::Bytes;
+use harness_core::throttle::Tries;
 use harness_protocol::api::internal::ProcessCredentials;
 use http_body_util::{BodyExt, Full};
 use hyper_rustls::HttpsConnector;
@@ -52,19 +54,6 @@ impl std::fmt::Debug for S3Store {
 struct Reply {
     status: u16,
     body: Vec<u8>,
-}
-
-/// `s` percent-encoded for a query value: only the unreserved characters stay.
-fn encode_query(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 fn unescape(s: &str) -> String {
@@ -116,11 +105,16 @@ impl S3Store {
         };
         let mut q = format!(
             "list-type=2&max-keys={PAGE_KEYS}&prefix={}",
-            encode_query(prefix)
+            percent_encode(prefix.as_bytes())
         );
         match (token, start_after) {
-            (Some(t), _) => q.push_str(&format!("&continuation-token={}", encode_query(t))),
-            (None, Some(a)) => q.push_str(&format!("&start-after={}", encode_query(a))),
+            (Some(t), _) => q.push_str(&format!(
+                "&continuation-token={}",
+                percent_encode(t.as_bytes())
+            )),
+            (None, Some(a)) => {
+                q.push_str(&format!("&start-after={}", percent_encode(a.as_bytes())))
+            }
             _ => {}
         }
         format!("{base}?{q}")
@@ -213,6 +207,20 @@ impl S3Store {
             .to_vec();
         Ok(Reply { status, body })
     }
+
+    /// A GET, repeated by the one policy while the bucket asks to slow down (issue 1525). The writer repeats its puts itself.
+    async fn get(&self, url: &str, extra: &[(&str, &str)]) -> Result<Reply, String> {
+        let slow = |r: &Result<Reply, String>| {
+            r.as_ref()
+                .is_ok_and(|r| asks_to_slow_down(r.status, &r.body))
+        };
+        let call = || self.send("GET", url, extra, Vec::new());
+        let now = std::time::Instant::now;
+        Tries::STANDARD
+            .run(now(), now, tokio::time::sleep, slow, call)
+            .await
+            .0
+    }
 }
 
 impl ChunkStore for S3Store {
@@ -226,7 +234,7 @@ impl ChunkStore for S3Store {
             let mut token: Option<String> = None;
             for _ in 0..MAX_LIST_PAGES {
                 let url = self.list_url(prefix, start_after, token.as_deref());
-                let r = self.send("GET", &url, &[], Vec::new()).await?;
+                let r = self.get(&url, &[]).await?;
                 if r.status != 200 {
                     return Err(s3_error(
                         "LIST",
@@ -259,9 +267,7 @@ impl ChunkStore for S3Store {
         Box::pin(async move {
             let url = self.object_url(key)?;
             let range = format!("bytes=0-{}", len.saturating_sub(1));
-            let r = self
-                .send("GET", &url, &[("range", &range)], Vec::new())
-                .await?;
+            let r = self.get(&url, &[("range", &range)]).await?;
             match r.status {
                 200 | 206 => Ok(r.body.into_iter().take(len).collect()),
                 404 => Err("no such key".to_string()),

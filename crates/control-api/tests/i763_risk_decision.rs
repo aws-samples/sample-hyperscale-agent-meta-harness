@@ -351,6 +351,15 @@ async fn i763_a_store_without_the_methods_answers_501_and_logs_why() {
     };
     struct Bare;
     impl Store for Bare {
+        async fn decisions_of(
+            &self,
+            _: &str,
+        ) -> Result<
+            Option<harness_protocol::decisions::DecisionsItem>,
+            control_api::handler::StoreError,
+        > {
+            Ok(None)
+        }
         async fn claim_idempotency(
             &self,
             _: &harness_protocol::store::IdempotencyItem,

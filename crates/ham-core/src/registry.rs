@@ -1,7 +1,7 @@
 //! The command registry: one table that says what `ham` can be asked to do, by name.
 //!
 //! The same table feeds the parser's idea of a subcommand ([`subcommand`], [`subcommand_names`]), the `/help` text ([`help_text`],
-//! [`command_help`]), the popup of the chat box ([`popup`]) and the router (`crate::router`), so a word the popup shows is a word
+//! [`command_help`]), the popup of the chat box ([`popup_with`]) and the router (`crate::router`), so a word the popup shows is a word
 //! the parser reads. Per entry: the name, aliases, the shape of the arguments (how many positional words the shell
 //! form needs, whether the first is a run id, whether a text payload follows a structured prefix), one line of help, the
 //! [`Effects`] it declares, whether it is built, and (reserved) the engine capability it needs.
@@ -41,18 +41,6 @@ impl Effects {
     /// Needs the terminal for a child process: an editor, or the git and ssh prompts of a push.
     pub const TERMINAL_HANDOFF: Effects = Effects(32);
 
-    const NAMES: [(Effects, &str); 6] = [
-        (Effects::REMOTE_MUTATION, "changes a run"),
-        (Effects::DATA_LEAVES, "sends data off this machine"),
-        (Effects::LOCAL_WRITE, "writes a file on this machine"),
-        (
-            Effects::CONFIG_SECURITY,
-            "changes where requests go or who signs them",
-        ),
-        (Effects::BILLABLE, "starts a billable run"),
-        (Effects::TERMINAL_HANDOFF, "needs your terminal"),
-    ];
-
     pub const fn union(self, other: Effects) -> Effects {
         Effects(self.0 | other.0)
     }
@@ -76,15 +64,6 @@ impl Effects {
             EffectClass::ChangesRun
         }
     }
-
-    /// One short phrase per effect in the set.
-    pub fn names(self) -> Vec<&'static str> {
-        Self::NAMES
-            .iter()
-            .filter(|(fx, _)| self.contains(*fx))
-            .map(|(_, n)| *n)
-            .collect()
-    }
 }
 
 /// The class a person sees, from the effects (see [`Effects::class`]).
@@ -100,15 +79,6 @@ pub enum EffectClass {
 }
 
 impl EffectClass {
-    /// Order of strength.
-    pub fn rank(self) -> u8 {
-        match self {
-            EffectClass::ReadOnly => 0,
-            EffectClass::LocalWrite => 1,
-            EffectClass::ChangesRun => 2,
-        }
-    }
-
     /// True when the chat box shows a preview line and waits for a second Enter.
     pub fn needs_confirm(self) -> bool {
         self == EffectClass::ChangesRun
@@ -736,11 +706,6 @@ pub fn closest_in(table: &[Entry], word: &str, limit: usize) -> Vec<&'static str
     meant.iter().copied().chain(near).take(limit).collect()
 }
 
-/// [`closest_in`] over the registry.
-pub fn closest(word: &str, limit: usize) -> Vec<&'static str> {
-    closest_in(ENTRIES, word, limit)
-}
-
 /// The fixed plain phrases: an exact whole submission and the command word it proposes. A bare single word is never in
 /// it (a one-word instruction to Cline must stay chat), and the words are lower case.
 pub const PHRASES: &[(&str, &str)] = &[
@@ -776,12 +741,7 @@ pub fn phrase_command(text: &str) -> Option<&'static str> {
 }
 
 /// The built entries whose name or alias starts with `prefix` (ASCII case ignored), in registry order: the popup's list as the user
-/// types after the slash.
-pub fn popup(prefix: &str) -> Vec<&'static Entry> {
-    popup_with(prefix, &|_| true)
-}
-
-/// [`popup`] for a session that offers only some capabilities: an entry whose [`Entry::needs`] word `offers` refuses is left out.
+/// types after the slash. An entry whose [`Entry::needs`] word `offers` refuses is left out.
 /// The caller decides what a missing capability record means; `ham_core::engines` offers everything then.
 pub fn popup_with(prefix: &str, offers: &dyn Fn(&str) -> bool) -> Vec<&'static Entry> {
     let p = prefix.to_ascii_lowercase();
@@ -968,18 +928,5 @@ pub fn no_command_text(table: &[Entry], word: &str) -> String {
         format!("no command \"{word}\"")
     } else {
         format!("no command \"{word}\"; closest: {}", near.join(", "))
-    }
-}
-
-/// The text of `/help [<command>]`: the whole list, or one command, or the refusal for a word that is none.
-pub fn help_for(args: &[String]) -> String {
-    match args.first() {
-        None => help_text(),
-        Some(word) => command_help(word).unwrap_or_else(|| {
-            format!(
-                "{}. /help lists the commands.\n",
-                no_command_text(ENTRIES, word)
-            )
-        }),
     }
 }

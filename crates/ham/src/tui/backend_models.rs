@@ -3,8 +3,9 @@
 //! tokens-per-minute quota is 0 in that account is refused there (issue 1212). [`mark`] is what the Model box adds to such a row and
 //! [`refusal`] is the sentence the stage's start would answer, so the form refuses that start before any call. The sentences are the stage's
 //! own: the words of a refused model (`ham_core::models::ModelRefusal`, as `Catalog::check` gives them) and the sentence of the 422
-//! `model-quota-zero` (control-api `quota::zero_message`, pinned by `crates/ham/tests/i1271_tui_form_models.rs`).
+//! `model-quota-zero` (`ham_core::models::zero_message`, pinned by `crates/ham/tests/i1271_tui_form_models.rs`).
 
+use ham_core::models::zero_message;
 use ham_core::models::{ModelList, ModelQuota, ModelRefusal, ModelRow, QuotaState};
 use harness_protocol::common::Engine;
 
@@ -108,13 +109,4 @@ pub fn refusal(list: &ModelList, engine: Engine, id: &str) -> Option<String> {
             )
         }
     }
-}
-
-/// The sentence of the stage's refusal of a start on the model `name` (`id`) whose quota `q` is 0 (422 `model-quota-zero`, issue 1212).
-pub fn zero_message(name: &str, id: &str, q: &ModelQuota) -> String {
-    format!(
-        "{name} ({id}) cannot run on this stage: its tokens-per-minute quota {} is 0 in account {} ({}), so every call of the model would be throttled. \
-         The run was not started. The account owner can raise the quota in Service Quotas (service Amazon Bedrock, quota code {}), or you can pick another model.",
-        q.code, q.account, q.region, q.code
-    )
 }

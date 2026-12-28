@@ -360,9 +360,9 @@ fn b513_the_sentences_after_a_click_are_these() {
 fn b513_schedule_first_look_then_a_day() {
     assert_eq!(LOOK_EVERY_S, 86_400);
     // The first look is due at once, also before the app has a wall clock (the time 0).
-    assert!(LookSchedule::new().due(0));
+    assert!(LookSchedule::default().due(0));
     let t = 1_800_000_000;
-    let mut first = LookSchedule::new();
+    let mut first = LookSchedule::default();
     assert!(first.due(t));
     let generation = first.started();
     assert!(first.ended(generation, false, t), "the result applies");
@@ -372,7 +372,7 @@ fn b513_schedule_first_look_then_a_day() {
     assert!(first.due(t + 200_000), "a laptop that slept gets one look");
 
     // The wall clock went backwards: not due, and the day starts again at that time.
-    let mut s = LookSchedule::new();
+    let mut s = LookSchedule::default();
     let generation = s.started();
     assert!(s.ended(generation, false, t));
     assert!(!s.due(t - 1_000));
@@ -384,7 +384,7 @@ fn b513_schedule_first_look_then_a_day() {
 fn b513_schedule_a_failed_look_is_tried_after_an_hour() {
     assert_eq!(LOOK_RETRY_S, 3_600);
     let t = 1_800_000_000;
-    let mut s = LookSchedule::new();
+    let mut s = LookSchedule::default();
     let generation = s.started();
     assert!(s.ended(generation, true, t));
     assert!(!s.due(t + 3_599));
@@ -399,7 +399,7 @@ fn b513_schedule_a_failed_look_is_tried_after_an_hour() {
 #[test]
 fn b513_schedule_one_look_at_a_time_and_a_reset_looks_again() {
     let t = 1_800_000_000;
-    let mut s = LookSchedule::new();
+    let mut s = LookSchedule::default();
     let generation = s.started();
     for now in [0, t, t + 86_400, t + 10 * 86_400] {
         assert!(!s.due(now), "never a second look while one is in flight");
@@ -432,7 +432,7 @@ fn b513_schedule_one_look_at_a_time_and_a_reset_looks_again() {
 #[test]
 fn b513_schedule_drops_a_result_of_an_older_generation() {
     let t = 1_800_000_000;
-    let mut s = LookSchedule::new();
+    let mut s = LookSchedule::default();
     let first = s.started();
     assert!(s.ended(first, false, t));
     let old = s.started();

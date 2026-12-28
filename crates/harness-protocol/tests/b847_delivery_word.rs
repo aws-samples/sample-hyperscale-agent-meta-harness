@@ -6,7 +6,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::direct::{
     DirectDelivery, DirectDeliveryKind, DirectInvocationError, DirectInvocationRequest,
     MAX_DELIVERY_REPO_BYTES, REPOSITORY_REFUSES, validate_direct_invocation,
@@ -38,11 +37,6 @@ fn invocation(delivery: Value) -> Value {
 
 fn parse(v: Value) -> DirectInvocationRequest {
     serde_json::from_value(v).unwrap()
-}
-
-#[test]
-fn b847_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]
@@ -157,8 +151,6 @@ fn b847_the_contract_file_describes_the_member() {
     for needle in ["DirectDelivery", "DirectDeliveryKind", "pull-request"] {
         assert!(text.contains(needle), "{needle:?} in runtime.schema.json");
     }
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.93.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.93.0");
 }
 
 #[test]

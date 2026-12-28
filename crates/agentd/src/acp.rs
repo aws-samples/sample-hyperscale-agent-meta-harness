@@ -672,11 +672,12 @@ impl WatchLimits {
 }
 
 /// How a watched turn ended.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub enum Watched<T> {
     /// The turn future finished.
     Done(T),
     /// The whole-turn timeout came first (the existing `timed_out` outcome).
+    #[default]
     TimedOut,
     /// The engine was silent for `silent`, past the stall budget.
     Stalled { silent: Duration },

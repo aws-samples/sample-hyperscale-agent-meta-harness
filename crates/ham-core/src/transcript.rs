@@ -707,25 +707,12 @@ pub struct TranscriptQuery {
     pub limit: Option<u32>,
 }
 
-/// A query value with everything but unreserved characters percent-encoded (RFC 3986).
-pub fn encode_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 impl TranscriptQuery {
     /// The request path with its query string.
     pub fn path(&self, run_id: &str) -> String {
         let mut parts: Vec<String> = Vec::new();
         if let Some(a) = &self.after {
-            parts.push(format!("after={}", encode_component(a)));
+            parts.push(format!("after={}", crate::run_index::percent_encode(a)));
         }
         match self.before {
             Some(Before::End) => parts.push("before=end".into()),

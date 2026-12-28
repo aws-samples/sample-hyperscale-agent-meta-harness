@@ -6,6 +6,7 @@ use crate::handler::{
     ObjectPrefix, PauseEnd, PresignedPut, ReadOrRefused, RunUsage, Store, StoreError, TagRead,
 };
 use crate::ids::rfc3339;
+use aws_error_text::{Tries, asked_to_slow_down, client, is_throttle_code, is_throttled};
 use aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError;
 use aws_sdk_dynamodb::types::{
     AttributeValue, Delete, KeysAndAttributes, Put, ReturnValue, TransactWriteItem, Update,
@@ -72,7 +73,7 @@ where
 
 /// Issue 1465: the short text of an SDK error a caller gets back in another variant (`NotSetUp`, `Refused`, an unread limit), with its one
 /// `aws-error` line of the whole text on standard output.
-fn sdk_words<E>(
+pub(crate) fn sdk_words<E>(
     e: &aws_sdk_dynamodb::error::SdkError<E, aws_sdk_dynamodb::config::http::HttpResponse>,
 ) -> String
 where
@@ -88,80 +89,6 @@ fn log_whole<E: std::error::Error>(e: E) {
         "{}",
         aws_error_text::error_line(&aws_error_text::whole_text(e))
     );
-}
-
-/// The codes with which AWS services answer a request they will not take now but may take later.
-const THROTTLE_CODES: [&str; 6] = [
-    "ThrottlingException",
-    "Throttling",
-    "ThrottledException",
-    "RequestThrottledException",
-    "TooManyRequestsException",
-    "RequestLimitExceeded",
-];
-
-/// The codes with which AWS services answer a request whose credentials or clock were wrong for a moment: a token that expired between its issue
-/// and the call, a signature rejected over a clock that is a few minutes off, a key that is being rotated. The next attempt signs afresh. They are
-/// no sign that the stage is not set up.
-const CREDENTIAL_CODES: [&str; 6] = [
-    "ExpiredTokenException",
-    "ExpiredToken",
-    "RequestExpired",
-    "InvalidSignatureException",
-    "SignatureDoesNotMatch",
-    "UnrecognizedClientException",
-];
-
-/// Whether a failed SSM read may pass on a retry: a throttle, a fault of the service (HTTP 5xx), a credential or clock failure of the moment, or
-/// a call that got no answer (timeout, connection, a reply that could not be read). A refusal of the call itself (a missing grant, a name or a key
-/// the service does not accept) comes back the same every time, and so does a request that could not be built. It judges the error of any SSM
-/// operation (issue 1329: GetParameter of the Instances parameter and the deploy lock, GetParameters of the deployment).
-fn may_pass<O: aws_sdk_ssm::error::ProvideErrorMetadata>(
-    e: &aws_sdk_ssm::error::SdkError<O, aws_sdk_ssm::config::http::HttpResponse>,
-) -> bool {
-    use aws_sdk_ssm::error::SdkError;
-    match e {
-        SdkError::ServiceError(se) => {
-            let status = se.raw().status().as_u16();
-            status >= 500
-                || status == 429
-                || se
-                    .err()
-                    .code()
-                    .is_some_and(|c| THROTTLE_CODES.contains(&c) || CREDENTIAL_CODES.contains(&c))
-        }
-        SdkError::ConstructionFailure(_) => false,
-        _ => true,
-    }
-}
-
-/// The codes with which S3 answers a request it may take on the next attempt, beside its throttles and faults (HTTP 5xx): the request
-/// was not read in time, and a clock that was off for a moment.
-const S3_LATER_CODES: [&str; 3] = ["SlowDown", "RequestTimeout", "RequestTimeTooSkewed"];
-
-/// Whether a failed S3 read may pass on a retry: a fault of the store (HTTP 5xx), a throttle, a
-/// credential or clock failure of the moment, or a call that got no answer (timeout, connection, a reply that could not be read). Every
-/// other answer of the store is a refusal of the request itself and comes back the same every time: no such key, a read the role is not
-/// allowed (S3 answers 403 for an absent key to a role that may not list the bucket), an object in an archive class. So does a request
-/// that could not be built.
-fn s3_may_pass(
-    e: &aws_sdk_s3::error::SdkError<aws_sdk_s3::operation::get_object::GetObjectError>,
-) -> bool {
-    use aws_sdk_s3::error::{ProvideErrorMetadata as _, SdkError};
-    match e {
-        SdkError::ServiceError(se) => {
-            let status = se.raw().status().as_u16();
-            status >= 500
-                || status == 429
-                || se.err().code().is_some_and(|c| {
-                    THROTTLE_CODES.contains(&c)
-                        || CREDENTIAL_CODES.contains(&c)
-                        || S3_LATER_CODES.contains(&c)
-                })
-        }
-        SdkError::ConstructionFailure(_) => false,
-        _ => true,
-    }
 }
 
 /// What one ranged GET gave ([`S3Blobs::fetch_prefix`]).
@@ -639,6 +566,7 @@ impl DynamoStore {
     }
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl Store for DynamoStore {
     async fn claim_idempotency(
         &self,
@@ -688,6 +616,14 @@ impl Store for DynamoStore {
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunItem>, StoreError> {
         self.get(keys::run_pk(run_id), keys::META.into()).await
+    }
+
+    async fn decisions_of(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
+        let sk = harness_protocol::decisions::decisions_sk(DIRECT_AGENT_ID);
+        self.get(keys::run_pk(run_id), sk).await
     }
 
     async fn queue_for_update(&self, run_id: &str) -> Result<Option<String>, StoreError> {
@@ -815,22 +751,10 @@ impl Store for DynamoStore {
             .transact_items(self.conditional_put(pointer)?)
             .send()
             .await;
-        let reasons: Vec<String> = match sent {
-            Ok(_) => return Ok(RiskDecisionWrite::Recorded),
-            Err(e) => match e.as_service_error() {
-                Some(TransactWriteItemsError::TransactionCanceledException(t)) => t
-                    .cancellation_reasons()
-                    .iter()
-                    .filter_map(|r| r.code().map(str::to_string))
-                    .collect(),
-                _ => return Err(sdk_unavailable(&e)),
-            },
-        };
-        if !reasons.iter().any(|c| c == "ConditionalCheckFailed") {
-            return Err(StoreError::Unavailable(format!(
-                "the risk decision of run {run_id} was not recorded: {}",
-                reasons.join(", ")
-            )));
+        match transaction_result(sent) {
+            Ok(()) => return Ok(RiskDecisionWrite::Recorded),
+            Err(StoreError::Conflict) => {}
+            Err(e) => return Err(e),
         }
         match self.risk_decision_by_id(run_id, &item.decision_id).await? {
             Some(stored) => Ok(RiskDecisionWrite::Exists(Box::new(stored))),
@@ -912,6 +836,17 @@ impl Store for DynamoStore {
             _ => None,
         };
         Ok((runs, next))
+    }
+
+    fn runs_after(&self, run: &RunItem) -> Option<String> {
+        let owner = &run.owner_principal_arn;
+        let key = [
+            ("PK", keys::run_pk(&run.run_id)),
+            ("SK", keys::META.into()),
+            ("ownerPrincipalArn", owner.clone()),
+            ("createdAt", run.created_at.clone()),
+        ];
+        encode_token(owner, &key.map(|(k, v)| (k.to_string(), s(v))).into()).ok()
     }
 
     /// Issue 1361: one Scan of index GSI1, at most [`RUNS_PAGE`] items. GSI1 is sparse on `ownerPrincipalArn`, which only Run items carry,
@@ -1138,7 +1073,7 @@ impl Store for DynamoStore {
         if !reasons.iter().any(|c| c == "ConditionalCheckFailed") {
             return Err(StoreError::Unavailable(format!(
                 "the cancel of run {run_id} was not recorded: {}",
-                reasons.join(", ")
+                cancelled_words(&reasons)
             )));
         }
         Ok(match self.get_run(run_id).await? {
@@ -1236,11 +1171,20 @@ impl Store for DynamoStore {
                     ])
                 })
                 .collect();
-            // BatchGetItem may leave keys unprocessed; they are asked again.
-            for _ in 0..5 {
-                if keys_left.is_empty() {
-                    break;
+            // A throttled BatchGetItem leaves keys unprocessed; they are asked for again by the policy (issue 1525).
+            let (began, mut tries) = (std::time::Instant::now(), 0);
+            while !keys_left.is_empty() {
+                if tries > 0 {
+                    let pause = Tries::STANDARD.pause(tries, began.elapsed());
+                    tokio::time::sleep(pause.ok_or_else(|| {
+                        StoreError::Unavailable(format!(
+                            "the allowlist was not read whole; {}",
+                            asked_to_slow_down("DynamoDB")
+                        ))
+                    })?)
+                    .await;
                 }
+                tries += 1;
                 let ka = KeysAndAttributes::builder()
                     .set_keys(Some(std::mem::take(&mut keys_left)))
                     .consistent_read(true)
@@ -1269,11 +1213,6 @@ impl Store for DynamoStore {
                     .remove(&self.table)
                     .map(|k| k.keys)
                     .unwrap_or_default();
-            }
-            if !keys_left.is_empty() {
-                return Err(StoreError::Unavailable(
-                    "the allowlist read stayed throttled".into(),
-                ));
             }
         }
         out.sort_by_key(|a| a.target.to_string());
@@ -2059,7 +1998,7 @@ pub struct S3Blobs {
 
 impl S3Blobs {
     /// One ranged GET of the first `max_bytes` of `key`, with the failure classified where the answer of the store is still at hand:
-    /// `Err` only for a failure that may pass on a retry ([`s3_may_pass`]). With `version_id` the read is of that one version
+    /// `Err` only for a failure that may pass on a retry ([`aws_error_text::may_pass`]). With `version_id` the read is of that one version
     /// of the object, for a copy that a newer copy replaced at its key.
     async fn fetch_prefix(
         &self,
@@ -2092,7 +2031,7 @@ impl S3Blobs {
                         version_id: None,
                         last_modified: None,
                     })),
-                    _ if s3_may_pass(&e) => Err(sdk_unavailable(&e)),
+                    _ if aws_error_text::may_pass(&e) => Err(sdk_unavailable(&e)),
                     _ => Ok(Fetched::Refused {
                         why: aws_error_text::sdk_error_text(&e),
                         whole: aws_error_text::whole_text(&e),
@@ -2135,6 +2074,7 @@ impl S3Blobs {
     }
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl Blobs for S3Blobs {
     async fn put(&self, key: &str, body: &[u8]) -> Result<String, StoreError> {
         self.client
@@ -2526,28 +2466,48 @@ pub fn run_session_function(lookup: impl Fn(&str) -> Option<String>) -> Option<S
         .filter(|name| !name.is_empty())
 }
 
+type InvokeError = aws_sdk_lambda::error::SdkError<aws_sdk_lambda::operation::invoke::InvokeError>;
+
+/// The words of a failed invoke of `function`: fixed ones and, at the most, the service's error code.
+fn not_invoked(function: &str, e: &InvokeError) -> String {
+    use aws_sdk_lambda::error::ProvideErrorMetadata as _;
+    let why = match e.code() {
+        _ if is_throttled(e) => format!("; {}", asked_to_slow_down("Lambda")),
+        Some(code) => format!(" ({code})"),
+        None => " (no answer)".into(),
+    };
+    format!("the {function} could not be invoked{why}")
+}
+
+fn helper_refused(e: &InvokeError) -> StoreError {
+    use aws_sdk_lambda::error::ProvideErrorMetadata as _;
+    let words = not_invoked("helper function", e);
+    match e.code() {
+        // No grant, or no such function: the stage's own setup, and a retry cannot help.
+        Some("AccessDeniedException" | "ResourceNotFoundException") => StoreError::NotSetUp(words),
+        _ => StoreError::Unavailable(words),
+    }
+}
+
 /// The run-session function as the helper of prompt help. The helper model is called there, in that function's role; this
 /// service holds no grant on a model.
 #[derive(Clone, Debug)]
 pub struct RunSessionHelper {
-    /// A client that makes one attempt (build it with retries off): a person waits for the answer.
+    /// A client that repeats a throttled invoke only (it ran nothing): a person waits for the answer.
     pub client: aws_sdk_lambda::Client,
     /// The function's name.
     pub function: String,
 }
 
 impl RunSessionHelper {
-    /// The helper the environment names, with a client that does not retry.
+    /// The helper the environment names.
     pub fn from_lookup(
         config: &aws_config::SdkConfig,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Option<Self> {
         let function = run_session_function(lookup)?;
-        let conf = aws_sdk_lambda::config::Builder::from(config)
-            .retry_config(aws_sdk_lambda::config::retry::RetryConfig::disabled())
-            .build();
         Some(RunSessionHelper {
-            client: aws_sdk_lambda::Client::from_conf(conf),
+            client: client!(aws_sdk_lambda, config, true),
             function,
         })
     }
@@ -2564,7 +2524,6 @@ impl RunSessionHelper {
         prompt: &str,
         limit: Duration,
     ) -> Result<PromptHelpResponse, StoreError> {
-        use aws_sdk_lambda::error::ProvideErrorMetadata as _;
         let call = self
             .client
             .invoke()
@@ -2580,22 +2539,7 @@ impl RunSessionHelper {
                     "the helper function did not answer in time".into(),
                 ));
             }
-            Ok(Err(e)) => {
-                return Err(match e.code() {
-                    // No grant, or no such function: the stage's own setup, and a retry cannot help.
-                    Some(code @ ("AccessDeniedException" | "ResourceNotFoundException")) => {
-                        StoreError::NotSetUp(format!(
-                            "the helper function could not be invoked ({code})"
-                        ))
-                    }
-                    Some(code) => StoreError::Unavailable(format!(
-                        "the helper function could not be invoked ({code})"
-                    )),
-                    None => StoreError::Unavailable(
-                        "the helper function could not be invoked (no answer)".into(),
-                    ),
-                });
-            }
+            Ok(Err(e)) => return Err(helper_refused(&e)),
             Ok(Ok(out)) => out,
         };
         if out.function_error().is_some() {
@@ -2677,24 +2621,21 @@ pub fn repo_gateway_function(lookup: impl Fn(&str) -> Option<String>) -> Option<
 /// the repository under its own grant; this service holds no CodeCommit permission and reads no repository itself.
 #[derive(Clone, Debug)]
 pub struct RepoGatewayReader {
-    /// A client that makes one attempt (build it with retries off): a person waits for the check.
+    /// A client that repeats a throttled invoke only (it ran nothing): a person waits for the check.
     pub client: aws_sdk_lambda::Client,
     /// The function's name.
     pub function: String,
 }
 
 impl RepoGatewayReader {
-    /// The reader the environment names, with a client that does not retry.
+    /// The reader the environment names.
     pub fn from_lookup(
         config: &aws_config::SdkConfig,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Option<Self> {
         let function = repo_gateway_function(lookup)?;
-        let conf = aws_sdk_lambda::config::Builder::from(config)
-            .retry_config(aws_sdk_lambda::config::retry::RetryConfig::disabled())
-            .build();
         Some(RepoGatewayReader {
-            client: aws_sdk_lambda::Client::from_conf(conf),
+            client: client!(aws_sdk_lambda, config, true),
             function,
         })
     }
@@ -2843,7 +2784,6 @@ impl RepoGatewayReader {
         limit: Duration,
         kind: aws_sdk_lambda::types::InvocationType,
     ) -> Result<aws_sdk_lambda::operation::invoke::InvokeOutput, StoreError> {
-        use aws_sdk_lambda::error::ProvideErrorMetadata as _;
         let call = self
             .client
             .invoke()
@@ -2855,10 +2795,7 @@ impl RepoGatewayReader {
             Err(_) => Err(StoreError::Unavailable(
                 "the repo-gateway did not answer in time".into(),
             )),
-            Ok(Err(e)) => Err(StoreError::Unavailable(match e.code() {
-                Some(code) => format!("the repo-gateway could not be invoked ({code})"),
-                None => "the repo-gateway could not be invoked (no answer)".into(),
-            })),
+            Ok(Err(e)) => Err(StoreError::Unavailable(not_invoked("repo-gateway", &e))),
             Ok(Ok(out)) => Ok(out),
         }
     }
@@ -2869,7 +2806,6 @@ impl RunSessionHelper {
     /// and answers at once; nothing waits on the op, and the edit waits [`TAG_SYNONYMS_EVENT_TIMEOUT`] at the most for Lambda to take it. Every
     /// error has fixed words and, at the most, the service's error code.
     pub async fn request_tag_synonyms(&self, run_ids: &[String]) -> Result<(), StoreError> {
-        use aws_sdk_lambda::error::ProvideErrorMetadata as _;
         let call = self
             .client
             .invoke()
@@ -2883,19 +2819,7 @@ impl RunSessionHelper {
             Err(_) => Err(StoreError::Unavailable(
                 "the helper function did not take the event in time".into(),
             )),
-            Ok(Err(e)) => Err(match e.code() {
-                Some(code @ ("AccessDeniedException" | "ResourceNotFoundException")) => {
-                    StoreError::NotSetUp(format!(
-                        "the helper function could not be invoked ({code})"
-                    ))
-                }
-                Some(code) => StoreError::Unavailable(format!(
-                    "the helper function could not be invoked ({code})"
-                )),
-                None => StoreError::Unavailable(
-                    "the helper function could not be invoked (no answer)".into(),
-                ),
-            }),
+            Ok(Err(e)) => Err(helper_refused(&e)),
             Ok(Ok(_)) => Ok(()),
         }
     }
@@ -3017,6 +2941,7 @@ impl SfnExecution {
                     .flat_map(|r| r.values().iter().copied());
                 QuotaRead::Value(values.filter(|v| v.is_finite()).fold(0.0, f64::max))
             }
+            Err(e) if is_throttled(&e) => QuotaRead::Unread(asked_to_slow_down("CloudWatch")),
             Err(e) => {
                 let code = e.as_service_error().and_then(|se| {
                     use aws_sdk_cloudwatch::error::ProvideErrorMetadata;
@@ -3026,7 +2951,6 @@ impl SfnExecution {
                     Some(c) if c.contains("AccessDenied") => format!(
                         "CloudWatch refused the read: the stage's role lacks cloudwatch:GetMetricData ({c})"
                     ),
-                    Some(c) if c.contains("Throttl") => format!("the read was throttled ({c})"),
                     Some(c) => format!("CloudWatch refused the read ({c})"),
                     None => format!("no answer from CloudWatch: {}", sdk_words(&e)),
                 })
@@ -3035,6 +2959,7 @@ impl SfnExecution {
     }
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl Execution for SfnExecution {
     async fn start_hold(&self, name: &str, input: &Value) -> Result<(), StoreError> {
         let Some(hold) = hold_machine_arn(&self.state_machine_arn) else {
@@ -3264,7 +3189,7 @@ impl Execution for SfnExecution {
             }
             // A throttle, a fault of SSM or no answer may pass on a retry. Anything else SSM refuses (a role without `ssm:GetParameter` on the
             // parameter answers AccessDenied before it looks for the parameter) is the stage's own setup, and a retry cannot help.
-            Err(e) if may_pass(&e) => Err(sdk_unavailable(&e)),
+            Err(e) if aws_error_text::may_pass(&e) => Err(sdk_unavailable(&e)),
             Err(e) => Err(StoreError::NotSetUp(sdk_words(&e))),
         }
     }
@@ -3284,7 +3209,7 @@ impl Execution for SfnExecution {
                 Ok(None)
             }
             // The classes of the Instances parameter above: a read that may pass on a retry, and a read the stage's own setup refuses.
-            Err(e) if may_pass(&e) => Err(sdk_unavailable(&e)),
+            Err(e) if aws_error_text::may_pass(&e) => Err(sdk_unavailable(&e)),
             Err(e) => Err(StoreError::NotSetUp(sdk_words(&e))),
         }
     }
@@ -3298,7 +3223,10 @@ impl Execution for SfnExecution {
         // no protocol version is none, as run-session reads it.
         let name =
             crate::pinned_protocol::parameter_name(&self.deployment_prefix, instances, version);
-        match self.ssm.get_parameter().name(&name).send().await {
+        // Issue 1525: the client makes one attempt for `StageReads`, which passes this read through, so the call brings the policy.
+        let policy = aws_sdk_ssm::config::Builder::default().retry_config(aws_error_text::retry());
+        let read = self.ssm.get_parameter().name(&name).customize();
+        match read.config_override(policy).send().await {
             Ok(out) => Ok(out
                 .parameter()
                 .and_then(|p| p.value())
@@ -3311,7 +3239,7 @@ impl Execution for SfnExecution {
                 Ok(None)
             }
             // The classes of the reads above: a read that may pass on a retry, and a read the stage's own setup refuses.
-            Err(e) if may_pass(&e) => Err(sdk_unavailable(&e)),
+            Err(e) if aws_error_text::may_pass(&e) => Err(sdk_unavailable(&e)),
             Err(e) => Err(StoreError::NotSetUp(sdk_words(&e))),
         }
     }
@@ -3360,6 +3288,9 @@ impl Execution for SfnExecution {
                 },
                 _ => AccountQuota::Unread("Service Quotas answered no value".into()),
             },
+            Err(e) if is_throttled(&e) => {
+                AccountQuota::Unread(asked_to_slow_down("Service Quotas"))
+            }
             Err(e) => AccountQuota::Unread(match e.as_service_error() {
                 // The GetServiceQuota reference gives NoSuchResource for two cases: the service holds no such quota code, or the quota's
                 // applied value is not available (the quota is then not retrieved). The answer does not say which, so the reason names both.
@@ -3369,9 +3300,6 @@ impl Execution for SfnExecution {
                 Some(se) if se.is_access_denied_exception() => format!(
                     "Service Quotas refused the read: the stage's role lacks servicequotas:GetServiceQuota on {service} (AccessDeniedException)"
                 ),
-                Some(se) if se.is_too_many_requests_exception() => {
-                    "the read was throttled (TooManyRequestsException)".into()
-                }
                 Some(_) => "Service Quotas refused the read".into(),
                 None => format!("no answer from Service Quotas: {}", sdk_words(&e)),
             }),
@@ -3425,6 +3353,7 @@ impl Execution for SfnExecution {
                 Some(v) => QuotaRead::Value(v),
                 None => QuotaRead::Unread("Service Quotas answered no value".into()),
             },
+            Err(e) if is_throttled(&e) => QuotaRead::Unread(asked_to_slow_down("Service Quotas")),
             Err(e) => {
                 let what = e.as_service_error().map(|se| {
                     // The GetServiceQuota reference gives NoSuchResource for two cases, and the answer does not say which: the service
@@ -3433,8 +3362,6 @@ impl Execution for SfnExecution {
                         "Service Quotas did not return the quota: it holds no such quota code, or the quota's applied value is not available (NoSuchResourceException)"
                     } else if se.is_access_denied_exception() {
                         "Service Quotas refused the read: the stage's role lacks servicequotas:GetServiceQuota (AccessDeniedException)"
-                    } else if se.is_too_many_requests_exception() {
-                        "the read was throttled (TooManyRequestsException)"
                     } else if se.is_service_exception() {
                         "Service Quotas failed (ServiceException)"
                     } else {
@@ -3466,7 +3393,7 @@ impl Execution for SfnExecution {
             .await
         {
             Ok(out) => out,
-            Err(e) if may_pass(&e) => return Err(sdk_unavailable(&e)),
+            Err(e) if aws_error_text::may_pass(&e) => return Err(sdk_unavailable(&e)),
             Err(e) => return Err(StoreError::NotSetUp(sdk_words(&e))),
         };
         let value = |name: &str| {
@@ -3549,7 +3476,8 @@ enum Below {
     OutOfPages,
 }
 
-fn head_of(item: &Item) -> ShardHead {
+/// The head an item `#HEAD` holds.
+pub fn head_of(item: &HashMap<String, AttributeValue>) -> ShardHead {
     let text = |k: &str| item.get(k).and_then(|v| v.as_s().ok()).cloned();
     ShardHead {
         seq: item
@@ -3986,6 +3914,15 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// The reasons of a cancelled transaction, and for a throttle the sentence that names the table's service (issue 1525).
+fn cancelled_words(reasons: &[String]) -> String {
+    let codes = reasons.join(", ");
+    match reasons.iter().any(|c| is_throttle_code(c)) {
+        true => format!("{codes}; {}", asked_to_slow_down("DynamoDB")),
+        false => codes,
+    }
+}
+
 /// A cancelled transaction's reasons read as today: a failed condition is `Conflict`, anything else is unavailable.
 fn refused_result(reasons: &[String]) -> Result<(), StoreError> {
     if reasons.iter().any(|c| c == "ConditionalCheckFailed") {
@@ -3993,7 +3930,7 @@ fn refused_result(reasons: &[String]) -> Result<(), StoreError> {
     } else {
         Err(StoreError::Unavailable(format!(
             "the transaction was cancelled: {}",
-            reasons.join(", ")
+            cancelled_words(reasons)
         )))
     }
 }

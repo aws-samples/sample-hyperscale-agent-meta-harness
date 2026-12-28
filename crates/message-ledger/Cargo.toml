@@ -22,6 +22,7 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# No source names it: its features give the SDK clients of the tests `Credentials::for_tests`.
 aws-config.workspace = true
 aws-smithy-http-client = { workspace = true, features = ["test-util"] }
 aws-smithy-types.workspace = true

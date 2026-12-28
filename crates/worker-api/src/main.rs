@@ -1,6 +1,7 @@
 //! Lambda entry point for the private `/internal` API (API Gateway REST, AWS_IAM auth).
 //! Environment: `TABLE_NAME`, `WORKER_SESSION_ROLE_ARN`, `WORKER_SESSION_ROLE_NAME`, `HARNESS_BUCKET`.
 
+use aws_error_text::client;
 use lambda_http::{Error, Request, service_fn};
 use worker_api::aws::{DynamoStore, SfnCallbacks, StsMinter};
 use worker_api::handler::{Deps, handle_logged};
@@ -12,19 +13,22 @@ fn env(name: &str) -> Result<String, Error> {
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let config = aws_config::load_from_env().await;
+    let config = aws_config::from_env()
+        .retry_config(aws_error_text::retry())
+        .load()
+        .await;
     let deps = Deps {
         store: DynamoStore {
-            client: aws_sdk_dynamodb::Client::new(&config),
+            client: client!(aws_sdk_dynamodb, &config),
             table: env("TABLE_NAME")?,
         },
         minter: StsMinter {
-            client: aws_sdk_sts::Client::new(&config),
+            client: client!(aws_sdk_sts, &config),
             role_arn: env("WORKER_SESSION_ROLE_ARN")?,
         },
         callbacks: SfnCallbacks {
-            kms: aws_sdk_kms::Client::new(&config),
-            sfn: aws_sdk_sfn::Client::new(&config),
+            kms: client!(aws_sdk_kms, &config),
+            sfn: client!(aws_sdk_sfn, &config),
         },
         role_name: env("WORKER_SESSION_ROLE_NAME")?,
         bucket: env("HARNESS_BUCKET").and_then(|b| {

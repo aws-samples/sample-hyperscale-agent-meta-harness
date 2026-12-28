@@ -18,6 +18,7 @@
 //!   An empty list is a delivery that changed nothing, which is not the same as no record.
 
 use crate::sanitize::display_text;
+use crate::snapshot::is_object_id;
 use harness_protocol::direct::MAX_CLINE_MESSAGE_CHARS;
 use harness_protocol::goal::GoalStatus;
 use serde::{Deserialize, Serialize};
@@ -201,10 +202,6 @@ pub enum HeadError {
     Message,
     #[error("the answer's change list is not well formed")]
     Changes,
-}
-
-fn is_object_id(s: &str) -> bool {
-    crate::snapshot::is_object_id(s)
 }
 
 impl ChangeList {

@@ -185,6 +185,12 @@ fn sha12(sha: &str) -> &str {
 fn store_words(e: &GetError, sha: &str, what: &str, stage: &str) -> String {
     let check = format!("ask the operator to run scripts/toolchain-store.sh check --stage {stage}");
     match e {
+        // S3 throttles with a 503.
+        GetError::Status(429 | 503) => format!(
+            "the {what} of the toolchain {} was not read; {}",
+            sha12(sha),
+            harness_core::throttle::asked_to_slow_down("the toolchain store")
+        ),
         GetError::Status(s) => format!(
             "the toolchain store answered {s} for the {what} of {}; {check}",
             sha12(sha)

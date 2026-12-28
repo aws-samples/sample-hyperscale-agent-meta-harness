@@ -34,7 +34,7 @@ impl Tally {
         self.local += 1;
     }
 
-    /// Anything else the walk met: a probe that did not answer or was refused, a switch the engine took, a refusal with another text,
+    /// Anything else the walk met: a probe that did not answer or was refused, a refusal with another text,
     /// a walk with no probe to ask.
     pub fn other(&mut self) {
         self.other += 1;

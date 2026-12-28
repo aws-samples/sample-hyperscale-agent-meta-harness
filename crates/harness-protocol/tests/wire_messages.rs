@@ -5,7 +5,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::internal::{EventsBatchResponse, PendingControl, split_pending};
 use harness_protocol::api::{INTERNAL_ROUTES, V1_ROUTES};
 use harness_protocol::messages::{
@@ -56,12 +55,6 @@ fn request(text: &str) -> SendMessageRequest {
         mode: MessageMode::Next,
         confirms: None,
     }
-}
-
-#[test]
-fn the_protocol_is_1_38_0() {
-    // The message routes, the research route and the stored conversation share the one version of the release.
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

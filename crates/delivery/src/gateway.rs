@@ -43,7 +43,7 @@ use crate::repo_names::RepoNames;
 use crate::throttle;
 use harness_protocol::direct::{
     ReadRepo, check_fetch_base, check_fetch_run, check_read_repos, clone_base, fetch_branch_name,
-    fetch_ref, read_branch, required_base_sha_ok, tip_differs_sentence,
+    fetch_ref, is_commit_id, read_branch, required_base_sha_ok, tip_differs_sentence,
 };
 use harness_protocol::store::{RepoAllowItem, s3};
 use harness_protocol::target::{E2E_ACCOUNT, E2E_REGION, RepoTarget, RunTarget};
@@ -393,11 +393,7 @@ fn check_aim_base(
             a.branch_ref
         )));
     }
-    if !(a.sha.len() == 40
-        && a.sha
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
-    {
+    if !is_commit_id(&a.sha) {
         return Err(DeliveryError::invalid(format!(
             "aimBase sha {:?} is not a commit id",
             a.sha
@@ -876,11 +872,7 @@ impl<C: CodeCommit, A: Allowlist + FollowUpIntents, B: Blobs, R: Remotes> Gatewa
             target: r.target.clone(),
             branch: r.branch.clone(),
         };
-        let base = r.base_sha.as_deref().filter(|b| {
-            b.len() == 40
-                && b.bytes()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        });
+        let base = r.base_sha.as_deref().filter(|b| is_commit_id(b));
         match self.bundle_branch(&fetch, base).await {
             Ok(s) => Ok(MessageStageOutput {
                 key,

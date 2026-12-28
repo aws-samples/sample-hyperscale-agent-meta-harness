@@ -3,7 +3,9 @@
 #![allow(clippy::unwrap_used)]
 
 use delivery::git::{Change, TreeEntry};
-use delivery::validator::{Limits, Rule, evaluate};
+use delivery::validator::{
+    DeliveryTarget, EngineConfigMode, Limits, Rule, Violation, evaluate_with,
+};
 use std::collections::BTreeMap;
 
 fn world(size: u64) -> (Vec<Change>, BTreeMap<String, TreeEntry>) {
@@ -23,6 +25,16 @@ fn world(size: u64) -> (Vec<Change>, BTreeMap<String, TreeEntry>) {
         },
     )]);
     (changes, tree)
+}
+
+fn evaluate(
+    changes: &[Change],
+    tree: &BTreeMap<String, TreeEntry>,
+    globs: &[String],
+    limits: &Limits,
+) -> Vec<Violation> {
+    let (target, mode) = (DeliveryTarget::PullRequest, EngineConfigMode::All);
+    evaluate_with(target, false, mode, changes, tree, globs, limits).violations
 }
 
 const GIB: u64 = 1024 * 1024 * 1024;

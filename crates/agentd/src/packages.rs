@@ -94,18 +94,25 @@ pub async fn mint_token(
 ) -> Result<String, String> {
     let url = token_url(ix, region, duration_s);
     let resp = http
-        .send(SignedRequest {
-            method: "POST",
-            url: &url,
-            service: "codeartifact",
-            region,
-            creds,
-            content_type: None,
-            body: vec![],
-        })
+        .send_repeated(
+            SignedRequest {
+                method: "POST",
+                url: &url,
+                service: "codeartifact",
+                region,
+                creds,
+                content_type: None,
+                body: vec![],
+            },
+            &[],
+        )
         .await
         .map_err(|e| format!("codeartifact token: {e}"))?;
     if resp.status != 200 {
+        if resp.status == 429 {
+            let slow = harness_core::throttle::asked_to_slow_down("CodeArtifact");
+            return Err(format!("codeartifact token returned 429; {slow}"));
+        }
         let msg = error_message(&resp.body);
         return Err(if msg.is_empty() {
             format!("codeartifact token returned {}", resp.status)

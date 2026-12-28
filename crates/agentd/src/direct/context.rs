@@ -10,10 +10,10 @@
 //! mode 0644, so the engine reads them and cannot change them. A path that already exists as a link, or as anything but a
 //! directory, is refused.
 
+use crate::direct::request::sha256_hex;
 use crate::s3::S3Objects;
 use harness_protocol::api::internal::ProcessCredentials;
 use harness_protocol::direct::s3 as keys;
-use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -174,14 +174,6 @@ impl ContextDir {
     }
 }
 
-/// SHA-256 of `bytes`, lower case hexadecimal.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// `s3://<bucket>/runs/<run>/agents/direct/turns/1/fresh-session-<n>.md`: where the audit copy of the digest goes.
 pub fn audit_uri(bucket: &str, run_id: &str, n: u32) -> String {
     keys::uri(
@@ -198,17 +190,6 @@ pub async fn upload_audit_copy(
     file: &Path,
     pause: Duration,
 ) -> Result<(), String> {
-    let mut wait = pause;
-    let mut last = String::new();
-    for attempt in 0..=AUDIT_UPLOAD_RETRIES {
-        if attempt > 0 {
-            tokio::time::sleep(wait).await;
-            wait *= 2;
-        }
-        match s3.put_file(uri, creds, file).await {
-            Ok(()) => return Ok(()),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
+    s3.put_file_retrying(uri, creds, file, AUDIT_UPLOAD_RETRIES, pause)
+        .await
 }

@@ -3,11 +3,21 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::command::{Command, SUBCOMMANDS, parse};
-use ham_core::costs::{CostsBy, lines};
+use ham_core::costs::{CostsAnswer, CostsBy, answer_lines};
 use ham_core::registry::{EffectClass, class_of};
 use ham_core::render::{CardCost, CardUsage};
 use harness_protocol::api::v1::{CostTotal, CostsResponse};
 use harness_protocol::common::Usage;
+
+fn lines(a: &CostsResponse, by: CostsBy) -> Vec<String> {
+    answer_lines(
+        &CostsAnswer {
+            totals: a.clone(),
+            ..CostsAnswer::default()
+        },
+        by,
+    )
+}
 
 fn total(key: &str, input: u64, usd: f64, write: f64, read: f64) -> CostTotal {
     CostTotal {

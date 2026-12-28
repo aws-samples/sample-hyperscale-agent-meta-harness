@@ -319,11 +319,7 @@ pub fn cleared_work(run_id: &str, copy: &ClearedCopy) -> String {
 }
 
 fn status_word(s: GoalStatus) -> String {
-    serde_json::to_value(s)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
-        .replace('_', " ")
+    crate::run_index::status_word(s).replace('_', " ")
 }
 
 /// What `ham pull`, `ham clone`, `ham link` and `ham push` say for a run that has no zip. The sentence follows the run's status, and it

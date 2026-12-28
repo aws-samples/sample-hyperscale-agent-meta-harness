@@ -6,7 +6,7 @@
 
 use ham_core::models::{
     DEFAULT_MODEL_ID, ModelError, ModelPrefs, ModelSource, Models, ModelsError, builtin,
-    render_models, resolve,
+    render_models_with, resolve,
 };
 use serde_json::{Value, json};
 
@@ -356,7 +356,12 @@ fn the_list_view_marks_the_default_and_which_rows_can_be_chosen() {
 #[test]
 fn the_text_listing_marks_the_default_and_the_model_the_next_run_uses() {
     let list = builtin().list();
-    let text = render_models(&list, Some((SONNET, ModelSource::Env)));
+    let text = render_models_with(
+        &list,
+        Some((SONNET, ModelSource::Env)),
+        harness_protocol::common::Engine::DEFAULT,
+        &[],
+    );
     let line = |id: &str| {
         text.lines()
             .find(|l| l.contains(id))
@@ -384,14 +389,24 @@ fn the_text_listing_marks_the_default_and_the_model_the_next_run_uses() {
         "the listing says how to change the choice: {text}"
     );
     // Nothing selected explicitly: the default is the model the next run uses.
-    let plain = render_models(&list, Some((OPUS, ModelSource::BuiltIn)));
+    let plain = render_models_with(
+        &list,
+        Some((OPUS, ModelSource::BuiltIn)),
+        harness_protocol::common::Engine::DEFAULT,
+        &[],
+    );
     let opus_line = plain.lines().find(|l| l.contains(OPUS)).unwrap();
     assert!(
         opus_line.contains("next run") && opus_line.contains("built-in default"),
         "{plain}"
     );
     // An unselectable row is shown as pending, never offered.
-    let pending = render_models(&custom().list(), None);
+    let pending = render_models_with(
+        &custom().list(),
+        None,
+        harness_protocol::common::Engine::DEFAULT,
+        &[],
+    );
     let three = pending.lines().find(|l| l.contains("a.three")).unwrap();
     assert!(
         three.contains("pending") && three.contains("smoke"),
@@ -428,7 +443,7 @@ fn glm_5_3_carries_its_note_and_the_listing_prints_it_under_the_table() {
         "the note does not change what can be picked"
     );
 
-    let text = render_models(&list, None);
+    let text = render_models_with(&list, None, harness_protocol::common::Engine::DEFAULT, &[]);
     let note_line = text
         .lines()
         .find(|l| l.contains(note))
@@ -443,7 +458,12 @@ fn glm_5_3_carries_its_note_and_the_listing_prints_it_under_the_table() {
         "the note comes before the how-to-change lines: {text}"
     );
     // A list without a note prints none, and the JSON of a row without one has no member.
-    let plain = render_models(&custom().list(), None);
+    let plain = render_models_with(
+        &custom().list(),
+        None,
+        harness_protocol::common::Engine::DEFAULT,
+        &[],
+    );
     assert!(!plain.contains("Notes"), "{plain}");
     let v = serde_json::to_value(custom().list()).unwrap();
     assert!(v["models"][0].get("note").is_none(), "{v}");

@@ -447,7 +447,7 @@ fn i1470_the_run_screen_card_of_a_stalled_run_with_uploads_leads_with_ham_contin
 #[tokio::test]
 async fn i1470_plain_once_prints_no_next_line_from_the_engines_quoted_words() {
     let text = format!(
-        "The harness ended the run: Cline ended 2 rounds in a row with the same last line. Rule: blocked-twice. Its words: \"BLOCKED: {}\"",
+        "The harness ended the run: Cline reported the same blocker 2 rounds in a row. Rule: blocked-twice. Its words: \"BLOCKED: {}\"",
         resume_sentence()
     );
     let mut events = braked("blocked-twice", &text);

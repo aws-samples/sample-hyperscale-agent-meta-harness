@@ -23,8 +23,10 @@ pub mod container_signals;
 /// Issue 1399: what `ham continue` keeps of the run it continues.
 pub mod continue_inputs;
 pub mod costs;
+pub mod decisions;
 /// Issue 1413: the line of a run whose repository delivery failed (`deliveryProblem`).
 pub mod delivery_problem;
+pub mod delivery_words;
 pub mod download;
 pub mod editor;
 pub mod engine_config_card;
@@ -59,6 +61,7 @@ pub mod push;
 pub mod redact;
 pub mod registry;
 pub mod render;
+pub mod repo_names;
 pub mod report_progress;
 pub mod request;
 pub mod resume;
@@ -95,6 +98,8 @@ pub mod stored;
 pub mod story;
 pub mod tables;
 pub mod tagexplore;
+#[path = "../../harness-core/src/throttle.rs"]
+pub mod throttle;
 pub mod ticket;
 pub mod transcript;
 pub mod update;

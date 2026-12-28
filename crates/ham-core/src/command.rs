@@ -464,7 +464,7 @@ pub struct DirectArgs {
     pub input_wait: Option<u32>,
     /// `--skills <dir>`: a directory of skill folders instead of `~/.config/ham/skills/`.
     pub skills: Option<String>,
-    /// `--no-skills`: send no skills (`--no-rules` also sends none).
+    /// `--no-skills`: send no skills (`--no-rules` without `--skills` also sends none).
     pub no_skills: bool,
     /// `ham continue <runId>`: the finished run whose delivered code the run starts from. Never set by a new run's options.
     pub continue_from: Option<String>,
@@ -481,7 +481,7 @@ pub struct DirectArgs {
     /// scan would flag; the findings are kept as a notice. The request carries `allowAttachedSecrets: true` only when it is given.
     pub allow_attached_secrets: bool,
     /// `--attach <file>`, repeatable: files of the user's own that Cline reads as context. The caller reads them
-    /// (`crate::attachments::read_attachments`).
+    /// (`crate::attachments::read_files`).
     pub attach: Vec<String>,
     /// `--keep-uploads` (issue 1157): the files of `--attach` that `ham` uploads stay in the stage's bucket after the run ends; without it
     /// the stage deletes them at the run's end. The request carries `keepUploads: true` only when it is given.
@@ -823,7 +823,7 @@ fn parse_start_at(text: &str) -> Result<String, ParseError> {
 }
 
 /// The clock of the start options, in Unix seconds.
-fn now_epoch_s() -> i64 {
+pub fn now_epoch_s() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -1706,7 +1706,7 @@ fn parse_start_mode(
         }
     }
     // Issue 1193: the list's own check, and the target of a new run. A follow-up without a target flag takes its source run's target later,
-    // so its target is checked when the request is built (`request::direct_run_request`), and control-api checks both again. Issue 1217: the
+    // so its target is checked when the request is built (`request::direct_run_request_in`), and control-api checks both again. Issue 1217: the
     // base branch the run names, `--base` for a new run and `main` for a follow-up; without `--base` the stage checks the default branch.
     let fetch_base = clone_base(
         base_pin.as_ref().map(|p| p.branch.as_str()),

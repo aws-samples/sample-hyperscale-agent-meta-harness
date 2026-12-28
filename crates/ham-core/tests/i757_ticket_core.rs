@@ -13,7 +13,7 @@ use ham_core::config::{Config, KEYS, get_key, parse_config, set_key};
 use ham_core::run_index::{RunIndexItem, RunRow, RunRowsPage};
 use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, ROWS};
 use ham_core::ticket::{
-    EARLIER_RUNS_FILE, Earlier, SameTicket, TicketRef, earlier_runs_file, same_ticket,
+    EARLIER_RUNS_FILE, Earlier, SameTicket, TicketRef, earlier_runs_file_named, same_ticket,
 };
 use harness_protocol::api::v1::RunSummary;
 use serde_json::{Value, json};
@@ -213,7 +213,7 @@ fn i757_the_earlier_runs_file_holds_the_newest_five_with_their_commits_and_messa
     let runs: Vec<Earlier> = (1..=7)
         .map(|i| earlier(i, if i % 2 == 0 { "blocked" } else { "complete" }))
         .collect();
-    let file = earlier_runs_file("jira:PROJ-123", &runs);
+    let file = earlier_runs_file_named(ham_core::ticket::EARLIER_RUNS_FILE, "jira:PROJ-123", &runs);
     assert_eq!(file.name, EARLIER_RUNS_FILE);
     assert_eq!(EARLIER_RUNS_FILE, "earlier-runs.md");
     let text = file.content.clone();
@@ -249,7 +249,8 @@ fn i757_the_earlier_runs_file_holds_the_newest_five_with_their_commits_and_messa
     // An engine's message is worker text: an escape sequence never reaches the file.
     let mut odd = earlier(9, "complete");
     odd.message = Some("done\u{1b}]0;title\u{7} here".to_string());
-    let text = earlier_runs_file("PROJ-9", &[odd]).content;
+    let text =
+        earlier_runs_file_named(ham_core::ticket::EARLIER_RUNS_FILE, "PROJ-9", &[odd]).content;
     assert!(!text.contains('\u{1b}'), "{text:?}");
 }
 

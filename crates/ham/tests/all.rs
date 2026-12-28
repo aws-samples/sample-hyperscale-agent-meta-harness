@@ -505,6 +505,8 @@ mod i1387_ham_accept_retry;
 mod i1393_say_fetch_branch;
 
 mod i1393_stage_result;
+mod i1525_throttled_calls;
+
 mod i54_link_credential_expiry;
 
 mod i1399_continue_carry_cli;

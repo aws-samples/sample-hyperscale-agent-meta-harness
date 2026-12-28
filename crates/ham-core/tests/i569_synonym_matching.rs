@@ -1,12 +1,29 @@
 //! Issue 569: the find line of the tag explorer accepts a tag when each word occurs in the tag or in
-//! any one of its synonyms (folded; a word with `^` must begin the tag or that synonym). `find_matches` keeps its behaviour, a picked tag
+//! any one of its synonyms (folded; a word with `^` must begin the tag or that synonym). With no synonym the tag decides, a picked tag
 //! is never cut, the synonyms are looked up only for tags the held rows hold, and a tag that passes only through a synonym names it.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::runtag::grammar::key_of;
-use ham_core::tagexplore::{
-    Held, Synonyms, TagIndex, find_matches, find_matches_with, matched_by_meaning,
-};
+use ham_core::tagexplore::{Held, Synonyms, TagIndex, find_matches_with, matched_by_meaning};
+use ham_core::tagexplore::{Shape, TagQuery, View};
+
+fn view_with(
+    index: &TagIndex,
+    picks: &[String],
+    find: &str,
+    now: &str,
+    synonyms: &Synonyms,
+) -> View {
+    index
+        .table_with(
+            &TagQuery::picks_only(picks.to_vec()),
+            Shape::default(),
+            find,
+            now,
+            synonyms,
+        )
+        .view
+}
 
 const NOW: &str = "2026-10-20T12:00:00Z";
 
@@ -30,8 +47,7 @@ fn dictionary(entries: &[(&str, &[&str])]) -> Synonyms {
 }
 
 fn shown(index: &TagIndex, picks: &[&str], find: &str, syn: &Synonyms) -> Vec<String> {
-    index
-        .view_with(&s(picks), find, NOW, syn)
+    view_with(index, &s(picks), find, NOW, syn)
         .rows
         .into_iter()
         .map(|r| r.tag)
@@ -56,7 +72,6 @@ fn i569_each_word_may_come_from_the_tag_or_any_one_synonym() {
     assert!(!find_matches_with(tag, &s(LOG), "logfile billing"));
     // Without synonyms the rule is the label rule.
     assert!(!find_matches_with(tag, &[], "logfile"));
-    assert_eq!(find_matches_with(tag, &[], "log"), find_matches(tag, "log"));
 }
 
 #[test]
@@ -72,12 +87,16 @@ fn i569_a_caret_word_must_begin_the_tag_or_that_synonym() {
 
 #[test]
 fn i569_find_matches_keeps_its_behaviour() {
-    assert!(find_matches("topic:log-parsing", "log"));
-    assert!(!find_matches("topic:log-parsing", "logfile"));
-    assert!(!find_matches("topic:log-parsing", "parsing errors"));
-    assert!(find_matches("topic:log-parsing", "^topic log"));
-    assert!(!find_matches("topic:log-parsing", "^log"));
-    assert!(find_matches("topic:log-parsing", ""));
+    assert!(find_matches_with("topic:log-parsing", &[], "log"));
+    assert!(!find_matches_with("topic:log-parsing", &[], "logfile"));
+    assert!(!find_matches_with(
+        "topic:log-parsing",
+        &[],
+        "parsing errors"
+    ));
+    assert!(find_matches_with("topic:log-parsing", &[], "^topic log"));
+    assert!(!find_matches_with("topic:log-parsing", &[], "^log"));
+    assert!(find_matches_with("topic:log-parsing", &[], ""));
 }
 
 #[test]
@@ -113,12 +132,8 @@ fn i569_view_matches_by_meaning_and_never_cuts_a_pick() {
         shown(&index, &[], "invoice", &syn),
         s(&["topic:billing-export"])
     );
-    // Label-only matching is the view with no dictionary, and `view` is that.
+    // Label-only matching is the view with no dictionary.
     assert!(shown(&index, &[], "logfile", &Synonyms::new()).is_empty());
-    assert_eq!(
-        index.view(&[], "logfile", NOW),
-        index.view_with(&[], "logfile", NOW, &Synonyms::new())
-    );
     // A picked tag is never cut by the find, by meaning or not.
     let picked = shown(&index, &["tech:rust"], "invoice", &syn);
     assert!(picked.contains(&"tech:rust".to_string()), "{picked:?}");

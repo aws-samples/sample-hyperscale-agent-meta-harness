@@ -93,10 +93,25 @@ async fn i569_the_request_is_one_event_invoke_of_the_op() {
 
 #[tokio::test]
 async fn i569_an_invoke_failure_has_fixed_words() {
-    for (status, kind, want_setup) in [
-        (403, "AccessDeniedException", true),
-        (404, "ResourceNotFoundException", true),
-        (429, "TooManyRequestsException", false),
+    for (status, kind, words, want_setup) in [
+        (
+            403,
+            "AccessDeniedException",
+            "(AccessDeniedException)",
+            true,
+        ),
+        (
+            404,
+            "ResourceNotFoundException",
+            "(ResourceNotFoundException)",
+            true,
+        ),
+        (
+            429,
+            "TooManyRequestsException",
+            "Lambda asked to slow down (too many requests at once); wait a minute, then try again",
+            false,
+        ),
     ] {
         let r = replay(vec![(
             status,
@@ -109,7 +124,7 @@ async fn i569_an_invoke_failure_has_fixed_words() {
             .unwrap_err();
         let text = format!("{e:?}");
         assert!(!text.contains("secret detail"), "{text}");
-        assert!(text.contains(kind), "{text}");
+        assert!(text.contains(words), "{text}");
         assert_eq!(matches!(e, StoreError::NotSetUp(_)), want_setup, "{text}");
     }
 }

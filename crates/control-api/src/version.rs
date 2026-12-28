@@ -68,8 +68,7 @@ fn pair(text: &str) -> Option<(u32, u32)> {
 /// `scripts/lib/deploy.py` writes and its relabel reads (`fixtures/release-label/cases.json` holds both sides to it); `None` for any other value.
 fn parse_label(label: &str) -> Option<((u32, u32), &str)> {
     let (version, tree) = label.trim().split_once(' ')?;
-    let is_tree = tree.len() == 64 && tree.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    is_tree.then_some(())?;
+    harness_protocol::common::is_lower_hex(tree, 64).then_some(())?;
     Some((pair(version)?, tree))
 }
 

@@ -869,8 +869,8 @@ fn insert_input(o: &mut serde_json::Map<String, Value>, v: &RunView) {
 }
 
 /// A direct run's own fields: `model` and `modelId` once the session has started (the name the model list gives the id, and the id as
-/// the harness wrote it), and `outcome`, `label` and `detail` once its `run.completed` is read, as the harness wrote them; nothing
-/// for any other run.
+/// the harness wrote it), and `outcome`, `label`, `detail` and the `observations` of its end (`kind` and `text`, when it has some) once its
+/// `run.completed` is read, as the harness wrote them; nothing for any other run.
 pub fn insert_result(o: &mut serde_json::Map<String, Value>, v: &RunView) {
     if let Some(id) = v.direct_model_id() {
         o.insert("model".into(), json!(ham_core::render::model_name(id)));
@@ -884,6 +884,10 @@ pub fn insert_result(o: &mut serde_json::Map<String, Value>, v: &RunView) {
         if let Some(g) = &r.goal_stop {
             o.insert("goalStop".into(), json!(g));
         }
+    }
+    // Issue 1539: what the card shows as `Observed`, for a run without a label too.
+    if !v.observations.is_empty() {
+        o.insert("observations".into(), json!(v.observations));
     }
 }
 

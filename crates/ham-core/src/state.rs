@@ -131,7 +131,7 @@ pub struct RunResult {
 
 /// A fact the harness read at the end of the run and wrote down as it found it. It says
 /// nothing about whether the work is good: the card shows it beside the label, one line each, and never rebuilds the sentence.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Observation {
     /// The kind word as the event wrote it (`last_log_entry_red`); a kind this client does not know is kept.
     pub kind: String,

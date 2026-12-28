@@ -21,6 +21,8 @@ use crate::audit::rfc3339;
 use crate::http::{HttpClient, HttpError, HttpRequest, HttpResponse};
 use crate::ports::{Clock, ExtractOutcome, Fail, Provider, SearchOutcome, SystemClock};
 use crate::scan::{clean_text, excerpt};
+use crate::tavily::rate_limited;
+use crate::throttle::asked_to_slow_down;
 use aws_credential_types::Credentials;
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider};
 use aws_sigv4::http_request::{SignableBody, SignableRequest, SigningSettings, sign};
@@ -53,10 +55,10 @@ const SNIPPET_CHARS: usize = 1024;
 const RESPONSE_CAP_BYTES: usize = 512 * 1024;
 /// The longest part of a tool error that a message carries.
 const ERROR_EXCERPT_CHARS: usize = 200;
-/// The longest `retry-after` that is passed on.
-const MAX_RETRY_AFTER_S: u64 = 3600;
 /// The hint for a throttle that arrives as a tool error, which carries no `retry-after`.
 const THROTTLE_RETRY_S: u32 = 60;
+/// The gateway as the service that asks to slow down.
+const GATEWAY: &str = "the search gateway";
 const MS_PER_DAY: u64 = 86_400_000;
 
 // ---- the gateway address -------------------------------------------------------------------------------------------------------------
@@ -247,22 +249,6 @@ fn map_http(e: HttpError) -> Fail {
     }
 }
 
-fn rate_limited(response: &HttpResponse) -> Fail {
-    let fail = Fail::new(
-        ResearchErrorCode::UpstreamRateLimited,
-        "the gateway is limiting the rate of searches",
-    );
-    match response
-        .header("retry-after")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-    {
-        Some(seconds) => {
-            fail.with_retry_after(u32::try_from(seconds.min(MAX_RETRY_AFTER_S)).unwrap_or(3600))
-        }
-        None => fail,
-    }
-}
-
 /// Whether `lower` (lower case) holds `marker` not followed by another digit (`error code 429` is a throttle, `error code 4290` is not).
 fn has_marker(lower: &str, marker: &str) -> bool {
     lower.match_indices(marker).any(|(i, _)| {
@@ -328,7 +314,7 @@ fn tool_error(text: &str) -> Fail {
     if is_throttle(text) {
         return Fail::new(
             ResearchErrorCode::UpstreamRateLimited,
-            "the gateway is limiting the rate of searches",
+            asked_to_slow_down(GATEWAY),
         )
         .with_retry_after(THROTTLE_RETRY_S);
     }
@@ -425,7 +411,7 @@ impl<C: Clock> AgentcoreProvider<C> {
                 });
             }
             401 | 403 => return Err(denied()),
-            429 => return Err(rate_limited(&response)),
+            429 => return Err(rate_limited(GATEWAY, &response)),
             status => return Err(Fail::upstream(format!("the gateway answered {status}"))),
         }
         let message = read_message(&response)?;

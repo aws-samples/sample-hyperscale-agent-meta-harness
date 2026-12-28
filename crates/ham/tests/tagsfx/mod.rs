@@ -101,7 +101,7 @@ pub fn read_first(app: &mut App, runs: Vec<RunSummary>, has_more: bool, index: V
 
 /// The twelve runs of the design drawings (newest first) and their tags: `project:billing-export` on all twelve, and the others as the
 /// drawing counts them in the picked result (python 11, dynamodb 7, csv-export 5, lambda 4, csv 3, nightly-export 3, s3 2, backfill 1,
-/// tax-rounding 1). The ages of `NOW` are the drawing's: 2d, 3d, 9d and (the drawing says `1w`, which `age_text` writes as `2w`) 2w.
+/// tax-rounding 1). The ages of `NOW` are the drawing's: 2d, 3d, 9d and (the drawing says `1w`, which `tagexplore::age` writes as `2w`) 2w.
 pub fn billing() -> Vec<(String, &'static str, Vec<&'static str>)> {
     const P: &str = "project:billing-export";
     vec![

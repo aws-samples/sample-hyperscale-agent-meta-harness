@@ -21,7 +21,7 @@
 //!
 //! A presigned URL is a bearer capability: no error here names one, and `SnapshotDownload` hides it from `Debug`.
 
-use crate::api::{Api, ApiError, json_headers};
+use crate::api::{Api, ApiError, json_headers, ranged_bytes};
 use crate::http::{ControlPlane, redact_url};
 use ham_core::download::{CHUNK_BYTES, plan_ranges};
 use ham_core::events_view::{EventsQuery, EventsView, UserAnswer};
@@ -435,62 +435,24 @@ async fn get_range<P: ControlPlane>(
     d: &Part<'_>,
     (start, end): (u64, u64),
 ) -> Result<Got, SnapshotFetchError> {
-    let retry = api.retry();
-    let mut wait = retry.base;
-    let mut attempt = 1;
-    let what = format!("GET {} bytes={start}-{end}", redact_url(d.url));
-    loop {
-        let outcome = api
-            .plane()
-            .fetch(d.url, Some((start, end)), Some(d.etag))
-            .await;
-        let transient = match &outcome {
-            Ok(r) => r.status >= 500,
-            Err(e) => e.is_retryable(),
-        };
-        if transient && attempt < retry.attempts.max(1) {
-            tokio::time::sleep(wait).await;
-            wait = wait.saturating_mul(2);
-            attempt += 1;
-            continue;
+    let r = api
+        .fetched(d.url, (start, end), Some(d.etag))
+        .await
+        .map_err(|e| SnapshotFetchError::Fetch(e.to_string()))?;
+    // The store's own total is the object's size: a bundle of another size than the route named is not the one it checked.
+    let total = r.headers.get("content-range");
+    let total = total.and_then(|c| c.rsplit('/').next()?.parse::<u64>().ok());
+    match (r.status, total) {
+        (206, Some(actual)) if actual != d.size_bytes => {
+            Err(SnapshotFetchError::Verify(SnapshotError::Size {
+                expected: d.size_bytes,
+                actual,
+            }))
         }
-        let r = outcome.map_err(|e| SnapshotFetchError::Fetch(e.to_string()))?;
-        return match r.status {
-            206 => {
-                let want = format!("bytes {start}-{end}/{}", d.size_bytes);
-                let got = r.headers.get("content-range").cloned().unwrap_or_default();
-                // The store's own total is the object's size: a bundle of another size than the route named is not the one it checked.
-                if let Some(total) = got.rsplit('/').next().and_then(|n| n.parse::<u64>().ok())
-                    && total != d.size_bytes
-                {
-                    return Err(SnapshotFetchError::Verify(SnapshotError::Size {
-                        expected: d.size_bytes,
-                        actual: total,
-                    }));
-                }
-                // The last range may be shorter than asked: the store clips it to the object.
-                let clipped_end = end.min(d.size_bytes.saturating_sub(1));
-                let want_clipped = format!("bytes {start}-{clipped_end}/{}", d.size_bytes);
-                if got != want && got != want_clipped {
-                    Err(SnapshotFetchError::Fetch(format!(
-                        "{what}: Content-Range {got:?}, expected {want_clipped:?}"
-                    )))
-                } else if r.body.len() as u64 != clipped_end - start + 1 {
-                    Err(SnapshotFetchError::Fetch(format!(
-                        "{what}: {} bytes, expected {}",
-                        r.body.len(),
-                        clipped_end - start + 1
-                    )))
-                } else {
-                    Ok(Got::Bytes(r.body))
-                }
-            }
-            403 => Ok(Got::Expired),
-            412 => Err(SnapshotFetchError::Fetch(format!(
-                "{what}: the snapshot changed during the download; run the command again"
-            ))),
-            s => Err(SnapshotFetchError::Fetch(format!("{what}: HTTP {s}"))),
-        };
+        (403, _) => Ok(Got::Expired),
+        _ => ranged_bytes(r, d.url, (start, end), d.size_bytes)
+            .map(Got::Bytes)
+            .map_err(SnapshotFetchError::Fetch),
     }
 }
 

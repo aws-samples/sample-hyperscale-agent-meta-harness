@@ -22,9 +22,8 @@ use harness_protocol::direct::{
     INPUT_MIN_WINDOW_S, InstructAction, InstructOrigin, MAX_AUTO_SESSIONS, MAX_INPUT_REQUESTS,
     MAX_INPUT_TEXT_BYTES, MAX_NEEDS_INPUT_FILES, MAX_NEEDS_INPUT_MODELS, MAX_USER_SESSIONS,
     NEEDS_INPUT_PAYLOAD_BUDGET, NeedsInputEvidence, NeedsInputModel, NeedsInputPayload,
-    NeedsInputReason, PROGRESS_NEEDS_INPUT,
+    NeedsInputReason, PROGRESS_NEEDS_INPUT, tail_bytes,
 };
-use sha2::{Digest as _, Sha256};
 use std::path::Path;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -547,7 +546,7 @@ fn checked_text(text: Option<&str>) -> Result<Option<&str>, IgnoreWhy> {
 // ---- text helpers ----------------------------------------------------------------------------------------------------------------
 
 /// The first `n` bytes of `s`, cut back to a character boundary.
-fn head_bytes(s: &str, n: usize) -> &str {
+pub(crate) fn head_bytes(s: &str, n: usize) -> &str {
     if s.len() <= n {
         return s;
     }
@@ -556,18 +555,6 @@ fn head_bytes(s: &str, n: usize) -> &str {
         end -= 1;
     }
     &s[..end]
-}
-
-/// The last `n` bytes of `s`, cut forward to a character boundary.
-fn tail_bytes(s: &str, n: usize) -> &str {
-    if s.len() <= n {
-        return s;
-    }
-    let mut start = s.len() - n;
-    while !s.is_char_boundary(start) {
-        start += 1;
-    }
-    &s[start..]
 }
 
 /// The last `n` bytes, starting at a line when the text has line breaks (the first, partial line is dropped).
@@ -799,10 +786,7 @@ impl Digest {
 
     /// Lower-case hex SHA-256 of [`Self::text`].
     pub fn sha256(&self) -> String {
-        Sha256::digest(self.text().as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        crate::direct::request::sha256_hex(self.text().as_bytes())
     }
 
     /// The first `max` bytes of sections 2 to 5, cut at a line boundary: the part of the digest the new-session prompt carries inline.

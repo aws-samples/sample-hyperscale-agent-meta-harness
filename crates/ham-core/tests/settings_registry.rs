@@ -110,12 +110,12 @@ fn every_key_variant_has_one_row_and_every_row_one_variant() {
         }
     }
     let names: std::collections::BTreeSet<_> = ROWS.iter().map(|r| r.name).collect();
-    assert_eq!(names.len(), 86, "names are unique");
+    assert_eq!(names.len(), ROWS.len(), "names are unique");
 }
 
 #[test]
 fn the_nine_legacy_rows_keep_name_type_range_env_and_spelling() {
-    assert_eq!(KEYS.len(), 86);
+    assert_eq!(KEYS.len(), ROWS.len());
     let today: Vec<(&str, &str)> = LEGACY.iter().map(|(f, s, ..)| (*f, *s)).collect();
     assert_eq!(&KEYS[..9], &today[..]);
     for (i, (file, snake, kind, env, alias)) in LEGACY.iter().enumerate() {
@@ -231,10 +231,10 @@ fn the_reference_table_lists_every_row_with_origin_flag_env_and_effect() {
     assert_eq!(lines[1], "| --- | --- | --- | --- | --- | --- |");
     assert_eq!(
         lines.len(),
-        2 + 86 + 2,
-        "86 client rows and two engine rows:\n{md}"
+        2 + ROWS.len() + 2,
+        "the client rows and two engine rows:\n{md}"
     );
-    let (client, engine) = lines[2..].split_at(86);
+    let (client, engine) = lines[2..].split_at(ROWS.len());
     for (line, row) in client.iter().zip(ROWS.iter()) {
         assert!(
             line.starts_with(&format!("| `{}` |", file_name(row))),

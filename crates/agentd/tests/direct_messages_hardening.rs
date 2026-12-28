@@ -12,6 +12,7 @@ use agentd::direct::messages::{
     FailReason, MemoryStore, Message, MessageStore, MessagesHook, Mode, Op, RejectReason, Settings,
     State, Wiring,
 };
+use agentd::events::EventRecorder;
 use agentd::logging::MemoryLog;
 use harness_protocol::common::Usage;
 use serde_json::json;
@@ -23,14 +24,15 @@ use tokio::sync::watch;
 #[allow(unused_imports)]
 use crate::common;
 
-struct Rig {
-    hook: Arc<MessagesHook>,
-    store: Arc<MemoryStore>,
-    log: Arc<MemoryLog>,
+pub(crate) struct Rig {
+    pub(crate) hook: Arc<MessagesHook>,
+    pub(crate) store: Arc<MemoryStore>,
+    pub(crate) log: Arc<MemoryLog>,
+    pub(crate) rec: Arc<EventRecorder>,
 }
 
 impl Rig {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         Self::with(Settings::for_tests(), None).await
     }
 
@@ -39,12 +41,18 @@ impl Rig {
         let hook = MessagesHook::new(store.clone(), settings);
         let log = MemoryLog::new();
         let (_cancel, rx) = watch::channel(false);
-        let mut w = Wiring::new(DriverCtl::new(), rx, log.clone());
+        let rec = EventRecorder::new("run1", "direct");
+        let mut w = Wiring::new(DriverCtl::new(), rx, log.clone()).with_events(rec.clone());
         if let Some(r) = reaper {
             w = w.with_reaper(r);
         }
         hook.bind(w);
-        let r = Self { hook, store, log };
+        let r = Self {
+            hook,
+            store,
+            log,
+            rec,
+        };
         r.session("s1", 1);
         r.hook.flush().await;
         r
@@ -57,7 +65,13 @@ impl Rig {
         let log = MemoryLog::new();
         let (_cancel, rx) = watch::channel(false);
         hook.bind(Wiring::new(DriverCtl::new(), rx, log.clone()));
-        let r = Self { hook, store, log };
+        let rec = EventRecorder::new("run1", "direct");
+        let r = Self {
+            hook,
+            store,
+            log,
+            rec,
+        };
         r.session("s1", 1);
         r.hook.flush().await;
         r
@@ -73,7 +87,7 @@ impl Rig {
         }));
     }
 
-    fn accept(&self, id: &str, text: &str, mode: Mode) {
+    pub(crate) fn accept(&self, id: &str, text: &str, mode: Mode) {
         self.store
             .accept(Message {
                 id: id.into(),
@@ -85,11 +99,11 @@ impl Rig {
             .unwrap();
     }
 
-    fn hand_out(&self) {
+    pub(crate) fn hand_out(&self) {
         self.hook.offer(self.store.handout());
     }
 
-    fn sent(&self, no: u32, session: &str, text: &str) {
+    pub(crate) fn sent(&self, no: u32, session: &str, text: &str) {
         self.hook.on_event(&Event::PromptSent(PromptSent {
             no,
             session_id: session,
@@ -98,7 +112,7 @@ impl Rig {
         }));
     }
 
-    fn replied(&self, no: u32, session: &str) {
+    pub(crate) fn replied(&self, no: u32, session: &str) {
         self.hook.on_wire(&Wire {
             seq: u64::from(no),
             dir: Dir::FromEngine,
@@ -144,11 +158,11 @@ impl Rig {
         self.hook.on_turn_end(&end).await
     }
 
-    async fn turn_end(&self) -> TurnVote {
+    pub(crate) async fn turn_end(&self) -> TurnVote {
         self.turn_end_ms(10_000_000).await
     }
 
-    async fn seal(&self) -> TurnVote {
+    pub(crate) async fn seal(&self) -> TurnVote {
         let raw = RawEnd {
             watched: Watched::Done(Ok(PromptDone {
                 stop_reason: "end_turn".into(),

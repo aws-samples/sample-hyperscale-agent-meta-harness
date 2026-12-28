@@ -151,7 +151,7 @@ fn i1283_the_session_limits_line_names_each_limit_the_count_in_use_and_their_sou
          "state": "read", "value": 5000, "inUse": {"state": "read", "count": 3,
          "source": "CloudWatch AWS/Bedrock-AgentCore ActiveSessionCount (Service AgentCore.Runtime), highest minute of the last 5 min"}},
         {"kind": "session-starts", "service": "bedrock-agentcore", "code": "L-8EE2AEA2", "account": ACCOUNT,
-         "region": "us-west-2", "state": "unread", "reason": "the read was throttled (TooManyRequestsException)"}
+         "region": "us-west-2", "state": "unread", "reason": "Service Quotas asked to slow down (too many requests at once); wait a minute, then try again"}
     ], "throttled": []}));
     let lines = limits_lines(&a);
     let s = lines
@@ -168,7 +168,7 @@ fn i1283_the_session_limits_line_names_each_limit_the_count_in_use_and_their_sou
         "us-west-2",
         "L-8EE2AEA2",
         "not read",
-        "TooManyRequestsException",
+        "Service Quotas asked to slow down",
     ] {
         assert!(
             s.detail.contains(word),

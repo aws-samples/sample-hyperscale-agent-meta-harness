@@ -330,8 +330,12 @@ impl SecretSource for AwsSecretSource {
             {
                 Ok(None)
             }
-            // Nothing from the service's answer is kept.
-            Err(_) => Err(Fail::upstream("the key store did not answer")),
+            // Nothing from the service's answer is kept but that it throttles.
+            Err(e) => Err(Fail::upstream(crate::aws::told(
+                "Secrets Manager",
+                "the key store did not answer",
+                &e,
+            ))),
         }
     }
 }

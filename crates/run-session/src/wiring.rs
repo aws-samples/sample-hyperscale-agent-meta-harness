@@ -12,6 +12,7 @@ use crate::ports::PackageTokens;
 use crate::stage_reads::{StageReads, Tries};
 use crate::stage_values::StageDeployed;
 use crate::utility::BedrockConverse;
+use aws_error_text::client;
 use control_api::stage_values::DynamoLockItem;
 use std::sync::Arc;
 use std::time::Instant;
@@ -86,22 +87,22 @@ pub async fn wire_with(
     };
     Ok(Deps {
         store: DynamoStore {
-            client: aws_sdk_dynamodb::Client::new(config),
+            client: client!(aws_sdk_dynamodb, config),
             table,
             research_table: get("RESEARCH_TABLE_NAME").filter(|v| !v.is_empty()),
         },
         tokens: KmsTokens {
-            client: aws_sdk_kms::Client::new(config),
+            client: client!(aws_sdk_kms, config),
             key_id,
         },
         minter: StsMinter {
-            client: aws_sdk_sts::Client::new(config),
+            client: client!(aws_sdk_sts, config),
             role_arn,
         },
         sessions: StageReads::of_stage(
             AgentCoreSessions {
-                client: aws_sdk_bedrockagentcore::Client::new(config),
-                control: aws_sdk_bedrockagentcorecontrol::Client::new(config),
+                client: client!(aws_sdk_bedrockagentcore, config),
+                control: client!(aws_sdk_bedrockagentcorecontrol, config),
                 conflict_base_ms: dispatcher::aws::CONFLICT_BASE_MS,
                 runtime_parameter: Some(RuntimeParameter {
                     client: ssm.clone(),
@@ -125,7 +126,7 @@ pub async fn wire_with(
                     },
                 ),
                 // Issue 1205: the start of a run that waited for a run that has just delivered (`RUN_STATE_MACHINE_ARN`).
-                run_machine: Some(aws_sdk_sfn::Client::new(config)),
+                run_machine: Some(client!(aws_sdk_sfn, config)),
             },
             deployed,
             item,
@@ -134,7 +135,7 @@ pub async fn wire_with(
             log,
         ),
         blobs: S3Blobs {
-            client: aws_sdk_s3::Client::new(config),
+            client: client!(aws_sdk_s3, config),
             bucket: cfg.bucket.clone(),
         },
         packages: CodeArtifactTokens::from_lookup(config, &get)

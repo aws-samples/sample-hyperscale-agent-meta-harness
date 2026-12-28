@@ -5,7 +5,7 @@
 use ham_core::attachments::{LocalUpload, fit_request, read_files};
 use ham_core::command::{Command, parse};
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{MAX_REQUEST_BYTES, check_request, event_body_bytes};
 use sha2::{Digest, Sha256};
@@ -51,7 +51,13 @@ fn built(prompt: &str, paths: &[String]) -> (StartDirectRunRequest, Vec<LocalUpl
         uploads: files.uploads.clone(),
         ..DirectInputs::default()
     };
-    let request = direct_run_request(&args, inputs, &ModelPrefs::default()).unwrap();
+    let request = direct_run_request_in(
+        ham_core::models::builtin(),
+        &args,
+        inputs,
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     (request, files.uploads)
 }
 

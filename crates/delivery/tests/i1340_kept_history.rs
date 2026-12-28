@@ -1140,7 +1140,7 @@ async fn i1340_the_zip_of_a_flattened_export_says_why_the_history_was_not_kept()
         "tree-differs",
         "scan",
     ] {
-        let s = delivery::rewrite::reason_sentence(word);
+        let s = ham_core::delivery_words::reason_sentence(word);
         assert!(
             s.starts_with("The harness did not keep the run's commits because ")
                 && s.ends_with('.'),
@@ -1148,7 +1148,7 @@ async fn i1340_the_zip_of_a_flattened_export_says_why_the_history_was_not_kept()
         );
     }
     assert_eq!(
-        delivery::rewrite::reason_sentence("other"),
+        ham_core::delivery_words::reason_sentence("other"),
         "The harness did not keep the run's commits."
     );
 }

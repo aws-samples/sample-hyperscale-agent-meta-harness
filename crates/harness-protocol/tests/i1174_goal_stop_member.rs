@@ -8,7 +8,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::direct::{
     DirectGoalStop, DirectSummary, DirectSummaryError, GOAL_NO_PROGRESS_RULES,
 };
@@ -121,11 +120,6 @@ fn i1174_only_a_no_progress_rule_with_no_work_file_left_no_work() {
     ] {
         assert!(!stop(rule, Some(0)).left_no_work(), "{rule}");
     }
-}
-
-#[test]
-fn i1174_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

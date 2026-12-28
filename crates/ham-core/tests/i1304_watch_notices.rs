@@ -198,9 +198,4 @@ fn i1304_the_age_of_a_record_is_read_from_its_id() {
     assert!(record_older_than(&id(1), t_ms + 30_000, settle));
     assert!(!record_older_than("not a ulid", u64::MAX, settle));
     assert_eq!(record_ms("not a ulid"), None);
-    // The plain and JSON lines of before are the lines without a settle time (`json` and `plain` give the notice of a fresh record).
-    let s = summary(json!({"status": "complete"}));
-    let t = transitions(&s, &ended("complete", false), true).remove(0);
-    assert_eq!(t.json("s1"), t.json_at("s1", None, false));
-    assert_eq!(t.plain("s1"), t.plain_at("s1", None, false));
 }

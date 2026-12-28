@@ -22,6 +22,7 @@ use crate::ports::{
 };
 use crate::scan::{clean_text, excerpt};
 use crate::secret::{CachedSecret, Clock, SecretSource, SecretString, SystemClock};
+use crate::throttle::asked_to_slow_down;
 use harness_protocol::research::{
     ResearchErrorCode, ResearchProvider, SearchDepth, SearchRequest, SearchResult,
 };
@@ -203,7 +204,7 @@ impl<S: SecretSource, C: Clock> TavilyClient<S, C> {
                         ));
                     }
                 },
-                429 => return Err(rate_limited(&response)),
+                429 => return Err(rate_limited("Tavily", &response)),
                 status => {
                     return Err(Fail::upstream(format!(
                         "Tavily answered {status}: {}",
@@ -231,10 +232,10 @@ fn map_http(e: HttpError) -> Fail {
     }
 }
 
-fn rate_limited(response: &HttpResponse) -> Fail {
+pub(crate) fn rate_limited(service: &str, response: &HttpResponse) -> Fail {
     let fail = Fail::new(
         ResearchErrorCode::UpstreamRateLimited,
-        "Tavily is limiting the rate of calls",
+        asked_to_slow_down(service),
     );
     match response
         .header("retry-after")

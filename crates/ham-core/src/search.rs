@@ -6,7 +6,7 @@
 //!   not the precomposed letter. The scan is a Knuth-Morris-Pratt pass over the folded characters, linear in the text however the query
 //!   is built ([`find_ranges_counted`] reports the steps, so a test counts instead of timing). A query that is empty or only blanks finds
 //!   nothing.
-//! * **Hits.** [`search_blocks`] looks at what the transcript draws: each block's head line and body, as the widget lays them out
+//! * **Hits.** [`ChatSearch`] looks at what the transcript draws: each block's head line and body, as the widget lays them out
 //!   (`display_line` and `display_text`). The role word, the progress-feed label and the chrome the app draws around the transcript are not
 //!   text of the conversation and are not searched. A [`Hit`] names the block, the part, the range, and how many non-blank characters come
 //!   before it in the block (head first). That count is how the widget finds the wrapped row and paints the cells: wrapping drops blanks and
@@ -294,14 +294,6 @@ fn scan_blocks(model: &ChatModel, needle: &Needle, only: Option<&HashSet<String>
         }
     }
     s
-}
-
-/// Every hit of `query` in `model`, in block order (head before body), at most [`MAX_MATCHES`].
-pub fn search_blocks(model: &ChatModel, query: &str) -> Vec<Hit> {
-    match Needle::new(query) {
-        Some(n) => scan_blocks(model, &n, None).hits,
-        None => Vec::new(),
-    }
 }
 
 /// A hash of what the blocks say (their ids and revisions), to tell whether a chat has changed between two scans.

@@ -1601,6 +1601,57 @@ const NINE: [&str; 9] = [
     "us.zai.glm-5.3",
 ];
 
+/// Issue 1524: a run whose switches have reached the most its summary lists is on hold for that, not for prompts or switches that achieved nothing.
+#[tokio::test(start_paused = true)]
+async fn i1524_a_wait_at_the_limit_of_switches_names_the_limit() {
+    let made = harness_protocol::direct::DirectSwitch {
+        n: 1,
+        at: "2026-01-01T00:00:00Z".into(),
+        from: OPUS_GLOBAL.into(),
+        to: OPUS_US.into(),
+        kind: DirectSwitchKind::Return,
+        class: "transient".into(),
+        detail: None,
+    };
+    let mut record = FailoverRecord {
+        switches: vec![made; harness_protocol::direct::MAX_DIRECT_SWITCHES],
+        ..FailoverRecord::default()
+    };
+    let (client, _, _) = engine(all_fail_then(1, "Built."), OPUS_US);
+    let activity = Activity::new();
+    let rec = EventRecorder::new("run1", "direct");
+    let ended = prompt_with_retry(
+        &mut client.with_activity(activity.clone()),
+        &mut DirectCollector::new(rec.clone()),
+        &activity,
+        "s-1",
+        PROMPT,
+        &plan(four()),
+        &mut Vec::new(),
+        &mut record,
+    )
+    .await;
+    assert!(ended.is_ok(), "{ended:?}");
+    let waits: Vec<String> = rec
+        .drain()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            harness_protocol::envelope::Payload::Inline { value } => Some(value),
+            _ => None,
+        })
+        .filter(|v| v["kind"] == "provider-wait")
+        .map(|v| v["detail"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert!(
+        waits[0].starts_with(
+            "switching is on hold because the run has made 96 switches, the most it records, so only the route you chose is asked, once per answered test request; engine error -32603"
+        ),
+        "{}",
+        waits[0]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn prompts_that_achieve_nothing_stop_after_twelve_then_one_per_answered_probe_until_the_deadline()
  {
@@ -1644,6 +1695,15 @@ async fn prompts_that_achieve_nothing_stop_after_twelve_then_one_per_answered_pr
         5,
         "four switches on the way, one return: {:?}",
         set_calls(&run)
+    );
+    // Issue 1524: this hold is not the limit of switches, and its words say what it is.
+    let waits = events_of(&run, "provider-wait");
+    assert!(
+        waits[0]["detail"].as_str().unwrap().starts_with(
+            "switching is on hold after 12 prompts and 4 switches that achieved nothing, so only"
+        ),
+        "{}",
+        waits[0]
     );
 }
 

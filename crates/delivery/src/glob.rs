@@ -50,14 +50,7 @@ pub struct Glob {
 }
 
 impl Glob {
-    pub fn new(glob: &str) -> Glob {
-        Glob {
-            text: glob.to_string(),
-            re: glob_regex(glob),
-        }
-    }
-
-    /// [`Glob::new`] that never panics: a glob whose program would pass [`GLOB_SIZE_LIMIT`] is refused with the regex crate's
+    /// The compiled glob, never a panic: a glob whose program would pass [`GLOB_SIZE_LIMIT`] is refused with the regex crate's
     /// reason.
     pub fn try_new(glob: &str) -> Result<Glob, String> {
         regex::RegexBuilder::new(&glob_source(glob))

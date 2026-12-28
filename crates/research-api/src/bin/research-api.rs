@@ -4,6 +4,7 @@
 use lambda_http::{Error, Request, service_fn};
 use research_api::agentcore::GatewayTarget;
 use research_api::aws::{DynamoTable, LambdaInvoker, S3Blobs};
+use research_api::client;
 use research_api::handler::{Config, Deps, handle};
 use research_api::http::{HttpClient, HttpOptions};
 use research_api::lambda::{api_env, log_line, to_request, to_response};
@@ -17,7 +18,7 @@ use std::time::Duration;
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     let env = api_env(|k| std::env::var(k).ok()).map_err(Error::from)?;
-    let sdk = aws_config::load_from_env().await;
+    let sdk = research_api::aws::sdk_config().await;
     // The function times out at 28 s (API Gateway allows 29): the upstream gives up first and the caller gets an answer.
     let http = HttpClient::new(HttpOptions {
         total_timeout: Duration::from_secs(22),
@@ -25,7 +26,7 @@ async fn main() -> Result<(), Error> {
     })
     .map_err(|e| Error::from(e.to_string()))?;
     let secret = CachedSecret::new(AwsSecretSource::new(
-        aws_sdk_secretsmanager::Client::new(&sdk),
+        client!(aws_sdk_secretsmanager, &sdk),
         env.secret_id.clone(),
     ));
     // The gateway of the `agentcore` provider: the address was checked by `api_env`; the credentials are the function's own role.
@@ -58,16 +59,16 @@ async fn main() -> Result<(), Error> {
     .with_metrics(Arc::new(metrics));
     let deps = Deps {
         table: DynamoTable {
-            client: aws_sdk_dynamodb::Client::new(&sdk),
+            client: client!(aws_sdk_dynamodb, &sdk),
             table: env.table,
         },
         blobs: S3Blobs {
-            client: aws_sdk_s3::Client::new(&sdk),
+            client: client!(aws_sdk_s3, &sdk),
             bucket: env.bucket,
         },
         provider,
         invoker: LambdaInvoker {
-            client: aws_sdk_lambda::Client::new(&sdk),
+            client: client!(aws_sdk_lambda, &sdk),
             function: env.job_function,
         },
         clock: SystemClock,

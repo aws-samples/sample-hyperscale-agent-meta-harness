@@ -154,6 +154,38 @@ struct Fake {
 }
 
 impl Fake {
+    /// Issue 1393: the repo-gateway's `fetch-branch`, answered as the gateway answers.
+    async fn fetch_message_branch(
+        &self,
+        run_id: &str,
+        message_id: &str,
+        repo: &harness_protocol::target::RepoTarget,
+        branch: &str,
+    ) -> Result<control_api::handler::BranchStage, StoreError> {
+        self.gateway_calls
+            .lock()
+            .unwrap()
+            .push(format!("fetch_branch {run_id} {message_id} {branch}"));
+        let name = match repo {
+            harness_protocol::target::RepoTarget::CodeCommit { name } => name.clone(),
+            other => other.to_string(),
+        };
+        if !self.gateway_branches.iter().any(|b| b == branch) {
+            return Ok(control_api::handler::BranchStage::Refused(format!(
+                "--fetch-branch {branch}: {branch} does not exist in cc:{name}"
+            )));
+        }
+        Ok(control_api::handler::BranchStage::Staged(
+            harness_protocol::messages::StagedMessageBranch {
+                branch: branch.to_string(),
+                git_ref: format!("refs/heads/{branch}"),
+                sha: "0123456789abcdef0123456789abcdef01234567".into(),
+                key: format!("runs/{run_id}/input/fetch/m-{message_id}.bundle"),
+                size_bytes: 321,
+                sha256: "ab".repeat(32),
+            },
+        ))
+    }
     /// An active run of `ME` with a live direct agent that registered both message controls.
     fn new() -> Fake {
         Fake {
@@ -215,6 +247,12 @@ impl Fake {
 }
 
 impl Store for &Fake {
+    async fn decisions_of(
+        &self,
+        _: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError> {
+        Ok(None)
+    }
     async fn claim_idempotency(&self, c: &IdempotencyItem) -> Result<IdempotencyItem, StoreError> {
         Ok(c.clone())
     }
@@ -619,38 +657,6 @@ impl Blobs for &Fake {
 }
 
 impl Execution for &Fake {
-    /// Issue 1393: the repo-gateway's `fetch-branch`, answered as the gateway answers.
-    async fn fetch_message_branch(
-        &self,
-        run_id: &str,
-        message_id: &str,
-        repo: &harness_protocol::target::RepoTarget,
-        branch: &str,
-    ) -> Result<control_api::handler::BranchStage, StoreError> {
-        self.gateway_calls
-            .lock()
-            .unwrap()
-            .push(format!("fetch_branch {run_id} {message_id} {branch}"));
-        let name = match repo {
-            harness_protocol::target::RepoTarget::CodeCommit { name } => name.clone(),
-            other => other.to_string(),
-        };
-        if !self.gateway_branches.iter().any(|b| b == branch) {
-            return Ok(control_api::handler::BranchStage::Refused(format!(
-                "--fetch-branch {branch}: {branch} does not exist in cc:{name}"
-            )));
-        }
-        Ok(control_api::handler::BranchStage::Staged(
-            harness_protocol::messages::StagedMessageBranch {
-                branch: branch.to_string(),
-                git_ref: format!("refs/heads/{branch}"),
-                sha: "0123456789abcdef0123456789abcdef01234567".into(),
-                key: format!("runs/{run_id}/input/fetch/m-{message_id}.bundle"),
-                size_bytes: 321,
-                sha256: "ab".repeat(32),
-            },
-        ))
-    }
     /// Protocol 1.90.0 (issue 1393): the Lambda's client when `stage_async` is on. It reads the branch's ref (a missing branch is the
     /// gateway's refusal) and hands the stage to the gateway, which takes `stage_takes` in the background; the answer never waits for it.
     async fn stage_message_branch(

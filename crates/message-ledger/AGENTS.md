@@ -55,7 +55,7 @@
   - It uses one `TransactWriteItems` call.
   - `TableError::ConditionFailed` reports a cancelled transaction.
   - It includes the index of the first failed condition.
-  - `Contended` reports a conflict or throttling.
+  - `Contended` reports a conflict with another write. A throttle is `Unavailable`: the client has repeated it by the one policy (issue 1525), so the ledger makes no further round.
   - Those failures are retried.
   - `Invalid` reports a validation error.
   - `transact` decides `Invalid` from the code (`e.code() == Some("ValidationException")`) before it builds a text (issue 1465). A header or a message that names the word makes no `Invalid`.
@@ -84,6 +84,12 @@
   - `LedgerError::Unavailable` ends retries after 8 attempts.
   - A withdrawal and a claim of one message cannot both win.
   - A late message and the seal cannot both win.
+
+- What becomes of a message (issue 1525; `fate.rs`; tests `tests/i1525_every_state_and_event.rs`):
+  - `decide` is the one place. It takes what is stored of the message (`Seen`), what happened (`Event`) and the control item, and answers a `Fate` or a refusal.
+  - Every operation that moves a message calls it, for one message or through `settle` for all open ones. `apply` writes the answer.
+  - A stored item that cannot be read goes through the same function: `Seen::of_bad` reads its legible parts, `bad_attributes` names what is written.
+  - A new event or a new state is a new arm of `decide` and a row or a column of the table test, never a condition in an operation.
 
 - Operations:
   - `admit` is idempotent by the client's message id.
@@ -263,9 +269,11 @@
   - A claim that names it answers `not-pending` with the state `failed`.
   - `next_session` skips it while the run is open. It opens no seal over one; nothing waits then, and the session starts all the same.
   - An item that names a worker was taken: it reads `dispatching`, then `delivery-unknown`, never `failed`.
+  - The end `list` shows stands (issue 1525): a later outcome of the worker is refused and changes nothing. That holds for a waiting one too, which `list` shows as `failed` at once.
   - `get_message` stays strict.
+  - A waiting message whose item is gone or is not what the list says makes a claim fail only when the claim reaches it (issue 1525).
   - `delivered`, the history of a later session, leaves it out and logs it (issue 1515; tests `tests/i1515_settle_unreadable.rs`).
-  - `outcome` settles it (issue 1515; `settle_unreadable`): it writes the state by attribute and takes the message off the open list.
+  - `outcome` settles it (issue 1515; `fate::decide`): it writes the state by attribute and takes the message off the open list.
   - The legible parts keep the fence: another worker's claim or another attempt gets `stale-attempt`; the steps count the claims when the number is not legible.
   - One that left the open list and has no legible state is answered `delivery-unknown` without a write.
   - A `released` one ends `failed`, or `rejected` on a closed run. `fetch-staged` is answered without a write.

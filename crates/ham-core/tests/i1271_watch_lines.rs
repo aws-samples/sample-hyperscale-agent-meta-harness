@@ -5,10 +5,10 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::session_watch::{
-    BackendState, Counts, Kind, Transition, ZipRef, ack_json, ack_json_on, ack_plain, ack_plain_on,
-    failed, heartbeat_json_of, heartbeat_plain_of, registered_json, registered_json_on,
-    registered_plain, registered_plain_on, stale_json_of, stale_of, stale_plain_of,
-    summary_json_of, summary_plain_of, total,
+    BackendState, Counts, Kind, Transition, ZipRef, ack_json, ack_json_on, ack_plain_on, failed,
+    heartbeat_json_of, heartbeat_plain_of, registered_json, registered_json_on, registered_plain,
+    registered_plain_on, stale_json_of, stale_of, stale_plain_of, summary_json_of,
+    summary_plain_of, total,
 };
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::session_watch::WatchAckResponse;
@@ -67,21 +67,26 @@ fn names(v: &[&BackendState]) -> Vec<String> {
 #[test]
 fn i1271_watch_a_transition_names_its_backend_and_none_gives_the_bytes_of_one_backend() {
     let t = transition();
-    assert_eq!(t.json_on("s1", None), t.json("s1"));
-    assert_eq!(t.plain_on("s1", None), t.plain("s1"));
-    let j = t.json_on("s1", Some("spare"));
+    let j = t.json_at("s1", Some("spare"), false);
     assert_eq!(j["transition"]["backend"], json!("spare"), "{j}");
     let mut without = j.clone();
     without["transition"]
         .as_object_mut()
         .unwrap()
         .remove("backend");
-    assert_eq!(without, t.json("s1"), "only the member is added");
-    let p = t.plain_on("s1", Some("spare"));
+    assert_eq!(
+        without,
+        t.json_at("s1", None, false),
+        "only the member is added"
+    );
+    let p = t.plain_at("s1", Some("spare"), false);
     assert_eq!(
         p,
-        t.plain("s1")
-            .replacen(&format!("run {RUN} "), &format!("run {RUN} on spare "), 1),
+        t.plain_at("s1", None, false).replacen(
+            &format!("run {RUN} "),
+            &format!("run {RUN} on spare "),
+            1
+        ),
         "{p}"
     );
     assert!(
@@ -122,7 +127,6 @@ fn i1271_watch_registered_and_ack_lines_name_their_backend() {
     )
     .unwrap();
     assert_eq!(ack_json_on("s1", &a, None), ack_json("s1", &a));
-    assert_eq!(ack_plain_on("s1", &a, None), ack_plain("s1", &a));
     assert_eq!(
         ack_json_on("s1", &a, Some("spare"))["ack"]["backend"],
         json!("spare")

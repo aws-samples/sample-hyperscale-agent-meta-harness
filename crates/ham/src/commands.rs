@@ -11,8 +11,8 @@ use crate::message_routes::mint_message_id;
 use crate::output::Output;
 use ham_core::exit::ERROR;
 use ham_core::input::{
-    InputRequest, REACHED_NO_SESSION, WAITING_FOR_SESSION, check_text_for, ignored_phrase,
-    no_session_planned, outcome_phrase, resolve_offered, way_on_ended,
+    InputOutcome, InputRequest, InputView, REACHED_NO_SESSION, WAITING_FOR_SESSION, check_text_for,
+    ignored_phrase, no_session_planned, outcome_phrase, resolve_offered, way_on_ended,
 };
 use ham_core::lost_session::{DELIVERS_NOTHING, THEN_END};
 use ham_core::models;
@@ -678,8 +678,7 @@ fn answer_state(state: &RunState, request_id: &str) -> Option<Ack> {
     // Once the run is over, an answer that no session took reads as one that reached no session.
     let over = session_over(&answered.how) && view.has_ended();
     let reached_none = at == AnswerState::NotTaken && (answered.how == "ended" || over);
-    let used =
-        answered.closed && (answered.how == "finish" || answered.how.starts_with("answered:"));
+    let used = answered.used();
     // Issue 1519: the session said that it does not use the answer, and its question is still open.
     if let Some(why) = answer.ignored.as_ref().filter(|_| !answered.closed) {
         return Some(Ack::Ignored { why: why.clone() });
@@ -1328,11 +1327,68 @@ async fn held_run<P: ControlPlane>(api: &Api<P>, run_id: &str) -> bool {
         .is_ok_and(|d| crate::cli::is_held(&d.summary))
 }
 
+/// The questions of a run for [`say_answers`]: the closed and answered ones, then the open one, which can be past its window with nothing
+/// that closed it yet. The outage notice asks nothing.
+fn questions_of(input: InputView) -> Vec<InputOutcome> {
+    let open = input.waiting().map(|q| InputOutcome {
+        request_id: q.request_id.clone(),
+        n: q.n,
+        reason: q.reason.clone(),
+        how: String::new(),
+        ts: String::new(),
+        then: None,
+        phrase: match q.secs_left {
+            Some(0) => "open, but its time is over",
+            _ => "still open",
+        }
+        .into(),
+        answer: None,
+        unused_answer: false,
+        closed: false,
+        models: vec![],
+    });
+    let asked = input.history.into_iter();
+    asked
+        .filter(|h| h.reason != "provider_outage")
+        .chain(open)
+        .collect()
+}
+
+/// Issue 1375: an answer to a question of the run is something the user said to it too: each question with where its answer is and, once it
+/// closed, how, in the words of every reader. The service stores no answer it refused, so a question without one says so (issue 1538).
+fn say_answers(history: &[InputOutcome], run_id: &str, json: bool, out: &Output) {
+    let id = sanitize_line(run_id);
+    let none = format!(
+        "the run's events hold no answer to it and the service keeps none it refused; see ham watch {id} --events"
+    );
+    for h in history {
+        let words = if h.answer.is_some() || h.used() {
+            h.phrase.clone()
+        } else {
+            format!("{}; {none}", h.phrase)
+        };
+        if json {
+            let mut line = json!({"runId": run_id, "requestId": h.request_id, "n": h.n, "answer": h.answer, "status": words});
+            if h.closed
+                && let Some(o) = line.as_object_mut()
+            {
+                o.insert("how".into(), json!(h.how));
+                if let Some(then) = &h.then {
+                    o.insert("then".into(), json!(then));
+                }
+            }
+            out.out_line(line);
+        } else {
+            out.out_line(format!("question {} of run {id} was {words}", h.n));
+        }
+    }
+}
+
 /// Issue 1233: `ham say <runId> --status`: each message the user sent to the run, as the control plane holds it (`GET
 /// /v1/runs/{runId}/messages`), with its state, the reason the control plane stored with it and the client's words for that state (the
 /// words of the TUI's row). It works on a run that has ended, which `--next` refuses: a message the run's end rejected shows here as
 /// `rejected (run-sealed)`. One line per message in the control plane's order, or one JSON line per message with `--json`; a run with no
-/// message says so. It sends nothing.
+/// message and no question says so. The questions follow ([`say_answers`]). It sends nothing.
 pub async fn cmd_message_status<P: ControlPlane>(
     api: &Api<P>,
     run_id: &str,
@@ -1349,14 +1405,14 @@ pub async fn cmd_message_status<P: ControlPlane>(
     // The run's engine names the words; a run whose events cannot be read names the default engine.
     let mut state = RunState::new(run_id);
     let mut unread = None;
-    let (engine, started, between, answers) = match api.poll(&mut state).await {
+    let (engine, started, between, questions) = match api.poll(&mut state).await {
         Ok(_) => {
             let view = state.view_at(Some(now_unix()));
             (
                 ham_core::engines::of_view(&view).id,
                 view.engine_started_unix.is_some(),
                 view.between_sessions(),
-                view.input.history,
+                questions_of(view.input),
             )
         }
         Err(e) => {
@@ -1364,12 +1420,9 @@ pub async fn cmd_message_status<P: ControlPlane>(
             (ham_core::engines::default_engine().id, true, false, vec![])
         }
     };
-    // Issue 1375: an answer to a question of the run is something the user said to it too: each one with where it is and, once its question
-    // closed, how, in the words of every reader.
-    let answers: Vec<_> = answers.iter().filter(|h| h.answer.is_some()).collect();
     // Issue 1257: a run the stage holds says of its waiting messages that they go out with its first prompt.
     let held = !started && held_run(api, run_id).await;
-    if page.messages.is_empty() && answers.is_empty() && unread.is_none() {
+    if page.messages.is_empty() && questions.is_empty() && unread.is_none() {
         if json {
             out.out_line(json!({"runId": run_id, "messages": []}));
         } else {
@@ -1414,23 +1467,7 @@ pub async fn cmd_message_status<P: ControlPlane>(
             ));
         }
     }
-    for h in answers {
-        let words = &h.phrase;
-        if json {
-            let mut line = json!({"runId": run_id, "requestId": h.request_id, "n": h.n, "answer": h.answer, "status": words});
-            if h.closed
-                && let Some(o) = line.as_object_mut()
-            {
-                o.insert("how".into(), json!(h.how));
-                if let Some(then) = &h.then {
-                    o.insert("then".into(), json!(then));
-                }
-            }
-            out.out_line(line);
-        } else {
-            out.out_line(format!("question {} of run {id} was {words}", h.n));
-        }
-    }
+    say_answers(&questions, run_id, json, out);
     // The answers are told by the run's events: without them the command cannot say that there is none.
     if let Some(e) = unread {
         return fail_call(

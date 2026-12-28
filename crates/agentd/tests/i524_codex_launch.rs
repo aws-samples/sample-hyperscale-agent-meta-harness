@@ -271,6 +271,11 @@ fn i524_the_model_value_round_trips_for_every_catalog_gpt_6_id() {
             "{id}"
         );
     }
+    // Every profile prefix, so the one list of the crate loses none: such an id is no bare Mantle id.
+    for p in ["us", "us-gov", "eu", "apac", "jp", "au", "ca", "global"] {
+        let id = format!("{p}.openai.gpt-6.1-sol");
+        assert_eq!(catalog_model_id("codex", &id), id);
+    }
 }
 
 #[test]

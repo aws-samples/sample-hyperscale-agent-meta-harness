@@ -7,8 +7,9 @@
 use crate::support;
 
 use ham::api::{Api, Retry};
+use ham::http::{ControlPlane, Response, TransportError};
 use ham::https::HttpsPlane;
-use ham::pull::{PullError, download, local_name, pull, select};
+use ham::pull::{PullError, download, download_with, local_name, pull, select};
 use ham::sigv4::Signer;
 use ham_core::command::PullArtifact;
 use ham_core::download::{CHUNK_BYTES, DownloadError, etag_path, part_path};
@@ -445,6 +446,74 @@ async fn a_failed_range_is_retried_and_a_store_that_ignores_range_still_verifies
         e.to_string().contains("HTTP 404") && !e.to_string().contains("X-Amz-"),
         "{e}"
     );
+}
+
+/// A store that answers every GET with 500 until `fault` has passed on the paused clock, and then with the bytes asked for.
+struct Faulty {
+    start: tokio::time::Instant,
+    fault: Duration,
+    object: Vec<u8>,
+}
+
+impl ControlPlane for Faulty {
+    async fn call(
+        &self,
+        _method: &str,
+        _path: &str,
+        _headers: &[(String, String)],
+        _body: Vec<u8>,
+    ) -> Result<Response, TransportError> {
+        // The one call of a download: the presigned address of the artifact.
+        let url =
+            json!({"url": "https://store.example/a.zip", "expiresAt": "2099-01-01T00:00:00Z"});
+        Ok(Response {
+            status: 200,
+            headers: Default::default(),
+            body: url.to_string().into_bytes(),
+        })
+    }
+
+    async fn fetch(
+        &self,
+        _url: &str,
+        range: Option<(u64, u64)>,
+        _if_match: Option<&str>,
+    ) -> Result<Response, TransportError> {
+        let (start, end) = range.unwrap();
+        let up = self.start.elapsed() >= self.fault;
+        let size = self.object.len();
+        Ok(Response {
+            status: if up { 206 } else { 500 },
+            headers: [
+                ("etag".to_string(), "\"e\"".to_string()),
+                (
+                    "content-range".to_string(),
+                    format!("bytes {start}-{end}/{size}"),
+                ),
+            ]
+            .into(),
+            body: self.object[start as usize..=end as usize].to_vec(),
+        })
+    }
+}
+
+/// Issue 1525: waits drawn between zero and their length gave most downloads up during a fault of 5 s, which the whole waits (7.5 s) outlast.
+#[tokio::test(start_paused = true)]
+async fn i1525_a_download_outlasts_a_fault_of_the_store_of_five_seconds() {
+    let object = zip_bytes(3000);
+    let mut a = view("01A", ArtifactKind::Zip, "runs/R/deliverable/a.zip");
+    a.sha256 = sha256_hex(&object);
+    a.size_bytes = object.len() as u64;
+    for n in 0..20 {
+        let plane = Faulty {
+            start: tokio::time::Instant::now(),
+            fault: Duration::from_secs(5),
+            object: object.clone(),
+        };
+        let dir = support::scratch(&format!("pull-fault-{n}"));
+        let got = download_with(&Api::new(Arc::new(plane)), "R", &a, &dir, 1024).await;
+        assert!(got.is_ok(), "download {n}: {:?}", got.err());
+    }
 }
 
 #[test]

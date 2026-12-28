@@ -3,7 +3,8 @@
 The setup runner fetched the Go row of images/tools/lang/lang.lock with curl (which retries a failed transfer itself) and checked its SHA-256
 once: one bad transfer ended the toolchain step with `TOOLCHAIN FAIL go sha256 ...`. The rule is now the one of `images/tools/fetch.sh`:
 HAMH_RETRY_ATTEMPTS attempts in all (default 4) with the HAMH_RETRY_PAUSES pauses (default "5 15 45"), the file of a failed attempt removed and
-one `toolchain: retry:` line for each retry. After the last attempt the step fails in today's words, nothing is unpacked and no archive stays.
+one `retry:` line of its `retry_run` for each retry (issue 1525: the script calls that file and holds no copy of the loop). After the last attempt the
+step fails in today's words, nothing is unpacked and no archive stays.
 
 The made-up tree of test_setup_runner_toolchain.py (`Rig`: the stand-in tools_lock.py, rustup, docker and dockerd) runs the script; a `curl` on
 PATH answers the n-th request with `<plan>/<n>` (the last one given repeats; `<plan>/<n>.fail` makes it exit 56) and a `sleep` on PATH records
@@ -81,7 +82,7 @@ class I108GoArchiveRetry(rt.Base):
 
     @staticmethod
     def retries(proc: subprocess.CompletedProcess) -> "list[str]":
-        return [ln for ln in proc.stdout.splitlines() if ln.startswith("toolchain: retry: ")]
+        return [ln for ln in proc.stderr.splitlines() if ln.startswith("retry: ") and "retrying in" in ln]
 
     def test_i108_wrong_bytes_once_then_the_pinned_archive_installs_after_two_requests(self) -> None:
         rig = self.rig(PAGE, ARCHIVE)
@@ -89,8 +90,8 @@ class I108GoArchiveRetry(rt.Base):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(len(self.requests()), 2, proc.stdout)
         self.assertTrue(self.requests()[0].endswith("/" + NAME), self.requests())
-        want = f"toolchain: retry: {NAME} attempt 1 of 4: sha256 {sha256(PAGE)}, images/tools/lang/lang.lock pins {sha256(rig.archive)}; fetching again in 0s"
-        self.assertEqual(self.retries(proc), [want])
+        self.assertEqual(self.retries(proc), [f"retry: download of {NAME} attempt 1 of 4 failed (exit status 65); retrying in 0s"])
+        self.assertRegex(proc.stderr, f"SHA-256 of .*{NAME} is {sha256(PAGE)}, wanted {sha256(rig.archive)}")
         self.assertTrue((rig.tools / "go" / "bin" / "go").exists())
         self.assertTrue(rt.last_line(proc).startswith("TOOLCHAIN PASS "), proc.stdout)
         self.assertEqual(self.pauses(), ["0"])
@@ -101,7 +102,7 @@ class I108GoArchiveRetry(rt.Base):
         proc = self.start(rig, HAMH_RETRY_PAUSES="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(len(self.requests()), 2)
-        self.assertEqual(self.retries(proc), [f"toolchain: retry: {NAME} attempt 1 of 4: download failed (curl exit status 56); fetching again in 0s"])
+        self.assertEqual(self.retries(proc), [f"retry: download of {NAME} attempt 1 of 4 failed (exit status 56); retrying in 0s"])
         self.assertTrue((rig.tools / "go" / "bin" / "go").exists())
 
     def test_i108_wrong_bytes_every_time_fail_in_todays_words_after_the_set_attempts(self) -> None:
@@ -136,7 +137,7 @@ class I108GoArchiveRetry(rt.Base):
                 rig = self.rig()
                 proc = self.start(rig, **{key: value})
                 self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-                self.assertIn(f"runner-toolchain.sh: {key} must be", proc.stderr)
+                self.assertIn(f"retry: {key} must be", proc.stderr)
                 self.assertEqual(rig.lock_calls(), [], "nothing is installed before the usage error")
                 self.assertEqual(self.requests(), [])
 

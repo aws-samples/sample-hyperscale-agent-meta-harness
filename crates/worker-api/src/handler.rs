@@ -350,6 +350,16 @@ fn parse<T: DeserializeOwned>(body: &str) -> Result<T, InternalResponse> {
     serde_json::from_str(body).map_err(|e| error(400, "bad_request", &format!("invalid body: {e}")))
 }
 
+/// 503 with none of the store's own words but the sentence of a throttle (issue 1525).
+fn store_unavailable(why: &str) -> InternalResponse {
+    let slow = aws_error_text::throttle::told_in(why).map(|said| format!(": {said}"));
+    let words = format!(
+        "the harness store is unavailable{}",
+        slow.unwrap_or_default()
+    );
+    error(503, "store_unavailable", &words)
+}
+
 fn store_failure(e: &StoreError) -> InternalResponse {
     match e {
         StoreError::Conflict => error(
@@ -357,9 +367,7 @@ fn store_failure(e: &StoreError) -> InternalResponse {
             "conflict",
             "a concurrent refresh won; retry with the new nonce",
         ),
-        StoreError::Unavailable(_) => {
-            error(503, "store_unavailable", "the harness store is unavailable")
-        }
+        StoreError::Unavailable(why) => store_unavailable(why),
         StoreError::Behind => error(
             409,
             harness_protocol::store::append::EVENT_BEHIND_SHARD,
@@ -1044,9 +1052,7 @@ fn newest_decisions(
 fn ledger_failure(e: &LedgerError) -> InternalResponse {
     match e {
         LedgerError::Refused(r) => error(r.status(), r.code(), &r.message()),
-        LedgerError::Unavailable(_) => {
-            error(503, "store_unavailable", "the harness store is unavailable")
-        }
+        LedgerError::Unavailable(why) => store_unavailable(why),
     }
 }
 

@@ -8,8 +8,9 @@ use crate::common;
 use crate::direct_support;
 
 use agentd::direct::context::{
-    AUDIT_UPLOAD_RETRIES, ContextDir, TASK_FILE, audit_uri, sha256_hex, upload_audit_copy,
+    AUDIT_UPLOAD_RETRIES, ContextDir, TASK_FILE, audit_uri, upload_audit_copy,
 };
+use agentd::direct::request::sha256_hex;
 use agentd::direct::snapshot::Snapshotter;
 use agentd::s3::S3Objects;
 use agentd::time::{format_rfc3339, now_unix};

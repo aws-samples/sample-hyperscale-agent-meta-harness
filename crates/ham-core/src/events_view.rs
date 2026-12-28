@@ -60,15 +60,6 @@ fn digits(s: &str, max_len: usize) -> Option<u32> {
 }
 
 impl EventsQuery {
-    pub fn forward(shard: u8, after: Option<&str>) -> Self {
-        Self {
-            shard,
-            read: EventsRead::Forward {
-                after: after.map(str::to_string),
-            },
-        }
-    }
-
     /// The newest `count` events of `shard`.
     pub fn tail(shard: u8, count: usize) -> Self {
         Self {

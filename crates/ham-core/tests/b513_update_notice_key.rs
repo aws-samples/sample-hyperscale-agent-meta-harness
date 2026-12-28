@@ -7,9 +7,7 @@ use ham_core::config::{
     Config, KEYS, NO_UPDATE_NOTICE, get_key, parse_config, read_config, render_config, set_key,
     unset_key, update_notice_on,
 };
-use ham_core::settings::{
-    Applies, DefaultValue, Group, Key, Kind, Order, ROWS, reference_markdown,
-};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, reference_markdown};
 
 fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
     move |key| {
@@ -22,9 +20,6 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 
 #[test]
 fn b513_the_switch_is_a_row_of_the_registry() {
-    assert_eq!(Key::ALL.len(), 86);
-    assert_eq!(ROWS.len(), 86);
-    assert_eq!(KEYS.len(), 86);
     assert_eq!(Key::ALL[51], Key::UiUpdateNotice);
     assert_eq!(KEYS[51], ("ui.update_notice", "ui.update_notice"));
     assert_eq!(Key::lookup("ui.update_notice"), Some(Key::UiUpdateNotice));

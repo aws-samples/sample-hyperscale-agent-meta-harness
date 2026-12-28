@@ -30,11 +30,13 @@ use ham_core::pack::{self, Installed, Removed};
 use ham_core::rules::{
     CONTINUE_NAME, DEFAULT_CONTINUE, DEFAULT_RULES, DEFAULT_RULES_NAME, MAX_RULE_FILES, Problem,
     REVIEW_NAME, RuleError, continue_path, default_review_file, parse_continue, parse_review,
-    review_path, rules_dir, sha256_hex, validate_rule_files, validate_rule_name,
+    review_path, rules_dir, validate_rule_files, validate_rule_name,
 };
 use ham_core::skills::{self, SkillsError, Why};
 use harness_protocol::api::v1::{ContinueSettings, RuleFile};
-use harness_protocol::direct::{MAX_REQUEST_BYTES, MAX_SKILLS, SkillProblem, exceeds_request};
+use harness_protocol::direct::{
+    MAX_REQUEST_BYTES, MAX_SKILLS, SkillProblem, exceeds_request, sha256_hex,
+};
 use serde_json::json;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -144,7 +146,7 @@ pub fn read_review(path: &Path) -> Result<harness_protocol::direct::ReviewOption
 }
 
 /// The skills a run sends from disk and the folder they are read from. `--no-rules` sends none of the user's files, skills included;
-/// `--no-skills` sends no skills; `--skills <dir>` names the folder to read instead of `~/.config/ham/skills/`. A skill that cannot be read
+/// `--no-skills` sends no skills; `--skills <dir>` names the folder to read instead of `~/.config/ham/skills/`, also beside `--no-rules`. A skill that cannot be read
 /// stops the run before anything is sent, like a bad rule. `direct_inputs` and `ham rules show` both read them here (issue 1070).
 fn read_skill_set(
     env: Env<'_>,
@@ -152,7 +154,7 @@ fn read_skill_set(
     skills_path: Option<&str>,
     no_skills: bool,
 ) -> Result<(Option<PathBuf>, Vec<harness_protocol::direct::Skill>), String> {
-    if no_rules || no_skills {
+    if no_skills || (no_rules && skills_path.is_none()) {
         return Ok((None, Vec::new()));
     }
     if let Some(p) = skills_path {
@@ -500,7 +502,7 @@ fn init(p: &Paths, engine: EngineFn<'_>, out: &mut dyn Write) -> Result<(), Stri
                     format!(
                         "kept {} (edited by you; not changed; the current default has sha256 {})",
                         default.display(),
-                        sha256_hex(DEFAULT_RULES)
+                        sha256_hex(DEFAULT_RULES.as_bytes())
                     ),
                 ),
                 Installed::Same | Installed::Created => say(
@@ -1017,7 +1019,7 @@ fn edit(
         .unwrap_or_default();
     let (bytes, sha) = {
         let text = read_text(&file, &name).map_err(|e| e.to_string())?;
-        (text.len(), sha256_hex(&text))
+        (text.len(), sha256_hex(text.as_bytes()))
     };
     let check = if editing_continue {
         read_continue(&file).map(|_| ())
@@ -1087,6 +1089,7 @@ struct ShowFrom<'a> {
 
 /// The words for a part that a run started with `--no-rules` or `--no-skills` does not send.
 const NO_RULES_SENT: &str = "--no-rules: no rule file and no skill is sent";
+const NO_RULE_FILE_SENT: &str = "--no-rules: no rule file is sent";
 const NO_SKILLS_SENT: &str = "--no-skills: no skills are sent";
 
 /// `ham rules show [--rules <path>|--no-rules] [--continue <file>] [--skills <dir>|--no-skills]`: what a run started with the same
@@ -1128,15 +1131,8 @@ fn show(
     } else {
         None
     };
-    // The skills the next run would send, as `direct_inputs` reads them: none for `--no-rules` or `--no-skills`, the folder `--skills`
-    // names, else `~/.config/ham/skills/`; a skill that cannot be read is the same error a run would stop with.
-    let not_sent = if from.no_rules {
-        Some(NO_RULES_SENT)
-    } else if from.no_skills {
-        Some(NO_SKILLS_SENT)
-    } else {
-        None
-    };
+    // The skills the next run would send, as `direct_inputs` reads them: none for `--no-skills`, the folder `--skills` names, none for `--no-rules`
+    // without one, else `~/.config/ham/skills/`; a skill that cannot be read is the same error a run would stop with.
     let (skills_dir, found) = read_skill_set(env, from.no_rules, from.skills, from.no_skills)?;
     if json_out {
         let v = show_json(
@@ -1155,7 +1151,8 @@ fn show(
             let _ = writeln!(out, "rules: {}", dir.display());
         }
         None => {
-            let _ = writeln!(out, "rules: none ({NO_RULES_SENT})");
+            let why = from.skills.map_or(NO_RULES_SENT, |_| NO_RULE_FILE_SENT);
+            let _ = writeln!(out, "rules: none ({why})");
         }
     }
     for f in &files {
@@ -1227,9 +1224,12 @@ fn show(
         }
         // `--no-rules` and `--no-skills` read no folder (issue 1070).
         None => {
-            if let Some(why) = not_sent {
-                let _ = writeln!(out, "skills: none ({why})");
-            }
+            let why = if from.no_rules {
+                NO_RULES_SENT
+            } else {
+                NO_SKILLS_SENT
+            };
+            let _ = writeln!(out, "skills: none ({why})");
         }
     }
     for f in &files {

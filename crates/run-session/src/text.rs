@@ -1,6 +1,8 @@
 //! The words of the pull request. They say what Cline reported and that
 //! the harness checked nothing: no sentence here claims the work was verified, tested, gated or evaluated.
 
+use ham_core::backends::and_list;
+pub use ham_core::delivery_words::{quote, wall_time};
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{
     DirectAttempt, DirectOutcome, DirectReview, DirectSummary, DirectSwitch, REVIEW_FAILED,
@@ -156,32 +158,6 @@ fn provider_paragraph(f: &PrFacts<'_>) -> String {
     p
 }
 
-/// `3731` as `1h 2m 11s`; the units that are zero at the front are left out.
-pub fn wall_time(secs: u64) -> String {
-    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
-    match (h, m) {
-        (0, 0) => format!("{s}s"),
-        (0, _) => format!("{m}m {s}s"),
-        _ => format!("{h}h {m}m {s}s"),
-    }
-}
-
-/// `text` as a block quote, every line (an empty one as a bare `>`).
-pub fn quote(text: &str) -> String {
-    text.trim_end_matches(['\n', '\r'])
-        .lines()
-        .map(|l| {
-            let l = l.trim_end_matches('\r');
-            if l.is_empty() {
-                ">".to_string()
-            } else {
-                format!("> {l}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// What the pull request is made of.
 #[derive(Debug)]
 pub struct PrFacts<'a> {
@@ -253,15 +229,6 @@ pub fn switched(s: &DirectSummary) -> Option<Switched<'_>> {
     })
 }
 
-/// `a`, `a and b`, `a, b and c`.
-fn and_list(items: &[&str]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => (*one).to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// `Attempt 3` or `Attempts 3 to 7` (`one` and `many` carry the capital or not) for a stretch of attempts in order.
 fn attempt_span(stretch: &[(u32, &str)], one: &str, many: &str) -> String {
     match stretch {
@@ -309,8 +276,8 @@ fn attempts_sentence(s: &Switched<'_>) -> Option<String> {
 }
 
 /// Issue 1131: the paragraph below the run line of a run that switched: which attempts ran on which model, and the failure the last
-/// switch followed (its detail, else its class). It names no model as the writer of the work: the records do not say which attempt
-/// changed which file.
+/// switch followed (its detail, else its class), or that the user asked for it. It names no model as the writer of the work: the records
+/// do not say which attempt changed which file.
 pub fn switch_paragraph(s: &Switched<'_>) -> String {
     let mut parts: Vec<String> = attempts_sentence(s).into_iter().collect();
     if let Some(last) = s.switches.last() {
@@ -322,6 +289,10 @@ pub fn switch_paragraph(s: &Switched<'_>) -> String {
         {
             Some(d) if d.ends_with(['.', '!', '?', '…']) => format!("followed this failure: {d}"),
             Some(d) => format!("followed this failure: {d}."),
+            // The classes of a model the user picked: with a message, or as the answer to a question. No failure caused the switch.
+            None if matches!(last.class.as_str(), "requested" | "user") => {
+                "was at your request.".to_string()
+            }
             None => {
                 let class = last.class.as_str();
                 let article = if class.starts_with(['a', 'e', 'i', 'o', 'u']) {
@@ -573,7 +544,7 @@ pub fn switch_comment_for(f: &PrFacts<'_>, report: ReportCase) -> Option<String>
         return None;
     }
     let body = format!(
-        "The description was cut for length; the models of the attempts and the failure the last switch followed, whole:\n\n{p}"
+        "The description was cut for length; its paragraph about the models of the run, whole:\n\n{p}"
     );
     Some(head_chars(&body, COMMENT_MAX_CHARS).to_string())
 }

@@ -1721,7 +1721,7 @@ async fn serve_once(
 ) -> (String, tokio::task::JoinHandle<String>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let body: String = body.into();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::support::reachable_listener().await;
     let url = format!("http://{}", listener.local_addr().unwrap());
     let h = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();

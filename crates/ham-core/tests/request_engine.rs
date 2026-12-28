@@ -6,7 +6,7 @@
 use ham_core::command::{Command, parse};
 use ham_core::engine_file;
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_idempotency_key, direct_run_request};
+use ham_core::request::{DirectInputs, direct_idempotency_key, direct_run_request_in};
 use harness_protocol::api::v1::StartDirectRunRequest;
 
 fn args(words: &[&str]) -> ham_core::command::DirectArgs {
@@ -17,7 +17,8 @@ fn args(words: &[&str]) -> ham_core::command::DirectArgs {
 }
 
 fn request(inputs: DirectInputs) -> StartDirectRunRequest {
-    direct_run_request(
+    direct_run_request_in(
+        ham_core::models::builtin(),
         &args(&["Add a function", "--s3-only", "--direct"]),
         inputs,
         &ModelPrefs::default(),

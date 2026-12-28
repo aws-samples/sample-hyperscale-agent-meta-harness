@@ -13,7 +13,6 @@
 use crate::command::TargetArg;
 use crate::head::{ChangeBase, ChangeList};
 use harness_protocol::target::{RepoTarget, RunTarget};
-use sha2::{Digest as _, Sha256};
 
 /// The offer on a finished run when the box holds text.
 pub const OFFER: &str = crate::engines::FOLLOW_UP_OFFER;
@@ -200,11 +199,6 @@ pub fn marker(engine: Option<&str>, nonce: &str) -> String {
     )
 }
 
-/// [`cline_block_for`] for a message the default engine wrote.
-pub fn cline_block(message: &str, nonce: &str) -> String {
-    cline_block_for(None, message, nonce)
-}
-
 /// The fenced block that carries the final message of the engine `engine` names: labelled as written by that engine and untrusted
 /// ([`marker`]), cut to [`MAX_FINAL_CHARS`] characters (a cut says so on its own line), and closed by a line with the same random word,
 /// which the message cannot contain ([`add_cline_message_for`] checks that). The message stands in the block as it is: only the two
@@ -228,13 +222,7 @@ pub fn cline_block_for(engine: Option<&str>, message: &str, nonce: &str) -> Stri
 }
 
 /// The box's text for a follow-up: the user's own text first, then the digest, then (when the user added it) the engine's final message in a
-/// fence marked with this draft's random word.
-pub fn compose(user_text: &str, d: &Digest, i: &Inputs<'_>) -> String {
-    compose_for(None, user_text, d, i)
-}
-
-/// [`compose`] for a run on the engine `engine` names: the block of its final message, when the inputs carry one, is marked with that
-/// engine's name.
+/// fence marked with this draft's random word and the name of the engine `engine` (its id; `None` is the default engine).
 pub fn compose_for(engine: Option<&str>, user_text: &str, d: &Digest, i: &Inputs<'_>) -> String {
     let mut out = String::new();
     out.push_str(user_text.trim_end());
@@ -261,12 +249,8 @@ pub enum AddRefused {
 
 /// The box with the engine's final message added after everything the person has there: the user's text and the digest, edits and all, stay
 /// as they are. A second call for the same draft is refused, not toggled.
-pub fn add_cline_message(box_text: &str, message: &str, nonce: &str) -> Result<String, AddRefused> {
-    add_cline_message_for(None, box_text, message, nonce)
-}
-
-/// [`add_cline_message`] for a message that the engine `engine` names wrote: the block is marked with that engine's name, and the box is
-/// searched for the same [`marker`], so the second call for a draft finds what the first one wrote.
+/// The block is marked with the name of the engine `engine` names, and the box is searched for the same [`marker`], so the second call for a
+/// draft finds what the first one wrote.
 pub fn add_cline_message_for(
     engine: Option<&str>,
     box_text: &str,
@@ -301,12 +285,7 @@ fn repository_of(source_target: Option<&str>) -> Option<&str> {
 /// is the target of the finished run as its summary spells it, when it is known. A finished repository run is followed on its
 /// own repository, so the new run opens a pull request there; anything else (an `s3-only` run, or a target not known yet) is followed by a
 /// zip alone. The words must match the job the second Enter starts (`ham::tui::send`).
-pub fn confirmation(run_id: &str, head_sha: Option<&str>, source_target: Option<&str>) -> String {
-    confirmation_for(None, run_id, head_sha, source_target)
-}
-
-/// [`confirmation`] for a follow-up that starts on the engine `engine` names (its id): "The new <engine> receives" names the engine of
-/// the new run, which the caller reads from the same place as the start it sends.
+/// "The new <engine> receives" names the engine `engine` (its id), the one the follow-up starts on.
 pub fn confirmation_for(
     engine: Option<&str>,
     run_id: &str,
@@ -347,10 +326,7 @@ pub fn start_key(source_run: &str, seed_commit: &str, prompt: &str) -> String {
         seed_commit.len(),
         prompt.len()
     );
-    let hex: String = Sha256::digest(canonical.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex = harness_protocol::direct::sha256_hex(canonical.as_bytes());
     format!("fu-{}", &hex[..32])
 }
 

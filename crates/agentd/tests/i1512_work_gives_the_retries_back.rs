@@ -13,6 +13,7 @@ use crate::direct_failover::{
 use agentd::acp::{Activity, Interrupt};
 use agentd::direct::classify::{Classified, classify, with_cancel_followed, with_waiting};
 use agentd::direct::collector::DirectCollector;
+use agentd::direct::disk::{DiskCheck, DiskProbe, Limits, Reading};
 use agentd::direct::driver::{
     AuditSink, DriverEnd, NoProbe, PromptPlan, Respawn, RespawnFuture, run_direct_stages,
 };
@@ -21,12 +22,13 @@ use agentd::direct::failover::{
 };
 use agentd::direct::hooks::{DirectHook, Event, Hooks, ResumeAsk, TurnEnd, TurnVote, Wire};
 use agentd::direct::retry::{RetryPolicy, prompt_with_retry};
-use agentd::direct::slice::resumes_counted;
+use agentd::direct::slice::{Spent, resumes_counted};
 use agentd::events::{EventRecorder, TurnControls};
 use harness_protocol::api::internal::PendingControl;
 use harness_protocol::direct::{DirectAttemptResult, DirectOutcome};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::DuplexStream;
@@ -61,7 +63,11 @@ fn failing(n: usize) -> Vec<Vec<Step>> {
 fn one_route(resumes: u32, used: u32) -> PromptPlan {
     let mut p = plan(four());
     p.failover = None;
-    p.retry = RetryPolicy::new(resumes, Duration::from_secs(5)).with_resumes_used(used);
+    p.retry = RetryPolicy::new(resumes, Duration::from_secs(5)).with_spent(Spent {
+        since_answer: used,
+        on_route: used,
+        idle: 0,
+    });
     p
 }
 
@@ -904,6 +910,43 @@ async fn i1512_a_cancel_while_routes_are_asked_or_switched_names_the_failure() {
             "{what}: {d}"
         );
     }
+}
+
+/// Counts the looks at the disks, which have room.
+#[derive(Debug, Default)]
+struct Looks(AtomicU32);
+
+impl DiskProbe for Looks {
+    fn measure(&self) -> agentd::BoxFuture<'_, Reading> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Reading::default() })
+    }
+}
+
+/// Issue 1524: the cancel came while the ladder asked a route. It is seen right after the walk over the routes: the run is at no further prompt
+/// boundary, which would look at the disks once more.
+#[tokio::test(start_paused = true)]
+async fn i1524_a_cancel_in_the_walk_over_the_routes_reaches_no_further_prompt_boundary() {
+    let (up, signal) = tokio::sync::watch::channel(false);
+    let looks = Arc::new(Looks::default());
+    let mut p = plan(four());
+    p.retry = RetryPolicy::new(0, Duration::from_secs(5))
+        .with_disk(DiskCheck::new(looks.clone(), Limits::default()));
+    p.failover =
+        Some(FailoverPlan::new(four()).with_probe(Arc::new(Slow(20, ProbeAnswer::Healthy))));
+    p.cancel = Some(signal);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        up.send_replace(true);
+        std::future::pending::<()>().await;
+    });
+    let run = drive(Script::new(vec![fails()]), p, None).await;
+    assert_eq!(said(&run.end).outcome, DirectOutcome::StoppedByUser);
+    assert_eq!(
+        looks.0.load(Ordering::SeqCst),
+        2,
+        "before the prompt and after its error"
+    );
 }
 
 /// Raises the user's cancel at the first event the predicate picks.

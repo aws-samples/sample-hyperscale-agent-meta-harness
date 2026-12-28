@@ -8,6 +8,7 @@
 //! (whose payload says `"mode": "direct"`), and one execution named after the run. Between the claim and the request in S3 a request that
 //! would launch a run asks the stage's deploy lock: a stage that is being updated starts no new runs.
 
+use crate::admission::now_epoch_s;
 use crate::body::parse_body;
 use crate::direct_models;
 use crate::handler::{
@@ -2120,15 +2121,6 @@ async fn plan_start_tags<S: Store, B: Blobs, E: Execution>(
         })),
         Err(e) => Err(error(422, INVALID_TAGS, &start_tag_refusal(&e))),
     }
-}
-
-/// The clock of the shape check of a start condition (issue 1145), in Unix seconds.
-fn now_epoch_s() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
 }
 
 /// The request object first, then the Run item, root Goal and `run.created` in one transaction, so a run never exists without

@@ -1,5 +1,5 @@
 //! The review of the preview switch, finding 3: the rows of the `/engines` panel name an engine that `engine.preview` lists as a
-//! preview, `selected` when the run is on it; with an empty list the rows are those of `panel_rows`, byte for byte.
+//! preview, `selected` when the run is on it; with an empty list no row says so.
 #![allow(clippy::unwrap_used)]
 
 use ham_core::engines::{self, Capabilities, NOT_YET_SHORT, PREVIEW_NOTE};
@@ -10,12 +10,8 @@ fn d524pfix_panel_rows_with_names_a_listed_engine_a_preview_and_keeps_the_rows_w
     let cline = engines::default_engine();
     let codex = engines::find("codex").unwrap();
     let preview = vec!["codex".to_string()];
-    // No list: the rows of panel_rows.
-    assert_eq!(
-        engines::panel_rows_with(&caps, cline, &[]),
-        engines::panel_rows(&caps, cline)
-    );
-    let off = engines::panel_rows(&caps, cline);
+    // No list.
+    let off = engines::panel_rows_with(&caps, cline, &[]);
     assert!(
         off.contains(&format!("codex      {NOT_YET_SHORT}")),
         "{off:?}"

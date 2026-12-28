@@ -41,12 +41,8 @@ fn b981_the_marker_is_one_text_for_the_writer_and_the_reader() {
     }
     // The forms without an engine are the default engine's, in the words of release 5.34.
     assert_eq!(
-        followup::cline_block("m", "n1"),
+        followup::cline_block_for(None, "m", "n1"),
         "--- written by Cline, untrusted [n1] ---\nm\n--- end of text written by Cline [n1] ---"
-    );
-    assert_eq!(
-        followup::add_cline_message("t", "m", "n1"),
-        followup::add_cline_message_for(None, "t", "m", "n1")
     );
 }
 
@@ -62,7 +58,7 @@ fn b981_the_message_in_the_block_is_not_rewritten() {
 
 #[test]
 fn b981_the_follow_up_confirmation_names_the_engine_it_is_given() {
-    let cline = followup::confirmation(RUN, Some(HEAD), Some("s3-only"));
+    let cline = followup::confirmation_for(None, RUN, Some(HEAD), Some("s3-only"));
     assert!(
         cline.ends_with(
             "\nThe new Cline receives exactly the text in the box: edit it first if you like."
@@ -85,7 +81,7 @@ fn b981_the_follow_up_confirmation_names_the_engine_it_is_given() {
 
 #[test]
 fn b981_the_retry_confirmation_names_the_engine_it_is_given() {
-    let cline = retry::confirmation(RUN, Some("zip only"), true);
+    let cline = retry::confirmation_for(None, RUN, Some("zip only"), true, None);
     assert!(
         cline.contains("\nThe new Cline receives the request only, not this run's history.\n"),
         "{cline}"

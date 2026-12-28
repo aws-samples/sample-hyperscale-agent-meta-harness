@@ -115,7 +115,9 @@ fn mixed(id: &str) -> Option<Value> {
             OPUS_CODE,
             "unread",
             None,
-            Some("the read was throttled (TooManyRequestsException)"),
+            Some(
+                "Service Quotas asked to slow down (too many requests at once); wait a minute, then try again",
+            ),
         ),
         _ => quota("L-0123ABCD", "available", Some(30_000_000), None),
     })
@@ -177,7 +179,7 @@ async fn i1212_models_server_marks_a_zero_model_and_names_an_unread_one_with_cod
     assert!(
         unread[0].contains(OPUS_CODE)
             && unread[0].contains(ACCOUNT)
-            && unread[0].contains("TooManyRequestsException"),
+            && unread[0].contains("Service Quotas asked to slow down"),
         "{block:#?}"
     );
     assert!(
@@ -238,7 +240,7 @@ async fn i1212_doctor_warns_for_a_zero_and_an_unread_model_with_code_and_account
         "refused",
         OPUS,
         OPUS_CODE,
-        "TooManyRequestsException",
+        "Service Quotas asked to slow down",
     ] {
         assert!(l.contains(word), "the line names {word}: {l}");
     }

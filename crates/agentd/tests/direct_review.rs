@@ -269,6 +269,22 @@ impl DirectHook for Brake {
     }
 }
 
+/// A module that ends the run at the seal.
+struct SealBrake;
+
+impl DirectHook for SealBrake {
+    fn name(&self) -> &'static str {
+        "seal-brake"
+    }
+    fn on_seal<'a>(&'a self, _end: &'a TurnEnd<'a>) -> BoxFuture<'a, TurnVote> {
+        Box::pin(async {
+            TurnVote::Stop {
+                detail: "The harness ended the run: a test brake at the seal.".to_string(),
+            }
+        })
+    }
+}
+
 /// A module that counts the turn ends it is asked about and, at its second seal, votes a late message (a user's message that arrived last).
 struct LateMessage {
     turn_ends: AtomicU32,
@@ -821,6 +837,15 @@ async fn a_turn_that_ended_with_a_question_for_the_user_is_not_reviewed() {
 async fn a_turn_after_a_forced_stop_is_not_reviewed() {
     let mut s = Setup::new(vec![end_turn("Done.")]);
     s.hooks = vec![Arc::new(Brake)];
+    let r = skipped(s, REVIEW_SKIP_FORCED_STOP).await;
+    assert!(r.end.hook_stop.is_some());
+}
+
+/// Issue 1524: the module ends the run at the seal before the round, after a turn that reported done.
+#[tokio::test(start_paused = true)]
+async fn i1524_a_turn_after_a_stop_at_the_seal_is_not_reviewed() {
+    let mut s = Setup::new(vec![end_turn("Done.")]);
+    s.hooks = vec![Arc::new(SealBrake)];
     let r = skipped(s, REVIEW_SKIP_FORCED_STOP).await;
     assert!(r.end.hook_stop.is_some());
 }

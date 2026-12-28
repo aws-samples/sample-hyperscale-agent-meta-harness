@@ -131,7 +131,7 @@ fn b1062_a_run_on_opencode_takes_the_stages_opencode_default() {
 
 #[test]
 fn b1062_every_selectable_opencode_model_can_be_the_stages_default_and_reaches_the_request() {
-    // The request is built from the default engine's list (`direct_run_request`), so an OpenCode stage default must also be listed there; a row
+    // The request is built from the default engine's list (`direct_run_request_in`), so an OpenCode stage default must also be listed there; a row
     // added to OpenCode alone fails here and not at a user's start.
     let env = |_: &str| None;
     let rows = builtin_catalog()

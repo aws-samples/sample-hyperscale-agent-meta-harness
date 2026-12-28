@@ -6,7 +6,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::export::all_schemas;
 use harness_protocol::orchestration::RunCompletedPayload;
 use serde_json::{Value, json};
@@ -48,9 +47,4 @@ fn i1235_the_orchestration_schema_names_the_member() {
         text[at..].contains("\"goalStop\""),
         "RunCompletedPayload has no goalStop"
     );
-}
-
-#[test]
-fn i1235_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }

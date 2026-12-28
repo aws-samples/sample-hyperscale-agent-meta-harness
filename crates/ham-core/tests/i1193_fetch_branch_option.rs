@@ -7,7 +7,7 @@
 
 use ham_core::command::{Command, DirectArgs, parse, value_positions};
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 
 fn direct<S: AsRef<str>>(args: &[S]) -> DirectArgs {
     match parse(args).unwrap().command {
@@ -75,9 +75,21 @@ fn i1193_the_request_carries_the_list_and_leaves_the_member_out_without_it() {
         "--fetch-branch",
         "main",
     ]));
-    let r = direct_run_request(&d, inputs(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &d,
+        inputs(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     assert_eq!(r.fetch_branches, names(&["feature", "main"]));
-    let r = direct_run_request(&direct(&START), inputs(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &direct(&START),
+        inputs(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     assert!(r.fetch_branches.is_empty());
     assert!(!serde_json::to_string(&r).unwrap().contains("fetchBranches"));
 }

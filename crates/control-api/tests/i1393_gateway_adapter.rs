@@ -251,10 +251,6 @@ async fn int_p190_566fix_the_lambdas_execution_client_stages_through_the_gateway
             .await,
         Err(StoreError::NotSetUp(_))
     ));
-    assert!(matches!(
-        x.fetch_message_branch(RUN, MID, &repo(), "feature").await,
-        Err(StoreError::NotSetUp(_))
-    ));
     assert_eq!(x.base_exists(&repo(), "main").await, Ok(BaseRead::NotAsked));
 }
 

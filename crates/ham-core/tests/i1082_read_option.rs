@@ -6,7 +6,7 @@
 
 use ham_core::command::{Command, DirectArgs, parse, value_positions};
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 use harness_protocol::direct::ReadRepo;
 
 fn direct(args: &[&str]) -> DirectArgs {
@@ -160,13 +160,25 @@ fn i1082_the_request_carries_the_list_and_leaves_the_member_out_without_it() {
         "--read",
         "cc:notes@main",
     ]);
-    let r = direct_run_request(&d, inputs(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &d,
+        inputs(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     assert_eq!(
         r.read_repos,
         vec![read("cc:product", None), read("cc:notes", Some("main"))]
     );
     let plain = direct(&["Fix the loader", "--s3-only", "--direct"]);
-    let r = direct_run_request(&plain, inputs(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &plain,
+        inputs(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     assert!(r.read_repos.is_empty());
     assert!(!serde_json::to_string(&r).unwrap().contains("readRepos"));
 }

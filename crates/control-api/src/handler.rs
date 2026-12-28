@@ -14,7 +14,7 @@
 use crate::body::parse_body;
 use crate::controls;
 use crate::ids::now_rfc3339;
-use crate::repo_names::RepoNames;
+use crate::repo_names::{EARLIER_DEFAULT_PREFIX, RepoNames};
 /// Re-exported because the [`Store`] methods of the run index take and return it: an implementor in a crate that does not depend on
 /// `ham-core` (the shared test stand-in is built into `ham-admin`'s tests) must be able to name it.
 pub use ham_core::run_index::RunIndexItem;
@@ -187,15 +187,12 @@ pub trait Store: Send + Sync {
         }
     }
     /// Issue 1262: the newest decision records the run's direct agent posted (`RUN#<run>` / `DECISIONS#direct`), one `GetItem`; `None` when it
-    /// posted none. Defaults to `None`: a store that keeps no such item has no records.
+    /// posted none. No default (issue 1536): a store that cannot read them must say so.
     fn decisions_of(
         &self,
         run_id: &str,
     ) -> impl Future<Output = Result<Option<harness_protocol::decisions::DecisionsItem>, StoreError>>
-    + Send {
-        let _ = run_id;
-        async { Ok(None) }
-    }
+    + Send;
     /// Issue 763: writes one risk decision as two rows of the run's partition in one transaction: the history row
     /// (`RISKDEC#<decidedAt>#<decisionId>`) and the pointer (`RISKID#<decisionId>`, under `attribute_not_exists(PK)`). A pointer that is there
     /// already is [`RiskDecisionWrite::Exists`] with the stored decision, and nothing is written. Defaults to `NotSetUp`: a store that keeps no
@@ -243,6 +240,12 @@ pub trait Store: Send + Sync {
         owner: &str,
         next: Option<&str>,
     ) -> impl Future<Output = Result<(Vec<RunItem>, Option<String>), StoreError>> + Send;
+    /// The page token of [`Store::list_runs`] for the runs after `run`, for a call that ends inside a page; `None` when the store makes none,
+    /// and the call then goes on to the end of the page.
+    fn runs_after(&self, run: &RunItem) -> Option<String> {
+        let _ = run;
+        None
+    }
     /// Issue 1361: one page of the runs of every owner (`GET /v1/admin/runs`, operator principals only), in the order the store hands them
     /// out: one Scan of index GSI1, which holds only Run items. The page token is bound to `caller` as [`Store::list_runs`] binds its own;
     /// a token of another caller is [`StoreError::BadCursor`]. Defaults to `NotSetUp`: a store without the scan lists no stage runs.
@@ -1010,27 +1013,10 @@ pub enum BranchStage {
 }
 
 pub trait Execution: Send + Sync {
-    /// Issue 1393: has the repo-gateway stage `branch` of `repo` (the run's own `cc:` target) for message `message_id` of run `run_id`
-    /// (`runs/<run>/input/fetch/m-<messageId>.bundle`). `Err` is a call that did not come back with an answer. Defaults to a refusal: an
-    /// execution client without the gateway stages no branch.
-    fn fetch_message_branch(
-        &self,
-        run_id: &str,
-        message_id: &str,
-        repo: &harness_protocol::target::RepoTarget,
-        branch: &str,
-    ) -> impl Future<Output = Result<BranchStage, StoreError>> + Send {
-        let _ = (run_id, message_id, repo, branch);
-        async {
-            Err(StoreError::NotSetUp(
-                "this stage names no repo-gateway for a message's branch".into(),
-            ))
-        }
-    }
     /// Protocol 1.90.0 (issue 1393): the stage a message's branch gets. The Lambda's client reads the
     /// branch's ref (a branch the repository lacks is [`BranchStage::Refused`]) and hands the stage to the repo-gateway asynchronously
     /// ([`BranchStage::Enqueued`]), with `base`, the commit the session's clone holds, which the bundle leaves out. `Err` is a call that did
-    /// not come back with an answer. Defaults to [`Self::fetch_message_branch`] (a client that stages at once, as before).
+    /// not come back with an answer. Defaults to `NotSetUp`: a client without the gateway stages no branch.
     fn stage_message_branch(
         &self,
         run_id: &str,
@@ -1039,8 +1025,12 @@ pub trait Execution: Send + Sync {
         branch: &str,
         base: Option<&str>,
     ) -> impl Future<Output = Result<BranchStage, StoreError>> + Send {
-        let _ = base;
-        self.fetch_message_branch(run_id, message_id, repo, branch)
+        let _ = (run_id, message_id, repo, branch, base);
+        async {
+            Err(StoreError::NotSetUp(
+                "this stage names no repo-gateway for a message's branch".into(),
+            ))
+        }
     }
     /// Protocol 1.90.0 (issue 1393): only the asynchronous invoke of the stage of a message's branch, for a branch whose ref the caller has read
     /// already ([`Self::base_exists`]), so the request path asks the gateway for the ref once. `Ok(BranchStage::Enqueued)` is the 202 Lambda gave
@@ -1372,12 +1362,14 @@ pub(crate) fn error(status: u16, code: &str, message: &str) -> Reply {
 
 /// 503 for the caller; the store's reason goes to the log only.
 pub(crate) fn unavailable(e: &StoreError, retry: &str) -> Reply {
-    let (resp, _) = error(
-        503,
-        "unavailable",
-        &format!("the harness is unavailable; {retry}"),
-    );
-    (resp, vec![e.to_string()])
+    let why = e.to_string();
+    // Issue 1525: a service that asked to slow down is named.
+    let slow = aws_error_text::throttle::told_in(&why)
+        .map(|said| format!(": {said}"))
+        .unwrap_or_default();
+    let words = format!("the harness is unavailable{slow}; {retry}");
+    let (resp, _) = error(503, "unavailable", &words);
+    (resp, vec![why])
 }
 
 /// 422 `compute-not-set-up` for a request that names the Instances machine on a stage whose setup for it is incomplete (the role cannot read the
@@ -1466,7 +1458,7 @@ pub async fn handle_logged<S: Store, B: Blobs, E: Execution>(
         },
         // Issue 21: the caller's cost totals by run, model and day.
         (["v1", "costs"], "GET") => crate::costs::list(&req, &caller, deps).await,
-        (["v1", "decisions"], "GET") => crate::decisions::list(&caller, deps).await,
+        (["v1", "decisions"], "GET") => crate::decisions::list(&req, &caller, deps).await,
         // Issue 1283: the account's limits of sessions with the count in use, and the caller's runs a throttled retry holds back.
         (["v1", "limits"], "GET") => crate::limits::list(&req, &caller, deps).await,
         (["v1", "runs", "index"], "POST") => crate::run_index::backfill(&req, &caller, deps).await,
@@ -1626,7 +1618,7 @@ pub fn principal_matches(pattern: &str, arn: &str) -> bool {
 /// issue 1164) and `ham-admin repos allow` ([`allow_refusal`], issue 1184) both ask it, so the command a start's refusal names takes the name.
 pub(crate) fn repo_name_covered(names: &RepoNames, name: &str) -> bool {
     names.allows(name)
-        || names.allows_earlier_name(name) // COMPAT-CAH-DATA
+        || names.allows_earlier_name(EARLIER_DEFAULT_PREFIX, name) // COMPAT-CAH-DATA
         || harness_protocol::target::new_repo_refusal(name).is_none()
 }
 

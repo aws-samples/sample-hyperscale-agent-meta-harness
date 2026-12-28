@@ -7,7 +7,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::{StartDirectRunRequest, StartWhen};
 use harness_protocol::common::parse_utc_unix;
 use harness_protocol::direct::{MAX_START_AHEAD_S, start_when_refusal};
@@ -45,14 +44,6 @@ fn at(t: &str) -> StartWhen {
         at: Some(t.to_string()),
         after_run: None,
     }
-}
-
-#[test]
-fn i1145_the_protocol_is_1_92_0_in_both_openapi_documents() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-    let d = docs();
-    assert_eq!(d["openapi-v1.json"]["info"]["version"], "1.93.0");
-    assert_eq!(d["openapi-internal.json"]["info"]["version"], "1.93.0");
 }
 
 #[test]

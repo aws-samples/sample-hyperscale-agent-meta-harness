@@ -37,6 +37,7 @@
 
 use crate::handler::{DeployLock, DeployedAs, Execution, StoreError};
 use crate::stage_values::{LOCK_ITEM_READ, LockItem, StageValues};
+pub use aws_error_text::Tries;
 use harness_protocol::api::v1::PromptHelpResponse;
 use serde_json::Value;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -62,47 +63,6 @@ pub fn ssm_client(config: &aws_config::SdkConfig) -> aws_sdk_ssm::Client {
             .retry_config(aws_sdk_ssm::config::retry::RetryConfig::disabled())
             .build(),
     )
-}
-
-/// How a read that may pass on a retry is tried again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tries {
-    /// Tries in all, the first included.
-    pub tries: u32,
-    /// The ceiling of the pause before the second try; it doubles for each later try.
-    pub first_pause: Duration,
-    /// The highest ceiling of a pause.
-    pub max_pause: Duration,
-    /// No pause ends this long or later after the first try started.
-    pub bound: Duration,
-}
-
-impl Tries {
-    /// The tries of the Lambda: 6 tries, pauses of up to 100 ms doubling to up to 1.6 s (3.1 s at most in all), within 5 s of the first
-    /// try. The three reads of a start then end well inside the function's limit of 28 s. Each try is one call: the Lambda's SSM client
-    /// makes no retries of its own ([`ssm_client`]), so the tries do not multiply with the SDK's.
-    pub const STANDARD: Tries = Tries {
-        tries: 6,
-        first_pause: Duration::from_millis(100),
-        max_pause: Duration::from_millis(1_600),
-        bound: Duration::from_secs(5),
-    };
-
-    /// The ceiling of the pause after `failed` failed tries (1 or more).
-    fn ceiling(&self, failed: u32) -> Duration {
-        self.first_pause
-            .saturating_mul(1u32 << failed.saturating_sub(1).min(16))
-            .min(self.max_pause)
-    }
-}
-
-/// A full-jitter pause under `ceiling`: a random length from zero to the ceiling. Without randomness of the system the pause is the ceiling.
-fn jittered(ceiling: Duration) -> Duration {
-    let nanos = u64::try_from(ceiling.as_nanos()).unwrap_or(u64::MAX);
-    match getrandom::u64() {
-        Ok(r) if nanos < u64::MAX => Duration::from_nanos(r % (nanos + 1)),
-        _ => ceiling,
-    }
 }
 
 #[derive(Default)]
@@ -182,32 +142,19 @@ impl<E: Execution> StageReads<E> {
     }
 
     /// `call` tried by [`Tries`]: again after an `Unavailable`, answered at once for anything else.
-    async fn tried<T, F, Fut>(&self, read: &str, mut call: F) -> Result<T, StoreError>
+    async fn tried<T, F, Fut>(&self, read: &str, call: F) -> Result<T, StoreError>
     where
         F: FnMut() -> Fut,
         Fut: Future<Output = Result<T, StoreError>>,
     {
         let first = (self.clock)();
-        let mut tries = 0u32;
-        loop {
-            tries += 1;
-            let res = call().await;
-            let pause = match &res {
-                Err(StoreError::Unavailable(_)) if tries < self.tries.tries => {
-                    let pause = jittered(self.tries.ceiling(tries));
-                    let since = (self.clock)().saturating_duration_since(first);
-                    (since + pause < self.tries.bound).then_some(pause)
-                }
-                _ => None,
-            };
-            let Some(pause) = pause else {
-                if tries > 1 {
-                    self.said(read, tries, &res);
-                }
-                return res;
-            };
-            tokio::time::sleep(pause).await;
+        let again = |r: &Result<T, StoreError>| matches!(r, Err(StoreError::Unavailable(_)));
+        let sleep = tokio::time::sleep;
+        let (res, tries) = self.tries.run(first, &self.clock, sleep, again, call).await;
+        if tries > 1 {
+            self.said(read, tries, &res);
         }
+        res
     }
 
     fn said<T>(&self, read: &str, tries: u32, res: &Result<T, StoreError>) {
@@ -241,14 +188,14 @@ impl<I: Execution, L: LockItem> StageReads<StageValues<I, L>> {
     /// The reads of the Lambda over the stage's values (issue 1329, part c): [`StageReads::new`], with the words of the lock item for a lock read
     /// tried more than once while the values read the item (the variable is there).
     pub fn of_stage_values(inner: StageValues<I, L>) -> Self {
-        let item = inner.reads_item();
-        let mut reads = Self::new(inner);
-        reads.lock_store = if item {
-            LockStore::Item
-        } else {
-            LockStore::Parameter
-        };
-        reads
+        Self::new(inner).with_lock_words()
+    }
+
+    fn with_lock_words(mut self) -> Self {
+        if self.inner.reads_item() {
+            self.lock_store = LockStore::Item;
+        }
+        self
     }
 
     /// [`StageReads::of_stage_values`] with the tries, the clock and the writer of the log lines the caller gives.
@@ -258,31 +205,12 @@ impl<I: Execution, L: LockItem> StageReads<StageValues<I, L>> {
         clock: impl Fn() -> Instant + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
     ) -> Self {
-        let item = inner.reads_item();
-        let mut reads = Self::with(inner, tries, clock, log);
-        reads.lock_store = if item {
-            LockStore::Item
-        } else {
-            LockStore::Parameter
-        };
-        reads
+        Self::with(inner, tries, clock, log).with_lock_words()
     }
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl<E: Execution> Execution for StageReads<E> {
-    async fn fetch_message_branch(
-        &self,
-        run_id: &str,
-        message_id: &str,
-        repo: &harness_protocol::target::RepoTarget,
-        branch: &str,
-    ) -> Result<crate::handler::BranchStage, StoreError> {
-        // Issue 1393: one call, no keep and no try again; only a message that brings in a branch asks.
-        self.inner
-            .fetch_message_branch(run_id, message_id, repo, branch)
-            .await
-    }
-
     async fn stage_message_branch(
         &self,
         run_id: &str,
@@ -467,34 +395,5 @@ impl<E: Execution> Execution for StageReads<E> {
         // Issue 1391: one call, no keep and no try again; only a message that names a model to a run pinned to `v<N>` without
         // `imageProtocol` asks.
         self.inner.version_image_protocol(instances, version).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn i1329_the_ceiling_doubles_up_to_its_highest_and_a_pause_stays_under_it() {
-        let t = Tries::STANDARD;
-        let ceilings: Vec<u128> = (1..t.tries).map(|n| t.ceiling(n).as_millis()).collect();
-        assert_eq!(ceilings, [100, 200, 400, 800, 1_600]);
-        assert!(ceilings.iter().sum::<u128>() < t.bound.as_millis());
-        assert_eq!(t.ceiling(40), t.max_pause);
-        for _ in 0..200 {
-            assert!(jittered(Duration::from_millis(400)) <= Duration::from_millis(400));
-        }
-        assert_eq!(jittered(Duration::ZERO), Duration::ZERO);
-    }
-
-    #[test]
-    fn i1329_a_ceiling_too_long_to_draw_a_pause_from_is_the_pause_itself() {
-        // A ceiling of u64::MAX nanoseconds or more (about 584 years) leaves no range to draw from: the pause is the ceiling.
-        assert_eq!(jittered(Duration::MAX), Duration::MAX);
-        let at_the_edge = Duration::from_nanos(u64::MAX);
-        assert_eq!(jittered(at_the_edge), at_the_edge);
-        // One nanosecond under it is still drawn from.
-        let under = Duration::from_nanos(u64::MAX - 1);
-        assert!(jittered(under) <= under);
     }
 }

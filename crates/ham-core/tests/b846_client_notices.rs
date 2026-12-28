@@ -14,6 +14,7 @@
 //!   engine used outside them.
 #![allow(clippy::unwrap_used)]
 
+use ham_core::chat::Block;
 use ham_core::chat::GapCause;
 use ham_core::lost_session::{
     CAUSE_NO_HEARTBEAT, FROM_COPY, KIND, SessionLost, THEN_RESTART, notice_after_s,
@@ -27,6 +28,10 @@ use ham_core::transcript::{
 use harness_protocol::direct::{MAX_LOST_SLICES, SESSION_LOST_AFTER_S};
 use harness_protocol::envelope::{Authority, Envelope, EventType, Payload};
 use serde_json::{Value, json};
+
+fn blocks(c: &StoredChat, began: Option<i64>) -> Vec<Block> {
+    c.timed_for(began).into_iter().map(|(_, b)| b).collect()
+}
 
 const RUN: &str = "01JABCDEFGHJKMNPQRSTVWXYZ0";
 /// 2026-11-14T07:00:00Z in Unix seconds.
@@ -608,19 +613,21 @@ fn open_tail() -> CompletenessEntry {
 }
 
 fn stored(p: TranscriptPage) -> StoredChat {
-    let mut c = StoredChat::new();
+    let mut c = StoredChat::default();
     c.absorb(&p, Read::First);
     c
 }
 
 fn bodies(p: TranscriptPage) -> Vec<String> {
-    stored(p).blocks().into_iter().map(|b| b.body).collect()
+    blocks(&stored(p), None)
+        .into_iter()
+        .map(|b| b.body)
+        .collect()
 }
 
 /// The bodies of the conversation of a run whose events say that its last session began at `began` (Unix seconds).
 fn bodies_for(p: TranscriptPage, began: Option<i64>) -> Vec<String> {
-    stored(p)
-        .blocks_for(began)
+    blocks(&stored(p), began)
         .into_iter()
         .map(|b| b.body)
         .collect()

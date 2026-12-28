@@ -1,11 +1,9 @@
-//! Protocol 1.30.0, the direct-run runtime contract:
-//! the `InvokeAgentRuntime` body agentd receives, the outcome labels, `summary.json`, the evidence the packager
-//! renders, the new members of `run.completed` and the S3 keys of one direct run. Golden JSON goes in and the same
-//! JSON comes out; unknown members are refused where the contract says so.
+//! Protocol 1.30.0, the direct-run runtime contract: the `InvokeAgentRuntime` body agentd receives, the outcome labels, `summary.json`, the
+//! evidence the packager renders, the new members of `run.completed` and the S3 keys of one direct run. Golden JSON goes in and the same JSON
+//! comes out; unknown members are refused where the contract says so.
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::common::{Protocol, Usage};
 use harness_protocol::direct::{
     self, DEFAULT_SNAPSHOT_EVERY_S, DIRECT_AGENT_ID, DIRECT_ENGINE, DIRECT_PREFIX,
@@ -478,7 +476,6 @@ fn error_messages_name_the_rule_and_never_a_value() {
 
 #[test]
 fn the_body_limit_and_the_constants_are_the_contract_values() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
     assert_eq!(DIRECT_AGENT_ID, "direct");
     assert_eq!(DIRECT_TURN, 1);
     assert_eq!(DIRECT_TASK_ID, "root");
@@ -1582,13 +1579,10 @@ fn validate_refuses_a_tools_note_the_contract_does_not_allow() {
 // ---- issue 1129: the copies that could not be saved, in the summary and in the packager's evidence (protocol 1.70.0) -------------
 
 #[test]
-fn i1129_the_protocol_is_1_92_0_and_the_runtime_schema_holds_the_members_of_failed_copies() {
-    assert_eq!(harness_protocol::PROTOCOL_VERSION, "1.93.0");
+fn i1129_the_runtime_schema_holds_the_members_of_failed_copies() {
     let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
         .into_iter()
         .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.93.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.93.0");
     let runtime = docs["runtime.schema.json"].to_string();
     for word in [
         "firstFailedAt",

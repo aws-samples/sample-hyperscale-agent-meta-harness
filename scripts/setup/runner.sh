@@ -1844,6 +1844,7 @@ rn_aws_hint() {
   local code action
   code=$(aws_error_code)
   case $AWS_ERR in
+    *"asked to slow down"*) return 0 ;; # aws_told has said it
     *"is not authorized to perform: "*)
       action=${AWS_ERR#*"is not authorized to perform: "}
       action=${action%% *}
@@ -1855,8 +1856,8 @@ rn_aws_hint() {
       printf 'Your identity (%s) was refused (%s): it needs the permission for this call.' "${CALLER_ARN:-the caller}" "$code" ;;
     AccountLimitExceededException)
       printf 'A CodeBuild quota of the account was reached (%s): a new account allows few builds at a time. Wait for other builds to end, or raise the quota in Service Quotas.' "$code" ;;
-    *LimitExceeded*|ServiceQuotaExceededException|TooManyRequestsException|ThrottlingException|Throttling)
-      printf 'A quota or rate limit of the account was reached (%s). Wait a few minutes, or raise the quota in Service Quotas.' "$code" ;;
+    *LimitExceeded*|ServiceQuotaExceededException)
+      printf 'A quota of the account was reached (%s). Wait a few minutes, or raise the quota in Service Quotas.' "$code" ;;
     ExpiredToken|ExpiredTokenException|RequestExpired)
       printf 'Your AWS sign-in has run out (%s). Sign in again before you run setup.sh again.' "$code" ;;
   esac

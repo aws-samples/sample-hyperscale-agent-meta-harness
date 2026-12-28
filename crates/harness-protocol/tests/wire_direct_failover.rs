@@ -1,10 +1,9 @@
-//! Protocol 1.34.0: the start request carries the routes agentd may fall back to,
-//! and `summary.json` lists every switch it made, the model the run ended on and the limits it used. Golden JSON goes in and the same JSON
-//! comes out; a run without failover carries none of the new members, so the requests and summaries of 1.33.0 stay what they were.
+//! Protocol 1.34.0: the start request carries the routes agentd may fall back to, and `summary.json` lists every switch it made, the model
+//! the run ended on and the limits it used. Golden JSON goes in and the same JSON comes out; a run without failover carries none of the new
+//! members, so the requests and summaries of 1.33.0 stay what they were.
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::direct::{
     DirectAttempt, DirectAttemptKind, DirectAttemptResult, DirectInvocationError,
     DirectInvocationRequest, DirectModelSpec, DirectSummary, DirectSummaryError, DirectSwitch,
@@ -71,11 +70,6 @@ fn mutated(f: impl FnOnce(&mut Value)) -> DirectInvocationRequest {
 
 fn spec(id: &str) -> DirectModelSpec {
     serde_json::from_value(route(id)).unwrap()
-}
-
-#[test]
-fn the_protocol_is_1_38_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 // ---- the request ------------------------------------------------------------------------------------------------------

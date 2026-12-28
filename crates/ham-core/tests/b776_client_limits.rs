@@ -2,12 +2,17 @@
 //! written whole is shown whole, the list of changed files reaches 2,000 paths, and a search reaches back to the first run.
 #![allow(clippy::unwrap_used, clippy::assertions_on_constants)] // the tests pin the values of constants on purpose
 
+use ham_core::chat::Block;
 use ham_core::head::{ChangeList, MAX_CHANGE_FILES, MAX_CHANGES_RECORD_BYTES};
 use ham_core::stored::{Read, StoredChat};
 use ham_core::transcript::{
     Dir, MAX_RECORD_RESPONSE_BYTES, Origin, TranscriptPage, TranscriptRecord, TranscriptState,
 };
 use serde_json::{Value, json};
+
+fn blocks(c: &StoredChat, began: Option<i64>) -> Vec<Block> {
+    c.timed_for(began).into_iter().map(|(_, b)| b).collect()
+}
 
 const RUN: &str = "01K5ZQ4T8M3N6P7R9S0V1W2X3Y";
 const HEAD: &str = "9d2f1a7c4b8e03d56a1f7c9e2b4d6a8c0e1f3a5b";
@@ -41,7 +46,7 @@ fn chat_of(records: Vec<TranscriptRecord>) -> StoredChat {
         more: false,
         skipped_keys: 0,
     };
-    let mut c = StoredChat::new();
+    let mut c = StoredChat::default();
     c.absorb(&page, Read::First);
     c
 }
@@ -56,7 +61,7 @@ fn b776_a_plan_of_150_entries_is_listed_whole() {
         "plan",
         json!({"sessionUpdate": "plan", "entries": entries}),
     )]);
-    let blocks = c.blocks();
+    let blocks = blocks(&c, None);
     let body = &blocks[0].body;
     assert!(body.contains("step number 99"), "{body}");
     assert!(
@@ -86,8 +91,7 @@ fn b776_a_tool_call_with_80_edits_shows_all_of_them() {
             json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": items}),
         ),
     ]);
-    let all: String = c
-        .blocks()
+    let all: String = blocks(&c, None)
         .iter()
         .map(|b| b.body.clone())
         .collect::<Vec<_>>()
@@ -112,7 +116,7 @@ fn b776_a_block_as_long_as_the_longest_final_message_is_shown_whole() {
         "agent_message_chunk",
         json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": {"type": "text", "text": text}}),
     )]);
-    let blocks = c.blocks();
+    let blocks = blocks(&c, None);
     assert_eq!(
         blocks[0].body.chars().filter(|c| *c == 'w').count(),
         190_000

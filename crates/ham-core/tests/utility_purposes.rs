@@ -91,10 +91,12 @@ fn row_without_purposes_serves_run_name_only() {
     assert!(d.selectable_for(UtilityPurpose::RunName));
     assert!(!d.selectable_for(UtilityPurpose::RunTags));
     assert_eq!(
-        c.resolve_for(UtilityPurpose::RunName, None),
+        c.resolve_for_named(UtilityPurpose::RunName, None, "HAMH_UTILITY_MODEL"),
         Ok(UtilityChoice::Model(d))
     );
-    let e = c.resolve_for(UtilityPurpose::RunTags, None).unwrap_err();
+    let e = c
+        .resolve_for_named(UtilityPurpose::RunTags, None, "HAMH_UTILITY_MODEL")
+        .unwrap_err();
     assert!(
         matches!(
             e,
@@ -108,20 +110,7 @@ fn row_without_purposes_serves_run_name_only() {
     let text = e.to_string();
     assert!(text.contains("smoke record"), "{text}");
     assert!(text.contains("run-tags"), "the purpose is named: {text}");
-    // The old entry point keeps its meaning: the name purpose.
-    assert_eq!(
-        c.resolve(None),
-        c.resolve_for(UtilityPurpose::RunName, None)
-    );
-    for s in [Some("haiku"), Some("off"), Some("nope"), Some("  ")] {
-        assert_eq!(
-            c.resolve(s),
-            c.resolve_for(UtilityPurpose::RunName, s),
-            "{s:?}"
-        );
-    }
     assert!(c.choices_for(UtilityPurpose::RunTags).is_empty());
-    assert_eq!(c.choices(), c.choices_for(UtilityPurpose::RunName));
 }
 
 #[test]
@@ -135,13 +124,20 @@ fn purposes_object_is_parsed_and_each_record_is_required() {
     assert_eq!(d.smoked_at_for(UtilityPurpose::RunTags), Some(TAGS_AT));
     // The purposes whose records this catalog holds; prompt help is served only with a record of its own.
     for p in [UtilityPurpose::RunName, UtilityPurpose::RunTags] {
-        assert_eq!(c.resolve_for(p, None), Ok(UtilityChoice::Model(d)), "{p:?}");
         assert_eq!(
-            c.resolve_for(p, Some("HAIKU")),
+            c.resolve_for_named(p, None, "HAMH_UTILITY_MODEL"),
             Ok(UtilityChoice::Model(d)),
             "{p:?}"
         );
-        assert_eq!(c.resolve_for(p, Some("off")), Ok(UtilityChoice::Disabled));
+        assert_eq!(
+            c.resolve_for_named(p, Some("HAIKU"), "HAMH_UTILITY_MODEL"),
+            Ok(UtilityChoice::Model(d)),
+            "{p:?}"
+        );
+        assert_eq!(
+            c.resolve_for_named(p, Some("off"), "HAMH_UTILITY_MODEL"),
+            Ok(UtilityChoice::Disabled)
+        );
     }
     assert!(!d.selectable_for(UtilityPurpose::PromptHelp));
     // With a record of prompt help and of the tag synonyms beside the two, the row serves every purpose this build knows.
@@ -159,16 +155,19 @@ fn purposes_object_is_parsed_and_each_record_is_required() {
     for p in UtilityPurpose::ALL {
         assert!(row.selectable_for(p), "{p:?}");
         assert_eq!(
-            all.resolve_for(p, None),
+            all.resolve_for_named(p, None, "HAMH_UTILITY_MODEL"),
             Ok(UtilityChoice::Model(row)),
             "{p:?}"
         );
         assert_eq!(
-            all.resolve_for(p, Some("HAIKU")),
+            all.resolve_for_named(p, Some("HAIKU"), "HAMH_UTILITY_MODEL"),
             Ok(UtilityChoice::Model(row)),
             "{p:?}"
         );
-        assert_eq!(all.resolve_for(p, Some("off")), Ok(UtilityChoice::Disabled));
+        assert_eq!(
+            all.resolve_for_named(p, Some("off"), "HAMH_UTILITY_MODEL"),
+            Ok(UtilityChoice::Disabled)
+        );
     }
 
     // The name record may be repeated inside `purposes` when it is the same record; the infra reader sees only the top level.
@@ -441,7 +440,11 @@ fn a_purpose_without_a_record_never_falls_through() {
 
     // A row that has the name record only: tags never use it, whatever the setting says.
     let e = c
-        .resolve_for(UtilityPurpose::RunTags, Some("fixture2"))
+        .resolve_for_named(
+            UtilityPurpose::RunTags,
+            Some("fixture2"),
+            "HAMH_UTILITY_MODEL",
+        )
         .unwrap_err();
     assert!(
         matches!(
@@ -455,15 +458,20 @@ fn a_purpose_without_a_record_never_falls_through() {
     );
     assert!(e.to_string().contains("HAMH_UTILITY_MODEL"), "{e}");
     assert!(
-        c.resolve_for(UtilityPurpose::RunName, Some("fixture2"))
-            .is_ok()
+        c.resolve_for_named(
+            UtilityPurpose::RunName,
+            Some("fixture2"),
+            "HAMH_UTILITY_MODEL"
+        )
+        .is_ok()
     );
 
     // A row that has the tags record only: names never use it.
     let e = c
-        .resolve_for(
+        .resolve_for_named(
             UtilityPurpose::RunName,
             Some("us.anthropic.claude-fixture-1"),
+            "HAMH_UTILITY_MODEL",
         )
         .unwrap_err();
     assert!(
@@ -477,7 +485,7 @@ fn a_purpose_without_a_record_never_falls_through() {
         "{e:?}"
     );
     assert!(matches!(
-        c.resolve_for(UtilityPurpose::RunTags, Some("fixture")),
+        c.resolve_for_named(UtilityPurpose::RunTags, Some("fixture"), "HAMH_UTILITY_MODEL"),
         Ok(UtilityChoice::Model(m)) if m.alias == "fixture"
     ));
     assert!(
@@ -486,7 +494,11 @@ fn a_purpose_without_a_record_never_falls_through() {
     );
 
     // An unknown setting lists the aliases that serve the purpose, and only those.
-    let choices = |purpose: UtilityPurpose| match c.resolve_for(purpose, Some("nope")) {
+    let choices = |purpose: UtilityPurpose| match c.resolve_for_named(
+        purpose,
+        Some("nope"),
+        "HAMH_UTILITY_MODEL",
+    ) {
         Err(UtilityError::Unknown { choices, .. }) => choices,
         other => panic!("{other:?}"),
     };
@@ -512,12 +524,12 @@ fn a_purpose_without_a_record_never_falls_through() {
 
     // The default row stays the default for both purposes.
     assert_eq!(
-        c.resolve_for(UtilityPurpose::RunTags, None),
+        c.resolve_for_named(UtilityPurpose::RunTags, None, "HAMH_UTILITY_MODEL"),
         Ok(UtilityChoice::Model(default))
     );
     assert_eq!(
-        c.resolve(None),
-        c.resolve_for(UtilityPurpose::RunName, None)
+        c.resolve_for_named(UtilityPurpose::RunName, None, "HAMH_UTILITY_MODEL"),
+        Ok(UtilityChoice::Model(default))
     );
 }
 
@@ -525,7 +537,7 @@ fn a_purpose_without_a_record_never_falls_through() {
 fn an_unknown_setting_with_no_row_for_the_purpose_still_says_how_to_turn_it_off() {
     let c = UtilityModels::parse(CATALOG).unwrap();
     let e = c
-        .resolve_for(UtilityPurpose::RunTags, Some("nope"))
+        .resolve_for_named(UtilityPurpose::RunTags, Some("nope"), "HAMH_UTILITY_MODEL")
         .unwrap_err();
     assert!(matches!(e, UtilityError::Unknown { .. }), "{e:?}");
     let text = e.to_string();
@@ -618,7 +630,10 @@ fn built_in_row_serves_both_purposes() {
     // Every purpose whose smoke run is recorded: the shipped row holds a record for each, the record of prompt help among them.
     // The tag synonyms have no committed record yet, so the shipped row does not serve them until their smoke run is recorded.
     assert!(!row.selectable_for(UtilityPurpose::TagSynonyms));
-    assert!(c.resolve_for(UtilityPurpose::TagSynonyms, None).is_err());
+    assert!(
+        c.resolve_for_named(UtilityPurpose::TagSynonyms, None, "HAMH_UTILITY_MODEL")
+            .is_err()
+    );
     assert!(c.choices_for(UtilityPurpose::TagSynonyms).is_empty());
     for p in [
         UtilityPurpose::RunName,
@@ -627,7 +642,7 @@ fn built_in_row_serves_both_purposes() {
     ] {
         assert!(row.selectable_for(p), "{p:?}");
         assert_eq!(
-            c.resolve_for(p, None),
+            c.resolve_for_named(p, None, "HAMH_UTILITY_MODEL"),
             Ok(UtilityChoice::Model(row)),
             "{p:?}"
         );
@@ -637,10 +652,6 @@ fn built_in_row_serves_both_purposes() {
             "{p:?}"
         );
     }
-    assert_eq!(
-        c.resolve(None),
-        c.resolve_for(UtilityPurpose::RunName, None)
-    );
     let tags = row.record_id_for(UtilityPurpose::RunTags).unwrap();
     assert!(
         tags.starts_with("s6:us.anthropic.claude-haiku-5-5:us-east-1:converse+u2:"),

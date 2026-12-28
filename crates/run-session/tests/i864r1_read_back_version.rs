@@ -771,6 +771,13 @@ fn not_used<T>() -> Result<T, control_api::handler::StoreError> {
 }
 
 impl control_api::handler::Store for Route {
+    async fn decisions_of(
+        &self,
+        _: &str,
+    ) -> Result<Option<harness_protocol::decisions::DecisionsItem>, control_api::handler::StoreError>
+    {
+        Ok(None)
+    }
     async fn claim_idempotency(
         &self,
         _: &harness_protocol::store::IdempotencyItem,

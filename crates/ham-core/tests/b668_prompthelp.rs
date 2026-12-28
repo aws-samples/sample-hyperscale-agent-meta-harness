@@ -430,11 +430,14 @@ fn b668_the_catalog_serves_prompt_help_only_with_its_own_record() {
     assert_eq!(d.record_id_for(p), None);
     assert_eq!(d.smoked_at_for(p), None);
     assert!(c.choices_for(p).is_empty());
-    match c.resolve_for(p, None) {
+    match c.resolve_for_named(p, None, "HAMH_UTILITY_MODEL") {
         Err(UtilityError::NotSmoked { purpose, .. }) => assert_eq!(purpose, p),
         other => panic!("prompt help must not be served without its record: {other:?}"),
     }
-    assert_eq!(c.resolve_for(p, Some("off")), Ok(UtilityChoice::Disabled));
+    assert_eq!(
+        c.resolve_for_named(p, Some("off"), "HAMH_UTILITY_MODEL"),
+        Ok(UtilityChoice::Disabled)
+    );
 
     // With its own record the row serves it.
     let id = "s6:fixture/smoke-utility-prompt-help-fixture.json";
@@ -447,7 +450,10 @@ fn b668_the_catalog_serves_prompt_help_only_with_its_own_record() {
     assert!(d.selectable_for(p));
     assert_eq!(d.record_id_for(p), Some(id));
     assert_eq!(d.smoked_at_for(p), Some(at));
-    assert_eq!(c.resolve_for(p, None), Ok(UtilityChoice::Model(d)));
+    assert_eq!(
+        c.resolve_for_named(p, None, "HAMH_UTILITY_MODEL"),
+        Ok(UtilityChoice::Model(d))
+    );
     assert_eq!(c.choices_for(p), [format!("haiku = {}", d.id)]);
 
     // A blank record, a repeated word and an unknown word are refused, as for every purpose.

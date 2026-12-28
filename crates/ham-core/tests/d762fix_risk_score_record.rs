@@ -74,7 +74,10 @@ fn d762fix_a_risk_score_record_of_the_shipped_system_text_is_admitted() {
     let schema = std::fs::read_to_string(assets.join("risk-score-answer-schema.json")).unwrap();
     let whole = format!("{}{}", text.strip_suffix('\n').unwrap(), schema.trim_end());
     assert_eq!(risk_score::system_text(), whole);
-    assert_eq!(risk_score::system_sha256(), risk_score::sha256_hex(&whole));
+    assert_eq!(
+        risk_score::system_sha256(),
+        harness_protocol::direct::sha256_hex(whole.as_bytes())
+    );
     let catalog = checked(record(&risk_score::system_sha256()))
         .expect("a record of the shipped text is admitted");
     assert!(catalog.default_model().selectable_for_risk());

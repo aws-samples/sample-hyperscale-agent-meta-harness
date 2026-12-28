@@ -1,10 +1,9 @@
 //! Issue 1146: `--attach` takes a file larger than one request. [`read_files`] puts a file in the request while it fits with the files before
 //! it, as the request carries it (a file that is not text as base64); a file that does not fit is listed as an upload with its size and
 //! SHA-256, and its bytes are read only to hash them. A file larger than one upload (S3's single PUT, 5 GiB) is refused before it is read.
-//! [`read_attachments`], the reader of a request without uploads, keeps its refusals.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::attachments::{Why, read_attachments, read_files};
+use ham_core::attachments::{Why, read_files};
 use harness_protocol::direct::{AttachmentProblem, MAX_REQUEST_BYTES, MAX_UPLOAD_BYTES};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -76,10 +75,6 @@ fn i1146_a_file_that_fits_stays_in_the_request_and_nothing_is_uploaded() {
     let f = read_files(&[write(&d, "notes.md", b"a note\n")]).unwrap();
     assert_eq!(f.attachments.len(), 1);
     assert!(f.uploads.is_empty());
-    assert_eq!(
-        read_attachments(&[write(&d, "notes.md", b"a note\n")]).unwrap(),
-        f.attachments
-    );
 }
 
 #[test]
@@ -94,12 +89,6 @@ fn i1146_a_file_longer_than_a_request_is_listed_as_an_upload_with_its_size_and_s
     assert_eq!(u.path, PathBuf::from(&path));
     assert_eq!((u.item.name.as_str(), u.item.size), ("launch.tgz", len));
     assert_eq!(u.item.sha256, sha_of_zeros(len));
-    // The reader of a request without uploads refuses it, as before.
-    let e = read_attachments(&[path]).unwrap_err();
-    assert!(
-        matches!(e.why, Why::Invalid(AttachmentProblem::TooLarge { .. })),
-        "{e}"
-    );
 }
 
 #[test]

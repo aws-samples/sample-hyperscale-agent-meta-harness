@@ -33,7 +33,7 @@
 use crate::error::RunSessionError;
 use crate::name_run::age_seconds;
 use crate::ports::{Res, Store};
-use crate::utility::{UtilityCall, UtilityClient};
+use crate::utility::{Attempts, UtilityClient, ask, jitter};
 use ham_core::runtag::dynamo::{Answered, VOCABULARY_WINDOW};
 use ham_core::runtag::edit::inherit;
 use ham_core::runtag::grammar::key_of;
@@ -46,7 +46,7 @@ use harness_protocol::store::RunItem;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// The time the branch may spend. [`TagBudget::production`] is the limits of the purpose; a test uses units of tens of milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,20 +297,6 @@ impl TagReport {
     }
 }
 
-fn millis(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
-/// A pause between `min` and `max`, spread by the clock's nanoseconds.
-pub(crate) fn jitter(min: Duration, max: Duration) -> Duration {
-    let span = millis(max.saturating_sub(min));
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::from(d.subsec_nanos()))
-        .unwrap_or(0);
-    min + Duration::from_millis(nanos % (span + 1))
-}
-
 /// One try again of a store call that failed for a reason a second try can change. A call that can never work (`Invalid`) is not tried
 /// again.
 async fn retry_once<T, F, Fut>(budget: &TagBudget, call: F) -> Res<T>
@@ -348,39 +334,26 @@ fn union(first: &[String], second: &[String]) -> Vec<String> {
     out
 }
 
-/// Up to the purpose's attempts at the one route: a transient fault (a timeout, a throttle, a 5xx) is worth another, a refusal or an
-/// empty answer is not. The counts go into the report as they are reached, so the branch's limit can cut this off and still leave them.
-async fn ask(
-    client: &dyn UtilityClient,
-    model: &UtilityModel,
+/// The tries of the purpose at the one route. The counts go into the report as they are reached, so the branch's limit can cut this off and
+/// still leave them.
+async fn ask_model<S>(
+    deps: &TagDeps<'_, S>,
     body: &Value,
     budget: &TagBudget,
     rep: &mut TagReport,
 ) -> Result<UtilityReply, UtilityFault> {
-    let mut attempt = 1;
-    loop {
-        rep.attempts = attempt;
-        let started = Instant::now();
-        let call = UtilityCall {
-            route: &model.id,
-            region: &model.region,
-            body,
-            timeout: budget.attempt,
-        };
-        let result = match tokio::time::timeout(budget.attempt, client.converse(&call)).await {
-            Ok(r) => r,
-            Err(_) => Err(UtilityFault::Timeout),
-        };
-        rep.call_ms = Some(millis(started.elapsed()));
-        match result {
-            Ok(reply) => return Ok(reply),
-            Err(fault) if fault.retryable() && attempt < budget.attempts => {
-                tokio::time::sleep(jitter(budget.backoff_min, budget.backoff_max)).await;
-                attempt += 1;
-            }
-            Err(fault) => return Err(fault),
-        }
-    }
+    rep.route = Some(deps.model.id.clone());
+    let attempts = Attempts {
+        max: budget.attempts,
+        attempt: budget.attempt,
+        op: Duration::MAX,
+        pause: (budget.backoff_min, budget.backoff_max),
+    };
+    let seen = |made, ms: Option<u64>| {
+        rep.attempts = made;
+        rep.call_ms = ms.or(rep.call_ms);
+    };
+    ask(deps.client, deps.model, body, attempts, seen).await
 }
 
 /// The judge's verdict on one reply: the kept tags and their facts, or the reason code that refuses the whole reply.
@@ -421,18 +394,17 @@ async fn ask_again<S>(
     off: &[String],
     escaped_excerpt: &str,
 ) -> (RetryFacts, Option<Vec<String>>) {
-    let started = Instant::now();
-    let call = UtilityCall {
-        route: &deps.model.id,
-        region: &deps.model.region,
-        body,
-        timeout: budget.attempt,
+    let mut call_ms = 0;
+    let once = Attempts {
+        max: 1,
+        attempt: budget.attempt,
+        op: Duration::MAX,
+        pause: Default::default(),
     };
-    let result = match tokio::time::timeout(budget.attempt, deps.client.converse(&call)).await {
-        Ok(r) => r,
-        Err(_) => Err(UtilityFault::Timeout),
-    };
-    let call_ms = millis(started.elapsed());
+    let result = ask(deps.client, deps.model, body, once, |_, ms| {
+        call_ms = ms.unwrap_or(0);
+    })
+    .await;
     let reply = match result {
         Ok(reply) => reply,
         Err(fault) => {
@@ -581,8 +553,7 @@ async fn flow<S: Store>(
         match judge::request(&extra, &vocab, &excerpt.escaped) {
             Err(reason) => no_answer = reason.as_str(),
             Ok(body) => {
-                rep.route = Some(deps.model.id.clone());
-                match ask(deps.client, deps.model, &body, budget, rep).await {
+                match ask_model(deps, &body, budget, rep).await {
                     Err(fault) => no_answer = fault.code(),
                     Ok(reply) => {
                         rep.reply = Some((

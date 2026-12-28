@@ -209,6 +209,8 @@ mod i1286_no_end_record;
 
 mod i1319_workflow_files_plan;
 
+mod i1525_throttled_calls;
+
 mod i864c3p3_held_back_card;
 
 mod i1324_unfinished_claim_reason;
@@ -375,3 +377,7 @@ mod i1515_end_writes;
 mod i1512_cancelled_run_says_so;
 mod i1515_one_last_event;
 mod i1516_plan_size;
+
+mod i1536_decision_item_stores;
+
+mod i1525_every_end_is_told;

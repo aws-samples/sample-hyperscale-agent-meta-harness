@@ -19,6 +19,7 @@ use crate::api::Api;
 use crate::chat_routes::{SnapshotFetched, fetch_before_refusal, fetch_read_back, fetch_snapshot};
 use crate::http::ControlPlane;
 use crate::output::Output;
+use ham_core::run_index::status_word;
 use ham_core::sanitize::sanitize_line;
 use ham_core::snapshot::{SNAPSHOT_REF, SNAPSHOT_TRUST_NOTE};
 use harness_protocol::goal::GoalStatus;
@@ -27,13 +28,6 @@ use std::path::{Path, PathBuf};
 
 /// The exit code of a command that failed.
 const ERROR: i32 = 1;
-
-fn status_word(s: harness_protocol::goal::GoalStatus) -> String {
-    serde_json::to_value(s)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
 
 /// The branch name of [`SNAPSHOT_REF`], for the line that says how to look at the bundle.
 fn branch() -> &'static str {

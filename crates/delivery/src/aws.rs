@@ -112,9 +112,10 @@ where
         // classifier (`crate::throttle::is_throttle_text`) reads the code the service sent whatever words the SDK puts around it.
         Some(s) if s.code().is_some_and(crate::throttle::is_throttle_code) => {
             DeliveryError::Unavailable(format!(
-                "CodeCommit {op}: {}: {}",
+                "CodeCommit {op}: {}: {}; {}",
                 s.code().unwrap_or_default(),
-                crate::throttle::without_throttle_words(s.message().unwrap_or_default())
+                crate::throttle::without_throttle_words(s.message().unwrap_or_default()),
+                aws_error_text::asked_to_slow_down("CodeCommit")
             ))
         }
         // Any other answer: its text keeps no throttle's words, so a message that quotes them is no throttle.
@@ -675,6 +676,7 @@ impl S3Blobs {
     }
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl Blobs for S3Blobs {
     async fn get_to_file(&self, key: &str, path: &Path) -> Result<Option<u64>, DeliveryError> {
         self.download(key, None, path).await

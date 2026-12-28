@@ -5,8 +5,10 @@
 
 #![allow(clippy::unwrap_used)]
 
-use ham_core::registry::{Availability, EffectClass, Effects, Kind, RunArg, TextArg, find, popup};
-use ham_core::retry::{confirmation, explain, header, link_note, start_key, started};
+use ham_core::registry::{
+    Availability, EffectClass, Effects, Kind, RunArg, TextArg, find, popup_with,
+};
+use ham_core::retry::{confirmation_for, explain, header, link_note, start_key, started};
 
 const RUN: &str = "01M4ZHFBV5SDX7J92E6YRH4QTW";
 const NEW: &str = "01M4ZHFBV5SDX7J92E6YRH4QTX";
@@ -38,7 +40,7 @@ fn the_header_names_the_run_by_its_first_eight_characters_and_says_the_run_is_bi
 
 #[test]
 fn the_confirmation_says_what_the_second_enter_starts() {
-    let text = confirmation(RUN, Some("cc:calc"), false);
+    let text = confirmation_for(None, RUN, Some("cc:calc"), false, None);
     assert!(text.contains(RUN), "{text}");
     assert!(text.contains("billable"), "{text}");
     assert!(text.contains("same request"), "{text}");
@@ -56,7 +58,7 @@ fn the_confirmation_says_what_the_second_enter_starts() {
 
 #[test]
 fn the_confirmation_says_the_text_in_the_box_is_kept_and_not_sent() {
-    let text = confirmation(RUN, Some("s3-only"), true);
+    let text = confirmation_for(None, RUN, Some("s3-only"), true, None);
     assert!(
         text.contains("Your text stays in the box and is not sent"),
         "{text}"
@@ -66,15 +68,15 @@ fn the_confirmation_says_the_text_in_the_box_is_kept_and_not_sent() {
 
 #[test]
 fn the_confirmation_does_not_guess_a_target_it_does_not_know() {
-    let text = confirmation(RUN, None, false);
+    let text = confirmation_for(None, RUN, None, false, None);
     assert!(!text.contains("Target:"), "{text}");
-    let blank = confirmation(RUN, Some("  "), false);
+    let blank = confirmation_for(None, RUN, Some("  "), false, None);
     assert!(!blank.contains("Target:"), "{blank}");
 }
 
 #[test]
 fn the_confirmation_cleans_what_the_service_sent() {
-    let text = confirmation("01M4\u{1b}[31mX", Some("cc:calc\u{7}"), false);
+    let text = confirmation_for(None, "01M4\u{1b}[31mX", Some("cc:calc\u{7}"), false, None);
     assert!(
         !text.chars().any(|c| c.is_control() && c != '\n'),
         "{text:?}"
@@ -211,8 +213,12 @@ fn retry_is_a_word_of_the_terminal_app_that_starts_a_billable_run() {
     );
     assert!(!e.has_args(), "the popup runs it as it stands");
     assert!(e.help.len() <= 80, "{}", e.help);
-    assert!(popup("ret").iter().any(|p| p.name == "retry"));
-    assert!(popup("").iter().any(|p| p.name == "retry"));
+    assert!(
+        popup_with("ret", &|_| true)
+            .iter()
+            .any(|p| p.name == "retry")
+    );
+    assert!(popup_with("", &|_| true).iter().any(|p| p.name == "retry"));
 }
 
 /// The notice after a retry started on the run screen is one row of at most 80 columns, with the longest id the service makes and with

@@ -8,21 +8,9 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::direct::{
     DEFAULT_SNAPSHOT_EVERY_S, MAX_SNAPSHOT_EVERY_S, MIN_SNAPSHOT_EVERY_S, snapshot_every_s_ok,
 };
-
-#[test]
-fn b823_look_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-    let docs: std::collections::BTreeMap<&str, serde_json::Value> =
-        harness_protocol::export::all_schemas()
-            .into_iter()
-            .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.93.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.93.0");
-}
 
 #[test]
 fn b823_look_the_timer_is_fifteen_seconds_unless_the_run_names_another() {

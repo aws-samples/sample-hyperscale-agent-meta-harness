@@ -7,7 +7,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{GoalOptions, check_goal};
 use serde_json::{Value, json};
@@ -23,16 +22,6 @@ fn start(goal: Value) -> Result<StartDirectRunRequest, serde_json::Error> {
         "model": "us.anthropic.claude-sonnet-5-5",
         "goal": goal,
     }))
-}
-
-#[test]
-fn b869_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
-    let docs: std::collections::BTreeMap<&str, Value> = harness_protocol::export::all_schemas()
-        .into_iter()
-        .collect();
-    assert_eq!(docs["openapi-v1.json"]["info"]["version"], "1.93.0");
-    assert_eq!(docs["openapi-internal.json"]["info"]["version"], "1.93.0");
 }
 
 #[test]

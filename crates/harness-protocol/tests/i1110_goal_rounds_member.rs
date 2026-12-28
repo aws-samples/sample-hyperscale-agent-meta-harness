@@ -8,7 +8,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::direct::{
     DirectGoalRound, DirectGoalRounds, DirectSummary, DirectSummaryError, MAX_DIRECT_ATTEMPTS,
     MAX_DIRECT_DETAIL_CHARS,
@@ -155,11 +154,6 @@ fn i1110_validate_refuses_more_rounds_than_the_limit_and_a_word_that_is_too_long
         left_out: 0,
     });
     assert_eq!(s.validate(), Err(DirectSummaryError::DetailTooLong));
-}
-
-#[test]
-fn i1110_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

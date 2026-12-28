@@ -19,9 +19,11 @@
 
 use crate::direct::classify::{clean_message, redact_key_ids, scrub_detail};
 use crate::direct::engine_stop::AttemptFacts;
+use crate::direct::input::head_bytes;
 use crate::engine::tools::engine_tools;
 use crate::secrets::SecretSet;
 use harness_protocol::direct::MAX_STOP_DIGEST_BYTES;
+use harness_protocol::direct::tail_bytes;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -356,30 +358,6 @@ const SECRET_NAMES: &[&str] = &[
     "private_key",
     "access_key",
 ];
-
-/// The longest prefix of `s` that is at most `max` bytes and ends on a character boundary.
-fn head_bytes(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-/// The longest suffix of `s` that is at most `max` bytes and starts on a character boundary.
-fn tail_bytes(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut start = s.len() - max;
-    while !s.is_char_boundary(start) {
-        start += 1;
-    }
-    &s[start..]
-}
 
 fn head_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()

@@ -4,6 +4,7 @@
 use lambda_runtime::{Error, LambdaEvent, service_fn};
 use research_api::archive::filter_archive;
 use research_api::aws::{DynamoTable, S3Blobs};
+use research_api::client;
 use research_api::github_source::HttpArchiveSource;
 use research_api::http::{HttpClient, HttpOptions};
 use research_api::jobs::{JobDeps, run_job};
@@ -14,15 +15,15 @@ use serde_json::{Value, json};
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     let env = job_env(|k| std::env::var(k).ok()).map_err(Error::from)?;
-    let sdk = aws_config::load_from_env().await;
+    let sdk = research_api::aws::sdk_config().await;
     let http = HttpClient::new(HttpOptions::default()).map_err(|e| Error::from(e.to_string()))?;
     let deps = JobDeps {
         table: DynamoTable {
-            client: aws_sdk_dynamodb::Client::new(&sdk),
+            client: client!(aws_sdk_dynamodb, &sdk),
             table: env.table,
         },
         blobs: S3Blobs {
-            client: aws_sdk_s3::Client::new(&sdk),
+            client: client!(aws_sdk_s3, &sdk),
             bucket: env.bucket,
         },
         source: HttpArchiveSource::new(http),

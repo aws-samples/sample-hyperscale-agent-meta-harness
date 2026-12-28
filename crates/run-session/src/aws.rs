@@ -13,6 +13,7 @@ use aws_sdk_dynamodb::types::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use control_api::aws::head_of;
 use dispatcher::endpoints::{EndpointState, Pin};
 use ham_core::run_index::{owner_pk, search_sk};
 use ham_core::runtag::dynamo::{self, Answered, Av, PutSpec, UpdateSpec};
@@ -31,36 +32,13 @@ use message_ledger::{CloseReason, Ledger, NextSession};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
+pub use worker_api::aws::{context_error as context, sdk_context_error as sdk_context};
 use worker_api::handler::TokenContext;
 
 type Item = HashMap<String, AttributeValue>;
 
 fn s(v: impl Into<String>) -> AttributeValue {
     AttributeValue::S(v.into())
-}
-
-/// Issue 1465: the words of an error a caller gets back, issue 1463's short form with no HTTP status (`aws_error_text::error_text`); the
-/// whole text goes to the function's log as one `aws-error` line on standard output. An SDK error takes [`sdk_context`].
-pub fn context<E: std::error::Error>(e: E) -> String {
-    println!(
-        "{}",
-        aws_error_text::error_line(&aws_error_text::whole_text(&e))
-    );
-    aws_error_text::error_text(&e)
-}
-
-/// Issue 1465: [`context`] of an SDK error, with the HTTP status of a reply that names no modeled code (`aws_error_text::sdk_error_text`).
-pub fn sdk_context<E>(
-    e: &aws_sdk_dynamodb::error::SdkError<E, aws_sdk_dynamodb::config::http::HttpResponse>,
-) -> String
-where
-    E: std::error::Error + aws_sdk_dynamodb::error::ProvideErrorMetadata + 'static,
-{
-    println!(
-        "{}",
-        aws_error_text::error_line(&aws_error_text::whole_text(e))
-    );
-    aws_error_text::sdk_error_text(e)
 }
 
 fn unavailable(m: impl Into<String>) -> RunSessionError {
@@ -467,6 +445,7 @@ impl DynamoStore {
     }
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl Store for DynamoStore {
     async fn get_run(&self, run_id: &str) -> Res<Option<RunItem>> {
         self.get_item(keys::run_pk(run_id), keys::META.into()).await
@@ -2109,6 +2088,7 @@ pub struct S3Blobs {
     pub bucket: String,
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl Blobs for S3Blobs {
     /// Issue 1157: one DeleteObject of `key` (a delete marker in the versioned bucket; S3 answers a key that is not there with success).
     async fn delete(&self, key: &str) -> Res<()> {
@@ -2430,6 +2410,7 @@ fn session_error(
     }
 }
 
+#[deny(clippy::missing_trait_methods)] // a default of the trait would hide a call this store does not make
 impl Sessions for AgentCoreSessions {
     async fn start_run(&self, machine_arn: &str, name: &str, input: &serde_json::Value) -> Res<()> {
         let Some(client) = &self.run_machine else {
@@ -2812,27 +2793,6 @@ enum Appended {
     Lost,
 }
 
-fn millis_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
-}
-
-fn head_of(item: &Item) -> ShardHead {
-    let text = |k: &str| item.get(k).and_then(|v| v.as_s().ok()).cloned();
-    ShardHead {
-        seq: item
-            .get("SEQ")
-            .and_then(|v| v.as_n().ok())
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(0),
-        last: text("LAST"),
-        base: text("BASE"),
-        exists: true,
-    }
-}
-
 impl DynamoStore {
     /// Issue 309: the newest stored sort key of an event partition, bounded at `SK >= "0"` (the head and the pointers sort below it).
     async fn newest_event_key(&self, pk: &str) -> Res<Option<String>> {
@@ -3040,7 +3000,7 @@ impl DynamoStore {
                 actions: own_now.len(),
                 bytes: own_now.len() * OWN_ACTION_BYTES_MAX,
             };
-            let plan = plan_append(&head, &offers, millis_now(), reserve);
+            let plan = plan_append(&head, &offers, crate::ops::system_clock_ms(), reserve);
             if plan.chunks.is_empty() {
                 // Every event is stored: the writer's own actions alone, as before.
                 if own_now.is_empty() {
@@ -3056,7 +3016,7 @@ impl DynamoStore {
                 {
                     Ok(_) => Ok(Appended::Committed),
                     Err(e) if own_condition_failed(&e, n) => Ok(Appended::Lost),
-                    Err(e) => Err(unavailable(context(e))),
+                    Err(e) => Err(unavailable(sdk_context(&e))),
                 };
             }
             let mut again = false;
@@ -3086,7 +3046,7 @@ impl DynamoStore {
                             Some(aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError::TransactionCanceledException(t)) => {
                                 t.cancellation_reasons().iter().map(|r| r.code()).collect()
                             }
-                            _ => return Err(unavailable(context(e))),
+                            _ => return Err(unavailable(sdk_context(&e))),
                         };
                         match chunk.cancelled(first, &reasons) {
                             Cancelled::HeadMoved => {}
@@ -3099,7 +3059,7 @@ impl DynamoStore {
                             Cancelled::Other if first > 0 && own_condition_failed(&e, first) => {
                                 return Ok(Appended::Lost);
                             }
-                            Cancelled::Other => return Err(unavailable(context(e))),
+                            Cancelled::Other => return Err(unavailable(sdk_context(&e))),
                         }
                         again = true;
                         break;

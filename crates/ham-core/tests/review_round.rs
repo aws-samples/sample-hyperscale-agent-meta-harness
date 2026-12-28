@@ -10,8 +10,7 @@
 
 use ham_core::command::{Command, DirectArgs, parse};
 use ham_core::config::{
-    Config, KEYS, get_key, parse_config, read_config, render_config, review_round, set_key,
-    unset_key,
+    Config, KEYS, get_key, parse_config, read_config, render_config, set_key, unset_key,
 };
 use ham_core::config_write::plan_set;
 use ham_core::notice::{NoticeKind, notice_of};
@@ -19,10 +18,18 @@ use ham_core::request::{DirectInputs, Origin, resolve_run_settings};
 use ham_core::rules::{
     Problem, REVIEW_NAME, default_review_file, parse_review, review_path, validate_review,
 };
-use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order, ROWS};
+use ham_core::settings::{Applies, DefaultValue, Group, Key, Kind, Order};
 use harness_protocol::direct::{DEFAULT_REVIEW_PROMPT, ReviewMode, ReviewOptions, check_review};
 use harness_protocol::envelope::Envelope;
 use serde_json::{Value, json};
+
+/// The setting of the file, else the default.
+fn review_round(cfg: &Config) -> ReviewMode {
+    cfg.run
+        .as_ref()
+        .and_then(|r| r.review_round)
+        .unwrap_or(ReviewMode::Auto)
+}
 
 const PROMPT: &str = "Add a percent_change(a, b) function";
 
@@ -45,9 +52,6 @@ fn with(word: &str) -> Config {
 
 #[test]
 fn the_registry_has_one_row_for_it_after_the_lifecycle_flow_row() {
-    assert_eq!(Key::ALL.len(), 86);
-    assert_eq!(ROWS.len(), 86);
-    assert_eq!(KEYS.len(), 86);
     assert_eq!(Key::ALL[22], Key::RunLifecycleFlow);
     assert_eq!(Key::ALL[23], Key::RunReviewRound);
     let row = Key::RunReviewRound.row();

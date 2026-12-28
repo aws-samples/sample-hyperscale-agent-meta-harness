@@ -24,6 +24,8 @@ Owned by `scripts/AGENTS.md`, which documents each wrapper's user-facing contrac
   entry names the stage, else those of `direct`); an entry may name the zones of any stage name. CLI: `shell` (the four assignments bash evals), `get <field>` and `digest` (`committed`, or the SHA-256 of the file in use). The account-file
   override: `HAMH_ACCOUNTS_FILE` (`FILE_HOOK`), an absolute path read in place of the committed file by `accounts_path`; a relative path is a
   `TargetError`; `config_digest` is the deploy record's `deploymentConfigDigest`. Python 3.8+.
+- `aws_target.tried(call, service, sleep, attempts, also)` (issue 1525; tests `scripts/tests/test_i1525_aws_tries.py`): the one rule of a repeated AWS CLI call of the tools named here. `PASSING` is the list of
+  errors that may pass (`also` adds the one text of a caller), and a throttle that lasts ends with `<service> asked to slow down (too many requests at once); wait a minute, then try again`.
 - `source_bundle.py`: `add-accounts-file <zip> [--expect <sha256>]` adds the file `HAMH_ACCOUNTS_FILE` names to the source zip of `codebuild-run.sh` as the member
   `.hamh-build/accounts.json` (fixed time and mode) and prints its digest. `child-build-env.sh` is sourced by the first command of every buildspec under
   `images/codebuild`: given `HAMH_ACCOUNTS_FILE_SHA256` it checks that member and exports `HAMH_ACCOUNTS_FILE` for the commands after it, else it does nothing. POSIX sh.

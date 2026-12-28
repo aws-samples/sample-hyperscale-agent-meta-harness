@@ -17,7 +17,7 @@ use super::command::EXPLAINED_PREFIX;
 use harness_core::refusal::redact;
 use harness_protocol::direct::{
     TestCounts, collection_stop_line, errors_only_summary, is_build_line, is_pytest_summary,
-    is_short_summary_border, is_test_line, pytest_error_line,
+    is_short_summary_border, is_test_line, pytest_error_line, tail_bytes,
 };
 
 /// The longest line the scanner reads; the rest of a longer line is dropped.
@@ -885,14 +885,7 @@ fn clamp(n: u64) -> u32 {
 
 /// The last `max` bytes of `s` at a character boundary, and whether anything was cut.
 pub(crate) fn last_bytes(s: &str, max: usize) -> (String, bool) {
-    if s.len() <= max {
-        return (s.to_string(), false);
-    }
-    let mut start = s.len() - max;
-    while !s.is_char_boundary(start) {
-        start += 1;
-    }
-    (s[start..].to_string(), true)
+    (tail_bytes(s, max).to_string(), s.len() > max)
 }
 
 /// `s` without ANSI escape sequences (colours, cursor moves).

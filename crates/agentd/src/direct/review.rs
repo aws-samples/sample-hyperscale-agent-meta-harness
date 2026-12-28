@@ -12,6 +12,7 @@
 use crate::BoxFuture;
 use crate::direct::classify::{RawEnd, classify};
 use crate::workspace::git_with_env;
+use harness_protocol::bundle_header::is_object_id;
 use harness_protocol::direct::{
     DEFAULT_REVIEW_PROMPT, DirectOutcome, DirectReview, REVIEW_CANCELLED, REVIEW_COMPLETED,
     REVIEW_DELIVERED_PATHS, REVIEW_FAILED, REVIEW_PATH_CHARS, REVIEW_RAN, REVIEW_RECORDS_DIR,
@@ -120,17 +121,13 @@ pub trait ReviewRepo: Send + Sync {
     fn untracked(&self) -> BoxFuture<'_, Option<u32>>;
 }
 
-fn is_long_hex(s: &str) -> bool {
-    matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// Whether the end sequence records the paths of the delivered head in the round's record, which the pull request and EVIDENCE.md then name: a
 /// round that ran and changed the work tree, whose commit before is a full commit id (a value that is not one never reaches git), and that has
 /// no such paths yet. A round that changed no file says nothing about the delivered head: what differs then is the work turn's own.
 pub fn wants_delivered(r: &DirectReview) -> bool {
     r.status == REVIEW_RAN
         && r.changed_files == Some(true)
-        && r.commit_before.as_deref().is_some_and(is_long_hex)
+        && r.commit_before.as_deref().is_some_and(is_object_id)
         && r.delivered_changed_path_count.is_none()
 }
 
@@ -228,14 +225,14 @@ impl ReviewRepo for GitRepo {
             .await
             .ok()?
             .ok()?;
-            is_long_hex(&head).then_some(head)
+            is_object_id(&head).then_some(head)
         })
     }
 
     fn base_top_level(&self) -> BoxFuture<'_, Option<Vec<String>>> {
         Box::pin(async move {
             // The base is an object id the driver read itself; a value that is not one never reaches git as an option or a name.
-            if !is_long_hex(&self.base) {
+            if !is_object_id(&self.base) {
                 return None;
             }
             let out = tokio::time::timeout(

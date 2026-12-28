@@ -63,9 +63,11 @@
 use crate::acp::AcpError;
 use crate::direct::engine_stop::StageFacts;
 use crate::direct::retry::{RetryClass, RetryPolicy, route_spent};
+use crate::direct::slice::Spent;
 use harness_protocol::direct::{
     DirectFailoverNote, DirectModelSpec, DirectSwitch, DirectSwitchKind,
 };
+use harness_protocol::model_choice::base_model;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -101,7 +103,8 @@ pub struct SessionEffort {
 }
 
 /// Prefixes of cross-Region inference profile ids (`dispatcher::policy::GEO_PREFIXES`).
-const GEO_PREFIXES: [&str; 8] = ["us", "us-gov", "eu", "apac", "jp", "au", "ca", "global"];
+pub(crate) const GEO_PREFIXES: [&str; 8] =
+    ["us", "us-gov", "eu", "apac", "jp", "au", "ca", "global"];
 
 /// One route the engine can run on: a model id (an inference profile) in a Region, and the limits the model has.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,15 +133,6 @@ impl From<&DirectModelSpec> for Route {
 pub struct ChainRoute {
     pub route: Route,
     pub leaves_out: Vec<String>,
-}
-
-/// The model an id names without its profile type (`us.`, `global.`, ...) or Mantle prefix.
-fn base_model(id: &str) -> &str {
-    let id = id.strip_prefix("aws-mantle/").unwrap_or(id);
-    match id.split_once('.') {
-        Some((p, rest)) if GEO_PREFIXES.contains(&p) => rest,
-        _ => id,
-    }
 }
 
 /// The vendor an id names (issue 1151): the provider word of a Bedrock model id after its profile type, `anthropic` in
@@ -794,17 +788,11 @@ impl Ladder {
         before
     }
 
-    /// Issue 1512: `n` resumes on the current route were spent by the chain of an earlier session that this ladder goes on with.
-    pub fn count_resumes(&mut self, n: u32) {
-        self.retries_used = self.retries_used.saturating_add(n);
-        self.route_used = self.route_used.saturating_add(n);
-    }
-
-    /// Issue 1517: the counts of the current route as the chain of an earlier session left them: `idle` resumes after the engine's idle timeout and
-    /// `other` ones, those before its last answer too.
-    pub fn count_route_resumes(&mut self, other: u32, idle: u32) {
-        self.route_used = other;
-        self.idle_used = idle;
+    /// Issue 1512: the resumes on the current route that the chain of an earlier session spent, which this ladder goes on with.
+    pub fn count_resumes(&mut self, spent: Spent) {
+        self.retries_used = spent.since_answer;
+        self.route_used = spent.on_route;
+        self.idle_used = spent.idle;
     }
 
     /// Issue 1517: the resumes that count against the number of the latest failure: those since the model last answered, and while another

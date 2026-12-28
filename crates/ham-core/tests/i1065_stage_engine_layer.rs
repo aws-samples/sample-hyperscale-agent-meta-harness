@@ -6,16 +6,24 @@
 use ham_core::command::{Command, DirectArgs, parse};
 use ham_core::config::Config;
 use ham_core::engines::{Layer, resolve_with_stage, wants_stage_engine};
-use ham_core::models::ModelSource;
+use ham_core::models::{ModelList, ModelSource};
 use ham_core::request::{
-    DirectInputs, Origin, resolve_run_settings_with_stage_defaults, stage_default_applies_with,
-    wants_stage_engine_of,
+    DirectInputs, Origin, resolve_run_settings_with_stage_list, wants_stage_engine_of,
 };
 use ham_core::settings::Key;
 
 // GLM 5.3 is a selectable model of the default engine that OpenCode's list does not carry (the premise of the 5.52 model tests).
 const CLINE_ONLY: &str = "us.zai.glm-5.3";
 const OPUS: &str = "us.anthropic.claude-opus-5-5";
+
+/// What the stage serves: OpenCode as its default engine and `model` as its default model.
+fn served(model: &str) -> ModelList {
+    ModelList {
+        default: model.to_string(),
+        models: Vec::new(),
+        default_engine: Some(harness_protocol::common::Engine::OPENCODE),
+    }
+}
 
 fn direct(args: &[&str]) -> DirectArgs {
     match parse(args).unwrap().command {
@@ -72,8 +80,7 @@ fn i1065_the_run_settings_take_the_stages_engine_and_the_request_names_it() {
     let args = direct(&["p", "--s3-only", "--direct"]);
     assert!(wants_stage_engine_of(&cfg, &args));
     let r =
-        resolve_run_settings_with_stage_defaults(&cfg, &env, &args, false, None, Some("opencode"))
-            .unwrap();
+        resolve_run_settings_with_stage_list(&cfg, &env, &args, false, Some(&served(""))).unwrap();
     assert_eq!(r.engine.id, "opencode");
     assert_eq!(r.engine_member(), Some("opencode"));
     assert_eq!(r.origin(Key::DefaultEngine), Some(Origin::Default));
@@ -94,21 +101,14 @@ fn i1065_a_stage_engine_of_another_engine_leaves_the_stages_model_aside() {
     let cfg = Config::default();
     let env = |_: &str| None;
     let args = direct(&["p", "--s3-only", "--direct"]);
-    let r = resolve_run_settings_with_stage_defaults(
-        &cfg,
-        &env,
-        &args,
-        false,
-        Some(CLINE_ONLY),
-        Some("opencode"),
-    )
-    .unwrap();
+    let r =
+        resolve_run_settings_with_stage_list(&cfg, &env, &args, false, Some(&served(CLINE_ONLY)))
+            .unwrap();
     assert_eq!(r.engine.id, "opencode");
     assert_eq!(
         (r.model.id.as_str(), r.model.source),
         (OPUS, ModelSource::BuiltIn)
     );
-    assert!(!stage_default_applies_with(None, None, Some("opencode")));
 }
 
 #[test]
@@ -127,13 +127,12 @@ fn i1065_a_user_who_names_cline_keeps_cline_and_the_stages_model() {
     );
     for (cfg, args) in [by_flag, by_file] {
         assert!(!wants_stage_engine_of(&cfg, &args));
-        let r = resolve_run_settings_with_stage_defaults(
+        let r = resolve_run_settings_with_stage_list(
             &cfg,
             &env,
             &args,
             false,
-            Some(CLINE_ONLY),
-            Some("opencode"),
+            Some(&served(CLINE_ONLY)),
         )
         .unwrap();
         assert_eq!(r.engine.id, "cline");
@@ -143,10 +142,4 @@ fn i1065_a_user_who_names_cline_keeps_cline_and_the_stages_model() {
             (CLINE_ONLY, ModelSource::Stage)
         );
     }
-    assert!(stage_default_applies_with(
-        Some("cline"),
-        None,
-        Some("opencode")
-    ));
-    assert!(stage_default_applies_with(None, None, None));
 }

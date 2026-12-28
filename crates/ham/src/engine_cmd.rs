@@ -21,7 +21,6 @@ use ham_core::exit::{ERROR, USAGE};
 use ham_core::sanitize::sanitize_line;
 use harness_protocol::direct::{EngineConfig, KeyKind, KeyRow, check_engine_config, keys_for};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -669,14 +668,10 @@ fn run_import(
             out,
             "imported {} as {shown} ({n} setting(s); sha256 {})",
             sanitize_line(source),
-            hex(&Sha256::digest(text.as_bytes()))
+            harness_protocol::direct::sha256_hex(text.as_bytes())
         );
     }
     0
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn run_edit(env: Env<'_>, engine: &str, out: &mut dyn Write, err: &mut dyn Write) -> i32 {

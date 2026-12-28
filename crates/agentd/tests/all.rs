@@ -713,6 +713,8 @@ mod i1342_fake_service_text;
 
 mod i1400_attachment_secrets;
 
+mod i1525_throttled_calls;
+
 mod i601_search_cost;
 
 mod i602_code_search_shapes;
@@ -1184,3 +1186,7 @@ mod i1518_base_of_later_sessions;
 
 #[cfg(target_os = "linux")]
 mod i1517_a_failing_route_is_left;
+
+mod i1524_hold_end;
+
+mod i1525_a_vote_that_was_not_sent;

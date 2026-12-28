@@ -648,3 +648,20 @@ async fn the_adapter_reports_the_version_id_of_the_current_version_and_it_prints
     let got = source(&client).get().await.unwrap().unwrap();
     assert_eq!(got.version_id, None);
 }
+
+/// Issue 1525: a key store that stays throttled is named.
+#[tokio::test]
+async fn i1525_a_throttled_key_store_is_named() {
+    let slow = r#"{"__type":"ThrottlingException","message":"Rate exceeded"}"#;
+    let said = format!(
+        "{:?}",
+        source(&replay(vec![(400, slow); 3]))
+            .get()
+            .await
+            .map(|_| ())
+    );
+    assert!(
+        said.contains("Secrets Manager asked to slow down"),
+        "{said}"
+    );
+}

@@ -3,6 +3,7 @@
 
 use harness_protocol::api::internal::CredsRequest;
 use harness_protocol::common::{Engine, Transport};
+pub use harness_protocol::direct::sha256_hex;
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::store::{AgentItem, AgentStatus, CredsBinding};
 use worker_api::caller::Caller;
@@ -23,34 +24,9 @@ pub struct Dispatch {
     pub mode: String,
 }
 
-/// Lowercase hex SHA-256.
-pub fn sha256_hex(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// `YYYY-MM-DDTHH:MM:SSZ` for Unix seconds (civil-from-days, Howard Hinnant).
+/// `YYYY-MM-DDTHH:MM:SSZ` for Unix seconds.
 pub fn rfc3339(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60
-    )
+    harness_protocol::common::rfc3339_of_unix(i64::try_from(secs).unwrap_or(i64::MAX))
 }
 
 /// The agent bound to `nonce` (stored only as its SHA-256) and `session_policy`, for an image of this build's own protocol.

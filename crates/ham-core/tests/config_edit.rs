@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::config_edit::{
-    Edit, EditValue, Outcome, Refusal, apply, apply_with_shifted_value_span, prove_pair,
+    Edit, EditValue, Outcome, Refusal, apply, apply_with_shifted_value_span, prove,
 };
 
 /// The client keys in registry order, then the table keys; an unknown name ranks last.
@@ -974,8 +974,8 @@ fn characters_above_the_basic_plane_and_invisible_ones_are_escaped_and_read_back
 fn the_oracle_compares_values_above_the_edited_key_and_ignores_only_empty_tables() {
     let drop_x = clear(&["a", "x"]);
     // What a clear may leave: the table gone, or an empty table.
-    assert_eq!(prove_pair("[a]\nx = 1\n", "", &drop_x), Ok(()));
-    assert_eq!(prove_pair("[a]\nx = 1\n", "[a]\n", &drop_x), Ok(()));
+    assert_eq!(prove("[a]\nx = 1\n", "", &drop_x), Ok(()));
+    assert_eq!(prove("[a]\nx = 1\n", "[a]\n", &drop_x), Ok(()));
     // A value, an array or a table with content where the table was is not the intended change.
     for bad in [
         "a = 2\n",
@@ -985,40 +985,37 @@ fn the_oracle_compares_values_above_the_edited_key_and_ignores_only_empty_tables
         "[a]\nx = 1\n",
     ] {
         assert_eq!(
-            prove_pair("[a]\nx = 1\n", bad, &drop_x),
+            prove("[a]\nx = 1\n", bad, &drop_x),
             Err(Refusal::NotProvable),
             "{bad:?}"
         );
     }
     // A set may make the tables above the key.
     let add_b = set(&["a", "b"], EditValue::Int(1));
-    assert_eq!(prove_pair("", "[a]\nb = 1\n", &add_b), Ok(()));
-    assert_eq!(prove_pair("[a]\n", "[a]\nb = 1\n", &add_b), Ok(()));
+    assert_eq!(prove("", "[a]\nb = 1\n", &add_b), Ok(()));
+    assert_eq!(prove("[a]\n", "[a]\nb = 1\n", &add_b), Ok(()));
     assert_eq!(
-        prove_pair("", "a = 5\nb = 1\n", &add_b),
+        prove("", "a = 5\nb = 1\n", &add_b),
         Err(Refusal::NotProvable)
     );
-    assert_eq!(
-        prove_pair("", "[a]\nb = 2\n", &add_b),
-        Err(Refusal::NotProvable)
-    );
+    assert_eq!(prove("", "[a]\nb = 2\n", &add_b), Err(Refusal::NotProvable));
     // Another key changed or lost.
     let keep_a = set(&["a"], EditValue::Int(1));
     assert_eq!(
-        prove_pair("a = 1\nb = 2\n", "a = 1\nb = 3\n", &keep_a),
+        prove("a = 1\nb = 2\n", "a = 1\nb = 3\n", &keep_a),
         Err(Refusal::NotProvable)
     );
     assert_eq!(
-        prove_pair("a = 1\nb = 2\n", "a = 1\n", &keep_a),
+        prove("a = 1\nb = 2\n", "a = 1\n", &keep_a),
         Err(Refusal::NotProvable)
     );
     assert_eq!(
-        prove_pair("a = 1\nb = 2\n", "a = 1\nb = 2\nc = 3\n", &keep_a),
+        prove("a = 1\nb = 2\n", "a = 1\nb = 2\nc = 3\n", &keep_a),
         Err(Refusal::NotProvable)
     );
     // Text that is not TOML cannot be proven.
     assert_eq!(
-        prove_pair("a = 1\n", "a = \n", &keep_a),
+        prove("a = 1\n", "a = \n", &keep_a),
         Err(Refusal::NotProvable)
     );
 }

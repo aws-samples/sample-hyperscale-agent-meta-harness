@@ -14,6 +14,10 @@ This crate holds pure harness logic shared by direct runs. It reports diagnostic
   exception is `engine_profile::{load_profile, load_profiles}`, which read profile files
   (`BUNDLED` is read at build time by `build.rs`).
   `engine_profile` uses `harness-protocol` types; the other modules are crate-local.
+- `throttle` (issue 1525): the one policy of a throttled call. `Tries` holds the attempts, the doubling ceilings with full jitter and the bound, and `Tries::run` is the
+  one loop. `Tries::STANDARD` is 6 tries, 0.1 s doubling to 1.6 s, within 5 s. `is_throttle_code` is the one list of codes, `later_status` says 429 or 5xx, and
+  `asked_to_slow_down(<service>)` is the one sentence of a call that gave up. A throttled request did nothing, so any call may repeat it. The file needs the
+  standard library alone: aws-error-text, ham-core and research-api compile it with `#[path]`, because a dependency would change `Cargo.lock`. Do not copy it.
 - `refusal`: `redact` replaces URL user information, authorization
   schemes, secret-named assignments, AWS access key ids, JWTs, PEM private keys and any run of 40 or
   more token characters mixing upper case, lower case and digits with `<redacted>` (hex digests and

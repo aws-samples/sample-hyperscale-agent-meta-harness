@@ -40,6 +40,8 @@ RUNNER = b1012.RUNNER
 REFUSED = "An error occurred (AccessDenied) when calling the ListObjectVersions operation: Access Denied"
 NETWORK_WORD = "vpc-0abc1234 (VPC with its subnets and security groups; AgentCore holds 1 network interface(s) in it)"
 THROTTLED_LOOK = "An error occurred (Throttling) when calling the HeadBucket operation: Rate exceeded"
+# what aws_run of lib.sh adds to the text of a throttle (issue 1525)
+SLOW = "; the AWS service s3api asked to slow down (too many requests at once); wait a minute, then try again"
 # what a run says when it leaves a word that names a bucket: the bucket exists, or it could not be looked at
 KEPT_FOR_BUCKET = ("the bucket {bucket} of a runner that an earlier setup could not remove still exists, so the receipt keeps listing it as RETAINED "
                    "and ./setup.sh --status ends with exit 8. Empty and delete the bucket in the S3 console (account {account}), then run {again} "
@@ -258,7 +260,7 @@ class BucketWordCase(RetainedBase):
         self.assertEqual(p.returncode, 0, self.out(p))
         self.assertEqual(len(self.bucket_reads(mark)), 1, "TRIGGER PRESENT: the look was made and failed\n" + self.out(p))
         self.assertEqual(self.receipt().get("retained"), word, "a look that fails never says that the bucket is gone")
-        self.assertEqual(self.said(p).count(UNREAD_BUCKET.format(bucket=self.bucket, why=THROTTLED_LOOK, again="./setup.sh --full")), 1, self.out(p))
+        self.assertEqual(self.said(p).count(UNREAD_BUCKET.format(bucket=self.bucket, why=THROTTLED_LOOK + SLOW, again="./setup.sh --full")), 1, self.out(p))
         code, out = self.status_lines()
         self.assertEqual(code, 8, out)
 

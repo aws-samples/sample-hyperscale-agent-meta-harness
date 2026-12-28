@@ -129,8 +129,6 @@ pub const RISK_SCORE_KEY: &str = "risk-score";
 /// sends the same text and a smoke record is tied to it by its SHA-256. No file of a
 /// user and no setting changes it; a change of either asset needs a new smoke record.
 pub mod risk_score {
-    use sha2::{Digest, Sha256};
-
     const SYSTEM: &str = include_str!("../assets/risk-score-system.txt");
     const SCHEMA: &str = include_str!("../assets/risk-score-answer-schema.json");
     /// `maxTokens` of the request.
@@ -152,18 +150,10 @@ pub mod risk_score {
         )
     }
 
-    /// The SHA-256 of `text`, as lower-case hex.
-    pub fn sha256_hex(text: &str) -> String {
-        Sha256::digest(text.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
-    }
-
     /// The SHA-256 of [`system_text`]: what a smoke record of risk scoring names as `systemTextSha256` and every record of the op as
     /// `prompt.sha256`.
     pub fn system_sha256() -> String {
-        sha256_hex(&system_text())
+        harness_protocol::direct::sha256_hex(system_text().as_bytes())
     }
 }
 
@@ -298,13 +288,6 @@ impl UtilityModel {
                 stage_region: stage_region.to_string(),
             })
         }
-    }
-
-    /// The row's own route and its alternates, in that order.
-    pub fn route_ids(&self) -> Vec<&str> {
-        std::iter::once(self.id.as_str())
-            .chain(self.alternate_routes.iter().map(|a| a.id.as_str()))
-            .collect()
     }
 }
 
@@ -670,11 +653,6 @@ impl UtilityModels {
         })
     }
 
-    /// The selectable models as `alias = id` words, for an error message.
-    pub fn choices(&self) -> Vec<String> {
-        self.choices_for(UtilityPurpose::RunName)
-    }
-
     /// The models that hold a passing smoke record for `purpose`, as `alias = id` words.
     pub fn choices_for(&self, purpose: UtilityPurpose) -> Vec<String> {
         self.models
@@ -684,14 +662,7 @@ impl UtilityModels {
             .collect()
     }
 
-    /// What the deploy setting `HAMH_UTILITY_MODEL` means for the run name: unset, blank or only spaces is the default row; `off` (any
-    /// case) is [`UtilityChoice::Disabled`]; an id or alias of a selectable row is that row; anything else is an error that names the
-    /// setting and never falls through to the default. [`UtilityModels::resolve_for`] is the same for another purpose.
-    pub fn resolve(&self, setting: Option<&str>) -> Result<UtilityChoice<'_>, UtilityError> {
-        self.resolve_for(UtilityPurpose::RunName, setting)
-    }
-
-    /// [`UtilityModels::resolve`] for a setting that has another name (`UTILITY_MODEL` in a Lambda).
+    /// [`UtilityModels::resolve_for_named`] for the run name.
     pub fn resolve_named(
         &self,
         setting: Option<&str>,
@@ -700,18 +671,11 @@ impl UtilityModels {
         self.resolve_for_named(UtilityPurpose::RunName, setting, origin)
     }
 
-    /// [`UtilityModels::resolve`] for `purpose`. A row is a choice only with a passing smoke record for that purpose: a row that has
+    /// What the deploy setting `setting`, called `origin` in an error, means for `purpose`: unset, blank or only spaces is the default row; `off` (any
+    /// case) is [`UtilityChoice::Disabled`]; an id or alias of a selectable row is that row; anything else is an error that names the
+    /// setting and never falls through to the default. A row is a choice only with a passing smoke record for that purpose: a row that has
     /// only another purpose's record is [`UtilityError::NotSmoked`] for this one, an unset setting whose default row has none is the
     /// same error, and an unknown setting lists only the aliases that do serve the purpose.
-    pub fn resolve_for(
-        &self,
-        purpose: UtilityPurpose,
-        setting: Option<&str>,
-    ) -> Result<UtilityChoice<'_>, UtilityError> {
-        self.resolve_for_named(purpose, setting, "HAMH_UTILITY_MODEL")
-    }
-
-    /// [`UtilityModels::resolve_for`] for a setting that has another name.
     pub fn resolve_for_named(
         &self,
         purpose: UtilityPurpose,

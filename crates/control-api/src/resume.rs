@@ -23,17 +23,11 @@ use crate::handler::{
     valid_idempotency_key, with_write_line,
 };
 use crate::ids::sha256_hex;
+use crate::retry::{RETRY, stored_request};
 use ham_core::attachments::{UPLOADS_NOT_CARRIED, uploads_not_carried};
-use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{CONTINUATION_MARK, ContinueFrom};
 use harness_protocol::goal::{GoalStatus, ResumeMode};
-use harness_protocol::store::s3;
 use harness_protocol::target::RunTarget;
-
-const RETRY: &str = "retry with the same Idempotency-Key";
-
-/// The most bytes of a stored request the route reads (the limit `retry` has).
-const MAX_STORED_REQUEST_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The sentence added to the prompt of a resumed run: it says what the run is, where the earlier work is and what to do first. It is the
 /// harness's text, added after the person's prompt, which stays as typed. It opens with the protocol's [`CONTINUATION_MARK`]: the
@@ -103,31 +97,9 @@ pub(crate) async fn resume<S: Store, B: Blobs, E: Execution>(
             &format!("run {run_id} stopped without code to continue from"),
         );
     }
-    let object = match deps
-        .blobs
-        .read_prefix(&s3::request_key(run_id), MAX_STORED_REQUEST_BYTES)
-        .await
-    {
-        Ok(Some(o)) => o,
-        Ok(None) => return unreadable(run_id, "the object is absent"),
-        Err(e) => return unavailable(&e, RETRY),
-    };
-    if object.size > object.bytes.len() as u64 {
-        return unreadable(run_id, "the object is larger than the route reads");
-    }
-    let mut stored: StartDirectRunRequest = match serde_json::from_slice(&object.bytes) {
+    let mut stored = match stored_request(run_id, deps, unreadable).await {
         Ok(r) => r,
-        Err(e) => {
-            return unreadable(
-                run_id,
-                &format!(
-                    "{:?} at line {} column {}",
-                    e.classify(),
-                    e.line(),
-                    e.column()
-                ),
-            );
-        }
+        Err(reply) => return reply,
     };
     // Issue 1146: the files of `uploads` sit under the stopped run's own input, and the new run would wait for them under its own id for
     // ever. Refused before the claim, so the key stays free; a follow-up with the same --attach continues the delivered code.

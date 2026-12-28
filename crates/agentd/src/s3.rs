@@ -5,6 +5,7 @@
 use crate::http::{
     FilePut, HttpError, HttpResponse, Limits, SignedHttp, SignedRequest, UploadTime,
 };
+use harness_core::throttle::{asked_to_slow_down, later_status};
 use harness_protocol::api::internal::ProcessCredentials;
 use harness_protocol::output_pins::OutputPin;
 use sha2::{Digest, Sha256};
@@ -129,34 +130,26 @@ fn xml_field<'a>(body: &'a str, tag: &str) -> Option<&'a str> {
     Some(&body[start..start + len])
 }
 
-/// A query value as SigV4 canonical form wants it: every byte but the unreserved ones percent-encoded (`/` too).
-fn query_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 /// A failed request as `s3 <op> <uri> returned <status>[ <Code>: <Message>]`. Only S3's `Code`
 /// and `Message` (at most 300 characters) are kept; signature details in the error document
 /// (`StringToSign`, `CanonicalRequest`, `AWSAccessKeyId`) never reach the report.
 pub fn s3_error(op: &str, uri: &str, status: u16, body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
     let base = format!("s3 {op} {uri} returned {status}");
+    // The answer of a HEAD has no body to say `SlowDown` in: its 503 is one.
+    let slow = match asks_to_slow_down(status, body) || (op == "HEAD" && status == 503) {
+        true => format!("; {}", asked_to_slow_down("S3")),
+        false => String::new(),
+    };
     match xml_field(&text, "Code") {
         Some(code) => {
             // Hidden before the cut (issue 1514): a part of a value matches no form.
             let message =
                 harness_core::refusal::redact(xml_field(&text, "Message").unwrap_or_default());
             let message: String = message.chars().take(300).collect();
-            format!("{base} {code}: {message}")
+            format!("{base} {code}: {message}{slow}")
         }
-        None => base,
+        None => base + &slow,
     }
 }
 
@@ -169,14 +162,17 @@ pub fn s3_error(op: &str, uri: &str, status: u16, body: &[u8]) -> String {
 /// a 429 the status says it already. Every other answer (the object is not there, the access is refused, a request the service
 /// will not take) stays what it is however often it is asked.
 pub fn temporary_answer(status: u16, body: &[u8]) -> bool {
-    if status >= 500 || status == 429 {
-        return true;
-    }
     let text = String::from_utf8_lossy(body);
-    matches!(
-        xml_field(&text, "Code"),
-        Some("SlowDown" | "RequestTimeout")
-    )
+    later_status(status)
+        || asks_to_slow_down(status, body)
+        || xml_field(&text, "Code") == Some("RequestTimeout")
+}
+
+/// Issue 1525: whether an answer says that the service throttles: HTTP 429, or the storage service's `SlowDown` whatever failure status carries
+/// it. The body of an answer that is no failure is the object, which may quote the word.
+pub fn asks_to_slow_down(status: u16, body: &[u8]) -> bool {
+    let says = || xml_field(&String::from_utf8_lossy(body), "Code") == Some("SlowDown");
+    status == 429 || (status >= 300 && says())
 }
 
 /// A read that gave the object ([`S3Objects::get_to_file_retrying`]).
@@ -435,18 +431,24 @@ impl S3Objects {
             Some(e) => format!("{}/{bucket}", e.trim_end_matches('/')),
             None => format!("https://{bucket}.s3.{}.amazonaws.com/", self.region),
         };
-        let url = format!("{base}?list-type=2&max-keys=1&prefix={}", query_encode(key));
+        let url = format!(
+            "{base}?list-type=2&max-keys=1&prefix={}",
+            crate::secrets::percent_encode(key.as_bytes())
+        );
         let resp = self
             .http
-            .send(SignedRequest {
-                method: "GET",
-                url: &url,
-                service: "s3",
-                region: &self.region,
-                creds,
-                content_type: None,
-                body: vec![],
-            })
+            .send_repeated(
+                SignedRequest {
+                    method: "GET",
+                    url: &url,
+                    service: "s3",
+                    region: &self.region,
+                    creds,
+                    content_type: None,
+                    body: vec![],
+                },
+                &[],
+            )
             .await
             .map_err(|e| GetFailed {
                 temporary: matches!(e, HttpError::Transport(_)),
@@ -494,7 +496,7 @@ impl S3Objects {
         let range = format!("bytes=0-{}", max_bytes.max(1) - 1);
         let resp = self
             .http
-            .send_with_headers(
+            .send_repeated(
                 SignedRequest {
                     method: "GET",
                     url: &url,
@@ -609,24 +611,8 @@ impl S3Objects {
             .map(|_| ())
     }
 
-    /// [`put_file_retrying`](Self::put_file_retrying) for a caller that has hashed the file already: `digest` is the hash and
-    /// the size of `src`. The look of the copy task hashes its bundle as the last part of its own work, where the spacing of the looks
-    /// counts that time, and hands the hash over, so the bundle is hashed once: nothing here reads the file but the stream of each try.
-    pub async fn put_file_retrying_with(
-        &self,
-        uri: &str,
-        creds: &ProcessCredentials,
-        src: &Path,
-        digest: &FileDigest,
-        retries: u32,
-        pause: Duration,
-    ) -> Result<(), String> {
-        self.put_file_retrying_with_version(uri, creds, src, digest, retries, pause)
-            .await
-            .map(|_| ())
-    }
-
-    /// [`put_file_retrying_with`](Self::put_file_retrying_with) that returns the `x-amz-version-id` of the answer of the try
+    /// [`put_file_retrying`](Self::put_file_retrying) for a caller that has hashed the file already, so the bundle of a copy is
+    /// hashed once: `digest` is the hash and the size of `src`. It returns the `x-amz-version-id` of the answer of the try
     /// that stored the object, never of an earlier try; `None` when that answer carried none (a bucket that keeps no versions). The
     /// copy task keeps the version of each copy it stored, so that a notice can name one copy after a newer copy replaced it at the
     /// same key (`crate::direct::storage_watch::CopyRef`). The header is in the answer that is read anyway, and nothing here hashes the
@@ -640,19 +626,10 @@ impl S3Objects {
         retries: u32,
         pause: Duration,
     ) -> Result<Option<String>, String> {
-        let mut wait = pause;
-        let mut last = String::new();
-        for attempt in 0..=retries {
-            if attempt > 0 {
-                tokio::time::sleep(wait).await;
-                wait *= 2;
-            }
-            match self.put_digested(uri, creds, src, digest).await {
-                Ok(pin) => return Ok(pin.version_id),
-                Err(e) => last = e,
-            }
-        }
-        Err(last)
+        let hashed = Some(digest.clone());
+        self.put_retrying(uri, creds, src, hashed, retries, pause)
+            .await
+            .map(|pin| pin.version_id)
     }
 
     /// [`put_file_retrying`](Self::put_file_retrying) that returns the record of the write that stored the object: its digest and
@@ -666,9 +643,22 @@ impl S3Objects {
         retries: u32,
         pause: Duration,
     ) -> Result<OutputPin, String> {
+        self.put_retrying(uri, creds, src, None, retries, pause)
+            .await
+    }
+
+    /// The tries of both: `digest` is the hash the caller has, else the file is hashed once.
+    async fn put_retrying(
+        &self,
+        uri: &str,
+        creds: &ProcessCredentials,
+        src: &Path,
+        mut digest: Option<FileDigest>,
+        retries: u32,
+        pause: Duration,
+    ) -> Result<OutputPin, String> {
         let mut wait = pause;
         let mut last = String::new();
-        let mut digest: Option<FileDigest> = None;
         for attempt in 0..=retries {
             if attempt > 0 {
                 tokio::time::sleep(wait).await;
@@ -703,7 +693,7 @@ impl S3Objects {
         let url = object_url(uri, &self.region, self.endpoint.as_deref())?;
         let resp = self
             .http
-            .send_with_headers(
+            .send_repeated(
                 SignedRequest {
                     method: "HEAD",
                     url: &url,

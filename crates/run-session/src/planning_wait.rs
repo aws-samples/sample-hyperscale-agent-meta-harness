@@ -185,7 +185,7 @@ pub fn slot_ms(i: u32, span_ms: u64) -> u64 {
 /// The share of its slot's gap at which try `i` of run `run_id` wakes, in thousandths, from 750 to 1000: drawn from the SHA-256 of the run
 /// id and the try, so the runs of one burst wake apart and a decision can be worked out again.
 pub fn jitter_per_mille(run_id: &str, i: u32) -> u64 {
-    let digest = dispatcher::items::sha256_hex(&format!("{run_id}:{i}"));
+    let digest = dispatcher::items::sha256_hex(format!("{run_id}:{i}").as_bytes());
     750 + u64::from_str_radix(digest.get(..12).unwrap_or("0"), 16).unwrap_or(0) % 251
 }
 
@@ -257,14 +257,21 @@ pub enum Decision {
     Block(String),
 }
 
+/// The sentence of the service that throttled `call` (issue 1525).
+fn slow(call: &str) -> String {
+    let lambda = call.starts_with("Lambda");
+    aws_error_text::asked_to_slow_down(if lambda { "Lambda" } else { "CodeCommit" })
+}
+
 /// The reason a wait ends with at the deadline: `<call> throttled for <time> until the run's time limit`.
 pub fn deadline_reason(call: &str, since: &str, now_ms: u64) -> String {
     let now_s = i64::try_from(now_ms / 1000).unwrap_or(i64::MAX);
     let since_s = parse_utc_unix(since).unwrap_or(now_s);
     let throttled_for = u64::try_from(now_s.saturating_sub(since_s)).unwrap_or(0);
     format!(
-        "{call} throttled for {} until the run's time limit",
-        length_words(throttled_for)
+        "{call} throttled for {} until the run's time limit; {}",
+        length_words(throttled_for),
+        slow(call)
     )
 }
 
@@ -428,23 +435,11 @@ pub fn machine_end_reason(state: &Value, now_ms: u64) -> Option<String> {
     let throttled_for =
         u64::try_from(now_s.saturating_sub(parse_utc_unix(&since).unwrap_or(now_s))).unwrap_or(0);
     Some(format!(
-        "{call} throttled for {}; the run's Step Functions history ({} events) has no room for another try",
+        "{call} throttled for {}; the run's Step Functions history ({} events) has no room for another try; {}",
         length_words(throttled_for),
-        thousands(u64::try_from(crate::hold::HISTORY_EVENTS_MAX).unwrap_or(0))
+        ham_core::tables::group_digits(u64::try_from(crate::hold::HISTORY_EVENTS_MAX).unwrap_or(0)),
+        slow(call)
     ))
-}
-
-/// `n` with a comma between each group of three digits: 25,000.
-fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// Whether the caught error is Lambda's throttle of an invoke rather than repo-gateway's `Throttled`.

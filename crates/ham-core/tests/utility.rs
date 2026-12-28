@@ -275,7 +275,10 @@ fn parse_refuses_other_protocols_versions_and_blank_ids() {
 fn resolve_unset_blank_and_spaces_give_the_default() {
     let c = UtilityModels::parse(CATALOG).unwrap();
     for setting in [None, Some(""), Some("   "), Some("\t\n")] {
-        match c.resolve(setting).unwrap() {
+        match c
+            .resolve_for_named(UtilityPurpose::RunName, setting, "HAMH_UTILITY_MODEL")
+            .unwrap()
+        {
             UtilityChoice::Model(m) => assert_eq!(m.alias, "haiku", "{setting:?}"),
             UtilityChoice::Disabled => panic!("{setting:?} should give the default"),
         }
@@ -286,7 +289,10 @@ fn resolve_unset_blank_and_spaces_give_the_default() {
 fn resolve_finds_an_id_or_an_alias_in_any_case() {
     let c = UtilityModels::parse(CATALOG).unwrap();
     for setting in ["HAIKU", "haiku", " Haiku ", "us.anthropic.claude-haiku-5-5"] {
-        match c.resolve(Some(setting)).unwrap() {
+        match c
+            .resolve_for_named(UtilityPurpose::RunName, Some(setting), "HAMH_UTILITY_MODEL")
+            .unwrap()
+        {
             UtilityChoice::Model(m) => {
                 assert_eq!(m.id, "us.anthropic.claude-haiku-5-5", "{setting:?}")
             }
@@ -300,7 +306,8 @@ fn resolve_off_is_disabled_in_any_case() {
     let c = UtilityModels::parse(CATALOG).unwrap();
     for setting in ["off", "OFF", "Off", " off "] {
         assert_eq!(
-            c.resolve(Some(setting)).unwrap(),
+            c.resolve_for_named(UtilityPurpose::RunName, Some(setting), "HAMH_UTILITY_MODEL")
+                .unwrap(),
             UtilityChoice::Disabled,
             "{setting:?}"
         );
@@ -317,7 +324,9 @@ fn resolve_unknown_names_its_source_and_never_falls_through() {
         "haiku 5.5",
         "of",
     ] {
-        let e = c.resolve(Some(setting)).unwrap_err();
+        let e = c
+            .resolve_for_named(UtilityPurpose::RunName, Some(setting), "HAMH_UTILITY_MODEL")
+            .unwrap_err();
         assert!(
             matches!(e, UtilityError::Unknown { .. }),
             "{setting}: {e:?}"
@@ -343,12 +352,16 @@ fn resolve_a_row_without_a_record_is_not_smoked() {
     let text = catalog_with(with_second_row);
     let c = UtilityModels::parse(&text).unwrap();
     for setting in ["fixture", "us.anthropic.claude-fixture-1"] {
-        let e = c.resolve(Some(setting)).unwrap_err();
+        let e = c
+            .resolve_for_named(UtilityPurpose::RunName, Some(setting), "HAMH_UTILITY_MODEL")
+            .unwrap_err();
         assert!(matches!(e, UtilityError::NotSmoked { .. }), "{e:?}");
         assert!(e.to_string().contains("smoke record"), "{e}");
     }
     // The default is still the smoked row.
-    assert!(matches!(c.resolve(None).unwrap(), UtilityChoice::Model(m) if m.alias == "haiku"));
+    assert!(
+        matches!(c.resolve_for_named(UtilityPurpose::RunName, None, "HAMH_UTILITY_MODEL").unwrap(), UtilityChoice::Model(m) if m.alias == "haiku")
+    );
 }
 
 #[test]

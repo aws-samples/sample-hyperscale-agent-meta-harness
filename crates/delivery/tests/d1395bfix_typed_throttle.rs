@@ -58,7 +58,7 @@ async fn d1395bfix_the_adapter_writes_a_throttle_from_the_sdks_typed_code() {
     let text = unavailable_text(e.clone());
     assert_eq!(
         text,
-        "CodeCommit GetRepository: ThrottlingException: Rate exceeded"
+        "CodeCommit GetRepository: ThrottlingException: Rate exceeded; CodeCommit asked to slow down (too many requests at once); wait a minute, then try again"
     );
     assert!(is_throttle(&e) && is_throttle_text(&text));
     let r = replay(400, "TooManyRequestsException", "Too many requests");
@@ -68,7 +68,7 @@ async fn d1395bfix_the_adapter_writes_a_throttle_from_the_sdks_typed_code() {
         .unwrap_err();
     assert_eq!(
         unavailable_text(e),
-        "CodeCommit CreateRepository: TooManyRequestsException: Too many requests"
+        "CodeCommit CreateRepository: TooManyRequestsException: Too many requests; CodeCommit asked to slow down (too many requests at once); wait a minute, then try again"
     );
 }
 

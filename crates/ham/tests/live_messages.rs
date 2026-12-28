@@ -16,7 +16,7 @@ use ham::api::{Api, ApiError, Retry};
 use ham::https::HttpsPlane;
 use ham::message_routes::mint_message_id;
 use ham::sigv4::Signer;
-use ham_core::messages::{confirmation, explain_refusal, plain, status_line};
+use ham_core::messages::{confirmation, explain_refusal_for, plain, status_line_for};
 use harness_protocol::api::internal::{EventsBatchResponse, PendingControl, ProcessCredentials};
 use harness_protocol::common::Usage;
 use harness_protocol::envelope::{Envelope, EventType};
@@ -420,7 +420,7 @@ async fn direct_t51_a_message_sent_while_cline_works_is_delivered_at_the_end_of_
     // the user sees it as waiting, in words
     let page = api(&fake).list_messages(&run).await.unwrap();
     assert_eq!(
-        status_line(&page.messages[0], page.epoch_no),
+        status_line_for(None, &page.messages[0], page.epoch_no),
         "waiting for Cline to finish its turn"
     );
     // the turn ends: agentd claims the message, sends it, and says so
@@ -444,7 +444,7 @@ async fn direct_t51_a_message_sent_while_cline_works_is_delivered_at_the_end_of_
     let page = api(&fake).list_messages(&run).await.unwrap();
     assert_eq!(page.messages[0].state, MessageState::Delivered);
     assert_eq!(
-        status_line(&page.messages[0], page.epoch_no),
+        status_line_for(None, &page.messages[0], page.epoch_no),
         "delivered in turn 2"
     );
     assert!(
@@ -579,7 +579,7 @@ async fn direct_t62_a_message_after_the_seal_is_rejected_with_the_reason_and_sto
         .unwrap_err();
     let (status, code) = http_code(&e);
     assert_eq!((status, code.as_str()), (409, "run-sealed"));
-    let words = explain_refusal(status, &code, "");
+    let words = explain_refusal_for(None, status, &code, "");
     assert!(words.definitive && words.restore_text, "{words:?}");
     assert!(words.text.contains("ending"), "{}", words.text);
     let page = api(&fake).list_messages(&run).await.unwrap();
@@ -679,7 +679,7 @@ async fn direct_t62_a_held_message_after_a_session_change_is_confirmed_once_and_
     );
     assert_eq!(page.messages[0].state, MessageState::Held);
     assert_eq!(
-        status_line(&page.messages[0], page.epoch_no),
+        status_line_for(None, &page.messages[0], page.epoch_no),
         "held: written to session 1, now session 2; confirm to send it to the new session"
     );
     assert!(
@@ -768,7 +768,7 @@ async fn direct_t62_a_held_message_does_not_stop_the_run_from_completing() {
         (m.state, m.reason),
         (MessageState::Rejected, Some(RejectReason::RunSealed))
     );
-    assert_eq!(status_line(&m, 2), "not sent: the run was ending");
+    assert_eq!(status_line_for(None, &m, 2), "not sent: the run was ending");
     pass(
         "T62",
         "the seal answered at once with the held message rejected run-sealed; completion was not held for a confirmation",
@@ -846,7 +846,7 @@ async fn direct_t62_a_run_on_an_older_image_refuses_a_message_and_keeps_the_text
         .unwrap_err();
     let (status, code) = http_code(&e);
     assert_eq!((status, code.as_str()), (409, "no-message-control"));
-    let words = explain_refusal(status, &code, "");
+    let words = explain_refusal_for(None, status, &code, "");
     assert_eq!(
         words.text,
         "Cline is not waiting for an answer; /cancel stops the run and keeps the work"
@@ -931,7 +931,7 @@ async fn direct_t65_the_server_side_of_now_hands_the_interrupt_out_first_and_a_r
         (MessageState::Pending, MessageMode::Next)
     );
     assert_eq!(
-        status_line(&back, 1),
+        status_line_for(None, &back, 1),
         "waiting for Cline to finish its turn"
     );
     pass(

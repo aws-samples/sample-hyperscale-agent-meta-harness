@@ -5,6 +5,7 @@
 use ham_core::resume::{self, DeliveryRead, Outcome};
 use ham_core::state::ZipLink;
 use harness_protocol::api::v1::RunSummary;
+use harness_protocol::goal::GoalStatus;
 use serde_json::{Value, json};
 
 const A: &str = "01M5A2R7K3C9XJ4D8E6FQ0WT1A";
@@ -330,33 +331,37 @@ fn read(pr: bool, zip_too: bool) -> DeliveryRead {
 fn i1115_a_dry_run_names_what_the_run_delivered_before_the_follow_up_it_would_start() {
     let start = format!("run {A}: would start a follow-up run, a new run billed like any run");
     assert_eq!(
-        resume::dry_run_lines(A, &read(true, true)),
+        resume::dry_run_lines_on(A, &read(true, true), None),
         vec![
             format!("run {A}: delivered pull request {PR}; `ham pull {A}` gets the zip"),
             start.clone(),
         ]
     );
     assert_eq!(
-        resume::dry_run_lines(A, &read(true, false)),
+        resume::dry_run_lines_on(A, &read(true, false), None),
         vec![
             format!("run {A}: delivered pull request {PR}"),
             start.clone()
         ]
     );
     assert_eq!(
-        resume::dry_run_lines(A, &read(false, true)),
+        resume::dry_run_lines_on(A, &read(false, true), None),
         vec![
             format!("run {A}: delivered a zip; `ham pull {A}` gets it"),
             start.clone()
         ]
     );
     // Events that name no delivery: the line of the follow-up alone.
-    assert_eq!(resume::dry_run_lines(A, &read(false, false)), vec![start]);
+    assert_eq!(
+        resume::dry_run_lines_on(A, &read(false, false), None),
+        vec![start]
+    );
 }
 
 #[test]
 fn i1115_a_dry_run_whose_read_failed_says_so_and_does_not_say_nothing_was_delivered() {
-    let lines = resume::dry_run_lines(A, &DeliveryRead::Unread("HTTP 503: try again".into()));
+    let lines =
+        resume::dry_run_lines_on(A, &DeliveryRead::Unread("HTTP 503: try again".into()), None);
     assert_eq!(
         lines,
         vec![
@@ -367,7 +372,7 @@ fn i1115_a_dry_run_whose_read_failed_says_so_and_does_not_say_nothing_was_delive
         ]
     );
     // A line break in the error cannot start a line of its own.
-    let broken = resume::dry_run_lines(A, &DeliveryRead::Unread("one\ntwo".into()));
+    let broken = resume::dry_run_lines_on(A, &DeliveryRead::Unread("one\ntwo".into()), None);
     assert!(!broken[0].contains('\n'), "{broken:?}");
 }
 
@@ -399,7 +404,7 @@ fn i1115_no_line_of_a_dry_run_reads_as_a_started_run() {
         read(false, false),
         DeliveryRead::Unread("x".into()),
     ] {
-        let lines = resume::dry_run_lines(A, &r);
+        let lines = resume::dry_run_lines_on(A, &r, None);
         assert!(resume::started_run_ids(&lines).is_empty(), "{lines:?}");
         let json = vec![resume::dry_run_json(A, &r).to_string()];
         assert!(resume::started_run_ids(&json).is_empty(), "{json:?}");
@@ -457,4 +462,22 @@ fn i876_a_named_run_the_service_would_refuse_is_left_with_its_reason() {
     }
     // No row read: the run is sent, and the service decides.
     assert_eq!(resume::named(A, None).resume, [A]);
+}
+
+#[test]
+fn a_run_that_stopped_at_a_limit_is_refused_with_its_status_word() {
+    for (status, word) in [
+        (GoalStatus::UsageLimited, "usage_limited"),
+        (GoalStatus::BudgetLimited, "budget_limited"),
+    ] {
+        assert_eq!(
+            resume::status_refusal(A, status),
+            Some((
+                "run-not-resumable",
+                format!(
+                    "run {A} is {word}; the limit that stopped it still holds, and a new run would meet it again"
+                )
+            ))
+        );
+    }
 }

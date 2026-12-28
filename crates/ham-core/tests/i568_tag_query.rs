@@ -4,12 +4,41 @@
 
 use ham_core::runfilter::{RunRow, RunsFilter};
 use ham_core::tagexplore::{
-    Held, Mode, Shape, Sort, TagIndex, TagQuery, note_text, query_note, remove_plan,
+    Held, Mode, Shape, Sort, Table, TagIndex, TagQuery, query_note, remove_plan,
 };
+use ham_core::tagexplore::{Synonyms, View};
 use harness_protocol::api::v1::RunSummary;
 use harness_protocol::common::parse_utc_unix;
 use proptest::prelude::*;
 use serde_json::json;
+
+/// The overlay's note of a view with these picks, all of them asked for.
+fn note_text(view: &View, picks: &[String]) -> String {
+    let table = Table {
+        view: view.clone(),
+        hidden: 0,
+        shape: Shape::default(),
+    };
+    query_note(&table, &TagQuery::picks_only(picks.to_vec()))
+}
+
+fn view_with(
+    index: &TagIndex,
+    picks: &[String],
+    find: &str,
+    now: &str,
+    synonyms: &Synonyms,
+) -> View {
+    index
+        .table_with(
+            &TagQuery::picks_only(picks.to_vec()),
+            Shape::default(),
+            find,
+            now,
+            synonyms,
+        )
+        .view
+}
 
 const NOW: &str = "2026-10-20T12:00:00Z";
 const ARN: &str = "arn:aws:sts::111122223333:assumed-role/Admin/tester";
@@ -64,7 +93,7 @@ fn hide() -> Shape {
 /// The rows of a table as (tag, runs).
 fn rows_of(index: &TagIndex, query: &TagQuery, shape: Shape, find: &str) -> Vec<(String, usize)> {
     index
-        .table(query, shape, find, NOW)
+        .table_with(query, shape, find, NOW, &Synonyms::new())
         .view
         .rows
         .iter()
@@ -128,7 +157,10 @@ fn i568_any_with_an_absent_pick() {
         let only = q(&["gone"], &[], mode);
         assert!(index.matching_query(&only).is_empty(), "{mode:?}");
         assert_eq!(
-            index.table(&only, Shape::default(), "", NOW).view.matched,
+            index
+                .table_with(&only, Shape::default(), "", NOW, &Synonyms::new())
+                .view
+                .matched,
             0
         );
     }
@@ -152,7 +184,7 @@ fn i568_overlapping_exclusions_count_before_the_veto() {
     let query = q(&["a", "b"], &["x", "y"], Mode::Any);
     // P is runs 1 to 4; x and y both take run 1 out and x takes run 2: runs 3 and 4 match, each once.
     assert_eq!(index.matching_query(&query), ids(&["3", "4"]));
-    let table = index.table(&query, Shape::default(), "", NOW);
+    let table = index.table_with(&query, Shape::default(), "", NOW, &Synonyms::new());
     assert_eq!(table.view.matched, 2);
     // Picked rows first, then excluded rows, each in today's order; an excluded tag counts the runs of P that hold it (x 2, y 1: both
     // count run 1), the other tags count inside the result (a only on run 4, b on runs 3 and 4).
@@ -183,7 +215,7 @@ fn i568_hiding_counts_before_the_find() {
     let index = index();
     let query = q(&["a", "b"], &["x", "y"], Mode::Any);
     // Hiding takes d (one run) out of the ordinary rows; the picked a and the excluded y are never hidden although each counts one run.
-    let table = index.table(&query, hide(), "", NOW);
+    let table = index.table_with(&query, hide(), "", NOW, &Synonyms::new());
     assert_eq!(
         rows_of(&index, &query, hide(), ""),
         pairs(&[("b", 2), ("a", 1), ("x", 2), ("y", 1), ("c", 2)])
@@ -191,7 +223,7 @@ fn i568_hiding_counts_before_the_find() {
     assert_eq!((table.view.tag_count, table.hidden), (5, 1));
     // The find (`:c`: every kind word holds a c) then cuts only the other rows and changes no count: c is shown, and the picked a and b
     // and the excluded x and y stay.
-    let found = index.table(&query, hide(), ":c", NOW);
+    let found = index.table_with(&query, hide(), ":c", NOW, &Synonyms::new());
     assert_eq!(
         rows_of(&index, &query, hide(), ":c"),
         pairs(&[("b", 2), ("a", 1), ("x", 2), ("y", 1), ("c", 2)])
@@ -207,18 +239,21 @@ fn i568_hiding_counts_before_the_find() {
     );
     let picks = q(&["a"], &[], Mode::All);
     assert!(
-        query_note(&index.table(&picks, hide(), "", NOW), &picks)
-            .ends_with(" \u{b7} 3 tags \u{b7} 2 used once hidden")
+        query_note(
+            &index.table_with(&picks, hide(), "", NOW, &Synonyms::new()),
+            &picks
+        )
+        .ends_with(" \u{b7} 3 tags \u{b7} 2 used once hidden")
     );
     // Hiding that hides nothing still says so; hiding off says nothing.
     let veto = q(&[], &["a", "b"], Mode::All);
-    let none_hidden = index.table(&veto, hide(), "", NOW);
+    let none_hidden = index.table_with(&veto, hide(), "", NOW, &Synonyms::new());
     assert_eq!(none_hidden.hidden, 0);
     assert_eq!(
         query_note(&none_hidden, &veto),
         "1 of 5 runs match -topic:a -topic:b \u{b7} 2 tags \u{b7} 0 used once hidden"
     );
-    let off = index.table(&veto, Shape::default(), "", NOW);
+    let off = index.table_with(&veto, Shape::default(), "", NOW, &Synonyms::new());
     assert!(!query_note(&off, &veto).contains("hidden"));
 }
 
@@ -236,10 +271,10 @@ fn d568qfix_the_find_never_cuts_picked_or_excluded_rows() {
         rows_of(&index, &query, Shape::default(), "^topic:c"),
         pairs(&[("b", 2), ("a", 1), ("x", 2), ("y", 1), ("c", 2)])
     );
-    let found = index.table(&query, Shape::default(), "zzz", NOW);
+    let found = index.table_with(&query, Shape::default(), "zzz", NOW, &Synonyms::new());
     assert_eq!((found.view.tag_count, found.view.matched), (6, 2));
     // With hiding on the signed rows stay too, and the counts are those before the find.
-    let hidden = index.table(&query, hide(), "zzz", NOW);
+    let hidden = index.table_with(&query, hide(), "zzz", NOW, &Synonyms::new());
     assert_eq!(
         (hidden.view.rows.len(), hidden.view.tag_count, hidden.hidden),
         (4, 5, 1)
@@ -252,8 +287,7 @@ fn d568qfix_the_find_never_cuts_picked_or_excluded_rows() {
     );
     // The picks alone, as today's `view`: the pick stays, the find cuts the rest.
     let picks = ts(&["a"]);
-    let tags: Vec<String> = index
-        .view(&picks, "zzz", NOW)
+    let tags: Vec<String> = view_with(&index, &picks, "zzz", NOW, &Synonyms::new())
         .rows
         .iter()
         .map(|r| r.tag.clone())
@@ -304,7 +338,7 @@ fn i568_sort_moves_only_unsigned_rows() {
     };
     let order = |sort: Sort| -> Vec<String> {
         index
-            .table(&query, shape(sort), "", NOW)
+            .table_with(&query, shape(sort), "", NOW, &Synonyms::new())
             .view
             .rows
             .iter()
@@ -358,7 +392,12 @@ fn i568_sort_moves_only_unsigned_rows() {
     assert_eq!(Sort::Newest.next(), Sort::Name);
     assert_eq!(Sort::Name.next(), Sort::Runs);
     // The overlay note names an order other than runs; hiding comes after it.
-    let note = |s: Shape| query_note(&index.table(&query, s, "", NOW), &query);
+    let note = |s: Shape| {
+        query_note(
+            &index.table_with(&query, s, "", NOW, &Synonyms::new()),
+            &query,
+        )
+    };
     assert!(
         !note(shape(Sort::Runs)).contains(" by "),
         "{}",
@@ -408,7 +447,10 @@ fn i568_query_agrees_in_index_and_filter() {
                     "{picks:?} {exclusions:?} {mode:?}"
                 );
                 assert_eq!(
-                    index.table(&query, Shape::default(), "", NOW).view.matched,
+                    index
+                        .table_with(&query, Shape::default(), "", NOW, &Synonyms::new())
+                        .view
+                        .matched,
                     from_index.len()
                 );
                 checked += 1;
@@ -416,9 +458,15 @@ fn i568_query_agrees_in_index_and_filter() {
         }
     }
     assert_eq!(checked, 512);
-    // `matching(picks)` keeps its meaning: All, no exclusion.
-    assert_eq!(index.matching(&ts(&["a", "b"])), ids(&["1", "4"]));
-    assert_eq!(index.matching(&[]), ids(&["1", "2", "3", "4", "5"]));
+    // A query of picks alone: All, no exclusion.
+    assert_eq!(
+        index.matching_query(&TagQuery::picks_only(ts(&["a", "b"]).to_vec())),
+        ids(&["1", "4"])
+    );
+    assert_eq!(
+        index.matching_query(&TagQuery::picks_only(Vec::new())),
+        ids(&["1", "2", "3", "4", "5"])
+    );
 }
 
 #[test]
@@ -427,7 +475,7 @@ fn i568_exclusion_only_narrows_and_esc_resets() {
     let mut f = RunsFilter::new();
     f.set_query(q(&[], &["x"], Mode::All));
     assert!(f.is_narrowed(), "an exclusion narrows the list");
-    assert!(f.tags().is_empty(), "tags() gives the picks only");
+    assert!(f.query().picks().is_empty(), "tags() gives the picks only");
     assert_eq!(f.query().exclusions(), ts(&["x"]));
     assert_eq!(filter_ids(&f, &rows), ids(&["3", "4", "5"]));
     // The mode alone narrows nothing.
@@ -439,7 +487,7 @@ fn i568_exclusion_only_narrows_and_esc_resets() {
     f.set_text("1");
     f.toggle_scope(Some(&rows[0]));
     assert!(f.is_narrowed());
-    f.clear();
+    f = RunsFilter::default();
     assert!(!f.is_narrowed());
     assert_eq!(f.query(), &TagQuery::default());
     assert_eq!(f.query().mode(), Mode::All);
@@ -494,29 +542,41 @@ fn i568_summary_groups_any_with_words_scope_and_exclusions() {
     let index = index();
     let query = q(&["a", "b"], &["x", "y"], Mode::Any);
     assert_eq!(
-        query_note(&index.table(&query, Shape::default(), "", NOW), &query),
+        query_note(
+            &index.table_with(&query, Shape::default(), "", NOW, &Synonyms::new()),
+            &query
+        ),
         "2 of 5 runs match (any of +topic:a +topic:b) -topic:x -topic:y \u{b7} 6 tags"
     );
     let four = TagIndex::build(&five()[..4]);
     let veto = q(&[], &["a", "b"], Mode::All);
     assert_eq!(
-        query_note(&four.table(&veto, Shape::default(), "", NOW), &veto),
+        query_note(
+            &four.table_with(&veto, Shape::default(), "", NOW, &Synonyms::new()),
+            &veto
+        ),
         "no run matches -topic:a -topic:b (4 runs)"
     );
     // In Any the overlay shows the mode next to the note where the query words do not: before the first pick and with one pick.
     let bare = q(&[], &[], Mode::Any);
     assert_eq!(
-        query_note(&index.table(&bare, Shape::default(), "", NOW), &bare),
+        query_note(
+            &index.table_with(&bare, Shape::default(), "", NOW, &Synonyms::new()),
+            &bare
+        ),
         "5 runs \u{b7} 6 tags \u{b7} 1 has no tags \u{b7} any"
     );
     let one = q(&["a"], &[], Mode::Any);
     assert_eq!(
-        query_note(&index.table(&one, Shape::default(), "", NOW), &one),
+        query_note(
+            &index.table_with(&one, Shape::default(), "", NOW, &Synonyms::new()),
+            &one
+        ),
         "3 of 5 runs match +topic:a \u{b7} 5 tags \u{b7} any"
     );
-    // With no pick and no exclusion, in All, the note reads as today, and `note_text` keeps its text.
+    // With no pick and no exclusion, in All, the note reads as today, and `query_note` keeps its text.
     let none = TagQuery::default();
-    let table = index.table(&none, Shape::default(), "", NOW);
+    let table = index.table_with(&none, Shape::default(), "", NOW, &Synonyms::new());
     assert_eq!(
         query_note(&table, &none),
         "5 runs \u{b7} 6 tags \u{b7} 1 has no tags"
@@ -525,23 +585,23 @@ fn i568_summary_groups_any_with_words_scope_and_exclusions() {
 }
 
 #[test]
-fn i568_set_tags_replaces_the_whole_query() {
+fn i568_a_query_of_picks_replaces_the_whole_query() {
     let rows = run_rows();
     let mut f = RunsFilter::new();
     f.set_query(q(&["a", "b"], &["x"], Mode::Any));
-    f.set_tags(ts(&["c"]));
+    f.set_query(TagQuery::picks_only(ts(&["c"])));
     assert_eq!(f.query(), &q(&["c"], &[], Mode::All));
-    assert_eq!(f.tags(), ts(&["c"]));
+    assert_eq!(f.query().picks(), ts(&["c"]));
     assert_eq!(filter_ids(&f, &rows), ids(&["3", "4"]));
-    // set_tags of an empty list: no pick, no exclusion, All.
+    // A query of an empty list: no pick, no exclusion, All.
     f.set_query(q(&["a"], &["x"], Mode::Any));
-    f.set_tags(Vec::new());
+    f.set_query(TagQuery::picks_only(Vec::new()));
     assert_eq!(f.query(), &TagQuery::default());
     assert!(!f.is_narrowed());
     assert_eq!(filter_ids(&f, &rows).len(), 5);
     // A pick named twice counts once (today).
-    f.set_tags(ts(&["a", "a"]));
-    assert_eq!(f.tags(), ts(&["a"]));
+    f.set_query(TagQuery::picks_only(ts(&["a", "a"])));
+    assert_eq!(f.query().picks(), ts(&["a"]));
 }
 
 #[test]
@@ -555,9 +615,9 @@ fn i568_both_lists_means_excluded() {
     let mut f = RunsFilter::new();
     f.set_query(query.clone());
     assert_eq!(filter_ids(&f, &run_rows()), ids(&["3"]));
-    assert_eq!(f.tags(), ts(&["b", "c"]));
+    assert_eq!(f.query().picks(), ts(&["b", "c"]));
     // The table shows the tag once, with the exclusions, after the picks.
-    let table = index.table(&query, Shape::default(), "", NOW);
+    let table = index.table_with(&query, Shape::default(), "", NOW, &Synonyms::new());
     let at = |tag: &str| table.view.rows.iter().filter(|r| r.tag == t(tag)).count();
     assert_eq!(at("a"), 1);
     let pos = |tag: &str| {
@@ -692,7 +752,7 @@ fn recount(rows: &[Held], q: &TagQuery, shape: Shape, find: &str) -> Recount {
         let last = match newest {
             None => String::new(),
             Some(None) => "-".to_string(),
-            Some(Some(at)) => ham_core::tagexplore::age_text(NOW, &rfc(at)),
+            Some(Some(at)) => ham_core::tagexplore::age(parse_utc_unix(NOW), Some(at)),
         };
         out.push((group, counted.len(), newest.flatten(), t.clone(), last));
     }
@@ -711,15 +771,6 @@ fn recount(rows: &[Held], q: &TagQuery, shape: Shape, find: &str) -> Recount {
         hidden,
         ids: m.iter().map(|r| r.run_id.clone()).collect(),
     }
-}
-
-/// The RFC 3339 text of one of [`TIMES`] read back (the recount gives the age text the same input the index reads).
-fn rfc(at: i64) -> String {
-    TIMES
-        .iter()
-        .find(|t| parse_utc_unix(t) == Some(at))
-        .unwrap()
-        .to_string()
 }
 
 fn arb_held() -> impl Strategy<Value = Vec<Held>> {
@@ -766,7 +817,7 @@ proptest! {
         let query = TagQuery::new(picks, exclusions, if any { Mode::Any } else { Mode::All });
         let shape = Shape { sort: [Sort::Runs, Sort::Newest, Sort::Name][usize::from(sort)], hide_once };
         let index = TagIndex::build(&rows);
-        let got = index.table(&query, shape, find, NOW);
+        let got = index.table_with(&query, shape, find, NOW, &Synonyms::new());
         let want = recount(&rows, &query, shape, find);
         let got_rows: Vec<(String, usize, String)> =
             got.view.rows.iter().map(|r| (r.tag.clone(), r.runs, r.last.clone())).collect();

@@ -666,17 +666,7 @@ fn leading_run_id(id: &str, after: &str) -> String {
 /// A command with a text payload, prepared the way a typed `/say`, `/new-session` or `/try-model` line is: the run, the structured
 /// words (`lead`: the model of `try-model`) and the payload exactly as typed (a payload that starts with `-` goes in as `--text`).
 /// The hotkeys `p`, `s` and `m` give it the text of the Reply screen.
-pub fn prepare_text(
-    name: &str,
-    run: &str,
-    lead: &[String],
-    payload: &str,
-    tainted: bool,
-) -> RouteOutcome {
-    prepare_text_in(name, run, lead, payload, tainted, &FileInputs::default())
-}
-
-fn prepare_text_in(
+pub fn prepare_text_in(
     name: &str,
     run: &str,
     lead: &[String],

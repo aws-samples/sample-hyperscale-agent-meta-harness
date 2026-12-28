@@ -5,20 +5,13 @@
 
 use crate::engine::user_settings::UserSettings;
 use harness_protocol::api::v1::{RuleFile, StartDirectRunRequest};
+pub use harness_protocol::direct::sha256_hex;
 use harness_protocol::direct::{DirectRuleRef, RunLimits, check_engine_config, check_limits};
 use harness_protocol::runtime::{RuleDelivery, RuleEntry, RuleLayer, RulesManifest};
-use sha2::{Digest, Sha256};
 
 /// The most rule files in a run and the longest rule file name in bytes (`.md` included): the protocol's one definition, the one `ham` and
 /// control-api use. A rule file has no size of its own.
 pub use harness_protocol::direct::{MAX_RULE_FILES, MAX_RULE_NAME_BYTES};
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 
 /// Checks the bytes against `want_sha256` and parses them. The error is the `detail` of the failed run.
 pub fn parse_request(bytes: &[u8], want_sha256: &str) -> Result<StartDirectRunRequest, String> {

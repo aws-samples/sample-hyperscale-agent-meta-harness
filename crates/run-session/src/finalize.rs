@@ -18,6 +18,8 @@ use crate::plan_delivery::{
 use crate::ports::{Blobs, PackageTokens, Res, Sessions, Store, Tokens};
 use crate::slices::EndReason;
 use dispatcher::endpoints::session_qualifier;
+use ham_core::delivery_words::{merge_sentence, reason_sentence};
+use ham_core::run_index::status_word;
 use harness_protocol::common::Engine;
 use harness_protocol::direct::{
     DIRECT_AGENT_ID, DirectGoalStop, DirectObservation, DirectOutcome, GOAL_NO_PROGRESS_RULES,
@@ -222,13 +224,6 @@ fn provider_stop_sentence(engine_name: &str, detail: Option<&str>) -> String {
     } else {
         sentence
     }
-}
-
-fn status_word(s: GoalStatus) -> String {
-    serde_json::to_value(s)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
 }
 
 /// Stops the machine of the Agent item's current session and nothing else: `StopRuntimeSession` (a session that is already gone is fine; any
@@ -624,32 +619,6 @@ fn rewritten_notice(validated: &Value) -> Option<String> {
     ))
 }
 
-/// Issue 1340: why the run's commits were not kept, for the reason word of a flattened export's record (`historyNotKept`), in the words
-/// of the zip's EVIDENCE.md (`delivery::rewrite::reason_sentence`, which `tests/i1340_rewritten_notice.rs` holds equal).
-pub fn not_kept_sentence(word: &str) -> String {
-    let why = match word {
-        "setting" => "the stage's setting HAMH_SECRET_REPAIR_HISTORY is flatten",
-        "no-record" => {
-            "it had no record of where the scan found the flagged strings in this run's commits"
-        }
-        "merges" => "the run's commits hold a merge commit",
-        "spans" => "it could not find the exact bytes of every flagged string",
-        "time" => "too little time was left to rewrite the commits and scan them again",
-        "message" => {
-            "a commit message or author line holds a flagged string or a trailer line that the harness writes"
-        }
-        "tree-differs" => {
-            "replacing the flagged strings would change the final tree the run tested, or a flagged string is in a path"
-        }
-        "scan" => "the rewritten commits did not pass the delivery checks again",
-        "error" => "an error stopped the rewrite of the commits",
-        "bundle-size" => "the rewritten commits made a bundle over the size limit",
-        "interrupted" => "an earlier attempt to rewrite the commits did not finish",
-        _ => return "The harness did not keep the run's commits.".to_string(),
-    };
-    format!("The harness did not keep the run's commits because {why}.")
-}
-
 /// Issue 470: the sentence of a delivery whose history the bundle validator flattened (`export` of its answer): the export is one commit,
 /// whose only parent the sentence names for a pull request (none for a zip), with the export commit and the SHA-256 of its bundle. `None`
 /// for every other delivery. It never names a finding. Issue 1340: it ends with why the run's commits were not kept, when the record
@@ -673,7 +642,7 @@ fn flattened_notice(validated: &Value) -> Option<String> {
         _ => String::new(),
     };
     let why = match export.get("historyNotKept").and_then(Value::as_str) {
-        Some(word) => format!(" {}", not_kept_sentence(word)),
+        Some(word) => format!(" {}", reason_sentence(word)),
         None => String::new(),
     };
     Some(format!(
@@ -747,20 +716,6 @@ pub fn left_out_notice(packaged: &Value, pr_out: &Value) -> Option<String> {
         "The harness left out {places} of text that its secret scan flagged{in}, so the flagged text did not leave with the delivery; the run's events and its record in the stage's bucket still hold it. If one held a real credential, rotate it.",
         r#in = r#in
     ))
-}
-
-/// Issue 1223 (finding 15): the sentence on the merge commits of the range a flattened export was judged over (the export record's
-/// `merges`, which for a follow-up can count earlier runs' merges), as the bundle validator writes it into the export's message (`delivery::export::merge_sentence`, which `tests/i1223_merge_words.rs` holds to these words).
-pub fn merge_sentence(merges: u64) -> String {
-    let (commits, their) = if merges == 1 {
-        ("1 merge commit".to_string(), "its")
-    } else {
-        (format!("{merges} merge commits"), "their")
-    };
-    format!(
-        "The commits the export was judged over held {commits}; for a follow-up those of earlier runs judged with it count too. The \
-         export keeps none of {their} ancestry, so the merged changes arrive as changes of this one commit."
-    )
 }
 
 /// Adds `part` to the `lead` of a detail so that the text reads as sentences. After a part that ends a sentence (a period, an

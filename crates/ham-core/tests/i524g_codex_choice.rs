@@ -67,7 +67,7 @@ fn i524g_ham_engine_codex_says_not_available_yet_and_so_does_its_panel_row() {
         "Codex (codex) is not available yet; the engines you can choose are cline, opencode."
     );
     assert!(!say.contains(NOT_AVAILABLE), "{say}");
-    let rows = engines::panel_rows(&Capabilities::unknown(), engines::default_engine());
+    let rows = engines::panel_rows_with(&Capabilities::unknown(), engines::default_engine(), &[]);
     let codex = rows.iter().find(|r| r.starts_with("codex")).unwrap();
     assert!(codex.ends_with("not available yet"), "{codex}");
     assert!(!codex.contains(NOT_AVAILABLE), "{codex}");

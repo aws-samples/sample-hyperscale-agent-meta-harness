@@ -10,7 +10,7 @@ use ham_core::command::{
 use ham_core::registry::{
     self, Availability, EffectClass, Effects, RunArg, TextArg, class_of, effects_of, find,
 };
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 
 const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const MODEL: &str = "global.anthropic.claude-sonnet-5-5";
@@ -331,7 +331,13 @@ fn continue_needs_a_run_and_takes_no_new_repository_or_base() {
 #[test]
 fn the_request_of_a_follow_up_names_the_source_and_leaves_the_head_to_control_api() {
     let d = continue_args(&["continue", RUN, "go"]);
-    let req = direct_run_request(&d, DirectInputs::default(), &Default::default()).unwrap();
+    let req = direct_run_request_in(
+        ham_core::models::builtin(),
+        &d,
+        DirectInputs::default(),
+        &Default::default(),
+    )
+    .unwrap();
     let c = req.continue_from.expect("continueFrom");
     assert_eq!((c.run_id.as_str(), c.head_sha), (RUN, None));
     assert_eq!(req.target, harness_protocol::api::v1::RunTarget::S3Only);
@@ -339,10 +345,15 @@ fn the_request_of_a_follow_up_names_the_source_and_leaves_the_head_to_control_ap
     // A new run names no source.
     let d = start(&[]);
     assert!(
-        direct_run_request(&d, DirectInputs::default(), &Default::default())
-            .unwrap()
-            .continue_from
-            .is_none()
+        direct_run_request_in(
+            ham_core::models::builtin(),
+            &d,
+            DirectInputs::default(),
+            &Default::default()
+        )
+        .unwrap()
+        .continue_from
+        .is_none()
     );
 }
 
@@ -359,7 +370,13 @@ fn the_request_carries_the_skills_the_client_read() {
         skills: vec![skill.clone()],
         ..DirectInputs::default()
     };
-    let req = direct_run_request(&start(&[]), inputs, &Default::default()).unwrap();
+    let req = direct_run_request_in(
+        ham_core::models::builtin(),
+        &start(&[]),
+        inputs,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(req.skills, vec![skill]);
 }
 

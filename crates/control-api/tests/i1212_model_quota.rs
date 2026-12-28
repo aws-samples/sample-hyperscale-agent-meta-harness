@@ -149,8 +149,8 @@ async fn i1212_a_quota_above_zero_or_one_that_was_not_read_starts_the_run_and_lo
             "AccessDeniedException",
         ),
         (
-            QuotaRead::Unread("the read was throttled (TooManyRequestsException)".into()),
-            "TooManyRequestsException",
+            QuotaRead::Unread("Service Quotas asked to slow down (too many requests at once); wait a minute, then try again".into()),
+            "Service Quotas asked to slow down",
         ),
         (
             QuotaRead::Unread(
@@ -303,7 +303,7 @@ async fn i1212_the_model_list_carries_the_state_of_each_row_and_reads_each_code_
             (SONNET_CODE, QuotaRead::Value(30_000_000.0)),
             (
                 OPUS_CODE,
-                QuotaRead::Unread("the read was throttled (TooManyRequestsException)".into()),
+                QuotaRead::Unread("Service Quotas asked to slow down (too many requests at once); wait a minute, then try again".into()),
             ),
         ],
     );
@@ -334,7 +334,7 @@ async fn i1212_the_model_list_carries_the_state_of_each_row_and_reads_each_code_
             q.reason
                 .as_deref()
                 .unwrap_or_default()
-                .contains("TooManyRequestsException"),
+                .contains("Service Quotas asked to slow down"),
             "{q:?}"
         );
     }

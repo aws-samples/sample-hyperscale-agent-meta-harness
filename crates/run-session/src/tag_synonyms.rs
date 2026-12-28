@@ -23,16 +23,16 @@
 //! and the line never holds a tag, the prompt or the reply.
 
 use crate::ports::{Res, Store};
-use crate::utility::{UtilityCall, UtilityClient};
+use crate::utility::{Attempts, UtilityClient, ask};
 use ham_core::run_index::owner_pk;
 use ham_core::runtag::MAX_EFFECTIVE;
 use ham_core::runtag::dynamo::synonyms_put;
 use ham_core::runtag::grammar::key_of;
 use ham_core::runtag::synonyms::{self, PROMPT_VERSION, judge_reply};
-use ham_core::utility::{UtilityFault, UtilityModel, UtilityPurpose, UtilityReply};
+use ham_core::utility::{UtilityModel, UtilityPurpose};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// The time the synonyms may take: one attempt, the attempts, the pause between them, one fill, and the whole op `tag-synonyms`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +48,16 @@ pub struct SynonymBudget {
 }
 
 impl SynonymBudget {
+    /// The tries of one call to the model; `total` bounds the whole fill, so the call has no limit of its own.
+    fn tries(&self) -> Attempts {
+        Attempts {
+            max: self.attempts,
+            attempt: self.attempt,
+            op: Duration::MAX,
+            pause: (self.backoff_min, self.backoff_max),
+        }
+    }
+
     /// The limits of `UtilityPurpose::TagSynonyms`: 6 s an attempt, 2 attempts, 200 to 400 ms between them, 30 s for one fill, which in
     /// `name-run` comes after the 30 s of the name and tag branches; 240 s for the whole op `tag-synonyms`.
     pub fn production() -> SynonymBudget {
@@ -214,19 +224,6 @@ impl<S> std::fmt::Debug for SynonymDeps<'_, S> {
     }
 }
 
-fn millis(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
-fn jitter(min: Duration, max: Duration) -> Duration {
-    let span = millis(max.saturating_sub(min));
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::from(d.subsec_nanos()))
-        .unwrap_or(0);
-    min + Duration::from_millis(nanos % (span + 1))
-}
-
 /// The tags of `tags` that are distinct by comparison key, in order, the first spelling of each key, at most `MAX_EFFECTIVE`.
 pub fn distinct_tags(tags: &[String]) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
@@ -235,39 +232,6 @@ pub fn distinct_tags(tags: &[String]) -> Vec<String> {
         .take(MAX_EFFECTIVE)
         .cloned()
         .collect()
-}
-
-/// Up to the purpose's attempts at the one route: a transient fault is worth another, a refusal or an empty answer is not.
-async fn ask(
-    deps: &SynonymDeps<'_, impl Store>,
-    body: &Value,
-    rep: &mut SynonymReport,
-) -> Result<UtilityReply, UtilityFault> {
-    let budget = deps.budget;
-    let mut attempt = 1;
-    loop {
-        rep.attempts = attempt;
-        let started = Instant::now();
-        let call = UtilityCall {
-            route: &deps.model.id,
-            region: &deps.model.region,
-            body,
-            timeout: budget.attempt,
-        };
-        let result = match tokio::time::timeout(budget.attempt, deps.client.converse(&call)).await {
-            Ok(r) => r,
-            Err(_) => Err(UtilityFault::Timeout),
-        };
-        rep.call_ms = Some(millis(started.elapsed()));
-        match result {
-            Ok(reply) => return Ok(reply),
-            Err(fault) if fault.retryable() && attempt < budget.attempts => {
-                tokio::time::sleep(jitter(budget.backoff_min, budget.backoff_max)).await;
-                attempt += 1;
-            }
-            Err(fault) => return Err(fault),
-        }
-    }
 }
 
 /// Fills the synonyms of `tags` (a run's effective tags) in the partition of the owner `owner_arn`. Never fails, never waits past the
@@ -330,15 +294,10 @@ async fn fill<S: Store>(
         .count();
     rep.held = distinct.len() - missing.len() - rep.unknown;
     if missing.is_empty() {
-        let reason = if rep.unknown > 0 {
-            why::UNKNOWN_KEYS
+        let (word, reason) = if rep.unknown > 0 {
+            (outcome::NONE, why::UNKNOWN_KEYS)
         } else {
-            why::KEPT
-        };
-        let word = if rep.unknown > 0 {
-            outcome::NONE
-        } else {
-            outcome::KEPT
+            (outcome::KEPT, why::KEPT)
         };
         return rep.end(word, reason);
     }
@@ -351,7 +310,11 @@ async fn fill<S: Store>(
     let body = synonyms::request(&extra, &missing);
     rep.asked = missing.len();
     rep.route = Some(deps.model.id.clone());
-    let reply = match ask(deps, &body, rep).await {
+    let seen = |made, ms: Option<u64>| {
+        rep.attempts = made;
+        rep.call_ms = ms.or(rep.call_ms);
+    };
+    let reply = match ask(deps.client, deps.model, &body, deps.budget.tries(), seen).await {
         Ok(reply) => reply,
         Err(fault) => return rep.end(outcome::NONE, fault.code()),
     };

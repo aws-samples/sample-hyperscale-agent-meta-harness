@@ -34,6 +34,7 @@
 //! failure of it (AccessDenied and a KMS refusal included) is the 503, so a lock read that fails never opens the stage.
 
 use crate::handler::{DeployLock, Execution, Reply, StoreError, V1Response, unavailable};
+pub(crate) use ham_core::command::now_epoch_s;
 use harness_protocol::api::ApiError;
 
 /// The `code` of the refusal.
@@ -114,15 +115,6 @@ pub fn judge(lock: &DeployLock, now_epoch_s: i64) -> Verdict {
     } else {
         Verdict::Closed { age_s }
     }
-}
-
-/// The Unix seconds of the system clock: the clock of a judgement made now (here and in `stage_reads`).
-pub(crate) fn now_epoch_s() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
 }
 
 /// 409 [`STAGE_UPDATING`] with the `Retry-After` header; the line for the log names the age of the lock and nothing of its text.

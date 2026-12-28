@@ -26,7 +26,7 @@ fn inline_of(p: Pasted) -> String {
 fn the_thresholds_are_150_characters_and_three_lines() {
     assert_eq!(PASTE_MAX_CHARS, 150);
     assert_eq!(PASTE_MIN_LINES, 3);
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     // 150 characters stay; 151 become a placeholder.
     assert_eq!(inline_of(s.offer(&"a".repeat(150))).len(), 150);
     assert_eq!(token_of(s.offer(&"a".repeat(151))), "[Pasted 1 line]");
@@ -40,7 +40,7 @@ fn the_thresholds_are_150_characters_and_three_lines() {
 
 #[test]
 fn characters_are_counted_not_bytes() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     assert!(matches!(s.offer(&"é".repeat(150)), Pasted::Inline(_)));
     assert!(matches!(s.offer(&"é".repeat(151)), Pasted::Placeholder(_)));
     assert!(matches!(s.offer(&"日".repeat(150)), Pasted::Inline(_)));
@@ -48,11 +48,11 @@ fn characters_are_counted_not_bytes() {
 
 #[test]
 fn line_breaks_of_every_kind_count_once() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     assert_eq!(token_of(s.offer("a\r\nb\r\nc")), "[Pasted 3 lines]");
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     assert_eq!(token_of(s.offer("a\rb\rc")), "[Pasted 3 lines]");
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     assert_eq!(
         inline_of(s.offer("a\r\nb")),
         "a\nb",
@@ -62,7 +62,7 @@ fn line_breaks_of_every_kind_count_once() {
 
 #[test]
 fn a_second_placeholder_of_the_same_size_is_told_apart() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let a = token_of(s.offer("1\n2\n3"));
     let b = token_of(s.offer("4\n5\n6"));
     let c = token_of(s.offer("7\n8\n9"));
@@ -75,7 +75,7 @@ fn a_second_placeholder_of_the_same_size_is_told_apart() {
 
 #[test]
 fn a_paste_is_cleaned_of_escape_sequences_and_controls() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     assert_eq!(inline_of(s.offer("a\u{1b}[2Jb\u{7}c")), "abc");
     let t = token_of(s.offer("x\u{1b}]0;title\u{7}1\ny\u{8}2\nz3"));
     assert_eq!(s.expand_all(&t), "x1\ny2\nz3");
@@ -83,7 +83,7 @@ fn a_paste_is_cleaned_of_escape_sequences_and_controls() {
 
 #[test]
 fn expand_all_puts_the_text_back_and_leaves_everything_else_alone() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let t = token_of(s.offer("l1\nl2\nl3\nl4"));
     assert_eq!(t, "[Pasted 4 lines]");
     assert_eq!(
@@ -102,7 +102,7 @@ fn expand_all_puts_the_text_back_and_leaves_everything_else_alone() {
 
 #[test]
 fn pasted_text_that_looks_like_a_placeholder_is_not_expanded_again() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let first = token_of(s.offer("a\nb\nc"));
     // The second paste holds the first one's token as text.
     let second = token_of(s.offer(&format!("{first}\nx\ny")));
@@ -117,7 +117,7 @@ fn pasted_text_that_looks_like_a_placeholder_is_not_expanded_again() {
 
 #[test]
 fn expand_at_expands_the_placeholder_under_or_beside_the_caret() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let t = token_of(s.offer("l1\nl2\nl3"));
     let text = format!("ab {t} cd");
     // The caret is counted in characters.
@@ -139,7 +139,7 @@ fn expand_at_expands_the_placeholder_under_or_beside_the_caret() {
 
 #[test]
 fn between_two_placeholders_the_one_before_the_caret_goes_first() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let a = token_of(s.offer("1\n2\n3"));
     let b = token_of(s.offer("4\n5\n6"));
     let text = format!("{a}{b}");
@@ -150,7 +150,7 @@ fn between_two_placeholders_the_one_before_the_caret_goes_first() {
 
 #[test]
 fn expand_at_counts_wide_and_multi_byte_characters_before_the_token() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let t = token_of(s.offer("l1\nl2\nl3"));
     let text = format!("日本語é{t}");
     let got = s.expand_at(&text, 6).unwrap();
@@ -159,7 +159,7 @@ fn expand_at_counts_wide_and_multi_byte_characters_before_the_token() {
 
 #[test]
 fn the_ranges_of_the_live_placeholders_are_known_for_drawing() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let a = token_of(s.offer("1\n2\n3"));
     let b = token_of(s.offer("4\n5\n6"));
     let text = format!("é {a} x {b}");
@@ -172,7 +172,7 @@ fn the_ranges_of_the_live_placeholders_are_known_for_drawing() {
 
 #[test]
 fn clear_forgets_the_pastes_but_never_reuses_a_token() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let t = token_of(s.offer("1\n2\n3"));
     assert_eq!(s.len(), 1);
     s.clear();
@@ -188,7 +188,7 @@ fn clear_forgets_the_pastes_but_never_reuses_a_token() {
 
 #[test]
 fn a_token_that_was_issued_and_is_no_longer_live_is_found_before_a_send() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let t = token_of(s.offer("1\n2\n3"));
     let live = token_of(s.offer("4\n5\n6"));
     assert!(s.dangling(&format!("{t} and {live}")).is_empty());
@@ -206,7 +206,7 @@ fn a_token_that_was_issued_and_is_no_longer_live_is_found_before_a_send() {
 
 #[test]
 fn a_paste_that_holds_the_shape_of_a_placeholder_is_always_kept_aside() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let a = token_of(s.offer("a\nb\nc"));
     // Short, but it carries a token: its text must never sit in the box where a send would read it as a placeholder.
     let b = token_of(s.offer(&format!("see {a} above")));
@@ -222,7 +222,7 @@ fn a_paste_that_holds_the_shape_of_a_placeholder_is_always_kept_aside() {
 
 #[test]
 fn a_backspace_or_delete_at_a_token_takes_the_whole_token() {
-    let mut s = PasteStore::new();
+    let mut s = PasteStore::default();
     let t = token_of(s.offer("1\n2\n3"));
     let n = t.chars().count();
     let text = format!("é{t}x");
@@ -246,7 +246,7 @@ fn a_backspace_or_delete_at_a_token_takes_the_whole_token() {
 proptest! {
     #[test]
     fn a_placeholder_expands_to_exactly_what_was_pasted(text in "(?s)[a-z \\n]{0,400}") {
-        let mut s = PasteStore::new();
+        let mut s = PasteStore::default();
         match s.offer(&text) {
             Pasted::Inline(t) => prop_assert_eq!(t, text),
             Pasted::Placeholder(tok) => {
@@ -258,7 +258,7 @@ proptest! {
 
     #[test]
     fn any_paste_never_panics_and_leaves_no_control_character(text in "\\PC{0,300}|[\\x00-\\x1f\\x7f]{0,40}") {
-        let mut s = PasteStore::new();
+        let mut s = PasteStore::default();
         let shown = match s.offer(&text) {
             Pasted::Inline(t) => t,
             Pasted::Placeholder(t) => {

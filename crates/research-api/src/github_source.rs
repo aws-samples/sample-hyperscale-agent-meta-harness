@@ -7,6 +7,7 @@
 
 use crate::http::{HttpClient, HttpError, HttpRequest, HttpResponse};
 use crate::ports::{ArchiveSource, Downloaded, Fail, GithubRepo};
+use crate::tavily::rate_limited;
 use harness_protocol::research::ResearchErrorCode;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -15,8 +16,6 @@ const GITHUB: &str = "https://github.com";
 const CODELOAD_HOST: &str = "codeload.github.com";
 /// The whole download, both requests.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
-/// The longest `retry-after` that is passed on.
-const MAX_RETRY_AFTER_S: u64 = 3600;
 
 /// Downloads a public repository archive with an [`HttpClient`] (its own limits are overridden per call).
 #[derive(Clone, Debug)]
@@ -116,13 +115,6 @@ fn codeload_target(response: &HttpResponse) -> Result<String, Fail> {
     Ok(format!("https://{CODELOAD_HOST}{tail}"))
 }
 
-fn retry_after(response: &HttpResponse) -> Option<u32> {
-    response
-        .header("retry-after")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(|s| u32::try_from(s.min(MAX_RETRY_AFTER_S)).unwrap_or(3600))
-}
-
 /// The word for a status that is not the archive.
 fn status_failure(status: u16, response: &HttpResponse) -> Fail {
     match status {
@@ -130,16 +122,7 @@ fn status_failure(status: u16, response: &HttpResponse) -> Fail {
             ResearchErrorCode::NotFound,
             "the repository or the ref was not found",
         ),
-        403 | 429 => {
-            let fail = Fail::new(
-                ResearchErrorCode::UpstreamRateLimited,
-                "GitHub is limiting archive downloads",
-            );
-            match retry_after(response) {
-                Some(seconds) => fail.with_retry_after(seconds),
-                None => fail,
-            }
-        }
+        403 | 429 => rate_limited("GitHub", response),
         other => Fail::upstream(format!("GitHub answered {other}")),
     }
 }

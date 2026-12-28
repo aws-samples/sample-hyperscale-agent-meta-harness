@@ -24,8 +24,9 @@ use support::fakes::*;
 const A: &str = "01K6A0000000000000000000S7";
 const NOW: &str = "2026-12-04T00:00:00Z";
 /// A detail of the form the goal loop's stall rule writes (the stage-5.54 merge run of issue 1213 ended with it).
-const HARNESS_ENDED: &str = "The harness ended the run: Cline ended 2 rounds in a row with the same last line. The last line was: Done.";
-const HARNESS_ENDED_LABEL: &str = "Cline stopped: the harness ended the run (Cline ended 2 rounds in a row with the same last line)";
+const HARNESS_ENDED: &str = "The harness ended the run: Cline reported the same blocker 2 rounds in a row. The last line was: Done.";
+const HARNESS_ENDED_LABEL: &str =
+    "Cline stopped: the harness ended the run (Cline reported the same blocker 2 rounds in a row)";
 
 fn now_s() -> i64 {
     parse_utc_unix(NOW).unwrap()

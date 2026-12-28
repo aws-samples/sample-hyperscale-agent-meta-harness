@@ -228,7 +228,8 @@ impl Refresher for NoRefresh {
     }
 }
 
-async fn rig() -> (Arc<Fake>, S3Store) {
+/// The stand-in on loopback and its endpoint.
+async fn serve() -> (Arc<Fake>, String) {
     let fake = Arc::new(Fake {
         page: Mutex::new(1000),
         ..Fake::default()
@@ -240,6 +241,11 @@ async fn rig() -> (Arc<Fake>, S3Store) {
     let listener = common::reachable_tokio_listener();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (fake, format!("http://{addr}"))
+}
+
+async fn rig() -> (Arc<Fake>, S3Store) {
+    let (fake, endpoint) = serve().await;
     let creds = CredStore::new(Arc::new(NoRefresh), Arc::new(SystemClock));
     let ctx = RefreshContext {
         run_id: "R1".into(),
@@ -255,12 +261,7 @@ async fn rig() -> (Arc<Fake>, S3Store) {
             "nonce".into(),
         )
         .await;
-    let store = S3Store::new(
-        creds,
-        "us-east-1".into(),
-        Some(format!("http://{addr}")),
-        BUCKET.into(),
-    );
+    let store = S3Store::new(creds, "us-east-1".into(), Some(endpoint), BUCKET.into());
     (fake, store)
 }
 
@@ -455,4 +456,37 @@ async fn keys_with_odd_characters_are_listed_as_they_are() {
     // S3 escapes the five XML entities in a key; the store gives the key back as it is
     let keys = store.list(PREFIX, None).await.unwrap();
     assert_eq!(keys, vec![odd]);
+}
+
+/// Every value of a listing's query is percent-encoded: a `+`, a `&`, a `=` or a `%` of a key reaches S3 as itself.
+#[tokio::test]
+async fn a_listing_encodes_the_prefix_the_start_and_the_token() {
+    let (fake, store) = rig().await;
+    *fake.page.lock().unwrap() = 1;
+    let odd = "runs/R1/a+b&c=d%2Fe/";
+    let keys: Vec<String> = (0..4).map(|i| format!("{odd}{i}")).collect();
+    for k in &keys {
+        fake.objects.lock().unwrap().insert(k.clone(), vec![]);
+    }
+    assert_eq!(store.list(odd, Some(&keys[0])).await.unwrap(), keys[1..]);
+    let seen = fake.seen.lock().unwrap().clone();
+    let value = |i: usize, name: &str| seen[i].query.get(name).cloned();
+    assert_eq!(value(0, "prefix").as_deref(), Some(odd));
+    assert_eq!(value(0, "start-after"), Some(keys[0].clone()));
+    assert_eq!(value(1, "continuation-token"), Some(keys[1].clone()));
+}
+
+/// Issue 1393: the listing of one key asks for that key, whatever characters it holds.
+#[tokio::test]
+async fn a_key_with_a_plus_is_listed_under_its_own_name() {
+    let (fake, endpoint) = serve().await;
+    let objects = agentd::s3::S3Objects::new("us-east-1".into(), Some(endpoint));
+    let creds = common::creds(&format_rfc3339(now_unix() + 3600));
+    let key = "runs/R1/a+b";
+    fake.objects.lock().unwrap().insert(key.into(), vec![]);
+    assert_eq!(objects.key_listed(BUCKET, key, &creds).await, Ok(true));
+    assert_eq!(
+        objects.key_listed(BUCKET, "runs/R1/a+c", &creds).await,
+        Ok(false)
+    );
 }

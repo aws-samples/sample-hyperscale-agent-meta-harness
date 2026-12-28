@@ -14,6 +14,7 @@ use crate::repo_names::RepoNames;
 use crate::rewrite::{RepairHistory, SETTING as SECRET_REPAIR_SETTING};
 use crate::validator::{Gitleaks, SecretScanner, ValidateRequest, Validator};
 use aws_config::{BehaviorVersion, Region, SdkConfig};
+use aws_error_text::client;
 use harness_protocol::target::E2E_REGION;
 use lambda_runtime::{Diagnostic, LambdaEvent, service_fn};
 use serde::de::DeserializeOwned;
@@ -200,6 +201,7 @@ pub fn now_unix() -> u64 {
 pub async fn load_aws() -> SdkConfig {
     aws_config::defaults(BehaviorVersion::latest())
         .region(Region::new(E2E_REGION))
+        .retry_config(aws_error_text::retry())
         .load()
         .await
 }
@@ -212,14 +214,14 @@ pub type AwsPackager = Packager<S3Blobs, DynamoTable>;
 
 fn blobs(cfg: &Config, aws: &SdkConfig) -> S3Blobs {
     S3Blobs {
-        client: aws_sdk_s3::Client::new(aws),
+        client: client!(aws_sdk_s3, aws),
         bucket: cfg.bucket.clone(),
     }
 }
 
 fn table(cfg: &Config, aws: &SdkConfig) -> DynamoTable {
     DynamoTable {
-        client: aws_sdk_dynamodb::Client::new(aws),
+        client: client!(aws_sdk_dynamodb, aws),
         table: cfg.table.clone(),
     }
 }
@@ -230,7 +232,7 @@ pub fn gateway(cfg: &Config, aws: &SdkConfig) -> Result<AwsGateway, DeliveryErro
         .ok_or_else(|| DeliveryError::unavailable("no AWS credentials provider"))?;
     Ok(Gateway {
         codecommit: CodeCommitReads::new(CodeCommitApi {
-            client: aws_sdk_codecommit::Client::new(aws),
+            client: client!(aws_sdk_codecommit, aws),
         }),
         allowlist: table(cfg, aws),
         blobs: blobs(cfg, aws),

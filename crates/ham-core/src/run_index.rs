@@ -28,12 +28,13 @@ use crate::runtag::effective::effective;
 use harness_protocol::api::v1::{ExternalRef, RunSummary};
 use harness_protocol::common::{is_utc_timestamp, parse_utc_unix};
 use harness_protocol::direct::DirectGoalStop;
+use harness_protocol::direct::is_commit_id;
+use harness_protocol::direct::sha256_hex;
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::target::RunTarget;
 use serde::de::{DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 /// The characters of the prompt the item keeps (the full prompt is on the run's goal item and in `request.json`).
@@ -62,14 +63,10 @@ pub const NAME_SOURCE_AI: &str = "ai";
 /// The `nameSource` of a name built from the prompt head with no model (never stored; computed when the list is read).
 pub const NAME_SOURCE_SEED: &str = "seed";
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// `OWNER#<sha256 hex of the principal ARN>`: the partition of one caller's search items. Derived on the server from the authenticated
 /// caller and never taken from a request.
 pub fn owner_pk(owner_arn: &str) -> String {
-    format!("OWNER#{}", hex(&Sha256::digest(owner_arn.as_bytes())))
+    format!("OWNER#{}", sha256_hex(owner_arn.as_bytes()))
 }
 
 /// `SRCH#<createdAt>#<runId>`: sorts by creation time, so one run list page is one contiguous range of the partition.
@@ -493,13 +490,6 @@ fn is_plain_word(s: &str) -> bool {
     s.len() <= 32
         && chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
-
-/// Issue 1161: a commit id as git writes it in full, 40 lowercase hex characters.
-fn is_commit_id(s: &str) -> bool {
-    s.len() == 40
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Issue 1362: a model id the row may carry: 1 to 200 ASCII letters, digits and `.`, `-`, `_`, `:`, `/` (a route id, a profile ARN).

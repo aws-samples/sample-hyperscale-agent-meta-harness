@@ -5,7 +5,7 @@
 
 use ham_core::command::{Command, parse};
 use ham_core::models::ModelPrefs;
-use ham_core::request::{DirectInputs, direct_run_request};
+use ham_core::request::{DirectInputs, direct_run_request_in};
 use serde_json::{Value, json};
 
 const RUN: &str = "01K6A0000000000000000000S7";
@@ -17,7 +17,13 @@ fn request(words: &[&str]) -> Value {
         Command::StartDirect(args) | Command::Continue(args, _) => args,
         _ => panic!("not a direct start: {words:?}"),
     };
-    let r = direct_run_request(&args, DirectInputs::default(), &ModelPrefs::default()).unwrap();
+    let r = direct_run_request_in(
+        ham_core::models::builtin(),
+        &args,
+        DirectInputs::default(),
+        &ModelPrefs::default(),
+    )
+    .unwrap();
     serde_json::to_value(r).unwrap()
 }
 

@@ -5,6 +5,7 @@
 //! its code and the form of its sentence.
 
 use crate::push::check_git_url;
+use harness_protocol::direct::is_commit_id;
 
 /// The repository `ham update` reads when `update_source` is not set: the public repository, whose main branch carries one commit per release.
 pub const DEFAULT_SOURCE: &str =
@@ -276,11 +277,6 @@ pub enum Heads {
     Garbled,
 }
 
-/// The id of a line of the listing: 40 lower-case hex digits.
-fn is_listing_id(text: &str) -> bool {
-    text.len() == 40 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// The version a tag name stands for and whether the name is the peeled line of an annotated tag (`refs/tags/v5.25^{}`); `None` for every
 /// name that is no version tag. A version has the form of the root `VERSION` file, with no leading zero in its major number unless that is `0`.
 fn version_tag(name: &str) -> Option<(&str, bool)> {
@@ -312,7 +308,7 @@ pub fn newest_of(listing: &str) -> Heads {
         let Some((id, name)) = line.split_once('\t') else {
             return Heads::Garbled;
         };
-        if !is_listing_id(id) || name.is_empty() {
+        if !is_commit_id(id) || name.is_empty() {
             return Heads::Garbled;
         }
         if name == "refs/heads/main" {
@@ -451,11 +447,6 @@ pub struct LookSchedule {
 }
 
 impl LookSchedule {
-    /// The first look is due at once.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Whether a look should start at `now`. Never while one is in flight. A `now` below the end of the last look means the wall clock went
     /// backwards: the interval starts again at `now`.
     pub fn due(&mut self, now: i64) -> bool {

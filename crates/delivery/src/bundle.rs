@@ -56,7 +56,6 @@ impl fmt::Display for BundleProblem {
 #[derive(Clone, Debug)]
 pub struct Loaded {
     pub repo: PathBuf,
-    pub bundle: PathBuf,
     pub size_bytes: u64,
 }
 
@@ -148,11 +147,7 @@ pub async fn load_downloaded(
     let refspec = format!("+{branch}:{branch}");
     git.fetch(&repo, &Remote::local(&bundle), &[refspec.as_str()])
         .await?;
-    Ok(Ok(Loaded {
-        repo,
-        bundle,
-        size_bytes,
-    }))
+    Ok(Ok(Loaded { repo, size_bytes }))
 }
 
 #[cfg(test)]

@@ -2308,23 +2308,24 @@ fn b995_the_question_about_an_open_round_is_put_at_the_first_stop_and_beside_a_h
         prompted_alone: false,
         looked: true,
     };
-    // The first stop of a run.
+    // The first stop of a run, which `ask_turn_end` gives as a look.
+    let first = after_a_look;
     assert!(
-        none.may_ask_about_a_round(true, nothing),
+        none.may_ask_about_a_round(first),
         "the first stop of a run, with no hold"
     );
-    assert!(looked.may_ask_about_a_round(true, nothing));
-    assert!(!worked.may_ask_about_a_round(true, nothing));
+    assert!(looked.may_ask_about_a_round(first));
+    assert!(!worked.may_ask_about_a_round(first));
     // A later stop.
     assert!(
-        !none.may_ask_about_a_round(false, nothing),
+        !none.may_ask_about_a_round(nothing),
         "not at a later stop with no hold beside it"
     );
-    assert!(looked.may_ask_about_a_round(false, nothing));
-    assert!(none.may_ask_about_a_round(false, after_a_look));
-    assert!(!none.may_ask_about_a_round(false, after_work));
-    assert!(!looked.may_ask_about_a_round(false, after_work));
-    assert!(!worked.may_ask_about_a_round(false, after_a_look));
+    assert!(looked.may_ask_about_a_round(nothing));
+    assert!(none.may_ask_about_a_round(after_a_look));
+    assert!(!none.may_ask_about_a_round(after_work));
+    assert!(!looked.may_ask_about_a_round(after_work));
+    assert!(!worked.may_ask_about_a_round(after_a_look));
 }
 
 // ---- a change of the session ------------------------------------------------------------------------------------------------

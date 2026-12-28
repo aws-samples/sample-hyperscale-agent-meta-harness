@@ -9,8 +9,8 @@
 //!   when no decision was stored. `finalize`, `mark-blocked` and the clean-up close every run at its end.
 //!   A ledger that cannot be read or written costs no session: the start tries again and then goes on
 //!   ([`open_for_session`]), and an event of the service says that admission stays as it was until the next session starts.
-//! * [`not_delivered`]: the run's end names the messages a seal or the close rejected that the worker's summary does not name, and those
-//!   whose stored record cannot be read (issue 1510), and says how many more there are.
+//! * [`not_delivered`]: the run's end names each message that no engine is known to have got ([`undelivered`]) and that the worker's summary
+//!   does not name, and says how many more there are.
 //! * [`close_before_delivery`]: a ledger that fails holds no finished work back; `finalize` closes it again.
 
 use crate::error::RunSessionError;
@@ -20,32 +20,35 @@ use harness_protocol::direct::{
     DIRECT_AGENT_ID, DirectObservation, DirectObservationKind, MAX_DIRECT_OBSERVATIONS,
 };
 use harness_protocol::messages::{MessageState, MessageView, MessagesPage, RejectReason};
-use message_ledger::{NextSession, UNREADABLE_DETAIL};
+use message_ledger::NextSession;
 use std::time::Duration;
 
-/// What the end of a run says of the messages of `page` that no engine got: those rejected because the run was sealed, and those whose stored
-/// record cannot be read (issue 1510; [`UNREADABLE_DETAIL`]), in the order they were admitted.
+/// What the end of a run says of each message of `page` that no engine is known to have got (issue 1525), in the order they were admitted: one
+/// that was rejected, but for the user's own cancel, one that failed, and one that a session took and never answered for.
 pub fn undelivered(page: &MessagesPage) -> Vec<DirectObservation> {
     page.messages.iter().filter_map(undelivered_words).collect()
 }
 
 fn undelivered_words(m: &MessageView) -> Option<DirectObservation> {
     let mut o = DirectObservation::message_not_delivered(&m.message_id, m.state, m.reason);
-    if m.detail.as_deref() == Some(UNREADABLE_DETAIL) {
-        o.text = if m.state == MessageState::DeliveryUnknown {
-            format!(
-                "Message {} may not have been delivered: a session had taken it, and {UNREADABLE_DETAIL}.",
-                m.message_id
-            )
-        } else {
-            format!(
-                "Message {} was not delivered: {UNREADABLE_DETAIL}.",
-                m.message_id
-            )
-        };
-        return o.is_valid().then_some(o);
+    let detail = m.detail.as_deref();
+    let said = match m.state {
+        MessageState::Rejected if m.reason != Some(RejectReason::RunCancelled) => return Some(o),
+        MessageState::Failed => {
+            format!("was not delivered: {}", detail.unwrap_or("it was not sent"))
+        }
+        MessageState::DeliveryUnknown => format!(
+            "may not have been delivered: a session had taken it, and {}",
+            detail.unwrap_or("that session ended before it said more")
+        ),
+        _ => return None,
+    };
+    // A detail that the rules of an observation refuse is left out; the message is named all the same.
+    let plain = std::mem::replace(&mut o.text, format!("Message {} {said}.", m.message_id));
+    if !o.is_valid() {
+        o.text = plain;
     }
-    (m.state == MessageState::Rejected && m.reason == Some(RejectReason::RunSealed)).then_some(o)
+    Some(o)
 }
 
 /// A later session is about to start. `seen` is the worker that held the messages before the caller read that the Agent item is still at
@@ -142,7 +145,7 @@ where
             break reason;
         };
         let pause = Duration::from_millis;
-        tokio::time::sleep(crate::tag_run::jitter(pause(*min), pause(*max))).await;
+        tokio::time::sleep(crate::utility::jitter(pause(*min), pause(*max))).await;
         if seen.is_err() {
             seen = deps.store.message_worker(run_id).await;
             let agent = deps.store.get_agent(run_id, DIRECT_AGENT_ID).await?;
@@ -212,7 +215,7 @@ pub(crate) async fn close_before_delivery<S: Store>(store: &S, run_id: &str) {
             return;
         };
         let pause = Duration::from_millis;
-        tokio::time::sleep(crate::tag_run::jitter(pause(*min), pause(*max))).await;
+        tokio::time::sleep(crate::utility::jitter(pause(*min), pause(*max))).await;
     }
 }
 

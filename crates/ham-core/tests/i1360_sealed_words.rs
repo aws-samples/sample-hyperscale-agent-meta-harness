@@ -2,11 +2,11 @@
 //! delivered (a finished run answers `run-finished`), so the words say the work is delivered when the run ends, never that it is now.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::messages::{explain_refusal, explain_refusal_for};
+use ham_core::messages::explain_refusal_for;
 
 #[test]
 fn i1360_the_words_of_a_run_sealed_refusal_say_the_work_is_delivered_when_the_run_ends_not_now() {
-    let r = explain_refusal(409, "run-sealed", "the server's words");
+    let r = explain_refusal_for(None, 409, "run-sealed", "the server's words");
     assert!(r.definitive && r.restore_text, "{r:?}");
     assert!(r.text.contains("ending"), "{}", r.text);
     assert!(

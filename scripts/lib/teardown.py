@@ -371,9 +371,14 @@ class Teardown:
 
     def call(self, args: list[str], region: str | None = None) -> tuple[bool, str, str]:
         region = region or self.home
-        proc = subprocess.run([self.aws_bin, *args, "--region", region, "--output", "json"], capture_output=True,  # nosec B603: argument list built here, no shell, program is git, the interpreter or a configured binary  # nosemgrep: dangerous-subprocess-use-audit -- argument list built here from its own options and paths, no shell
-                              text=True, env=self.env)
-        return proc.returncode == 0, proc.stdout, proc.stderr.strip()
+
+        def once() -> tuple[int, str, str]:
+            proc = subprocess.run([self.aws_bin, *args, "--region", region, "--output", "json"], capture_output=True,  # nosec B603: argument list built here, no shell, program is git, the interpreter or a configured binary  # nosemgrep: dangerous-subprocess-use-audit -- argument list built here from its own options and paths, no shell
+                                  text=True, env=self.env)
+            return proc.returncode, proc.stdout, proc.stderr.strip()
+
+        rc, out, err = aws_target.tried(once, args[0], time.sleep)
+        return rc == 0, out, err
 
     def read(self, *args: str, region: str | None = None, missing: tuple[str, ...] = ()) -> dict | None:
         """A read call's JSON; None when its error names one of `missing`. Other errors abort."""

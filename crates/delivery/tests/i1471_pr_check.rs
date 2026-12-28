@@ -2,7 +2,7 @@
 //! repo-gateway op `pr-check` what to do. On the first call the op lists the root of the pull request's source commit (CodeCommit
 //! GetFolder) and answers `start` only for a root `buildspec.yml` that is a regular file (`checks::is_build_file`), else `none`
 //! with `NO_CHECKS_TO_RUN`. After a failed build it answers `pause` only for a busy source fetch (HTTP 429 or a 5xx inside the failed
-//! DOWNLOAD_SOURCE phase) or a rate throttle of StartBuild, with a full-jitter pause under `GitTries::STANDARD.ceiling(tries)`, while
+//! DOWNLOAD_SOURCE phase) or a rate throttle of StartBuild, with a full-jitter pause under `GIT_TRIES.ceiling(tries)`, while
 //! the pauses fit `budgetS` and the tries fit the history of one execution (`MAX_PR_CHECK_TRIES`); everything else is `fail`.
 //!
 //! Every Cause in this file is a synthetic fixture: no execution history of a failed `codebuild:startBuild.sync` was read. Its shape
@@ -18,14 +18,14 @@ use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
 use aws_smithy_types::body::SdkBody;
 use common::*;
 use delivery::aws::CodeCommitApi;
-use delivery::codecommit_reads::{CodeCommitReads, PauseFuture, Tries};
+use delivery::codecommit_reads::{CodeCommitReads, PauseFuture, READ_TRIES};
 use delivery::error::DeliveryError;
 use delivery::gateway::{
     CodeCommit, Created, FolderFile, FolderListing, Gateway, NewComment, NewPullRequest,
     PullRequestInfo, RepoMeta,
 };
 use delivery::git::Git;
-use delivery::git_tries::GitTries;
+use delivery::git_tries::GIT_TRIES;
 use delivery::pr_check::{MAX_PR_CHECK_TRIES, NO_CHECKS_TO_RUN, PrCheckRequest, pr_check};
 use delivery::repo_names::RepoNames;
 use delivery::throttle::ThrottleWait;
@@ -273,7 +273,7 @@ fn reads<C: CodeCommit>(inner: C) -> (CodeCommitReads<C>, Arc<Mutex<Vec<Duration
     let at = Instant::now();
     let r = CodeCommitReads::with(
         inner,
-        Tries::STANDARD,
+        READ_TRIES,
         move || at,
         move |d: Duration| -> PauseFuture {
             kept.lock().unwrap().push(d);
@@ -385,12 +385,12 @@ async fn i1471_a_getfolder_busy_through_every_try_is_unavailable_for_the_machine
         );
         assert_eq!(
             cc.inner().calls().len(),
-            usize::try_from(Tries::STANDARD.tries).unwrap(),
+            usize::try_from(READ_TRIES.tries).unwrap(),
             "GetFolder is tried as the GetRepository reads are"
         );
         assert_eq!(
             pauses.lock().unwrap().len(),
-            usize::try_from(Tries::STANDARD.tries - 1).unwrap()
+            usize::try_from(READ_TRIES.tries - 1).unwrap()
         );
     }
 }
@@ -525,10 +525,7 @@ async fn i1471_a_busy_download_with_the_build_wrapper_pauses() {
     let (a, _) = ask(&cc, after(3, 3, 480, BUILD_FAILED, &cause)).await;
     assert_eq!(a["action"], "pause");
     let p = a["pauseS"].as_u64().unwrap();
-    assert!(
-        (1..=GitTries::STANDARD.ceiling(3).as_secs()).contains(&p),
-        "{p}"
-    );
+    assert!((1..=GIT_TRIES.ceiling(3).as_secs()).contains(&p), "{p}");
     assert_eq!(a["tries"], 4);
     assert_eq!(a["pausedS"], 3 + p);
 }
@@ -718,9 +715,7 @@ async fn i1471_no_try_past_max_pr_check_tries() {
 
 #[tokio::test]
 async fn i1471_the_ceilings_double_from_one_to_twenty_seconds() {
-    let ceilings: Vec<u64> = (1..=8)
-        .map(|n| GitTries::STANDARD.ceiling(n).as_secs())
-        .collect();
+    let ceilings: Vec<u64> = (1..=8).map(|n| GIT_TRIES.ceiling(n).as_secs()).collect();
     assert_eq!(ceilings, vec![1, 2, 4, 8, 16, 20, 20, 20]);
     let cc = with_buildspec();
     let cause = wrapped(&fetch_failed(RPC_429));
@@ -756,7 +751,7 @@ async fn i1471_the_lambdas_own_draw_is_a_whole_number_from_one_to_the_ceiling() 
                 .unwrap();
             let p = a["pauseS"].as_u64().unwrap();
             assert!(
-                (1..=GitTries::STANDARD.ceiling(n).as_secs()).contains(&p),
+                (1..=GIT_TRIES.ceiling(n).as_secs()).contains(&p),
                 "{n}: {p}"
             );
         }
@@ -974,4 +969,25 @@ async fn i1471_the_adapter_answers_a_busy_getfolder_unavailable_and_a_refusal_no
             "the text names the answer: {got:?}"
         );
     }
+}
+
+/// Issue 1525: the sentence that tells a person to try again comes when the check has stopped, never while it pauses and goes on by itself.
+#[tokio::test]
+async fn i1525_only_a_check_that_stopped_tells_the_person_to_try_again() {
+    let cc = with_buildspec();
+    let error = "CodeBuild.ThrottlingException";
+    let cause = "Rate exceeded (Service: CodeBuild, Status Code: 400)";
+    let said =
+        "CodeBuild asked to slow down (too many requests at once); wait a minute, then try again.";
+    let (pause, _) = ask(&cc, after(1, 0, 480, error, cause)).await;
+    let (stopped, _) = ask(&cc, after(2, 480, 480, error, cause)).await;
+    let (most, _) = ask(&cc, after(MAX_PR_CHECK_TRIES, 0, 28_800, error, cause)).await;
+    assert_eq!(
+        (&pause["action"], &stopped["action"]),
+        (&json!("pause"), &json!("fail"))
+    );
+    let words = |a: &Value| a["message"].as_str().unwrap().to_string();
+    assert!(!words(&pause).contains("try again"), "{}", words(&pause));
+    assert!(words(&stopped).ends_with(said), "{}", words(&stopped));
+    assert!(words(&most).ends_with(said), "{}", words(&most));
 }

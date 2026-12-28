@@ -27,8 +27,9 @@
 
 use crate::ops::Deps;
 use crate::ports::{Blobs, Res, Store};
-use crate::utility::UtilityCall;
-use ham_core::utility::{UtilityFault, UtilityModel, request_body, risk_score};
+use crate::utility::{Attempts, ask};
+use ham_core::utility::{request_body, risk_score};
+use harness_protocol::direct::sha256_hex;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -110,10 +111,6 @@ fn risk_key(run_id: &str) -> String {
 
 fn changes_key(run_id: &str) -> String {
     format!("runs/{run_id}/deliverable/changes.json")
-}
-
-fn sha256_hex(text: &str) -> String {
-    risk_score::sha256_hex(text)
 }
 
 /// The full system text the request carries: the instructions and the answer schema (`ham_core::utility::risk_score::system_text`).
@@ -552,8 +549,16 @@ async fn flow<S: Store, T, M, R, B: Blobs, P>(
     let system = system_text();
     let body = request_body(model, &system, &user, MAX_TOKENS, &[STOP]);
     log.insert("userChars".into(), json!(user.chars().count()));
-    let (result, attempts) = call(client, model, &body, budget).await;
-    log.insert("attempts".into(), json!(attempts));
+    let attempts = Attempts {
+        max: 2,
+        attempt: budget.attempt,
+        op: budget.op,
+        pause: (budget.backoff, budget.backoff),
+    };
+    let result = ask(client, model, &body, attempts, |made, _| {
+        log.insert("attempts".into(), json!(made));
+    })
+    .await;
     let judged = match result {
         Ok(reply) => {
             log.insert(
@@ -573,7 +578,7 @@ async fn flow<S: Store, T, M, R, B: Blobs, P>(
         "schemaVersion": SCHEMA_VERSION, "runId": run_id, "base": report["base"], "headSha": report_head,
         "policySha256": report["policy"]["sha256"], "fixedEvaluator": report["evaluator"], "evaluator": EVALUATOR, "advisory": true,
         "state": judged.state, "reason": judged.reason,
-        "prompt": {"sha256": sha256_hex(&system)}, "answerSchemaSha256": sha256_hex(answer_schema()),
+        "prompt": {"sha256": sha256_hex(system.as_bytes())}, "answerSchemaSha256": sha256_hex(answer_schema().as_bytes()),
         "model": {"id": model.id, "region": model.region, "maxTokens": MAX_TOKENS, "stop": STOP},
         "judged": JUDGED, "uncertainFloor": UNCERTAIN_FLOOR, "dimensions": judged.dimensions, "ignored": judged.ignored,
     });
@@ -582,40 +587,4 @@ async fn flow<S: Store, T, M, R, B: Blobs, P>(
         return ("unwritten", "write_failed".into());
     }
     (judged.state, judged.reason.unwrap_or_else(|| "-".into()))
-}
-
-/// One call, and one more after a transient fault while the operation's time allows; each attempt is cut at its own limit.
-async fn call(
-    client: &dyn crate::utility::UtilityClient,
-    model: &UtilityModel,
-    body: &Value,
-    budget: RiskBudget,
-) -> (Result<ham_core::utility::UtilityReply, UtilityFault>, u32) {
-    let started = Instant::now();
-    let mut attempts = 0;
-    loop {
-        attempts += 1;
-        let left = budget.op.saturating_sub(started.elapsed());
-        let limit = budget.attempt.min(left);
-        let c = UtilityCall {
-            route: &model.id,
-            region: &model.region,
-            body,
-            timeout: limit,
-        };
-        let result = match tokio::time::timeout(limit, client.converse(&c)).await {
-            Ok(r) => r,
-            Err(_) => Err(UtilityFault::Timeout),
-        };
-        match result {
-            Err(f)
-                if f.retryable()
-                    && attempts < 2
-                    && started.elapsed() + budget.backoff < budget.op =>
-            {
-                tokio::time::sleep(budget.backoff).await;
-            }
-            r => return (r, attempts),
-        }
-    }
 }

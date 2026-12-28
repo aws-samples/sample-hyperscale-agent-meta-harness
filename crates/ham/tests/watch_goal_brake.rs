@@ -37,7 +37,7 @@ fn braked() -> RunView {
         goal(
             2,
             "brake",
-            json!({"rule": "blocked-twice", "text": "The harness ended the run: Cline ended 2 rounds in a row with the same last line. Its words: \"BLOCKED: need the API key\""}),
+            json!({"rule": "blocked-twice", "text": "The harness ended the run: Cline reported the same blocker 2 rounds in a row. Its words: \"BLOCKED: need the API key\""}),
         ),
     ])
 }

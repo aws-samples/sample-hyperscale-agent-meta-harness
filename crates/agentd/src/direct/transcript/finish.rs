@@ -3,10 +3,10 @@
 //! record cap with its head and its tail, a digest of what was cut and a mark. The order is fixed: never redact a cut payload, never cut
 //! before the pre-cap, never store a payload the rules could not run on.
 
+use crate::direct::request::sha256_hex;
 use crate::direct::transcript::settings::Settings;
 use harness_core::redact::{RedactFailed, Redactor, redact_checked};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 /// What replaces the output of a tool that read a credential file.
 pub const WITHHELD: &str = "[file contents withheld]";
@@ -35,13 +35,6 @@ pub struct Prepared {
 
 fn ser_len(v: &Value) -> usize {
     serde_json::to_vec(v).map_or(usize::MAX, |b| b.len())
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 // ---- credential files -----------------------------------------------------------------------------------------------------------

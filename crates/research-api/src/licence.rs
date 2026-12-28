@@ -22,7 +22,7 @@
 //! entry. The detector is pure.
 
 use harness_protocol::research::LicenceEvidence;
-use sha2::{Digest, Sha256};
+use harness_protocol::research_copy::sha256_hex;
 use std::sync::OnceLock;
 
 /// The longest SPDX text the evidence carries (`ItemManifest::validate` refuses more).
@@ -308,22 +308,6 @@ pub fn is_candidate_name(path: &str) -> bool {
         && (is_licence_name(path) || DECLARATION_FILES.contains(&path))
 }
 
-/// The candidates among `(path, bytes)` pairs: root-level licence and declaration files, in path order.
-pub fn select_candidates<'a>(
-    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
-) -> Vec<LicenceCandidate> {
-    let mut out: Vec<LicenceCandidate> = files
-        .into_iter()
-        .filter(|(path, _)| is_candidate_name(path))
-        .map(|(path, bytes)| LicenceCandidate {
-            path: path.to_string(),
-            bytes: bytes.to_vec(),
-        })
-        .collect();
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out
-}
-
 // ---- declared fields -------------------------------------------------------------------------------------------------------------------
 
 fn clean_declared(text: &str) -> Option<String> {
@@ -425,13 +409,6 @@ fn declared(c: &LicenceFile<'_>) -> Option<String> {
 }
 
 // ---- the answer --------------------------------------------------------------------------------------------------------------------------
-
-fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 
 fn base_id(id: &str) -> &str {
     let id = id.strip_suffix('+').unwrap_or(id);

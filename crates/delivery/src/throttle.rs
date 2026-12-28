@@ -38,12 +38,16 @@
 //! again instead of blocking the run. The delivery (`push-pr`) keeps `Unavailable`, which its own retries cover.
 
 use crate::error::DeliveryError;
+use aws_error_text::Tries;
+pub use aws_error_text::is_throttle_code;
+use aws_error_text::throttle::{jittered, told_in};
 use regex::Regex;
 use serde_json::json;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 /// The default of `HAMH_DELIVERY_THROTTLE_WAIT_S`, in seconds.
 pub const DEFAULT_THROTTLE_WAIT_S: u64 = 480;
@@ -70,15 +74,21 @@ pub const THROTTLE_MARKS: [&str; 5] = [
 /// A throttle: an `Unavailable` error whose text holds one of [`THROTTLE_MARKS`]. Every other error, of any variant, is none.
 pub fn is_throttled(e: &DeliveryError) -> bool {
     match e {
-        DeliveryError::Unavailable(text) => THROTTLE_MARKS.iter().any(|m| text.contains(m)),
+        DeliveryError::Unavailable(text) => {
+            told_in(text).is_some() || THROTTLE_MARKS.iter().any(|m| text.contains(m))
+        }
         _ => false,
     }
 }
 
 /// The ceiling of the pause before try `n + 1`, after `n` tries (n >= 1): 5, 10, 20, 40, 80, 80, ... s.
 pub fn ceiling_ms(n: u32) -> u64 {
-    let k = n.saturating_sub(1).min(5);
-    (FIRST_CEILING_MS << k).min(LAST_CEILING_MS)
+    let pauses = Tries {
+        first_pause: Duration::from_millis(FIRST_CEILING_MS),
+        max_pause: Duration::from_millis(LAST_CEILING_MS),
+        ..Tries::STANDARD
+    };
+    millis(pauses.ceiling(n))
 }
 
 /// Whether a pause of `pause_ms` may be made: the call's pauses with it stay within `bound_s`, and the pause plus twice the longest try
@@ -172,16 +182,16 @@ impl Default for ThrottleWait {
 pub fn unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .map_or(0, millis)
 }
 
-/// A random length from zero to `ceiling_ms`. The jitter spreads the tries of many calls and needs no secret randomness, so the standard
-/// library's randomly keyed hasher serves.
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A random length from zero to `ceiling_ms`.
 pub fn random_upto(ceiling_ms: u64) -> u64 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(unix_ms());
-    h.finish() % ceiling_ms.saturating_add(1)
+    millis(jittered(Duration::from_millis(ceiling_ms)))
 }
 
 impl ThrottleWait {
@@ -190,7 +200,7 @@ impl ThrottleWait {
         ThrottleWait::with(
             bound_s,
             Arc::new(unix_ms),
-            Arc::new(|ms| Box::pin(tokio::time::sleep(std::time::Duration::from_millis(ms)))),
+            Arc::new(|ms| Box::pin(tokio::time::sleep(Duration::from_millis(ms)))),
             Arc::new(random_upto),
             Arc::new(|line| println!("{line}")),
         )
@@ -323,15 +333,7 @@ pub fn log_line(at: Where<'_>, tries: u32, paused_ms: u64, outcome: &str) -> Str
 
 // ---- The planning classifier of issue 1395, part two ----
 
-/// The SDK error codes of a CodeCommit throttle.
-pub const THROTTLE_CODES: [&str; 2] = ["ThrottlingException", "TooManyRequestsException"];
-
-/// Whether `code`, the SDK's error code of a CodeCommit answer, is a throttle.
-pub fn is_throttle_code(code: &str) -> bool {
-    THROTTLE_CODES.contains(&code)
-}
-
-/// The words of a throttle in an error's text: one of [`THROTTLE_CODES`] as a word, or git's report of HTTP 429 or a 5xx.
+/// The words of a throttle in an error's text: a code CodeCommit throttles with as a word, or git's report of HTTP 429 or a 5xx.
 const THROTTLE_PATTERN: &str = r"\b(?:ThrottlingException|TooManyRequestsException)\b|(?:returned error: |\bHTTP )(?:429|5[0-9]{2})\b";
 static THROTTLE_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(THROTTLE_PATTERN).ok());
 
@@ -339,7 +341,7 @@ static THROTTLE_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(THRO
 /// (`tests/i1395b_throttle_class.rs`); were it ever not to compile, nothing would count as a throttle and the run machine would retry
 /// and block as it did before issue 1395.
 pub fn is_throttle_text(text: &str) -> bool {
-    THROTTLE_TEXT.as_ref().is_some_and(|re| re.is_match(text))
+    told_in(text).is_some() || THROTTLE_TEXT.as_ref().is_some_and(|re| re.is_match(text))
 }
 
 /// Issue 1395 part two: `text`, the words of a CodeCommit answer whose typed code is no throttle, with the words a throttle is

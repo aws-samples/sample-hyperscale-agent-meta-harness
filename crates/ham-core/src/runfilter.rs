@@ -20,7 +20,7 @@
 //!   again, so one with an escape byte or a broken grammar is never drawn.
 //! * **Refresh.** The timer reads the newest page of [`FIRST_PAGE`] runs ([`Refresh::Timer`] is [`Pages::First`]) and `r` reads all pages
 //!   ([`Pages::All`]); [`merge_first_page`] lays a refreshed first page over the full list (the next token, not the page's length, says
-//!   whether more follow), and [`newly_needing_you`] names the runs that began to wait for the user between two lists (for the bell).
+//!   whether more follow).
 
 use crate::redact::redact_tokens;
 use crate::router::is_command_attempt;
@@ -32,7 +32,7 @@ use harness_protocol::api::v1::RunSummary;
 use harness_protocol::common::parse_utc_unix;
 use harness_protocol::goal::{GoalStatus, ResumeMode};
 use harness_protocol::target::RunTarget;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// The runs in the newest page; the server's list page size.
@@ -77,18 +77,6 @@ pub enum Gutter {
 }
 
 impl Gutter {
-    /// The word for a state (`running`, `needs you`, `failed`, `paused`, `stalled`); empty for none.
-    pub fn word(self) -> &'static str {
-        match self {
-            Gutter::None => "",
-            Gutter::Running => "running",
-            Gutter::NeedsYou => "needs you",
-            Gutter::Failed => "failed",
-            Gutter::Paused => "paused",
-            Gutter::Stalled => "stalled",
-        }
-    }
-
     /// One character of plain ASCII (its width is the same in every terminal): `>` running, `!` needs you, `x` failed, `=` paused, `~` stalled,
     /// a space for none.
     pub fn glyph(self) -> &'static str {
@@ -103,7 +91,8 @@ impl Gutter {
     }
 }
 
-fn enum_text<T: serde::Serialize>(t: &T) -> String {
+/// The wire word of an enum value, `-` for a value that is no word.
+pub fn enum_text<T: serde::Serialize>(t: &T) -> String {
     serde_json::to_value(t)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
@@ -342,17 +331,6 @@ impl RunsFilter {
         self.is_filtering() || self.scope != Scope::All || !self.query.is_empty()
     }
 
-    /// The picked tags, in the order they were picked.
-    pub fn tags(&self) -> &[String] {
-        self.query.picks()
-    }
-
-    /// Picks these tags (a tag named twice counts once): the list shows the runs that hold all of them. The whole query is replaced: the
-    /// mode is `All` and nothing is excluded.
-    pub fn set_tags(&mut self, tags: Vec<String>) {
-        self.query = TagQuery::picks_only(tags);
-    }
-
     /// The tag query: picks, exclusions and the mode.
     pub fn query(&self) -> &TagQuery {
         &self.query
@@ -361,11 +339,6 @@ impl RunsFilter {
     /// Replaces the tag query (the explorer's Enter).
     pub fn set_query(&mut self, query: TagQuery) {
         self.query = query;
-    }
-
-    /// Esc: the words, the scope, the picks and the exclusions all go, the mode is `All` again, and the list is whole again.
-    pub fn clear(&mut self) {
-        *self = Self::default();
     }
 
     pub fn scope(&self) -> &Scope {
@@ -659,15 +632,4 @@ pub struct IndexEntry {
 pub struct IndexedRead {
     pub read: RunsRead,
     pub index: Vec<IndexEntry>,
-}
-
-/// The ids, in `new`'s order, of the runs that wait for the user in `new` and did not in `old` (or were not in it).
-pub fn newly_needing_you(old: &[RunSummary], new: &[RunSummary]) -> Vec<String> {
-    let waits = |r: &RunSummary| r.needs_input.is_some() && !r.status.is_terminal();
-    let waited: HashMap<&str, bool> = old.iter().map(|r| (r.run_id.as_str(), waits(r))).collect();
-    new.iter()
-        .filter(|r| waits(r))
-        .filter(|r| !waited.get(r.run_id.as_str()).copied().unwrap_or(false))
-        .map(|r| r.run_id.clone())
-        .collect()
 }

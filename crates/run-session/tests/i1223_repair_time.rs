@@ -127,7 +127,7 @@ async fn i1223_the_longest_flattened_zip_notice_fits_the_detail_whole() {
         .1;
     let detail = completed["detail"].as_str().unwrap_or_default();
     assert!(
-        detail.contains(&run_session::finalize::merge_sentence(99)),
+        detail.contains(&ham_core::delivery_words::merge_sentence(99)),
         "{detail}"
     );
     assert!(

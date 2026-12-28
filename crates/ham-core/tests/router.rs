@@ -8,8 +8,25 @@ use ham_core::command::{Command, TargetArg, parse};
 use ham_core::registry::{self, EffectClass};
 use ham_core::router::{
     CONFIRM_DELAY_MS, ConfirmKey, ConfirmStep, Confirmation, RouteContext, RouteOutcome, Wait,
-    complete, prepare_argv, prepare_text, route, route_with, split_words,
+    complete, prepare_argv, prepare_text_in, route, route_with, split_words,
 };
+
+fn prepare_text(
+    name: &str,
+    run: &str,
+    lead: &[String],
+    payload: &str,
+    tainted: bool,
+) -> RouteOutcome {
+    prepare_text_in(
+        name,
+        run,
+        lead,
+        payload,
+        tainted,
+        &ham_core::command::FileInputs::default(),
+    )
+}
 
 const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const OTHER: &str = "01BX5ZZKBKACTAV9WEVGEMMVRZ";
@@ -1054,10 +1071,6 @@ fn words_of_the_terminal_app_are_handed_back_not_parsed() {
             args: vec![OTHER.into()]
         }
     );
-    // The help text comes from the registry.
-    assert_eq!(registry::help_for(&[]), registry::help_text());
-    assert!(registry::help_for(&["push".to_string()]).contains("<git-url>"));
-    assert!(registry::help_for(&["nonsense".to_string()]).contains("no command \"nonsense\""));
 }
 
 #[test]

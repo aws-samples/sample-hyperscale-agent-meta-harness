@@ -548,6 +548,34 @@ fn bundle_for(head: &str, run: &str) -> Vec<u8> {
     b
 }
 
+/// Issue 1538: `--no-rules` leaves out the user's own files; a skills folder the person names beside it is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i1538_a_skills_folder_named_beside_no_rules_is_sent() {
+    let fake = Fake::start_with(true).await;
+    let h = home(&fake, "i1538-named-skills");
+    skill_dir(&h, "my-skill", &[("SKILL.md", ENTRY)]);
+    let dir = h.skills_dir();
+    let named = ["--no-rules", "--skills", dir.to_str().unwrap()];
+    let o = ham(&h, &start_args(&named)).await;
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out(&o), err(&o));
+    let b = body_of(&fake, 0);
+    assert_eq!(b["rules"].as_array().unwrap().len(), 0);
+    assert_eq!(b["skills"][0]["name"], "my-skill", "{b}");
+    let o = ham(&h, &[&["rules", "show"], &named[..]].concat()).await;
+    let shown = out(&o);
+    assert!(
+        shown.contains("rules: none (--no-rules: no rule file is sent)"),
+        "{shown}"
+    );
+    assert!(shown.contains("  my-skill  1 files"), "{shown}");
+    let help = out(&ham(&h, &["rules", "show", "--help"]).await);
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("no rule file, and no skill unless --skills names a folder"),
+        "{help}"
+    );
+}
+
 /// A run the fake finished (autopilot) plus the verified bundle a real delivery leaves.
 async fn finished_run(fake: &Fake, h: &Home) -> String {
     let o = ham(h, &start_args(&[])).await;

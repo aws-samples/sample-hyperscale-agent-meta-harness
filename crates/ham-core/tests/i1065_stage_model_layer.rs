@@ -7,7 +7,7 @@ use ham_core::config::Config;
 use ham_core::models::{
     ModelError, ModelPrefs, ModelSource, builtin, resolve, resolve_with_stage, wants_stage_default,
 };
-use ham_core::request::{DirectInputs, resolve_run_settings_with_stage, wants_stage_model};
+use ham_core::request::{DirectInputs, resolve_run_settings_with_stage_models, wants_stage_model};
 
 /// The stage's choice: a model that is not the built-in default.
 const GLM: &str = "us.zai.glm-5.3";
@@ -103,14 +103,30 @@ fn i1065_the_run_settings_take_the_stages_default() {
     let env = |_: &str| None;
     let args = direct(&["p", "--s3-only", "--direct"]);
     assert!(wants_stage_model(&cfg, &env, &args));
-    let r = resolve_run_settings_with_stage(&cfg, &env, &args, false, Some(GLM)).unwrap();
+    let r = resolve_run_settings_with_stage_models(
+        &cfg,
+        &env,
+        &args,
+        false,
+        &ham_core::models::StageModels::of_default_engine(Some(GLM)),
+        None,
+    )
+    .unwrap();
     assert_eq!(r.model.id, GLM);
     assert_eq!(r.model.source, ModelSource::Stage);
     // The request that is sent names it.
     assert_eq!(r.request(DirectInputs::default()).unwrap().model, GLM);
     let flagged = direct(&["p", "--s3-only", "--direct", "--model", "sonnet"]);
     assert!(!wants_stage_model(&cfg, &env, &flagged));
-    let r = resolve_run_settings_with_stage(&cfg, &env, &flagged, false, Some(GLM)).unwrap();
+    let r = resolve_run_settings_with_stage_models(
+        &cfg,
+        &env,
+        &flagged,
+        false,
+        &ham_core::models::StageModels::of_default_engine(Some(GLM)),
+        None,
+    )
+    .unwrap();
     assert_eq!(r.model.id, SONNET);
 }
 
@@ -149,8 +165,15 @@ fn i1065_m2_a_start_on_another_engine_keeps_its_own_default_against_the_stages_c
             wants_stage_model(&cfg, &env, &args),
             "an OpenCode start with nothing set asks the stage"
         );
-        let r =
-            resolve_run_settings_with_stage(&cfg, &env, &args, false, Some(CLINE_ONLY)).unwrap();
+        let r = resolve_run_settings_with_stage_models(
+            &cfg,
+            &env,
+            &args,
+            false,
+            &ham_core::models::StageModels::of_default_engine(Some(CLINE_ONLY)),
+            None,
+        )
+        .unwrap();
         assert_eq!(
             (r.model.id.as_str(), r.model.source),
             (OPUS, ModelSource::BuiltIn)
@@ -170,7 +193,15 @@ fn i1065_m2_a_start_that_names_the_default_engine_takes_the_stages_default() {
     let cfg = Config::default();
     let args = direct(&["p", "--s3-only", "--direct", "--engine", "cline"]);
     assert!(wants_stage_model(&cfg, &env, &args));
-    let r = resolve_run_settings_with_stage(&cfg, &env, &args, false, Some(CLINE_ONLY)).unwrap();
+    let r = resolve_run_settings_with_stage_models(
+        &cfg,
+        &env,
+        &args,
+        false,
+        &ham_core::models::StageModels::of_default_engine(Some(CLINE_ONLY)),
+        None,
+    )
+    .unwrap();
     assert_eq!(
         (r.model.id.as_str(), r.model.source),
         (CLINE_ONLY, ModelSource::Stage)

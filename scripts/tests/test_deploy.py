@@ -2935,7 +2935,7 @@ class DeployCase(unittest.TestCase):
         closure = digests.local_crate_closure(meta, "delivery")
         self.assertEqual(closure, ["crates/delivery", "crates/harness-core", "crates/harness-protocol"])
         key = digests._hash_paths(self.root, [*closure, "Cargo.toml", "Cargo.lock", "accounts.json", "images/delivery",
-                                              "images/codebuild/delivery.yml"])
+                                              "images/codebuild/delivery.yml", "crates/harness-core/src/throttle.rs"])
         for needle in ("--buildspec images/codebuild/delivery.yml", "--stage direct", f"HARNESS_BUCKET=hamh-direct-harness-{ACCOUNT}",
                        f"REPO_URI={ACCOUNT}.dkr.ecr.us-west-2.amazonaws.com/hamh-direct-delivery", f"IMAGE_TAG=dl-{key}",
                        "REPO_GATEWAY_SHA256=" + self.sha("repo-gateway"),

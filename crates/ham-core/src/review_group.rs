@@ -9,10 +9,11 @@
 //! stored prompt says so (its header and the group line that follows the contract). No tag is written and none is read. Nothing here calls a
 //! run or a change approved: the records are evidence for the coordinator's own review.
 
+use crate::download::sha256_hex;
 use crate::review;
+use harness_protocol::common::is_lower_hex;
 use harness_protocol::goal::GoalStatus;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 /// The built-in spec: four lanes and the skeptic's question.
 pub const BUILTIN_SPEC: &str = include_str!("../assets/review-lanes.md");
@@ -38,13 +39,6 @@ pub struct Spec {
     pub lanes: Vec<Lane>,
     pub skeptic: Option<String>,
     pub digest: String,
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// A lane name: one word of letters, digits, `-` or `_`.
@@ -263,10 +257,6 @@ pub struct GroupLine {
     pub spec: Option<String>,
 }
 
-fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// The group line of a stored prompt: the prompt starts with a review header (`review::parse_header`), and the first line after its first
 /// blank line is a lane's or a skeptic's group line. The contract of a review run holds no blank line, so that line is the first of the text
 /// the client placed after it. `None` for any other prompt.
@@ -276,7 +266,7 @@ pub fn group_line_of(prompt: &str) -> Option<GroupLine> {
     let line = rest.lines().next()?;
     if let Some(rest) = line.strip_prefix(SKEPTIC_START) {
         let (lane, group) = rest.split_once(OF_GROUP)?;
-        return (is_lane_name(lane) && is_hex64(group)).then(|| GroupLine {
+        return (is_lane_name(lane) && is_lower_hex(group, 64)).then(|| GroupLine {
             lane: lane.to_string(),
             role: Role::Skeptic,
             group: group.to_string(),
@@ -286,7 +276,7 @@ pub fn group_line_of(prompt: &str) -> Option<GroupLine> {
     let rest = line.strip_prefix(LANE_START)?;
     let (lane, rest) = rest.split_once(OF_GROUP)?;
     let (group, spec) = rest.strip_suffix(SPEC_CLOSE)?.split_once(SPEC_OPEN)?;
-    (is_lane_name(lane) && is_hex64(group) && is_hex64(spec)).then(|| GroupLine {
+    (is_lane_name(lane) && is_lower_hex(group, 64) && is_lower_hex(spec, 64)).then(|| GroupLine {
         lane: lane.to_string(),
         role: Role::Lane,
         group: group.to_string(),

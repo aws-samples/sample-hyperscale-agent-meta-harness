@@ -3,7 +3,7 @@
 //! none of it, and nobody could read it after the session. The words now say where a held-back change is kept (`.ham/held-back/`, inside
 //! the work tree, which the end commit, the saved copy, the branch and the zip take), and they name the setting that lets the pull request
 //! take workflow files (`run.delivery_workflow_files`, or the stage's `HAMH_DELIVERY_WORKFLOW_FILES`). A run whose stored request holds
-//! `deliveryWorkflowFiles: true` reads that the pull request takes files under `.github/workflows/` and that the root `buildspec.yml` stays
+//! `deliveryWorkflowFiles: true` reads that a file under `.github/workflows/` is not refused and that the root `buildspec.yml` stays
 //! refused. A zip run reads its words as before.
 #![allow(clippy::unwrap_used)]
 
@@ -86,7 +86,9 @@ fn i1319_a_run_with_workflow_files_on_reads_that_the_pull_request_takes_them_and
 {
     let b = words(&stored(json!({"deliveryWorkflowFiles": true})));
     assert!(
-        b.contains("This pull request takes files under `.github/workflows/`"),
+        b.contains(
+            "One under `.github/workflows/` is not refused; name each you add in your last message."
+        ),
         "{b}"
     );
     assert!(
@@ -155,4 +157,45 @@ fn i1319_the_longest_note_with_the_held_back_sentence_is_one_line_the_summary_ke
         assert!(!b.contains('\n'), "{b}");
         assert!(delivery_note_ok(&b), "{} characters", b.chars().count());
     }
+}
+
+/// Issue 1537: "A zip takes files under `.github/workflows/`" was read as the place where files go: a run asked for `m.txt` wrote
+/// `.github/workflows/m.txt`. The words say first where files go, and no sentence says that a delivery takes files somewhere.
+#[test]
+fn i1537_the_words_say_first_that_files_go_where_the_request_wants_them() {
+    let zip = block(Some(&DirectDelivery::zip())).unwrap();
+    let pull = words(&stored(json!({"deliveryWorkflowFiles": true})));
+    for (b, first) in [
+        (&zip, "this run delivers only a zip. "),
+        (
+            &pull,
+            "this run delivers a pull request to cc:hamh-e2e-hamh. ",
+        ),
+    ] {
+        let rest = b.split_once(first).unwrap().1;
+        assert!(
+            rest.starts_with("Files go where the request or project wants them. "),
+            "{b}"
+        );
+        assert!(!b.contains("takes files"), "{b}");
+        // "None under X or a root Y is held back" also reads as "a root Y is held back": the words say what is not refused.
+        assert!(!b.contains("None under"), "{b}");
+    }
+    assert!(
+        zip.ends_with(
+            "One under `.github/workflows/` or a root `buildspec.yml` is not refused; name each you add in your last message."
+        ),
+        "{zip}"
+    );
+    assert!(
+        zip.chars().count() < 244,
+        "shorter than the 244 of before: {} characters",
+        zip.chars().count()
+    );
+    // The folder of a change held back is for such a change alone.
+    let held = words(&stored(json!({})));
+    assert!(
+        held.contains("Only a change you hold back goes under `.ham/held-back/`"),
+        "{held}"
+    );
 }

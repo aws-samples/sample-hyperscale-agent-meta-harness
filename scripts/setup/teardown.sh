@@ -242,31 +242,9 @@ td_missing() {
   aws_missing
 }
 
-# td_throttled: 0 when the last aws_run failed for a reason a repeat can cure (a throttle, a busy service, a dropped connection).
-td_throttled() {
-  case $AWS_ERR in
-    *Throttl*|*"Rate exceeded"*|*RequestLimitExceeded*|*"Too Many Requests"*|*TooManyRequests*|*SlowDown*|*ServiceUnavailable*|*"Service Unavailable"*|*InternalFailure*|*InternalError*|*"Internal Server Error"*|*RequestTimeout*|*"Could not connect to the endpoint"*|*"Read timeout"*|*"Connect timeout"*|*"Connection reset"*) return 0 ;;
-  esac
-  return 1
-}
-
-# td_pause <attempt>: the pause before a repeat (HAMH_SETUP_RETRY_SECONDS times the attempt, 2 seconds by default; the tests set 0).
-td_pause() {
-  local n=$1 unit=${HAMH_SETUP_RETRY_SECONDS:-2}
-  sleep "$((n * unit))"
-}
-
-# td_try <aws arguments>: aws_run, repeated up to 5 times with a growing pause while the error is a throttle or a transient failure. Every call of this file goes
-# through it: a repeat is safe because the calls are reads and deletes of a named thing.
-td_try() {
-  local n=0
-  while :; do
-    aws_run "$@" && return 0
-    n=$((n + 1))
-    if [ "$n" -ge 5 ] || ! td_throttled; then return 1; fi
-    td_pause "$n"
-  done
-}
+# td_try <aws arguments>: aws_run, repeated by setup_tried (lib.sh). Every call of this file goes through it: a repeat is safe because the calls are reads and
+# deletes of a named thing.
+td_try() { setup_tried aws_run "$@"; }
 
 # td_fail <text>: a step that did not work. It is said, written to the log and counted; the exit code is 8 when any was.
 td_fail() {
@@ -1717,7 +1695,7 @@ td_empty_repo() {
         fi
         [ -n "$one" ] || break
         [ "$tries" -lt 3 ] || break
-        td_pause "$tries"
+        setup_retry_pause "$tries"
       done
       if [ -n "$one" ]; then
         reason=$(printf '%s' "$one" | cut -f2)
@@ -2149,7 +2127,7 @@ td_left_still_empty() {
       found="what it holds could not be read right before its delete (the count of its resources was asked for and the answer is not one number: $RN_REVIEW_SHOWN). It held nothing when the plan was made."
       TD_LEFT_FOUND="what it holds could not be read right before its delete, so it was not deleted" ;;
     *)
-      found="what it holds could not be read right before its delete ($(printf '%s' "${AWS_ERR:-no answer}" | tail -n 1 | cut -c1-200)). It held nothing when the plan was made."
+      found="what it holds could not be read right before its delete ($(printf '%s' "${AWS_ERR:-no answer}" | tail -n 1 | cut -c1-300)). It held nothing when the plan was made."
       TD_LEFT_FOUND="what it holds could not be read right before its delete, so it was not deleted" ;;
   esac
   td_warn_once "left-held:$name" "The stack $name is not deleted: $found"
@@ -2220,7 +2198,7 @@ td_delete_one() {
         hint=" The role that CloudFormation stored with the stack no longer exists or cannot be assumed. If you removed the CDK bootstrap stack, you can delete the stack with a role that CloudFormation can assume: aws cloudformation delete-stack --stack-name $name --role-arn <ARN of that role>" ;;
     esac
     td_fail_once "delete:$name" "could not delete the stack $name: ${AWS_ERR:-no answer}.$hint"
-    td_reason "$name" "the delete was refused: $(printf '%s' "${AWS_ERR:-no answer}" | tail -n 1 | cut -c1-200)"
+    td_reason "$name" "the delete was refused: $(printf '%s' "${AWS_ERR:-no answer}" | tail -n 1 | cut -c1-300)"
     return 1
   fi
   # the delete call was taken: a stack that this pass read in REVIEW_IN_PROGRESS was touched from here on, whatever tags it shows at a later read (TD_LEFT_STARTED)
@@ -2281,7 +2259,7 @@ td_delete_left_runner() {
   fi
   say_log "Deleting stack $name (REVIEW_IN_PROGRESS: it holds no resource and shows no tag) ..."
   if ! td_try cloudformation delete-stack --stack-name "$name"; then
-    RN_LEFT_WHY="the delete was refused: $(printf '%s' "${AWS_ERR:-no answer}" | tail -n 1 | cut -c1-200)"
+    RN_LEFT_WHY="the delete was refused: $(printf '%s' "${AWS_ERR:-no answer}" | tail -n 1 | cut -c1-300)"
     td_fail_once "delete:$name" "could not delete the stack $name: ${AWS_ERR:-no answer}."
     return 1
   fi
@@ -2336,7 +2314,7 @@ td_delete_rolled_runner() {
   esac
   say_log "Deleting stack $name (ROLLBACK_COMPLETE: it carries setup's two tags and holds no live resource) ..."
   if ! td_try cloudformation delete-stack --stack-name "$name"; then
-    RN_LEFT_WHY="the delete was refused: $(printf '%s' "${AWS_ERR:-no answer}" | tail -n 1 | cut -c1-200)"
+    RN_LEFT_WHY="the delete was refused: $(printf '%s' "${AWS_ERR:-no answer}" | tail -n 1 | cut -c1-300)"
     td_fail_once "delete:$name" "could not delete the stack $name: ${AWS_ERR:-no answer}."
     return 1
   fi
@@ -2387,7 +2365,7 @@ td_delete_stacks() {
       # a stack that ended in DELETE_FAILED may only be waiting for something asynchronous (a capacity provider while runtime versions detach): look again twice
       if [ "$attempted" = 1 ] && [ "$TD_TRANSIENT" = 1 ] && [ "$extra" -lt 2 ]; then
         extra=$((extra + 1))
-        td_pause "$extra"
+        setup_retry_pause "$extra"
         continue
       fi
       break

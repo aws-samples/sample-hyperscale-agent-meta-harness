@@ -5,14 +5,13 @@
 
 #![allow(clippy::unwrap_used)]
 
-use ham_core::attachments::{Why as AttachWhy, read_attachments};
-use ham_core::input::check_text;
+use ham_core::attachments::read_files;
+use ham_core::input::check_text_for;
 use ham_core::rules::{self, Problem};
 use ham_core::skills::{Why as SkillWhy, read_skills_path};
 use harness_protocol::api::v1::{ContinueSettings, RuleFile};
 use harness_protocol::direct::{
-    AttachmentProblem, MAX_INPUT_TEXT_BYTES, MAX_REQUEST_BYTES, MAX_RULE_FILES,
-    MAX_RULE_NAME_BYTES, SkillProblem,
+    MAX_INPUT_TEXT_BYTES, MAX_REQUEST_BYTES, MAX_RULE_FILES, MAX_RULE_NAME_BYTES, SkillProblem,
 };
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -153,16 +152,16 @@ fn b776_review_text_has_no_size_of_its_own() {
 
 #[test]
 fn b776_an_answer_takes_256_kib_and_no_character_count() {
-    check_text(&"a".repeat(20_000)).unwrap();
-    check_text(&"a".repeat(MAX_INPUT_TEXT_BYTES)).unwrap();
-    let why = check_text(&"a".repeat(MAX_INPUT_TEXT_BYTES + 1)).unwrap_err();
+    check_text_for(None, &"a".repeat(20_000)).unwrap();
+    check_text_for(None, &"a".repeat(MAX_INPUT_TEXT_BYTES)).unwrap();
+    let why = check_text_for(None, &"a".repeat(MAX_INPUT_TEXT_BYTES + 1)).unwrap_err();
     assert!(
         why.contains("262,144") && !why.contains("characters"),
         "{why}"
     );
     // Four-byte characters count by their bytes: 65,536 of them are exactly the limit.
-    check_text(&"\u{1f600}".repeat(65_536)).unwrap();
-    check_text(&"\u{1f600}".repeat(65_537)).unwrap_err();
+    check_text_for(None, &"\u{1f600}".repeat(65_536)).unwrap();
+    check_text_for(None, &"\u{1f600}".repeat(65_537)).unwrap_err();
 }
 
 // ---- attachments -----------------------------------------------------------------------------------------------------------
@@ -171,51 +170,11 @@ fn b776_an_answer_takes_256_kib_and_no_character_count() {
 fn b776_attachments_have_no_count_and_no_size_of_their_own() {
     let t = tmp();
     let big = write(&t, "big.txt", "a".repeat(1024 * 1024).as_bytes());
-    assert_eq!(read_attachments(&[big]).unwrap()[0].size, 1024 * 1024);
+    assert_eq!(read_files(&[big]).unwrap().attachments[0].size, 1024 * 1024);
     let many: Vec<String> = (0..40)
         .map(|i| write(&t, &format!("f{i}.txt"), "a".repeat(100 * 1024).as_bytes()))
         .collect();
-    assert_eq!(read_attachments(&many).unwrap().len(), 40);
-}
-
-#[test]
-fn b776_a_file_that_alone_could_never_be_sent_is_refused_before_it_is_read() {
-    let t = tmp();
-    // Holes only: a reader that read the file would find NUL bytes, so the size is what refuses it.
-    let huge = sparse(&t, "huge.txt", MAX_REQUEST_BYTES as u64 + 1);
-    let e = read_attachments(&[huge]).unwrap_err();
-    assert_eq!(
-        e.why,
-        AttachWhy::Invalid(AttachmentProblem::TooLarge {
-            bytes: MAX_REQUEST_BYTES + 1,
-            max: MAX_REQUEST_BYTES
-        })
-    );
-    let words = e.to_string();
-    for want in [
-        "huge.txt",
-        "6,225,920 bytes",
-        "6 MiB",
-        "AWS Lambda",
-        "never be sent",
-    ] {
-        assert!(words.contains(want), "{want} missing from: {words}");
-    }
-}
-
-#[test]
-fn b776_files_named_together_that_could_never_be_sent_are_refused_before_the_last_is_read() {
-    let t = tmp();
-    let first = write(&t, "first.txt", "a".repeat(4 * 1024 * 1024).as_bytes());
-    let second = sparse(&t, "second.txt", 4 * 1024 * 1024);
-    let e = read_attachments(&[first, second]).unwrap_err();
-    assert_eq!(
-        e.why,
-        AttachWhy::Invalid(AttachmentProblem::TooLargeTotal {
-            bytes: 8 * 1024 * 1024,
-            max: MAX_REQUEST_BYTES
-        })
-    );
+    assert_eq!(read_files(&many).unwrap().attachments.len(), 40);
 }
 
 // ---- skills ------------------------------------------------------------------------------------------------------------------

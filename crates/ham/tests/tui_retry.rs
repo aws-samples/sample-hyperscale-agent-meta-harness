@@ -397,6 +397,22 @@ fn typing_after_the_offer_withdraws_it() {
 
 // ---- the answer ---------------------------------------------------------------------------------------------------------------------
 
+/// Issue 1540: the box of the new run got the label "[Pasted 12 lines]" and not the block, which only the box of the blocked run held.
+#[test]
+fn i1540_a_pasted_block_goes_with_the_person_to_the_new_run() {
+    const BLOCK: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve";
+    let mut app = blocked();
+    let mut clock = Clock::new();
+    send(&mut app, &mut clock, "go");
+    app.handle_paste(BLOCK.into());
+    let whole = app.expanded_chat_text().unwrap();
+    assert!(whole.contains(BLOCK), "{whole}");
+    enter(&mut app, &mut clock, 400);
+    started(&mut app, Ok(NEW.into()));
+    assert_eq!(app.focused_run(), Some(NEW));
+    assert_eq!(app.expanded_chat_text().as_deref(), Some(whole.as_str()));
+}
+
 #[test]
 fn the_new_run_opens_and_the_text_goes_with_the_person() {
     let mut app = blocked();

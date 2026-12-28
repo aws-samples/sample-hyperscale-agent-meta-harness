@@ -749,7 +749,6 @@ pub struct Capabilities {
     controls: Vec<String>,
     features: Vec<String>,
     image: bool,
-    truncated: bool,
 }
 
 /// `text` as one clean, redacted line of at most [`FIELD_MAX`] characters; `None` when nothing is left.
@@ -865,7 +864,6 @@ impl Capabilities {
                 .and_then(|c| c.get("image"))
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
-            truncated: p.truncated,
         }
     }
 
@@ -955,11 +953,6 @@ impl Capabilities {
 
     pub fn image_prompts(&self) -> bool {
         self.image
-    }
-
-    /// Sections were dropped from the record to fit the event.
-    pub fn truncated(&self) -> bool {
-        self.truncated
     }
 
     /// Whether the session offers `need`, a control or a feature word. A run with no record offers everything: its absence says nothing.
@@ -1083,14 +1076,8 @@ pub fn panel_title() -> &'static str {
 /// The rows of the `/engines` panel: a heading, then one row for each engine of the table. Every row but the heading is an engine. The row of
 /// `current`, the engine the run is on, is `selected` and carries what the session said (or [`CAPABILITIES_UNKNOWN`] and the catalog's
 /// defaults); another engine a person can choose says `available`; an engine on its way says [`NOT_YET_SHORT`]; the rest say [`NOT_AVAILABLE`].
-/// Rows are short enough not to wrap in a
-/// 76-column panel.
-pub fn panel_rows(caps: &Capabilities, current: &Engine) -> Vec<String> {
-    panel_rows_with(caps, current, &[])
-}
-
-/// [`panel_rows`] with `preview` on: an engine on its way that `preview` lists says [`PREVIEW_NOTE`] where it would say
-/// [`NOT_YET_SHORT`], and `selected` after it when the run is on it. With an empty list the rows are those of [`panel_rows`], byte for byte.
+/// An engine on its way that `preview` lists says [`PREVIEW_NOTE`] in that place, and `selected` after it when the run is on it.
+/// Rows are short enough not to wrap in a 76-column panel.
 pub fn panel_rows_with(caps: &Capabilities, current: &Engine, preview: &[String]) -> Vec<String> {
     let mut rows = vec!["Engines of this release:".to_string()];
     for e in roadmap() {

@@ -2,7 +2,7 @@
 //!
 //! The question is the `needs-input` event of the direct agent; its answer and its end are the `input-received`, `input-ignored`,
 //! `input-closed` and `new-session` events. `harness_protocol::direct::fold_input` folds them (one fold for the client and
-//! control-api); [`build`] sanitizes the result into the [`InputView`] a [`crate::state::RunView`] carries. Every string that came from
+//! control-api); [`build_for`] sanitizes the result into the [`InputView`] a [`crate::state::RunView`] carries. Every string that came from
 //! the agent's side passes `sanitize_line` (Cline's last words pass `sanitize_block`). The plain words for each reason code are
 //! [`reason_words`]. Nothing here judges the work: the card says what happened to the run.
 
@@ -261,6 +261,13 @@ pub struct InputOutcome {
     pub models: Vec<NeedsInputModel>,
 }
 
+impl InputOutcome {
+    /// The question closed because the run used an answer to it.
+    pub fn used(&self) -> bool {
+        self.closed && (self.how == "finish" || self.how.starts_with("answered:"))
+    }
+}
+
 /// The question the run waits on and the last few that ended.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InputView {
@@ -320,19 +327,13 @@ impl RestartNote {
     }
 }
 
-/// What [`build`] reads out of a run's events.
+/// What [`build_for`] reads out of a run's events.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Built {
     pub input: InputView,
     /// 1, plus one for every fresh session.
     pub sessions: u32,
     pub restarted: Option<RestartNote>,
-}
-
-/// Folds the accepted events (in event-id order) into the input state. `now` is Unix seconds on the client's clock, for `secs_left`;
-/// `None` leaves it unset.
-pub fn build<'a>(events: impl IntoIterator<Item = &'a Envelope>, now: Option<i64>) -> Built {
-    build_for(events, now, None)
 }
 
 /// The number of each question within the run, by request id. A worker numbers its own questions from 1, so the first
@@ -394,7 +395,8 @@ fn run_numbers(events: &[&Envelope]) -> HashMap<String, u32> {
     out
 }
 
-/// [`build`] for a run on the engine `engine` names (an id of `crate::engines`). The questions are numbered across the run's sessions
+/// Folds the accepted events (in event-id order) into the input state of a run on the engine `engine` names (an id of `crate::engines`).
+/// `now` is Unix seconds on the client's clock, for `secs_left`; `None` leaves it unset. The questions are numbered across the run's sessions
 /// ([`run_numbers`]).
 pub fn build_for<'a>(
     events: impl IntoIterator<Item = &'a Envelope>,
@@ -475,12 +477,7 @@ pub fn build_for<'a>(
 }
 
 impl InputRequest {
-    /// The sanitized request of an event payload.
-    pub fn of(p: &NeedsInputPayload, now: Option<i64>) -> Self {
-        Self::of_for(p, now, None)
-    }
-
-    /// [`InputRequest::of`] for a run on the engine `engine` names.
+    /// The sanitized request of an event payload, for a run on the engine `engine` names.
     pub fn of_for(p: &NeedsInputPayload, now: Option<i64>, engine: Option<&str>) -> Self {
         let reason = sanitize_line(&p.reason);
         let known = reason_words(&reason);
@@ -891,13 +888,8 @@ pub fn ignored_phrase(why: &str) -> String {
     .to_string()
 }
 
-/// The text of an answer is some text of at most 262,144 bytes (the server's rule; there is no limit in characters), checked before anything is sent.
-/// This form has no run at hand and names the default engine: the client's callers know the run and call [`check_text_for`] with its engine.
-pub fn check_text(text: &str) -> Result<(), String> {
-    check_text_for(None, text)
-}
-
-/// [`check_text`] for a message to the engine `engine` names.
+/// The text of an answer to the engine `engine` names (`None`: the default engine) is some text of at most 262,144 bytes (the server's rule; there
+/// is no limit in characters), checked before anything is sent.
 pub fn check_text_for(engine: Option<&str>, text: &str) -> Result<(), String> {
     let say = |t: &str| crate::engines::say_for(engine, t);
     if text.trim().is_empty() {
@@ -927,7 +919,7 @@ pub fn resolve_offered<'a>(
         offered_handles(offered)
             .into_iter()
             .zip(offered)
-            .map(|(h, m)| format!("{h} ({})", m.name))
+            .map(|(h, m)| format!("{h}: {}", crate::render::model_text(&m.id)))
             .collect::<Vec<_>>()
             .join(", ")
     };

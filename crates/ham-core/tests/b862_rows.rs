@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use ham_core::models::{
-    self, DEFAULT_MODEL_ID, Model, ModelPrefs, ModelSource, Models, render_models, resolve,
+    self, DEFAULT_MODEL_ID, Model, ModelPrefs, ModelSource, Models, render_models_with, resolve,
     resolve_given,
 };
 use harness_protocol::common::Engine;
@@ -336,7 +336,12 @@ fn b862_the_new_rows_are_appended_and_the_old_rows_carry_the_note() {
     assert!(opencode().models().iter().all(|m| m.note.is_none()));
     // The listing prints both notes under the table, each after the name of its row padded to the name column, and keeps the old ids in the
     // table. The column is eight wide since `opus-5.6` (issue 1490).
-    let text = render_models(&cline().list(), None);
+    let text = render_models_with(
+        &cline().list(),
+        None,
+        harness_protocol::common::Engine::DEFAULT,
+        &[],
+    );
     assert!(
         text.contains(&format!("  sol-6.1  {SOL_61_NOTE}\n")),
         "{text}"

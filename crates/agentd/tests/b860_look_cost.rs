@@ -152,7 +152,7 @@ async fn b860_hashing_counts_as_the_looks_work() {
     let objects = S3Objects::new("us-east-1".into(), Some(bucket.endpoint.clone()));
     let hashed_before = agentd::s3::digests_made();
     objects
-        .put_file_retrying_with(
+        .put_file_retrying_with_version(
             &bucket.uri("runs/R/snapshot.bundle"),
             &creds("2099-01-01T00:00:00Z"),
             &made.bundle,

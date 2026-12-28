@@ -31,22 +31,43 @@ use crate::handler::{
 };
 use crate::ids::sha256_hex;
 use ham_core::attachments::{UPLOADS_NOT_CARRIED, uploads_not_carried};
+use ham_core::run_index::status_word;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::goal::GoalStatus;
 use harness_protocol::store::s3;
 
-const RETRY: &str = "retry with the same Idempotency-Key";
+pub(crate) const RETRY: &str = "retry with the same Idempotency-Key";
 
 /// The most bytes of a stored request the route reads. A request this service accepted is at most `MAX_REQUEST_BYTES` (6,225,920) long, the size
 /// it has in the Lambda event, which is never less than the size of the stored JSON.
 const MAX_STORED_REQUEST_BYTES: u64 = 8 * 1024 * 1024;
 
-/// The status as the API spells it (`usage_limited`).
-fn word(s: GoalStatus) -> String {
-    serde_json::to_value(s)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
+/// The stored request of `run_id`, for a route that starts it again; `unreadable` words an object that is absent, too large or no request.
+pub(crate) async fn stored_request<S: Store, B: Blobs, E: Execution>(
+    run_id: &str,
+    deps: &Deps<S, B, E>,
+    unreadable: fn(&str, &str) -> Reply,
+) -> Result<StartDirectRunRequest, Reply> {
+    let object = match deps
+        .blobs
+        .read_prefix(&s3::request_key(run_id), MAX_STORED_REQUEST_BYTES)
+        .await
+    {
+        Ok(Some(o)) => o,
+        Ok(None) => return Err(unreadable(run_id, "the object is absent")),
+        // The role's grant, or the store: the caller retries with the same key, which nothing has claimed yet.
+        Err(e) => return Err(unavailable(&e, RETRY)),
+    };
+    if object.size > object.bytes.len() as u64 {
+        return Err(unreadable(
+            run_id,
+            "the object is larger than the route reads",
+        ));
+    }
+    serde_json::from_slice(&object.bytes).map_err(|e| {
+        let (kind, line, column) = (e.classify(), e.line(), e.column());
+        unreadable(run_id, &format!("{kind:?} at line {line} column {column}"))
+    })
 }
 
 /// 422 for a request that is missing, too large, or not a request this build reads. The answer names the run and nothing of the content; the
@@ -121,37 +142,14 @@ pub(crate) async fn retry<S: Store, B: Blobs, E: Execution>(
                 "run-not-blocked",
                 &format!(
                     "run {run_id} is {}; only a blocked run can be retried{hint}",
-                    word(other)
+                    status_word(other)
                 ),
             );
         }
     }
-    let object = match deps
-        .blobs
-        .read_prefix(&s3::request_key(run_id), MAX_STORED_REQUEST_BYTES)
-        .await
-    {
-        Ok(Some(o)) => o,
-        Ok(None) => return unreadable(run_id, "the object is absent"),
-        // The role's grant, or the store: the caller retries with the same key, which nothing has claimed yet.
-        Err(e) => return unavailable(&e, RETRY),
-    };
-    if object.size > object.bytes.len() as u64 {
-        return unreadable(run_id, "the object is larger than the route reads");
-    }
-    let mut stored: StartDirectRunRequest = match serde_json::from_slice(&object.bytes) {
+    let mut stored = match stored_request(run_id, deps, unreadable).await {
         Ok(r) => r,
-        Err(e) => {
-            return unreadable(
-                run_id,
-                &format!(
-                    "{:?} at line {} column {}",
-                    e.classify(),
-                    e.line(),
-                    e.column()
-                ),
-            );
-        }
+        Err(reply) => return reply,
     };
     // Issue 773: the stage's test-account access is asked for by each run when it starts; a retry never inherits the blocked run's, so the
     // new run, its stored request and the claim hold none.

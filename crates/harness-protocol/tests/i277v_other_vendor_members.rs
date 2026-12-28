@@ -6,7 +6,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use harness_protocol::PROTOCOL_VERSION;
 use harness_protocol::api::v1::StartDirectRunRequest;
 use harness_protocol::direct::{
     DirectInvocationRequest, MAX_DIRECT_ROUTES, validate_direct_invocation,
@@ -68,11 +67,6 @@ fn body(chain: Option<Value>) -> Value {
 
 fn with_chain(chain: Value) -> Result<DirectInvocationRequest, serde_json::Error> {
     serde_json::from_value(body(Some(chain)))
-}
-
-#[test]
-fn i277v_the_protocol_is_1_92_0() {
-    assert_eq!(PROTOCOL_VERSION, "1.93.0");
 }
 
 #[test]

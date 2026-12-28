@@ -376,3 +376,44 @@ async fn root_entry_reads_names_with_a_tab_a_newline_or_non_ascii_letters_byte_f
         );
     }
 }
+
+/// An id is 40 lower-case hex digits wherever this layer reads one from git or hands one to it: a short id and one in capitals are taken nowhere.
+#[tokio::test]
+async fn only_a_full_lower_case_id_is_read_from_git_or_handed_to_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let (t, _, repo) = setup();
+    for id in ["a".repeat(39), "A".repeat(40)] {
+        let bin = t.path().join(format!("git-{}", id.len()));
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n*rev-list*) echo '{id} f' ;;\n*cat-file*) echo '{id} blob 1' ;;\n*log*) printf '{id}\\tsubject' ;;\n*) echo {id} ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = Git::new(&bin, t.path().join("home"));
+        assert_eq!(git.added_blobs(&repo, None, "HEAD").await.unwrap(), []);
+        assert_eq!(git.object_id(&repo, "HEAD").await.unwrap(), None);
+        let parents = git.first_parents(&repo, "HEAD", 1, 40).await.unwrap_err();
+        assert!(
+            parents
+                .to_string()
+                .contains("does not begin with a commit id"),
+            "{parents}"
+        );
+        git.write_object(&repo, "blob", b"x".to_vec())
+            .await
+            .unwrap_err();
+        for refused in [
+            git.blobs(&repo, &[&id]).await.unwrap_err(),
+            git.objects(&repo, &[&id], "blob").await.unwrap_err(),
+        ] {
+            assert!(
+                refused.to_string().contains("not an object id"),
+                "{refused}"
+            );
+        }
+    }
+}

@@ -4,7 +4,7 @@
 //! problem names the path as the user typed it, never content.
 #![allow(clippy::unwrap_used)]
 
-use ham_core::attachments::{Why, read_attachments};
+use ham_core::attachments::{Why, read_files};
 use harness_protocol::direct::{AttachmentEncoding, AttachmentProblem, check_attachments};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,7 +45,7 @@ fn files_are_read_by_their_file_names_in_the_order_given() {
     let t = tmp();
     let a = write(&t, "docs/zeta.md", b"last file\n");
     let b = write(&t, "alpha.csv", b"a,b\n1,2\n");
-    let items = read_attachments(&paths(&[&a, &b])).unwrap();
+    let items = read_files(&paths(&[&a, &b])).unwrap().attachments;
     let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["zeta.md", "alpha.csv"]);
     assert_eq!(items[0].content, "last file\n");
@@ -55,7 +55,7 @@ fn files_are_read_by_their_file_names_in_the_order_given() {
 
 #[test]
 fn no_paths_is_no_attachments() {
-    assert_eq!(read_attachments(&[]).unwrap(), vec![]);
+    assert_eq!(read_files(&[]).unwrap().attachments, vec![]);
 }
 
 #[test]
@@ -63,20 +63,23 @@ fn a_file_over_the_old_256_kib_cap_is_read() {
     // The old limit was 256 KiB a file; the files named are held to what a request carries, see tests/b776_input_limits.rs.
     let t = tmp();
     let ok = write(&t, "ok.txt", "a".repeat(256 * 1024 + 1).as_bytes());
-    assert_eq!(read_attachments(&[ok]).unwrap()[0].size, 256 * 1024 + 1);
+    assert_eq!(
+        read_files(&[ok]).unwrap().attachments[0].size,
+        256 * 1024 + 1
+    );
 }
 
 #[test]
 fn a_missing_file_and_a_folder_are_refused_with_the_path() {
     let t = tmp();
     let missing = t.join("nope.md").display().to_string();
-    let e = read_attachments(std::slice::from_ref(&missing)).unwrap_err();
+    let e = read_files(std::slice::from_ref(&missing)).unwrap_err();
     assert!(matches!(e.why, Why::Unreadable(_)), "{e}");
     assert!(e.to_string().contains(&missing), "{e}");
 
     let dir = t.join("folder");
     std::fs::create_dir_all(&dir).unwrap();
-    let e = read_attachments(&[dir.display().to_string()]).unwrap_err();
+    let e = read_files(&[dir.display().to_string()]).unwrap_err();
     assert_eq!(e.why, Why::Invalid(AttachmentProblem::NotRegular));
 }
 
@@ -86,7 +89,7 @@ fn i1074_a_file_that_is_not_text_is_sent_as_base64_with_its_bytes_described() {
     let t = tmp();
     let bytes = [0x89, b'P', b'N', b'G', 0xff, 0xfe, 0x00];
     let binary = write(&t, "image.png", &bytes);
-    let items = read_attachments(&[binary]).unwrap();
+    let items = read_files(&[binary]).unwrap().attachments;
     assert_eq!(items[0].name, "image.png");
     assert_eq!(items[0].encoding, Some(AttachmentEncoding::Base64));
     assert_eq!(items[0].bytes().unwrap(), bytes.to_vec());
@@ -99,7 +102,7 @@ fn i1074_a_text_file_with_a_nul_byte_is_sent_as_base64_and_plain_text_stays_text
     let t = tmp();
     let nul = write(&t, "nul.txt", b"a\0b\n");
     let text = write(&t, "notes.md", b"plain\n");
-    let items = read_attachments(&[nul, text]).unwrap();
+    let items = read_files(&[nul, text]).unwrap().attachments;
     assert_eq!(items[0].encoding, Some(AttachmentEncoding::Base64));
     assert_eq!(items[0].bytes().unwrap(), b"a\0b\n".to_vec());
     assert_eq!(items[1].encoding, None);
@@ -131,7 +134,7 @@ fn i1074_a_data_file_of_83_920_bytes_is_read_whole() {
         .map(|i| (i.wrapping_mul(131) % 251) as u8 | 0x80)
         .collect();
     let data = write(&t, "humaneval.parquet", &bytes);
-    let items = read_attachments(&[data]).unwrap();
+    let items = read_files(&[data]).unwrap().attachments;
     assert_eq!(items[0].size, 83_920);
     assert_eq!(
         items[0].content.len(),
@@ -146,15 +149,15 @@ fn an_empty_file_is_read_and_a_name_that_is_not_plain_is_refused() {
     let t = tmp();
     // Issue 1432 (protocol 1.91.0): a zero-byte attachment is valid, an item of size 0.
     let empty = write(&t, "empty.md", b"");
-    let items = read_attachments(&[empty]).unwrap();
+    let items = read_files(&[empty]).unwrap().attachments;
     assert_eq!((items[0].name.as_str(), items[0].size), ("empty.md", 0));
     let spaced = write(&t, "my notes.md", b"text\n");
-    let e = read_attachments(std::slice::from_ref(&spaced)).unwrap_err();
+    let e = read_files(std::slice::from_ref(&spaced)).unwrap_err();
     assert_eq!(e.why, Why::Invalid(AttachmentProblem::BadName));
     assert!(e.to_string().contains("my notes.md"), "{e}");
     let hidden = write(&t, ".env", b"X=1\n");
     assert_eq!(
-        read_attachments(&[hidden]).unwrap_err().why,
+        read_files(&[hidden]).unwrap_err().why,
         Why::Invalid(AttachmentProblem::BadName)
     );
 }
@@ -165,7 +168,7 @@ fn two_files_with_one_name_are_refused() {
     let a = write(&t, "one/notes.md", b"a\n");
     let b = write(&t, "two/Notes.md", b"b\n");
     assert_eq!(
-        read_attachments(&[a, b]).unwrap_err().why,
+        read_files(&[a, b]).unwrap_err().why,
         Why::Invalid(AttachmentProblem::DuplicateName)
     );
 }
@@ -176,7 +179,9 @@ fn a_link_the_user_names_is_followed_to_a_regular_file_and_keeps_the_links_name(
     let real = write(&t, "real/design.md", b"the design\n");
     let link = t.join("current.md");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let items = read_attachments(&[link.display().to_string()]).unwrap();
+    let items = read_files(&[link.display().to_string()])
+        .unwrap()
+        .attachments;
     assert_eq!(
         (items[0].name.as_str(), items[0].content.as_str()),
         ("current.md", "the design\n")
@@ -187,6 +192,6 @@ fn a_link_the_user_names_is_followed_to_a_regular_file_and_keeps_the_links_name(
 fn a_problem_never_holds_the_content_of_a_file() {
     let t = tmp();
     let p = write(&t, "a b.md", b"plain words in a document body\n");
-    let e = read_attachments(&[p]).unwrap_err().to_string();
+    let e = read_files(&[p]).unwrap_err().to_string();
     assert!(!e.contains("plain words"), "{e}");
 }

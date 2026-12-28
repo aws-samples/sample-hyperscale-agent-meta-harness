@@ -7,8 +7,9 @@
 //! `codecommit`, password `<yyyymmddThhmmss>Z<hex signature>`, username the access key id plus
 //! `%<session token>` for temporary credentials. `tests/credential.rs` holds the botocore vector.
 
+use crate::files::{hex, sha256_hex};
 use hmac::{Hmac, KeyInit, Mac};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use std::fmt;
 
 const SERVICE: &str = "codecommit";
@@ -72,12 +73,7 @@ pub fn timestamp(secs: u64) -> String {
 
 /// RFC 3339 in UTC: `yyyy-mm-ddThh:mm:ssZ`.
 pub fn rfc3339(secs: u64) -> String {
-    let (y, mo, d, h, mi, s) = civil(secs);
-    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
-}
-
-pub fn yyyymmdd(secs: u64) -> String {
-    timestamp(secs)[..8].to_string()
+    harness_protocol::common::rfc3339_of_unix(i64::try_from(secs).unwrap_or(i64::MAX))
 }
 
 pub fn codecommit_host(region: &str) -> String {
@@ -97,10 +93,6 @@ pub fn repo_url(region: &str, repository: &str) -> String {
     )
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn hmac(key: &[u8], msg: &str) -> Vec<u8> {
     let mut mac =
         <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC accepts keys of any length");
@@ -116,7 +108,7 @@ pub fn string_to_sign(timestamp: &str, region: &str, canonical_request: &str) ->
     format!(
         "AWS4-HMAC-SHA256\n{timestamp}\n{}/{region}/{SERVICE}/aws4_request\n{}",
         &timestamp[..8],
-        hex(&Sha256::digest(canonical_request.as_bytes()))
+        sha256_hex(canonical_request.as_bytes())
     )
 }
 

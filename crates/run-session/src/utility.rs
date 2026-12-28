@@ -8,13 +8,14 @@
 
 use agentd::http::{HttpError, SignedHttp, SignedRequest};
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider};
-use ham_core::utility::{UtilityFault, UtilityReply, parse_reply};
+use aws_error_text::throttle::jittered;
+use ham_core::utility::{UtilityFault, UtilityModel, UtilityReply, parse_reply};
 use harness_protocol::api::internal::ProcessCredentials;
 use serde_json::Value;
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One Converse call: the inference profile id the URL names, the Region of the endpoint, the request body and the longest the attempt
 /// may take (the caller also stops waiting at that time).
@@ -59,26 +60,68 @@ impl BedrockConverse {
     }
 }
 
+/// The attempts at one helper call: up to `max`, each cut at `attempt` and all inside `op`, with a pause between `pause.0` and `pause.1`. A
+/// transient fault (a timeout, a throttle, a 5xx) is worth another attempt, a refusal or an empty answer is not.
+#[derive(Clone, Copy, Debug)]
+pub struct Attempts {
+    pub max: u32,
+    pub attempt: Duration,
+    pub op: Duration,
+    pub pause: (Duration, Duration),
+}
+
+/// Asks `model` with `body`. `seen` hears each attempt as it starts and, with its milliseconds, as it ends, so a caller that is cut off
+/// has the counts.
+pub async fn ask(
+    client: &dyn UtilityClient,
+    model: &UtilityModel,
+    body: &Value,
+    a: Attempts,
+    mut seen: impl FnMut(u32, Option<u64>),
+) -> Result<UtilityReply, UtilityFault> {
+    let began = Instant::now();
+    let mut made = 0;
+    loop {
+        made += 1;
+        seen(made, None);
+        let started = Instant::now();
+        let timeout = a.attempt.min(a.op.saturating_sub(began.elapsed()));
+        let call = UtilityCall {
+            route: &model.id,
+            region: &model.region,
+            body,
+            timeout,
+        };
+        let result = tokio::time::timeout(timeout, client.converse(&call))
+            .await
+            .unwrap_or(Err(UtilityFault::Timeout));
+        let ms = started.elapsed().as_millis();
+        seen(made, Some(u64::try_from(ms).unwrap_or(u64::MAX)));
+        let pause = jitter(a.pause.0, a.pause.1);
+        match result {
+            Err(f) if f.retryable() && made < a.max && began.elapsed() + pause < a.op => {
+                tokio::time::sleep(pause).await;
+            }
+            r => return r,
+        }
+    }
+}
+
+/// A pause between `min` and `max`.
+pub(crate) fn jitter(min: Duration, max: Duration) -> Duration {
+    min + jittered(max.saturating_sub(min))
+}
+
 /// The URL of a Converse call. The route is one path segment: `:` and `/` in it are percent-encoded.
 pub fn converse_url(base: Option<&str>, region: &str, route: &str) -> String {
     let root = match base {
         Some(b) => b.trim_end_matches('/').to_string(),
         None => format!("https://bedrock-runtime.{region}.amazonaws.com"),
     };
-    format!("{root}/model/{}/converse", encode_segment(route))
-}
-
-/// Percent-encodes one path segment the way `encodeURIComponent` does for model ids (the same rule as agentd's route probe).
-fn encode_segment(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    format!(
+        "{root}/model/{}/converse",
+        ham_core::run_index::percent_encode(route)
+    )
 }
 
 impl UtilityClient for BedrockConverse {

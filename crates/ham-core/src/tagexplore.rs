@@ -7,36 +7,35 @@
 //!   screen can draw as it is (anything but printable ASCII without spaces, such as an escape sequence, a control, invisible or
 //!   look-alike character; one over [`MAX_TAG_LEN`] bytes; a credential shape) is never counted, picked or drawn; [`TagIndex::dropped`]
 //!   says how many were left out, and a run left with no tag is a run without tags. A pick that is not such text is ignored by the
-//!   table, [`TagIndex::matching`] and the note alike, so no pick can filter the runs without a row that shows it.
+//!   table, [`TagIndex::matching_query`] and the note alike, so no pick can filter the runs without a row that shows it.
 //! * **Query.** A [`TagQuery`] holds picks, exclusions and a [`Mode`]: `All` keeps the runs that hold every pick, `Any` the runs
 //!   that hold one at least; a run that holds an exclusion is left out. Each list keeps its order and each tag once; a tag in both lists is
 //!   excluded only. [`TagQuery::admits`] is its one meaning for a run, which the Runs filter reads too, and [`TagQuery::words`] writes it
 //!   (`+a +b -c`, `(any of +a +b) -c`). A pick no held run has empties the result in `All` and adds nothing in `Any`; a query of absent
 //!   picks only matches no run.
-//! * **View.** [`TagIndex::table`] gives the table of a query laid out by a [`Shape`] (the [`Sort`] of the rows that are neither picked nor
+//! * **View.** [`TagIndex::table_with`] gives the table of a query laid out by a [`Shape`] (the [`Sort`] of the rows that are neither picked nor
 //!   excluded, and whether the tags used once are hidden). P is the runs that meet the picks and M the runs of P without an exclusion
 //!   ([`View::matched`]). A tag counts the runs of M that hold it and an excluded tag the runs of P it takes out; the age ([`TagStat::last`])
 //!   reads from the same runs. Order: picked tags, then excluded tags, each by runs descending, the newest run first and the tag text; then the
 //!   others by the sort (runs, newest or name). A tag that is neither picked nor excluded and has no run is left out; a picked or excluded tag
 //!   always shows, so a pick that matches nothing stays on screen and can be dropped. With hiding on, the other tags on one run are hidden
-//!   ([`Table::hidden`]). The find line ([`find_matches`]) then cuts the other tags: every word must occur in the tag, ignoring case as the
+//!   ([`Table::hidden`]). The find line ([`find_matches_with`]) then cuts the other tags: every word must occur in the tag, ignoring case as the
 //!   Runs filter does; a word that starts with `^` must begin the tag. A picked tag is never cut by the find, nor an excluded one. The find
 //!   is cut at the Runs filter's query length and repeated words count
 //!   once. [`View::tag_count`] is the number of tags shown before the find cut (so the note does not change while someone types),
-//!   [`View::untagged`] counts every held run without a tag, whatever the query. [`TagIndex::view`] is the table of picks alone in today's
-//!   order.
-//! * **Runs.** [`TagIndex::matching_query`] lists the run ids a query keeps, in row order, and [`TagIndex::matching`] those that hold all the
-//!   picked tags; [`remove_plan`] lists the run ids that hold one tag and [`batches`] cuts them for the edit route; [`note_text`] and
-//!   [`query_note`] word the line under the table as the Runs summary does (`12 of 212 runs match +project:billing-export · 10 tags`).
+//!   [`View::untagged`] counts every held run without a tag, whatever the query. The table of picks alone keeps the order of the
+//!   explorer before the query.
+//! * **Runs.** [`TagIndex::matching_query`] lists the run ids a query keeps, in row order; [`remove_plan`] lists the run ids that hold one
+//!   tag and [`batches`] cuts them for the edit route; [`query_note`] words the line under the table as the Runs summary does (`12 of 212 runs match +project:billing-export · 10 tags`).
 //!
 //! The tag text is compared as it is held; picks match a held tag exactly.
 //!
-//! * **Meaning**. [`TagIndex::view_with`] takes the owner's synonym dictionary ([`Synonyms`], keyed by
+//! * **Meaning**. [`TagIndex::table_with`] takes the owner's synonym dictionary ([`Synonyms`], keyed by
 //!   `runtag::grammar::key_of`): the find line then accepts a tag when each word occurs in the tag or in any one of its synonyms
 //!   ([`find_matches_with`]; folded, a word with `^` must begin the tag or that synonym). The synonyms are looked up only for the tags the
 //!   held rows hold, so a dictionary entry never makes a row or a pick, and a tag removed from every run is never shown again.
-//!   [`matched_by_meaning`] names the synonym a tag passed through when its own text does not pass. [`TagIndex::view`] is
-//!   `view_with` with no dictionary: label-only matching, as before.
+//!   [`matched_by_meaning`] names the synonym a tag passed through when its own text does not pass. With no
+//!   dictionary the find is label-only matching.
 
 use crate::redact::redact_tokens;
 use crate::search::{MAX_QUERY_CHARS, fold};
@@ -162,12 +161,6 @@ impl Words {
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-}
-
-/// True when `tag` passes the find line: every word is found in it, ignoring case; a word that starts with `^` must begin the tag.
-/// An empty find (or one of blanks) passes every tag.
-pub fn find_matches(tag: &str, find: &str) -> bool {
-    Words::new(find).accepts(&fold(tag))
 }
 
 /// How the picks combine: `All` (the default) keeps the runs that hold every pick, `Any` the runs that hold at least one.
@@ -377,8 +370,9 @@ enum Group {
     Other,
 }
 
-/// [`find_matches`] over the tag and its synonyms: every word of the find is found in the tag or in any one of `synonyms`,
-/// ignoring case; a word that starts with `^` must begin the tag or that synonym. With no synonyms it is [`find_matches`].
+/// True when `tag` passes the find line: every word of the find is found in the tag or in any one of `synonyms`,
+/// ignoring case; a word that starts with `^` must begin the tag or that synonym. An empty find
+/// (or one of blanks) passes every tag.
 pub fn find_matches_with(tag: &str, synonyms: &[String], find: &str) -> bool {
     let folded: Vec<String> = synonyms.iter().map(|s| fold(s)).collect();
     Words::new(find).accepts_with(&fold(tag), &folded)
@@ -555,11 +549,6 @@ impl TagIndex {
             .any(|t| self.row_tags[row].binary_search(t).is_ok())
     }
 
-    /// The run ids that hold every picked tag, in row order; all runs with no picks. The query of today's explorer: `All`, no exclusion.
-    pub fn matching(&self, picks: &[String]) -> Vec<String> {
-        self.matching_query(&TagQuery::picks_only(picks.to_vec()))
-    }
-
     /// The run ids the query keeps, in row order: the runs that meet the picks and hold no exclusion ([`TagQuery::admits`]).
     pub fn matching_query(&self, query: &TagQuery) -> Vec<String> {
         let q = self.resolve(query);
@@ -568,12 +557,6 @@ impl TagIndex {
             .filter(|&row| !self.vetoed(row, &q))
             .map(|row| self.rows[row].run_id.clone())
             .collect()
-    }
-
-    /// The table for the picks and the find line, with ages counted from `now` (RFC 3339 UTC): the query of today's explorer in today's
-    /// order, label-only matching ([`TagIndex::view_with`] with no dictionary).
-    pub fn view(&self, picks: &[String], find: &str, now: &str) -> View {
-        self.view_with(picks, find, now, &Synonyms::new())
     }
 
     /// The synonyms of the held tag `id`: the dictionary's entry under its comparison key, folded, or none.
@@ -587,34 +570,16 @@ impl TagIndex {
             .unwrap_or_default()
     }
 
-    /// [`TagIndex::view`] with the owner's synonym dictionary: the find line accepts a held tag when each word occurs in the
-    /// tag or in any one of its synonyms. Only held tags are looked up, so an entry of the dictionary never makes a row.
-    pub fn view_with(&self, picks: &[String], find: &str, now: &str, synonyms: &Synonyms) -> View {
-        self.table_with(
-            &TagQuery::picks_only(picks.to_vec()),
-            Shape::default(),
-            find,
-            now,
-            synonyms,
-        )
-        .view
-    }
-
     /// The table of `query` laid out by `shape`, cut by the find line, with ages counted from `now` (RFC 3339 UTC). P is the runs that meet
     /// the picks, M the runs of P that hold no exclusion (`View::matched`). A tag that is not excluded counts the runs of M that hold it, an
     /// excluded tag the runs of P that hold it (the runs it takes out), and the age of each reads from the runs it counts. Picked and
     /// excluded rows always show (an absent one at 0); another row at 0 is left out, and with `hide_once` another row at 1 is hidden.
     /// `tag_count` and `hidden` are counted before the find, which then cuts only the other rows: a picked or excluded row is never cut by
     /// it. Order: the picked rows, then the excluded rows,
-    /// each by runs, newest run and tag text; then the others by `shape.sort`. Label-only matching: [`TagIndex::table_with`] with no
-    /// dictionary.
-    pub fn table(&self, query: &TagQuery, shape: Shape, find: &str, now: &str) -> Table {
-        self.table_with(query, shape, find, now, &Synonyms::new())
-    }
-
-    /// [`TagIndex::table`] with the owner's synonym dictionary: the find line keeps a row that is neither picked nor excluded
-    /// when each word occurs in the tag or in any one of its synonyms. Only held tags are looked up, so an entry of the dictionary never
-    /// makes a row, and with no dictionary it is [`TagIndex::table`].
+    /// each by runs, newest run and tag text; then the others by `shape.sort`.
+    ///
+    /// The find line keeps another row when each word occurs in the tag or in any one of its synonyms.
+    /// Only held tags are looked up, so an entry of the dictionary never makes a row; an empty one is label-only matching.
     pub fn table_with(
         &self,
         query: &TagQuery,
@@ -735,13 +700,10 @@ impl TagIndex {
     }
 }
 
-/// The age of a run created at `created` seen at `now`, in the one unit that fits in five columns: `59s`, `5m`, `3h`, `2d` (up to 13
-/// days), `2w` (up to `99w`), then years (`2y`, rounded, at most `9999y`). A time in the future is `0s`; a time that cannot be read is `-`.
-pub fn age_text(now: &str, created: &str) -> String {
-    age(parse_utc_unix(now), parse_utc_unix(created))
-}
-
-fn age(now: Option<i64>, created: Option<i64>) -> String {
+/// The age of a run created at `created` seen at `now` (Unix seconds, `None` for a time that cannot be read), in the one unit that fits in
+/// five columns: `59s`, `5m`, `3h`, `2d` (up to 13 days), `2w` (up to `99w`), then years (`2y`, rounded, at most `9999y`). A time in the
+/// future is `0s`; a time that cannot be read is `-`.
+pub fn age(now: Option<i64>, created: Option<i64>) -> String {
     let (Some(now), Some(created)) = (now, created) else {
         return "-".to_string();
     };
@@ -770,13 +732,6 @@ pub fn remove_plan(tag: &str, rows: &[Held]) -> Vec<String> {
 /// `ids` in order, cut into batches of at most `n` (the edit route takes 40 runs at a time); a size of 0 is 1.
 pub fn batches(ids: &[String], n: usize) -> Vec<Vec<String>> {
     ids.chunks(n.max(1)).map(<[String]>::to_vec).collect()
-}
-
-/// The line under the table, in the style of the Runs summary: `212 runs · 41 tags · 30 have no tags` with no picks,
-/// `12 of 212 runs match +project:billing-export · 10 tags` with picks, `no run matches +tech:go (212 runs)` when none does. A pick
-/// the table could not show is left out of the line, as it is left out of the table.
-pub fn note_text(view: &View, picks: &[String]) -> String {
-    counts_note(view, &TagQuery::picks_only(picks.to_vec()))
 }
 
 /// The overlay's note for a table: the counts with the query written as the Runs summary writes it

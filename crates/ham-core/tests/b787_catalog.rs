@@ -253,14 +253,14 @@ fn b787_failover_routes_stay_inside_the_engine() {
         engine_row(OPUS, "opencode", true),
         engine_row(SONNET, "opencode", false),
     ]);
-    let routes = c.failover_routes(Engine::OPENCODE, SOL);
+    let routes = c.failover_routes_for(Engine::OPENCODE, SOL, false);
     let ids: Vec<&str> = routes.iter().map(|r| r.id.as_str()).collect();
     assert!(ids.contains(&OPUS), "{ids:?}");
     assert!(!ids.contains(&SONNET), "{ids:?}");
     assert!(!ids.contains(&"us.zai.glm-5.3"), "{ids:?}");
     // The Cline list of routes is the one it was.
     assert_eq!(
-        c.failover_routes(Engine::CLINE, SOL),
+        c.failover_routes_for(Engine::CLINE, SOL, false),
         models::builtin().failover_routes(SOL)
     );
 }
